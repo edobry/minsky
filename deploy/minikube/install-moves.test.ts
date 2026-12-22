@@ -42,6 +42,7 @@ class PretendDocker {
   connected = "";
   mark = "";
   freeGib = 100;
+  unreadable = "";
   /** Everything that was changed, and after how many changes the command is cut off. */
   changes: string[] = [];
   cut?: { at: number; before: boolean };
@@ -106,12 +107,14 @@ class PretendDocker {
     if (has("docker image ls")) return "";
     if (has("docker system df")) return JSON.stringify([{ Name: "old-volume", Size: "16GB" }]);
     if (has("df --output=avail")) return `Avail\n${this.freeGib * 1024 ** 3}`;
+    if (has("docker exec") && !this.containers.has(PROFILE)) return undefined;
     if (has("then echo yes")) return this.cluster?.data ? "yes" : "no";
     if (has("pg_control "))
       return this.volumes.get("old-volume")?.data?.control === this.cluster?.data?.control
         ? ""
         : undefined;
     if (has("ls -A")) {
+      if (name === this.unreadable) return undefined;
       const inside = [...this.files.keys()].filter((path) => path.startsWith(`${name}/`));
       return [...new Set(inside.map((path) => path.slice(name.length + 1).split("/")[0]))].join(
         "\n"
@@ -391,6 +394,17 @@ describe("handback", () => {
     );
   });
 
+  test("refuses after a move that never got as far as the copy", () => {
+    const docker = new PretendDocker();
+    docker.cut = { at: 4, before: false };
+    expect(() => docker.run(...moveIn)).toThrow("cut off");
+    docker.cut = undefined;
+    const { code, text } = docker.run(...moveOut);
+    expect(code).toBe(1);
+    expect(text).toContain("No database was started in this cluster.");
+    expect(docker.changes).toEqual([]);
+  });
+
   test("changes nothing while something still uses the database", () => {
     const cases: [string, (docker: PretendDocker) => void][] = [
       ["reviewer still runs in the cluster.", (docker) => (docker.apps = "1")],
@@ -440,13 +454,43 @@ describe("remove", () => {
     docker.start(OLD);
   });
 
-  test("leaves a cluster alone that it did not create", () => {
-    const docker = new PretendDocker();
-    docker.files.delete(`${HOME}/install.json`);
-    const { code, text } = docker.run("remove", "--with-database", "--execute");
+  test("leaves alone what it did not create, whatever is left of it", () => {
+    for (const gone of [[], [PROFILE]]) {
+      const docker = new PretendDocker();
+      for (const name of gone) docker.containers.delete(name);
+      docker.files.delete(`${HOME}/install.json`);
+      const { code, text } = docker.run("remove", "--with-database", "--execute");
+      expect(code).toBe(1);
+      expect(text).toContain(`${PROFILE} was not created from ${HOME}. It stays.`);
+      expect(docker.changes).toEqual([]);
+    }
+  });
+
+  test("keeps a volume whose container is gone, because the database is in it", () => {
+    const docker = moved();
+    docker.containers.delete(PROFILE);
+    const { code, text } = docker.run("remove", "--execute");
     expect(code).toBe(1);
-    expect(text).toContain(`${PROFILE} was not created from ${HOME}. It stays.`);
+    expect(text).toContain("add --with-database to delete it");
     expect(docker.changes).toEqual([]);
+    expect(docker.run("remove", "--with-database", "--execute").code).toBe(0);
+  });
+
+  test("install does not create a container again over a volume that may hold the database", () => {
+    const docker = moved();
+    docker.containers.delete(PROFILE);
+    const { code, text } = docker.run("install", "--execute");
+    expect(code).toBe(1);
+    expect(text).toContain("its volume is still there and may hold the database");
+    expect(docker.changes).toEqual([]);
+  });
+
+  test("keeps the backups when their folder cannot be read", () => {
+    const docker = moved();
+    docker.files.set(`${HOME}/backup/archive/x`, "x");
+    docker.unreadable = `${HOME}/backup/archive`;
+    expect(docker.run("remove", "--with-database", "--execute").code).toBe(0);
+    expect(docker.files.has(`${HOME}/backup/archive/x`)).toBe(true);
   });
 
   test("keeps the backups and their key", () => {

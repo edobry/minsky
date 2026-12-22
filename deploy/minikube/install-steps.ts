@@ -30,7 +30,7 @@ const NODE_PORTS = [31497, 8443, 31498];
  * Minikube leaves the kubelet switched off. Without both, the container comes back after a
  * restart of Docker or the Mac, but no pod does.
  */
-const AFTER_DOCKER = {
+export const AFTER_DOCKER = {
   path: "/etc/systemd/system/kubelet.service.d/20-after-docker.conf",
   text: `[Service]
 ExecStartPre=/bin/sh -c 'grep -q " control-plane.minikube.internal$" /etc/hosts || echo "$(hostname -i) control-plane.minikube.internal" >> /etc/hosts'`,
@@ -108,11 +108,14 @@ export const inspect = (container: string, format: string) => [
   ...["docker", "container", "inspect", `--format=${format}`, container],
 ];
 
+/** What Minikube creates in Docker for a cluster, all under the cluster's name. */
+export const KINDS = ["container", "volume", "network"] as const;
+
 /**
  * Whether Docker has something of this name. A list is empty when there is nothing, and fails
  * when Docker does not answer. Then this throws, because "no" would only be a guess.
  */
-export function dockerHas(mac: Mac, kind: "container" | "volume" | "network", name: string) {
+export function dockerHas(mac: Mac, kind: (typeof KINDS)[number], name: string) {
   const all = kind === "container" ? ["--all", "--format={{.Names}}"] : ["--format={{.Name}}"];
   const names = mac.read(["docker", kind, "ls", ...all]);
   if (names === undefined) throw Error("Docker does not answer. Is Docker Desktop running?");
@@ -190,12 +193,18 @@ export function obstacles(mac: Mac, settings: Settings): string[] {
   if (record && record.profile !== profile)
     return [`${home} belongs to the cluster ${record.profile}.`];
   const tool = toolbox(mac, settings);
-  if (record)
-    return tool.node() === undefined || tool.ours()
+  if (record && tool.node() !== undefined)
+    return tool.ours()
       ? []
       : [`The cluster ${profile} is not the one that was created from ${home}.`];
+  // Creating the container again could clear the volume, and the database is in there.
+  if (record?.node && dockerHas(mac, "volume", profile))
+    return [
+      `The container of ${profile} is gone, but its volume is still there and may hold the database. See INSTALL.md.`,
+    ];
+  if (record) return [];
   const found: string[] = [];
-  for (const kind of ["container", "volume", "network"] as const)
+  for (const kind of KINDS)
     if (dockerHas(mac, kind, profile))
       found.push(`A Docker ${kind} named ${profile} exists that this command did not create.`);
   for (const [role, image] of Object.entries(images) as [Role, string][])
@@ -472,7 +481,7 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
       run: () => create(open().map((name) => secrets[name]())),
     },
     {
-      name: `The ports ${port} and ${port + 2} on 127.0.0.1 for the database and the Reviewer`,
+      name: `The database on 127.0.0.1:${port} for programs on this Mac`,
       done: () => !route().some(lacks),
       run: () => create(route().filter(lacks)),
     },

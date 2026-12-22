@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { LOGINS, bytes, imageName, secretKeys } from "./install-steps";
+import { AFTER_DOCKER, LOGINS, bytes, imageName, installSteps, secretKeys } from "./install-steps";
 import { main, parse } from "./install";
 import { jobRemovalSteps, jobSteps, plist, type Describe } from "./jobs";
 import type { Mac } from "./mac";
@@ -10,6 +10,9 @@ const IMAGE_ID = `sha256:${"ab12".repeat(16)}`;
 const DEPLOYMENT = "Deployment";
 const REVIEWER_ENV = "reviewer-env";
 const IMAGE_INSPECT = "docker image inspect";
+const POLICY = "RestartPolicy.Name";
+const KUBELET = "is-enabled kubelet";
+const UNIT = "kubelet.service.d";
 const POD_READY = "status.conditions";
 
 type Answer = string | undefined | ((argv: string[]) => string | undefined);
@@ -149,6 +152,27 @@ describe("install refuses", () => {
   });
 });
 
+test("the cluster comes back with Docker only if the node can start its pods by itself", () => {
+  const { settings } = parse(["install", ...options]);
+  const good = {
+    [POLICY]: "true unless-stopped",
+    [KUBELET]: "enabled",
+    [UNIT]: AFTER_DOCKER.text,
+  };
+  const done = (change: Partial<typeof good>) =>
+    installSteps(fakeMac(Object.entries({ ...good, ...change })).mac, settings)
+      .find(({ name }) => name.includes("starts again by itself"))
+      ?.done();
+  expect(done({})).toBe(true);
+  expect(done({ [POLICY]: "true no" })).toBe(false);
+  expect(done({ [POLICY]: "false unless-stopped" })).toBe(false);
+  expect(done({ [KUBELET]: "disabled" })).toBe(false);
+  expect(done({ [UNIT]: "" })).toBe(false);
+  // The line must name what the pods look up, and must not grow with every start.
+  expect(AFTER_DOCKER.text).toContain("control-plane.minikube.internal");
+  expect(AFTER_DOCKER.text).toContain("grep -q");
+});
+
 test("install never touches a cluster that replaced its own", () => {
   const { mac, acts } = fakeMac(
     [
@@ -165,6 +189,18 @@ test("install never touches a cluster that replaced its own", () => {
 });
 
 describe("backup", () => {
+  test("never makes a new key beside backups that need the old one", () => {
+    const { mac, acts, store } = fakeMac(
+      [...CLUSTER, [POD_READY, "True"], ["backup/archive", "7412345"]],
+      { ...RECORD, ...COMPOSE, ...LOGIN_FILES }
+    );
+    const { code, text } = run(["backup", "--execute"], mac);
+    expect(code).toBe(1);
+    expect(text).toContain("but their key /private/cluster/backup.key is gone");
+    expect(acts).toEqual([]);
+    expect(store.has(`${HOME}/backup.key`)).toBe(false);
+  });
+
   test("writes a password file that libpq reads, and keeps an existing key", () => {
     const key = "c".repeat(64);
     const { mac, store } = fakeMac(

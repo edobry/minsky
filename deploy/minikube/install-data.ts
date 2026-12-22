@@ -5,6 +5,7 @@ import {
   LOGINS,
   bytes,
   gib,
+  KINDS,
   dockerHas,
   inspect,
   installed,
@@ -345,6 +346,8 @@ export function backupPlan(mac: Mac, settings: Settings): Plan {
   const found = [...missingCluster];
   if (!found.length && !ready()) found.push("The database in the cluster is not running.");
   if (mac.file(COMPOSE_FILE) === undefined) found.push(`${COMPOSE_FILE} is missing.`);
+  if (mac.file(place.backupKey) === undefined && mac.read(["ls", "-A", `${place.backup}/archive`]))
+    found.push(`There are backups in ${place.backup}, but their key ${place.backupKey} is gone.`);
   return {
     obstacles: found,
     steps: [
@@ -412,7 +415,10 @@ export function handbackPlan(mac: Mac, settings: Settings, container: string): P
   const { missingCluster, inside, holdsData, replicas, ready, ask, tell } = shared(mac, settings);
   const old = oldDatabase(mac, home);
   const found = [...missingCluster];
-  if (!old) found.push("This cluster has not taken over a database.");
+  if (!old?.started)
+    found.push(
+      "No database was started in this cluster. Finish `database`, or go back with `remove`."
+    );
   else if (old.handedTo && old.handedTo !== container)
     found.push(`This cluster already handed its database to ${old.handedTo}.`);
   // Something of this name is fine if an earlier run of this command made it.
@@ -451,7 +457,7 @@ export function handbackPlan(mac: Mac, settings: Settings, container: string): P
       },
       {
         name: `Copy the database into the new volume ${container} and compare every byte`,
-        done: () => holdsData() === "no",
+        done: () => holdsData() === "no" && dockerHas(mac, "volume", container),
         run: () => {
           const created = `--label=minsky.handback=${profile}`;
           mac.act(["docker", "volume", "create", created, container]);
@@ -501,12 +507,15 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
   const { home, profile } = settings;
   const { ours, holdsData, minikube, place, node } = shared(mac, settings);
   const record = installed(mac, home);
-  const there = node() !== undefined;
+  // The volume holds the database and outlives its container, so all three count.
+  const left = KINDS.filter((kind) => dockerHas(mac, kind, profile));
+  const mine = record?.profile === profile && (node() === undefined || ours());
   const found: string[] = [];
   if (record && record.profile !== profile)
     found.push(`${home} belongs to the cluster ${record.profile}.`);
-  else if (there && !ours()) found.push(`${profile} was not created from ${home}. It stays.`);
-  else if (there && !withDatabase && holdsData() !== "no")
+  else if (left.length && !mine)
+    found.push(`The Docker ${left[0]} ${profile} was not created from ${home}. It stays.`);
+  else if (left.includes("volume") && !withDatabase && holdsData() !== "no")
     found.push(
       "The cluster holds a database, or it cannot be looked at. Hand it back first, or add --with-database to delete it."
     );
@@ -519,7 +528,6 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
       (name) => mac.read(["docker", "image", "ls", "--quiet", name]) !== ""
     );
   const old = oldDatabase(mac, home);
-  const saved = () => mac.read(["ls", "-A", `${place.backup}/archive`]);
   return {
     obstacles: found,
     steps: [
@@ -527,10 +535,7 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
       stopBackup(mac, settings),
       {
         name: `Delete the cluster ${profile} and everything in it`,
-        done: () =>
-          !(["container", "volume", "network"] as const).some((kind) =>
-            dockerHas(mac, kind, profile)
-          ),
+        done: () => !KINDS.some((kind) => dockerHas(mac, kind, profile)),
         run: () => {
           mac.act(minikube("delete"));
         },
@@ -548,7 +553,10 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
         done: () => rest().length === 0,
         run: () => {
           for (const name of rest()) mac.erase(`${home}/${name}`);
-          if (!saved()) mac.erase(home);
+          // Only an answer that says "empty" may cost a backup folder. No answer keeps it.
+          const kept = mac.read(["ls", "-A", home]);
+          const saved = mac.read(["ls", "-A", `${place.backup}/archive`]);
+          if (kept === "" || saved === "") mac.erase(home);
         },
       },
     ],

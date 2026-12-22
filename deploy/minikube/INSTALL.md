@@ -47,7 +47,7 @@ Every pod starts switched off. Only this Mac reaches the cluster, on `127.0.0.1`
 | ----- | ------------------------------------------------------------------------------ |
 | 51282 | The database, only encrypted and only with a login's own certificate           |
 | 51283 | The cluster's API. Fixed, because Docker otherwise renumbers it at every start |
-| 51284 | The Reviewer                                                                   |
+| 51284 | Reserved for the Reviewer. Nothing answers there yet                           |
 
 The cluster comes back by itself after a restart of Docker or the Mac.
 
@@ -102,6 +102,12 @@ automatic start back. It stays stopped, and it holds the state from before the m
 
 Backups and `backup.key` stay in the folder, and so does the image `minsky-backup:local`, because
 a restore needs all three.
+
+## If the cluster's container is gone
+
+Docker keeps the database in the volume `local-minsky`, also when somebody deletes the container
+of that name. `install` then refuses, because creating the container again could clear the volume.
+Restore [the backup](BACKUP.md#restore), or save the volume first if the last minutes matter.
 
 ## What this does not do
 
