@@ -10,12 +10,14 @@ import {
   FileBudgetExceeded,
   TraversalLimitExceeded,
   GAP_THRESHOLD_MS,
+  codexHistoryReport,
   collectJsonlFiles,
   createCodexHistoryPreview,
   previewClaudeCost,
   readBoundedText,
   splitLines,
   type ClaudeCostRejection,
+  type CodexHistoryReport,
   type CodexOrigin,
   type EntryKind,
   type EventUnit,
@@ -554,36 +556,31 @@ describe("Codex history preview", () => {
       };
     }
   }
-  /** The real `report()` over `count` generated events, after ingesting only their file's identity. */
-  async function reportOnSeries(count: number) {
-    const history = createCodexHistoryPreview(undefined, {
-      size: count,
-      values: () => heldSeries(count),
+  const reportOnSeries = (counts: CodexHistoryReport, count: number) =>
+    codexHistoryReport(counts, {
+      events: { size: count, values: () => heldSeries(count) },
+      owners: new Map(),
+      accounts: new Set([ACCOUNT_A]),
     });
-    await history.addFile("active", splitLines(chunksOf(`${meta(ACCOUNT_A)}\n`), 4096));
-    return history.report();
-  }
 
-  test("reports generated events as it does the same events ingested from a log", async () => {
+  test("reports generated events exactly as it does the same events ingested from a log", async () => {
     const readings = [0, 1, 2].map((i) =>
       tokenCount(new Date(SERIES_START + i * SECOND).toISOString(), 5)
     );
     const ingested = await preview([["active", [meta(ACCOUNT_A), ...readings]]]);
     expect(ingested.acceptedEvents).toBe(readings.length);
-    // Only the count of log lines read can differ.
-    const { records } = ingested;
-    expect({ ...(await reportOnSeries(readings.length)), records }).toEqual(ingested);
+    expect(reportOnSeries(ingested, readings.length)).toEqual(ingested);
   });
 
   // Parsing and holding 2M events took over a minute on a busy CI runner (mt#5775), so they
-  // are generated as report() reads them; the test above ties them to ingested events.
+  // are generated as the report reads them; the test above ties them to ingested events.
   // 2M observations: 300k did not overflow `Math.min(...values)` in Bun, 2M did.
   const LARGE_SERIES_TIMEOUT_MS = 60_000;
   test(
     "reports a very large series without overflowing the call stack",
     async () => {
       const count = 2_000_000;
-      const report = await reportOnSeries(count);
+      const report = reportOnSeries(await preview([["active", [meta(ACCOUNT_A)]]]), count);
       expect(report.series.map((s) => [s.observations, s.firstObservedAt])).toEqual([[count, T1]]);
       expect(report.series[0]?.lastObservedAt).toBe(
         new Date(SERIES_START + (count - 1) * SECOND).toISOString()

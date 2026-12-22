@@ -500,18 +500,75 @@ function coverageOf(
     }));
 }
 
-/** The held events as `report()` and `quotaRows()` read them; a `Map` of units is one. */
-export type HeldEvents = Pick<ReadonlyMap<string, EventUnit>, "size" | "values">;
+/** What ingestion counted; the report carries these through unchanged. */
+type IngestionCounts = Pick<
+  CodexHistoryReport,
+  | "files"
+  | "records"
+  | "refused"
+  | "rejected"
+  | "quarantined"
+  | "excludedOverLimit"
+  | "unknownLimitIds"
+>;
+
+/** What ingestion holds: distinct events, session owners and verified accounts. */
+interface HeldHistory {
+  readonly events: Pick<ReadonlyMap<string, EventUnit>, "size" | "values">;
+  /** A null owner marks a session that verified files attribute to several accounts. */
+  readonly owners: ReadonlyMap<string, string | null>;
+  readonly accounts: ReadonlySet<string>;
+}
+
+function* acceptedUnits({ events, owners }: HeldHistory): Generator<EventUnit> {
+  for (const unit of events.values()) {
+    if (unit.session === null || owners.get(unit.session) === unit.account) yield unit;
+  }
+}
 
 /**
- * `heldEvents` replaces the events ingested by `addFile` as what `report()` and
- * `quotaRows()` read. It exists so a test can put a series of millions through
- * the real `report()` without paying to parse and hold it; production callers
- * leave it out.
+ * The whole report as a function of what was ingested. The events are read in
+ * one pass that keeps no copy of them, since there can be millions.
  */
+export function codexHistoryReport(
+  counts: IngestionCounts,
+  history: HeldHistory
+): CodexHistoryReport {
+  const { accounts, events } = history;
+  const labels = new Map([...accounts].sort().map((a, i) => [a, `account-${i + 1}`]));
+  let accepted = 0;
+  let duplicates = 0;
+  let acrossOrigins = 0;
+  function* counted() {
+    for (const unit of acceptedUnits(history)) {
+      accepted += 1;
+      duplicates += unit.occurrences - 1;
+      if (unit.origins === BOTH_ORIGINS) acrossOrigins += 1;
+      yield unit;
+    }
+  }
+  // Drains the pass, so the counts above are final from here on.
+  const series = coverageOf(counted(), labels);
+
+  return {
+    files: { ...counts.files },
+    records: { ...counts.records },
+    refused: { ...counts.refused },
+    rejected: { ...counts.rejected },
+    quarantined: { ...counts.quarantined },
+    duplicates: { total: duplicates, acrossActiveAndArchived: acrossOrigins },
+    conflictingAccountEvents: events.size - accepted,
+    excludedOverLimit: counts.excludedOverLimit,
+    unknownLimitIds: counts.unknownLimitIds,
+    acceptedEvents: accepted,
+    distinctAccounts: accounts.size,
+    receiptTime: UNAVAILABLE,
+    series,
+  };
+}
+
 export function createCodexHistoryPreview(
-  maxDistinctEvents: number = MAX_DISTINCT_EVENTS,
-  heldEvents?: HeldEvents
+  maxDistinctEvents: number = MAX_DISTINCT_EVENTS
 ): CodexHistoryPreview {
   const files = {
     active: 0,
@@ -663,51 +720,20 @@ export function createCodexHistoryPreview(
   }
 
   // Read on each call: `addFile` can replace `events`.
-  const held = (): HeldEvents => heldEvents ?? events.held;
-
-  // All file identities have been checked before import can commit its first batch.
-  function* acceptedUnits() {
-    for (const unit of held().values()) {
-      if (unit.session === null || owners.get(unit.session) === unit.account) yield unit;
-    }
-  }
+  const held = (): HeldHistory => ({ events: events.held, owners, accounts });
 
   function report(): CodexHistoryReport {
-    const labels = new Map([...accounts].sort().map((a, i) => [a, `account-${i + 1}`]));
-    let accepted = 0;
-    let duplicates = 0;
-    let acrossOrigins = 0;
-    function* counted() {
-      for (const unit of acceptedUnits()) {
-        accepted += 1;
-        duplicates += unit.occurrences - 1;
-        if (unit.origins === BOTH_ORIGINS) acrossOrigins += 1;
-        yield unit;
-      }
-    }
-    // One pass that keeps no copy of the events; it is drained here, so the counts are final.
-    const series = coverageOf(counted(), labels);
-
-    return {
-      files: { ...files },
-      records: { ...records },
-      refused: { ...refused },
-      rejected: { ...rejected },
-      quarantined: { ...quarantined },
-      duplicates: { total: duplicates, acrossActiveAndArchived: acrossOrigins },
-      conflictingAccountEvents: held().size - accepted,
-      excludedOverLimit: events.excluded,
-      unknownLimitIds,
-      acceptedEvents: accepted,
-      distinctAccounts: accounts.size,
-      receiptTime: UNAVAILABLE,
-      series,
-    };
+    const excludedOverLimit = events.excluded;
+    return codexHistoryReport(
+      { files, records, refused, rejected, quarantined, excludedOverLimit, unknownLimitIds },
+      held()
+    );
   }
 
   function* quotaRows(): Generator<QuotaObservation> {
     if (events.excluded || records.oversized) throw new Error("partial-preview");
-    for (const unit of acceptedUnits()) {
+    // All file identities have been checked before import can commit its first batch.
+    for (const unit of acceptedUnits(held())) {
       const accountRef = unit.account;
       const sessionRef = unit.session;
       for (const {
