@@ -21,6 +21,10 @@
  *      header is printed as a note.
  *   4. Below the sidebar breakpoint every answer button starts under the title.
  *
+ * And at 390 and 1440px: each disclosure toggles, and each detail link is
+ * followed, by keyboard (Tab to it, then Enter) and by an emulated touch tap,
+ * reaching the same target both ways and in both layouts.
+ *
  * ## Usage
  *
  *   bunx vite build
@@ -277,6 +281,131 @@ async function launchChrome(binary: string) {
 }
 
 // ---------------------------------------------------------------------------
+// Keyboard and touch
+// ---------------------------------------------------------------------------
+
+const INTERACTION_WIDTHS = [390, 1440];
+
+/** Disclosure controls and detail links, by page. The first match is used. */
+const CONTROLS: Record<string, { toggles: string[]; links: string[] }> = {
+  asks: {
+    toggles: [`button[aria-label$=${JSON.stringify(`question: ${ASK_TITLES[0]}`)}]`],
+    links: ['button[aria-label^="Open ask"]'],
+  },
+  agents: {
+    toggles: ['button[aria-label$="subagents"]'],
+    links: ['main a[aria-label^="Open session"]'],
+  },
+  tasks: { toggles: [], links: ['main a[href^="/tasks/mt"]'] },
+  workstreams: {
+    toggles: ['button[aria-label$="workstream"]'],
+    links: ['main a[href="/tasks/mt%236900"]', 'main a[href="/tasks/mt%237000"]'],
+  },
+};
+
+type Method = "keyboard" | "touch";
+
+async function key(ws: WebSocket, name: "Tab" | "Enter", code: number): Promise<void> {
+  const base = { key: name, code: name, windowsVirtualKeyCode: code };
+  await cdp(ws, "Input.dispatchKeyEvent", {
+    type: "keyDown",
+    ...base,
+    ...(name === "Enter" ? { text: "\r" } : {}),
+  });
+  await cdp(ws, "Input.dispatchKeyEvent", { type: "keyUp", ...base });
+}
+
+/** Activate the control the way a person would: Tab to it and Enter, or tap it. */
+async function activate(ws: WebSocket, selector: string, method: Method): Promise<void> {
+  const target = `document.querySelector(${JSON.stringify(selector)})`;
+  if (method === "keyboard") {
+    await evaluate(ws, `String(document.activeElement?.blur())`);
+    for (let presses = 0; presses < 200; presses++) {
+      await key(ws, "Tab", 9);
+      const there = await evaluate(ws, `String(document.activeElement === ${target})`);
+      if (there === "true") {
+        await key(ws, "Enter", 13);
+        return;
+      }
+    }
+    throw new Error(`Tab never reached ${selector}`);
+  }
+  const point = JSON.parse(
+    await evaluate(
+      ws,
+      `(() => {
+        const el = ${target};
+        el.scrollIntoView({ block: "center" });
+        const r = el.getBoundingClientRect();
+        return JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+      })()`
+    )
+  ) as { x: number; y: number };
+  await cdp(ws, "Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+  await cdp(ws, "Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
+
+/** Returns where each detail link led, and throws if any control did not respond. */
+async function interact(cdpUrl: string, base: string, page: Page, width: number) {
+  const tab = await openTab({ cdpUrl, url: `${base}${page.path}`, newTabTimeoutMs: 10_000 });
+  const reached: string[] = [];
+  try {
+    await setViewport(tab.ws, { width, height: width <= PHONE_MAX ? 844 : 900 });
+    await cdp(tab.ws, "Emulation.setTouchEmulationEnabled", { enabled: true });
+    const { toggles, links } = CONTROLS[page.name] ?? { toggles: [], links: [] };
+    const waitFor = async (expression: string, what: string) => {
+      const ok = await pollUntil(tab.ws, expression, (v) => v === "true", 8_000);
+      if (!ok) throw new Error(`${page.name} at ${width}px: ${what}`);
+    };
+    const present = (selector: string) =>
+      waitFor(
+        `String(document.querySelector(${JSON.stringify(selector)}) !== null)`,
+        `no ${selector}`
+      );
+
+    for (const selector of toggles) {
+      const state = `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        return el.getAttribute("aria-expanded") ?? el.getAttribute("aria-label");
+      })()`;
+      for (const method of ["keyboard", "touch"] as const) {
+        await present(selector);
+        const before = await evaluate(tab.ws, state);
+        await activate(tab.ws, selector, method);
+        await waitFor(
+          `String(${state} !== ${JSON.stringify(before)})`,
+          `${method} did not toggle ${selector}`
+        );
+      }
+    }
+
+    for (const selector of links) {
+      const targets: string[] = [];
+      for (const method of ["keyboard", "touch"] as const) {
+        await present(selector);
+        await activate(tab.ws, selector, method);
+        await waitFor(
+          `String(location.pathname !== ${JSON.stringify(page.path)})`,
+          `${method} did not follow ${selector}`
+        );
+        targets.push(await evaluate(tab.ws, "location.pathname"));
+        await evaluate(tab.ws, "String(history.back())");
+        await waitFor(`String(location.pathname === ${JSON.stringify(page.path)})`, "no way back");
+      }
+      if (targets[0] !== targets[1]) {
+        throw new Error(
+          `${page.name} at ${width}px: keyboard and touch led to ${targets.join(", ")}`
+        );
+      }
+      reached.push(targets[0] as string);
+    }
+    return { toggles: toggles.length, reached };
+  } finally {
+    await tab.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Measurement
 // ---------------------------------------------------------------------------
 
@@ -350,7 +479,6 @@ function measureExpression(titles: string[]): string {
       offenders: [...main.querySelectorAll("*")]
         .filter(pastRight)
         .filter((e) => ![...e.children].some(pastRight))
-        .slice(0, 4)
         .map((e) => ({
           inList: e.closest('[class*="container-type"]') !== null,
           name: e.tagName.toLowerCase() + " " + JSON.stringify((e.textContent || "").slice(0, 40)),
@@ -418,7 +546,10 @@ function failuresFor(page: Page, width: number, m: Measurement): string[] {
   if (width <= PHONE_MAX && m.buttonsAboveTitle.length > 0) {
     out.push(`${at}: answer buttons beside or above the title: ${m.buttonsAboveTitle.join(", ")}`);
   }
-  const stray = m.offenders.filter((o) => o.inList).map((o) => o.name);
+  const stray = m.offenders
+    .filter((o) => o.inList)
+    .map((o) => o.name)
+    .slice(0, 4);
   if (stray.length > 0) out.push(`${at}: a list row runs off the page: ${stray.join(", ")}`);
   if (m.standingChipLines > 1) out.push(`${at}: standing count breaks across lines`);
   return out;
@@ -456,13 +587,34 @@ try {
       failures.push(...failuresFor(page, width, m));
       // Page headers and control bars are outside the lists this checks, so
       // they are reported without failing the run.
-      const outside = m.offenders.filter((o) => !o.inList).map((o) => o.name);
+      const outside = m.offenders
+        .filter((o) => !o.inList)
+        .map((o) => o.name)
+        .slice(0, 4);
       if (m.overflowX > 1 && outside.length > 0) {
         process.stdout.write(
           `  note: page scrolls sideways by ${m.overflowX}px, outside the list: ${outside.join(", ")}\n`
         );
       }
     });
+  }
+  for (const page of PAGES) {
+    const seen: string[] = [];
+    for (const width of INTERACTION_WIDTHS) {
+      try {
+        const { toggles, reached } = await interact(browser.cdpUrl, base, page, width);
+        seen.push(reached.join(" "));
+        process.stdout.write(
+          `${page.name.padEnd(12)}${String(width).padStart(5)}px  keyboard and touch: ` +
+            `${toggles} disclosure(s) toggled, links led to ${reached.join(" ")}\n`
+        );
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : String(error));
+      }
+    }
+    if (seen.length === INTERACTION_WIDTHS.length && new Set(seen).size > 1) {
+      failures.push(`${page.name}: the two layouts link to different places: ${seen.join(" | ")}`);
+    }
   }
 } finally {
   await browser.stop();
