@@ -98,13 +98,15 @@ export type McpEventKind = "process_start" | "disconnect" | "reconnect" | "trans
  *
  * Harness-side (i.e. Claude Code closed the pipe):
  * - `stdin_close`: stdio transport — stdin pipe closed without a server-initiated cause.
- * - `idle_timeout`: HTTP session reaped by the idle-timeout reaper.
  *
  * Server-initiated (the server caused its own teardown — these are excluded
  * from escalation since they reflect by-design behavior):
  * - `staleness_exit`: mt#1315 staleness detector triggered `process.exit(0)`.
  * - `signal_sigterm` / `signal_sigint` / `signal_sighup`: process received the named signal.
  * - `server_close`: `server.close()` was called directly (normal shutdown).
+ * - `idle_timeout`: one HTTP session closed by the idle-timeout reaper. A session with a
+ *   request in progress is never idle, so this never ends a running call (mt#5879). The
+ *   process keeps running and keeps recording.
  *
  * Proxy-observed (mt#2830): recorded by the stdio respawn proxy
  * (`src/mcp/stdio-proxy/proxy.ts`), which is a SEPARATE process from the
@@ -815,7 +817,15 @@ export class DisconnectTracker {
     if (this.isEscalationEligible(event)) {
       this.eligibleSessionDisconnects++;
     }
-    if (cause !== "stdin_close" && cause !== "transport_error" && cause !== "unknown") {
+    // `idle_timeout` is server-initiated too, but it ends one HTTP session and not the
+    // process: setting the flag for it would silence every later disconnect and
+    // tool-call count in a long-running daemon (mt#5879).
+    if (
+      cause !== "stdin_close" &&
+      cause !== "transport_error" &&
+      cause !== "unknown" &&
+      cause !== "idle_timeout"
+    ) {
       // Server-initiated cause was just recorded — suppress any subsequent
       // SDK-driven `stdin_close` event from the stdio teardown that follows.
       this.cleanShutdownInitiated = true;

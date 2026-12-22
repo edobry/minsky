@@ -94,6 +94,11 @@ its calibration log, not something to assert here. What prose buys in the meanti
 shape — the point is to recognize the sentence as it is being written, which is the moment the
 tool call would not have helped anyway.
 
+### What the two outcomes cost
+
+A probe takes about 30 seconds. A wrong deferral takes 5 to 30 minutes of the principal's
+attention plus a re-engagement cycle.
+
 ## Probe before self-improvising (mt#3154)
 
 **The failure this prevents:** a reviewer outage. A source-cutover left
@@ -263,6 +268,14 @@ why the guard added here reads the event ledger instead. It is ADVISORY: denying
 _prevention_ side of the substrate RFC's Open question 4 (Notion `367937f0`, Draft), which is queued for
 principal discussion and should not be settled as a side effect of adding a probe.
 
+### Measured coverage of the event ledger, and two more presence misreads
+
+Over about 2.5 months the ledger held 1480 TODO to PLANNING and 1372 PLANNING to READY rows,
+against 36 READY to IN-PROGRESS rows for 1194 `session.started` rows. That is why
+`session.started` is the row to read. The transcript mtime check cannot separate a stale id
+stamped by a live caller from a dead sibling (mem#952), and a claim can carry another
+conversation's id for your own read (mem#1231).
+
 ## Plain-language first in chat reports (mt#2801)
 
 **The failure this prevents:** gate output that led with a four-part
@@ -278,6 +291,9 @@ decision escalations); this bullet covers report-shaped output.
 
 The cadence is grounded in two observed interrupts (at 24 and 28 minutes of silence) — it yields
 at least two heartbeats before either interrupt point.
+
+The heartbeat applies at executive altitude too because a heartbeat is a scroll line the
+operator can glance at mid-stream, not a notification saved for a final report.
 
 This is the discipline layer of a two-layer fix; the detection layer is
 `silent-stretch-detector.ts` (`.minsky/hooks/`, ADR-028 `GUARD_REGISTRY`) — a calibration-first

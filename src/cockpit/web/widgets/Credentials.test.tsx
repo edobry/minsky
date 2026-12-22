@@ -7,6 +7,7 @@
  *
  * Run via: bun run test:components
  */
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, within, cleanup } from "@testing-library/react";
@@ -105,6 +106,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   globalThis.fetch = originalFetch;
 });
 
@@ -672,6 +674,8 @@ describe("Credentials widget — Add interaction rendering (mt#5032)", () => {
     // SC5: a flicker fix must not make the confirmation vanish faster. The old
     // code reset the mutation 3 s after success, wiping the only record of what
     // happened while the reader was still looking at it.
+    startFakeClock();
+    const user = userEvent.setup({ advanceTimers: passTime });
     globalThis.fetch = mock((url: string, init?: RequestInit) => {
       const pathname = typeof url === "string" ? new URL(url, "http://localhost").pathname : "";
       if (pathname === "/api/credentials/providers") {
@@ -707,28 +711,14 @@ describe("Credentials widget — Add interaction rendering (mt#5032)", () => {
     await waitFor(() => expect(screen.queryByText("Loading...")).toBeNull());
 
     const tokenInput = await screen.findByLabelText("Paste credential token");
-    await userEvent.type(tokenInput, "some-token");
-    await userEvent.click(screen.getByLabelText("Validate and save token"));
+    await user.type(tokenInput, "some-token");
+    await user.click(screen.getByLabelText("Validate and save token"));
     await waitFor(() => expect(screen.getByText(/persisted-verdict/)).toBeDefined());
 
-    // Past the 3 s the old timer used. REAL time, deliberately — and a reviewer
-    // asked for fake timers here (PR #3677), so the reason is measured rather
-    // than asserted.
-    //
-    // bun does support them. But `advanceTimersByTime` only fires timers
-    // scheduled AFTER `useFakeTimers()`, verified directly:
-    //
-    //   setTimeout(fn, 3000);            // real clock
-    //   jest.useFakeTimers();
-    //   jest.advanceTimersByTime(5000);  // fn does NOT fire
-    //
-    // The component schedules its reset during the click, and installing the
-    // fake clock before that breaks the `waitFor` polling the setup needs. So a
-    // fake-timer version would pass whether or not the timer existed — a test
-    // that cannot fail, which is the thing this suite is most careful about.
-    // 3.3 s once is the price of an assertion that can actually fail.
-    await new Promise((r) => setTimeout(r, 3300));
+    // Past the 3 s the old timer used. The clock is fake since before the click, so it also drives
+    // a timer that the click starts.
+    await passTime(3300);
     expect(screen.getByText(/persisted-verdict/)).toBeDefined();
     expect(screen.getByText(/Stored at/)).toBeDefined();
-  }, 15000);
+  });
 });

@@ -445,10 +445,15 @@ of 289 events `unknown` (81%), of which **183 were reconnects**; over disconnect
 was 56 of 86 (65%). `byCause` now filters like `byRole` and agrees with these recipes; reconnects
 now record the tautological cause `reconnect`.
 
+**An idle close is now named: `idle_timeout` (mt#5879).** Before it, the reaper's closes were
+recorded as `unknown` and counted toward escalation, and it could close a connection under a
+running call. A session with a request in progress is no longer idle. Records written before that
+fix cannot be told apart, including the ~60s runs below.
+
 **Of the disconnects that remain `unknown`, most are HTTP sessions closing normally.**
 `src/mcp/server.ts` wires every per-session HTTP `Server` with `"unknown"` as its default cause, because
 the transport close event does not distinguish client-initiated from server-initiated closes at
-the protocol level. That is a property of the protocol, not a gap in this taxonomy — adding cause
+the protocol level. The idle reaper is the one server close that names itself. That is a property of the protocol, not a gap in this taxonomy — adding cause
 markers cannot reduce it. Treat a large `unknown` share as expected for HTTP and interrogate it
 only when the DISCONNECT COUNT itself moves.
 

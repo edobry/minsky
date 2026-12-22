@@ -40,6 +40,7 @@ function makeFakeFetch(queue: Array<(() => Response) | Error>) {
 }
 
 const CONTENT_TYPE_JSON = "application/json";
+const PROGRESS_METHOD = "notifications/progress";
 const ECONNREFUSED_MESSAGE = "connect ECONNREFUSED";
 
 function jsonResponse(body: unknown, opts: { status?: number; sessionId?: string } = {}): Response {
@@ -117,7 +118,7 @@ describe("DaemonClient.send — happy path", () => {
       () =>
         sseResponse(
           [
-            JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: {} }),
+            JSON.stringify({ jsonrpc: "2.0", method: PROGRESS_METHOD, params: {} }),
             JSON.stringify({ jsonrpc: "2.0", id: 2, result: { ok: true } }),
           ],
           { sessionId: "sess-1" }
@@ -128,7 +129,7 @@ describe("DaemonClient.send — happy path", () => {
     const result = await client.send(TOOL_CALL);
 
     expect(result).toHaveLength(2);
-    expect(result[0]?.method).toBe("notifications/progress");
+    expect(result[0]?.method).toBe(PROGRESS_METHOD);
     expect(result[1]?.result).toEqual({ ok: true });
   });
 });
@@ -673,5 +674,37 @@ describe("severed in-flight request (mt#4828)", () => {
     );
     expect(summary).toContain("restarted more slowly");
     expect(summary).not.toContain("it is down or was never started");
+  });
+});
+
+describe("DaemonClient.send — a stream that ends with no reply (mt#5879)", () => {
+  const PROGRESS = JSON.stringify({
+    jsonrpc: "2.0",
+    method: PROGRESS_METHOD,
+    params: { progressToken: 1, progress: 1 },
+  });
+
+  test.each([
+    ["an empty body", [] as string[]],
+    ["only progress", [PROGRESS]],
+  ])("fails a request on %s, without repeating it", async (_name, events) => {
+    const { fetchImpl, calls } = makeFakeFetch([() => sseResponse(events)]);
+    const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
+
+    const err = await client.send(TOOL_CALL).then(
+      () => null,
+      (e: unknown) => e
+    );
+
+    expect(err).toBeInstanceOf(DaemonRequestError);
+    expect((err as DaemonRequestError).kind).toBe("connection-lost");
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a notification expects no reply", async () => {
+    const { fetchImpl } = makeFakeFetch([() => new Response(null, { status: 202 })]);
+    const client = new DaemonClient({ url: "http://d/mcp", authToken: null, fetchImpl });
+
+    expect(await client.send({ jsonrpc: "2.0", method: "notifications/initialized" })).toEqual([]);
   });
 });
