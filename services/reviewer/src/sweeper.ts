@@ -15,15 +15,27 @@
  * step, so it can construct the same arguments runReview would receive from
  * the webhook handler.
  *
- * Concurrency is capped at SWEEP_CONCURRENCY simultaneous runReview calls
- * (1 post-mt#1969; was 3 pre-mt#1969 — see the SWEEP_CONCURRENCY constant
- * for rationale). Originally chosen to avoid OOM under large PR backlogs;
- * mt#1969 reduced to 1 to eliminate the per-key throughput contention class
- * that contributed to the mt#1963 triple-toolloop-timeout.
+ * ## All missing reviews start together (mt#5912)
  *
- * retriggeredCount = number of PRs for which runReview was successfully
- * scheduled (detached, catch-logged). Since we don't await, all missing PRs
- * are counted.
+ * From mt#1969 to mt#5912 a sweep ran its reviews one after the other. After a restart that made
+ * every waiting pull request wait for all the reviews before it. The reason was three reviews that
+ * ran at once and all reached the 120-second limit on one OpenAI call. For each provider:
+ *
+ *   - OpenAI, API key: the limit is still 120 seconds per call, but a call that reaches it is now
+ *     repeated once (mt#1969 added that as well). Webhook reviews were never limited, and over
+ *     about 9,000 reviews 133 of 134 such timeouts recovered. mt#4996 found single calls that hang
+ *     rather than calls that slow each other down, and declined a limit on reviews that run at once.
+ *   - OpenAI, ChatGPT plan: the same calls and the same repeat. 19 reviews ran at once on
+ *     2026-12-16 without an error (mt#5254).
+ *   - Claude plan: no limit per call. One run may take 30 minutes. These reviews are not queued
+ *     either (mt#5903).
+ *   - Anthropic and Google, API key: 120 seconds for the single call. Not measured with several
+ *     at once. Webhook reviews and the recovery at boot have never limited them.
+ *
+ * So nothing remains of the rule. What limits a review is the time limit on its own calls.
+ *
+ * A sweep ends when its reviews have started, not when they have finished, so a long review does
+ * not hold up the next sweep.
  *
  * ## Schedule wiring: in-process setInterval
  *
@@ -103,6 +115,8 @@ import { decideRouting, extractTierFromPRBody } from "./tier-routing";
 import type { Octokit } from "@octokit/rest";
 import type { ReviewerDb } from "./db/client";
 import { pruneStaleMarkers, listActiveMarkersForPRs, markerKey } from "./inflight-marker";
+import { readPullRequestSnapshot, recoverySkipReason } from "./boot-recovery";
+import { withTimeout } from "./with-timeout";
 import {
   listOpenCircuitsForPRs,
   markCircuitAlerted,
@@ -231,13 +245,9 @@ export interface SweepResult {
   prsScanned: number;
   /** PRs detected as missing a review. */
   missing: MissingReviewPR[];
-  /**
-   * Number of PRs for which runReview was successfully scheduled.
-   * Since runReview calls are detached (not awaited in the main sweep loop),
-   * this equals missing.length whenever retrigger scheduling itself does not
-   * throw (which it never does — the only throws are inside runReview and are
-   * catch-logged inside retriggerViaRunReview).
-   */
+  /** Missing reviews that another Reviewer process is running. */
+  blocked: MissingReviewPR[];
+  /** Number of reviews this sweep started. They run on after the sweep has ended. */
   retriggeredCount: number;
 }
 
@@ -373,7 +383,7 @@ const MISSING_DOMAIN_DEP_KEYS = [
 /**
  * Retrigger a review for a missed PR by calling runReview directly.
  *
- * Uses a synthesized delivery ID ("sweeper-{timestamp}") in the log since
+ * Uses a synthesized delivery ID ("sweeper-{timestamp}-{pr}") in the log since
  * there is no real GitHub delivery ID for sweeper-initiated reviews.
  *
  * Errors from runReview are logged as warnings but do not propagate — the
@@ -392,9 +402,8 @@ const MISSING_DOMAIN_DEP_KEYS = [
  * `extractTierFromPRBody` over `resolveTier`. That decision is about the SCAN
  * phase, which touches every open PR and would pay 1-3s per PR for an MCP
  * round-trip. This is the REVIEW phase for a single PR the scan already
- * selected — bounded by `SWEEP_CONCURRENCY` (1) and by how many reviews are
- * actually missing (typically 0-2), against a review that itself runs for
- * minutes. The two answer different questions and have different budgets.
+ * selected — bounded by how many reviews are actually missing (typically 0-2),
+ * against a review that itself runs for minutes. The two answer different questions and have different budgets.
  */
 export async function retriggerViaRunReview(
   config: ReviewerConfig,
@@ -405,7 +414,7 @@ export async function retriggerViaRunReview(
   db?: ReviewerDb,
   reviewDomainDeps?: ReviewDomainDeps
 ): Promise<void> {
-  const deliveryId = `sweeper-${Date.now()}`;
+  const deliveryId = `sweeper-${Date.now()}-${pr.number}`;
   log.info("sweeper.retrigger_start", {
     event: "sweeper.retrigger_start",
     deliveryId,
@@ -577,40 +586,6 @@ export async function buildSweeperDeps(
 }
 
 /**
- * Run a single sweep cycle.
- *
- * 1. Lists all open PRs.
- * 2. For each PR, checks whether minsky-reviewer[bot] has a non-dismissed
- *    review at HEAD SHA. Skips PRs whose tier routes to skip (Tier 1 or
- *    Tier 2 when tier2Enabled=false).
- * 3. For each missing PR, calls runReview directly (in-process, detached).
- *    Concurrency is capped at SWEEP_CONCURRENCY (1 post-mt#1969;
- *    was 3 pre-mt#1969 — see SWEEP_CONCURRENCY constant for rationale).
- * 4. Returns a SweepResult with cycle metrics.
- *
- * NOTE: This sweeper deliberately uses extractTierFromPRBody (body-only) instead
- * of resolveTier (MCP-aware). MCP lookups would add 1-3s per PR, ballooning
- * sweep duration on repos with many open PRs. The webhook handler is the
- * authoritative tier-resolution path; the sweeper is a body-marker safety net.
- * PRs without body markers default to Tier 2 routing here, which may be
- * skipped if tier2Enabled=false. If you need MCP-fail-closed parity, ensure
- * PR templates always include the tier marker.
- *
- * @param depsOverride Optional dependency override for tests. When provided,
- *   skips the createOctokit + getAppIdentity calls entirely.
- */
-// mt#1969: sweeper-initiated retriggers run SEQUENTIALLY (concurrency=1).
-// mt#1963 Layer 3 found that 3 concurrent retriggers all timed out on the
-// 120s openai.chat.completions.create.toolloop cap — including a TINY PR
-// (2 files, 8+10 lines). Diff size was not the cause; provider-side
-// slowness OR per-key throughput contention was. Sequential retrigger
-// removes the contention class and lets retries (mt#1969, providers.ts)
-// recover individual hung calls without amplifying upstream load. The
-// webhook-initiated path is unaffected — it processes 1 review per webhook
-// arrival.
-const SWEEP_CONCURRENCY = 1;
-
-/**
  * Boot-time warning threshold for the sweeper cadence (mt#1898 PR #1154 R1).
  *
  * When `SWEEPER_INTERVAL_MS` resolves to less than this value, `startSweeper`
@@ -627,6 +602,33 @@ const SWEEP_CONCURRENCY = 1;
  */
 const SWEEPER_LOW_INTERVAL_WARN_THRESHOLD_MS = 300_000;
 
+/**
+ * How often a sweep looks again at heads that another process is reviewing. One query each time.
+ * Short, because after a restart these are the pull requests that have waited longest.
+ */
+const BLOCKED_RECHECK_MS = 15_000;
+
+/**
+ * Run a single sweep cycle.
+ *
+ * 1. Lists all open PRs.
+ * 2. For each PR, checks whether minsky-reviewer[bot] has a non-dismissed
+ *    review at HEAD SHA. Skips PRs whose tier routes to skip (Tier 1 or
+ *    Tier 2 when tier2Enabled=false).
+ * 3. Starts runReview for every missing PR at once (in-process, detached).
+ * 4. Returns a SweepResult with cycle metrics.
+ *
+ * NOTE: This sweeper deliberately uses extractTierFromPRBody (body-only) instead
+ * of resolveTier (MCP-aware). MCP lookups would add 1-3s per PR, ballooning
+ * sweep duration on repos with many open PRs. The webhook handler is the
+ * authoritative tier-resolution path; the sweeper is a body-marker safety net.
+ * PRs without body markers default to Tier 2 routing here, which may be
+ * skipped if tier2Enabled=false. If you need MCP-fail-closed parity, ensure
+ * PR templates always include the tier marker.
+ *
+ * @param depsOverride Optional dependency override for tests. When provided,
+ *   skips the createOctokit + getAppIdentity calls entirely.
+ */
 export async function runSweep(
   config: ReviewerConfig,
   sweeperConfig: SweeperConfig,
@@ -636,9 +638,7 @@ export async function runSweep(
   const startedAt = new Date().toISOString();
 
   const deps = depsOverride ?? (await buildSweeperDeps(config));
-  const { octokit, botLogin, runReviewFn, db, askEmitter, alertSink, reviewDomainDeps } = deps;
-  const listOpenCircuitsFn = deps.listOpenCircuitsFn ?? listOpenCircuitsForPRs;
-  const markCircuitAlertedFn = deps.markCircuitAlertedFn ?? markCircuitAlerted;
+  const { octokit, botLogin, db } = deps;
 
   // mt#4759: resolve the repo TARGET SET rather than a single pair. An
   // explicit SWEEPER_REPO_OWNER/SWEEPER_REPO_NAME override (either set)
@@ -691,10 +691,7 @@ export async function runSweep(
   }
 
   // 1. For each target repo, list open PRs and detect missing reviews,
-  // respecting tier routing. Repos are swept SEQUENTIALLY (not in parallel)
-  // to preserve the mt#1969 sequential-retrigger invariant below — running
-  // multiple repos' cycles concurrently would reintroduce the same
-  // concurrent-retrigger contention that invariant exists to avoid.
+  // respecting tier routing.
   let prsScanned = 0;
   const missing: MissingReviewPR[] = [];
   const approvalSweeps: Promise<void>[] = [];
@@ -772,10 +769,39 @@ export async function runSweep(
     }
   }
 
-  // 2b. Filter out PRs whose inflight marker is fresh (mt#1907).
-  // A fresh marker means runReview is currently in flight from a webhook —
-  // retriggering would produce a duplicate review. Skip them; they'll be
-  // cleaned up by the next sweep cycle after the webhook completes.
+  const started = await startMissingReviews(config, deps, missing, work);
+
+  await Promise.all(approvalSweeps);
+  const result: SweepResult = { startedAt, prsScanned, ...started };
+
+  log.info("sweeper.cycle_end", {
+    event: "sweeper.cycle_end",
+    ...result,
+    missingCount: result.missing.length,
+  });
+
+  return result;
+}
+
+/**
+ * Start the review of every given head that nobody is reviewing, all at once.
+ *
+ * Resolves when the reviews have started. `blocked` are the heads that another process is
+ * reviewing; asking again later is how they are picked up if that process ends without a result.
+ */
+async function startMissingReviews(
+  config: ReviewerConfig,
+  deps: SweeperDeps,
+  missing: MissingReviewPR[],
+  work?: ReviewDrain
+): Promise<Pick<SweepResult, "missing" | "blocked" | "retriggeredCount">> {
+  const { octokit, botLogin, runReviewFn, db, askEmitter, alertSink, reviewDomainDeps } = deps;
+  const listOpenCircuitsFn = deps.listOpenCircuitsFn ?? listOpenCircuitsForPRs;
+  const markCircuitAlertedFn = deps.markCircuitAlertedFn ?? markCircuitAlerted;
+  const blocked: MissingReviewPR[] = [];
+
+  // 2b. Leave out the heads that are being reviewed (mt#1907). A second review would only repeat
+  // the first. If that review fails, a later sweep finds the head again.
   let filteredMissing = missing;
   if (db !== undefined && missing.length > 0) {
     try {
@@ -800,7 +826,9 @@ export async function runSweep(
             acquired_by: marker.acquiredBy,
             delivery_id: marker.deliveryId,
             expires_at: marker.expiresAt.toISOString(),
+            held_here: marker.heldHere,
           });
+          if (!marker.heldHere) blocked.push(m);
           return false;
         }
         return true;
@@ -945,40 +973,68 @@ export async function runSweep(
     });
   }
 
-  // 3. Retrigger missing reviews via in-process runReview, capped at SWEEP_CONCURRENCY.
-  let retriggeredCount = 0;
-  for (let i = 0; i < filteredMissing.length; i += SWEEP_CONCURRENCY) {
-    // A scan can outlast admission. Finish the current batch, then leave
-    // remaining PRs for the next process.
-    if (work?.closed) break;
-    const batch = filteredMissing.slice(i, i + SWEEP_CONCURRENCY);
-    // Schedule each in the batch. retriggerViaRunReview never throws (it
-    // catch-logs internally), so we can safely await all in parallel.
-    await Promise.all(
-      batch.map((pr) => {
-        const dispatch = () =>
-          retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps);
-        return work ? work.review(dispatch) : dispatch();
-      })
-    );
-    retriggeredCount += batch.length;
-  }
+  // 3. Start the rest, each after a last look at its pull request. The list of missing reviews is
+  // some seconds old by now, and a review that finished meanwhile has also removed its marker.
+  const starts = await Promise.all(
+    filteredMissing.map(async (pr) => {
+      const settled = await whySettled(octokit, botLogin, config.githubTimeoutMs, pr);
+      if (settled !== null) {
+        log.info("sweeper.skipped_settled", {
+          event: "sweeper.skipped_settled",
+          pr: pr.number,
+          headSha: pr.headSha,
+          reason: settled,
+        });
+        return false;
+      }
+      // The scan can outlast admission. What is left goes to the next process.
+      if (work?.closed) return false;
 
-  await Promise.all(approvalSweeps);
-  const result: SweepResult = {
-    startedAt,
-    prsScanned,
+      const dispatch = () =>
+        retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps);
+      // Not awaited. It reports its own errors and never throws.
+      void (work ? work.review(dispatch) : dispatch());
+      return true;
+    })
+  );
+
+  return {
     missing: filteredMissing,
-    retriggeredCount,
+    blocked,
+    retriggeredCount: starts.filter(Boolean).length,
   };
+}
 
-  log.info("sweeper.cycle_end", {
-    event: "sweeper.cycle_end",
-    ...result,
-    missingCount: filteredMissing.length,
-  });
-
-  return result;
+/**
+ * Why a head that was missing a review needs none any more, or null when it still does. A failed
+ * lookup is null too: one review too many is better than none.
+ */
+async function whySettled(
+  octokit: Octokit,
+  botLogin: string,
+  timeoutMs: number,
+  pr: MissingReviewPR
+): Promise<string | null> {
+  const target = {
+    owner: pr.owner,
+    repo: pr.repo,
+    prNumber: pr.number,
+    headSha: pr.headSha,
+    prAuthorLogin: pr.authorLogin,
+  };
+  try {
+    const snapshot = await withTimeout("sweeper.lookup", timeoutMs, (signal) =>
+      readPullRequestSnapshot(octokit, botLogin, target, signal)
+    );
+    return recoverySkipReason(target, new Date(0), snapshot);
+  } catch (err: unknown) {
+    log.warn("sweeper.lookup_failed_proceeding", {
+      event: "sweeper.lookup_failed_proceeding",
+      pr: pr.number,
+      error: getLoggableErrorSummary(err),
+    });
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,7 +1087,8 @@ export function startSweeper(
   // Octokit/App-identity network calls). Lets tests exercise the boot
   // catch-up behavior hermetically, mirroring runSweep's depsOverride.
   depsOverride?: SweeperDeps,
-  work?: ReviewDrain
+  work?: ReviewDrain,
+  blockedRecheckMs: number = BLOCKED_RECHECK_MS
 ): ReturnType<typeof setInterval> | null {
   if (!sweeperConfig.enabled) {
     log.info("sweeper.disabled", {
@@ -1119,6 +1176,46 @@ export function startSweeper(
   let cachedDeps: Promise<SweeperDeps> | null = depsOverride ? Promise.resolve(depsOverride) : null;
 
   /**
+   * Pick up the reviews of another process if it ends without finishing them. That process can be
+   * an old one that is shutting down, so waiting for the next sweep would cost up to ten minutes.
+   *
+   * While the markers cannot be read, nothing is started: that these heads were being reviewed is
+   * the last thing known about them.
+   */
+  let blockedTimer: ReturnType<typeof setTimeout> | undefined;
+  const watchBlocked = (deps: SweeperDeps, blocked: MissingReviewPR[]): void => {
+    clearTimeout(blockedTimer);
+    const { db } = deps;
+    if (blocked.length === 0 || db === undefined) return;
+    const recheck = async (): Promise<MissingReviewPR[]> => {
+      const held = await listActiveMarkersForPRs(
+        db,
+        blocked.map((m) => ({ ...m, prNumber: m.number }))
+      );
+      const isHeld = (m: MissingReviewPR) =>
+        held.has(markerKey(m.owner, m.repo, m.number, m.headSha));
+      const freed = blocked.filter((m) => !isHeld(m));
+      if (freed.length === 0) return blocked;
+      const again = await startMissingReviews(config, deps, freed, work);
+      return [...blocked.filter(isHeld), ...again.blocked];
+    };
+    blockedTimer = setTimeout(() => {
+      if (work?.closed) return;
+      recheck().then(
+        (still) => watchBlocked(deps, still),
+        (err: unknown) => {
+          log.warn("sweeper.blocked_recheck_failed", {
+            event: "sweeper.blocked_recheck_failed",
+            error: getLoggableErrorSummary(err),
+          });
+          watchBlocked(deps, blocked);
+        }
+      );
+    }, blockedRecheckMs);
+    blockedTimer.unref?.();
+  };
+
+  /**
    * Run one sweep cycle, guarded by the reentrancy flag. Shared by both the
    * boot catch-up call (mt#2660) and every periodic `setInterval` tick, so
    * the two paths cannot race each other or double-sweep.
@@ -1145,7 +1242,10 @@ export function startSweeper(
       cachedDeps = buildSweeperDeps(config, db, askEmitter, alertSink, reviewDomainDeps);
     }
     cachedDeps
-      .then((deps) => runSweep(config, sweeperConfig, deps, work))
+      .then(async (deps) => {
+        const { blocked } = await runSweep(config, sweeperConfig, deps, work);
+        watchBlocked(deps, blocked);
+      })
       .catch((err) => {
         log.error("sweeper.cycle_error", {
           event: "sweeper.cycle_error",

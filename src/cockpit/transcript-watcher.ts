@@ -22,10 +22,14 @@
  *   reuses for live render. It is NOT the correctness mechanism: ingest dedup
  *   is owned by the service's timestamp high-water-mark, so a tailer/HWM drift
  *   only affects this gate, never what lands in the DB.
- * - **Backstop boundary.** If an ingest fails after the tailer advanced its
- *   offset, those turns will not re-trigger via the watcher until the next
- *   append; the periodic sweep (mt#2321) is the recovery layer for that window,
- *   and the failure is recorded in {@link TranscriptWatcherTracker} (SC5).
+ * - **Backstop boundary.** An ingest that lost the database or was given up is
+ *   tried again after a minute. After any other failure those turns do not
+ *   re-trigger via the watcher until the next append; the periodic sweep
+ *   (mt#2321) is the recovery layer for that window, and the failure is recorded
+ *   in {@link TranscriptWatcherTracker} (SC5).
+ * - **Two ingests at a time, whatever the number of busy chats (mt#5909).** Further
+ *   files wait in order as a path only. An ingest holds a chat's text, so without
+ *   this limit the daemon's memory grew with the number of open chats.
  * - **Single-writer.** mt#1418 (advisory-lock single-writer guard) is a soft
  *   prerequisite once watcher + sweep + boot-sweep overlap; until then the
  *   per-`turn_index` upsert + HWM keep concurrent ingests benign, and a per-path
@@ -45,8 +49,14 @@ import { basename, join } from "node:path";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import {
+  classifyConnectionFailure,
+  databaseConditionSqlStateClass,
+} from "@minsky/domain/persistence/connection-failure";
 import { isSqlCapable } from "@minsky/domain/persistence/types";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
+import { TranscriptChangedDuringReadError } from "@minsky/domain/transcripts/jsonl-lines";
 import { JsonlTailer } from "@minsky/domain/transcripts/jsonl-tailer";
 
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
@@ -54,6 +64,36 @@ import { createEpochKeyedCache } from "./shared-persistence";
 
 const JSONL_EXT = ".jsonl";
 const DEFAULT_DEBOUNCE_MS = 400;
+
+/**
+ * How many files are ingested at once, across all chats (mt#5909).
+ *
+ * An ingest reads the stored transcript back from the database to extract its turns,
+ * so its cost is the size of the chat, not of the append. The work between two database
+ * answers runs on one thread anyway; a second place only fills the first one's waits,
+ * and lets short chats pass a long one.
+ */
+const DEFAULT_MAX_CONCURRENT_INGESTS = 2;
+
+/**
+ * Wait before a file is tried again (mt#5909).
+ *
+ * The shared pool is recycled no sooner than 60 s after its last recycle, so an earlier
+ * attempt would meet the same pool.
+ */
+const RETRY_DELAY_MS = 60_000;
+
+/**
+ * An ingest that will work later: the database failed, or the file was replaced during the
+ * read. Already counted and logged where it happened. It carries nothing of the chat, so
+ * waiting for the next attempt costs a path and no text.
+ */
+export class RetryIngestLaterError extends Error {
+  constructor() {
+    super("the ingest is to be tried again later");
+    this.name = "RetryIngestLaterError";
+  }
+}
 
 /**
  * Wall-clock bound on one ingest (mt#4492).
@@ -97,7 +137,8 @@ const DEFAULT_DEBOUNCE_MS = 400;
  * checkout timeout at all — when `max` connections are busy, queries queue with
  * no bound (mt#4473), which is also why a boot storm reaches tens of seconds.
  *
- * COST OF FIRING. One abandoned ingest for one path, retried on the next event.
+ * COST OF FIRING. One abandoned ingest for one path, retried after a minute or on
+ * the next event, whichever is first.
  * Freshness only — completeness is the sweep's guarantee, per ADR-017.
  */
 const DEFAULT_INGEST_TIMEOUT_MS = 300_000;
@@ -167,9 +208,14 @@ export interface TranscriptWatcherDeps {
   /**
    * Override the per-file ingest (tests). Default ingests via
    * SingleFileTranscriptSource + AgentTranscriptIngestService and records
-   * tracker counters. Returns the number of new turn lines ingested.
+   * tracker counters. Returns the number of new turn lines ingested. Rejects with
+   * {@link RetryIngestLaterError} to be called again later.
    */
   ingestFile?: (jsonlPath: string) => Promise<number>;
+  /** Files ingested at once. Defaults to {@link DEFAULT_MAX_CONCURRENT_INGESTS}. */
+  maxConcurrentIngests?: number;
+  /** Test seam: runs `run` once after `ms`; returns a function that cancels it. */
+  startTimer?: (run: () => Promise<void>, ms: number) => () => void;
   /** Wall-clock bound on one ingest. Defaults to {@link DEFAULT_INGEST_TIMEOUT_MS}. */
   ingestTimeoutMs?: number;
   /**
@@ -197,6 +243,15 @@ export class TranscriptWatcher {
   private readonly getDb: DbGetter;
   private readonly ingestFileImpl: (jsonlPath: string) => Promise<number>;
   private readonly inFlight = new Set<string>();
+  /** Paths in {@link inFlight} that changed again since their new bytes were last read. */
+  private readonly changedAgain = new Set<string>();
+  private readonly maxConcurrentIngests: number;
+  private runningIngests = 0;
+  /** Files waiting for one of the {@link maxConcurrentIngests} places, oldest first. */
+  private readonly waitingForPlace: Array<() => void> = [];
+  private readonly startTimer: (run: () => Promise<void>, ms: number) => () => void;
+  /** Files due for another attempt, with the functions that cancel it. */
+  private readonly retries = new Map<string, () => void>();
   private readonly ingestTimeoutMs: number;
   private readonly timeoutSignal: ((ms: number) => Promise<{ timedOut: true }>) | undefined;
   private readonly now: () => number;
@@ -236,6 +291,8 @@ export class TranscriptWatcher {
     this.ingestFileImpl = deps.ingestFile ?? ((p) => this.defaultIngestFile(p));
     this.ingestTimeoutMs = deps.ingestTimeoutMs ?? DEFAULT_INGEST_TIMEOUT_MS;
     this.timeoutSignal = deps.timeoutSignal;
+    this.maxConcurrentIngests = deps.maxConcurrentIngests ?? DEFAULT_MAX_CONCURRENT_INGESTS;
+    this.startTimer = deps.startTimer ?? startUnrefTimer;
     this.now = deps.now ?? (() => Date.now());
     this.resolveDbCached = createEpochKeyedCache(
       () => this.getDb(),
@@ -280,9 +337,10 @@ export class TranscriptWatcher {
   }
 
   /**
-   * Process one changed JSONL path: drop vanished files, gate on the tailer
-   * (skip when there is no new complete content), then ingest. Per-path
-   * in-flight guard serializes overlapping runs.
+   * Process one changed JSONL path: drop vanished files, wait for a place, gate on
+   * the tailer (skip when there is no new complete content), then ingest. Per-path
+   * in-flight guard serializes overlapping runs; a file that changed during its
+   * ingest goes to the end of the queue and runs again.
    */
   async processFile(jsonlPath: string): Promise<void> {
     const sessionId = sessionIdFromPath(jsonlPath);
@@ -297,20 +355,36 @@ export class TranscriptWatcher {
       // own liveness view, which is why four hours of a stuck ingest read
       // exactly like an idle watcher on /api/health.
       this.tracker.recordSessionEvent(sessionId, isSubagentPath(jsonlPath));
+      this.changedAgain.add(jsonlPath);
       return;
     }
     this.inFlight.add(jsonlPath);
     try {
-      if (!(await fileExists(jsonlPath))) {
-        this.tracker.removeSession(sessionId);
-        this.tailer.forget(jsonlPath);
-        this.tracker.setFilesWatched(this.tracker.trackedSessionCount);
-        return;
-      }
+      do {
+        this.changedAgain.delete(jsonlPath);
+        await this.processOnce(jsonlPath, sessionId);
+      } while (this.changedAgain.has(jsonlPath));
+    } finally {
+      this.changedAgain.delete(jsonlPath);
+      this.inFlight.delete(jsonlPath);
+    }
+  }
 
-      this.tracker.recordSessionEvent(sessionId, isSubagentPath(jsonlPath));
+  private async processOnce(jsonlPath: string, sessionId: string): Promise<void> {
+    if (!(await fileExists(jsonlPath))) {
+      this.tracker.removeSession(sessionId);
+      this.tailer.forget(jsonlPath);
       this.tracker.setFilesWatched(this.tracker.trackedSessionCount);
+      return;
+    }
 
+    this.tracker.recordSessionEvent(sessionId, isSubagentPath(jsonlPath));
+    this.tracker.setFilesWatched(this.tracker.trackedSessionCount);
+
+    this.tracker.recordIngestWaiting(jsonlPath);
+    await this.takePlace();
+    try {
+      this.tracker.recordIngestNoLongerWaiting(jsonlPath);
       // Backoff (mt#4492). The stamp above has already landed, so a paused
       // watcher still reports the conversation as active — it is the INGEST
       // that is deferred, and `ingestPausedUntil` on /api/health says so out
@@ -320,22 +394,15 @@ export class TranscriptWatcher {
       // tailer offset, so gating first would burn offsets for content we have
       // no intention of ingesting, handing the sweep work the watcher could
       // still have done itself once the pause lifts.
-      if (this.isIngestPaused()) return;
-
-      // Change-gate: only ingest when there is genuinely new complete content.
-      let hasNew = false;
-      try {
-        const res = await this.tailer.readNew(jsonlPath);
-        hasNew = res.lines.length > 0 || res.reset;
-      } catch (err) {
-        this.tracker.recordIngestError();
-        log.warn("cockpit transcript-watcher: tail read failed", {
-          jsonlPath,
-          message: messageOf(err),
-        });
+      if (this.isIngestPaused()) {
+        this.scheduleRetry(jsonlPath);
         return;
       }
-      if (!hasNew) return;
+
+      // Everything written until here is covered by the read below.
+      this.changedAgain.delete(jsonlPath);
+      const offsetBefore = this.tailer.getOffset(jsonlPath);
+      if (!(await this.hasNewContent(jsonlPath))) return;
 
       // Keyed by PATH, matching `inFlight` above — not by session id (PR #3282
       // R1). `sessionIdFromPath` is the jsonl BASENAME, so two files under
@@ -351,9 +418,11 @@ export class TranscriptWatcher {
         );
         if (outcome.timedOut) {
           this.noteAbandonedIngest(jsonlPath);
+          this.retryLater(jsonlPath, offsetBefore);
           return;
         }
         this.consecutiveAbandons = 0;
+        this.cancelRetry(jsonlPath);
         if (outcome.value > 0) this.tracker.recordSessionIngest(sessionId, outcome.value);
       } catch (err) {
         // The ingest REJECTED rather than hanging, which is a SETTLED outcome —
@@ -362,13 +431,76 @@ export class TranscriptWatcher {
         // answers with an error, and conflating the two would pause a watcher
         // whose only problem is a run of bad files.
         this.consecutiveAbandons = 0;
-        throw err;
+        if (!(err instanceof RetryIngestLaterError)) throw err;
+        this.retryLater(jsonlPath, offsetBefore);
       } finally {
         this.tracker.recordIngestSettled(jsonlPath);
       }
     } finally {
-      this.inFlight.delete(jsonlPath);
+      this.givePlace();
     }
+  }
+
+  /** Change-gate: only ingest when there is genuinely new complete content. */
+  private async hasNewContent(jsonlPath: string): Promise<boolean> {
+    try {
+      const { rawLines, reset } = await this.tailer.readNewRaw(jsonlPath);
+      return reset || rawLines.some(isJsonLine);
+    } catch (err) {
+      this.tracker.recordIngestError();
+      log.warn("cockpit transcript-watcher: tail read failed", {
+        jsonlPath,
+        message: messageOf(err),
+      });
+      return false;
+    }
+  }
+
+  private async takePlace(): Promise<void> {
+    if (this.runningIngests < this.maxConcurrentIngests) {
+      this.runningIngests++;
+      return;
+    }
+    await new Promise<void>((resolve) => this.waitingForPlace.push(resolve));
+  }
+
+  /** Hands the place to the file that has waited longest, if there is one. */
+  private givePlace(): void {
+    const next = this.waitingForPlace.shift();
+    if (next) next();
+    else this.runningIngests--;
+  }
+
+  /** Unreads the new lines, so that the change-gate lets the next attempt pass. */
+  private retryLater(jsonlPath: string, offsetBefore: number): void {
+    this.tailer.setOffset(jsonlPath, offsetBefore);
+    this.scheduleRetry(jsonlPath);
+  }
+
+  private scheduleRetry(jsonlPath: string): void {
+    if (this.retries.has(jsonlPath)) return;
+    const cancel = this.startTimer(async () => {
+      this.retries.delete(jsonlPath);
+      try {
+        await this.processFile(jsonlPath);
+      } catch (err) {
+        log.warn("cockpit transcript-watcher: processFile failed", {
+          jsonlPath,
+          message: messageOf(err),
+        });
+      }
+    }, RETRY_DELAY_MS);
+    this.retries.set(jsonlPath, cancel);
+  }
+
+  private cancelRetry(jsonlPath: string): void {
+    this.retries.get(jsonlPath)?.();
+    this.retries.delete(jsonlPath);
+  }
+
+  /** Cancels every retry that is still due. */
+  stop(): void {
+    for (const jsonlPath of [...this.retries.keys()]) this.cancelRetry(jsonlPath);
   }
 
   /**
@@ -476,7 +608,7 @@ export class TranscriptWatcher {
     if (!db) {
       this.tracker.recordIngestError();
       log.warn("cockpit transcript-watcher: ingest skipped, DB unavailable", { jsonlPath });
-      return 0;
+      throw new RetryIngestLaterError();
     }
 
     const { SingleFileTranscriptSource } = await import(
@@ -503,8 +635,10 @@ export class TranscriptWatcher {
       this.tracker.recordIngestError();
       log.warn("cockpit transcript-watcher: degraded ingest", {
         jsonlPath,
-        message: messageOf(result.error),
+        // A failed insert's own message holds every inserted value, megabytes for a chat.
+        message: getLoggableErrorSummary(result.error),
       });
+      if (isWorthRetrying(result.error)) throw new RetryIngestLaterError();
     } else {
       this.tracker.recordIngestSuccess(result.ingested);
       if (result.ingested > 0) {
@@ -579,6 +713,7 @@ export function startTranscriptWatcher(deps: TranscriptWatcherDeps = {}): () => 
   return () => {
     for (const timer of timers.values()) clearTimeout(timer);
     timers.clear();
+    core.stop();
     if (watcher) watcher.close();
     tracker.setRunning(false);
   };
@@ -622,6 +757,35 @@ async function fileExists(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * True when the cause was the database or a file that was replaced during the read. Any
+ * other error counts toward the chat's quarantine, and quick retries would use that up.
+ */
+function isWorthRetrying(err: unknown): boolean {
+  return (
+    err instanceof TranscriptChangedDuringReadError ||
+    classifyConnectionFailure(err).kind !== "unknown" ||
+    databaseConditionSqlStateClass(err) !== null
+  );
+}
+
+function isJsonLine(line: string): boolean {
+  try {
+    JSON.parse(line);
+    return true;
+  } catch {
+    // intentional-swallow: a malformed line is not new content; the ingest skips it too
+    return false;
+  }
+}
+
+/** Never holds the process open on account of a retry. */
+function startUnrefTimer(run: () => Promise<void>, ms: number): () => void {
+  const timer = setTimeout(() => void run(), ms);
+  timer.unref();
+  return () => clearTimeout(timer);
 }
 
 function messageOf(err: unknown): string {
