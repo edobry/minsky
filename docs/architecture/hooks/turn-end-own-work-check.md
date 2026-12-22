@@ -35,7 +35,8 @@ the earlier pushes and the clock as arguments. The live guard and the replay cal
   PLANNING or further), or it belongs to a work package the chat holds.
 - The task is open and not BLOCKED, has no unfinished dependency and no open child, no other
   conversation has claimed it within 24 hours, and no open ask is about it.
-- At least one such task has not been named in an earlier push in this chat.
+- This chat has not been pushed about exactly this set of tasks before. A set that has changed
+  counts as new.
 
 **Unfiled question** reads the `ask` field of the app's `wrap_up` tool in this turn, otherwise the
 last question in the last paragraph of the closing message. If the chat has any open ask, the
@@ -44,7 +45,8 @@ check is silent, because it cannot tell whether that ask is about the same quest
 **The chat's own words are only used to stay silent**, never to fire: a sentence that says what a
 task waits for or whose it is, a task handed to another chat, a spec that says "Backlog" or "do
 not build it now", a statement that everything is paused, an offer to write something down, a
-question that is only announced. If only one task is left and the chat asks or waits for
+question that is only announced. What the chat said about a task counts until it takes the task up
+again. If only one task is left and the chat asks or waits for
 something, that is taken to be about this task.
 
 ## Limits
@@ -66,25 +68,29 @@ something, that is taken to be about this task.
 - **Calibration log** `own-work-calibration.jsonl`: the same line for everything but silence,
   that is `push`, `held` (a limit held it back) and `could-not-look`.
 - **Push store** `turn-end-own-work/` in the Minsky state folder: `pushes.jsonl` and the time of
-  the principal's last message. While the check only logs, a would-be push counts as a push, so
+  the principal's last message. Beyond 1,000 pushes the older half is dropped. While the check only logs, a would-be push counts as a push, so
   the limits behave as they would live.
 
 ## Measured
 
 Replay of 929 recorded stops from 2026-12-20 to 22 (`scripts/replay-own-work-check.ts`). The rules
-were tuned on one half of the chats and then frozen for the other half. All pushes were labelled
-by hand.
+were tuned on one half of the chats and then frozen for the other half. Two readers labelled all 43
+pushes by hand, the second without seeing the first labels. They agree on 35.
 
-|                              | Pushes | Wrong       |
-| ---------------------------- | ------ | ----------- |
-| Half used for tuning         | 19     | 3 (16%)     |
-| **Other half, rules frozen** | **24** | **8 (33%)** |
-| — of these: open work        | 8      | 4           |
-| — of these: question only    | 16     | 4           |
+|                              | Pushes | Wrong, first reader | Wrong, second reader |
+| ---------------------------- | ------ | ------------------- | -------------------- |
+| Half used for tuning         | 19     | 3 (16%)             | 5 (26%)              |
+| **Other half, rules frozen** | **24** | **8 (33%)**         | **10 (42%)**         |
+| — of these: open work        | 8      | 4                   | 6                    |
+| — of these: question only    | 16     | 4                   | 4                    |
 
-The limit was one in five, so the check ships without pushing. The causes were fixed afterwards
-where a fact allowed it (a task parked in its own spec, a reason given one sentence later, a
-question only announced). A new run on the same chats is no independent measurement of that.
+The limit was one in five, so the check ships without pushing. The most common causes: tasks that a
+chat had left unstarted or handed over on purpose, then polite offers taken for questions.
+
+Some causes were fixed afterwards, where a fact allowed it, and the review of the change found more
+faults. The same chats then give 19 and 21 pushes. Of the 20 labelled ones in the other half, the
+first reader calls 4 wrong and the second 6. **This is not an independent measurement**, because the
+rules were corrected after looking at these chats.
 
 The replay is approximate: it rebuilds what was running from the transcript, takes today's
 dependencies, and counts a claim refreshed after the stop as fresh at the stop.
@@ -92,7 +98,9 @@ dependencies, and counts a claim refreshed after the stop as fresh at the stop.
 ## Switching it on
 
 1. Label the `push` lines of the evaluation log from a few days, by the rule in [What it
-   catches](#what-it-catches). Continue only if at most one in five is wrong.
+   catches](#what-it-catches), with a second reader who does not see the first labels. Continue only
+   if at most one in five is wrong. The Stop input of the desktop app must have been recorded (see
+   below).
 2. Set `PUSH_ENABLED` to `true`. In `registry-turn-end-guards.ts` add `advisoryEffect()`, remove
    `renderProbe` and give the entry a canary that produces a push.
 3. Update this page, the entry in `hook-observers.mdc` and the description in

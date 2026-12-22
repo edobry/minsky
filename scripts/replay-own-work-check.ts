@@ -8,12 +8,15 @@
  * `decideOwnWork`. The database is only read. Results go to --out as JSON lines, one per stop.
  *
  *   bun scripts/replay-own-work-check.ts --since 2026-12-20T05:00Z --until 2026-12-23T05:00Z \
- *     --out /tmp/own-work.jsonl [--half tune|measure] [--chat <id prefix>]
+ *     --out /tmp/own-work.jsonl [--half tune|measure] [--chat <id prefix>] [--project <folder>]
+ *
+ * --project is a folder under `~/.claude/projects`; without it, the one of the current folder.
  *
  * Halves: chats ordered by number of stops, dealt 1-2-2-1 to "tune" and "measure".
  *
  * What it can only approximate: a claim that was refreshed after the stop counts as fresh at
- * the stop; dependencies are today's; task states come from the event log, which keeps a week.
+ * the stop; dependencies and holders of work packages are today's; task states come from the
+ * event log, which keeps a week.
  */
 
 import { appendFileSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -52,7 +55,7 @@ const ms = (value: unknown): number => (value ? Date.parse(String(value)) : NaN)
 
 // --- the world as it was ----------------------------------------------------
 
-class World {
+export class World {
   tasks = new Map<string, Row>();
   statusChanges = new Map<string, Array<{ at: number; from?: string; to: string }>>();
   dependsOn = new Map<string, string[]>();
@@ -218,7 +221,7 @@ class World {
 // --- what was running -------------------------------------------------------
 
 /** Replays starts and ends of background work and timers, line by line. */
-class Running {
+export class Running {
   tasks = new Map<string, Row>();
   timers = new Map<string, number>();
   private started = new Map<string, number>();
@@ -255,7 +258,11 @@ class Running {
           });
         if (value["task_id"] && /stop/i.test(String(value["message"])))
           this.tasks.delete(String(value["task_id"]));
-        if (value["nextFireAt"]) this.timers.set(String(value["id"]), ms(value["nextFireAt"]));
+        if (value["nextFireAt"])
+          this.timers.set(
+            String(value["id"]),
+            value["recurring"] === true ? Infinity : ms(value["nextFireAt"])
+          );
       }
       if (use?.name === "CronDelete") this.timers.delete(String(use.input["id"]));
       if (use?.name === "SendMessage" && /resum/i.test(text)) {
@@ -336,7 +343,7 @@ async function main(): Promise<void> {
       out: { type: "string" },
       half: { type: "string" },
       chat: { type: "string" },
-      project: { type: "string", default: "-Users-edobry-Projects-minsky" },
+      project: { type: "string", default: process.cwd().replace(/[^A-Za-z0-9]/g, "-") },
     },
   });
   if (!values.since || !values.until || !values.out) {

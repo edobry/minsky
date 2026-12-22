@@ -465,7 +465,7 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
     attentionCost: { denialMessageSizeChars: 600, optionCount: 2 },
     canary: {
       // An input without the two lists of Claude Code 2.1.353: the check cannot tell whether
-      // anything is running, says so in its log, and reaches neither database nor push store.
+      // anything is running and says so in its log. No database, nothing written to the store.
       input: {
         session_id: "mt4658-own-work-canary",
         transcript_path: "/nonexistent/mt4658-canary.jsonl",

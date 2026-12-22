@@ -66,6 +66,8 @@ export const CLAIM_FRESH_MS = 24 * 60 * MINUTE_MS;
  */
 export const PRINCIPAL_ASKS_SQL =
   "kind <> 'quality.review' and title not like 'Commit authorization:%'";
+/** Beyond this the older half of the store is dropped; at 40 pushes a day that is weeks old. */
+export const MAX_STORED_PUSHES = 1_000;
 /** Most tasks named in one push. */
 export const MAX_NAMED_TASKS = 3;
 
@@ -255,18 +257,31 @@ const TAKING_STATUSES = new Set(["PLANNING", "READY", "IN-PROGRESS", "IN-REVIEW"
 const CREATE_TOOL = "mcp__minsky__tasks_create";
 const ASK_TOOL = "mcp__minsky__asks_create";
 
-function failed(call: ToolCallWithResult): boolean {
-  return !call.hasResult || /"success"\s*:\s*false/.test(call.resultText);
+/** The call's result as an object; undefined for errors in plain text, refusals and no result. */
+function resultOf(call: ToolCallWithResult): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(call.resultText);
+    return value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    // intentional-swallow: a refused or failed call answers in prose, and that is no success
+    return undefined;
+  }
+}
+
+/** Only a result that says so is a success: a refused call never put a task in this chat's hands. */
+function succeeded(call: ToolCallWithResult): boolean {
+  return resultOf(call)?.["success"] === true;
 }
 
 function resultField(call: ToolCallWithResult, field: string): string | undefined {
-  try {
-    const value = (JSON.parse(call.resultText) as Record<string, unknown>)[field];
-    return typeof value === "string" && value ? value : undefined;
-  } catch {
-    // intentional-swallow: a result that is not JSON names no id
-    return undefined;
-  }
+  const value = resultOf(call)?.[field];
+  return typeof value === "string" && value ? value : undefined;
+}
+
+/** The ids of the ask a call filed; empty when it filed none. */
+function filedAsk(call: ToolCallWithResult): string[] {
+  if (call.toolName !== ASK_TOOL) return [];
+  return [resultField(call, "id"), resultField(call, "shortId")].filter((id) => id !== undefined);
 }
 
 function canonicalTaskId(raw: unknown): string | undefined {
@@ -278,8 +293,7 @@ function canonicalTaskId(raw: unknown): string | undefined {
 export interface OwnTask {
   id: string;
   how: "filed" | "taken";
-  /** Line of the first and of the latest call that made it this chat's. */
-  since: number;
+  /** Line of the latest call that made it this chat's. */
   latest: number;
 }
 
@@ -298,21 +312,16 @@ export function readChatRecord(lines: TranscriptLine[]): ChatRecord {
     const id = canonicalTaskId(raw);
     if (!id) return;
     const known = tasks.get(id);
-    tasks.set(id, { id, how: known?.how ?? how, since: known?.since ?? index, latest: index });
+    tasks.set(id, { id, how: known?.how ?? how, latest: index });
   };
   for (const call of calls) {
-    if (failed(call)) continue;
+    filedAskIds.push(...filedAsk(call));
+    if (!succeeded(call)) continue;
     if (call.toolName === CREATE_TOOL) own(resultField(call, "taskId"), "filed", call.index);
     else if (TAKING_TOOLS.has(call.toolName))
       own(call.input["task"] ?? call.input["taskId"], "taken", call.index);
     else if (call.toolName === STATUS_TOOL && TAKING_STATUSES.has(String(call.input["status"])))
       own(call.input["taskId"], "taken", call.index);
-    else if (call.toolName === ASK_TOOL) {
-      for (const field of ["id", "shortId"]) {
-        const id = resultField(call, field);
-        if (id) filedAskIds.push(id);
-      }
-    }
   }
   return { tasks, filedAskIds, calls };
 }
@@ -323,12 +332,30 @@ export function readChatRecord(lines: TranscriptLine[]): ChatRecord {
 
 /**
  * A background command that only waits, and for what. Both patterns take the whole command:
- * anything before or after the wait could be work, so such a command counts as work.
+ * anything before or after the wait could be work, so such a command counts as work. The one
+ * thing allowed after it is a `jq` that shapes its output.
  */
-const ASK_WAIT_RE =
-  /^(?:cd [^;&|]+&&\s*)?minsky (?:tools )?asks wait-for-response (\S+)(?: --?[\w-]+(?:[ =][^\s;&|]+)?)*$/;
-const PR_WAIT_RE =
-  /^(?:cd [^;&|]+&&\s*)?minsky (?:tools )?session pr (?:wait-for-review|drive|checks)\b[^;&]*?--task[ =]['"]?([a-z]+#\d+)\b[^;&]*$/;
+const ARGS = String.raw`[^;&|<>()$\`\n]*`;
+const BEFORE = String.raw`^(?:cd [^;&|<>()$\`\n]+&& *)?minsky (?:tools )?`;
+const SHAPED = String.raw`(?:\| *jq\b${ARGS})?$`;
+const ASK_WAIT_RE = new RegExp(`${BEFORE}asks wait-for-response (\\S+)${ARGS}${SHAPED}`);
+const PR_WAIT_RE = new RegExp(
+  `${BEFORE}session pr (?:wait-for-review|drive|checks)\\b${ARGS}--task[ =]([a-z]+#\\d+)\\b${ARGS}${SHAPED}`
+);
+
+/**
+ * The command with its harmless parts out of the way: redirections, whose `&` starts no second
+ * command, and quoted text, except a quoted task id. Double quotes that run a command stay.
+ */
+function bareCommand(command: string): string {
+  return command
+    .replace(/'([^'\n]*)'|"([^"$`\n]*)"/g, (_whole, single?: string, double?: string) => {
+      const inner = single ?? double ?? "";
+      return /^[a-z]+#\d+$/i.test(inner) ? inner : "Q";
+    })
+    .replace(/\d?>(?:&\d|[^\s;&|<>()$`]+)/g, "")
+    .trim();
+}
 
 export interface RunningWork {
   /** Entries that may be work. */
@@ -345,8 +372,7 @@ export function readRunning(entries: unknown): RunningWork | undefined {
   const running: RunningWork = { work: 0, awaitedAskIds: [], watchedTaskIds: [] };
   for (const entry of entries) {
     const command = (entry as { command?: unknown } | null)?.command;
-    // Redirections are dropped first: the `&` in `2>&1` starts no second command.
-    const text = typeof command === "string" ? command.replace(/\d?>(?:&\d|\S+)/g, "").trim() : "";
+    const text = typeof command === "string" ? bareCommand(command) : "";
     const ask = ASK_WAIT_RE.exec(text)?.[1];
     const task = canonicalTaskId(PR_WAIT_RE.exec(text)?.[1]);
     if (ask) running.awaitedAskIds.push(ask);
@@ -391,7 +417,10 @@ function sentences(text: string): string[] {
   return text.split(/\n+|(?<=[.!?])\s+/).filter((part) => part.trim().length > 0);
 }
 
-/** Tasks for which this chat has already said, by id, what they wait for or whose they are. */
+/**
+ * Tasks for which this chat has already said, by id, what they wait for or whose they are. What
+ * it said counts until it takes the task up again.
+ */
 export function explainedTasks(
   lines: TranscriptLine[],
   record: ChatRecord,
@@ -417,7 +446,7 @@ export function explainedTasks(
       if (!DEFER_RE.test(part)) continue;
       for (const id of named(part)) {
         const task = record.tasks.get(id);
-        if (task && index >= task.since) explained.set(id, "explained");
+        if (task && index >= task.latest) explained.set(id, "explained");
       }
     }
   };
@@ -428,8 +457,9 @@ export function explainedTasks(
   for (const call of record.calls) {
     const fields = SPEC_TEXT_TOOLS.get(call.toolName);
     if (fields?.some((field) => FILED_LATER_RE.test(String(call.input[field] ?? "")))) {
-      const id = canonicalTaskId(call.input["taskId"] ?? resultField(call, "taskId"));
-      if (id) explained.set(id, "filed-for-later");
+      const id = canonicalTaskId(call.input["taskId"] ?? resultField(call, "taskId")) ?? "";
+      const task = record.tasks.get(id);
+      if (task && call.index >= task.latest) explained.set(id, "filed-for-later");
     }
     if (call.toolName.endsWith("__wrap_up")) read(String(call.input["recap"] ?? ""), call.index);
     // Handed to another chat, in a message that names it.
@@ -556,11 +586,17 @@ function pushesSince(history: PushHistory, sinceMs: number, conversationId?: str
   );
 }
 
+/** Whether an earlier push was about exactly these tasks. A set that changed is a new push. */
+function sameTasks(pushedIds: string[], tasks: TaskRow[]): boolean {
+  return pushedIds.length === tasks.length && tasks.every((task) => pushedIds.includes(task.id));
+}
+
 function sameQuestion(a: string, b: string): boolean {
   const words = (text: string): Set<string> =>
     new Set(text.toLowerCase().match(/[a-z0-9#]{3,}/g) ?? []);
   const left = words(a);
   const right = words(b);
+  if (left.size === 0 || right.size === 0) return a.trim() === b.trim();
   const shared = [...left].filter((word) => right.has(word)).length;
   return shared >= 0.6 * Math.min(left.size, right.size);
 }
@@ -617,7 +653,7 @@ export async function decideOwnWork(params: DecideParams): Promise<OwnWorkDecisi
   const question = findClosingQuestion(turnCalls, closing);
   if (!question) decision.asked = "no-question";
   else if (ASK_CITATION_RE.test(`${question.text}\n${closing}`)) decision.asked = "ask-cited";
-  else if (turnCalls.some((call) => call.toolName === ASK_TOOL && !failed(call)))
+  else if (turnCalls.some((call) => filedAsk(call).length > 0))
     decision.asked = "ask-filed-this-turn";
   else if (BOOKKEEPING_RE.test(question.text)) decision.asked = "bookkeeping-offer";
   else if (NOT_ASKED_NOW_RE.test(lastParagraph(closing))) decision.asked = "announced-for-later";
@@ -657,12 +693,12 @@ export async function decideOwnWork(params: DecideParams): Promise<OwnWorkDecisi
       const why = obstacle(task, facts, excluded);
       if (why) decision.leftOut[task.id] = why;
     }
-    const named = new Set(earlier.flatMap((push) => push.taskIds));
     if (startable.length === 0) decision.ownWork = "nothing-startable";
     // With one task left, what the chat asks or waits for is most likely that task.
     else if (startable.length === 1 && (question || WAITING_RE.test(plain(closing))))
       decision.ownWork = "only-task-waits";
-    else if (startable.every((task) => named.has(task.id))) decision.ownWork = "already-pushed";
+    else if (earlier.some((push) => sameTasks(push.taskIds, startable)))
+      decision.ownWork = "already-pushed";
     else {
       decision.ownWork = "fired";
       decision.reasons.push("own-work");
@@ -678,7 +714,11 @@ export async function decideOwnWork(params: DecideParams): Promise<OwnWorkDecisi
       decision.question = question?.text;
     }
   }
-  if (decision.reasons.length === 0) return decision;
+  if (decision.reasons.length === 0) {
+    // Condition 1 was never looked at, so this stop is not known to be fine.
+    if (decision.ownWork === "no-running-list") decision.outcome = "could-not-look";
+    return decision;
+  }
 
   const windowStart = nowMs - PUSH_WINDOW_MS;
   const here = pushesSince(
@@ -980,6 +1020,9 @@ export function filePushStore(
     add(push) {
       fs.mkdirSync(dir, { recursive: true });
       fs.appendFileSync(pushesPath, `${JSON.stringify({ ...push, delivered: delivers })}\n`);
+      const lines = readOrEmpty(pushesPath).split("\n").filter(Boolean);
+      if (lines.length > MAX_STORED_PUSHES)
+        fs.writeFileSync(pushesPath, `${lines.slice(-MAX_STORED_PUSHES / 2).join("\n")}\n`);
     },
     notePrincipal(ms) {
       fs.mkdirSync(dir, { recursive: true });

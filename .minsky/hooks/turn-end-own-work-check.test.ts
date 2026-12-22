@@ -6,6 +6,7 @@ import {
   filePushStore,
   lookupOwnWork,
   MAX_PUSHES_ALL_CHATS,
+  MAX_STORED_PUSHES,
   readRunning,
   renderPush,
   renderWorstCase,
@@ -29,14 +30,16 @@ const TASK = "mt#5804";
 const TITLE = "Separate choosing an answer from sending it";
 const ASK_ID = "87480aca-0000-4000-8000-000000000001";
 const ASK_WAIT = `minsky tools asks wait-for-response ${ASK_ID} --waiter-id r-1 --until-answered`;
+const PR_WATCH = `minsky session pr checks --task ${TASK}`;
 const QUESTION = "May I download the images from Docker Hub?";
 const NO_ASK_CLOSING = "The fix is merged.";
 const NOTHING_STARTABLE = "nothing-startable";
+const REFUSED = "The user doesn't want to proceed with this tool use. The tool use was rejected.";
 
 let useCount = 0;
 const at = (minutesAgo: number): string => new Date(NOW - minutesAgo * MINUTE).toISOString();
 
-/** A tool call and its result, as two transcript lines. */
+/** A tool call and its result, as two transcript lines. A string is a plain-text result. */
 function call(name: string, input: unknown, result: unknown = { success: true }): TranscriptLine[] {
   const id = `toolu_${++useCount}`;
   return [
@@ -50,7 +53,13 @@ function call(name: string, input: unknown, result: unknown = { success: true })
       timestamp: at(30),
       message: {
         role: "user",
-        content: [{ type: "tool_result", tool_use_id: id, content: JSON.stringify(result) }],
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: id,
+            content: typeof result === "string" ? result : JSON.stringify(result),
+          },
+        ],
       },
     },
   ];
@@ -241,11 +250,43 @@ describe("open work of its own", () => {
     expect(decision.outcome).toBe("push");
   });
 
-  test("an input without the list of running work is reported, not guessed", async () => {
-    const decision = await decide({ input: { background_tasks: undefined } });
+  test.each([
+    ["alone", NO_ASK_CLOSING],
+    ["with a question whose ask is open", QUESTION],
+  ])("a missing list of running work is reported, not guessed: %s", async (_name, closing) => {
+    const decision = await decide({
+      input: { background_tasks: undefined, last_assistant_message: closing },
+      found: facts({ openAsks: [ask()] }),
+    });
     expect(decision.outcome).toBe("could-not-look");
     expect(decision.ownWork).toBe("no-running-list");
   });
+
+  test("tasks left over from an earlier push are pushed again once the set changed", async () => {
+    const ids = ["mt#1", "mt#2", "mt#3", "mt#4", "mt#5"];
+    const decision = await decide({
+      lines: chat(ids.flatMap((id) => filed(id))),
+      found: facts({ tasks: ids.map((id, i) => task({ id, status: i < 3 ? "DONE" : "TODO" })) }),
+      history: { pushes: [push({ taskIds: ids })] },
+    });
+    expect(decision.outcome).toBe("push");
+    expect(decision.tasks.map((t) => t.id).sort()).toEqual(["mt#4", "mt#5"]);
+  });
+
+  test.each([REFUSED, "Tool execution failed: Task must reach READY first"])(
+    "a call that failed gives the chat no task: %s",
+    async (result) => {
+      const asked: string[][] = [];
+      await decide({
+        lines: chat(call("mcp__minsky__session_start", { task: TASK }, result)),
+        lookup: async (request) => {
+          asked.push(request.taskIds);
+          return { ok: true, facts: facts({ tasks: [] }) };
+        },
+      });
+      expect(asked).toEqual([[]]);
+    }
+  );
 });
 
 describe("waits that do no work", () => {
@@ -270,7 +311,7 @@ describe("waits that do no work", () => {
   });
 
   test("a watch on one pull request keeps only its own task busy", async () => {
-    const command = `minsky session pr wait-for-review --task '${TASK}' --timeout-seconds 1500 --json 2>/dev/null | jq -c .`;
+    const command = `minsky session pr wait-for-review --task '${TASK}' --timeout-seconds 1500 --json 2>/dev/null | jq -c '{state: (.a | tostring)}'`;
     const watching = { background_tasks: [{ type: "shell", command }] };
     const alone = await decide({ input: watching });
     expect(alone.leftOut).toEqual({ [TASK]: "watched" });
@@ -284,6 +325,11 @@ describe("waits that do no work", () => {
 
   test.each([
     ["a wait followed by more", `${ASK_WAIT}; bun run build`],
+    ["a wait with more on the next line", `${ASK_WAIT}\nbun run build`],
+    ["a watch with more on the next line", `${PR_WATCH}\nbun run build`],
+    ["a watch with a fallback", `${PR_WATCH} || bun run fix`],
+    ["a watch piped into a script", `${PR_WATCH} | xargs ./deploy.sh`],
+    ["a watch that runs a command inside", `${PR_WATCH} --since "$(bun run build)"`],
     ["a home-made loop", "while sleep 20; do curl -s localhost:3737/api/asks/1; done"],
     ["an unknown command", "bun test ./src/a.test.ts"],
   ])("counts %s as work", (_name, command) => {
@@ -324,6 +370,12 @@ describe("the chat's own words only keep it silent", () => {
   test("a task that is only mentioned stays startable", async () => {
     const decision = await decide({ lines: chat([...filed(), say(`${TASK} is filed.`)]) });
     expect(decision.outcome).toBe("push");
+  });
+
+  test("what it said no longer counts once it takes the task up again", async () => {
+    const again = call("mcp__minsky__session_start", { task: TASK });
+    const before = [...filed(), say(`${TASK} waits for the new server.`), ...again];
+    expect((await decide({ lines: chat(before) })).outcome).toBe("push");
   });
 
   test("with one task left, a closing question is taken to be about it", async () => {
@@ -387,6 +439,26 @@ describe("a question without an ask", () => {
     });
     expect(decision.outcome).toBe("silent");
     expect(decision.asked).toBe(reason);
+  });
+
+  test("an ask that could not be filed does not count as filed", async () => {
+    const attempt = call("mcp__minsky__asks_create", { title: "Images" }, REFUSED);
+    const decision = await decide({
+      input: { last_assistant_message: QUESTION },
+      lines: chat([], FROM_WORKER, attempt),
+      found: nothingOwned,
+    });
+    expect(decision.asked).toBe("fired");
+  });
+
+  test("two short questions are not taken for the same one", async () => {
+    const decision = await decide({
+      input: { last_assistant_message: "Go?" },
+      lines: chat([]),
+      found: nothingOwned,
+      history: { pushes: [push({ reasons: ["question"], question: QUESTION })] },
+    });
+    expect(decision.asked).toBe("fired");
   });
 
   test("the same question is not pushed twice", async () => {
@@ -583,6 +655,14 @@ describe("the push store", () => {
     filePushStore(false, "/store", fs).add(push());
     expect(filePushStore(false, "/store", fs).read().pushes).toHaveLength(1);
     expect(filePushStore(true, "/store", fs).read().pushes).toHaveLength(0);
+  });
+
+  test("drops the older half when it has grown long", () => {
+    const store = filePushStore(true, "/store", memoryFs());
+    for (let i = 0; i <= MAX_STORED_PUSHES; i++) store.add(push({ at: i }));
+    const kept = store.read().pushes;
+    expect(kept).toHaveLength(MAX_STORED_PUSHES / 2);
+    expect(kept.at(-1)?.at).toBe(MAX_STORED_PUSHES);
   });
 
   test("skips a line that a crash cut off, and throws when the file cannot be read", () => {
