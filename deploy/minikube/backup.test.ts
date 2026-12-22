@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   assess,
+  backupFor,
+  isBroken,
+  recoveryTarget,
   healthy,
   nextStep,
   type Backup,
@@ -20,7 +23,9 @@ const SYSTEM = "7000000000000000001";
 
 const backup = (name: string, hoursAgo: number): Backup => ({
   name,
+  timeline: 1,
   start: NOW - hoursAgo * HOUR,
+  finish: NOW - hoursAgo * HOUR + 5 * MINUTE,
   end: 10 * SEGMENT,
   stored: 5 * GIB,
   restored: 16 * GIB,
@@ -116,6 +121,40 @@ describe("what the backup does next", () => {
   });
 });
 
+describe("whether the newest backup can be followed by everything since", () => {
+  const newest = backup("two", 2);
+  const now = { system: "1", timeline: 1, end: 20 * SEGMENT + 5, slot };
+
+  test("yes while the archive has no gap", () => {
+    expect(isBroken(false, newest, now, false)).toBe(false);
+  });
+
+  test("no once PostgreSQL gave up on the slot or the archive has a gap", () => {
+    expect(isBroken(false, newest, { ...now, slot: { active: false, kept: null } })).toBe(true);
+    expect(isBroken(false, newest, now, true)).toBe(true);
+  });
+
+  test("no after a restore, even if the archive looks complete", () => {
+    // The restored database starts its new history in the middle of a change file.
+    expect(isBroken(false, newest, { ...now, timeline: 2 }, false)).toBe(true);
+    // An older copy of the disk was put back.
+    expect(isBroken(false, newest, { ...now, end: newest.end - 1 }, false)).toBe(true);
+  });
+
+  test("a gap stays until the changes that a new backup needs are archived", () => {
+    const early = { ...now, slot: { active: true, kept: newest.end - 1 } };
+
+    expect(isBroken(true, newest, early, false)).toBe(true);
+    expect(isBroken(false, newest, early, false)).toBe(false);
+    expect(isBroken(true, newest, now, false)).toBe(false);
+  });
+
+  test("an answer that could not be checked again stays as it was", () => {
+    expect(isBroken(true, newest, now)).toBe(true);
+    expect(isBroken(false, newest, now)).toBe(false);
+  });
+});
+
 const TICK = 30_000;
 const report: Report = {
   at: NOW,
@@ -125,7 +164,7 @@ const report: Report = {
 };
 const sample = (at: number, change: Partial<Sample> = {}): Sample => ({
   at,
-  database: { system: SYSTEM, end: 20 * SEGMENT + 1000, slot },
+  database: { system: SYSTEM, timeline: 1, end: 20 * SEGMENT + 1000, slot },
   disk: { used: 20 * GIB, free: 200 * GIB },
   report,
   ...change,
@@ -138,7 +177,7 @@ const observe = (samples: Partial<Sample>[], from?: Status) =>
   ) as Status;
 const times = (count: number, change: Partial<Sample> = {}) => Array(count).fill(change);
 const database = (end: number, kept: number | null, active = true) => ({
-  database: { system: SYSTEM, end, slot: { active, kept } },
+  database: { system: SYSTEM, timeline: 1, end, slot: { active, kept } },
 });
 const stopped = database(23 * SEGMENT, 20 * SEGMENT, false);
 
@@ -258,10 +297,26 @@ describe("when Eugene is warned", () => {
 
   test("a different database starts from nothing", () => {
     const covered = observe([database(19 * SEGMENT + 5, 19 * SEGMENT), {}]);
-    const other = { database: { system: "8", end: 5, slot: { active: true, kept: 0 } } };
+    const other = {
+      database: { system: "8", timeline: 1, end: 5, slot: { active: true, kept: 0 } },
+    };
 
     expect(observe([other], covered).unprotected).toEqual({ bytes: 5, since: null });
   });
+});
+
+test("going back to a moment starts from the newest backup finished before it", () => {
+  const backups = [backup("one", 26), backup("two", 2)];
+  const during = NOW - 2 * HOUR + MINUTE;
+
+  expect(backupFor(backups)?.name).toBe("two");
+  expect(backupFor(backups, during)?.name).toBe("one");
+  expect(backupFor(backups, NOW - 30 * HOUR)).toBeUndefined();
+});
+
+test("a moment reaches PostgreSQL with a numeric offset, and a malformed one is refused", () => {
+  expect(recoveryTarget(new Date(NOW))).toContain("'2026-01-10T12:00:00.000+00'");
+  expect(() => recoveryTarget(new Date("yesterday"))).toThrow();
 });
 
 test("the status counts as healthy only while it is fresh and has no warning", () => {

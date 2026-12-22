@@ -33,7 +33,15 @@ const LIMITS = {
 /** `kept` is the first byte of changes not yet archived. Null once PostgreSQL gave up on it. */
 export type Slot = { active: boolean; kept: number | null };
 /** `end` is where the backup needs changes up to. Sizes are in bytes. */
-export type Backup = { name: string; start: number; end: number; stored: number; restored: number };
+export type Backup = {
+  name: string;
+  timeline: number;
+  start: number;
+  finish: number;
+  end: number;
+  stored: number;
+  restored: number;
+};
 export type Test = { at: number; ok: boolean; seconds?: number; reason?: string };
 export type View = {
   slot: Slot | null;
@@ -75,7 +83,28 @@ export function nextStep(view: View, nowMs = Date.now()): Step {
     : { kind: "wait" };
 }
 
-type Database = { system: string; end: number; slot: Slot | null };
+/** PostgreSQL counts up `timeline` whenever a restored copy starts a history of its own. */
+type Database = { system: string; timeline: number; end: number; slot: Slot | null };
+
+/**
+ * Whether the newest backup can no longer be followed by every change since. `gap` is what
+ * WAL-G finds in the archive, or undefined if it could not be asked just now.
+ */
+export function isBroken(
+  before: boolean,
+  newest: Backup | undefined,
+  { timeline, end, slot }: Database,
+  gap?: boolean
+): boolean {
+  if (slot?.kept === null) return true;
+  if (!newest) return before;
+  // A restored database starts a new history in the middle of a change file. That file is
+  // never archived, and WAL-G does not notice. An older copy of the disk is as bad.
+  if (newest.timeline !== timeline || newest.end > end) return true;
+  if (gap === undefined) return before;
+  return gap || (before && (slot === null || slot.kept < newest.end));
+}
+
 export type Sample = {
   at: number;
   database: Database | null;
@@ -189,6 +218,16 @@ export function assess(before: Status | undefined, sample: Sample): Status {
   };
 }
 
+/** PostgreSQL does not know the Z of an ISO time here, only a numeric offset. */
+export const recoveryTarget = (moment: Date) =>
+  `recovery_target_time = '${moment.toISOString().replace("Z", "+00")}'
+recovery_target_action = 'promote'
+`;
+
+/** The newest backup that can still be rolled forward to `moment`. */
+export const backupFor = (backups: Backup[], moment = Infinity) =>
+  backups.findLast((backup) => backup.finish < moment);
+
 export function healthy(status: Status | undefined, nowMs = Date.now()): boolean {
   return status !== undefined && status.warnings.length === 0 && nowMs - status.at < 4 * LOOK;
 }
@@ -232,6 +271,7 @@ const look = async () =>
   JSON.parse(
     await sql(`SELECT json_build_object(
   'system', (SELECT system_identifier::text FROM pg_control_system()),
+  'timeline', (SELECT timeline_id FROM pg_control_checkpoint()),
   'end', pg_current_wal_lsn() - '0/0',
   'slot', (SELECT json_build_object('active', active, 'kept',
       CASE WHEN wal_status <> 'lost' THEN restart_lsn - '0/0' END)
@@ -293,12 +333,18 @@ async function receive(env: Env): Promise<never> {
   }
 }
 
+type Listed = Record<"backup_name" | "start_time" | "finish_time", string> &
+  Record<"finish_lsn" | "compressed_size" | "uncompressed_size", number>;
+
 async function list(env: Env): Promise<Backup[]> {
   const rows = JSON.parse(await exec(["wal-g", "backup-list", "--detail", "--json"], MINUTE, env));
   return rows
-    .map((row: Record<string, string & number>) => ({
+    .map((row: Listed) => ({
       name: row.backup_name,
+      // base_ and then the name of a change file, which starts with the timeline.
+      timeline: parseInt(row.backup_name.slice(5, 13), 16),
       start: Date.parse(row.start_time),
+      finish: Date.parse(row.finish_time),
       end: row.finish_lsn,
       stored: row.compressed_size,
       restored: row.uncompressed_size,
@@ -319,7 +365,7 @@ async function recover(
   env: Env,
   name: string,
   directory: string,
-  options: { until?: string; inspect?: (socket: string) => Promise<unknown> } = {}
+  options: { until?: Date; inspect?: (socket: string) => Promise<unknown> } = {}
 ) {
   const { until, inspect } = options;
   const auto = `${directory}/postgresql.auto.conf`;
@@ -341,7 +387,7 @@ event_triggers = off
 autovacuum = off
 max_logical_replication_workers = 0
 fsync = ${inspect ? "off" : "on"}
-${until ? `recovery_target_time = '${until}'\nrecovery_target_action = 'promote'\n` : ""}`
+${until ? recoveryTarget(until) : ""}`
   );
   await writeFile(`${directory}/recovery.signal`, "");
   const server = Bun.spawn(
@@ -411,9 +457,9 @@ async function cycle(system: string, env: Env): Promise<never> {
       const { slot } = database;
       const backups = await list(env);
       const newest = backups.at(-1);
-      let broken = report.broken || slot?.kept === null;
-      if (newest && slot?.active && slot.kept !== null && database.end - slot.kept < 4 * SEGMENT)
-        broken = (await hasGap(env, newest.name)) || (broken && slot.kept < newest.end);
+      const near = slot?.active && slot.kept !== null && database.end - slot.kept < 4 * SEGMENT;
+      const gap = newest && near ? await hasGap(env, newest.name) : undefined;
+      const broken = isBroken(report.broken, newest, database, gap);
       const tests = Object.fromEntries(
         backups.flatMap(({ name }) => (report.tests[name] ? [[name, report.tests[name]]] : []))
       );
@@ -479,15 +525,15 @@ async function watch() {
 }
 
 /** By hand, into the empty volume at /restore. Optionally stops at a moment in time. */
-async function restore(until?: string) {
+async function restore(moment?: string) {
   const systems = await readdir(ARCHIVE);
   const system = process.env.BACKUP_SYSTEM ?? systems[0];
   if (systems.length > 1 && !process.env.BACKUP_SYSTEM)
     throw Error(`Set BACKUP_SYSTEM to one of ${systems.join(", ")}`);
   const env = walg(system);
-  const target = until === undefined ? Infinity : Date.parse(until);
-  const backup = (await list(env)).findLast((b) => b.start < target);
-  if (!backup) throw Error("No backup is that old");
+  const until = moment === undefined ? undefined : new Date(moment);
+  const backup = backupFor(await list(env), until?.getTime());
+  if (!backup) throw Error("No backup had finished by then");
   say(`Restoring ${backup.name}, started ${clock(backup.start)}`);
   const end = await recover(env, backup.name, "/restore/pgdata", { until });
   say(`Restored through position ${end}. The cluster is in /restore/pgdata and stopped.`);

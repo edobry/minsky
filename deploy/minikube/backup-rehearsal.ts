@@ -504,7 +504,12 @@ DROP TABLE burst;`);
   },
 
   async crash() {
-    await until("a tested, quiet backup", 300, () => tested() && quiet());
+    // Leave enough archived writes after the newest backup to go back to one of them.
+    await until("a tested, quiet backup", 300, () => {
+      const now = tested();
+      return now && quiet() && (status()?.safe?.since ?? 0) > now.newest.finish + 20_000;
+    });
+    const finish = report()?.backups.at(-1)?.finish ?? 0;
     await Bun.sleep(20_000 + Math.random() * 60_000);
     docker("kill", "--signal=KILL", DB, `${LAB}-backup-1`);
     say("killed the database and the backup at a random moment");
@@ -536,7 +541,8 @@ DROP TABLE burst;`);
     );
 
     // Going back to an earlier moment, for example before a bad delete.
-    const middle = accepted.filter((w) => w.at < (last.safe?.since ?? 0)).at(-300);
+    const choice = accepted.filter((w) => w.at > finish + 1000 && w.at < (last.safe?.since ?? 0));
+    const middle = choice.at(choice.length / 2);
     need(middle, "there is a moment to go back to");
     const past = restoreAndCompare("moment", middle.at - 100, new Date(middle.at).toISOString());
     need(Math.abs(past.last - (middle.id ?? 0)) <= 2, "a restore stops at the chosen moment");
@@ -588,6 +594,9 @@ DROP TABLE burst;`);
     ).took;
     writesWereFine("disk full", from);
     compose(project, "down", "-v");
+    // The first backup lost its slot to this one, so it has to notice the gap and recover.
+    compose(LAB, "start");
+    await until("the first backup recovered", 400, () => !report()?.broken && tested() && quiet());
   },
 };
 
