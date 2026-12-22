@@ -1015,16 +1015,12 @@ describe("Rung-2 nomination (mt#3772)", () => {
     [OTHER, ["query", "tanstack"]],
   ]);
 
-  function buildLines(fillerTurns: number): TranscriptLine[] {
+  function buildLines(fillerTurns: number, queries = [RESEARCH_QUERY]): TranscriptLine[] {
     const lines: TranscriptLine[] = [
       userPromptLine("please write an essay about AI writing tells"),
       skillLoadLine(SKILL),
       userPromptLine(RESEARCH_PROMPT),
-      assistantLine([
-        toolUseBlock("WebSearch", {
-          query: RESEARCH_QUERY,
-        }),
-      ]),
+      assistantLine(queries.map((query) => toolUseBlock("WebSearch", { query }))),
     ];
     for (let i = 0; i < fillerTurns; i++) {
       lines.push(userPromptLine(`turn ${i + 2}`), assistantLine([textBlock(`filler ${i}`)]));
@@ -1086,7 +1082,7 @@ describe("Rung-2 nomination (mt#3772)", () => {
   test("a degradation part-way through discards the rung-2 results — no mixed verdict", async () => {
     let call = 0;
     const detection = await detectKnowledgeAcquisition(
-      buildLines(TRAILING_WINDOW_TURNS),
+      buildLines(TRAILING_WINDOW_TURNS, [RESEARCH_QUERY, "clarity in argumentative prose"]),
       [SKILL, OTHER],
       KEYWORDS,
       new Set(),
@@ -1102,11 +1098,11 @@ describe("Rung-2 nomination (mt#3772)", () => {
     // Were the earlier nomination kept, matchedSkill would be OTHER at score
     // 0.9 while detectionRung said lexical — a record that misdescribes how its
     // own verdict was reached.
-    if (call > 1) {
-      expect(detection?.result.detectionRung).toBe("1-lexical");
-      expect(detection?.result.matchedSkill).toBe(SKILL);
-      expect(detection?.result.nominationScore).toBeUndefined();
-    }
+    expect(call).toBe(2);
+    expect(detection?.result.detectionRung).toBe("1-lexical");
+    expect(detection?.result.degradedReason).toBe("late-failure");
+    expect(detection?.result.matchedSkill).toBe(SKILL);
+    expect(detection?.result.nominationScore).toBeUndefined();
   });
 
   test("no nominator supplied — behaviour is the pre-mt#3772 lexical path", async () => {
