@@ -64,9 +64,9 @@ import type { CanaryResult } from "./canary-runner";
  */
 const CANARY_STATE_DIR = mkdtempSync(join(tmpdir(), "mt3479-feedback-shape-"));
 /**
- * The pre-mutation values, restored in `afterAll` (mt#5235). `bun test` runs every file of
- * `test:hooks` in ONE process, so an env var set here and never restored leaks into every file
- * that runs afterwards. That leak turned CI red: on Linux this file happened to run before
+ * The pre-mutation values, restored in `afterAll` (mt#5235). Each process of `test:hooks` runs
+ * many files, so an env var set here and never restored leaks into every file that this process
+ * runs afterwards. That leak turned CI red: on Linux this file happened to run before
  * `require-execution-evidence-before-merge.test.ts`, whose calibration writer resolves its
  * project key with `CLAUDE_PROJECT_DIR` ranked above the `fallbackCwd` the test hands it — so
  * the record landed under this file's (already-deleted) sandbox key, not the one the test read.

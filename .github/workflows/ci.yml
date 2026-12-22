@@ -952,12 +952,15 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun run test:mcp-isolated
 
-      # Each suite keeps its own process and preload chain. Only the
+      # Each suite keeps its own processes and preload chain. Only the
       # component suite loads happy-dom. Run both even if a prior step failed.
+      # The hook suite gets three processes, which with the component suite's
+      # one makes a process per core (mt#5860). Its runner fails if one of them
+      # is killed, stops early or misses a file, whatever its exit code.
       - name: Test hooks and Cockpit components
         if: ${{ !cancelled() }}
         run: |
-          bun run test:hooks > "$RUNNER_TEMP/hooks.log" 2>&1 &
+          bun run test:hooks --shards=3 > "$RUNNER_TEMP/hooks.log" 2>&1 &
           first=$!
           bun run test:components > "$RUNNER_TEMP/components.log" 2>&1 &
           second=$!
@@ -1554,13 +1557,15 @@ jobs:
 
       # mt#5296: same sharded runner as `test-unit`'s `Test` step (see the note
       # there). TZ is inherited by every shard process from the job env.
+      # The hook suite gets two processes here, because the main suite's eight
+      # already share the four cores (mt#5860).
       - name: Test main and hooks (forced TZ=Pacific/Kiritimati)
         env:
           TEST_SHARD_COUNT: "8"
         run: |
           bun run test:sharded --ci-shards > "$RUNNER_TEMP/sharded.log" 2>&1 &
           first=$!
-          bun run test:hooks > "$RUNNER_TEMP/hooks.log" 2>&1 &
+          bun run test:hooks --shards=2 > "$RUNNER_TEMP/hooks.log" 2>&1 &
           second=$!
 
           # Wait for both children even on failure. Keep each suite's output together.

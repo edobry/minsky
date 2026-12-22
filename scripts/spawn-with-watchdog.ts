@@ -164,7 +164,7 @@ export const WATCHDOG_BUDGETS_MS = {
  * ~200ms alone, each green on an unchanged retry.
  *
  * **Why NOT applied to narrow runs.** `package.json`'s `test:components` /
- * `test:hooks` / `test:eslint-rules`, and the single-file invocation documented
+ * `test:eslint-rules`, `run-tests-hooks.ts`, and the single-file invocation documented
  * in `build-and-test.mdc`, deliberately keep 15s. They do not run against 800+
  * competing files, so they have no contention to absorb — and a tight timer is
  * useful feedback when you are iterating on one file. Every recorded starvation
