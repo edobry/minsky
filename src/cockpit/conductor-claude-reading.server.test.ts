@@ -6,12 +6,11 @@
  * denial asserts it never reached that injected function.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { createServer, request as httpRequest } from "http";
-import type { Server } from "http";
+import { request as httpRequest } from "http";
 import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
-import { createCockpitServer, getResolvedTailscaleIdentityApproval } from "./server";
+import { createCockpitServer } from "./server";
 import { CONDUCTOR_CLAUDE_READING_PATH } from "./conductor-claude-reading";
-import { listenForTailscaleIdentity } from "./tailscale-identity-approval";
+import { startIdentityListeners } from "./tailscale-identity-listeners.test-helpers";
 
 const TOKEN = "mt5628-test-token";
 const NODE = "node.example.ts.net";
@@ -66,44 +65,24 @@ interface Started {
   calls: () => number;
 }
 
-async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const addr = probe.address();
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  if (!addr || typeof addr === "string") throw new Error("unexpected address");
-  return addr.port;
-}
-
 async function start(extra: Record<string, unknown> = {}): Promise<Started> {
   let calls = 0;
-  const backendPort = await freePort();
-  const app = createCockpitServer({
-    overrideToken: TOKEN,
-    extraAllowedHosts: [NODE],
-    trustedHttpsOrigins: [ORIGIN],
-    tailscaleIdentityApproval: { ownerLogin: OWNER, origin: ORIGIN, backendPort },
-    overrideConductorAssess: async () => {
-      calls++;
-      return assessment();
-    },
-    ...extra,
+  const { port, identityPort, close } = await startIdentityListeners({
+    buildApp: (backendPort) =>
+      createCockpitServer({
+        overrideToken: TOKEN,
+        extraAllowedHosts: [NODE],
+        trustedHttpsOrigins: [ORIGIN],
+        tailscaleIdentityApproval: { ownerLogin: OWNER, origin: ORIGIN, backendPort },
+        overrideConductorAssess: async () => {
+          calls++;
+          return assessment();
+        },
+        ...extra,
+      }),
   });
-  const server = createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const addr = server.address();
-  if (!addr || typeof addr === "string") throw new Error("unexpected address");
-  const policy = getResolvedTailscaleIdentityApproval(app);
-  const identityServer: Server | null = policy
-    ? await listenForTailscaleIdentity(app, policy, addr.port)
-    : null;
-  const closeOne = (srv: Server) =>
-    new Promise<void>((resolve, reject) => srv.close((e) => (e ? reject(e) : resolve())));
-  closers.push(async () => {
-    if (identityServer) await closeOne(identityServer);
-    await closeOne(server);
-  });
-  return { port: addr.port, identityPort: backendPort, calls: () => calls };
+  closers.push(close);
+  return { port, identityPort, calls: () => calls };
 }
 
 function send(
