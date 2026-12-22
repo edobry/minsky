@@ -1,7 +1,7 @@
 /** Tests for the after-launch hook (mt#5792). Payload shapes: a real 2.1.353 capture. */
 import { describe, expect, mock, test } from "bun:test";
 import type { DispatchStamp } from "@minsky/shared/dispatch-stamp";
-import { recordAgentLaunch } from "./record-agent-launch";
+import { LAUNCH_WARNINGS, recordAgentLaunch } from "./record-agent-launch";
 import type { StopHookInput, ToolHookInput } from "./types";
 
 const LAUNCH: DispatchStamp = {
@@ -67,9 +67,25 @@ describe("recordAgentLaunch", () => {
     const deps = fakeDeps(false);
 
     expect(await recordAgentLaunch(payload({ status: "completed", agentId: "af18a6" }), deps)).toBe(
-      "store-failed"
+      "closed-not-stored"
     );
     expect(deps.closeFinishedWorker).toHaveBeenCalledTimes(1);
+  });
+
+  test("a failed store warns about a pending row only while the worker still runs", async () => {
+    const background = await recordAgentLaunch(
+      payload({ status: "async_launched", isAsync: true, agentId: "a47368" }),
+      fakeDeps(false)
+    );
+    const foreground = await recordAgentLaunch(
+      payload({ status: "completed", agentId: "af18a6" }),
+      fakeDeps(false)
+    );
+
+    expect(LAUNCH_WARNINGS[background]).toContain("will stay pending");
+    expect(LAUNCH_WARNINGS[foreground]).toContain("not stored");
+    expect(LAUNCH_WARNINGS[foreground]).not.toContain("pending");
+    expect(LAUNCH_WARNINGS["stored"]).toBeUndefined();
   });
 
   test("does nothing for a launch that produced no worker", async () => {

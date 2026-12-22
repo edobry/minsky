@@ -38,6 +38,7 @@ export const LAUNCH_STORE_DIRNAME = "agent-launch-joins";
  */
 export const LAUNCH_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** `Task` is the older name of `Agent`; the settings matcher and `verify-subagent-model` take both. */
 const LAUNCH_TOOL_NAMES: ReadonlySet<string> = new Set(["Agent", "Task"]);
 
 /** Worker ids become file names, so anything that could leave the directory is refused. */

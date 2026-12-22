@@ -116,9 +116,9 @@ Paths through the proxy:
   immediately on detecting staleness. `triggerStaleSignal` (with the drain and
   idle-gap sequencing) sets a `pendingStaleExit` flag
   and defers `process.exit(0)` until the first IDLE GAP — its in-flight
-  request counter reaching 0 — bounded by a hard cap (`staleDrainCapMs`,
-  default 30s) so a continuously-busy server cannot postpone the exit
-  indefinitely. Crucially, requests that ARRIVE during this drain
+  request counter reaching 0 — bounded by the running calls' own time limits
+  (`src/mcp/call-limits.ts`, 31 to 61 minutes) so a continuously-busy server
+  cannot postpone the exit indefinitely. Crucially, requests that ARRIVE during this drain
   window are served normally on the still-loaded code, not rejected — only
   true graceful shutdown (SIGTERM/SIGINT `drain()`) rejects new admissions.
   Once the exit fires, the child's stdio closes. The proxy's

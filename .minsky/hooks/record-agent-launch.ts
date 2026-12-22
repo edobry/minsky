@@ -50,7 +50,15 @@ export type RecordAgentLaunchOutcome =
   | "no-worker"
   | "stored"
   | "stored-and-closed"
-  | "store-failed";
+  | "store-failed"
+  | "closed-not-stored";
+
+/** What a failed store means, which depends on whether anything still needs the join. */
+export const LAUNCH_WARNINGS: Partial<Record<RecordAgentLaunchOutcome, string>> = {
+  "store-failed": "launch not stored; the worker's row will stay pending when it stops",
+  "closed-not-stored":
+    "launch not stored; the worker had already stopped, so its row did not need the stored launch",
+};
 
 /** Store the join, and close the dispatch row when the worker has already stopped. */
 export async function recordAgentLaunch(
@@ -74,8 +82,8 @@ export async function recordAgentLaunch(
       launch
     );
   }
-  if (!stored) return "store-failed";
-  return workerFinished ? "stored-and-closed" : "stored";
+  if (workerFinished) return stored ? "stored-and-closed" : "closed-not-stored";
+  return stored ? "stored" : "store-failed";
 }
 
 if (import.meta.main) {
@@ -84,11 +92,8 @@ if (import.meta.main) {
   let crashed = false;
   try {
     input = await readInput<ToolHookInput>();
-    if ((await recordAgentLaunch(input)) === "store-failed") {
-      process.stderr.write(
-        `[${GUARD_NAME}] warn: launch not stored; the worker's row will not close\n`
-      );
-    }
+    const warning = LAUNCH_WARNINGS[await recordAgentLaunch(input)];
+    if (warning) process.stderr.write(`[${GUARD_NAME}] warn: ${warning}\n`);
   } catch (err) {
     crashed = true;
     process.stderr.write(
