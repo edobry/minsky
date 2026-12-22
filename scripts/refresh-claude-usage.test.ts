@@ -29,6 +29,7 @@ const UNEXPECTED = "unexpected-command" as const;
 const TOOL = resolve(import.meta.dir, "refresh-claude-usage.ts");
 const ACCOUNT = "abcdabcd-0000-4000-8000-00000000ffff";
 const PRIVATE = "fixture-private";
+const OTHER = "abcdabcd-0000-4000-8000-00000000dddd";
 
 // The fake client: `auth status` signs in; usage behaves per the `mode` file.
 const FAKE = `
@@ -38,7 +39,7 @@ appendFileSync(h + "/launches", "1\\n");
 const argv = process.argv.slice(2);
 const mode = readFileSync(h + "/mode", "utf8").trim();
 if (argv[0] === "auth") {
-  console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", email: "${PRIVATE}" }));
+  console.log(JSON.stringify({ loggedIn: mode !== "signout", authMethod: "claude.ai", apiProvider: "firstParty", email: "${PRIVATE}" }));
   process.exit(0);
 }
 if (argv.at(-1) !== "/usage" || !argv.includes("--max-turns") || argv[argv.indexOf("--tools") + 1] !== "") process.exit(9);
@@ -46,6 +47,8 @@ if (mode === "hang") await Bun.sleep(30000);
 const config = h + "/.claude.json";
 const body = JSON.parse(readFileSync(config, "utf8"));
 if (mode !== "invalid") body.cachedUsageUtilization.fetchedAtMs = Date.now();
+// "foreign": another account signs in while the usage command runs.
+if (mode === "foreign") body.oauthAccount.accountUuid = body.cachedUsageUtilization.accountUuid = "${OTHER}";
 writeFileSync(config, JSON.stringify(body));
 if (mode === "invalid") { console.log("${PRIVATE} rendered text"); process.exit(0); }
 const result = { type: "result", subtype: "success", is_error: false, num_turns: mode === "model" ? 1 : 0,
@@ -308,11 +311,16 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
     expect(run(["--rearm"]).code).toBe(0);
     expect(ledger()).toMatchObject({ halted: null });
     expect(run(["--status"]).json).toMatchObject({ checks: "enabled" });
-    // The diagnosis itself refreshed the cache, so wait it out as the budget requires.
+    // Synthetic only: age the fixture by 10 minutes instead of sleeping, shifting the
+    // whole attempt history (count and order kept) rather than replacing it.
+    const history = (ledger().attempts as number[]).map((t) => t - 10 * 60_000);
     seedCache(10 * 60_000);
-    editLedger({ attempts: [Date.now() - 10 * 60_000], observedAt: 0 });
+    editLedger({ attempts: history, observedAt: Math.min(...history) });
     const request = run(["--request"]);
     expect(request.json).toMatchObject({ result: "refreshed", outcome: "refreshed" });
+    const after = ledger().attempts as number[];
+    expect(after.slice(0, history.length)).toEqual(history);
+    expect(after).toHaveLength(history.length + 1);
     expect(Number(ledger().observedAt)).toBeGreaterThanOrEqual(before);
   });
 
@@ -340,12 +348,8 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
     expect(launches()).toBe(2);
   });
 
-  test("any other halt, a disabled ledger or a running one is refused without a launch", () => {
-    for (const over of [
-      { halted: "auth" },
-      { halted: null },
-      { halted: UNEXPECTED, enabled: false },
-    ]) {
+  test("any other halt or a running ledger is refused without a launch", () => {
+    for (const over of [{ halted: "auth" }, { halted: null }]) {
       haltedAfterSuccess();
       editLedger(over);
       const result = run(["--diagnose"]);
@@ -366,19 +370,36 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
   });
 });
 
+// The usage deadline must leave room for the fake client to start and print under a loaded
+// parallel suite (300 ms did not); each linger is still past that deadline, so the exit-grace
+// phase is what decides every case below.
+const SLOW_USAGE_MS = 2_500;
+const LINGER_INSIDE_MS = 3_500;
+const WIDE_GRACE_MS = 6_000;
+const LINGER_PAST_MS = 9_000;
+const NARROW_GRACE_MS = 500;
+
 describe("a client that is slow to exit after its result", () => {
   test("an exit inside the grace counts: the scheduled check refreshes", () => {
     editLedger({ attempts: [], observedAt: 0 });
-    setMode("linger:800");
-    const tick = run(["--tick", ...pinArgs()], { ops: true, usageMs: 300, exitGraceMs: 4_000 });
+    setMode(`linger:${LINGER_INSIDE_MS}`);
+    const tick = run(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: SLOW_USAGE_MS,
+      exitGraceMs: WIDE_GRACE_MS,
+    });
     expect(tick.code).toBe(0);
     expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
   });
 
   test("no exit by the end of the grace halts as exit-delay, though the cache advanced", () => {
     editLedger({ attempts: [], observedAt: 0 });
-    setMode("linger:5000");
-    const tick = run(["--tick", ...pinArgs()], { ops: true, usageMs: 300, exitGraceMs: 500 });
+    setMode(`linger:${LINGER_PAST_MS}`);
+    const tick = run(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: SLOW_USAGE_MS,
+      exitGraceMs: NARROW_GRACE_MS,
+    });
     expect(tick.code).toBe(1);
     expect(ledger()).toMatchObject({ halted: UNEXPECTED });
     expect(ledger()).not.toHaveProperty("clientPid");
@@ -390,8 +411,8 @@ describe("a client that is slow to exit after its result", () => {
 
   test("a diagnosis that exits inside the grace is verified", () => {
     haltedAfterSuccess();
-    setMode("linger:800");
-    const result = run(["--diagnose"], { usageMs: 300, exitGraceMs: 4_000 });
+    setMode(`linger:${LINGER_INSIDE_MS}`);
+    const result = run(["--diagnose"], { usageMs: SLOW_USAGE_MS, exitGraceMs: WIDE_GRACE_MS });
     expect(result.json).toMatchObject({ termination: "exit-0", output: "local", verified: true });
   });
 });
@@ -454,5 +475,109 @@ describe("rearm keeps the ledger's owner and client", () => {
     writePrivate(join(state, "ops.json"), JSON.stringify(ops));
     expect(run(["--rearm"]).json).toEqual({ result: "binding-mismatch" });
     expect(readFileSync(ledgerPath, "utf8")).toBe(before);
+  });
+});
+
+// Review findings: no transition may lift the zero-turn requirement except a
+// verified diagnosis followed by an explicit rearm under the same owner and pin.
+describe("the requirement survives failed, interrupted and foreign diagnoses", () => {
+  function backdate(ms: number) {
+    editLedger({ attempts: (ledger().attempts as number[]).map((t) => t - ms) });
+  }
+  const recoverAndRearm = () => {
+    backdate(20 * 60_000);
+    setMode("normal");
+    expect(run(["--diagnose"]).json).toMatchObject({ verified: true });
+    expect(run(["--rearm"]).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, enabled: true });
+  };
+
+  test("a pin failure during diagnosis, then the pin restored: rearm still needs a diagnosis", () => {
+    haltedAfterSuccess();
+    const original = readFileSync(join(state, "ops.json"), "utf8");
+    const ops = JSON.parse(original);
+    ops.pin[1] = "1-2-3-4";
+    writePrivate(join(state, "ops.json"), JSON.stringify(ops));
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "client-changed" });
+    writePrivate(join(state, "ops.json"), original);
+    const rearm = run(["--rearm"]);
+    expect(rearm.json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    expect(ledger()).toMatchObject({ halted: "client-changed" });
+    expect(run(["--status"]).json).toMatchObject({ rearm: REQUIRES_DIAGNOSIS });
+    recoverAndRearm();
+  });
+
+  test("a sign-in failure during diagnosis, then sign-in restored: rearm still needs a diagnosis", () => {
+    haltedAfterSuccess();
+    setMode("signout");
+    expect(run(["--diagnose"]).json).toMatchObject({ result: "halted", reason: "auth" });
+    setMode("normal");
+    expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    recoverAndRearm();
+  });
+
+  test("an interrupted diagnosis leaves incomplete, and rearm still needs a diagnosis", () => {
+    haltedAfterSuccess();
+    const at = Date.now() - 30 * 60_000;
+    editLedger({ halted: "incomplete", attempts: [at] });
+    writePrivate(
+      diagPath,
+      JSON.stringify({
+        records: [
+          {
+            at,
+            source: "diagnosis",
+            termination: "not-run",
+            output: "none",
+            fields: [],
+            cache: "unverified",
+          },
+        ],
+        pending: at - 60_000,
+      })
+    );
+    expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    expect(ledger()).toMatchObject({ halted: "incomplete" });
+    recoverAndRearm();
+  });
+
+  test("an account switch during the usage command never verifies, even if switched back", () => {
+    haltedAfterSuccess();
+    setMode("foreign");
+    const result = run(["--diagnose"]);
+    expect(result.json).toMatchObject({ result: "halted", reason: "account-changed" });
+    const rows = JSON.parse(readFileSync(diagPath, "utf8")).records;
+    expect(rows.at(-1)).toMatchObject({
+      termination: "exit-0",
+      output: "local",
+      cache: "unverified",
+    });
+    seedCache(4000 * 1000);
+    expect(run(["--rearm"]).json).toMatchObject({ result: REQUIRES_DIAGNOSIS });
+    noLeaks(result.out);
+    recoverAndRearm();
+  });
+
+  test("disable before diagnosis: diagnosing keeps it disabled; only rearm re-enables", () => {
+    haltedAfterSuccess();
+    expect(run(["--disable"]).code).toBe(0);
+    const result = run(["--diagnose"]);
+    expect(result.json).toMatchObject({ verified: true });
+    expect(ledger()).toMatchObject({ enabled: false, halted: UNEXPECTED });
+    // Disabled ticks stay quiet and launch nothing.
+    const launched = launches();
+    expect(run(["--tick", ...pinArgs()], { ops: true }).code).toBe(0);
+    expect(launches()).toBe(launched);
+    expect(run(["--enable"]).code).toBe(1);
+    expect(run(["--rearm"]).code).toBe(0);
+    expect(ledger()).toMatchObject({ enabled: true, halted: null });
+  });
+
+  test("a rearm lifts the requirement; a later unrelated halt keeps the old procedure", () => {
+    haltedAfterSuccess();
+    recoverAndRearm();
+    expect(JSON.parse(readFileSync(diagPath, "utf8"))).not.toHaveProperty("pending");
+    editLedger({ halted: "auth" });
+    expect(run(["--rearm"]).code).toBe(0);
   });
 });

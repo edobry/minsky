@@ -78,6 +78,13 @@ const recordSchema = z.strictObject({
 });
 export const diagnosticLogSchema = z.strictObject({
   records: z.array(recordSchema).max(MAX_RECORDS),
+  /**
+   * When an `unexpected-command` halt was recorded. While present, ANY halt needs
+   * a verified diagnosis before `--rearm`: a diagnosis whose preflight fails
+   * rewrites the halt code (`auth`, `client-changed`, `incomplete`, ...), and that
+   * rewrite must not lift the zero-turn requirement. Cleared only by a rearm.
+   */
+  pending: z.int().nonnegative().optional(),
 });
 export type DiagnosticLog = z.infer<typeof diagnosticLogSchema>;
 export type DiagnosticRecord = DiagnosticLog["records"][number];
@@ -152,19 +159,47 @@ export function parseDiagnosticLog(raw: string | null): DiagnosticRead {
 export function recordDiagnostic(
   log: DiagnosticRead,
   record: DiagnosticRecord,
-  now: number
+  now: number,
+  opts: { pending?: number } = {}
 ): DiagnosticLog {
-  const kept = typeof log === "object" && log !== null ? log.records : [];
-  const recent = kept.filter(
+  const prior = typeof log === "object" && log !== null ? log : null;
+  const recent = (prior?.records ?? []).filter(
     (r) => r.at > now - DAY_MS && !(r.at === record.at && r.source === record.source)
   );
-  return { records: [...recent, record].slice(-MAX_RECORDS) };
+  const pending = opts.pending ?? prior?.pending;
+  return {
+    records: [...recent, record].slice(-MAX_RECORDS),
+    ...(pending === undefined ? {} : { pending }),
+  };
 }
 
-/** A diagnosis whose client exited 0 with a local, zero-model-turn attestation. */
+/** The log after an explicit rearm: history kept, requirement lifted. */
+export function clearPending(log: DiagnosticLog): DiagnosticLog {
+  return { records: log.records };
+}
+
+/**
+ * Whether `--rearm` must see a verified diagnosis first: the ledger is halted with
+ * `unexpected-command`, or halted with any code while an `unexpected-command`
+ * requirement is pending, or the log cannot be read (fail closed).
+ */
+export function requiresDiagnosis(halted: string | null, log: DiagnosticRead): boolean {
+  if (halted === null) return false;
+  if (halted === "unexpected-command" || log === "unreadable") return true;
+  return log !== null && log.pending !== undefined;
+}
+
+/**
+ * A diagnosis whose client exited 0 with a local, zero-model-turn attestation AND
+ * whose post-command cache read matched the ledger owner (`cache` is not
+ * `unverified`). Whether the cache advanced is irrelevant to verification.
+ */
 function isVerified(record: DiagnosticRecord): boolean {
   return (
-    record.source === "diagnosis" && record.termination === "exit-0" && record.output === "local"
+    record.source === "diagnosis" &&
+    record.termination === "exit-0" &&
+    record.output === "local" &&
+    record.cache !== "unverified"
   );
 }
 
@@ -189,14 +224,14 @@ export function rearmVerified(
   log: DiagnosticRead,
   attempts: readonly number[]
 ): boolean {
-  if (halted !== "unexpected-command") return true;
+  if (!requiresDiagnosis(halted, log)) return true;
   const latest = diagnosisOf(log, attempts);
   return latest !== null && isVerified(latest);
 }
 
 export type DiagnosisGate =
   | { kind: "allowed" }
-  | { kind: "refused"; reason: "disabled" | "not-unexpected-command" | "clock" }
+  | { kind: "refused"; reason: "diagnostics" | "not-unexpected-command" | "clock" }
   | { kind: "waiting"; reason: "cap" | "spacing" | "diagnosis-limit"; earliestAt: number };
 
 /** Whether one explicit diagnosis may run now. Pure; starts nothing. */
@@ -205,8 +240,9 @@ export function diagnosisGate(
   log: DiagnosticRead,
   now: number
 ): DiagnosisGate {
-  if (!ledger.enabled) return { kind: "refused", reason: "disabled" };
-  if (ledger.halted !== "unexpected-command") {
+  // A disabled ledger stays disabled; diagnosing it is itself the explicit action.
+  if (log === "unreadable") return { kind: "refused", reason: "diagnostics" };
+  if (!requiresDiagnosis(ledger.halted, log)) {
     return { kind: "refused", reason: "not-unexpected-command" };
   }
   const previous = Math.max(0, ...ledger.attempts);

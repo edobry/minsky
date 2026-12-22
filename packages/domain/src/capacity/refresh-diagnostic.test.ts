@@ -16,6 +16,7 @@ import {
   recordDiagnostic,
   rearmVerified,
   statusOf,
+  clearPending,
   type DiagnosticLog,
 } from "./refresh-diagnostic";
 
@@ -118,7 +119,7 @@ describe("diagnosisGate: budgeted, unexpected-command only", () => {
     expect(diagnosisGate(ledger(), null, T)).toEqual({ kind: "allowed" });
   });
 
-  test("refuses any other halt, a running ledger and a disabled one", () => {
+  test("refuses any other halt and a running ledger", () => {
     expect(diagnosisGate(ledger({ halted: "auth" }), null, T)).toEqual({
       kind: "refused",
       reason: "not-unexpected-command",
@@ -127,10 +128,10 @@ describe("diagnosisGate: budgeted, unexpected-command only", () => {
       kind: "refused",
       reason: "not-unexpected-command",
     });
-    expect(diagnosisGate(ledger({ enabled: false }), null, T)).toEqual({
-      kind: "refused",
-      reason: "disabled",
-    });
+  });
+
+  test("a disabled halted ledger may still be diagnosed: it is the explicit way back", () => {
+    expect(diagnosisGate(ledger({ enabled: false }), null, T)).toEqual({ kind: "allowed" });
   });
 
   test("minimum spacing after the latest attempt of any kind", () => {
@@ -398,5 +399,71 @@ describe("deadlines", () => {
     );
     expect(parsed).not.toBe("unreadable");
     expect(rearmVerified(UNEXPECTED, parsed, [T])).toBe(false);
+  });
+});
+
+describe("the zero-turn requirement survives failed, interrupted and foreign diagnoses", () => {
+  const pendingLog = (records: DiagnosticLog["records"] = []): DiagnosticLog => ({
+    records,
+    pending: T - 60 * MIN,
+  });
+  const verified = (at: number, over: Partial<DiagnosticLog["records"][number]> = {}) =>
+    record(at, { source: "diagnosis", termination: "exit-0", output: "local", ...over });
+
+  test("a diagnosis that failed its preflight leaves another halt code but still needs a diagnosis", () => {
+    for (const halted of [
+      "auth",
+      "client-changed",
+      "account-changed",
+      "invalid-cache",
+      "incomplete",
+    ]) {
+      expect(rearmVerified(halted, pendingLog(), [T])).toBe(false);
+      expect(
+        diagnosisGate({ enabled: true, halted, attempts: [T - 20 * MIN] }, pendingLog(), T)
+      ).toEqual({ kind: "allowed" });
+    }
+    // Without a pending requirement, other halts keep the existing procedure.
+    expect(rearmVerified("auth", { records: [] }, [T])).toBe(true);
+  });
+
+  test("an interrupted diagnosis (reservation only) does not verify", () => {
+    const reservation = record(T, {
+      source: "diagnosis",
+      termination: "not-run",
+      output: "none",
+      cache: "unverified",
+    });
+    expect(rearmVerified("incomplete", pendingLog([reservation]), [T])).toBe(false);
+  });
+
+  test("a passing command without a matching post-command identity does not verify", () => {
+    const foreign = verified(T, { cache: "unverified" });
+    expect(rearmVerified(UNEXPECTED, pendingLog([foreign]), [T])).toBe(false);
+    expect(rearmVerified(UNEXPECTED, pendingLog([verified(T, { cache: "unchanged" })]), [T])).toBe(
+      true
+    );
+    expect(rearmVerified("auth", pendingLog([verified(T, { cache: "advanced" })]), [T])).toBe(true);
+  });
+
+  test("an unreadable log never lifts the requirement", () => {
+    expect(rearmVerified(UNEXPECTED, "unreadable", [T])).toBe(false);
+    expect(rearmVerified("auth", "unreadable", [T])).toBe(false);
+    expect(
+      diagnosisGate(
+        { enabled: true, halted: UNEXPECTED, attempts: [T - 20 * MIN] },
+        "unreadable",
+        T
+      )
+    ).toEqual({ kind: "refused", reason: "diagnostics" });
+  });
+
+  test("recording keeps the requirement, setting it is explicit, and clearing is separate", () => {
+    const kept = recordDiagnostic(pendingLog(), verified(T), T);
+    expect(kept.pending).toBe(T - 60 * MIN);
+    const set = recordDiagnostic(null, record(T), T, { pending: T });
+    expect(set.pending).toBe(T);
+    expect(clearPending(kept)).toEqual({ records: kept.records });
+    expect(parseDiagnosticLog(JSON.stringify(kept))).toEqual(kept);
   });
 });

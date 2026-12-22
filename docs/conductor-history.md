@@ -415,7 +415,15 @@ before this log existed have no entry, and their cause cannot be recovered.
 An advanced cache is not an attestation: it cannot show that no model turn ran.
 So `--rearm` after `unexpected-command` refuses with `requires-diagnosis` until
 the latest attempt is a diagnosis whose client exited 0 with a local, zero-turn
-result. `--status` reports this as `rearm`. Other halts keep the procedure above.
+result, by the same account as the ledger, with the cache reread. `--status`
+reports this as `rearm`. The requirement is recorded as `pending` in the
+diagnostic log when the halt happens and when a diagnosis starts, and only a
+successful `--enable` or `--rearm` clears it. So a diagnosis that fails a pin,
+account or sign-in check, is interrupted, or runs under a different account does
+not lift it, even though the halt code then changes. If the diagnostic log is
+unreadable, rearm refuses and `--diagnose` refuses with `diagnostics` until the
+file is repaired or removed. Other halts with no pending requirement keep the
+procedure above.
 Enable and rearm both keep the ledger's owner and client: if the signed-in
 account or the Ops pin differs from the ledger, they print `binding-mismatch`,
 exit 1 and change nothing.
@@ -424,15 +432,20 @@ exit 1 and change nothing.
 bun --no-env-file scripts/refresh-claude-usage.ts --diagnose
 ```
 
-A diagnosis takes no arguments and runs only while enabled and halted with
-`unexpected-command`. It uses the same writer lock, enrolled pin, binary check,
+A diagnosis takes no arguments and runs only while halted with a pending
+requirement. It also runs while disabled, so `--disable` before diagnosing
+does not strand the ledger: the diagnosis leaves it disabled and halted, and
+`--rearm` is the explicit step that re-enables it (`--enable` still refuses a
+halted ledger). It uses the same writer lock, enrolled pin, binary check,
 account and cache checks, login lookup, durable reservation, sign-in preflight
 and zero-turn usage arguments as a check, and counts toward the shared
 150-per-day cap. It also needs 15 minutes since the latest attempt of any kind
 and allows at most three diagnoses per rolling day. It prints one JSON line with
 the categories and `verified`, exits 1 unless verified, and leaves the check
 halted either way. A failed identity, pin or sign-in check halts with that code
-instead, as a check would. Only an explicit `--rearm` resumes checks.
+instead, as a check would. After the client exits the account is read again;
+if it differs from the ledger's owner, the diagnosis is not verified, its cache
+is `unverified`, and it halts with `account-changed`. Only an explicit `--rearm` resumes checks.
 
 #### Requesting a fresh reading
 
@@ -448,8 +461,9 @@ account and client pin from the same ledger and Ops enrollment as scheduled tick
 passes every check they do: enabled, not halted, account, pin, zero-turn
 attestation, the writer lock, a durable reservation before launch, failure
 backoff and the shared 150-per-day cap. It does not require `CAPACITY_OPS`.
-Assessment, Cockpit, MCP and Codex never start a check; only this command or
-the scheduled tick can.
+Assessment, Cockpit, MCP and Codex never start the client. Only three paths
+can: the scheduled tick, this command and `--diagnose` above, and all three
+share the same lock, reservation, attempt history and cap.
 
 A request is eligible five minutes after the later of the last attempt and the
 newest cache fetch, whether or not transcripts changed. It does not loosen
@@ -486,9 +500,12 @@ minsky observability capacity assess anthropic
 (MCP: `capacity_assess`). The strict 90-second evidence freshness is unchanged:
 a refreshed cache is a fresher input, not an extended measurement.
 
-To measure use, read `--status`: `attempts24h` counts every attempt including
-failures, and `gate`, `outcome` and `checkedAt` show the last decision. No
-separate log is kept.
+To measure use, read `--status`: `attempts24h` counts every attempt from all
+three launch paths (the scheduled tick, `--request` and `--diagnose`), including
+failures, because they share one attempt history in the ledger. `gate`,
+`outcome` and `checkedAt` show the last decision. The ledger is the only record
+of attempts; the private diagnostic log described above holds only the fixed
+failure and diagnosis categories, never another copy of the attempts.
 
 A changed client also requires a verified compatible version, a fresh Ops
 pin and a daemon restart. Replacing the sampler pin alone cannot authorize

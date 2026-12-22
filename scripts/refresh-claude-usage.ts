@@ -31,12 +31,14 @@ import { nodeLocalFs } from "../packages/domain/src/capacity/live";
 import { ASSESSMENT_HORIZON_MS } from "../packages/domain/src/capacity/provider-assessment";
 import { refreshLedgerSchema } from "../packages/domain/src/capacity/refresh-ledger";
 import {
+  clearPending,
   diagnoseOutput,
   diagnosisGate,
   parseDiagnosticLog,
   rearmVerified,
   recordDiagnostic,
   statusOf,
+  type DiagnosticLog,
   type DiagnosticRead,
   type DiagnosticRecord,
   type Termination,
@@ -71,13 +73,13 @@ function readDiagnostics(): DiagnosticRead {
   return read.kind === "ok" ? parseDiagnosticLog(read.raw) : "unreadable";
 }
 // Never replaces an unreadable log: that would erase the record of a failure.
-function noteDiagnostic(record: DiagnosticRecord) {
+function noteDiagnostic(record: DiagnosticRecord, opts: { pending?: number } = {}) {
   const log = readDiagnostics();
   if (log === "unreadable") throw new Error("unsafe-diagnostics");
-  writePrivate(
-    join(dir, DIAGNOSTIC_FILE),
-    JSON.stringify(recordDiagnostic(log, record, record.at))
-  );
+  writeDiagnostics(recordDiagnostic(log, record, record.at, opts));
+}
+function writeDiagnostics(log: DiagnosticLog) {
+  writePrivate(join(dir, DIAGNOSTIC_FILE), JSON.stringify(log));
 }
 function writePrivate(path: string, data: string) {
   const temp = `${path}.${crypto.randomUUID()}`;
@@ -333,9 +335,14 @@ function diagnosis(
   return { at, source, termination: result.termination, output, fields, cache };
 }
 // Diagnostics never decide or delay a halt: the halt is already durable here.
-async function noteFailure(at: number, result: CommandResult, before: Identity) {
+async function noteFailure(
+  at: number,
+  result: CommandResult,
+  before: Identity,
+  opts: { pending?: number } = {}
+) {
   try {
-    noteDiagnostic(diagnosis(at, "check", result, await cacheAfter(before)));
+    noteDiagnostic(diagnosis(at, "check", result, await cacheAfter(before)), opts);
   } catch {
     // intentional-swallow: a lost diagnostic leaves `--status` without `lastFailure`, never wrong.
   }
@@ -471,7 +478,9 @@ async function tick(
   }
   if (classifyCommand(value) !== "local") {
     const stopped = halt(reserved, "unexpected-command");
-    await noteFailure(started, result, before);
+    // The halt itself gates rearm; `pending` keeps that gate if a later diagnosis
+    // fails its preflight and rewrites the halt code.
+    await noteFailure(started, result, before, { pending: started });
     return stopped;
   }
   const after = await identity().catch(() => null);
@@ -582,6 +591,12 @@ async function diagnose(args: string[], lookup: LoginLookup, limits: Limits) {
   const now = Date.now();
   const gate = diagnosisGate(prior, log, now);
   if (gate.kind !== "allowed") return answer({ result: gate.kind, ...stripKind(gate) }, true);
+  // Record the zero-turn requirement before any check can rewrite the halt code,
+  // so no failed, interrupted or foreign diagnosis can lift it. Legacy halts that
+  // predate the log get it here; an existing requirement is kept as it was.
+  if (log === null || log.pending === undefined) {
+    writeDiagnostics({ records: log?.records ?? [], pending: now });
+  }
   const halt = (from: State, code: NonNullable<State["halted"]>) => {
     stop(from, code);
     answer({ result: "halted", reason: code }, true);
@@ -620,8 +635,18 @@ async function diagnose(args: string[], lookup: LoginLookup, limits: Limits) {
   if (current.account !== prior.account) return halt(reserved, "account-changed");
   if (binary(prior.pin) !== client) return halt(reserved, "client-changed");
   const result = await command(reserved, client, login, usage, limits.usageMs, limits.exitGraceMs);
-  const record = diagnosis(started, "diagnosis", result, await cacheAfter(current));
+  // Verification needs the ledger owner on the post-command read as well; an
+  // unreadable or foreign identity is `unverified`, whether or not the cache moved.
+  const after = await identity().catch(() => null);
+  const cache: DiagnosticRecord["cache"] =
+    after === null || after.account !== prior.account
+      ? "unverified"
+      : after.fetched > current.fetched
+        ? "advanced"
+        : "unchanged";
+  const record = diagnosis(started, "diagnosis", result, cache);
   noteDiagnostic(record);
+  if (after !== null && after.account !== prior.account) return halt(reserved, "account-changed");
   // Still halted: only an explicit rearm resumes automatic checks.
   persist({ ...reserved, halted: "unexpected-command" });
   const verified = rearmVerified("unexpected-command", readDiagnostics(), reserved.attempts);
@@ -728,6 +753,15 @@ export async function runRefresh(argv: string[], lookup: LoginLookup, limits: Li
     gate: "none",
   };
   persist(state);
+  // A successful rearm is the only transition that lifts a pending requirement.
+  const log = readDiagnostics();
+  if (typeof log === "object" && log !== null && log.pending !== undefined) {
+    try {
+      writeDiagnostics(clearPending(log));
+    } catch {
+      // intentional-swallow: a kept requirement can only ask for one more diagnosis later.
+    }
+  }
   report(state);
 }
 if (import.meta.main) {
