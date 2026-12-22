@@ -12,7 +12,8 @@ merge time when the aggregate corpus (`CLAUDE.md`) crosses a global threshold.
 
 The aggregate size-budget check (`rules compile --check`) reports
 `CLAUDE.md`'s total size on every compile and hard-fails `--check` mode once it crosses a
-warn/fail threshold (currently 115K warn / 140K fail). That check makes regrowth
+warn/fail threshold (the current values are `DEFAULT_CLAUDE_MD_SIZE_BUDGET` in
+`packages/domain/src/compile/claude-md-size-budget.ts`). That check makes regrowth
 _visible_, but it puts the _cost_ of hitting the ceiling on whichever agent happens to be
 the one who merges the PR that tips the corpus over — not on the author whose PR actually
 added the content. A PR that adds 3,000 bytes of always-loaded rule text to `hook-files.mdc`
@@ -152,3 +153,8 @@ This gate resolves its task id through the shared `merge-gate-task-resolution.ts
 prefers `tool_input.task`, falls back to the `task/mt-<id>` branch in `cwd`, and WARNS rather
 than silently allowing when neither resolves. See
 [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
+
+## The per-rule ceiling
+
+The gate also denies a PR that pushes a rule past the 15K per-rule ceiling. The pre-commit side of
+that ceiling bills only a commit that STAGES the rule in question.

@@ -1,11 +1,14 @@
-"""Disposable native smoke test for the Bun verifier. Requires PostgreSQL 17 and cryptography."""
+"""Disposable smoke test for the Bun verifier. Requires Docker and cryptography.
+
+The source server, its receiver and the backup run in one container without a
+network. Only stopped files are copied to this Mac.
+"""
 
 import hashlib
 import json
 import os
 import secrets
 import shutil
-import signal
 import struct
 import subprocess as sp
 import sys
@@ -18,29 +21,35 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 if not __debug__:
     raise RuntimeError("assertions required")
 os.umask(0o077)
+IMAGE = "pgvector/pgvector:pg17"
+DATA = "/var/lib/postgresql/data"
 minsky = sys.argv[1:] == ["--execute", "minsky"]
 if not minsky and sys.argv[1:] != ["--execute"]:
     print(
-        "Preview: create private socket-only synthetic PG17 and receiver, crash source, package stopped copy and remove synthetic source."
+        "Preview: create a synthetic PG17 source and receiver in a container without a network, crash source, package stopped copy and remove synthetic source."
     )
     sys.exit()
 with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
     r = Path(root)
     assert root.startswith("/private/tmp/")
-    env = {
-        "PATH": "/opt/homebrew/opt/postgresql@17/bin:/usr/bin:/bin",
-        "HOME": root,
-        "PGHOST": root,
-        "PGUSER": "postgres",
-        "PGDATABASE": "postgres",
-        "LC_ALL": "C",
-    }
+    name = "minsky-smoke-" + secrets.token_hex(6)
+    database = "postgres"
 
-    def run(*a):
-        p = sp.run(a, env=env, check=False, capture_output=True, timeout=45)
+    def docker(*a, **options):
+        p = sp.run(
+            ["docker", *a], check=False, capture_output=True, timeout=45, **options
+        )
         if p.returncode:
             raise RuntimeError(a[0])
         return p.stdout.decode().strip()
+
+    def inside(*a):
+        login = {"PGHOST": "/tmp", "PGUSER": "postgres", "PGDATABASE": database}
+        pairs = [f"--env={k}={v}" for k, v in {**login, "LC_ALL": "C"}.items()]
+        return ["exec", *pairs, container, *a]
+
+    def run(*a):
+        return docker(*inside(*a))
 
     def sql(q):
         return run("psql", "-XwAtq", "-v", "ON_ERROR_STOP=1", "-c", q)
@@ -52,52 +61,67 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
             time.sleep(0.1)
         raise RuntimeError("condition failed")
 
-    src = r / "source"
-    base = r / "base"
-    wal = r / "wal"
-    wal.mkdir()
-    run(
-        "initdb",
-        "--no-locale",
-        "-E",
-        "UTF8",
-        "-U",
-        "postgres",
-        "--data-checksums",
-        "-A",
-        "trust",
-        "-D",
-        src,
-    )
+    src, base, wal = (f"{DATA}/{part}" for part in ("source", "base", "wal"))
     recv = None
+    docker("volume", "create", "--label=minsky.task=mt5741", name)
     try:
+        # PID 1 only waits, so the receiver outlives the crashed server. It
+        # ends by itself if this process is killed before its cleanup.
+        container = docker(
+            "run",
+            "--detach",
+            "--rm",
+            "--init",
+            f"--name={name}",
+            "--label=minsky.task=mt5741",
+            "--pull=never",
+            "--network=none",
+            "--cpus=2",
+            "--memory=1g",
+            "--user=postgres",
+            f"--volume={name}:{DATA}",
+            "--entrypoint=sleep",
+            IMAGE,
+            "600",
+        )
+        run("mkdir", "-m", "700", wal)
+        run(
+            "initdb",
+            "--no-locale",
+            "-E",
+            "UTF8",
+            "-U",
+            "postgres",
+            "--data-checksums",
+            "-A",
+            "trust",
+            "-D",
+            src,
+        )
         run(
             "pg_ctl",
             "-D",
             src,
             "-l",
-            r / "src.log",
+            f"{DATA}/src.log",
             "-o",
-            f"-c listen_addresses='' -c unix_socket_directories={r} -c autovacuum=off",
+            "-c listen_addresses='' -c unix_socket_directories=/tmp -c autovacuum=off",
             "-w",
             "start",
         )
         if minsky:
             sql("create database minsky")
-            env["PGDATABASE"] = "minsky"
+            database = "minsky"
         sql("create table public.minsky_recovery_probe(marker text primary key)")
         run("pg_receivewal", "-D", wal, "--slot=fixture", "--create-slot", "-w")
         recv = sp.Popen(
             [
-                "pg_receivewal",
-                "-D",
-                wal,
-                "--slot=fixture",
+                "docker",
+                *inside("pg_receivewal", "-D", wal, "--slot=fixture"),
                 "--synchronous",
                 "--no-loop",
                 "-w",
             ],
-            env=env,
             stderr=sp.DEVNULL,
         )
         wait("select count(*)=1 from pg_stat_replication")
@@ -122,6 +146,12 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
         system = sql("select system_identifier from pg_control_system()")
         run("pg_ctl", "-D", src, "-w", "stop", "-m", "immediate")
         recv.wait(timeout=10)
+        # Copy only after both writers have stopped.
+        for part in ("base", "wal"):
+            docker("cp", f"{container}:{DATA}/{part}", str(r / part))
+        base, wal = r / "base", r / "wal"
+        for p in [base, wal, *base.rglob("*"), *wal.iterdir()]:
+            p.chmod(0o700 if p.is_dir() else 0o600)
         manifest = json.loads((base / "backup_manifest").read_text())
         start = manifest["WAL-Ranges"][0]["Start-LSN"]
         print(
@@ -154,11 +184,12 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
                 shutil.copyfile(p, out / "wal" / p.name)
         (out / "pin.json").write_text(json.dumps(pin))
     finally:
-        if recv and recv.poll() is None:
-            recv.send_signal(signal.SIGINT)
+        # Only this run's container and volume. The name is random and unique.
+        if docker("ps", "-aq", f"--filter=name=^/{name}$"):
+            docker("rm", "-f", name)
+        docker("volume", "rm", name)
+        if recv:
             recv.wait(timeout=10)
-        if (src / "postmaster.pid").exists():
-            run("pg_ctl", "-D", src, "-m", "immediate", "stop")
     src = out
     key = secrets.token_bytes(32)
     cmd = str(Path(__file__).resolve().with_name("verify-recovery.ts"))
@@ -256,7 +287,7 @@ with tempfile.TemporaryDirectory(dir="/private/tmp") as root:
         if variant == "ok":
             assert p.returncode == 0
             v = json.loads(p.stdout)
-            assert v["database"] == env["PGDATABASE"]
+            assert v["database"] == database
             assert v["verified"] and v["markers"] == 2 and v["sha256"] == sha
         else:
             assert p.returncode == 1 and not p.stdout

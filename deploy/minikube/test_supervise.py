@@ -182,6 +182,27 @@ with ownership(d/'owner') as alive:
         with self.assertRaises(ValueError):
             chain(start - 6 * SEGMENT, sample, names, stream=True)
 
+    def test_stopped_stream_may_end_with_a_closed_segment(self):
+        from supervise import SEGMENT, chain
+
+        names = [f"0000000100000007{part:08X}" for part in range(0x8E, 0x91)]
+        start = 0x78E0000D8
+        # Ended inside the last segment, and exactly at its end after a switch.
+        for end in (0x790003CE0, 0x791000000):
+            sample = replace(parse(LINE), position=end)
+            self.assertEqual(chain(start, sample, names, stream=True), names)
+            for later in (names[-1][:-2] + "91", names[-1][:-2] + "91.partial"):
+                with self.assertRaises(ValueError):
+                    chain(start, sample, [*names, later], stream=True)
+            with self.assertRaises(ValueError):
+                chain(start, sample, [*names, names[-1] + ".partial"], stream=True)
+            # The small profile still requires the open segment.
+            with self.assertRaises(ValueError):
+                chain(start, sample, names)
+        with self.assertRaises(ValueError):
+            chain(start, replace(parse(LINE), position=0x792000000), names, stream=True)
+        self.assertEqual(SEGMENT, 0x1000000)
+
     def test_inventory_bounds_even_a_single_wide_directory_before_sorting(self):
         import tempfile
         from pathlib import Path

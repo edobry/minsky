@@ -384,3 +384,10 @@ sequence bar the last entry.
 table for exactly this check. Run it before and after any registry reorganization and diff the
 two — array position is a lossy proxy for behavior in both directions, so compare the dispatch
 lists themselves.
+
+## Override names
+
+`MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` is the canonical form. The per-guard `MINSKY_*` names are
+legacy and being retired into it (ADR-028 D3 and Phase 7, re-confirmed by an operator answer on
+2026-08-20). They still work. Do not mint a new one for a new guard: that population went from 34
+to 99 after ADR-028 was accepted, which is the growth the consolidation exists to stop.

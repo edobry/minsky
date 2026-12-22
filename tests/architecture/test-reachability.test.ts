@@ -29,7 +29,7 @@ import {
   type SuiteScope,
 } from "../../scripts/test-reachability";
 
-/** The real guard on `integration-tests.yml`'s `github-api` job (PR #3556 R1). */
+/** The guard `integration-tests.yml` had on its GitHub API suite (PR #3556 R1). */
 const SECRET_GUARD = "needs.check-secrets.outputs.has_github_token == 'true'";
 
 const scope = (roots: string[], excludePrefixes: string[] = []): SuiteScope => ({
@@ -316,7 +316,7 @@ describe("classifyCondition", () => {
 
   test("an undecidable condition fails closed to conditional", () => {
     expect(classifyCondition(SECRET_GUARD)).toBe("conditional");
-    expect(classifyCondition("needs.check-secrets.outputs.has_supabase_url == 'true'")).toBe(
+    expect(classifyCondition("needs.integration.outputs.has_supabase_url == 'true'")).toBe(
       "conditional"
     );
   });
@@ -416,7 +416,7 @@ describe("the shipped allowlist", () => {
     // to that guard is visibly a change to this entry's premise.
     for (const entry of REACHABILITY_ALLOWLIST) {
       if (entry.tracking === undefined) {
-        expect(entry.reason).toMatch(/github\.event_name|needs\.check-secrets/);
+        expect(entry.reason).toMatch(/github\.event_name|needs\.integration/);
       }
     }
   });
