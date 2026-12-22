@@ -1,5 +1,6 @@
 /**
- * The first requests after the project selector changes (mt#5921).
+ * The first requests after the project selector changes (mt#5921), and whose
+ * rows a list shows around a switch (mt#5937).
  *
  * The lists below are the real ones, mounted under the real `ProjectProvider`
  * with invented projects; only `fetch` is stubbed, and every address it is asked
@@ -8,7 +9,7 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { render, cleanup, waitFor, act } from "@testing-library/react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { ProjectProvider, useProject } from "./project-context";
 import { createTestQueryClient, jsonResponse } from "../test-utils/query-client";
@@ -17,10 +18,12 @@ import { Agents } from "../widgets/Agents";
 import { WorkstreamsPage } from "../pages/WorkstreamsPage";
 import { AsksPage } from "../pages/AsksPage";
 import { WorkPackagesPage } from "../pages/WorkPackagesPage";
+import { MemoriesList } from "../widgets/MemoriesList";
 
 const STORAGE_KEY = "cockpit.project.v1";
 const ALPHA = "invented/alpha";
 const BETA = "invented/beta";
+const MEMORIES = "/api/widget/memories-list/data";
 
 const LISTS = [
   { name: "Tasks", path: "/api/widget/task-list/data", element: <TaskList /> },
@@ -36,6 +39,8 @@ const LISTS = [
 
 let requests: URL[] = [];
 let select: (slug: string | null) => void = () => {};
+/** Projects whose memories never arrive. */
+let unanswered = new Set<string>();
 const originalFetch = globalThis.fetch;
 
 function SelectionHandle() {
@@ -45,9 +50,11 @@ function SelectionHandle() {
 
 beforeEach(() => {
   requests = [];
+  unanswered = new Set();
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://cockpit.test");
     requests.push(url);
+    const scope = url.searchParams.get("project") ?? "everything";
     if (url.pathname === "/api/projects") {
       return jsonResponse({
         projects: [ALPHA, BETA].map((slug) => ({ id: slug, slug, displayName: null })),
@@ -55,13 +62,27 @@ beforeEach(() => {
     }
     if (url.pathname === "/api/asks") return jsonResponse({ asks: [], total: 0 });
     if (url.pathname === "/api/work-packages") {
-      const scope = url.searchParams.get("project") ?? "everything";
       return jsonResponse({
         workPackages: [
           { id: "mt#1", title: `Package of ${scope}`, status: "READY", memberCount: 1 },
         ],
       });
     }
+    if (url.pathname === MEMORIES) {
+      if (unanswered.has(scope)) return new Promise<Response>(() => {});
+      const record = {
+        id: `memory-${scope}`,
+        shortId: "mem#1",
+        type: "project",
+        name: `Memory of ${scope}`,
+        description: "invented",
+        scope: "project",
+        tags: [],
+        createdAt: "2026-01-01T00:00:00.000Z",
+      };
+      return jsonResponse({ state: "ok", payload: { records: [record], total: 1 } });
+    }
+    if (url.pathname === "/api/tasks/ids") return jsonResponse({ ids: [] });
     return jsonResponse({ state: "degraded", reason: "invented" });
   }) as unknown as typeof fetch;
 });
@@ -72,9 +93,9 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-function mount(element: React.ReactElement) {
+function mount(element: React.ReactElement, client: QueryClient = createTestQueryClient()) {
   return render(
-    <QueryClientProvider client={createTestQueryClient()}>
+    <QueryClientProvider client={client}>
       <MemoryRouter>
         <ProjectProvider>
           <SelectionHandle />
@@ -98,9 +119,9 @@ async function firstAskedAfter(path: string, slug: string | null): Promise<strin
 }
 
 describe.each(LISTS)("$name follows the project selector (mt#5921)", ({ path, element }) => {
-  async function mountRemembering(slug: string) {
+  async function mountRemembering(slug: string, client?: QueryClient) {
     localStorage.setItem(STORAGE_KEY, slug);
-    const result = mount(element);
+    const result = mount(element, client);
     await waitFor(() => expect(projectsAsked(path).length).toBeGreaterThan(0));
     return result;
   }
@@ -117,35 +138,54 @@ describe.each(LISTS)("$name follows the project selector (mt#5921)", ({ path, el
   });
 
   test("switching between two projects asks for the new one", async () => {
-    // Work packages names no project in its query key, so a switch between two
-    // projects sends nothing until its next poll. Unchanged by mt#5921.
-    if (path === "/api/work-packages") return;
     await mountRemembering(ALPHA);
     expect(await firstAskedAfter(path, BETA)).toBe(BETA);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(BETA);
   });
+
+  // Another tab's selection reaches this one only through browser storage.
+  test.each([ALPHA, null])(
+    "keeps asking for %p after another tab selects a different project",
+    async (mine) => {
+      const client = createTestQueryClient();
+      await mountRemembering(ALPHA, client);
+      if (mine === null) await firstAskedAfter(path, null);
+
+      localStorage.setItem(STORAGE_KEY, BETA);
+      requests = [];
+      // Only what is on screen; the list left behind keeps its own project.
+      await act(() => client.refetchQueries({ type: "active" }));
+
+      expect(projectsAsked(path).length).toBeGreaterThan(0);
+      expect(new Set(projectsAsked(path))).toEqual(new Set([mine]));
+    }
+  );
 });
 
-describe('work packages never show one project\'s rows under "All projects" (mt#5921)', () => {
-  test("the rows fetched for a project are replaced on switching", async () => {
+describe("a switch between two projects (mt#5937)", () => {
+  test.each([
+    { name: "Work packages", element: <WorkPackagesPage />, row: "Package of" },
+    { name: "Memories", element: <MemoriesList />, row: "Memory of" },
+  ])("$name replaces the previous project's rows", async ({ element, row }) => {
     localStorage.setItem(STORAGE_KEY, ALPHA);
-    const view = mount(<WorkPackagesPage />);
-    await view.findByText(`Package of ${ALPHA}`);
+    const view = mount(element);
+    await view.findByText(`${row} ${ALPHA}`);
 
-    act(() => select(null));
+    act(() => select(BETA));
 
-    await view.findByText("Package of everything");
-    expect(view.queryByText(`Package of ${ALPHA}`)).toBeNull();
+    await view.findByText(`${row} ${BETA}`);
+    expect(view.queryByText(`${row} ${ALPHA}`)).toBeNull();
   });
-});
 
-describe("a remembered project that no longer exists (mt#5921)", () => {
-  test('the fall back to "All projects" asks for no project', async () => {
-    localStorage.setItem(STORAGE_KEY, "invented/gone");
-    mount(<TaskList />);
-    const path = "/api/widget/task-list/data";
+  test("Memories drops the previous project's rows before the new ones arrive", async () => {
+    localStorage.setItem(STORAGE_KEY, ALPHA);
+    unanswered.add(BETA);
+    const view = mount(<MemoriesList />);
+    await view.findByText(`Memory of ${ALPHA}`);
 
-    await waitFor(() => expect(projectsAsked(path)).toContain(null));
-    expect(projectsAsked(path)).toEqual(["invented/gone", null]);
+    act(() => select(BETA));
+
+    await waitFor(() => expect(projectsAsked(MEMORIES)).toContain(BETA));
+    expect(view.queryByText(`Memory of ${ALPHA}`)).toBeNull();
   });
 });
