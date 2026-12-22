@@ -1,0 +1,224 @@
+-- One login for each program that uses the minsky database, with only the rights it needs.
+--
+-- Run as postgres on the local socket, after both schemas were restored:
+--   psql -X -U postgres -d minsky -v ON_ERROR_STOP=1 -f logins.sql
+-- Run it again whenever this file changes. It sets every login back to exactly the
+-- rights below. It never sets or changes a password: the install command does that.
+--
+-- | Login                                  | Program                         | Rights                                      |
+-- | -------------------------------------- | ------------------------------- | ------------------------------------------- |
+-- | minsky_cli                             | command line, hooks, scripts    | all data, except sign-in data               |
+-- | minsky_mcp                             | Minsky server                   | the same, plus its own OAuth tables         |
+-- | minsky_cockpit                         | Cockpit                         | the same, plus passkeys and browser sign-ins |
+-- | minsky_native_ops                      | Ops on the Mac                  | reads the same, writes what its jobs change |
+-- | minsky_ops                             | package lifecycle in Minikube   | reads the four tables its dry run needs     |
+-- | minsky_native_reviewer, minsky_reviewer | Reviewer on the Mac, in Minikube | its own tables, and the shared ones it uses |
+-- | minsky_migrate                         | persistence migrate             | owns every table, so it can change them     |
+-- | minsky_backup                          | physical backup                 | replication only, no table                  |
+--
+-- The tray has no login: it only starts the services, each with the service's own login.
+-- No login is a superuser, and only minsky_migrate can create or change a table.
+-- pg_hba.conf admits members of minsky_clients, and minsky_backup for replication.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL search_path = pg_catalog, pg_temp;
+
+DO $$
+DECLARE
+  item record;
+  stranger text;
+BEGIN
+  IF current_database() <> 'minsky' OR session_user <> 'postgres' OR current_user <> 'postgres'
+     OR pg_is_in_recovery()
+     OR current_setting('server_version_num')::int NOT BETWEEN 170000 AND 179999
+     OR to_regclass('drizzle.__drizzle_migrations') IS NULL
+     OR to_regclass('drizzle.__drizzle_migrations_reviewer') IS NULL
+     OR NOT EXISTS (SELECT FROM pg_extension WHERE extname = 'vector')
+  THEN RAISE EXCEPTION 'this is not a restored minsky database on PostgreSQL 17'; END IF;
+
+  -- The names are fixed, so an existing role is brought back to the intended attributes.
+  FOR item IN
+    SELECT name, attributes FROM (VALUES
+      ('minsky_clients',         'NOLOGIN NOREPLICATION'),
+      ('minsky_cli',             'LOGIN NOREPLICATION'),
+      ('minsky_mcp',             'LOGIN NOREPLICATION'),
+      ('minsky_cockpit',         'LOGIN NOREPLICATION'),
+      ('minsky_native_ops',      'LOGIN NOREPLICATION'),
+      ('minsky_ops',             'LOGIN NOREPLICATION'),
+      ('minsky_native_reviewer', 'LOGIN NOREPLICATION'),
+      ('minsky_reviewer',        'LOGIN NOREPLICATION'),
+      ('minsky_migrate',         'LOGIN NOREPLICATION'),
+      ('minsky_backup',          'LOGIN REPLICATION')
+    ) AS wanted(name, attributes)
+  LOOP
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = item.name) THEN
+      EXECUTE format('CREATE ROLE %I', item.name);
+    END IF;
+    EXECUTE format('ALTER ROLE %I %s NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS',
+      item.name, item.attributes);
+    IF item.name NOT IN ('minsky_clients', 'minsky_backup')
+       AND NOT pg_has_role(item.name, 'minsky_clients', 'MEMBER') THEN
+      EXECUTE format('GRANT minsky_clients TO %I', item.name);
+    END IF;
+  END LOOP;
+
+  -- pg_hba.conf trusts this membership, so nobody else may have it. And none of these
+  -- logins may borrow the rights of another role.
+  SELECT string_agg(format('%s in %s', member::regrole, roleid::regrole), ', ') INTO stranger
+  FROM pg_auth_members
+  WHERE (roleid = 'minsky_clients'::regrole OR member::regrole::text LIKE 'minsky\_%'
+         OR roleid::regrole::text LIKE 'minsky\_%')
+    AND NOT (roleid = 'minsky_clients'::regrole AND member::regrole::text IN (
+      'minsky_cli', 'minsky_mcp', 'minsky_cockpit', 'minsky_native_ops', 'minsky_ops',
+      'minsky_native_reviewer', 'minsky_reviewer', 'minsky_migrate'));
+  IF stranger IS NOT NULL THEN
+    RAISE EXCEPTION 'unexpected role membership: %', stranger;
+  END IF;
+
+  -- With row security on and no policy, these logins would read empty tables without any
+  -- error. Minsky has no policies, but a hosted database can have it switched on.
+  FOR item IN
+    SELECT format('ALTER TABLE %I.%I DISABLE ROW LEVEL SECURITY', n.nspname, c.relname) AS command
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname IN ('public', 'drizzle') AND c.relrowsecurity
+  LOOP
+    EXECUTE item.command;
+  END LOOP;
+
+  -- Changing a table takes its owner. Extension objects stay with postgres, and a
+  -- sequence that belongs to a column follows its table.
+  FOR item IN
+    SELECT format('ALTER %s %I.%I OWNER TO minsky_migrate',
+      CASE c.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW'
+        WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE 'TABLE' END, n.nspname, c.relname) AS command
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname IN ('public', 'drizzle') AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
+      AND c.relowner <> 'minsky_migrate'::regrole
+      AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_class'::regclass
+        AND d.objid = c.oid AND (d.deptype = 'e' OR (c.relkind = 'S' AND d.deptype IN ('a', 'i'))))
+    UNION ALL
+    SELECT format('ALTER TYPE %I.%I OWNER TO minsky_migrate', n.nspname, t.typname)
+    FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+    WHERE n.nspname IN ('public', 'drizzle') AND t.typtype IN ('e', 'd')
+      AND t.typowner <> 'minsky_migrate'::regrole
+      AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_type'::regclass
+        AND d.objid = t.oid AND d.deptype = 'e')
+    UNION ALL
+    SELECT format('ALTER ROUTINE %s OWNER TO minsky_migrate', p.oid::regprocedure)
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname IN ('public', 'drizzle') AND p.proowner <> 'minsky_migrate'::regrole
+      AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
+        AND d.objid = p.oid AND d.deptype = 'e')
+  LOOP
+    EXECUTE item.command;
+  END LOOP;
+END $$;
+
+-- The plan readings of the last six hours, without account, session or subscription.
+-- The Reviewer reads this instead of the capacity tables.
+CREATE OR REPLACE VIEW public.recent_plan_readings AS
+SELECT md5('minsky-plan:' || subscription_id::text) AS subscription_key,
+  provider, limit_id, scope, duration_minutes,
+  observed_at_ms, received_at_ms, used_percent, reset_at_ms
+FROM public.capacity_quota_history
+WHERE subscription_id IS NOT NULL
+  AND observed_at_ms >= (extract(epoch FROM now()) * 1000)::bigint - 6 * 3600 * 1000;
+ALTER VIEW public.recent_plan_readings OWNER TO minsky_migrate;
+
+-- Start from nothing, so that a right that was removed here is also gone there.
+REVOKE ALL ON DATABASE minsky FROM PUBLIC, minsky_clients, minsky_migrate;
+REVOKE ALL ON SCHEMA public, drizzle FROM PUBLIC, minsky_clients;
+REVOKE ALL ON ALL TABLES IN SCHEMA public, drizzle FROM PUBLIC, minsky_clients, minsky_cli,
+  minsky_mcp, minsky_cockpit, minsky_native_ops, minsky_ops, minsky_native_reviewer,
+  minsky_reviewer, minsky_backup;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public, drizzle FROM PUBLIC, minsky_clients, minsky_cli,
+  minsky_mcp, minsky_cockpit, minsky_native_ops, minsky_ops, minsky_native_reviewer,
+  minsky_reviewer, minsky_backup;
+
+GRANT CONNECT ON DATABASE minsky TO minsky_clients;
+GRANT USAGE ON SCHEMA public, drizzle TO minsky_clients;
+-- Every program compares the applied migrations with its own when it starts.
+GRANT SELECT ON drizzle.__drizzle_migrations, drizzle.__drizzle_migrations_reviewer
+  TO minsky_clients;
+
+-- drizzle runs CREATE SCHEMA IF NOT EXISTS, which needs CREATE on the database even
+-- when the schema is there.
+GRANT CREATE ON DATABASE minsky TO minsky_migrate;
+GRANT CREATE ON SCHEMA public, drizzle TO minsky_migrate;
+
+-- The command line, the Minsky server and Cockpit run any Minsky command.
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public
+  TO minsky_cli, minsky_mcp, minsky_cockpit;
+-- Rows are deleted from these tables only. The others keep their history.
+GRANT DELETE ON
+  public.agent_tool_call_projection, public.agent_transcript_turns,
+  public.guard_event_fire_log_rollup, public.knowledge_embeddings, public.memories,
+  public.memories_embeddings, public.pr_watches, public.presence_claims,
+  public.rules_embeddings, public.sessions, public.task_relationships, public.task_specs,
+  public.tasks, public.tasks_embeddings, public.telegram_channel_topics,
+  public.tool_embeddings, public.wake_pending, public.work_package_members
+  TO minsky_cli, minsky_mcp, minsky_cockpit;
+
+-- Ops on the Mac reads everything and writes what its jobs change.
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO minsky_native_ops;
+GRANT INSERT, UPDATE ON
+  public.asks, public.capacity_account_aliases, public.capacity_accounts,
+  public.capacity_claude_consumption, public.capacity_quota_history, public.capacity_sessions,
+  public.capacity_subscriptions, public.engprod_miner_runs, public.engprod_proposal_ledger,
+  public.pointings, public.system_events, public.task_relationships, public.task_specs,
+  public.tasks, public.tasks_embeddings, public.wake_pending, public.work_package_transfers
+  TO minsky_native_ops;
+
+-- Sign-in data belongs to the one program that checks it.
+REVOKE ALL ON public.oauth_access_tokens, public.oauth_authorization_codes,
+  public.oauth_clients, public.oauth_refresh_tokens
+  FROM minsky_cli, minsky_cockpit, minsky_native_ops;
+GRANT DELETE ON public.oauth_access_tokens, public.oauth_authorization_codes,
+  public.oauth_clients, public.oauth_refresh_tokens TO minsky_mcp;
+REVOKE ALL ON public.cockpit_auth_sessions, public.cockpit_passkeys
+  FROM minsky_cli, minsky_mcp, minsky_native_ops;
+GRANT DELETE ON public.cockpit_auth_sessions TO minsky_cockpit;
+
+-- Only the Reviewer writes its records. A view is never written.
+REVOKE INSERT, UPDATE ON
+  public.review_timing, public.reviewer_convergence_metrics, public.reviewer_findings,
+  public.reviewer_inflight_reviews, public.reviewer_submission_failures,
+  public.reviewer_webhook_events, public.capacity_resolved_quota_history,
+  public.recent_plan_readings
+  FROM minsky_cli, minsky_mcp, minsky_cockpit;
+GRANT SELECT, INSERT ON public.review_timing, public.reviewer_convergence_metrics
+  TO minsky_reviewer, minsky_native_reviewer;
+GRANT SELECT, INSERT, UPDATE ON public.reviewer_findings
+  TO minsky_reviewer, minsky_native_reviewer;
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  public.reviewer_inflight_reviews, public.reviewer_submission_failures,
+  public.reviewer_webhook_events
+  TO minsky_reviewer, minsky_native_reviewer;
+
+-- The Reviewer also reads the task, session, memory or question that a change names,
+-- marks merged work as done, and answers waiting questions and pull request watches.
+GRANT SELECT ON
+  public.asks, public.memories, public.minsky_session_links, public.pr_watches,
+  public.presence_claims, public.projects, public.provenance, public.recent_plan_readings,
+  public.sessions, public.task_relationships, public.task_specs, public.tasks,
+  public.wake_pending
+  TO minsky_reviewer, minsky_native_reviewer;
+GRANT UPDATE ON public.asks, public.pr_watches, public.sessions, public.tasks
+  TO minsky_reviewer, minsky_native_reviewer;
+GRANT INSERT ON public.asks, public.system_events, public.wake_pending
+  TO minsky_reviewer, minsky_native_reviewer;
+
+-- The job in Minikube only plans (PACKAGE_LIFECYCLE_EXECUTE=false), so it reads.
+GRANT SELECT ON public.presence_claims, public.projects, public.tasks,
+  public.work_package_members
+  TO minsky_ops;
+
+-- A table that a later migration creates works at once for the programs on the Mac and
+-- the Reviewer. The next run of this file narrows it to the lists above.
+ALTER DEFAULT PRIVILEGES FOR ROLE minsky_migrate IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO minsky_cli, minsky_mcp, minsky_cockpit,
+  minsky_native_ops, minsky_reviewer, minsky_native_reviewer;
+ALTER DEFAULT PRIVILEGES FOR ROLE minsky_migrate IN SCHEMA public
+  GRANT USAGE ON SEQUENCES TO minsky_cli, minsky_mcp, minsky_cockpit,
+  minsky_native_ops, minsky_reviewer, minsky_native_reviewer;
+COMMIT;
