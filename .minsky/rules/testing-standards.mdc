@@ -2,6 +2,7 @@
 description: Declarative standards for writing tests — structure, organization, testable design, and CLI output testing
 globs:
   - '**/*.test.ts'
+  - '**/*.test.tsx'
 alwaysApply: false
 tags:
   - testing
@@ -150,9 +151,9 @@ entry point in the same file fails to thread (rule 2 above).
 
 ## CLI Testing
 
-Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers. A handler test injects its dependencies; end-to-end spawns a subprocess.
+Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers. Handler tests inject dependencies; end-to-end spawns a subprocess.
 
-When end-to-end is warranted:
+When E2E is warranted:
 
 - **Test both TTY and non-TTY output modes** when the CLI changes behavior based on isatty.
 - **Test both human-readable and structured output** (`--json`, CSV, etc.). Parse structured output and assert on fields, not on formatting.
@@ -170,5 +171,5 @@ Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(tr
 - [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc) — what to test and what NOT to test
 - [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) — centralized test utilities (`src/utils/test-utils/`)
 - [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc) — mocking recipes and patterns
-- `testing-guide` skill — entry-point guide, debugging, skipped tests
+- `testing-guide` skill — entry point, debugging, skipped tests
 - `test-driven-bugfix` skill — TDD bug-fix methodology

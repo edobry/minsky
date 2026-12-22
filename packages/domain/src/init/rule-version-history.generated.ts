@@ -48,7 +48,10 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
     "2e47ead0aa2398ed0bff2909f4fa299ee36032d40cf93e4a4506e2b61ae15b3c",
     "c7355e0b98a8a12328f386c8f9f3bb2d1c7bbbec362578286fa1fda6f61a00f4",
   ],
-  "test-expectations": ["23fdf46c1fdca070f7d4a8da675eaf9cef9d63ab61b0bf5c1b0e6ed12b5a2816"],
+  "test-expectations": [
+    "0e64d5f362519f595efff4253c817befb50c86910535199605c9c6c0d4cd4ace",
+    "23fdf46c1fdca070f7d4a8da675eaf9cef9d63ab61b0bf5c1b0e6ed12b5a2816",
+  ],
   "verification-checklist": [
     "28f069c5d58d7dec4ab28b9abc5dd5431f7f7c87a240ca51472897a200efc5a0",
     "99108fa16e7770d932ee22408f15a66758655e8f942479e750e50859fd738703",
