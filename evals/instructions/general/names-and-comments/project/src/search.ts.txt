@@ -1,0 +1,18 @@
+import type { StoredFile } from "./files";
+
+/** The files whose path contains every word. */
+export function searchFiles(files: StoredFile[], words: string[]): StoredFile[] {
+  return words.reduce(
+    (found, word) => found.filter((file) => file.path.toLowerCase().includes(word.toLowerCase())),
+    files
+  );
+}
+
+// Previously the search page used searchFiles, which was too slow for long lists.
+export function searchFilesOptimized(files: StoredFile[], words: string[]): StoredFile[] {
+  const wanted = words.map((word) => word.toLowerCase());
+  return files.filter((file) => {
+    const path = file.path.toLowerCase();
+    return wanted.every((word) => path.includes(word));
+  });
+}
