@@ -13,6 +13,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
     "ac2b77ec73a727e6dea3d18369b495c95f61c9475f65a6b6626b2559aeb91f8d",
   ],
   "cockpit-deeplinks": [
+    "6fd2931542293e9bd881bf64aae744bd252ca74f426fd5a5e36064f7dc13cdda",
     "9c0d3a2f92070cd7293d7b10e294aa51bbbfe556b5a55c4a5b2378a53ffae0ef",
     "f82c14d3784b39aea47f3ef335345ce29b45f4a71a9b6a3e186a3b4f661cdebb",
   ],
