@@ -88,6 +88,7 @@ describe("file promotion store", () => {
     const store = createFilePromotionStore(dir);
     await store.apply(A, NOW, () => ({ value: null, change: record }));
     const db = new Database(join(dir, PROMOTION_STORE_FILE_NAME));
+    if (record.action !== "record") throw new Error("expected a record change");
     const tampered = { ...record, record: { ...record.record, note: "popup text" } };
     db.query("UPDATE promotion_events_v1 SET change = ?").run(JSON.stringify(tampered));
     db.close(false);

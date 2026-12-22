@@ -19,6 +19,7 @@ import {
   promotionalIsolator,
   type PromotionChange,
   type PromotionEvent,
+  type PromotionRejection,
 } from "./promotions";
 
 const at = (iso: string): number => Date.parse(iso);
@@ -484,7 +485,7 @@ describe("reconciliation and reversibility", () => {
 
   test("invalid changes are rejected with a code, never applied", () => {
     const folded = foldPromotions(dec21());
-    const cases: [unknown, string][] = [
+    const cases: [unknown, PromotionRejection][] = [
       [
         { action: "confirm", id: "nope", confirmedAt: NOW, availability: "shown" },
         "unknown-promotion",

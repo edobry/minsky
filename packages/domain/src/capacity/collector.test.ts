@@ -26,6 +26,7 @@ import {
   type PromotionMark,
 } from "./promotions";
 import { assessProviderCapacity } from "./provider-assessment";
+import type { QuotaInput } from "./history-store";
 import { assessAccount } from "./assess";
 import {
   CapacitySourceError,
@@ -892,9 +893,10 @@ describe("promotional sample marks (mt#5692)", () => {
       return {
         appended,
         store: {
-          appendQuota: async (rows: readonly unknown[]) => {
-            appended.push(...rows);
-            return rows.length;
+          appendQuota: async (rows: QuotaInput) => {
+            const list = typeof rows === "function" ? [...rows()] : rows;
+            appended.push(...list);
+            return list.length;
           },
         },
       };
