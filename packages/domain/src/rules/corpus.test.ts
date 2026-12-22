@@ -31,6 +31,8 @@ import {
   type ScaffoldFsDeps,
 } from "../init/rule-corpus-scaffold";
 import { HISTORICAL_SCAFFOLD_HASHES } from "../init/scaffold-history";
+import { CORPUS_RULE_VERSIONS } from "../init/rule-version-history.generated";
+import { findUnrecordedRules, hashRuleVersion } from "../init/shipped-rule-versions";
 import { validateStatusTransition } from "../tasks/status-transitions";
 import { WORKFLOWS } from "../tasks/workflows";
 
@@ -608,5 +610,113 @@ describe("scaffolding a project from the corpus", () => {
       expect(fs.files[target]).toBe(otherIdsContent);
       expect(result.diverged).toContain("key-workflows");
     });
+  });
+});
+
+describe("shipped versions of the corpus rules (mt#5874)", () => {
+  const RULES_DIR = "/proj/.minsky/rules";
+  const ID = "task-status-workflow-protocol";
+  const TARGET = `${RULES_DIR}/${ID}.mdc`;
+  const OLDER = "---\ndescription: d\n---\n\n# An older shipped version\n\nOne line.\n";
+
+  function memoryFs(files: Record<string, string>) {
+    const state = { ...files };
+    const fs: ScaffoldFsDeps = {
+      async readFile(p) {
+        const found = state[String(p)];
+        if (found === undefined) throw new Error(`missing ${String(p)}`);
+        return found;
+      },
+      async writeFile(p, data) {
+        state[String(p)] = String(data);
+      },
+      async exists(p) {
+        return String(p) in state;
+      },
+      async unlink(p) {
+        delete state[String(p)];
+      },
+    };
+    return { fs, files: state };
+  }
+
+  async function overwrite(content: string) {
+    const { fs, files } = memoryFs({ [TARGET]: content });
+    const result = await scaffoldRulesFromCorpus(
+      RULES_DIR,
+      true,
+      fs,
+      CORPUS_DIR,
+      undefined,
+      undefined,
+      { [ID]: [hashRuleVersion(OLDER)] }
+    );
+    return {
+      action: result.outcomes.find((o) => o.id === ID)?.action,
+      content: files[TARGET],
+      result,
+    };
+  }
+
+  async function currentContent(): Promise<string> {
+    const found = (await loadRuleCorpus(CORPUS_DIR)).find((r) => r.id === ID);
+    if (!found) throw new Error(`${ID} is not in the corpus`);
+    return found.raw;
+  }
+
+  // Needs no git history, so it holds in a shallow CI checkout: each version is
+  // recorded while it is current, and therefore is still listed once replaced.
+  it("every current corpus rule is recorded in the version list", async () => {
+    const corpus = await loadRuleCorpus();
+    expect(findUnrecordedRules(corpus, CORPUS_RULE_VERSIONS)).toBeUndefined();
+  });
+
+  it("a changed rule that is not recorded is reported, with the script to run", () => {
+    const message = findUnrecordedRules([{ id: ID, raw: "changed" }], {
+      [ID]: [hashRuleVersion("before")],
+    });
+    expect(message).toContain(ID);
+    expect(message).toContain("bun scripts/generate-rule-version-history.ts");
+  });
+
+  it("replaces an older shipped version", async () => {
+    const { action, content } = await overwrite(OLDER);
+    expect(action).toBe("refreshed");
+    expect(content).toBe(await currentContent());
+  });
+
+  it("treats a difference of line endings or final newline as the shipped version", async () => {
+    for (const variant of [OLDER.replace(/\n/g, "\r\n"), OLDER.replace(/\n$/, ""), `${OLDER}\n`]) {
+      expect((await overwrite(variant)).action).toBe("refreshed");
+    }
+  });
+
+  it("does not rewrite the current version saved with other line endings", async () => {
+    const crlf = (await currentContent()).replace(/\n/g, "\r\n");
+    const { action, content } = await overwrite(crlf);
+    expect(action).toBe("kept-existing");
+    expect(content).toBe(crlf);
+  });
+
+  it("leaves a shipped version with one more line, or one more space, alone", async () => {
+    for (const edited of [`${OLDER}My own line.\n`, OLDER.replace("One line.", "One line. ")]) {
+      const { action, content, result } = await overwrite(edited);
+      expect(action).toBe("diverged");
+      expect(content).toBe(edited);
+      expect(result.diverged).toContain(ID);
+    }
+  });
+
+  it("never removes a corpus rule as a retired scaffold", async () => {
+    const { fs, files } = memoryFs({ [TARGET]: OLDER });
+    await scaffoldRulesFromCorpus(RULES_DIR, true, fs, CORPUS_DIR, {
+      [ID]: [hashRuleContent(await currentContent())],
+    });
+    expect(files[TARGET]).toBeDefined();
+  });
+
+  it("says which command rebuilds compiled files after a refresh", async () => {
+    const { result } = await overwrite(OLDER);
+    expect(describeScaffoldResult(result).info.join("\n")).toContain("minsky compile");
   });
 });

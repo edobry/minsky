@@ -6,14 +6,21 @@
  * git and CI checks are named as not inspected. Missing checks are reported in a
  * `pass`: the user cannot install them today, and a warning nobody can clear
  * gets ignored.
+ *
+ * The same row says when installed rules are an older shipped version (mt#5874).
+ * That one is a `warning`: one command clears it.
  */
 
 import * as path from "path";
 import { discoverRuleSources } from "../compile/rule-sources";
 import type { MinskyCompileFsDeps } from "../compile/types";
 import { getErrorMessage } from "../errors/index";
+import { findOutdatedRules } from "../init/shipped-rule-versions";
+import { selectScaffoldableRules } from "../rules/corpus";
 import { getChecksForRule, getEnforcedRules } from "../rules/enforcement-mapping";
 import { checkStatus, hasSettingsShape } from "../rules/rule-bundles";
+import { readRuleSelectionConfig } from "../rules/selection-resolution";
+import { RULE_SOURCE_DIR } from "../rules/types";
 import { PROJECT_LOCAL_SETTINGS_FILENAME } from "../setup/hook-provisioning";
 import {
   PROJECT_CHECKS,
@@ -46,7 +53,61 @@ async function rulesWithChecks(workspacePath: string, deps: Deps): Promise<strin
   return sources.map((source) => source.name).filter((name) => listed.has(name));
 }
 
+/** `init --overwrite` as this project would run it. */
+function updateCommand(input: ProjectDoctorInput): string {
+  const backend = input.config.tasks?.backend;
+  return `minsky init --overwrite${backend ? ` --backend ${backend}` : ""}`;
+}
+
+/**
+ * Add the outdated-rule count to the row. Edited rules are not mentioned, and
+ * neither is a rule the project turned off, because `init` would not replace it.
+ */
+async function addOutdatedRules(
+  row: ProjectDoctorDiagnostic,
+  input: ProjectDoctorInput,
+  deps: Deps
+): Promise<ProjectDoctorDiagnostic> {
+  const readFile = async (p: unknown) => deps.readTextFile(String(p));
+  let outdated: string[];
+  try {
+    const selection = await readRuleSelectionConfig(input.workspacePath, { readFile });
+    outdated = await findOutdatedRules(
+      path.join(input.workspacePath, ...RULE_SOURCE_DIR.split("/")),
+      selectScaffoldableRules(await deps.ruleCorpus(), selection),
+      { readFile, exists: async (p) => deps.pathExists(String(p)) },
+      deps.ruleVersions
+    );
+  } catch (error) {
+    return {
+      ...row,
+      status: "warning",
+      message: `${row.message} Installed rules were not compared with the shipped versions: ${getErrorMessage(error)}.`,
+    };
+  }
+  if (outdated.length === 0) return row;
+
+  const command = updateCommand(input);
+  const subject = outdated.length === 1 ? "installed rule is" : "installed rules are";
+  return {
+    ...row,
+    status: "warning",
+    message:
+      `${outdated.length} ${subject} an older version that Minsky shipped ` +
+      `(${outdated.join(", ")}). Update with \`${command}\`. ${row.message}`,
+    suggestion: command,
+  };
+}
+
 export async function ruleChecksCheck(
+  input: ProjectDoctorInput,
+  deps: Deps
+): Promise<ProjectDoctorDiagnostic> {
+  return addOutdatedRules(await missingChecksRow(input, deps), input, deps);
+}
+
+/** The row's first half: installed rules whose automatic check is not in place. */
+async function missingChecksRow(
   input: ProjectDoctorInput,
   deps: Deps
 ): Promise<ProjectDoctorDiagnostic> {
