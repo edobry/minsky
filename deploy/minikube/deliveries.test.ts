@@ -69,10 +69,12 @@ describe("recover", () => {
       attempt("refused", 5, 0),
       attempt("nobody behind the address", 6, 502),
       attempt("stopping", 7, 503),
+      attempt("slow, then repeated by hand", 8, 0, 10),
+      attempt("slow, then repeated by hand", 9, 502),
     ]);
     expect(await run(true)).toBe(false);
     expect(again).toEqual(["refused", "nobody behind the address", "stopping"]);
-    expect(said.filter((line) => line.startsWith("  may have come"))).toHaveLength(3);
+    expect(said.filter((line) => line.startsWith("  may have come"))).toHaveLength(4);
   });
 
   test("reports one that fails again", async () => {

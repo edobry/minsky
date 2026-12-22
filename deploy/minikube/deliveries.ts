@@ -64,13 +64,16 @@ export async function recover(
   say: (line: string) => void,
   sleep: (ms: number) => Promise<void> = Bun.sleep
 ): Promise<boolean> {
-  const open = undelivered(await github.attempts(since));
+  const attempts = await github.attempts(since);
+  const open = undelivered(attempts);
   if (!open.length) {
     say(`No webhook is missing since ${since.toISOString()}.`);
     return true;
   }
-  const unsure = open.filter(mayHaveArrived);
-  const missed = open.filter((attempt) => !mayHaveArrived(attempt));
+  // One uncertain attempt is enough, also when somebody repeated it by hand afterwards.
+  const uncertain = new Set(attempts.filter(mayHaveArrived).map(({ guid }) => guid));
+  const unsure = open.filter(({ guid }) => uncertain.has(guid));
+  const missed = open.filter(({ guid }) => !uncertain.has(guid));
   for (const attempt of missed) say(`  missed         ${line(attempt)}`);
   for (const attempt of unsure) say(`  may have come  ${line(attempt)}`);
   if (unsure.length)

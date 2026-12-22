@@ -185,8 +185,8 @@ export async function move(
   } else {
     // The port alone proves nothing: a Reviewer that finishes its reviews is not ready, and
     // the Service leads only to ready ones.
-    const pods = request.clusterOff ? 0 : await world.pods();
-    if (pods === undefined)
+    const pods = await world.pods();
+    if (pods === undefined && !request.clusterOff)
       blocked.push("The cluster does not answer. If it is stopped, add --cluster-off.");
     if (pods || ["ready", "stopping"].includes(await world.look(local(ports.external))))
       blocked.push(`${still}. Stop it and wait until its pod is gone.`);

@@ -182,6 +182,9 @@ describe("move", () => {
     expect(await world("external", silent).run("switch-back", "--execute", "--cluster-off")).toBe(
       0
     );
+    const answers = world("external", { pods: async () => 1 });
+    expect(await answers.run("switch-back", "--execute", "--cluster-off")).toBe(1);
+    expect(answers.log).toEqual([]);
   });
 
   test("leaves the address alone when the Mac's Reviewer does not start", async () => {
