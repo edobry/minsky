@@ -64,7 +64,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { HOOKS_DIR } from "./run-tests-hooks";
+import { COMPONENT_SUITE } from "./run-tests-components";
+import { HOOK_SUITE, type FolderSuite } from "./run-tests-hooks";
 import { EXCLUDE_DIR_PREFIXES, ROOTS } from "./run-tests-main";
 import { MCP_DIR } from "./run-tests-mcp-isolated";
 import { validateAllowlist } from "./lib/coverage-allowlist";
@@ -379,6 +380,11 @@ export function parseBunTestCommand(command: string): ParsedBunTest | null {
 
 const REPO_ROOT = join(import.meta.dir, "..");
 
+const folderScope = ({ dir, ignore = [] }: FolderSuite) => ({
+  roots: [dir],
+  excludePrefixes: ignore,
+});
+
 /** Suites we know how to resolve statically, by the runner script they invoke. */
 const KNOWN_RUNNERS: Record<string, { roots: string[]; excludePrefixes: string[] }> = {
   "scripts/run-tests-main.ts": {
@@ -390,7 +396,8 @@ const KNOWN_RUNNERS: Record<string, { roots: string[]; excludePrefixes: string[]
     excludePrefixes: [...EXCLUDE_DIR_PREFIXES],
   },
   "scripts/run-tests-mcp-isolated.ts": { roots: [MCP_DIR], excludePrefixes: [] },
-  "scripts/run-tests-hooks.ts": { roots: [HOOKS_DIR], excludePrefixes: [] },
+  "scripts/run-tests-hooks.ts": folderScope(HOOK_SUITE),
+  "scripts/run-tests-components.ts": folderScope(COMPONENT_SUITE),
   // The gated runner spawns the two above; its scope is their union.
   "scripts/run-tests-gated.ts": {
     roots: [...ROOTS, MCP_DIR],
