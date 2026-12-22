@@ -26,6 +26,7 @@ const SUP_B = "sup-b";
 const REVIEW = "review-5693";
 const OPUS = "opus";
 const CLAIM_A = "clm_aaaaaaaaaaaaaaaa";
+const INSUFFICIENT = "insufficient-surplus";
 
 type Overrides = {
   shared?: Partial<SurplusInput["pools"][number]>;
@@ -121,7 +122,7 @@ describe("assessSurplus: the requested replay", () => {
       })
     );
     expect(advice.status).toBe("abstain");
-    expect(advice.reasons).toContain("insufficient-surplus");
+    expect(advice.reasons).toContain(INSUFFICIENT);
   });
 
   test("stale evidence abstains", () => {
@@ -163,7 +164,7 @@ describe("assessSurplus: the requested replay", () => {
   test("insufficient surplus abstains when high-end demand consumes the headroom", () => {
     const advice = assess(scenario({ demand: { ordinaryHigh: 9 } }));
     expect(advice.status).toBe("abstain");
-    expect(advice.reasons).toContain("insufficient-surplus");
+    expect(advice.reasons).toContain(INSUFFICIENT);
   });
 });
 
@@ -293,6 +294,7 @@ describe("planAdviceDelivery", () => {
       jobKey: advice.jobKey,
       adviceKey: advice.adviceKey,
       status: advice.status,
+      hardExpiry: advice.hardExpiry,
       at: NOW,
     };
     // Same facts minutes later with fresher evidence: still identical.
@@ -306,3 +308,146 @@ describe("planAdviceDelivery", () => {
     expect(planAdviceDelivery([told], replanned).reason).toBe("changed");
   });
 });
+
+describe("review regressions", () => {
+  const zeroDemand = {
+    ordinaryHigh: 0,
+    interactiveHigh: 0,
+    unreflectedCommitments: 0,
+    uncertainty: 0,
+  };
+
+  test("fractional usage is not rounded into extra headroom", () => {
+    // 95.04% used leaves 4.96%: a 5% job must not fit, even though 4.96 rounds to 5.0.
+    const advice = assess(
+      scenario({
+        shared: { usedPercent: 95.04 },
+        demand: zeroDemand,
+        job: { incremental: { shared: { low: 5, high: 5 } } },
+      })
+    );
+    expect(advice.status).toBe("abstain");
+    expect(advice.reasons).toContain(INSUFFICIENT);
+    expect(
+      planClaim(
+        [],
+        scenario({
+          shared: { usedPercent: 95.04 },
+          demand: zeroDemand,
+          job: { incremental: { shared: { low: 5, high: 5 } } },
+        }),
+        { supervisor: SUP_A, now: NOW, claimId: CLAIM_A }
+      ).kind
+    ).toBe("refused");
+  });
+
+  test("fractional reservations are not rounded down", () => {
+    // 21% remaining, 14% demand, 7% surplus; a 3.04% claim leaves 3.96%, too little for 4%.
+    const events: SurplusEvent[] = [
+      {
+        type: "claimed",
+        claimId: CLAIM_A,
+        supervisor: SUP_B,
+        jobKey: "0123456789abcdef",
+        pools: [{ pool: "shared", percent: 3.04 }],
+        at: NOW,
+        expiresAt: NOW + 10 * MIN,
+      },
+    ];
+    const advice = assess(scenario(), NOW, events);
+    expect(advice.status).toBe("abstain");
+    expect(advice.reasons).toContain("surplus-claimed");
+  });
+
+  test("a promotion that already ended invalidates a reading captured before its end", () => {
+    const ended = NOW - MIN;
+    const before = assess(
+      scenario({ shared: { promotion: { status: "verified", endsAt: ended } } })
+    );
+    expect(before.status).toBe("abstain");
+    expect(before.reasons).toContain("evidence-stale");
+    // A reading recaptured after the end is usable again.
+    const after = assess(
+      scenario({ shared: { capturedAt: ended, promotion: { status: "verified", endsAt: ended } } })
+    );
+    expect(after.status).toBe("suggest");
+  });
+
+  test("a narrower conditional bound is delivered, not suppressed as unchanged", () => {
+    const wide = assess(scenario({ demand: { ordinaryHigh: null } })); // 8% bound
+    const narrow = assess(scenario({ demand: { ordinaryHigh: null, uncertainty: 10 } })); // 1%
+    expect(wide.status).toBe("conditional");
+    expect(narrow.status).toBe("conditional");
+    const told = advisedFrom(wide);
+    expect(planAdviceDelivery([told], narrow)).toEqual({ deliver: true, reason: "changed" });
+    // A bound moving within the old 5-point bucket (4% -> 1%) is also a change.
+    const four = assess(scenario({ demand: { ordinaryHigh: null, uncertainty: 7 } }));
+    expect(planAdviceDelivery([advisedFrom(four)], narrow).reason).toBe("changed");
+  });
+
+  test("an earlier hard expiry is delivered; a later one with the same advice is not", () => {
+    const base = assess(scenario());
+    const shortened = assess(
+      scenario({ shared: { promotion: { status: "unknown", endsAt: NOW + 3 * MIN } } })
+    );
+    expect(shortened.hardExpiry as number).toBeLessThan(base.hardExpiry as number);
+    expect(planAdviceDelivery([advisedFrom(base)], shortened).reason).toBe("changed");
+    // Only the validity shrinks (same facts, shorter-lived reading): still delivered.
+    const brief = assess(scenario({ shared: { validForMinutes: 5 } }));
+    expect(brief.adviceKey).toBe(base.adviceKey);
+    expect(brief.hardExpiry as number).toBeLessThan(base.hardExpiry as number);
+    expect(planAdviceDelivery([advisedFrom(base)], brief).reason).toBe("changed");
+    const later = assess(scenario({ shared: { capturedAt: NOW } }), NOW + MIN);
+    expect(planAdviceDelivery([advisedFrom(base)], later).reason).toBe("identical");
+  });
+
+  test("a job actively claimed by another supervisor is not offered as an opportunity", () => {
+    const first = planClaim([], scenario(), { supervisor: SUP_A, now: NOW, claimId: CLAIM_A });
+    const events = first.kind === "claimed" ? [first.event] : [];
+    const other = assessSurplus(scenario(), {
+      supervisor: SUP_B,
+      now: NOW,
+      claims: foldClaims(events),
+    });
+    expect(other.status).toBe("abstain");
+    expect(other.reasons).toContain("job-claimed-elsewhere");
+    // The claimer still sees its own job as a live suggestion.
+    expect(assess(scenario(), NOW, events).status).toBe("suggest");
+  });
+
+  test("unreadable claim history refuses affirmative advice", () => {
+    const advice = assessSurplus(scenario(), {
+      supervisor: SUP_A,
+      now: NOW,
+      claims: [],
+      claimHistoryUnreadable: true,
+    });
+    expect(advice.status).toBe("abstain");
+    expect(advice.reasons).toContain("claim-history-unreadable");
+  });
+
+  test("a suggestion is withdrawn when its job disappears, once", () => {
+    const told = advisedFrom(assess(scenario()));
+    const gone = assess(scenario({ job: null }), NOW + MIN);
+    expect(planAdviceDelivery([told], gone)).toEqual({ deliver: true, reason: "withdrawn" });
+    const recorded = advisedFrom(gone, NOW + MIN);
+    expect(planAdviceDelivery([told, recorded], gone)).toEqual({
+      deliver: false,
+      reason: "identical",
+    });
+    // With no outstanding suggestion, no job is simply a first notice.
+    expect(planAdviceDelivery([], gone).reason).toBe("first");
+  });
+});
+
+function advisedFrom(advice: ReturnType<typeof assess>, at = NOW): SurplusEvent {
+  return {
+    type: "advised",
+    supervisor: advice.audience.supervisor,
+    jobKey: advice.jobKey,
+    adviceKey: advice.adviceKey,
+    status: advice.status,
+    hardExpiry: advice.hardExpiry,
+    at,
+  };
+}

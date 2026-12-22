@@ -52,6 +52,7 @@ import {
   runSurplusPreview,
   type SurplusDeps,
 } from "../packages/domain/src/capacity/surplus-opportunity-flow";
+import { parseSurplusInput } from "../packages/domain/src/capacity/surplus-opportunity";
 import { readWorkerIntervals } from "../packages/domain/src/capacity/worker-interval-recorder";
 import {
   liveRecommendDeps,
@@ -158,7 +159,11 @@ async function runOfferCommand(
     }
   }
   const extra = surplusInput(flags);
-  if (extra === null) return { exitCode: 2, output: BAD_SURPLUS };
+  // Validate the whole surplus input before the offer records anything, so a rejected invocation
+  // leaves no delivered notice behind.
+  if (extra === null || (extra !== undefined && parseSurplusInput(extra) === null)) {
+    return { exitCode: 2, output: BAD_SURPLUS };
+  }
   let offered: FlowResult;
   try {
     offered = await runOffer(

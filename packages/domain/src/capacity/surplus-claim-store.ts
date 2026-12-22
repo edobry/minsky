@@ -25,7 +25,10 @@ CREATE TABLE IF NOT EXISTS surplus_event (
 const SELECT_ALL = "SELECT body FROM surplus_event ORDER BY seq";
 
 export interface SurplusStore {
-  update(decide: (existing: readonly SurplusEvent[]) => SurplusEvent | null): OfferAppend;
+  /** `corrupt` counts rows that could not be read: callers making exclusive decisions refuse. */
+  update(
+    decide: (existing: readonly SurplusEvent[], corrupt: number) => SurplusEvent | null
+  ): OfferAppend;
   all(): { readonly events: readonly SurplusEvent[]; readonly corrupt: number };
   close(): void;
 }
@@ -56,11 +59,14 @@ export class SqliteSurplusStore implements SurplusStore {
     db.run(SCHEMA);
   }
 
-  update(decide: (existing: readonly SurplusEvent[]) => SurplusEvent | null): OfferAppend {
+  update(
+    decide: (existing: readonly SurplusEvent[], corrupt: number) => SurplusEvent | null
+  ): OfferAppend {
     let result: OfferAppend = "recorded";
     this.db
       .transaction(() => {
-        const event = decide(this.all().events);
+        const history = this.all();
+        const event = decide(history.events, history.corrupt);
         if (event === null) {
           result = "skipped";
           return;

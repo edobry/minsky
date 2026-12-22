@@ -111,6 +111,8 @@ export const ABSTAIN_REASONS = [
   "incremental-unknown",
   "insufficient-surplus",
   "surplus-claimed",
+  "job-claimed-elsewhere",
+  "claim-history-unreadable",
 ] as const;
 export type AbstainReason = (typeof ABSTAIN_REASONS)[number];
 export const ADVICE_STATUSES = ["suggest", "conditional", "abstain"] as const;
@@ -183,6 +185,8 @@ export const surplusEventSchema = z.discriminatedUnion("type", [
     jobKey: z.string().regex(KEY).nullable(),
     adviceKey: z.string().regex(KEY),
     status: z.enum(ADVICE_STATUSES),
+    /** The validity the supervisor was told; an earlier one later must be delivered again. */
+    hardExpiry: instant.nullable(),
     at: instant,
   }),
   z.strictObject({
@@ -209,8 +213,8 @@ export type SurplusEvent = z.output<typeof surplusEventSchema>;
 const keyOf = (v: unknown): string =>
   createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 16);
 export const jobKeyOf = (jobId: string): string => keyOf(["job", jobId]);
-const tenth = (v: number): number => Math.round(v * 10) / 10;
-const bucket = (v: number | null): number | null => (v === null ? null : Math.floor(v / 5) * 5);
+/** Display only: rounds toward less headroom. Comparisons use full precision. */
+const shown = (v: number): number => Math.floor(v * 10 + 1e-9) / 10;
 const iso = (ms: number): string => new Date(ms).toISOString();
 
 export function foldClaims(events: readonly SurplusEvent[]): SurplusClaim[] {
@@ -231,12 +235,10 @@ function poolLine(
   jobKey: string,
   ctx: AssessContext
 ): PoolLine {
-  const reserved = tenth(
-    ctx.claims
-      .filter((c) => isActive(c, ctx.now) && c.jobKey !== jobKey)
-      .flatMap((c) => c.pools.filter((x) => x.pool === p.id).map((x) => x.percent))
-      .reduce((a, b) => a + b, 0)
-  );
+  const reserved = ctx.claims
+    .filter((c) => isActive(c, ctx.now) && c.jobKey !== jobKey)
+    .flatMap((c) => c.pools.filter((x) => x.pool === p.id).map((x) => x.percent))
+    .reduce((a, b) => a + b, 0);
   const d = input.demand[p.id];
   const inc = job.incremental[p.id];
   const base = {
@@ -254,16 +256,22 @@ function poolLine(
   if (p.source !== "provider") return { ...base, state: "unverified" };
   if (ctx.now >= p.renewsAt) return { ...base, state: "renewed" };
   if (p.capturedAt > ctx.now || ctx.now >= evidenceEnds) return { ...base, state: "stale" };
-  const remaining = tenth(100 - p.usedPercent);
+  // A promotion that has ended since the reading was taken leaves that reading describing a
+  // regime that no longer applies; only a reading captured after the end is usable.
+  const promotionEnd = p.promotion?.endsAt;
+  if (promotionEnd !== undefined && promotionEnd <= ctx.now && p.capturedAt < promotionEnd) {
+    return { ...base, state: "stale" };
+  }
+  const remaining = 100 - p.usedPercent;
   if (inc === undefined) return { ...base, remaining, state: "incremental-unknown" };
   const parts = [d?.ordinaryHigh, d?.interactiveHigh, d?.unreflectedCommitments, d?.uncertainty];
   const known = parts.reduce<number>((a, b) => a + (b ?? 0), 0);
   if (parts.some((x) => x === null || x === undefined)) {
-    const room = tenth(remaining - reserved - inc.high - known);
+    const room = remaining - reserved - inc.high - known;
     if (room > 0) return { ...base, remaining, state: "conditional", maxUnknownDemand: room };
     return { ...base, remaining, state: room + reserved > 0 ? "claimed" : "short" };
   }
-  const surplus = tenth(remaining - reserved - known);
+  const surplus = remaining - reserved - known;
   const state: PoolState =
     surplus >= inc.high ? "fits" : surplus + reserved >= inc.high ? "claimed" : "short";
   return { ...base, remaining, surplus, state };
@@ -288,12 +296,23 @@ export interface AssessContext {
   readonly supervisor: string;
   readonly now: number;
   readonly claims: readonly SurplusClaim[];
+  /** Some claim rows could not be read: other reservations are unknown, so nothing is offered. */
+  readonly claimHistoryUnreadable?: boolean;
 }
 
 export function assessSurplus(input: SurplusInput, ctx: AssessContext): SurplusAdvice {
   const job = input.job;
   const jobKey = job === null ? null : jobKeyOf(job.id);
   const reasons = jobReasons(job);
+  if (ctx.claimHistoryUnreadable === true) reasons.push("claim-history-unreadable");
+  if (
+    jobKey !== null &&
+    ctx.claims.some(
+      (c) => c.jobKey === jobKey && c.supervisor !== ctx.supervisor && isActive(c, ctx.now)
+    )
+  ) {
+    reasons.push("job-claimed-elsewhere");
+  }
   const applicable =
     job === null
       ? []
@@ -328,7 +347,7 @@ export function assessSurplus(input: SurplusInput, ctx: AssessContext): SurplusA
 
   const rationale: string[] = pools.map((l) =>
     l.surplus !== null
-      ? `${l.pool}: ${l.remaining}% remaining, ${l.reservedBySuggestions}% reserved by other suggestions, ${l.surplus}% surplus after high-end demand (${l.demandProvenance}); job needs up to ${l.incrementalHigh}%`
+      ? `${l.pool}: ${shown(l.remaining ?? 0)}% remaining, ${l.reservedBySuggestions}% reserved by other suggestions, ${shown(l.surplus)}% surplus after high-end demand (${l.demandProvenance}); job needs up to ${l.incrementalHigh}%`
       : `${l.pool}: ${l.state}`
   );
   if (applicable.some((p) => p.promotion !== undefined)) {
@@ -343,9 +362,11 @@ export function assessSurplus(input: SurplusInput, ctx: AssessContext): SurplusA
       ? `Consider ${job.suggestedModel} for ${job.id} before ${iso(hardExpiry)}; claim the surplus before launching, then launch through the normal offer path.`
       : status === "conditional" && job !== null
         ? `Use ${job.suggestedModel} for ${job.id} only if the unknown demand through renewal stays at or below ${conditional
-            .map((l) => `${l.maxUnknownDemand}% of ${l.pool}`)
+            .map((l) => `${shown(l.maxUnknownDemand ?? 0)}% of ${l.pool}`)
             .join(" and ")}; otherwise keep ${job.currentModel}. State the bound and ask again.`
         : `Keep the current plan${job === null ? "" : ` for ${job.id}`}: no surplus opportunity (${reasons.join(", ")}).`;
+  // Everything actionable except the evidence-driven expiry, which delivery compares separately
+  // so a fresher reading of the same facts is not re-announced but a shorter validity is.
   const adviceKey = keyOf({
     status,
     reasons: [...reasons].sort(),
@@ -355,10 +376,14 @@ export function assessSurplus(input: SurplusInput, ctx: AssessContext): SurplusA
       pool: l.pool,
       plan: l.plan,
       state: l.state,
-      surplus: bucket(l.surplus),
-      room: bucket(l.maxUnknownDemand),
+      remaining: l.remaining,
+      reserved: l.reservedBySuggestions,
+      surplus: l.surplus,
+      room: l.maxUnknownDemand,
+      incremental: l.incrementalHigh,
     })),
     renewals: applicable.map((p) => p.renewsAt),
+    promotionEnds: applicable.map((p) => p.promotion?.endsAt ?? null),
   });
   return {
     kind: "surplus-advice",
@@ -393,23 +418,41 @@ export interface AdviceDelivery {
   readonly reason: "first" | "changed" | "identical" | "withdrawn";
 }
 
-/** Per supervisor and job: identical advice is suppressed; a lapsed suggestion is withdrawn. */
+type Advised = Extract<SurplusEvent, { type: "advised" }>;
+const latest = (xs: readonly Advised[]): Advised | undefined =>
+  xs.reduce<Advised | undefined>((a, b) => (a === undefined || b.at >= a.at ? b : a), undefined);
+
+/**
+ * Per supervisor and job: advice is suppressed only when its actionable content is the same and
+ * its validity is no shorter than what the supervisor was told. A suggestion that lapses is
+ * withdrawn, including when its job is gone: advice with no job withdraws every suggestion the
+ * supervisor still holds that no later no-job notice has already withdrawn.
+ */
 export function planAdviceDelivery(
   events: readonly SurplusEvent[],
   advice: SurplusAdvice
 ): AdviceDelivery {
-  const prior = events
-    .filter(
-      (e): e is Extract<SurplusEvent, { type: "advised" }> =>
-        e.type === "advised" &&
-        e.supervisor === advice.audience.supervisor &&
-        e.jobKey === advice.jobKey
-    )
-    .reduce<
-      Extract<SurplusEvent, { type: "advised" }> | undefined
-    >((a, b) => (a === undefined || b.at >= a.at ? b : a), undefined);
+  const mine = events.filter(
+    (e): e is Advised => e.type === "advised" && e.supervisor === advice.audience.supervisor
+  );
+  const prior = latest(mine.filter((e) => e.jobKey === advice.jobKey));
+  if (advice.jobKey === null) {
+    const since = prior?.at ?? -Infinity;
+    const outstanding = [...new Set(mine.map((e) => e.jobKey))]
+      .filter((k): k is string => k !== null)
+      .map((k) => latest(mine.filter((e) => e.jobKey === k)))
+      .some((e) => e !== undefined && e.status !== "abstain" && e.at > since);
+    if (outstanding) return { deliver: true, reason: "withdrawn" };
+  }
   if (prior === undefined) return { deliver: true, reason: "first" };
-  if (prior.adviceKey === advice.adviceKey) return { deliver: false, reason: "identical" };
+  if (prior.adviceKey === advice.adviceKey) {
+    const shortened =
+      advice.hardExpiry !== null &&
+      (prior.hardExpiry === null || advice.hardExpiry < prior.hardExpiry);
+    return shortened
+      ? { deliver: true, reason: "changed" }
+      : { deliver: false, reason: "identical" };
+  }
   if (prior.status !== "abstain" && advice.status === "abstain") {
     return { deliver: true, reason: "withdrawn" };
   }

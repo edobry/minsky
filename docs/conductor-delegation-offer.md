@@ -223,11 +223,23 @@ fits a pool when surplus is at least its incremental high. Answers:
 Abstention reasons: `no-job`, `not-authorized`, `not-discretionary`, `pinned`, `user-priority`,
 `already-committed`, `no-stronger-benefit`, `benefit-unknown`, `same-model`, `no-applicable-pool`,
 `evidence-unverified`, `evidence-stale`, `post-renewal`, `incremental-unknown`,
-`insufficient-surplus`, `surplus-claimed`.
+`insufficient-surplus`, `surplus-claimed`, `job-claimed-elsewhere` (another supervisor holds a live
+claim on this job), `claim-history-unreadable` (some claim rows could not be read, so other
+reservations are unknown).
+
+Comparisons use full precision; figures are only rounded for display, and then toward less
+headroom. A promotion that has already ended makes a reading captured before its end stale.
 
 Every answer names its audience (the one supervisor), the recommendation, the per-pool rationale,
 and for a non-abstention a `recheck` time and a `hard expiry`: the earliest of the reading's
 validity, the renewal and any promotion end. The recheck is halfway to it.
+
+Delivery suppresses advice only when every actionable figure (remaining, reserved, surplus,
+conditional bound, incremental need, plan, renewal, promotion end, reasons) is unchanged and the
+hard expiry is no earlier than the one already told. A fresher reading of the same facts is
+suppressed; a shorter validity or any changed bound is delivered. Advice with no job withdraws any
+suggestion the supervisor still holds. With `offer --surplus`, the whole surplus input is
+validated before the offer records anything.
 
 ### Commands
 
@@ -260,7 +272,9 @@ supervisor's assessment then sees that share as `reservedBySuggestions`, reporte
 the rest no longer fits; its claim is refused as `not-claimable`. A job already claimed by anyone
 is refused as `job-already-claimed`. A claim expires at the advice's hard expiry and is never
 extended: after it, recheck with fresh evidence and claim again. Only its claimer can release it.
-With telemetry off no claim is made, since exclusivity could not be recorded.
+With telemetry off no claim is made, since exclusivity could not be recorded. If any stored row
+cannot be read, claims are refused (`claim-history-unreadable`) and advice abstains, because the
+unreadable row may be a live reservation.
 
 Limits: claims are local to this machine's state directory. A supervisor on another machine, or
 one who launches without claiming, is not seen. A claim is a statement of intent, not proof the
