@@ -21,7 +21,7 @@ import {
   type PostgresTlsDeps,
 } from "../postgres-tls";
 import { POSTGRES_REQUIRE_SYNC_COMMIT_ENV } from "../postgres-sync-commit";
-import type postgres from "postgres";
+import postgres from "postgres";
 import net from "node:net";
 import { once } from "node:events";
 // The unix-socket test below binds a REAL listener, and a socket can only be
@@ -899,6 +899,88 @@ describe("resolveSocketTimeoutMs (mt#3592)", () => {
 });
 
 describe("createBoundedSocket (mt#3592)", () => {
+  test("delivers immediate failures to the driver and releases the only pool slot", async () => {
+    const denied = new Error("synthetic denial");
+    let attempts = 0;
+    const options = {
+      max: 1,
+      backoff: () => 0,
+      socket: () => {
+        if (++attempts > 2) throw new Error("unexpected reconnect");
+        return createBoundedSocket(60_000, { host: ["127.0.0.1"], port: [1] }, (socket) => {
+          socket.destroy(denied);
+        });
+      },
+    };
+    const client = postgres(options);
+    try {
+      await expect(client.unsafe("select 1")).rejects.toThrow(denied.message);
+      expect(attempts).toBe(1);
+      await expect(client.unsafe("select 2")).rejects.toThrow(denied.message);
+      expect(attempts).toBe(2);
+    } finally {
+      await client.end({ timeout: 0 });
+    }
+  });
+
+  test("buffers a large startup packet through delayed startup and reuses the connection", async () => {
+    const server = await startSilentServer();
+    // postgres-js writes large startup packets synchronously. Reply only after
+    // the peer receives the entire packet, then acknowledge two simple queries.
+    const options = {
+      max: 1,
+      fetch_types: false,
+      connection: { application_name: "x".repeat(1200) },
+      socket: () => createBoundedSocket(60_000, { host: ["127.0.0.1"], port: [server.port] }),
+    };
+    const client = postgres(options);
+    const ready = Buffer.from("5a0000000549", "hex"); // ReadyForQuery (idle)
+    try {
+      const first = client.unsafe("select 1").execute();
+      const peer = await server.accepted;
+      let startup = Buffer.alloc(0);
+      while (startup.length < 4 || startup.length < startup.readUInt32BE(0)) {
+        const [bytes] = await once(peer, "data");
+        startup = Buffer.concat([startup, bytes]);
+      }
+      expect(startup.readUInt32BE(4)).toBe(196608); // protocol 3.0
+      const acknowledge = async () => {
+        const [bytes] = await once(peer, "data");
+        expect(bytes[0]).toBe("Q".charCodeAt(0));
+        peer.write(ready);
+      };
+      peer.write(ready);
+      await acknowledge();
+      await first;
+      const second = client.unsafe("select 2").execute();
+      await acknowledge();
+      await second;
+    } finally {
+      await client.end({ timeout: 0 });
+      await server.close();
+    }
+  });
+
+  test("the driver deadline closes a connection stalled during startup", async () => {
+    const server = await startSilentServer();
+    const options = {
+      connect_timeout: 0.2,
+      socket: () => createBoundedSocket(60_000, { host: ["127.0.0.1"], port: [server.port] }),
+    };
+    const client = postgres(options);
+    try {
+      const result = client.unsafe("select 1").execute();
+      const peer = await server.accepted;
+      const closed = once(peer, "close");
+      peer.resume();
+      await expect(result).rejects.toMatchObject({ code: "CONNECT_TIMEOUT" });
+      await closed;
+    } finally {
+      await client.end({ timeout: 0 });
+      await server.close();
+    }
+  });
+
   test("returns a CONNECTED socket, reading host/port as the arrays postgres-js passes", async () => {
     const server = await startSilentServer();
     try {
