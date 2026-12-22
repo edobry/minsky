@@ -56,8 +56,8 @@ const JITTER_FLOOR = 0.8;
 //
 // Errors with NO `query` own-property at all (e.g. plain Error from undici,
 // PgBouncer's wire-protocol-rejection errors that bypass postgres-js' error
-// wrapping) fall through to the predicate's code/message match — they could
-// not have transmitted a query through postgres-js.
+// wrapping) fall through to the predicate's code/message match. Signals
+// that need positive pre-send evidence also check hasPreSendQueryShape.
 //
 // mt#1193 originally used `"query" in e` (presence + prototype-chain check),
 // which returns `true` even when `e.query === undefined`. That made the
@@ -79,6 +79,10 @@ function hasNonRetryableQueryShape(e: Record<string, unknown>): boolean {
   return Object.prototype.hasOwnProperty.call(e, "query") && e.query !== undefined;
 }
 
+function hasPreSendQueryShape(e: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(e, "query") && e.query === undefined;
+}
+
 export function isPgPoolExhaustionError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const e = err as Record<string, unknown>;
@@ -87,6 +91,11 @@ export function isPgPoolExhaustionError(err: unknown): boolean {
   const message = typeof e.message === "string" ? e.message : String(e);
   return (
     code === "53300" ||
+    // Supavisor 1.1.56 also uses the generic XX000 code for a session login limit.
+    // Require the driver's pre-send marker since a statement can raise the same error.
+    (code === "XX000" &&
+      e.message === "Max client connections reached" &&
+      hasPreSendQueryShape(e)) ||
     /max clients reached/i.test(message) ||
     /too_many_connections/i.test(message) ||
     /sorry, too many clients already/i.test(message)
@@ -152,8 +161,7 @@ export function isPgStaleConnectionError(err: unknown): boolean {
   // query did NOT reach the server. Wrappers that drop `query` entirely are
   // ambiguous — treat them as non-retryable to avoid double-applying a
   // mutation that already executed.
-  const hasPreSendShape = Object.prototype.hasOwnProperty.call(e, "query") && e.query === undefined;
-  if (!hasPreSendShape) return false;
+  if (!hasPreSendQueryShape(e)) return false;
 
   return (
     /connection terminated/i.test(message) ||
