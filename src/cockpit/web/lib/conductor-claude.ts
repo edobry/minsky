@@ -4,8 +4,16 @@
 
 export type ReadingReason = "not-signed-in" | "no-reading" | "unavailable" | "denied" | "network";
 
+/**
+ * A usage boost that Claude Code announces and this account has not decided. With no exact
+ * times there is only its wording, which is shown as a quote.
+ */
+export type BoostNotice =
+  | { kind: "dated"; endsAt: number; maxFactor: number }
+  | { kind: "wording"; text: string };
+
 export type ReadingResult =
-  | { status: "ok"; text: string; checksStopped?: true }
+  | { status: "ok"; text: string; checksStopped?: true; notice?: BoostNotice }
   | { status: "unavailable"; reason: ReadingReason };
 
 export type ClaudeUnavailableReason = ReadingReason;
@@ -31,6 +39,28 @@ export const claudeReasonCopy: Record<ClaudeUnavailableReason, string> = {
 };
 
 const REASONS: ReadonlySet<string> = new Set(["not-signed-in", "no-reading", "unavailable"]);
+
+// The limits the server already applies; anything outside them is not shown.
+const MAX_FACTOR = 10;
+const MAX_WORDING_CHARS = 200;
+
+function parseNotice(value: unknown): BoostNotice | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { kind, endsAt, maxFactor, text } = value as Record<string, unknown>;
+  if (kind === "wording") {
+    return typeof text === "string" && text !== "" && text.length <= MAX_WORDING_CHARS
+      ? { kind, text }
+      : undefined;
+  }
+  return kind === "dated" &&
+    typeof endsAt === "number" &&
+    Number.isSafeInteger(endsAt) &&
+    typeof maxFactor === "number" &&
+    maxFactor > 1 &&
+    maxFactor <= MAX_FACTOR
+    ? { kind, endsAt, maxFactor }
+    : undefined;
+}
 
 // Cancel outstanding reads on unmount and bound stalled requests.
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -79,12 +109,17 @@ async function fetchReading(
     return { status: "unavailable", reason: "unavailable" };
   }
   if (typeof body === "object" && body !== null) {
-    const { status, reading, reason, automaticChecks } = body as Record<string, unknown>;
+    const { status, reading, reason, automaticChecks, notice } = body as Record<string, unknown>;
     if (res.ok && status === "ok" && reading !== undefined) {
       const text = JSON.stringify(reading);
-      return provider === "claude" && automaticChecks === "stopped"
-        ? { status: "ok", text, checksStopped: true }
-        : { status: "ok", text };
+      if (provider !== "claude") return { status: "ok", text };
+      const boost = parseNotice(notice);
+      return {
+        status: "ok",
+        text,
+        ...(automaticChecks === "stopped" && { checksStopped: true }),
+        ...(boost && { notice: boost }),
+      };
     }
     if (typeof reason === "string" && REASONS.has(reason)) {
       return { status: "unavailable", reason: reason as ReadingReason };

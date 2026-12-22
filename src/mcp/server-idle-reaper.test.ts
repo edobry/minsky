@@ -10,6 +10,9 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import express from "express";
 import type { MinskyMCPServer, ToolDefinition } from "./server";
 import { createTestServer } from "./test-support/create-test-server";
@@ -140,8 +143,10 @@ async function connectShim(url: string) {
     written.find((m) => (m as { id?: unknown }).id === id) as
       | { result?: { content: Array<{ text: string }> }; error?: { message: string } }
       | undefined;
+  const progressFor = (id: number) =>
+    written.filter((m) => m.params?.["progressToken"] === id).length;
 
-  return { client, call, replyTo };
+  return { client, call, replyTo, progressFor };
 }
 
 /** Poll until `condition` holds, failing after `timeoutMs`. */
@@ -161,6 +166,40 @@ describe("idle reaper and running calls (mt#5879)", () => {
     await shim.call(1, "slow");
 
     expect(shim.replyTo(1)?.result?.content[0]?.text).toContain("slow finished");
+  });
+
+  test("progress reaches the client while the call is still running (mt#5880)", async () => {
+    const { url } = await listen([slowTool("slow", LONG_CALL_MS)]);
+    const shim = await connectShim(url);
+
+    const call = shim.call(1, "slow");
+    await until(() => shim.progressFor(1) >= 3, LONG_CALL_MS / 2);
+    expect(shim.replyTo(1)).toBeUndefined();
+
+    await call;
+    expect(shim.replyTo(1)?.result?.content[0]?.text).toContain("slow finished");
+  });
+
+  test("a client that gives up on silence gets the reply of a longer call (mt#5880)", async () => {
+    const { url } = await listen([slowTool("slow", LONG_CALL_MS)]);
+    const client = new Client({ name: "silence-limit-test", version: "1" });
+    cleanups.push(() => client.close());
+    // The real shim process over real pipes. Its state directory is one it cannot write to.
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [join(import.meta.dir, "shim", "entry.ts"), "--url", url],
+        env: { XDG_STATE_HOME: "/nonexistent", MINSKY_LOCAL_MCP_TOKEN_PATH: "/nonexistent/token" },
+        stderr: "ignore",
+      })
+    );
+
+    const result = await client.callTool(
+      { name: "slow", arguments: {} },
+      { timeout: LONG_CALL_MS / 2, resetTimeoutOnProgress: true, onprogress: () => {} }
+    );
+
+    expect(JSON.stringify(result.content)).toContain("slow finished");
   });
 
   test("a connection is closed as idle once its last call has ended", async () => {

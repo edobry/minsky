@@ -6,11 +6,15 @@ operator-entered facts per signed-in account, reports them beside capacity recom
 keeps observations taken during a boost out of calibration. It never applies an advertised factor
 to a balance, never redeems anything, and never polls or scrapes a provider.
 
+When Claude Code announces a usage boost on this Mac, Conductor notices it, fills in the record and
+asks whether the account has it. Saving the answer stays the operator's step.
+
 ## What is and is not known automatically
 
 No provider usage field that names a promotion, its window or its factor has been verified. The
 Claude usage cache adapter reads `utilization.limits` and the weekly shares; the Codex adapter
-reads rate-limit lines. So every promotion is entered by the operator:
+reads rate-limit lines. A Claude boost can be noticed from Claude Code's own announcement, described
+in the next section. Nothing is recorded by itself, so every promotion is entered by the operator:
 
 - a **public announcement** is a _candidate_ only;
 - what the operator saw **on their own account** is a structured _confirmation_
@@ -18,6 +22,73 @@ reads rate-limit lines. So every promotion is entered by the operator:
 
 The provider meter is always used as read. If the provider already folded a boost into its
 percentages, nothing here scales them again.
+
+## Noticing a Claude boost
+
+Claude Code keeps the promotion notices it shows in its own local state file (`~/.claude.json`, or
+the same file under `CLAUDE_CONFIG_DIR`). Conductor reads two things there: the list of notices,
+and, only while that list is not empty, an entry with the exact start, end and advertised factor.
+It looks when the Conductor page reads the Claude limits and when `capacity promotions` is called.
+Looking makes no request, runs on no schedule and saves nothing.
+
+What comes out is one of three things:
+
+- **A dated boost.** The page says until when Claude offers the boost, in the viewer's time zone,
+  and that a chat can be told whether the account has it. `capacity promotions` returns it under
+  `notice`, with a complete record and the commands for both answers.
+- **Wording only.** No single entry with exact times was found. The page quotes what Claude Code
+  shows and asks for nothing. A date that appears only in that text is never used.
+- **Nothing.** This means that no notice was seen, never that there is no promotion.
+
+### Answering
+
+`capacity promotions "$B"` lists the commands to run, in order, under `ifYes` and `ifNo`. As written
+they only preview; add `--execute` to apply each one.
+
+- **Yes, the account has it:** `record`, then `confirm --availability shown`.
+- **No, it does not:** `record`, then `withdraw`. Do not use `confirm --availability not-shown` for
+  this: calibration would still leave out every reading taken during the boost. Withdrawing puts
+  those readings back.
+
+A boost counts as decided once its current version is confirmed or withdrawn, and is then not
+raised again. A record that is neither is raised until it is completed. A boost entered by hand
+counts too, whatever its id, when the two overlap and it ends no earlier. If Claude later announces
+a later end, the boost is raised again with `extension: true`.
+
+When there is no `notice`, `noticeOmitted` says why:
+
+- `nothing-new`: no notice was seen, or the boost is already decided;
+- `account-not-verified`: the binding could not be matched to the account signed in to Claude Code
+  on this Mac;
+- `replay`: `--at` asks about another instant, and the notice is only about now.
+
+### Limits of the signal
+
+- The fields are undocumented. Claude Code can rename or drop them at any time, and then nothing is
+  noticed. The dated entry is recognized by its shape, because its name is a code name.
+- The cache is used only while it is at most a day old.
+- The cache belongs to the installation. Right after an account switch it can still describe the
+  previous account.
+- Nobody is interrupted. A boost is missed when neither the page nor the command is used while it
+  runs.
+- A second boost that overlaps one already decided and ends no later is not raised.
+- If the promotion history cannot be read, the page raises no dated boost, because it may already
+  have been decided. `capacity promotions` answers `store-unavailable`.
+- Only Claude boosts are noticed. ChatGPT promotions, and boosts announced only elsewhere, are
+  entered by hand as below.
+
+### Unused resets are not detected
+
+Claude shows the number of unused resets and their expiry only on its signed-in usage page
+(Settings, Usage). The usage figures that Claude Code keeps on this Mac had no field for them on
+2026-12-21, while an unused reset existed. So Conductor treats unused resets as unknown until the
+operator supplies them, and never infers one from a renewal or from the wording of a notice.
+
+By the [help page on limit resets](https://support.claude.com/en/articles/17007452-what-is-a-limit-reset),
+a used reset cannot be undone, the weekly limit still renews on its usual day, and unused resets are
+lost when the plan is cancelled or downgraded.
+
+Look again when the usage figures gain such a field or Claude Code documents one.
 
 ## Three things a popup mixes together
 
@@ -62,17 +133,30 @@ B=<accountBinding>
 
 ### Worked example: the 21 December 2026 Claude Ultra offer
 
+This one is entered by hand, for a promotion that Claude Code does not announce or whose terms are
+known in more detail than its notice gives.
+
 What was seen on the account at 18:29 EST on 21 Dec 2026: "up to 2x usage until Jan 3, 4 PM
-PT, plus a limit reset to use by Dec 25, 2:59 AM EST". The public announcement gives Dec 21 as
-the start date. The exact start, peak exceptions, the reset's scope, the affected pools and the
-actual factor are **unverified**, so they are entered as `null` / `unknown`. The pre-existing
-Fable resets and the natural renewal at 02:00 EST on Tue 22 Dec are separate and are not entered
-here.
+PT, plus a limit reset to use by Dec 25, 2:59 AM EST". The
+[official terms](https://support.claude.com/en/articles/19096155-holiday-2026-usage-promotion), read
+on 22 Dec, add:
+
+- The boost runs from 11:00 PT on 21 Dec to 16:00 PT on 3 Jan. Usage counts half toward the
+  five-hour and weekly limits, on Ultra including Fable, so the affected pools are `all`.
+- What was used before the start stays on the usage bar, and new usage fills it at half the rate.
+  The meter therefore already includes the boost (`includes-boost`), and nothing may be scaled
+  again.
+- The reset clears all of these limits, Fable's included. It is used under Settings, Usage, by
+  23:59 PT on 24 Dec, which is 02:59 EST on 25 Dec. The usual renewal times do not change.
+
+The terms say nothing about peak hours and give no complete list of surfaces, and the factor was not
+measured on this account, so those stay `unknown` / `null`. The pre-existing Fable resets and the
+natural renewal at 02:00 EST on Tue 22 Dec are separate and are not entered here.
 
 The boost, as a candidate from the announcement:
 
 ```bash
-BOOST='{"id":"ultra-boost-2026-12","provider":"anthropic","plan":"ultra","source":"public-announcement","observedAt":"2026-12-21T18:29:00-05:00","timezone":"America/Los_Angeles","start":{"exact":null,"notBefore":"2026-12-21T00:00:00+14:00","notAfter":"2026-12-22T00:00:00-12:00"},"endsAt":"2027-01-03T16:00:00-08:00","terms":{"kind":"usage-boost","maxFactor":2,"provenFactor":null,"pools":null,"models":null,"surfaces":null,"peakExceptions":"unknown","meterBasis":"unknown"}}'
+BOOST='{"id":"ultra-boost-2026-12","provider":"anthropic","plan":"ultra","source":"public-announcement","observedAt":"2026-12-21T18:29:00-05:00","timezone":"America/Los_Angeles","start":{"exact":"2026-12-21T11:00:00-08:00","notBefore":null,"notAfter":null},"endsAt":"2027-01-03T16:00:00-08:00","terms":{"kind":"usage-boost","maxFactor":2,"provenFactor":null,"pools":["all"],"models":null,"surfaces":null,"peakExceptions":"unknown","meterBasis":"includes-boost"}}'
 minsky observability capacity promotion record --account-binding "$B" --record "$BOOST"            # preview
 minsky observability capacity promotion record --account-binding "$B" --record "$BOOST" --execute  # apply
 ```
@@ -80,7 +164,7 @@ minsky observability capacity promotion record --account-binding "$B" --record "
 The reset grant, as seen on the account:
 
 ```bash
-GRANT='{"id":"ultra-reset-2026-12","provider":"anthropic","plan":"ultra","source":"operator-observed","observedAt":"2026-12-21T18:29:00-05:00","timezone":"America/New_York","start":{"exact":null,"notBefore":null,"notAfter":"2026-12-21T18:29:00-05:00"},"endsAt":"2026-12-25T02:59:00-05:00","terms":{"kind":"reset-grant","count":1,"resetScope":null,"models":null,"surfaces":null}}'
+GRANT='{"id":"ultra-reset-2026-12","provider":"anthropic","plan":"ultra","source":"operator-observed","observedAt":"2026-12-21T18:29:00-05:00","timezone":"America/New_York","start":{"exact":null,"notBefore":null,"notAfter":"2026-12-21T18:29:00-05:00"},"endsAt":"2026-12-25T02:59:00-05:00","terms":{"kind":"reset-grant","count":1,"resetScope":["all"],"models":null,"surfaces":null}}'
 minsky observability capacity promotion record --account-binding "$B" --record "$GRANT"
 minsky observability capacity promotion record --account-binding "$B" --record "$GRANT" --execute
 ```
@@ -95,8 +179,8 @@ done
 # then the same loop with --execute appended
 ```
 
-Confirming the boost makes it operator-reported rather than a candidate; it still yields no
-usable factor while the factor, pools, peak exceptions and meter basis are unknown.
+Confirming the boost makes it operator-reported rather than a candidate. It still yields no usable
+factor: the meter already includes the boost, and the factor and peak exceptions are unproven.
 
 After the natural renewal (02:00 EST Tue 22 Dec), the grant is still valid until 25 Dec but its
 availability reads `needs-reconfirmation`. Check the account and confirm again with the new
@@ -126,8 +210,11 @@ minsky observability capacity promotions "$B" --history                         
 minsky observability capacity promotions "$B" --at 2026-12-22T02:30:00-05:00     # replay as of an instant
 ```
 
+The readback also carries `notice` or `noticeOmitted`, described under
+[Noticing a Claude boost](#noticing-a-claude-boost).
+
 `capacity recommend` carries the same view per assessed account under `promotions`, using the
-renewal it just read.
+renewal it just read, without the notice.
 
 ## How promotions are evaluated
 

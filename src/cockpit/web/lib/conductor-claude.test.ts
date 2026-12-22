@@ -81,6 +81,36 @@ test("bounds a request that never answers", async () => {
   expect(result).toEqual({ status: "unavailable", reason: "network" });
 });
 
+test("keeps a well-formed boost notice and drops everything else about it", async () => {
+  const reading = { kind: "x" };
+  const plain = { status: "ok", text: JSON.stringify(reading) } as const;
+  const response = (notice: unknown) => answer(200, { status: "ok", reading, notice });
+  const dated = { kind: "dated", endsAt: Date.UTC(2027, 0, 4), maxFactor: 2 } as const;
+  const wording = { kind: "wording", text: "Up to 2x usage until Jan 3, 4pm PT" } as const;
+  for (const notice of [dated, wording]) {
+    const sent = { ...notice, record: { id: "private" } };
+    expect(await fetchClaudeReading(response(sent))).toEqual({ ...plain, notice });
+    expect(await fetchCodexReading(response(sent))).toEqual(plain);
+  }
+  const malformed: unknown[] = [
+    null,
+    "Up to 2x usage",
+    [dated],
+    { kind: "other", text: "x" },
+    { ...dated, endsAt: "2027-01-04" },
+    { ...dated, endsAt: null },
+    { ...dated, maxFactor: 1 },
+    { ...dated, maxFactor: "2" },
+    { ...dated, maxFactor: 11 },
+    { ...wording, text: "" },
+    { ...wording, text: "x".repeat(201) },
+    { ...wording, text: { html: "<b>x</b>" } },
+  ];
+  for (const notice of malformed) {
+    expect(await fetchClaudeReading(response(notice))).toEqual(plain);
+  }
+});
+
 test("only a stopped Claude checker adds a notice to a successful reading", async () => {
   const reading = { kind: "x" };
   const expected = { status: "ok", text: JSON.stringify(reading) } as const;
