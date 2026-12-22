@@ -89,6 +89,10 @@ describe("focusAttachment", () => {
     expect(result.kind).toBe("no-signal");
     expect(result.message).not.toContain("pid");
     expect(result.message).not.toContain("tty");
+    // No empty "()" is left where the handle would have gone.
+    expect(result.message).toStartWith(
+      "No known focus mechanism for this attachment's terminal context. Recognized "
+    );
   });
 
   test("delegates to the matched adapter and passes through its outcome", async () => {

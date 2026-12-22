@@ -146,9 +146,9 @@ describe("MinskyTaskBackend.deleteTask (mt#2205 purge + tombstone)", () => {
  * `select().from(tasksTable).where().limit(1)`; `getTaskMetadata` additionally
  * issues a `select().from(taskSpecsTable).where().limit(1)` for the spec body.
  * The chain branches on the table captured in `from()` so a single fake serves
- * both reads.
+ * both reads. A `null` specContent models a task with no spec row.
  */
-function makeSelectDb(taskRow: Record<string, unknown>, specContent = "spec body") {
+function makeSelectDb(taskRow: Record<string, unknown>, specContent: string | null = "spec body") {
   const db = {
     select() {
       let selectedTable: unknown;
@@ -162,7 +162,7 @@ function makeSelectDb(taskRow: Record<string, unknown>, specContent = "spec body
         },
         limit() {
           if (selectedTable === taskSpecsTable) {
-            return Promise.resolve([{ content: specContent }]);
+            return Promise.resolve(specContent === null ? [] : [{ content: specContent }]);
           }
           return Promise.resolve([taskRow]);
         },
@@ -210,6 +210,18 @@ describe("MinskyTaskBackend timestamp surfacing (mt#2259)", () => {
     expect(meta).not.toBeNull();
     expect(meta?.createdAt).toEqual(createdAt);
     expect(meta?.updatedAt).toEqual(updatedAt);
+  });
+
+  test("getTaskMetadata returns an empty spec for a task that has no spec row", async () => {
+    const backend = new MinskyTaskBackend({
+      db: makeSelectDb(baseRow, null),
+      workspacePath: "/tmp/ws",
+    } as never);
+
+    const meta = await backend.getTaskMetadata("mt#42");
+
+    expect(meta?.id).toBe("mt#42");
+    expect(meta?.spec).toBe("");
   });
 
   test("missing timestamps are omitted rather than surfaced as null", async () => {
