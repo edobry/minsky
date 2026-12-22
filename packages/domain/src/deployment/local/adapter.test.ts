@@ -216,6 +216,15 @@ describe("LocalDeploymentAdapter.waitForLatestDeployment schema status (mt#5388)
     expect((err as Error).message).toContain("minsky persistence migrate --execute");
   });
 
+  test("pending migrations are counted when named, and not reported as zero when none are", async () => {
+    const unnamed = await wait({ schema: { state: "behind", pendingTags: [] } });
+    expect(unnamed).toBeInstanceOf(LocalSchemaNotCurrentError);
+    expect((unnamed as Error).message).toContain("is running, but migration(s) shipped with it");
+
+    const named = await wait({ schema: { state: "behind", pendingTags: ["0122_new_table"] } });
+    expect((named as Error).message).toContain("is running, but 1 migration(s) shipped with it");
+  });
+
   test("a schema the instance could not check fails the wait without telling anyone to migrate", async () => {
     const err = await wait({ schema: { state: "unknown", reason: "ledger read timed out" } });
     expect(err).toBeInstanceOf(LocalSchemaNotCurrentError);

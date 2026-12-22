@@ -219,6 +219,20 @@ describe("checkUnmergedMigrations", () => {
     expect(result.unmergedTags).toEqual([]);
   });
 
+  test("a result with nothing unmerged carries no checkedPaths field", async () => {
+    const execFileAsync: ExecFileAsync = async () => ({ stdout: "", stderr: "" });
+
+    const result = await checkUnmergedMigrations(
+      "migrations/pg",
+      [makeEntry(0, "0000_initial")],
+      0,
+      "/repo",
+      { execFileAsync }
+    );
+
+    expect(result).toEqual({ blocked: false, unmergedTags: [] });
+  });
+
   // Args-aware fake: `git rev-parse ... origin/main` succeeds (ref resolves);
   // `git cat-file -e origin/main:<path>` succeeds unless the path is in `absent`.
   function gitMock(absentTags: string[]): ExecFileAsync {

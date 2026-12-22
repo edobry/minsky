@@ -15,11 +15,11 @@
  *   0  — smoke passed (or skipped due to missing env)
  *   1  — smoke failed
  *
- * The CI cold-start-migrate workflow calls this script from a temp dir after
+ * The CI cold-start-migrate check calls this script from a temp dir after
  * building the bundle, to ensure the production binary works outside the repo.
  *
  * @see mt#2369 — Phase 0 portability floor
- * @see .github/workflows/cold-start-migrate.yml — CI gate that runs this script
+ * @see .github/workflows/bundle-boot-smoke.yml — CI gate that runs this script
  */
 
 import { spawnSync } from "child_process";
