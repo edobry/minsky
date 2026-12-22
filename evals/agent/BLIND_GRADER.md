@@ -60,6 +60,9 @@ controller applies it too, but only to leave out generated files and to keep a r
 ### Limits
 - Other files in test folders, such as shared helpers and data, are graded as submitted, as `test.sh` does. So is a new
   module that has the same name as a library.
+- A package's own `__init__.py` above a test folder is product code and is graded as submitted, even though importing a
+  test also runs it. The pandas reference solution changes `pandas/__init__.py`, so putting it back would fail a correct
+  answer. No file that a reference solution changes is ever protected, and a test checks this for all six cases.
 - Submitted code runs in the same process as the tests. It could still change how a test behaves or rewrite a file while
   it runs. See the trust model below.
 - `paired_featurebench.Case.grade()` replays FeatureBench's own script for calibration. It keeps its older, stricter rule

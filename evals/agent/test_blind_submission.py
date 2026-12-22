@@ -350,7 +350,7 @@ class Rule(unittest.TestCase):
                      'tests/test_b.cpython-311-x86_64-linux-gnu.so', 'tests/__init__.py', 'src/deep/tests/unit/__init__.py',
                      'src/deep/tests', 'tests'):
             self.assertTrue(r.protected(name), name)
-        for name in ('pkg/a.py', 'setup.py', 'tests/test_mine.py', 'tests/helpers.py', 'tests/new/__init__.py', 'pkg/__init__.py',
+        for name in ('pkg/a.py', 'setup.py', 'tests/test_mine.py', 'tests/helpers.py', 'tests/new/__init__.py', 'pkg/__init__.py', 'src/__init__.py',
                      'src/deep/__init__.py', 'conftest_notes.md', 'docs/pytest.md', 'pkg/config.py', 'src/new', 'CHANGES.md',
                      'tests/test_b_more.py', '.gitignore'):
             self.assertFalse(r.protected(name), name)
@@ -405,6 +405,8 @@ class RealCheckouts(unittest.TestCase):
                 reference = {n: ((Path(d, n).stat().st_mode & 0o111) != 0, Path(d, n).read_bytes()) for n in base}
             changed = {n for n in base if base[n] != reference[n]}
             self.assertEqual(changed, set(re.findall(r'^diff --git a/(\S+) ', removed.decode(), re.M)))
+            # Protecting a file that the solution has to change would fail a correct answer (pandas/__init__.py is one).
+            self.assertEqual([n for n in changed if bs.Rules(**rules).protected(n)], [])
             jobs = rp.whole_submissions(archive, run['tests'], pr.submission_from_trees(base, reference)[0])
             for label, solved in (('reference-with-extras', reference), ('unchanged-with-tampering', base)):
                 with self.subTest(run['id'], label=label), tempfile.TemporaryDirectory() as d:

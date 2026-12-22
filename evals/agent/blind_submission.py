@@ -56,7 +56,9 @@ class Rules:
             self.files.add(('/'.join(parents), last.split('.')[0]))  # also a package or built module that hides the test
             for i in range(1, len(parents) + 1):
                 self.folders.add('/'.join(parents[:i]))
-                if TEST_DIRS & set(parents[:i]):  # package files of test folders run together with the graded test
+                # Package files of test folders run together with the graded test. Those above a test folder, such as
+                # pandas/__init__.py, are the product's own code: a solution may have to change them.
+                if TEST_DIRS & set(parents[:i]):
                     self.files.add(('/'.join(parents[:i]), '__init__'))
 
     def generated(self, name):
