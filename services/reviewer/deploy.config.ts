@@ -13,8 +13,8 @@
  * for a `local` target.
  *
  * The reviewer restarts itself (`src/staleness-exit.ts`): once the checkout's
- * HEAD has moved and the commits in between touch the reviewer's deploy surface
- * (the files the post-merge check attributes to this service), it waits until no
+ * HEAD has moved and the commits in between touch a file the reviewer loads
+ * (the post-merge check names this service for the same files), it waits until no
  * review is in flight and exits, and the tray respawns it. So after a merge the
  * usual step is to update the local checkout, which `selfRestart` below declares.
  *
@@ -71,8 +71,8 @@ export default defineDeployment({
     trayDaemon: "reviewer",
     selfRestart: {
       how:
-        "it checks the checkout once a minute and, when the new commits touch its deploy " +
-        "surface, exits as soon as no review is in flight; the tray respawns it",
+        "it checks the checkout once a minute and, when the new commits touch a file it " +
+        "loads, exits as soon as no review is in flight; the tray respawns it",
       expectWithinSeconds: 120,
     },
   },

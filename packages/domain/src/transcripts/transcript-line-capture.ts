@@ -16,6 +16,7 @@
 import { eq, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
+import type { RawTurnLine } from "./transcript-source";
 import {
   transcriptLinesTable,
   type NewTranscriptLineRecord,
@@ -42,6 +43,44 @@ export async function readCapturedOrdinalHighWater(
     .from(transcriptLinesTable)
     .where(eq(transcriptLinesTable.agentSessionId, agentSessionId));
   return rows[0]?.maxOrdinal ?? -1;
+}
+
+/** The last captured line with a `uuid`, and how many lines follow it. */
+export interface CapturedEnd {
+  uuid: string;
+  linesAfter: number;
+}
+
+/**
+ * The ends of all chats that need nothing but new lines. Left out are chats that were never
+ * checked for two writers, that are given up on, or whose turns are not written: an ingest
+ * deals with all three.
+ */
+export async function loadCapturedEnds(db: PostgresJsDatabase): Promise<Map<string, CapturedEnd>> {
+  const rows = await db.execute<{ id: string; uuid: string; lines_after: number }>(sql`
+    SELECT t.agent_session_id AS id, named.uuid, last.line_ordinal - named.line_ordinal AS lines_after
+    FROM agent_transcripts t
+    CROSS JOIN LATERAL (
+      SELECT line_ordinal FROM transcript_lines
+      WHERE agent_session_id = t.agent_session_id
+      ORDER BY line_ordinal DESC LIMIT 1
+    ) last
+    CROSS JOIN LATERAL (
+      SELECT line_ordinal, line ->> 'uuid' AS uuid FROM transcript_lines
+      WHERE agent_session_id = t.agent_session_id AND line ? 'uuid'
+      ORDER BY line_ordinal DESC LIMIT 1
+    ) named
+    WHERE t.divergence_checked_at IS NOT NULL
+      AND t.ingest_quarantined_at IS NULL
+      AND t.ingest_last_error IS NULL
+  `);
+  return new Map(rows.map((row) => [row.id, { uuid: row.uuid, linesAfter: row.lines_after }]));
+}
+
+/** Whether the last lines of a file are the last captured ones. */
+export function endsWith(lines: RawTurnLine[], end: CapturedEnd): boolean {
+  const last = lines.findLastIndex((line) => typeof line.uuid === "string");
+  return lines[last]?.uuid === end.uuid && lines.length - 1 - last === end.linesAfter;
 }
 
 /** Insert captured raw lines, in chunks. */

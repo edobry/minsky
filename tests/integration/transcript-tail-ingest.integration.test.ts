@@ -7,7 +7,11 @@
  *   RUN_INTEGRATION_TESTS=1
  *   INTEGRATION_POSTGRES_URL=<connection string of a throwaway database with all migrations>
  */
+/* eslint-disable custom/no-real-fs-in-tests -- one test writes real files in pieces, which is what it is about */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { appendFile, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -22,13 +26,15 @@ import { agentTranscriptsTable } from "@minsky/domain/storage/schemas/agent-tran
 import { minskySessionLinksTable } from "@minsky/domain/storage/schemas/minsky-session-links-schema";
 import { transcriptLinesTable } from "@minsky/domain/storage/schemas/transcript-lines-schema";
 import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
+import { FilePositionLostError, type FilePosition } from "@minsky/domain/transcripts/jsonl-lines";
+import { SingleFileTranscriptSource } from "@minsky/domain/transcripts/single-file-transcript-source";
 import { appendWaitingLines, lockChat } from "@minsky/domain/transcripts/stored-transcript";
 import type {
   DiscoveredSession,
   RawTurnLine,
   TranscriptSource,
 } from "@minsky/domain/transcripts/transcript-source";
-import { ChatTails } from "@minsky/domain/transcripts/turn-tail";
+import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import {
   extractTurnsForAllTranscripts,
   fetchTranscriptPage,
@@ -38,10 +44,12 @@ import { getSessionsDir } from "@minsky/shared/paths";
 
 const DATABASE_URL = process.env.INTEGRATION_POSTGRES_URL;
 
-/** Chats whose "files" the tests hold as arrays. */
+/** Chats whose "files" the tests hold as arrays. A place in one is a number of lines. */
 class ChatFiles implements TranscriptSource {
   readonly harness = "claude_code";
   readonly lines = new Map<ConversationId, RawTurnLine[]>();
+  /** How many lines were read, the ends of files not counted. */
+  linesRead = 0;
   readonly folders = new Map<ConversationId, string>();
 
   discovered(agentSessionId: ConversationId): DiscoveredSession {
@@ -59,11 +67,27 @@ class ChatFiles implements TranscriptSource {
   async *discoverSessions(): AsyncIterable<DiscoveredSession> {
     for (const id of this.lines.keys()) yield this.discovered(id);
   }
-  async *readSession(id: ConversationId): AsyncIterable<RawTurnLine> {
-    yield* structuredClone(this.lines.get(id) ?? []);
+  readSession(id: ConversationId): AsyncIterable<RawTurnLine> {
+    return this.readSessionRaw(id);
   }
-  readSessionRaw(id: ConversationId): AsyncIterable<RawTurnLine> {
-    return this.readSession(id);
+  async *readSessionRaw(
+    id: ConversationId,
+    _path?: string,
+    from?: FilePosition
+  ): AsyncGenerator<RawTurnLine, FilePosition> {
+    const lines = structuredClone(this.lines.get(id) ?? []);
+    const before = (count: number) => new TextEncoder().encode(JSON.stringify(lines[count - 1]));
+    const isSame = !from || Bun.deepEquals(from.before, before(from.offset));
+    if (!isSame) throw new FilePositionLostError(id);
+    for (const line of lines.slice(from?.offset ?? 0)) {
+      this.linesRead++;
+      yield line;
+    }
+    return { offset: lines.length, ino: 1, before: before(lines.length) };
+  }
+  async readLastLines(path: string): Promise<RawTurnLine[]> {
+    const id = basename(path, ".jsonl") as ConversationId;
+    return structuredClone((this.lines.get(id) ?? []).slice(-20));
   }
   isRetainedLine(line: RawTurnLine): boolean {
     return ["user", "assistant", "attachment", "system"].includes(line.type);
@@ -297,7 +321,9 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
           (await client`SELECT pg_current_wal_insert_lsn()::text AS lsn`)[0]?.["lsn"];
         const before = await position();
         Object.assign(traffic, { statements: 0, received: 0 });
+        files.linesRead = 0;
         expect(await ingest(id, [answer("one more", 10_000, call("Read"))], tails)).toBe(1);
+        expect(files.linesRead).toBe(1);
         const { statements, received } = traffic;
         const [wal] = await client`SELECT pg_current_wal_insert_lsn() - ${before}::pg_lsn AS bytes`;
         costs.push({ statements, received, written: Number(wal?.["bytes"]) });
@@ -352,6 +378,110 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
       }
       expect(appendedLater).toBeGreaterThan(200);
     }, 120_000);
+
+    test("files written in random pieces, cut and replaced, are stored as if read whole", async () => {
+      const random = randomNumbers(6_018);
+      const dir = await mkdtemp(join(tmpdir(), "transcript-pieces-"));
+      /** The same, without places: every ingest reads the whole file. */
+      class ReadWhole extends SingleFileTranscriptSource {
+        override async *readSessionRaw(id: ConversationId): AsyncGenerator<RawTurnLine, undefined> {
+          for await (const line of super.readSessionRaw(id)) yield line;
+          return undefined;
+        }
+      }
+      try {
+        for (let chat = 0; chat < 15; chat++) {
+          const lines = randomChat(20 + Math.floor(random() * 60), random);
+          const bytes = new TextEncoder().encode(
+            `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`
+          );
+          const readers = [SingleFileTranscriptSource, ReadWhole].map((Source) => {
+            const id = newChat();
+            return { id, file: join(dir, `${id}.jsonl`), Source, tails: new ChatTails() };
+          });
+          for (let written = 0; written < bytes.length; ) {
+            const piece = bytes.subarray(written, written + 1 + Math.floor(random() * 900));
+            written += piece.length;
+            const event = random();
+            for (const { file, Source, tails } of readers) {
+              await appendFile(file, piece);
+              if (event < 0.12) {
+                // The last two lines are taken back, as after a rewound prompt.
+                const text = await Bun.file(file).text();
+                await writeFile(file, `${text.split("\n").slice(0, -3).join("\n")}\n`);
+              } else if (event < 0.2) {
+                await writeFile(`${file}.new`, await Bun.file(file).bytes());
+                await rename(`${file}.new`, file);
+              }
+              const source = new Source(file);
+              const service = new AgentTranscriptIngestService(
+                db,
+                source,
+                undefined,
+                undefined,
+                undefined,
+                tails
+              );
+              const { error } = await service.ingestSession(await source.discovered());
+              expect(error).toBeUndefined();
+            }
+          }
+          const stored: Array<Awaited<ReturnType<typeof storedOf>>> = [];
+          for (const { id } of readers) {
+            await appendWaitingLines(db, id);
+            stored.push(await storedOf(id));
+          }
+          expect<unknown>(stored[0]).toEqual(stored[1]);
+          expect(stored[0]?.transcript.length).toBeGreaterThan(5);
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }, 120_000);
+
+    test("a sweep reads the files that have grown, and of the others only the end", async () => {
+      const known = new ChatFiles();
+      const sweep = async () => {
+        known.linesRead = 0;
+        const { totalIngested } = await new AgentTranscriptIngestService(db, known).ingestAll();
+        return { totalIngested, linesRead: known.linesRead };
+      };
+      const [quiet, grown, mode] = [newChat(), newChat(), { type: "mode", mode: "plan" }];
+      known.lines.set(quiet, [...talk(5), mode]);
+      known.lines.set(grown, [...talk(5), mode]);
+      expect(await sweep()).toEqual({ totalIngested: 20, linesRead: 22 });
+      expect(await sweep()).toEqual({ totalIngested: 0, linesRead: 0 });
+
+      // Also when the last line looks like the one that is stored.
+      known.lines.set(grown, [...talk(5), mode, user("more", 50), mode]);
+      known.lines.get(grown)?.splice(0, 11, ...(known.lines.get(quiet) ?? []));
+      expect((await sweep()).linesRead).toBe(13);
+      known.lines.get(quiet)?.push(mode);
+      expect(await sweep()).toEqual({ totalIngested: 0, linesRead: 12 });
+      expect(await sweep()).toEqual({ totalIngested: 0, linesRead: 0 });
+    });
+
+    test("a sweep goes on from what the watcher keeps, and leaves no line waiting", async () => {
+      const known = new ChatFiles();
+      const tails = new ChatTails();
+      const [id, lines] = [newChat(), talk(4)];
+      const ingestWith = () =>
+        new AgentTranscriptIngestService(db, known, undefined, undefined, undefined, tails);
+      known.lines.set(id, lines.slice(0, 4));
+      await ingestWith().ingestSession(known.discovered(id));
+
+      known.lines.set(id, lines.slice(0, 6));
+      known.linesRead = 0;
+      expect((await ingestWith().ingestAll()).totalIngested).toBe(2);
+      expect(known.linesRead).toBe(2);
+      expect(await transcriptOf(id)).toEqual(lines.slice(0, 6));
+
+      known.lines.set(id, lines);
+      expect((await ingestWith().ingestSession(known.discovered(id))).ingested).toBe(2);
+      expect(known.linesRead).toBe(4);
+      await appendWaitingLines(db, id);
+      expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
+    });
 
     test("shows activity at once, and appends later what a stopped process left", async () => {
       const id = newChat();
@@ -460,7 +590,12 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         const lines = [...talk(2), ...dispatch(raw, 10), ...talk(3)];
         await ingest(parent, lines.slice(0, 4), tails);
         await whileRefusing("INSERT", table, async () => {
-          await ingest(parent, lines.slice(4, 7), tails);
+          files.lines.set(parent, lines.slice(0, 7));
+          const { ingested, error } = await serviceWith(tails).ingestSession(
+            files.discovered(parent)
+          );
+          expect(ingested).toBe(3);
+          expect(error?.message).toContain("could not be stored");
         });
         await ingest(parent, lines.slice(7), tails);
         await appendWaitingLines(db, parent);
@@ -470,6 +605,96 @@ if (process.env.RUN_INTEGRATION_TESTS && DATABASE_URL) {
         expect(stored).toEqual(await storedInOnePass(lines));
       }
     );
+
+    test("writes turns that failed once, without a new line and also in the sweep", async () => {
+      for (const again of ["the next ingest", "the sweep of the next start"]) {
+        const [id, lines] = [newChat(), [...talk(3), user("last", 10), answer("words", 11)]];
+        files.lines.set(id, lines);
+        await whileRefusing("INSERT", "agent_transcript_turns", async () => {
+          const { error } = await serviceWith(new ChatTails()).ingestSession(files.discovered(id));
+          // The cause has to be there, because it decides whether the watcher tries again.
+          expect(String((error?.cause as Error | undefined)?.cause)).toContain("refused");
+        });
+        expect(await turnsOf(id)).toEqual([]);
+        expect(await transcriptOf(id)).toHaveLength(8);
+
+        if (again === "the next ingest") expect(await ingestFile(id, new ChatTails())).toBe(0);
+        else await serviceWith().ingestAll();
+        expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
+        files.linesRead = 0;
+        await serviceWith().ingestAll();
+        expect(files.linesRead).toBe(0);
+      }
+    });
+
+    test("writes tool calls that a lost connection or a stop kept from a new line", async () => {
+      const [id, tails] = [newChat(), new ChatTails()];
+      const lines = [...talk(2), user("do", 10), answer("yes", 11, call("Read"))];
+      await ingest(id, lines.slice(0, 5), tails);
+
+      // The line is stored. Then the database is gone, for the tool call and for the note on it.
+      const lost = new Error("connection lost");
+      const gone = () => {
+        throw lost;
+      };
+      const failing = new AgentTranscriptIngestService(
+        Object.create(db, { update: { value: gone } }),
+        files,
+        undefined,
+        { runForSession: gone },
+        undefined,
+        tails
+      );
+      files.lines.set(id, lines);
+      expect(await failing.ingestSession(files.discovered(id))).toEqual({
+        ingested: 1,
+        error: lost,
+      });
+      expect((await storedOf(id)).calls).toHaveLength(2);
+
+      await serviceWith().ingestAll();
+      expect(await storedOf(id)).toEqual(await storedInOnePass(lines));
+    });
+
+    test("writes nothing when only new lines may be written and that is not enough", async () => {
+      const lines = talk(4);
+      const asked = async (id: ConversationId, tails: ChatTails, lineCount = 8) => {
+        files.lines.set(id, lines.slice(0, lineCount));
+        const before = await storedOf(id);
+        const result = await serviceWith(tails).ingestSession(files.discovered(id), {
+          onlyNewLines: true,
+        });
+        if (result.needsWholeChat) expect(await storedOf(id)).toEqual(before);
+        return result;
+      };
+      const known = async (count: number) => {
+        const [id, tails] = [newChat(), new ChatTails()];
+        await ingest(id, lines.slice(0, count), tails);
+        return { id, tails };
+      };
+      const needsWholeChat = { ingested: 0, needsWholeChat: true } as const;
+
+      const enough = await known(6);
+      expect((await asked(enough.id, enough.tails)).ingested).toBe(2);
+
+      const nothingKept = await known(6);
+      expect(await asked(nothingKept.id, new ChatTails())).toEqual(needsWholeChat);
+
+      const storedElsewhere = await known(4);
+      await ingest(storedElsewhere.id, lines.slice(4, 6));
+      expect(await asked(storedElsewhere.id, storedElsewhere.tails)).toEqual(needsWholeChat);
+
+      const cut = await known(6);
+      expect(await asked(cut.id, cut.tails, 5)).toEqual(needsWholeChat);
+
+      const otherTurns = await known(6);
+      await db
+        .update(agentTranscriptTurnsTable)
+        .set({ assistantText: "something else" })
+        .where(eq(agentTranscriptTurnsTable.agentSessionId, otherTurns.id));
+      expect(await asked(otherTurns.id, otherTurns.tails)).toEqual(needsWholeChat);
+      expect(await ingestFile(otherTurns.id, otherTurns.tails)).toBe(2);
+    });
 
     test("marks a worker's first line once its launch is stored", async () => {
       const raw = nextId("worker");

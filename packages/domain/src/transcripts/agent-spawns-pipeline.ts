@@ -63,6 +63,8 @@ import type { ConversationId } from "../ids";
 
 /** Result returned by AgentSpawnsPipeline.run(). */
 export interface SpawnsPipelineRunResult {
+  /** What made the first of the errors below. */
+  firstError?: unknown;
   /** Total spawn-boundary turns scanned from agent_transcript_turns. */
   spawnsScanned: number;
   /** Spawns that agent_spawns holds correctly after this run, written now or before. */
@@ -356,6 +358,7 @@ export class AgentSpawnsPipeline {
         { error: getLoggableErrorSummary(err) }
       );
       result.spawnsErrored++;
+      result.firstError = err;
       return result;
     }
 
@@ -456,9 +459,11 @@ export class AgentSpawnsPipeline {
     try {
       const candidates =
         stored?.candidates ?? (await this.loadChatsStartedWith(parentAgentSessionId, turns));
-      const spawns = turns.flatMap((turn) =>
+      const derived = turns.flatMap((turn) =>
         deriveSpawns(parentAgentSessionId, turn, candidates, result, stored)
       );
+      // One per call, also when it stands in two turns. The later turn counts.
+      const spawns = [...new Map(derived.map((spawn) => [spawn.parentToolUseId, spawn])).values()];
       await this.upsertSpawns(
         parentAgentSessionId,
         spawns.filter((spawn) => !isStoredAlready(spawn, stored?.spawns.get(spawn.parentToolUseId)))
@@ -489,6 +494,7 @@ export class AgentSpawnsPipeline {
       result.spawnLinksErrored += outcomes["error"];
     } catch (err) {
       result.spawnsErrored += turns.length;
+      result.firstError ??= err;
       log.warn(`AgentSpawnsPipeline: failed to store the spawns of ${parentAgentSessionId}`, {
         turns: turns.map((turn) => turn.turnIndex),
         error: getLoggableErrorSummary(err),
@@ -499,13 +505,10 @@ export class AgentSpawnsPipeline {
   /** Upsert into agent_spawns, keyed by the Agent call's tool_use id. */
   private async upsertSpawns(parentAgentSessionId: string, spawns: DerivedSpawn[]): Promise<void> {
     if (spawns.length === 0) return;
-    // A statement may name a row only once. The later turn wins, as with one statement each.
-    const rows = new Map(
-      spawns.map(({ prompt: _prompt, linkSource: _linkSource, ...spawn }) => [
-        spawn.parentToolUseId,
-        { parentAgentSessionId, ...spawn },
-      ])
-    );
+    const rows = spawns.map(({ prompt: _prompt, linkSource: _linkSource, ...spawn }) => ({
+      parentAgentSessionId,
+      ...spawn,
+    }));
     // A resolved child is never downgraded back to NULL (PR #2634 R1).
     // The cwd-time-window fallback is time-and-corpus dependent: the
     // same spawn can resolve on one sweep and come back ambiguous on
@@ -518,7 +521,7 @@ export class AgentSpawnsPipeline {
     const keptChild = sql`COALESCE(EXCLUDED.child_agent_session_id, ${child})`;
     await this.db
       .insert(agentSpawnsTable)
-      .values([...rows.values()])
+      .values(rows)
       .onConflictDoUpdate({
         target: [agentSpawnsTable.parentAgentSessionId, agentSpawnsTable.parentToolUseId],
         set: { ...setFromExcluded(SPAWN_DERIVED_COLUMNS), childAgentSessionId: keptChild },

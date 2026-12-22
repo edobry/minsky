@@ -311,12 +311,10 @@ The MCP, reviewer, ops daemon and cockpit daemon cards render one row set for ev
 
 Which changed files count is per daemon, and follows what restarts it (`src/cockpit/widgets/restart-rules.ts`):
 
-| Card           | Counts                                                                                                                       |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| MCP server     | Anything under `src/` or a `packages/*/src/`                                                                                 |
-| Cockpit daemon | `.ts`, `.mts`, `.cts` and `.json` files under those roots, without tests, fixtures or `web/`                                 |
-| Reviewer       | Its deploy surface (including `services/reviewer/`, `package.json`, `bun.lock`, `tsconfig.json`), plus any `packages/*/src/` |
-| Ops daemon     | `src/` (without `src/cockpit/web/`) and `packages/*/src/`, without tests, plus `package.json` and `bun.lock`                 |
+| Card                             | Counts                                                                                                                                                                              |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP server, Reviewer, Ops daemon | The files the daemon loads ([Which files restart a local service](../deployment-platforms.md#which-files-restart-a-local-service))                                                  |
+| Cockpit daemon                   | What the tray restarts it for: `.ts`, `.mts`, `.cts` and `.json` files under `src/` or a `packages/*/src/`, without tests, fixtures or `web/`, whether or not the daemon loads them |
 
 A service whose declared platform is not `local` takes on new code by being deployed, so its card counts its deploy surface.
 
@@ -503,10 +501,24 @@ sweep first appends whatever a stopped process left.
 The first new line of a chat after a start, and any line after which the stored turns
 are not the expected ones, takes the way through the whole chat.
 
-**Memory.** The watcher ingests two files at a time, whatever the number of busy
-chats. Other files wait in order, as a path only. A file that changes during its
-ingest goes back to the end of the queue, and one whose ingest lost the database
-is tried again after a minute. The sources read a file in pieces
+**Reading a chat's file.** With the end of a chat, the watcher keeps the place up to
+which it has read the file, and reads on from there. The bytes in front of the place
+have to be the same as before; a file that was cut, rewritten or replaced is read whole.
+The sweep shares what the watcher keeps (`chat-tails.ts`). It compares the last 64 KB of
+each file with the last captured lines, and reads a file only when they differ.
+
+**When something fails.** Lines are stored before the spawns and tool calls that belong
+to them, and those of a whole chat before its turns. Until all of it is stored,
+`agent_transcripts.ingest_last_error` says so, and the next ingest or sweep writes the
+rest even when no line is new.
+
+**Memory.** The watcher goes through two whole chats at a time, whatever the number of
+busy ones. New lines of a chat whose end it keeps never wait for them; four chats at a
+time store such lines. An ingest of new lines that turns out to need the whole chat
+writes nothing and queues again. Other files wait in order, as a path only. A file that changes
+during its ingest goes back to the end of the queue, and one whose ingest lost the
+database is tried again after a minute. An ingest that is given up after five minutes
+keeps its place until it has ended, for 15 minutes at most. The sources read a file in pieces
 (`packages/domain/src/transcripts/jsonl-lines.ts`), so an ingest that waits for
 the database holds no copy of it. `scripts/verify-cockpit-memory.ts` measures the
 server's memory with made-up transcripts and a throwaway database.

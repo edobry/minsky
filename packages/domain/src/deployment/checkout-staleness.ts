@@ -34,7 +34,7 @@ export interface CheckoutStalenessInput {
    * The subset of the changed files that leaves the running process behind.
    * Absent: the service's deploy surface.
    */
-  restartFiles?: (changedFiles: readonly string[]) => string[];
+  restartFiles?: (changedFiles: readonly string[]) => string[] | Promise<string[]>;
 }
 
 /** Same commit, allowing either side to be an abbreviated SHA. */
@@ -68,7 +68,7 @@ export async function assessCheckoutStaleness(
     };
   }
   const counted = input.restartFiles
-    ? input.restartFiles(files)
+    ? await input.restartFiles(files)
     : files.filter((file) => findAffectedServices([file], [service]).services.length > 0);
   if (counted.length === 0) return { state: "current" };
   return { state: "behind", files: counted };

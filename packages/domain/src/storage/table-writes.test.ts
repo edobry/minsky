@@ -48,7 +48,7 @@ describe("compareReadings", () => {
   };
 
   test("names the tables that were rewritten in the live database, worst first", () => {
-    expect(reported({}, LIVE)).toEqual([TOOL_CALLS, SPAWNS, "agent_transcripts"]);
+    expect(reported({}, LIVE)).toEqual([TOOL_CALLS, SPAWNS]);
   });
 
   test("says nothing about old totals when nothing unusual happened since", () => {

@@ -251,6 +251,8 @@ describe("the ops daemon", () => {
     });
     try {
       daemon.staleness.tick();
+      await daemon.staleness.settled();
+      daemon.staleness.tick();
       expect(daemon.host.health()[0]?.scheduled).toBe(false);
     } finally {
       await daemon.shutdown("test");
@@ -317,6 +319,7 @@ describe("the ops daemon", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     try {
       daemon.staleness.tick();
+      await daemon.staleness.settled();
       w.nowMs += MINUTE_MS;
       const { body } = await readHealth(daemon.port);
       // The 45-minute cap plus the default five-second drain.
