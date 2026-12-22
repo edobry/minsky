@@ -782,7 +782,7 @@ describe("sweep meta-watchdog (mt#2894)", () => {
       tickTimeoutMs: 5_000,
       timers: time.timers,
       guardNowMs: time.nowMs,
-      attemptNowMs: time.nowMs,
+      watchdogNowMs: time.nowMs,
       tick: async () => {
         callCount++;
         return { ok: true };
@@ -802,10 +802,11 @@ describe("sweep meta-watchdog (mt#2894)", () => {
     try {
       // Let the watchdog scan several times while the sweep keeps ticking normally.
       await time.advanceBy(120);
-      expect(callCount).toBe(9); // boot, then every 15ms
-      expect(scans).toBe(6); // every 20ms
       const entry = getSweepLivenessSnapshot().find((e) => e.name === "test-meta-watchdog-healthy");
       expect(entry?.metaRestarts).toBe(0);
+      // Both loops really ran, so the zero above is not a watchdog that never looked.
+      expect(scans).toBe(6); // every 20ms
+      expect(callCount).toBe(9); // boot, then every 15ms
     } finally {
       stopWatchdog();
       stop();

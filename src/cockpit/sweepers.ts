@@ -396,10 +396,11 @@ export interface IntervalSweeperOptions {
   /** Clock for measuring how long the current tick has held the overlap guard. */
   guardNowMs?: () => number;
   /**
-   * Clock for the `lastAttemptAt` stamp, which {@link startSweepMetaWatchdog}
-   * compares with its own clock. Defaults to the system clock (mt#5763).
+   * Clock for the `registeredAt` and `lastAttemptAt` stamps, the two that
+   * {@link startSweepMetaWatchdog} compares with its own clock. Defaults to the
+   * system clock (mt#5763).
    */
-  attemptNowMs?: () => number;
+  watchdogNowMs?: () => number;
   /** Timer primitives for the cadence and per-tick timeout. Defaults to the global timers. */
   timers?: SweeperTimers;
   /** Human-readable name used in log messages (e.g. "ask advancement"). */
@@ -515,7 +516,7 @@ export interface IntervalSweeperOptions {
  */
 export function createIntervalSweeper(options: IntervalSweeperOptions): () => void {
   const { name, intervalMs, tick, guardNowMs = Date.now, timers = SYSTEM_SWEEPER_TIMERS } = options;
-  const attemptNowMs = options.attemptNowMs ?? Date.now;
+  const watchdogNowMs = options.watchdogNowMs ?? Date.now;
   const tickTimeoutMs = options.tickTimeoutMs ?? DEFAULT_TICK_TIMEOUT_MS;
   const domainFailureBackoff = options.domainFailureBackoff ?? null;
 
@@ -581,7 +582,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     // `Promise<SweepTickResult>`, so every interval sweep states an outcome.
     declaresDomainOutcome: true,
     selfScheduled: false,
-    registeredAtMs: Date.now(),
+    registeredAtMs: watchdogNowMs(),
     stopped: false,
     restart: () => {},
     clearUnderlyingTimer: () => {
@@ -602,7 +603,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     // the meta-watchdog distinguish "timer still alive, tick logic stuck" (an
     // existing case per-tick isolation already handles) from "timer itself
     // stopped firing" (the class this task's meta-watchdog adds recovery for).
-    entry.lastAttemptAtMs = attemptNowMs();
+    entry.lastAttemptAtMs = watchdogNowMs();
 
     // An overdue interval can run before the timeout callback after an
     // event-loop stall. Only the hard ceiling permits overlapping bodies,
