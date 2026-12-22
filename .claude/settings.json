@@ -302,14 +302,19 @@
         ]
       },
       {
-        "matcher": "^(?:mcp__.+__session_search_replace|mcp__.+__session_edit_file|mcp__.+__session_write_file|Edit|Write)$",
+        "matcher": "^(?:mcp__.+__session_search_replace|mcp__.+__session_edit_file|mcp__.+__session_edit-file|mcp__.+__session_write_file|mcp__.+__session_move_file|mcp__.+__session_rename_file|mcp__.+__session_delete_file|Edit|Write)$",
         "hooks": [
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/check-generated-file-edit.ts",
             "timeout": 10,
             "statusMessage": "Checking for generated file edit..."
-          },
+          }
+        ]
+      },
+      {
+        "matcher": "^(?:mcp__.+__session_search_replace|mcp__.+__session_edit_file|mcp__.+__session_write_file|Edit|Write)$",
+        "hooks": [
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/coverage-claim-path-detector.ts",
@@ -319,8 +324,8 @@
         ]
       },
       {
-        "_comment": "mt#2865 dispatch-intent write gate. Deliberately STANDALONE, not GUARD_REGISTRY/dispatcher: dispatch-pretooluse.ts is registered only under the 'Bash|mcp__minsky__session_exec' matcher block above — the session_commit/session_edit_file/session_write_file/session_search_replace/session_pr_create/session_pr_edit tool family this guard gates is NOT among the tool names that already spawn the dispatcher process, so migrating would require widening THAT block's matcher (extra dispatcher spawns for every guard already registered there, for zero benefit — none of them match this tool family). A standalone registration is the cheaper correct choice here, mirroring block-subagent-merge-without-grant.ts's precedent for the sibling D5 merge guard. session_pr_merge is deliberately excluded — already D5-covered by block-subagent-merge-without-grant.ts above. Timeout=30 (PR #2033 R1 NON-BLOCKING #4): matched to parallel-work-guard.ts's timeout (also 30, below) rather than invented — both are standalone PreToolUse guards reacting to session/dispatch-lifecycle tool calls, a closer shape match than ask-permission-bridge.ts's 60 (that guard does live Ask server verification, a heavier network-bound workload this guard never does — it only reads a local JSON file, plus this PR's new exclusive-create lock retry loop, which itself caps at ~1s well inside 30).",
-        "matcher": "^(?:mcp__.+__session_commit|mcp__.+__session_edit_file|mcp__.+__session_write_file|mcp__.+__session_search_replace|mcp__.+__session_pr_create|mcp__.+__session_pr_edit)$",
+        "_comment": "mt#2865 dispatch-intent write gate. The matcher lists every session tool that packages/shared/src/tool-effect.ts marks as \"mutates\", without the exceptions in the guard (READ_ONLY_EXCEPTIONS). .minsky/hooks/session-tool-coverage.test.ts fails when one is missing. Deliberately STANDALONE, not GUARD_REGISTRY/dispatcher: only a few of these tools start the dispatcher, and widening its matchers would start it for guards that match none of the others. This mirrors block-subagent-merge-without-grant.ts, the sibling D5 merge guard. Timeout=30 (PR #2033 R1 NON-BLOCKING #4): matched to parallel-work-guard.ts's timeout (also 30, below) rather than invented — both are standalone PreToolUse guards reacting to session/dispatch-lifecycle tool calls, a closer shape match than ask-permission-bridge.ts's 60 (that guard does live Ask server verification, a heavier network-bound workload this guard never does — it only reads a local JSON file, plus this PR's new exclusive-create lock retry loop, which itself caps at ~1s well inside 30).",
+        "matcher": "^(?:mcp__.+__session_apply_post_merge_state_sync|mcp__.+__session_cleanup|mcp__.+__session_commit|mcp__.+__session_delete|mcp__.+__session_edit-file|mcp__.+__session_migrate|mcp__.+__session_migrate-backend|mcp__.+__session_repair|mcp__.+__session_start|mcp__.+__session_update|mcp__.+__session_pr_approve|mcp__.+__session_pr_check_run_submit|mcp__.+__session_pr_close|mcp__.+__session_pr_create|mcp__.+__session_pr_edit|mcp__.+__session_pr_review_dismiss|mcp__.+__session_pr_review_thread_resolve|mcp__.+__session_write_file|mcp__.+__session_delete_file|mcp__.+__session_create_directory|mcp__.+__session_edit_file|mcp__.+__session_search_replace|mcp__.+__session_move_file|mcp__.+__session_rename_file)$",
         "hooks": [
           {
             "type": "command",
