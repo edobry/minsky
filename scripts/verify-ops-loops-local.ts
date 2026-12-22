@@ -116,8 +116,10 @@ function checkLoop(loop: OpsLoopHealth | undefined, name: string, nowMs: number)
   const definition = OPS_LOOP_DEFINITIONS.find((candidate) => candidate.name === name);
   const byDefault =
     definition !== undefined && LOCAL_DEFAULT_ENABLED_PREFIXES.includes(definition.envPrefix);
-  // A loop an operator set on or off is as expected whatever the default is.
-  const expectedOn = loop.source === "default" ? byDefault : loop.mode !== "off";
+  // A loop an operator set on or off is as expected whatever the default is. A
+  // daemon from before `source` was reported is held to the default.
+  const setByOperator = loop.source !== undefined && loop.source !== "default";
+  const expectedOn = setByOperator ? loop.mode !== "off" : byDefault;
   const checks: Check[] = [
     {
       name: `${name} enabled`,
