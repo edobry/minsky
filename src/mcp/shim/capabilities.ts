@@ -11,12 +11,16 @@
  *
  * The shim is on that wire, and it is one-directional by construction: it reads
  * a line from stdin, POSTs it, and writes the responses back (`main.ts`'s
- * `handleLine` + `client.ts`'s `postOnce`). It opens no GET/SSE stream and holds
- * no correlation table, so a SERVER-INITIATED request has no path to the client.
- * Worse, `postOnce` reads the response with `await response.text()`, which fully
- * buffers — so a server request sent inside the response stream cannot surface
- * until the stream closes, and the stream cannot close until the request is
- * answered. Deadlock by construction, not a race.
+ * `handleLine` + `client.ts`'s `send`). It opens no GET/SSE stream and holds no
+ * correlation table, so a SERVER-INITIATED request outside a running call has no
+ * path to the client.
+ *
+ * When this file was written, `postOnce` also read the whole response before
+ * forwarding any of it, so a server request sent INSIDE the response stream
+ * deadlocked: it could not surface until the stream closed, and the stream could
+ * not close until it was answered. Since mt#5880 each message is forwarded as it
+ * arrives, so such a request does reach the client. Nobody has tested whether
+ * its answer finds the way back, so the declaration stays removed.
  *
  * Forwarding the client's declaration verbatim therefore tells the daemon this
  * connection can service something it structurally cannot. That is what
@@ -45,7 +49,7 @@
  *
  * The criterion stays written down because it is the ADMISSION TEST for this
  * list, not a description of it. If a `roots/list` or `sampling/createMessage`
- * call is ever added, it will deadlock exactly as elicitation did, and the
+ * call is ever added, test the round trip through the shim first; if it hangs, the
  * entry belongs here THEN — with the call site as its evidence.
  *
  * ## What this deliberately does NOT do
@@ -57,7 +61,7 @@
  * exported set rather than being spread across the handshake path.
  *
  * @see src/mcp/shim/main.ts — the caller, in `handleLine`
- * @see src/mcp/shim/client.ts — `postOnce`, the buffering that makes it a deadlock
+ * @see src/mcp/shim/client.ts — `send`, which forwards what the daemon streams
  * @see docs/architecture/adr-038-local-shared-mcp-daemon-architecture.md §Question 1
  * @see https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation
  */
