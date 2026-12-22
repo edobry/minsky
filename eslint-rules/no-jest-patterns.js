@@ -53,6 +53,82 @@ export default {
       return {}; // Only apply Jest pattern detection to test files
     }
 
+    const sourceCode = context.getSourceCode();
+
+    function findVariable(node, name) {
+      for (let scope = sourceCode.getScope(node); scope; scope = scope.upper) {
+        const variable = scope.set.get(name);
+        if (variable) return variable;
+      }
+      return undefined;
+    }
+
+    // `mock` must already be Bun's, because the rewrite adds no import. An imported `jest`
+    // would be left unused, and Jest's type arguments do not fit `mock`.
+    function canUseMock(node) {
+      const def = findVariable(node, "mock")?.defs[0];
+      return (
+        def?.type === "ImportBinding" &&
+        def.parent.source.value === "bun:test" &&
+        def.node.imported?.name === "mock" &&
+        !findVariable(node, "jest")?.defs.length &&
+        !node.typeArguments &&
+        !node.typeParameters
+      );
+    }
+
+    // The rewrite moves the value into a function that runs later, so only a value that
+    // is the same then is moved. That also rules out `await` and `yield`.
+    function isSameLater(value) {
+      if (!value) return false;
+      switch (value.type) {
+        case "Literal":
+          return true;
+        case "TemplateLiteral":
+          return value.expressions.length === 0;
+        case "Identifier": {
+          if (value.name === "undefined") return true;
+          const def = findVariable(value, value.name)?.defs[0];
+          return def?.type === "ImportBinding" || def?.parent?.kind === "const";
+        }
+        case "UnaryExpression":
+          return isSameLater(value.argument);
+        case "ArrayExpression":
+          return value.elements.every(isSameLater);
+        case "ObjectExpression":
+          return value.properties.every(
+            (property) =>
+              property.type === "Property" &&
+              property.kind === "init" &&
+              !property.computed &&
+              !property.method &&
+              isSameLater(property.value)
+          );
+        case "NewExpression":
+          return value.callee.type === "Identifier" && value.arguments.every(isSameLater);
+        default:
+          return false;
+      }
+    }
+
+    // prefer-promise-reject-errors rejects a literal or `undefined` as a rejection reason.
+    function isSameLaterError(value) {
+      const mayBeError =
+        value?.type === "NewExpression" ||
+        (value?.type === "Identifier" && value.name !== "undefined");
+      return mayBeError && isSameLater(value);
+    }
+
+    function onceFix(node, settle, canMove) {
+      const [value] = node.arguments;
+      if (node.arguments.length !== 1 || !canMove(value)) return null;
+      return (fixer) => [
+        fixer.replaceText(node.callee.property, "mockImplementationOnce"),
+        fixer.insertTextBefore(value, `() => Promise.${settle}(`),
+        fixer.insertTextAfter(value, ")"),
+      ];
+    }
+
     return {
       // Check import statements for Jest imports
       ImportDeclaration(node) {
@@ -61,29 +137,9 @@ export default {
           node.source.value.includes("@jest/") ||
           node.source.value === "@testing-library/jest-dom"
         ) {
-          context.report({
-            node,
-            messageId: "jestImport",
-            fix(fixer) {
-              // Simple auto-fix for basic jest imports
-              if (node.source.value === "jest") {
-                const importText = context.getSourceCode().getText(node);
-
-                // Convert jest imports to bun:test imports. Deliberately NOT importing
-                // `spyOn` here (mt#3565 / ADR-036): even suggesting the import steers a
-                // reader toward the now-banned in-place-patching mechanism, and
-                // custom/no-spy-patching would immediately flag any use of it anyway.
-                if (importText.includes("import jest")) {
-                  const bunImport = importText.replace(
-                    /import\s+.*?\s+from\s+['"']jest['"']/,
-                    "import { mock } from 'bun:test'"
-                  );
-                  return fixer.replaceText(node, bunImport);
-                }
-              }
-              return null;
-            },
-          });
+          // Not autofixed: the old rewrite dropped the imported name, and declared `mock`
+          // twice in a file that already imported it.
+          context.report({ node, messageId: "jestImport" });
         }
       },
 
@@ -98,9 +154,8 @@ export default {
           context.report({
             node,
             messageId: "jestFn",
-            fix(fixer) {
-              return fixer.replaceText(node, "mock()");
-            },
+            // Only the callee changes, so an implementation passed to jest.fn() is kept.
+            fix: canUseMock(node) ? (fixer) => fixer.replaceText(node.callee, "mock") : null,
           });
         }
 
@@ -146,94 +201,17 @@ export default {
             return; // Skip - this is a valid pattern
           }
 
-          context.report({
-            node,
-            messageId: "mockImplementation",
-            fix(fixer) {
-              const arg = node.arguments[0]
-                ? context.getSourceCode().getText(node.arguments[0])
-                : "() => {}";
-
-              // Handle createMock().mockImplementation() pattern
-              if (object.includes("createMock()")) {
-                return fixer.replaceText(node, `mock(${arg})`);
-              }
-
-              return fixer.replaceText(node, `${object} = mock(${arg})`);
-            },
-          });
+          context.report({ node, messageId: "mockImplementation" });
         }
 
-        // Check for .mockReturnValue() calls
+        // The next three are reported only. Each old rewrite assigned a new mock over the
+        // receiver, which is a syntax error or an assignment to a `const`.
+        const assigned = ["mockReturnValue", "mockResolvedValue", "mockRejectedValue"];
         if (
           node.callee.type === "MemberExpression" &&
-          node.callee.property.name === "mockReturnValue"
+          assigned.includes(node.callee.property.name)
         ) {
-          context.report({
-            node,
-            messageId: "mockReturnValue",
-            fix(fixer) {
-              const object = context.getSourceCode().getText(node.callee.object);
-              const arg = node.arguments[0]
-                ? context.getSourceCode().getText(node.arguments[0])
-                : "undefined";
-
-              // Handle createMock().mockReturnValue() pattern
-              if (object.includes("createMock()")) {
-                return fixer.replaceText(node, `mock(() => ${arg})`);
-              }
-
-              return fixer.replaceText(node, `${object} = mock(() => ${arg})`);
-            },
-          });
-        }
-
-        // Check for .mockResolvedValue() calls
-        if (
-          node.callee.type === "MemberExpression" &&
-          node.callee.property.name === "mockResolvedValue"
-        ) {
-          context.report({
-            node,
-            messageId: "mockResolvedValue",
-            fix(fixer) {
-              const object = context.getSourceCode().getText(node.callee.object);
-              const arg = node.arguments[0]
-                ? context.getSourceCode().getText(node.arguments[0])
-                : "undefined";
-
-              // Handle createMock().mockResolvedValue() pattern
-              if (object.includes("createMock()")) {
-                return fixer.replaceText(node, `mock(() => Promise.resolve(${arg}))`);
-              }
-
-              return fixer.replaceText(node, `${object} = mock(() => Promise.resolve(${arg}))`);
-            },
-          });
-        }
-
-        // Check for .mockRejectedValue() calls
-        if (
-          node.callee.type === "MemberExpression" &&
-          node.callee.property.name === "mockRejectedValue"
-        ) {
-          context.report({
-            node,
-            messageId: "mockRejectedValue",
-            fix(fixer) {
-              const object = context.getSourceCode().getText(node.callee.object);
-              const arg = node.arguments[0]
-                ? context.getSourceCode().getText(node.arguments[0])
-                : "new Error()";
-
-              // Handle createMock().mockRejectedValue() pattern
-              if (object.includes("createMock()")) {
-                return fixer.replaceText(node, `mock(() => Promise.reject(${arg}))`);
-              }
-
-              return fixer.replaceText(node, `${object} = mock(() => Promise.reject(${arg}))`);
-            },
-          });
+          context.report({ node, messageId: node.callee.property.name });
         }
 
         // Check for .mockResolvedValueOnce() calls (common in tests)
@@ -244,16 +222,7 @@ export default {
           context.report({
             node,
             messageId: "mockResolvedValue",
-            fix(fixer) {
-              const object = context.getSourceCode().getText(node.callee.object);
-              const arg = node.arguments[0]
-                ? context.getSourceCode().getText(node.arguments[0])
-                : "undefined";
-              return fixer.replaceText(
-                node,
-                `${object}.mockImplementationOnce(() => Promise.resolve(${arg}))`
-              );
-            },
+            fix: onceFix(node, "resolve", isSameLater),
           });
         }
 
@@ -265,16 +234,7 @@ export default {
           context.report({
             node,
             messageId: "mockRejectedValue",
-            fix(fixer) {
-              const object = context.getSourceCode().getText(node.callee.object);
-              const arg = node.arguments[0]
-                ? context.getSourceCode().getText(node.arguments[0])
-                : "new Error()";
-              return fixer.replaceText(
-                node,
-                `${object}.mockImplementationOnce(() => Promise.reject(${arg}))`
-              );
-            },
+            fix: onceFix(node, "reject", isSameLaterError),
           });
         }
       },
@@ -291,12 +251,6 @@ export default {
           context.report({
             node: node.init,
             messageId: node.init.callee.property.name === "fn" ? "jestFn" : "jestMock",
-            fix(fixer) {
-              if (node.init.callee.property.name === "fn") {
-                return fixer.replaceText(node.init, "mock()");
-              }
-              return null; // Let the CallExpression handler deal with jest.mock
-            },
           });
         }
       },
