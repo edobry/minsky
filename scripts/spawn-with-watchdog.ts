@@ -117,11 +117,12 @@ export const WATCHDOG_BUDGETS_MS = {
    *
    * A per-partition budget alone does not bound the gate: a set that splits
    * into regular + cockpit-web + N services can spend PARTITION_BUDGET on
-   * each, so the total is unbounded in the number of partitions. `related-tests-check.ts` wraps the whole gate at
-   * RELATED_TESTS_WRAPPER and treats a kill as a hard FAILURE — so an
-   * unbounded total would let two timed-out partitions (120s) blow the wrapper
-   * and reintroduce exactly the unpassable state this task removed, on the one
-   * path where the timeout is NOT reported as a deferral.
+   * each, so the total is unbounded in the number of partitions.
+   * `related-tests-check.ts` wraps the whole gate at RELATED_TESTS_WRAPPER and
+   * treats a kill as a hard FAILURE — so an unbounded total would let two
+   * timed-out partitions (120s) blow the wrapper and reintroduce exactly the
+   * unpassable state this task removed, on the one path where the timeout is
+   * NOT reported as a deferral.
    *
    * The gate self-reports within this bound instead, leaving the wrapper as a
    * backstop that only fires on a genuine anomaly.

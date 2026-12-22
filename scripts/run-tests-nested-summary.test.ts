@@ -81,7 +81,7 @@ function commitAsUpstream(cwd: string): void {
     [...identity, "commit", "--quiet", "--no-verify", "--message=base"],
     ["update-ref", "refs/remotes/origin/main", "HEAD"],
   ]) {
-    const git = Bun.spawnSync(["git", ...args], { cwd, env: envWithoutGit() });
+    const git = Bun.spawnSync(["git", ...args], { cwd, env: envWithoutGit(), stderr: "pipe" });
     if (!git.success) throw new Error(`git ${args.join(" ")}: ${git.stderr.toString()}`);
   }
 }

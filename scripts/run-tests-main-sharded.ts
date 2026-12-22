@@ -388,6 +388,7 @@ export async function runShardsConcurrently(
   }
 
   const running = new Set<Parameters<typeof killProcessTree>[0]>();
+  // Every shard killed here calls this again as it ends, and then finds the set empty.
   const stopAll = () => {
     for (const proc of running) {
       running.delete(proc);
