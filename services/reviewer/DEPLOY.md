@@ -164,6 +164,17 @@ railway variable set MINSKY_SESSIONDB_POSTGRES_URL=<your-supabase-postgres-url>
 railway variable set MINSKY_REVIEWER_TIER2_ENABLED=false
 ```
 
+### Time to finish reviews at a stop (optional)
+
+```bash
+# OPTIONAL — how many seconds the service may take to exit after SIGTERM. Running reviews get this
+# time minus the drain (REVIEWER_DRAIN_TIMEOUT_MS, 280 seconds) to finish before the drain begins.
+# Unset: the drain begins at once. Set it below the time after which the platform kills the
+# container (Railway's draining seconds, terminationGracePeriodSeconds in Kubernetes). A Claude
+# review may take 30 minutes, so 2080 cuts none off.
+# railway variable set REVIEWER_STOP_LIMIT_SECONDS=280
+```
+
 ### Per-pull-request reviewer routing (optional)
 
 Off by default. When on, the reviewer reads the `Co-Authored-By` trailers of a pull

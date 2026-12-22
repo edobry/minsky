@@ -124,7 +124,9 @@ function application(app: "reviewer" | "ops", target?: Database) {
         PORT: String(reviewerPort),
         XDG_CONFIG_HOME: state,
         ...own.values,
-        // One review may take 30 minutes. The grace period below must be longer than this.
+        REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+        // From the signal to the end. One review may take 30 minutes, and the drain is the last
+        // part. The pod's grace period below must be longer than this.
         REVIEWER_STOP_LIMIT_SECONDS: "2080",
         ...(target ? { REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true" } : {}),
       }

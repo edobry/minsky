@@ -447,16 +447,34 @@ Use `GET /health` for liveness and `GET /ready` for readiness. Both return 200 a
 while `/health` stays live. An `inflightCount` of zero means the reviewer has no pending
 review work. It stays positive through verified admission and final writes.
 
-After SIGTERM, SIGINT or SIGHUP, new webhooks and authorized retriggers receive 503.
-Background scans stop dispatching reviews. Already admitted work has one shared
+**Stop: SIGTERM.** The process exits within `REVIEWER_STOP_LIMIT_SECONDS`, which `/health` reports as
+`stopLimitSeconds`. Of that time the last part belongs to the drain below. During the rest it is on
+hold: the running reviews finish, no other starts, and requests are accepted and recorded, so that
+the next process starts them. A second SIGTERM begins the drain at once. Without the setting there is
+no hold, only the drain. `scripts/local-start.ts` sets 2080 seconds: 30 minutes, as long as one Claude
+review may take, and the drain. A supervisor that kills the process earlier cuts off reviews.
+
+**Hold: SIGUSR2.** The same hold without the stop, for a rollout. The process stays up when its last
+review has ended, so nothing is refused until it is replaced:
+
+1. `kubectl exec <pod> -- sh -c 'kill -USR2 1'`. `/health` now says `"onHold": true`.
+2. Wait until `inflightCount` on `/health` is 0.
+3. Replace the pod. It exits at once on SIGTERM.
+
+There is no way back from a hold. A process that nobody replaces begins a stop by itself after
+`REVIEWER_STOP_LIMIT_SECONDS`, and its supervisor starts it again.
+
+**Drain.** It ends a stop, and follows SIGINT and SIGHUP directly. New webhooks and authorized
+retriggers receive 503. Background scans stop dispatching reviews. Already admitted work has one shared
 `REVIEWER_DRAIN_TIMEOUT_MS` budget (default 280000 ms). Repeated signals do not reset it.
 A timeout logs `shutdown_drain_complete` with `timedOut` set, interrupts active provider
 processes and exits unsuccessfully. An interrupted webhook review may need boot recovery.
 A rejected comment command needs manual redelivery.
 
-For direct supervision, signal the service parent and let it finish. Set the outer grace
-period above the application deadline, for example `terminationGracePeriodSeconds: 300`
-for the default 280 seconds. The native tray's current stop sequence differs as described below.
+For direct supervision, signal the service parent and let it finish. A signal to the whole process
+group counts as two, because `local-start.ts` passes it on. Set the outer grace period above
+`stopLimitSeconds`, for example `terminationGracePeriodSeconds: 300` for the default 280 seconds. The
+native tray's current stop sequence differs as described below.
 
 ### Running it under the tray app
 
@@ -498,6 +516,23 @@ The live instance is the cockpit tray app's **Reviewer daemon** entry. The tray 
   `tailscale funnel --bg 3000`.
 - **The old launchd job** `local.minsky.reviewer` is removed automatically the first time the tray
   brings the reviewer up, so the two never contend for the port.
+
+## Which plans and keys it uses
+
+At start the service logs `reviewer.ai_routes` and writes the same list to `reviewer-ai-routes.json` in Minsky's state folder (`$XDG_STATE_HOME/minsky`, else `~/.local/state/minsky`), readable by its owner only:
+
+```json
+{
+  "startedAt": "2026-12-22T20:00:00.000Z",
+  "pid": 12345,
+  "aiRoutes": [
+    { "provider": "openai", "paidBy": "plan", "signIn": "reviewer-chatgpt" },
+    { "provider": "anthropic", "paidBy": "plan", "signIn": "claude-code" }
+  ]
+}
+```
+
+`pid` lets a reader check that the service that wrote the file is still running. There is one entry for each route a review can run on, in the order they are tried when the author's model family is unknown. `paidBy` is `plan` or `key`. `signIn` is `reviewer-chatgpt` (the service's own ChatGPT sign-in file), `claude-code` (the normal Claude Code sign-in), `claude-token` (`CLAUDE_CODE_OAUTH_TOKEN` is set), `claude-other-config` (`CLAUDE_CONFIG_DIR` is set) or `api-key`. A ChatGPT route whose sign-in file is missing at start is left out. The list holds no token, email or account id, and nothing derived from one. A failed write is logged as `reviewer.ai_routes_report_failed` and does not stop the start. `/health` does not carry the list, because it can be reached from the internet.
 
 ## Tests
 
@@ -1032,7 +1067,7 @@ runs before they are applied. Do not serve traffic with it.
 
 ## Self-hosting
 
-The service keeps no state on local disk in API-key mode, so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
+The service keeps no state on local disk that it needs back in API-key mode (the route list above is rewritten at each start), so any deployment target that supports Node.js webhooks works (Railway, Fly, Vercel Functions, Render). `REVIEWER_OPENAI_AUTH=subscription` is the exception: it reads and rewrites a token file on every refresh, so it needs a persistent, private, writable config directory and a single running instance. Railway is the documented default because webhooks are first-class and the AI-SaaS template matches the shape closely.
 
 ## Troubleshooting
 
