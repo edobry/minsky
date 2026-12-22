@@ -3,6 +3,7 @@ import { describe, test, expect } from "bun:test";
 import { countsAreEmpty, linkifyDelta, linkifyLine } from "./entity-linkify";
 import {
   cachedLinkBases,
+  folderLinkBases,
   decideDisplay,
   LINK_BASES_MAX_AGE_MS,
   linkTargetFor,
@@ -396,6 +397,26 @@ describe("cachedLinkBases (mt#5964)", () => {
     }));
     expect(await cachedLinkBases(value)).toEqual({});
     expect(written[0]).not.toContain("secret");
+  });
+
+  // The configuration, and so the address, depends on the folder a chat runs in (mt#6067).
+  test("a chat in a folder without an address leaves the other folders' links alone", async () => {
+    const files = new Map<string, string>();
+    const store = {
+      read: (file: string) => files.get(file) ?? null,
+      write: (file: string, record: string) => void files.set(file, record),
+    };
+    const inWork = (load = neverLoads as LinkBasesCacheDeps["load"]) =>
+      folderLinkBases("/work", load, store, NOW);
+    const inOther = (load = neverLoads as LinkBasesCacheDeps["load"]) =>
+      folderLinkBases("/other", load, store, NOW);
+
+    expect(await inOther(async () => ({}))).toEqual({});
+    expect(await inWork(async () => BASES)).toEqual(BASES);
+    // Both read their own record from now on.
+    expect(await inOther()).toEqual({});
+    expect(await inWork()).toEqual(BASES);
+    expect(files.size).toBe(2);
   });
 
   test("a failed load is stored as no address, so the next delta does not retry", async () => {
