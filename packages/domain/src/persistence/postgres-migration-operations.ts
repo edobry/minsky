@@ -354,7 +354,8 @@ export function formatUnmergedMigrationBlockMessage(
     `Refused to change the database ${target}: ${missing} on origin/main, and this ` +
     `counts as a live database because ${whyLive}. Nothing was applied.\n\n` +
     `Not on origin/main:\n${tagList}\n\n` +
-    `Merge the branch first, then run:\n` +
+    `Merge the branch first. Then, or if it is merged already, run:\n` +
+    `  git fetch origin main\n` +
     `  minsky persistence migrate --execute\n\n` +
     `Only if this is a disposable test database: start its server with\n` +
     `\`-c cluster_name=${THROWAWAY_CLUSTER_NAME}\`. It then accepts unmerged migrations.\n\n` +

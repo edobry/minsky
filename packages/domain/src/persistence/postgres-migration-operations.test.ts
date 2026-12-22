@@ -250,6 +250,8 @@ describe("checkUnmergedMigrations", () => {
     // The override is still offered, but only after the operator can see where
     // the guard looked — otherwise reaching for it is the path of least effort.
     expect(message).toContain(UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV);
+    // A checkout that has not fetched since the merge gets the same refusal.
+    expect(message).toContain("git fetch origin main");
   });
 
   test.each([

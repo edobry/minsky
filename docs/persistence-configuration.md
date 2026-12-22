@@ -801,7 +801,8 @@ docker run -d -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 \
 guard verifies the `<tag>.sql` file resolves on `origin/main` (`git cat-file -e
 origin/main:<path>`), in the Minsky checkout the migration files belong to, or else the one the
 command was started in. If any pending migration is absent, nothing is applied and the message
-lists the migrations and where the guard looked.
+lists the migrations and where the guard looked. It reads the checkout's own copy of
+`origin/main`, so run `git fetch origin main` after a merge and before applying.
 
 **When it cannot check.** The guard does **not** block, but says so and proceeds, in two cases:
 
