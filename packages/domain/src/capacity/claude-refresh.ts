@@ -15,6 +15,34 @@ export const DAY_MS = 24 * idleInterval;
 export const DAY_LIMIT = 150;
 export const REFRESH_VERSION = "2.1.353";
 
+/**
+ * Every bounded wait one refresh tick can make, in milliseconds. `usageMs` bounds
+ * the wait for the usage command's output; once output has arrived, `exitGraceMs`
+ * more is allowed for the client to exit, because a result only counts after an
+ * exit 0. A client that produced nothing by `usageMs` is killed at once.
+ */
+export const REFRESH_DEADLINES = {
+  identityMs: 3_000,
+  loginMs: 2_000,
+  authMs: 5_000,
+  usageMs: 15_000,
+  exitGraceMs: 10_000,
+} as const;
+/** Allowance for process start-up and local file I/O around the bounded waits. */
+const WATCHDOG_MARGIN_MS = 5_000;
+/**
+ * The Ops watchdog for one tick. A tick reads the cache identity up to three
+ * times (before, after sign-in, after usage) and makes every other wait once,
+ * so the watchdog never fires before an inner deadline can report its own cause.
+ */
+export const REFRESH_TICK_WATCHDOG_MS =
+  3 * REFRESH_DEADLINES.identityMs +
+  REFRESH_DEADLINES.loginMs +
+  REFRESH_DEADLINES.authMs +
+  REFRESH_DEADLINES.usageMs +
+  REFRESH_DEADLINES.exitGraceMs +
+  WATCHDOG_MARGIN_MS;
+
 interface Cadence {
   readonly attempts: readonly number[];
   readonly failures: number;
@@ -120,7 +148,8 @@ export function confirmedRefresh(
 
 // Discard rendered output, session metadata, identifiers and any provider errors.
 const zero = z.literal(0);
-const attestation = z.object({
+/** The only command result that counts as a local, zero-model-turn /usage run. */
+export const commandAttestation = z.object({
   type: z.literal("result"),
   subtype: z.literal("success"),
   local_command: z.literal("usage"),
@@ -137,5 +166,5 @@ const attestation = z.object({
   modelUsage: z.strictObject({}),
 });
 export function classifyCommand(value: unknown) {
-  return attestation.safeParse(value).success ? "local" : "unexpected-command";
+  return commandAttestation.safeParse(value).success ? "local" : "unexpected-command";
 }

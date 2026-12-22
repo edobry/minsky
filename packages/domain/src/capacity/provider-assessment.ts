@@ -42,7 +42,13 @@ import {
   type SpentOffer,
 } from "./reset-offers";
 import { explainFreshness, type FreshnessReport } from "./freshness-report";
-import { nextCheckOf, type NextCheck, type RefreshPolicyState } from "./refresh-eligibility";
+import {
+  automaticChecksOf,
+  nextCheckOf,
+  type AutomaticChecks,
+  type NextCheck,
+  type RefreshPolicyState,
+} from "./refresh-eligibility";
 import { latestPlanEvidence, type PlanType } from "./plan-evidence";
 import { allowanceIdOf, toCapacityState } from "./snapshot-cache";
 import type {
@@ -169,6 +175,11 @@ export type ProviderAssessment =
        * entitlement, not a forecast input and not a change time. Absent means unknown.
        */
       readonly plan?: { readonly observed: PlanType; readonly observedAt: number };
+      /**
+       * Claude only, when a refresh ledger reader was supplied: whether the signed-in
+       * account's automatic checks are configured. Not health or freshness.
+       */
+      readonly automaticChecks?: AutomaticChecks;
     }
   | {
       readonly kind: "unknown";
@@ -300,21 +311,24 @@ async function nextCheckFor(
   assessedAt: number,
   liveEvidence: boolean,
   deps: AssessmentDeps
-): Promise<NextCheck> {
-  if (provider === "openai") return { kind: "passive" };
+): Promise<{ nextCheck: NextCheck; automaticChecks?: AutomaticChecks }> {
+  if (provider === "openai") return { nextCheck: { kind: "passive" } };
   let state: RefreshPolicyState | "unreadable" | null;
   try {
     state = deps.refreshPolicy === undefined ? null : await deps.refreshPolicy();
   } catch {
     state = "unreadable";
   }
-  return nextCheckOf({
+  const nextCheck = nextCheckOf({
     state,
     accountRef,
     observedAt: liveFetchedAt,
     now: assessedAt,
     liveEvidence,
   });
+  // Same single ledger read; reported only when a ledger reader was supplied.
+  if (deps.refreshPolicy === undefined) return { nextCheck };
+  return { nextCheck, automaticChecks: automaticChecksOf(state, accountRef) };
 }
 
 export async function assessProviderCapacity(
@@ -487,7 +501,7 @@ export async function assessProviderCapacity(
     demandPercentPoints: c.demandPercentPoints,
     gaps: c.gaps,
   }));
-  const nextCheck = await nextCheckFor(
+  const { nextCheck, automaticChecks } = await nextCheckFor(
     provider,
     snapshot.accountRef,
     snapshot.kind === "collected" ? (snapshot.liveFetch?.fetchedAt ?? null) : null,
@@ -523,5 +537,6 @@ export async function assessProviderCapacity(
     action: advice.action,
     ...(resets === undefined ? {} : { resets }),
     ...(plan === null ? {} : { plan: { observed: plan.planType, observedAt: plan.observedAt } }),
+    ...(automaticChecks === undefined ? {} : { automaticChecks }),
   };
 }

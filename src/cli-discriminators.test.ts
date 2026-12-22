@@ -15,12 +15,69 @@
 
 import { describe, test, expect } from "bun:test";
 
+import { spawnSync } from "child_process";
+import { Command } from "commander";
 import {
+  isCapacityRecommendInvocation,
   isHostedMcpServer,
   isMcpStartStdio,
   resolveMcpTransport,
   type McpStartCommandLike,
 } from "./cli-discriminators";
+
+describe("capacity recommendation startup", () => {
+  const command = (...segments: string[]) =>
+    segments.reduce((parent, name) => parent.command(name), new Command("minsky"));
+  const category = "observability";
+  const group = "capacity";
+  const leaf = "recommend";
+
+  test("returns an assignment with unknown pace after a denied history read", () => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--no-env-file",
+        "tests/fixtures/capacity-cli.ts",
+        category,
+        group,
+        leaf,
+        "--demand",
+        JSON.stringify({ "all/300": 5, "all/10080": 3 }),
+        "--detail",
+      ],
+      {
+        env: { HOME: "/nonexistent", MINSKY_SKIP_CLI_AUTORUN: "1" },
+        encoding: "utf8",
+        timeout: 15000,
+        killSignal: "SIGKILL",
+        maxBuffer: 64 * 1024,
+      }
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain("uncaughtException");
+    const recommendation = JSON.parse(result.stdout);
+    expect(recommendation.decision.kind).toBe("assign");
+    expect(recommendation.options[0].windows).toContainEqual(
+      expect.objectContaining({
+        pace: expect.objectContaining({
+          recentPerHour: null,
+          recentVsSustainable: "unknown",
+        }),
+      })
+    );
+  }, 20000);
+
+  test("allows local recommendations without initializing persistence", () => {
+    expect(isCapacityRecommendInvocation(command(category, group, leaf))).toBe(true);
+  });
+
+  test("keeps normal initialization for siblings and same-named commands elsewhere", () => {
+    expect(isCapacityRecommendInvocation(command(category, group, "status"))).toBe(false);
+    expect(isCapacityRecommendInvocation(command(category, leaf))).toBe(false);
+    expect(isCapacityRecommendInvocation(command(group, leaf))).toBe(false);
+  });
+});
 
 /**
  * A minimal stand-in for the `Command` the preAction hook receives (mt#4322).

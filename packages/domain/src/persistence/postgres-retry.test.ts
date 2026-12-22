@@ -11,6 +11,8 @@ import {
 // Supavisor's saturation message — duplicated in real error paths, so tests
 // centralize it here rather than repeating the literal string per case.
 const SUPAVISOR_SATURATION_MESSAGE = "max clients reached";
+const SUPAVISOR_CODE = "XX000";
+const SESSION_LIMIT = { code: SUPAVISOR_CODE, message: "Max client connections reached" };
 
 // Stale-connection literals — mt#1831. Centralized to satisfy the
 // no-magic-string-duplication lint rule and keep all references in one place.
@@ -25,10 +27,34 @@ describe("isPgPoolExhaustionError", () => {
   test("matches Supavisor 'max clients reached' with XX000", () => {
     expect(
       isPgPoolExhaustionError({
-        code: "XX000",
+        code: SUPAVISOR_CODE,
         message: `${SUPAVISOR_SATURATION_MESSAGE} in session mode — max clients are limited to pool_size: 15`,
       })
     ).toBe(true);
+  });
+
+  // mt#5725: Supavisor 1.1.56 rejects the eleventh login at a ten-client limit.
+  test("matches the session limit with postgres-js's non-enumerable pre-send query", () => {
+    const rejection = Object.defineProperty({ ...SESSION_LIMIT }, "query", { value: undefined });
+
+    expect(isPgPoolExhaustionError(rejection)).toBe(true);
+  });
+
+  test.each([
+    ["unrelated server fault", { ...SESSION_LIMIT, message: "internal error", query: undefined }],
+    [
+      "partial message",
+      { ...SESSION_LIMIT, message: `${SESSION_LIMIT.message} later`, query: undefined },
+    ],
+    ["different SQLSTATE", { ...SESSION_LIMIT, code: "P0001", query: undefined }],
+    ["missing SQLSTATE", { message: SESSION_LIMIT.message, query: undefined }],
+    ["missing query", SESSION_LIMIT],
+    ["inherited query", Object.assign(Object.create({ query: undefined }), SESSION_LIMIT)],
+    ["redacted query", { ...SESSION_LIMIT, query: null }],
+    ["empty query", { ...SESSION_LIMIT, query: "" }],
+    ["unexpected query type", { ...SESSION_LIMIT, query: false }],
+  ] as const)("rejects a session limit lookalike with %s", (_reason, error) => {
+    expect(isPgRetryableConnectionError(error)).toBe(false);
   });
 
   test("matches 'max clients reached' without code", () => {
@@ -53,7 +79,7 @@ describe("isPgPoolExhaustionError", () => {
     // Must be rejected even if the message matches.
     expect(
       isPgPoolExhaustionError({
-        code: "XX000",
+        code: SUPAVISOR_CODE,
         message: SUPAVISOR_SATURATION_MESSAGE,
         query: "SELECT 1",
       })
@@ -124,7 +150,7 @@ describe("isPgPoolExhaustionError", () => {
     // (`query === undefined`); anything else, including `null`, is rejected.
     expect(
       isPgPoolExhaustionError({
-        code: "XX000",
+        code: SUPAVISOR_CODE,
         message: SUPAVISOR_SATURATION_MESSAGE,
         query: null,
       })
@@ -257,7 +283,7 @@ describe("withPgPoolRetry", () => {
         calls += 1;
         if (calls < 3) {
           const err = new Error(SUPAVISOR_SATURATION_MESSAGE) as Error & { code: string };
-          err.code = "XX000";
+          err.code = SUPAVISOR_CODE;
           throw err;
         }
         return "ok";
@@ -267,6 +293,23 @@ describe("withPgPoolRetry", () => {
     );
     expect(result).toBe("ok");
     expect(calls).toBe(3);
+  });
+
+  test("does not replay a sent mutation that raises the same session limit error", async () => {
+    const failure = { ...SESSION_LIMIT, query: "INSERT INTO events DEFAULT VALUES" };
+    let attempts = 0;
+
+    const result = withPgPoolRetry(
+      async () => {
+        attempts++;
+        throw failure;
+      },
+      "test.sent-mutation",
+      { initialDelayMs: 1 }
+    );
+
+    await expect(result).rejects.toBe(failure);
+    expect(attempts).toBe(1);
   });
 
   test("does not retry non-pool errors", async () => {
