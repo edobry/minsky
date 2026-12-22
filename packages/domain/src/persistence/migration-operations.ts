@@ -150,8 +150,9 @@ export async function runSchemaMigrationsForConfiguredBackend(
       );
     }
 
-    // On the managed local database the configured login cannot change tables.
-    const login = resolveLocalMigrationLogin(connectionString);
+    // On the managed local database the configured login cannot change tables. A dry run only
+    // reads, so it needs no other login.
+    const login = dryRun ? null : resolveLocalMigrationLogin(connectionString);
     if (!login) return runPostgresSchemaMigrations(connectionString, { dryRun });
     log.cli(`Login for this migration: ${LOCAL_MIGRATION_ROLE}`);
     return runPostgresSchemaMigrations(login.url, { dryRun, tlsDir: login.tlsDir });

@@ -1088,7 +1088,7 @@ the same file:
 "migrate": { "tlsDir": "/abs/private/migrate", "passwordFile": "/abs/private/migrate/pass" }
 ```
 
-Refuse every connection (maintenance hold):
+Refuse every connection, also to an address in the environment (maintenance hold):
 
 ```json
 { "version": 1, "mode": "hold" }
@@ -1106,10 +1106,17 @@ Behavior:
   password file holds one line with at most one trailing newline. Use canonical paths without
   symlinks. Parent directories must belong to you or root and exclude group and other writes,
   except for root-owned sticky directories such as `/private/tmp`.
-- Inherited route variables (`DATABASE_URL`, `MINSKY_POSTGRES_URL`, `MINSKY_POSTGRES_SESSION_URL`,
-  `MINSKY_SESSIONDB_*`, and the `MINSKY_PERSISTENCE_POSTGRES_` URL and connection-string forms)
-  are discarded. The backend is set to postgres, the LISTEN session URL is pinned to the same
-  route, and auto-migration is turned off. Unrelated tuning such as connect timeouts is kept.
+- An address in the environment that names another database wins over the selection, so a
+  command with a test address reaches the test database. The address variables are
+  `MINSKY_PERSISTENCE_POSTGRES_URL`, `MINSKY_PERSISTENCE_POSTGRES_CONNECTION_STRING` and
+  `MINSKY_POSTGRES_URL`. The command stops when two of them name different databases, when one
+  cannot be read, or when only the LISTEN address (`MINSKY_POSTGRES_SESSION_URL`) names another
+  database.
+- An address of the selected database is a login inherited from a Minsky service. It is removed,
+  and `minsky_cli` is used. `DATABASE_URL`, `MINSKY_SESSIONDB_*` and other names that the command
+  line does not read are removed too. The backend is set to postgres, the LISTEN connection
+  follows the same route, and auto-migration is turned off. Unrelated tuning such as connect
+  timeouts is kept.
 - An unreadable path (any error other than "does not exist") is an error, not "no selection".
   A relative or non-POSIX `HOME` means no selection.
 - A hook whose configuration was already initialized by something else fails closed when a
@@ -1121,9 +1128,7 @@ Behavior:
 - `persistence migrate`, from the command line and through the Minsky server, and
   `bun services/reviewer/scripts/migrate.ts` connect as `minsky_migrate` when their target is the
   selected host, port and database. Every other login is refused when it changes a table. For
-  another target the entry is not used. When the selection replaced a different database that the
-  environment named, the migration stops: run it with `HOME` set to a directory without a
-  selection to reach that database.
+  another target, and for a dry run, the configured login is used.
 - Only the TLS client receives the password. Configuration shows a passwordless URL.
   The CLI does not export the selected
   connection string to children. A child running as the same user can still read the files.
