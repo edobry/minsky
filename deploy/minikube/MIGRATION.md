@@ -54,7 +54,8 @@ Do not routinely reapply preparation. It sets all replicas to zero.
   the node. Protect and rotate client files. Grant ordinary logins membership in
   minsky_clients and only the object access they require. Keep maintenance roles
   separate. No app superuser, broad CREATE permission or automatic migration.
-  Provision minsky_backup for physical replication only. Restrict its credential
+  Provision minsky_backup for physical replication, with pg_read_all_settings and
+  nothing else, as [the backup](BACKUP.md) needs it. Restrict its credential
   like a complete database copy. Audit the actual HBA parse and privileges.
 - For reviewer and ops supply separate reviewer-db-tls and ops-db-tls Secrets
   with the same three filenames. Check read access as 10001 and effective key
@@ -155,12 +156,10 @@ overlapping sessions and reconnect after replacement. Never retry uncertain writ
 
 ## Release and rollback
 
-1. Keep candidate writes fenced. Start protected off-node WAL capture with a
-   dedicated physical slot and pg_receivewal --synchronous. Monitor receiver
-   timeline, flush position, lag and retention. This option alone does not force
-   the primary to wait for remote durability. Archive encrypted base backups and
-   WAL with independently recoverable keys. Rehearse restoration to a named
-   point after the base backup and refusal when required WAL is absent.
+1. Keep candidate writes fenced. Start [the backup](BACKUP.md) and wait until its
+   first full backup has passed its restore test and no warning is left. Restore
+   once by hand from the archive alone and compare. The database never waits for
+   this backup, and a fault in it never closes the database.
 2. Verify the compatible tray, authenticated webhook route, independent Reviewer
    grant, per-client TLS, restore integrity and rollback controls outside the
    services being moved. Check the [handoff ownership rules](HANDOFF.md). Move
@@ -240,6 +239,11 @@ docker volume ls --filter name=minsky-verify-XXXXXX
 Remove only those, by exact name. Never reuse this replay directory for serving.
 
 ## Disposable supervision rehearsal
+
+**Not part of the installed setup.** This watchdog closes the database when its backup
+fails. That is no longer wanted. Install the ordinary `prepare` target, without
+`--admission`, together with [the backup](BACKUP.md). The sections from here on describe
+the earlier rehearsal only.
 
 Only use `--admission supervised` in a new private rehearsal. This separate
 prepare mode retains the protected login guard. It adds a PID 1 watchdog in
@@ -360,8 +364,7 @@ mode and sets the storage budget for that generation. Preview it first.
 128 MiB of database changes. Then the supervisor closes access, and clients can
 return only after a cold boot with a new base backup. An idle or lightly used
 database fits. One that writes steadily, or runs a single large vacuum, does not.
-mt#5790 owns raising that limit and replacing the base backup while clients stay
-connected.
+[The backup](BACKUP.md) has no such limit.
 
 ```sh
 python3 -B "$scripts/supervise.py" --full 90
@@ -485,8 +488,7 @@ verifier's volume share one Docker disk, as they do in this rehearsal.
   tools. Remove an old generation only after a newer one has been restored.
 - The verifier also refuses a capture that ends in the middle of a record in an
   open segment. A receiver that dies while the database is writing can leave one.
-  The complete records before it are intact and recoverable by hand. mt#5790 owns
-  this too.
+  The complete records before it are intact and recoverable by hand.
 - The pod accepts a first challenge only while the receiver is streaming. If the
   slot holds much old WAL the receiver may still be catching up when the backup
   ends, and the launch is refused. This was seen on the small profile, where the

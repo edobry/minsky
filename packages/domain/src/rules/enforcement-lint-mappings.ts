@@ -347,6 +347,24 @@ export const LINT_MAPPINGS: EnforcementMapping[] = [
       "In cockpit server files, errors on a daemon loop not registered with sweep liveness"
     )
   ),
+  entry(
+    "db-call-in-loop",
+    { rules: ["efficient-database-queries"] },
+    custom(
+      "no-db-call-in-loop",
+      "error",
+      "In service code, errors on a database call per item of a loop, also through a function of the same file; not across files"
+    )
+  ),
+  entry(
+    "unguarded-bulk-upsert",
+    CUSTOM_RULE_DOC,
+    custom(
+      "no-unguarded-bulk-upsert",
+      "error",
+      "In service code, errors on a Drizzle upsert of many rows that would write unchanged rows again"
+    )
+  ),
 ];
 
 export const SET_ASIDE_LINT_RULES: SetAsideLintRule[] = [

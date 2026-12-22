@@ -273,6 +273,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "record-agent-launch",
+    {
+      description:
+        "After an `Agent` launch, stores which call launched which worker: the one event that names both, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Closes the dispatch row itself for a foreground launch, which reports only once its worker has stopped.",
+      failureClasses: ["blind-enforcement"],
+      provenance: [hook("record-agent-launch")],
+      stratum: "standalone",
+    },
+  ],
+  [
     "stamp-ask-conversation",
     {
       description:

@@ -17,6 +17,7 @@
 import { ReviewDrain } from "./review-drain";
 import { describe, test, expect } from "bun:test";
 import {
+  HELD_REQUEST_ACTION,
   READY_FOR_REVIEW,
   type RecoverySkip,
   recoverySkipReason,
@@ -149,7 +150,7 @@ describe("loadBootRecoveryConfig", () => {
     try {
       const cfg = loadBootRecoveryConfig();
       expect(cfg.enabled).toBe(true);
-      expect(cfg.maxAgeMs).toBe(30 * 60_000);
+      expect(cfg.maxAgeMs).toBe(60 * 60_000);
       expect(cfg.maxRows).toBe(20);
     } finally {
       if (prevEnabled !== undefined) process.env[ENV_ENABLED] = prevEnabled;
@@ -550,7 +551,13 @@ async function recover(
 
 describe("isReviewTriggerEvent", () => {
   test("recognizes review triggers and excludes unrelated pull request actions", () => {
-    for (const action of ["opened", "synchronize", "reopened", "ready_for_review"]) {
+    for (const action of [
+      "opened",
+      "synchronize",
+      "reopened",
+      "ready_for_review",
+      HELD_REQUEST_ACTION,
+    ]) {
       expect(isReviewTriggerEvent(prRow(1, action))).toBe(true);
     }
     for (const action of [
@@ -559,6 +566,7 @@ describe("isReviewTriggerEvent", () => {
       "closed",
       "assigned",
       "converted_to_draft",
+      "review_requested",
       undefined,
     ]) {
       expect(isReviewTriggerEvent(prRow(1, action))).toBe(false);

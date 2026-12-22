@@ -206,7 +206,7 @@ links it by itself; the terminal does not, so prefer the linked form when the UU
 
 ## Claude app chats: web links only (mt#5901)
 
-The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported link" and opens nothing. Your surface is the Claude app when your system prompt says you run inside the Claude desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`; the principal may read the same chat on a phone. There, link every entity to the `link` a Minsky tool returned (one `refs_status` call covers a whole message), under the same clean label, and never write `minsky://`. Hand-link task and PR refs too: the display hook changes only what is displayed, and writes `minsky://`. Terminal sessions keep `minsky://`.
+The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported link" and opens nothing. Your surface is the Claude app when your system prompt says you run inside the Claude desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`; the principal may read the same chat on a phone. There, link every entity to the `link` a Minsky tool returned (one `refs_status` call covers a whole message), under the same clean label, and never write `minsky://`. Hand-link task and PR refs too: the display hook's links miss some messages. Terminal sessions keep `minsky://`.
 
 ## The https bridge form for https-only surfaces (mt#4604)
 
@@ -321,16 +321,15 @@ task (mt#3137); that risk didn't apply here — PLANNING is legal in both state 
 taxonomy, full before/after pair, and the escalation budget (2 principal flags/14 days →
 log-only detector): `docs/rules-rationale/communication-contract.md §Register of delivery`.
 
-## The terminal actionables block — interim (mt#4443)
+## Questions and reasons
 
-One marked terminal section (rule + heading) may close a report, restating — not replacing — the
-body's own actionable content: never a Tier-0 decision (always `asks_create`). Absent, not empty,
-when nothing is actionable; marked position is not burial (§The Tier-1
-turn-report contract).
+The ask is the record of a question. While the principal is replying, also write the whole question
+in the chat: what is wanted, why now, options with a recommendation, what waits on it. A name or link
+is not enough. Once written out there, it counts as asked. Repeat it only when they ask, its facts
+change, or they return after three or more reports, once each time. After a partial answer, name the
+rest in one line. Four lines each, outside the report budget; number several.
 
-Interim — the real primitive is undecided (`mt#5862`); 2+ buried-actionables reports in 14 days →
-record on `mt#5862`. `mem#664`'s six prior fixes are engaged, not dismissed:
-`docs/rules-rationale/communication-contract.md §The terminal actionables block`.
+Give each judgment call, request and number its reason in one clause. Explain or drop coined names.
 
 ## Altitude register
 
@@ -715,8 +714,8 @@ Transitions between adjacent skills are **chain-walked by default**, NOT ceded t
     "track this"). No deferral language is needed for this to hold.
   - **Incidental discovery** — a DIFFERENT task is this conversation's active thread and you found
     this while working it. Default here is *keep working the primary thread and surface the filed
-    items at the close for routing* (`communication-contract.mdc §The terminal actionables block`),
-    NOT walk and not a bare stop. Walk only if it blocks the current deliverable's correctness or
+    items in the closing message for routing*, one line each
+    and no ask unless it blocks work, NOT walk and not a bare stop. Walk only if it blocks the current deliverable's correctness or
     would recur in this session's remaining work — a prose/doc fix meets neither.
 
   Conversely, an ask answered in this conversation that authorized the work is evidence to WALK:
