@@ -23,6 +23,10 @@
  * with median + p95 wall-clock per path, plus per-checkpoint median
  * times per path. The benchmark itself does NOT enforce a pass/fail
  * threshold — the goal is characterization, not a regression gate.
+ *
+ * The servers start without this machine's configuration (mt#5971), so the
+ * times contain no database connection. Results from before 2026-12-22 were
+ * taken with one.
  */
 
 import { spawn, type ChildProcessByStdio } from "child_process";
@@ -30,12 +34,16 @@ import type { Readable, Writable } from "stream";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { createIsolatedServices } from "../src/utils/test-utils/isolated-services";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = join(SCRIPT_DIR, "..");
 const SOURCE_PATH = join(PACKAGE_ROOT, "src", "cli.ts");
 const BUNDLE_PATH = join(PACKAGE_ROOT, "dist", "minsky.js");
 const RESULTS_PATH = join(SCRIPT_DIR, "mcp-start-cold-start-results.json");
+
+const services = createIsolatedServices();
+process.on("exit", () => services.removeFolder());
 
 const ITERATIONS = Number(process.env.MEASURE_ITERATIONS ?? 10);
 const PER_INVOCATION_TIMEOUT_MS = Number(process.env.MEASURE_TIMEOUT_MS ?? 15_000);
@@ -138,9 +146,8 @@ async function measureOne(entry: string): Promise<IterationResult | null> {
       "bun",
       ["run", entry, "mcp", "start"],
       {
-        cwd: PACKAGE_ROOT,
+        ...services.place({ MINSKY_MCP_PROFILE: "1" }),
         stdio: ["pipe", "pipe", "pipe"],
-        env: { ...process.env, MINSKY_MCP_PROFILE: "1" },
       }
     );
 

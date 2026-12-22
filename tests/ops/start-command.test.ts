@@ -28,6 +28,7 @@ async function exercise(
 ) {
   if (!fixture) throw new Error("Private Postgres failed to start");
   const proc = Bun.spawn(
+    // eslint-disable-next-line custom/require-isolated-service-start -- the fixture builds the environment, with a throwaway Postgres
     [
       process.execPath,
       "--no-env-file",

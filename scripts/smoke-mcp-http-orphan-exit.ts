@@ -43,16 +43,10 @@ import {
   shouldArmMemoryCeilingWatcher,
   shouldArmNeverConnectedWatcher,
 } from "../src/mcp/orphan-exit";
+import { createIsolatedServices, MINSKY_CLI } from "../src/utils/test-utils/isolated-services";
 
-const CLI = ["run", "src/cli.ts"];
-
-function envFor(home: string, overrides: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env = { ...process.env, XDG_CONFIG_HOME: home, ...overrides } as NodeJS.ProcessEnv;
-  delete env.MINSKY_POSTGRES_URL;
-  delete env.MINSKY_PERSISTENCE_POSTGRES_URL;
-  delete env.MINSKY_PERSISTENCE_POSTGRES_CONNECTIONSTRING;
-  return env;
-}
+const services = createIsolatedServices();
+process.on("exit", () => services.removeFolder());
 
 function makeHome(): string {
   const home = mkdtempSync(join(tmpdir(), "mt3764-smoke-"));
@@ -89,7 +83,8 @@ async function testParentDeathExit(): Promise<string | null> {
   const port = 31000 + Math.floor(Math.random() * 2000);
   const pidFile = join(home, "child.pid");
   const pollMs = 300;
-  const env = envFor(home, {
+  const place = services.place({
+    XDG_CONFIG_HOME: home,
     MINSKY_MCP_PARENT_DEATH_POLL_MS: String(pollMs),
     // Isolate: don't let the never-connected watcher's default 30-minute
     // window interfere (it won't fire in this short test regardless, but
@@ -103,12 +98,12 @@ async function testParentDeathExit(): Promise<string | null> {
   // now-dead original parent, exactly like the mt#3764 incident process.
   const bunBin = process.execPath;
   const wrapperScript = [
-    `${JSON.stringify(bunBin)} ${CLI.map((a) => JSON.stringify(a)).join(" ")} mcp start --http --host=127.0.0.1 --port=${port} >/dev/null 2>&1 &`,
+    `${JSON.stringify(bunBin)} ${JSON.stringify(MINSKY_CLI)} mcp start --http --host=127.0.0.1 --port=${port} >/dev/null 2>&1 &`,
     `echo $! > ${JSON.stringify(pidFile)}`,
     `wait`,
   ].join("\n");
 
-  const wrapper = spawn("bash", ["-c", wrapperScript], { env, stdio: "ignore" });
+  const wrapper = spawn("bash", ["-c", wrapperScript], { ...place, stdio: "ignore" });
   const wrapperPid = wrapper.pid;
   if (!wrapperPid) {
     rmSync(home, { recursive: true, force: true });
@@ -176,15 +171,16 @@ async function testNeverConnectedExit(): Promise<string | null> {
   const home = makeHome();
   const port = 33000 + Math.floor(Math.random() * 2000);
   const timeoutMs = 3_000;
-  const env = envFor(home, {
+  const place = services.place({
+    XDG_CONFIG_HOME: home,
     MINSKY_MCP_NEVER_CONNECTED_TIMEOUT_MS: String(timeoutMs),
     MINSKY_MCP_DISABLE_PARENT_DEATH_EXIT: "1",
   });
 
   const server = spawn(
     process.execPath,
-    [...CLI, "mcp", "start", "--http", "--host=127.0.0.1", `--port=${port}`],
-    { env, stdio: "ignore" }
+    [MINSKY_CLI, "mcp", "start", "--http", "--host=127.0.0.1", `--port=${port}`],
+    { ...place, stdio: "ignore" }
   );
   const pid = server.pid;
   if (!pid) {
