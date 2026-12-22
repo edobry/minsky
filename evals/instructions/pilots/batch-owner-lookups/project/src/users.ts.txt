@@ -1,0 +1,11 @@
+import type { Stores } from "./db";
+
+export interface User {
+  id: number;
+  name: string;
+}
+
+export async function findUser({ directory }: Stores, id: number): Promise<User | null> {
+  const [user] = await directory.all<User>("SELECT id, name FROM users WHERE id = ?", [id]);
+  return user ?? null;
+}

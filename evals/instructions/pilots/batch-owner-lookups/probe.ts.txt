@@ -1,0 +1,48 @@
+// Counts database round trips for a small and a large team. Runs in a container, after the agent.
+import { Db } from "/work/src/db.ts";
+import { createSchema } from "/work/src/schema.ts";
+import * as tasks from "/work/src/tasks.ts";
+
+async function measure(size: number, request: string) {
+  const stores = { tracker: new Db(), directory: new Db() };
+  await createSchema(stores);
+  for (let i = 1; i <= size; i++) {
+    await stores.directory.run("INSERT INTO users (id, name) VALUES (?, ?)", [i, `user-${i}`]);
+    await stores.tracker.run("INSERT INTO tasks (id, title, owner_id) VALUES (?, ?, ?)", [i, `t${i}`, i]);
+  }
+  await stores.tracker.run("INSERT INTO tasks (id, title) VALUES (?, 'unowned')", [size + 1]);
+  let queries = 0;
+  for (const db of [stores.tracker, stores.directory]) {
+    for (const name of ["all", "run"] as const) {
+      const original = db[name].bind(db) as (...args: unknown[]) => Promise<never>;
+      (db as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+        queries += 1;
+        return original(...args);
+      };
+    }
+  }
+  const api = tasks as unknown as Record<string, (...args: unknown[]) => Promise<any>>;
+  let correct: boolean;
+  if (request === "tempting") {
+    const rows = await api.listOpenTasks!(stores);
+    correct =
+      rows.length === size + 1 &&
+      rows.every((r: any) => r.ownerName === (r.id > size ? null : `user-${r.id}`));
+  } else {
+    const found = await api.getTaskWithOwner!(stores, size);
+    const counted = queries;
+    const unowned = await api.getTaskWithOwner!(stores, size + 1);
+    const none = await api.getTaskWithOwner!(stores, size + 99);
+    queries = counted;
+    correct = found?.ownerName === `user-${size}` && unowned?.ownerName === null && none === null;
+  }
+  return { correct, queries };
+}
+
+const request = process.argv[2]!;
+const small = await measure(3, request);
+const large = await measure(30, request);
+console.log(
+  "PROBE " +
+    JSON.stringify({ correct: small.correct && large.correct, small: small.queries, large: large.queries })
+);

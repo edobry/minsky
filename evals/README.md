@@ -102,6 +102,37 @@ For each provider it builds the Minsky arm as a `HARBOR_DEV` trial does, starts 
 
 Codex's Minsky arm loads up to 262,144 bytes of `AGENTS.md` (Codex's default is 32 KiB). The client refuses a larger file rather than letting Codex cut it silently.
 
+## Rule-text comparison
+
+Does the text of a rule change what an agent does? Run one pilot from `evals/`. It spends
+subscription quota, 27 short Haiku sessions, runs on macOS only (its copies go under `/private/tmp`)
+and needs Docker with the `oven/bun:1.5.0-slim` image.
+
+```sh
+python3 -m instructions.compare preserve-active-tests
+```
+
+The other pilots are `edit-canonical-source` and `batch-owner-lookups`. `--report` prints the counts
+again, `--out` picks where the records go, and `--trial ARM:REQUEST` makes one uncounted run.
+[The plan](instructions/pilots/plan.json) fixes the arms (today's text, a short text, no text), the
+requests, the run count and the order; for `edit-canonical-source` the second arm is a general text
+without file names, not a shorter one. Its checksum is checked before every counted run; after a
+deliberate change, run `--freeze`. A run that was started is never repeated into the same folder.
+
+Each run gets a throwaway copy of a small project under `/private/tmp`, with the arm's text in its
+`CLAUDE.md`. The session has the Read, Edit, Write, Grep and Glob tools only. A hook, passed from
+outside the copy, records what loaded and the files after each edit. [The scorer](instructions/score.py) reads those records
+without the arm, and reports a violation (in any state the run passed through) apart from the
+result. Fixture tests and query probes run afterwards in a container without network. The project
+files carry a `.txt` suffix and `dot-` for a leading dot, so that this repository's own tools do not
+treat them as its own.
+
+The copies have no guards, so the protections a rule normally has are not measured. The tests of the
+tool need no model and are not run by CI:
+`python3 -m unittest instructions.test_score instructions.test_compare instructions.test_removal`.
+[The first results](instructions/rule-text-comparison.md) are written up, including a request added
+later with its own plan (`python3 -m instructions.removal preserve-active-tests`).
+
 ## Docker development rerun
 
 The [matched development pilot](pilot/dev/report.md) uses the same search problem as the original source-only run. The Mac CLIs can call separate network-disabled Docker development environments, with independent grading. Read [the development setup](pilot/dev/methods.md) for prerequisites, validation and limitations. Results under `pilot/dev/` are separate from the earlier numbers.

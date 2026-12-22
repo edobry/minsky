@@ -589,14 +589,37 @@ export class DaemonClient {
         "connection-lost"
       );
     }
-    if (!bodyText.trim()) return [];
+    const messages = parseResponseMessages(bodyText, contentType);
 
-    if (contentType.includes("text/event-stream")) {
-      const dataBuffers = parseSseEventData(bodyText);
-      return dataBuffers.map((buf) => JSON.parse(buf) as JsonRpcMessage);
+    // mt#5879: a stream the daemon closes cleanly reads as a complete body with no reply in it.
+    // Returning that as success writes nothing to the client, which then waits for its own
+    // limit (30 minutes under Claude Code). Not retried, for the same reason as above.
+    if (expectsReply(msg) && !messages.some(isReply)) {
+      throw new DaemonRequestError(
+        "daemon closed the response stream without replying (the request was accepted " +
+          "and may have taken effect)",
+        "connection-lost"
+      );
     }
-
-    const parsed = JSON.parse(bodyText) as JsonRpcMessage | JsonRpcMessage[];
-    return Array.isArray(parsed) ? parsed : [parsed];
+    return messages;
   }
+}
+
+function parseResponseMessages(bodyText: string, contentType: string): JsonRpcMessage[] {
+  if (!bodyText.trim()) return [];
+  if (contentType.includes("text/event-stream")) {
+    return parseSseEventData(bodyText).map((buf) => JSON.parse(buf) as JsonRpcMessage);
+  }
+  const parsed = JSON.parse(bodyText) as JsonRpcMessage | JsonRpcMessage[];
+  return Array.isArray(parsed) ? parsed : [parsed];
+}
+
+/** A request has a method and an id; a notification or a client's own reply does not. */
+function expectsReply(msg: JsonRpcMessage): boolean {
+  return typeof msg.method === "string" && msg.id !== undefined && msg.id !== null;
+}
+
+/** Each POST carries one request, so any reply in its body is that request's. */
+function isReply(message: JsonRpcMessage): boolean {
+  return message.method === undefined && message.id !== undefined;
 }
