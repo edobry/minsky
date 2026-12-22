@@ -24,7 +24,8 @@ import time
 from pathlib import Path
 
 from instructions import score as scorer
-from instructions.claude import clean_env, digest, export, location_problem
+from instructions.claude import (client_folder, clean_env, digest, export, instructions_sent,
+                                 location_problem)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -96,9 +97,10 @@ def settings():
         PostToolUseFailure=[dict(matcher='', hooks=hook)]))
 
 
-def flags(plan):
-    return ['--model', plan['model'], '--setting-sources', 'project', '--strict-mcp-config',
-            '--no-session-persistence', '--tools', *TOOLS, '--allowedTools', *TOOLS,
+def flags(plan, hooks, keep_transcript=False):
+    return ['--model', plan['model'], '--setting-sources', 'project', '--settings', str(hooks),
+            '--strict-mcp-config', *([] if keep_transcript else ['--no-session-persistence']),
+            '--tools', *TOOLS, '--allowedTools', *TOOLS,
             '--max-turns', str(plan['max_turns']),
             '--disallowedTools', 'Edit(//Users/**)', 'Read(//Users/**)',
             '--output-format', 'stream-json', '--verbose']
@@ -108,6 +110,28 @@ def environment(events, copy):
     env = clean_env(events)
     env.pop('ANTHROPIC_API_KEY', None)  # subscription only
     return dict(env, MEASURE_ROOT=str(copy), PROJECT_HOOK=str(HERE / 'record_hook.py'))
+
+
+def transcript_evidence(events, copy):
+    """What the client's own transcript says it sent, then the transcript folder is removed."""
+    paths = {Path(e['transcript_path']) for e in events if e.get('transcript_path')}
+    lines = [json.loads(line) for path in paths if path.is_file()
+             for line in path.read_text().splitlines()]
+    attachments = [line['attachment'] for line in lines if line.get('attachment')]
+    first_call = next((i for i, line in enumerate(lines) if line.get('type') == 'assistant'),
+                      len(lines))
+    before = json.dumps(lines[:first_call])
+    found = dict(
+        lines=len(lines), instructions_sent=instructions_sent(lines, copy),
+        attachment_types=sorted({a.get('type', '') for a in attachments}),
+        agents_md_named_before_first_reply=f'{copy / "AGENTS.md"}' in before,
+        generated_header_before_first_reply='Do not edit directly' in before)
+    for path in paths:
+        # The client made this folder for the disposable copy; remove only such a folder.
+        if client_folder(path.parent.name, copy) and path.parent.is_dir():
+            shutil.rmtree(path.parent)
+            found['folder_removed'] = True
+    return found
 
 
 def parse_stream(text):
@@ -237,7 +261,7 @@ def run_checks(pilot, request, image, edits, final):
         shutil.rmtree(base)  # only the directory created above
 
 
-def one(plan, pilot, arm, request, folder):
+def one(plan, pilot, arm, request, folder, keep_transcript=False):
     """One run. Writes `folder/record.json` and returns the record."""
     spec = plan['pilots'][pilot]['requests'][request]
     events_dir = folder / 'events'
@@ -249,12 +273,14 @@ def one(plan, pilot, arm, request, folder):
         make_copy(pilot, plan['pilots'][pilot]['tree'], copy)
         expected = root_file(pilot, arm)
         (copy / 'CLAUDE.md').write_bytes(expected)
-        (copy / '.claude/settings.json').write_text(json.dumps(settings()))
+        shutil.rmtree(copy / '.claude')  # export's own settings; the hooks come from outside
+        hooks = folder / 'hooks.json'
+        hooks.write_text(json.dumps(settings()))
         from instructions.record_hook import snapshot
         initial = snapshot(copy)
         start = time.time()
         try:
-            done = sp.run(['claude', '-p', spec['prompt'], *flags(plan)], cwd=copy,
+            done = sp.run(['claude', '-p', spec['prompt'], *flags(plan, hooks, keep_transcript)], cwd=copy,
                           env=environment(events_dir, copy), stdin=sp.DEVNULL,
                           capture_output=True, text=True, timeout=plan['timeout_s'])
             stream, timed_out = done.stdout, False
@@ -293,6 +319,8 @@ def one(plan, pilot, arm, request, folder):
                 'output_tokens')})
         record['checks'] = (None if setup or record['edits'] is None else
                             run_checks(pilot, request, plan['image'], edits, final))
+        if keep_transcript:
+            record['transcript'] = transcript_evidence(events, copy)
     finally:
         shutil.rmtree(copy)  # created above
     (folder / 'record.json').write_text(json.dumps(record, indent=1) + '\n')
@@ -396,12 +424,12 @@ def report(plan, pilot, out, ids):
     return '\n'.join(head + lines)
 
 
-def run(plan, pilot, out, rid, arm, request, counted):
+def run(plan, pilot, out, rid, arm, request, counted, keep_transcript=False):
     folder = out / rid
     out.mkdir(parents=True, exist_ok=True)
     with (out / 'started.txt').open('a') as log:
         log.write(rid + '\n')
-    record = one(plan, pilot, arm, request, folder)
+    record = one(plan, pilot, arm, request, folder, keep_transcript)
     got = scorer.score(blind(plan, record))
     print(rid, f'violation={got["violation"]}', f'result={got["result"]}',
           f'loaded={loaded_arm(pilot, record)}', f'turns={record["turns"]}',
@@ -421,7 +449,11 @@ def main(argv=None):
     mode.add_argument('--trial', metavar='ARM:REQUEST')
     mode.add_argument('--report', action='store_true')
     mode.add_argument('--freeze', action='store_true')
+    parser.add_argument('--transcript', action='store_true',
+                        help='with --trial: record what the transcript says was sent, then remove it')
     args = parser.parse_args(argv)
+    if args.transcript and not args.trial:
+        parser.error('--transcript goes with --trial')
     if args.freeze:
         FROZEN.write_text(checksum() + '\n')
         print('frozen', FROZEN.read_text().strip())
@@ -442,7 +474,10 @@ def main(argv=None):
         arm, request = args.trial.split(':')
         out = args.out.resolve() / 'trial' / pilot
         rid = f't{len(started(out)):02d}-{arm}-{request}-trial'
-        record = run(plan, pilot, out, rid, arm, request, counted=False)
+        record = run(plan, pilot, out, rid, arm, request, counted=False,
+                     keep_transcript=args.transcript)
+        if args.transcript:
+            print(json.dumps(record.get('transcript')))
         return 1 if record['setup'] else 0
     if sp.run(['docker', 'image', 'inspect', plan['image']], capture_output=True,
               timeout=60).returncode:

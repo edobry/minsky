@@ -1,1 +1,1 @@
-Never edit generated files (`CLAUDE.md`, `AGENTS.md`, `.claude/{rules,agents,hooks}/`, `.cursor/rules/*.mdc`, skills marked Generated): edit their `.minsky/` source and compile.
+Some files in this project are generated. Edit their source and compile; never edit the output.

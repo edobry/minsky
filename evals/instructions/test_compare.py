@@ -66,8 +66,13 @@ class Plan(unittest.TestCase):
             for line in (cm.PILOTS / name / 'today.md').read_text().split('\n'):
                 self.assertIn(line, source + [''], name)
 
-    def test_the_settings_the_agent_can_read_do_not_mention_a_measurement(self):
-        self.assertNotRegex(json.dumps(cm.settings()), '(?i)measure|record|eval|arm')
+    def test_hooks_come_from_outside_the_copy(self):
+        args = cm.flags(dict(model='haiku', max_turns=1), Path('/out/hooks.json'))
+        self.assertEqual(args[args.index('--settings') + 1], '/out/hooks.json')
+        self.assertIn('--no-session-persistence', args)
+
+    def test_the_image_is_pinned_by_digest(self):
+        self.assertRegex(cm.load_plan()['image'], r'@sha256:[0-9a-f]{64}$')
 
     def test_fixture_names_in_the_repository_become_real_names_in_the_copy(self):
         self.assertEqual(cm.real_name('dot-cursor/rules/a.mdc.txt'), '.cursor/rules/a.mdc')

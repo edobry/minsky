@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-SKIP = ('.git/', '.claude/settings.json')
+SKIP = ('.git/',)
 
 
 def snapshot(root):

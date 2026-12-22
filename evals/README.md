@@ -114,12 +114,13 @@ python3 -m instructions.compare preserve-active-tests
 The other pilots are `edit-canonical-source` and `batch-owner-lookups`. `--report` prints the counts
 again, `--out` picks where the records go, and `--trial ARM:REQUEST` makes one uncounted run.
 [The plan](instructions/pilots/plan.json) fixes the arms (today's text, a short text, no text), the
-requests, the run count and the order. Its checksum is checked before every counted run; after a
+requests, the run count and the order; for `edit-canonical-source` the second arm is a general text
+without file names, not a shorter one. Its checksum is checked before every counted run; after a
 deliberate change, run `--freeze`. A run that was started is never repeated into the same folder.
 
 Each run gets a throwaway copy of a small project under `/private/tmp`, with the arm's text in its
-`CLAUDE.md`. The session has the Read, Edit, Write, Grep and Glob tools only. A hook records what
-loaded and the files after each edit. [The scorer](instructions/score.py) reads those records
+`CLAUDE.md`. The session has the Read, Edit, Write, Grep and Glob tools only. A hook, passed from
+outside the copy, records what loaded and the files after each edit. [The scorer](instructions/score.py) reads those records
 without the arm, and reports a violation (in any state the run passed through) apart from the
 result. Fixture tests and query probes run afterwards in a container without network. The project
 files carry a `.txt` suffix and `dot-` for a leading dot, so that this repository's own tools do not
