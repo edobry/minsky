@@ -20,6 +20,7 @@
     "dbRecycle": "object",
     "dbRetry": "object",
     "dispatchWatchdogSweep": "object",
+    "page": "object",
     "pid": "number",
     "principalChannel": "object",
     "processStartedAtMs": "number",
@@ -53,6 +54,11 @@
     "activeSessions": "array"
   },
   "rustConsumedFields": ["service", "db", "processStartedAtMs"],
+  "pageFields": {
+    "present": "boolean",
+    "buildProblem": "string|null"
+  },
+  "$pageFieldNote": "mt#5975: whether a browser gets the page at all. On 2026-12-22 a stopped build left no page for a minute while this route answered `status: ok`, so nothing noticed. `present` is false when the served index.html is not there. `buildProblem` is null, or one sentence about the last build after a merge that failed or was stopped (packages/shared/src/last-build.ts); an older page is served then. Read per request.",
   "webBundleFields": {
     "commit": "string",
     "builtAt": "string|null"

@@ -45,6 +45,7 @@
     "./memory-tag-namespaces": "./src/memory-tag-namespaces.ts",
     "./env-flag": "./src/env-flag.ts",
     "./sync-file-lock": "./src/sync-file-lock.ts",
+    "./last-build": "./src/last-build.ts",
     "./is-object": "./src/is-object.ts",
     "./truncate-with-marker": "./src/truncate-with-marker.ts",
     "./error-status": "./src/error-status.ts",

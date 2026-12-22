@@ -37,16 +37,10 @@
   ],
   "scripts": {
     "start": "bun run src/cli.ts",
-    "build": "bun run build:clear-dist && bun run build:completion-manifest && bun run build:interceptor-catalog && bun build --target=bun --outdir=dist --entry-naming minsky.js --sourcemap=external --minify --external tiktoken --external @pnpm/tabtab --external typescript --external vite src/cli.ts && bun run verify:bundle-portability && bun run build:mcp-shim && bun run build:copy-migrations && bun run build:copy-rule-corpus && bun run build:copy-hooks && bun run cockpit:build && bun run build:copy-cockpit-web",
+    "build": "bun scripts/build.ts",
     "build:aot": "bun scripts/build-aot.ts",
-    "build:mcp-shim": "bun build --target=bun --outdir=dist --entry-naming mcp-shim.js --sourcemap=external --minify src/mcp/shim/entry.ts",
     "build:completion-manifest": "bun run scripts/build-completion-manifest.ts",
     "build:interceptor-catalog": "bun run scripts/build-interceptor-catalog.ts",
-    "build:clear-dist": "mkdir -p dist && find dist -mindepth 1 -maxdepth 1 ! -name storage -exec rm -rf {} +",
-    "build:copy-migrations": "bun scripts/build-copy-migrations.ts",
-    "build:copy-rule-corpus": "mkdir -p dist/rules && rm -rf dist/rules/corpus && cp -r packages/domain/src/rules/corpus dist/rules/corpus",
-    "build:copy-hooks": "bun scripts/build-copy-hooks.ts",
-    "build:copy-cockpit-web": "mkdir -p dist && rm -rf dist/cockpit-web && cp -r src/cockpit/web/dist dist/cockpit-web",
     "generate:dockerfile-workspace-copies": "bun run scripts/generate-dockerfile-workspace-copies.ts",
     "generate:dockerfile-bun-build": "bun run scripts/generate-dockerfile-bun-build.ts",
     "check:bun-build-sync": "bun run scripts/check-bun-build-sync.ts",
@@ -112,7 +106,7 @@
     "db:generate:bootstrap-snapshot": "bun scripts/generate-bootstrap-snapshot.ts",
     "db:migrate": "bun src/cli.ts persistence migrate --dry-run",
     "db:migrate:apply": "bun src/cli.ts persistence migrate --execute",
-    "cockpit:build": "vite build",
+    "cockpit:build": "bun scripts/build-cockpit-web.ts",
     "verify:bundle-portability": "bun scripts/verify-bundle-portability.ts"
   },
   "bin": {

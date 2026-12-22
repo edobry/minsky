@@ -154,12 +154,13 @@ function mountWebFiles(
   embedded: boolean
 ): void {
   const dir = path.join(webDistDir, folder);
-  if (!fs.existsSync(dir)) return;
   const prefix = `/${folder}`;
   if (!embedded) {
+    // Also when the folder is not there yet: a build can bring it in later.
     app.use(prefix, express.static(dir));
     return;
   }
+  if (!fs.existsSync(dir)) return;
   const files = new Map<string, string>();
   for (const name of fs.readdirSync(dir, { recursive: true, encoding: "utf8" })) {
     const file = path.join(dir, name);
@@ -510,6 +511,9 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   if (opts.overrideWebDistDir?.trim() === "") {
     throw new Error("overrideWebDistDir must not be empty");
   }
+  const webDistDir = opts.overrideWebDistDir ?? WEB_DIST_DIR;
+  const indexHtml =
+    opts.overrideWebDistDir === undefined ? INDEX_HTML : path.join(webDistDir, "index.html");
   // Resolve the effective registry (builtins + any test-injected widgets).
   // The registry is the single source of truth for which widgets exist; a
   // registered widget's data endpoint is always served. There is no per-widget
@@ -846,7 +850,11 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   // request — e.g. a static path vs. a `:param` at the same position). Each
   // domain's OWN internal ordering constraints (e.g. `/api/tasks/ids` before
   // `/api/tasks/:id`) are preserved inside that domain's mount function.
-  mountHealthRoutes(app, { serverDirname: __dirname, availableWidgets });
+  mountHealthRoutes(app, {
+    serverDirname: __dirname,
+    availableWidgets,
+    indexHtml: opts.dev ? null : indexHtml,
+  });
   mountTaskRoutes(app);
   mountAgentRoutes(app);
   mountAgentFocusRoutes(app, opts.overrideAgentFocus ?? {});
@@ -905,9 +913,6 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
 
   if (!opts.dev) {
     const embedded = opts.overrideWebDistDir === undefined && getNativeAssetRoot() !== undefined;
-    const webDistDir = opts.overrideWebDistDir ?? WEB_DIST_DIR;
-    const indexHtml =
-      opts.overrideWebDistDir === undefined ? INDEX_HTML : path.join(webDistDir, "index.html");
 
     /** GET /assets/* — served from web/dist/assets */
     mountWebFiles(app, webDistDir, "assets", embedded);

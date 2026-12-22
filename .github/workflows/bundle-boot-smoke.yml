@@ -208,7 +208,7 @@ jobs:
           set -euo pipefail
           for f in record-conversation-run-state.ts transcript-ingest-on-session-end.ts types.ts; do
             test -f "dist/hooks/$f" \
-              || { echo "::error::dist/hooks/$f missing (build:copy-hooks regression)"; exit 1; }
+              || { echo "::error::dist/hooks/$f missing (scripts/build-copy-hooks.ts regression)"; exit 1; }
           done
           bun scripts/smoke-cold-start-hooks.ts
 
@@ -220,11 +220,19 @@ jobs:
         run: |
           set -euo pipefail
           test -f dist/cockpit-web/index.html \
-            || { echo "::error::dist/cockpit-web/index.html missing (build:copy-cockpit-web regression)"; exit 1; }
+            || { echo "::error::dist/cockpit-web/index.html missing (scripts/build.ts regression)"; exit 1; }
           bun scripts/smoke-cold-start-cockpit-web.ts
 
       # Runs `persistence migrate --execute` from a temp folder, which is the
       # regression check for resolvePgMigrationsFolder().
+      # A build that runs while Minsky is in use, is killed, or runs twice at once must leave
+      # the page, the programs and the migrations complete (mt#5975).
+      - name: rebuild-keeps-serving
+        id: rebuild-keeps-serving
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: bun scripts/smoke-rebuild-keeps-serving.ts
+
       - name: cold-start-migrate
         id: cold-start-migrate
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -236,7 +244,7 @@ jobs:
           # bootstrap/ is the fresh-database snapshot (mt#2439).
           for f in meta/_journal.json bootstrap/full-schema.sql bootstrap/meta.json; do
             test -f "dist/storage/migrations/pg/$f" \
-              || { echo "::error::dist/storage/migrations/pg/$f missing (build:copy-migrations regression)"; exit 1; }
+              || { echo "::error::dist/storage/migrations/pg/$f missing (scripts/build.ts regression)"; exit 1; }
           done
 
           # The script runs only when DATABASE_URL is set; minsky's own config
@@ -301,6 +309,7 @@ jobs:
             bundle-boot-smoke (installed-CLI shim)=${{ steps.shim.outcome }}
             cold-start-hooks=${{ steps.cold-start-hooks.outcome }}
             cold-start-cockpit-web=${{ steps.cold-start-cockpit-web.outcome }}
+            rebuild-keeps-serving=${{ steps.rebuild-keeps-serving.outcome }}
             cold-start-migrate=${{ steps.cold-start-migrate.outcome }}
             npm-pack-install-smoke=${{ steps.npm-pack-install-smoke.outcome }}
         run: |
