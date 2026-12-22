@@ -75,3 +75,23 @@ a question, the rest stays open.
 
 A question that first comes up after the list becomes an ask and waits. The chat carries on with
 work that does not need the answer. It does not message him about it or guess the answer.
+
+## The hourly watch
+
+While he is away, a program looks once an hour for three things: chats that stopped although they
+have work of their own, a broken main branch, and a reviewer without quota. It uses no model.
+
+1. **Start it once he has the list**, in this chat and in the Minsky folder, with Bash and
+   `run_in_background: true`. Then end your turn.
+
+   ```
+   bun scripts/hourly-watch.ts --execute --start
+   ```
+
+2. **When it ends, it wakes you.** Do the steps it prints, with the messages word for word, and
+   nothing else. The last step starts it again, without `--start`.
+3. **His next typed message in this chat ends it.** It then prints a short report for him, with the
+   usage as a number. If his message only answered the list, record the answers and start the watch
+   again with `--start`.
+4. **If it ends with an error,** start it once more without `--start`. If that fails too, tell him
+   when he is back that nobody looked, and since when.

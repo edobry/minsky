@@ -427,6 +427,38 @@ simulated minutes of renewals and the local Cockpit response endpoint.
 - **Production status:** **untested in Minsky.** Investigate as part of the event-resumption skill
   step or as a dedicated spike.
 
+### 2.15 `scripts/hourly-watch.ts` — a look at all chats while the principal is away
+
+- **Class:** A (push), for the chat that coordinates the others: a background command that ends
+  wakes its chat (§2.13a). The other chats get their message from that chat with `SendMessage`.
+- **Shape:** a plain program without a model. `/sign-off` starts it with
+  `bun scripts/hourly-watch.ts --execute --start`. It looks once an hour and ends only when there
+  is something to pass on, so a quiet night costs no model turn. The chat does what the output
+  says and starts it again.
+- **What it looks for:**
+  - _Stalled chats:_ idle for 15 minutes, nothing running, and a task of their own that could be
+    begun now. Own means filed or taken on by the chat and not claimed by another chat since. A
+    task that is blocked, has an open ask, or says in its spec that nobody should begin it yet does
+    not count. A wait for an ask is not running work. Any other wait counts for one hour.
+  - _A broken main branch:_ open GitHub issues labelled `main-red`.
+  - _A reviewer without quota:_ `reviewer_route_fallback` in the reviewer's log. Only when no
+    provider is left does it ask for an ask with `severity: "incident"`, which reaches the phone.
+- **Limits:** one message per stop of a chat, at most 12 a night. The rest stands in the morning
+  report.
+- **When it cannot look:** each check answers found, clear or could not look. A failed check is
+  repeated after five minutes, then reported once until it has worked again. A gap of more than
+  90 minutes between two looks stands in the next report.
+- **How it ends:** with the principal's next typed message in that chat. It then prints the
+  morning report, with the tokens of the turns it caused.
+- **Try it:** without `--execute` it looks once, prints what it would report, and why each idle
+  chat would get no message. `--interval <minutes>`, `--idle <minutes>` and
+  `--only <conversation id>` make a test short and keep it away from other chats.
+- **Files:** state and a log of every look (`looks.jsonl`) under `~/.local/state/minsky/hourly-watch/`.
+- **Not covered:** the Claude app closed or the Mac asleep, because it does not run then. Busy
+  chats with the wrong work. Questions that stand only in a chat. Chats outside the desktop app.
+  Chats that have been idle for more than 24 hours, because the list of running chats drops them.
+- **Production status:** **available (Claude desktop app).**
+
 ---
 
 ## 3. Decision matrix
@@ -442,6 +474,7 @@ For each event, the _right class_ first, then the _concrete mechanism_ within it
 | `direction.decide` Ask responded (other clients)      | C           | `asks_wait-for-response`                                    | B                 | enrichment + wake sink |
 | Sibling PR merged on `main`                           | C / B       | `git_log` poll OR `pr_watch_create` (B)                     | A (mesh push)     | mesh push subscriber   |
 | CI completed on a PR                                  | C           | `pull_request_read get_check_runs` poll                     | A (mesh push)     | mesh push subscriber   |
+| Another chat stopped while the principal is away      | A           | `scripts/hourly-watch.ts`, started by `/sign-off` (§2.15)   | (no change)       | (no change)            |
 | Long subprocess finished                              | C           | `Monitor` (line-by-line)                                    | (no change)       | (no change)            |
 | Sweeper output ready                                  | C           | `asks_list` poll                                            | B                 | enrichment + wake sink |
 | Cron-fired routine                                    | C           | `CronCreate` / `/schedule`                                  | (no change)       | (no change)            |
