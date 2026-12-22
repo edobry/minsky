@@ -150,6 +150,8 @@ describe("the .env file in the working folder", () => {
         NODE_ENV: "test",
         MINSKY_TEST_IGNORE_LOCAL_FILES_IN: ignoredIn,
       },
+      stdout: "pipe",
+      stderr: "pipe",
     });
     expect(exitCode, stderr.toString()).toBe(0);
     return stdout.toString().trim();

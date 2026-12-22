@@ -14,8 +14,8 @@ const root = mkdtempSync(join(tmpdir(), "project-config-"));
 const committed = join(root, ".minsky", "config.yaml");
 const local = join(root, ".minsky", "config.local.yaml");
 
-const COMMITTED = { tasks: { backend: "minsky" }, logger: { level: "info" } };
-const MERGED = { tasks: { backend: "minsky" }, logger: { level: "debug" } };
+const COMMITTED = { tasks: { backend: "minsky" }, logger: { level: "info" } } as const;
+const MERGED = { tasks: { backend: "minsky" }, logger: { level: "debug" } } as const;
 
 beforeAll(() => {
   mkdirSync(join(root, ".minsky"));

@@ -156,13 +156,12 @@ export function getProjectConfiguration(workingDir?: string): {
   if (projectRoot) {
     // Try canonical .minsky/ pair first
     const basePath = join(projectRoot, PROJECT_CONFIG_BASE);
-    const localPath = join(projectRoot, PROJECT_CONFIG_LOCAL);
-    searchedPaths.push(basePath, localPath);
+    const localPath = findLocalFile(projectRoot, PROJECT_CONFIG_LOCAL);
+    // Every place looked at, whether or not there is a file to read.
+    searchedPaths.push(basePath, join(projectRoot, PROJECT_CONFIG_LOCAL));
 
     const baseConfig = existsSync(basePath) ? loadConfigFile(basePath) : null;
-    const localConfig = findLocalFile(projectRoot, PROJECT_CONFIG_LOCAL)
-      ? loadConfigFile(localPath)
-      : null;
+    const localConfig = localPath ? loadConfigFile(localPath) : null;
 
     if (baseConfig || localConfig) {
       config = deepMergeConfigs(
@@ -175,7 +174,7 @@ export function getProjectConfiguration(workingDir?: string): {
       if (baseConfig) {
         configFiles.push({ path: basePath, topLevelKeys: Object.keys(baseConfig) });
       }
-      if (localConfig) {
+      if (localPath && localConfig) {
         configFiles.push({ path: localPath, topLevelKeys: Object.keys(localConfig) });
       }
     } else {
