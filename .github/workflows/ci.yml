@@ -173,7 +173,9 @@ jobs:
       # back without showing that such a change fails. One project after another:
       # side by side was no faster on the hosted runner (24s against 23.5s).
       - name: Type check
-        run: bun run typecheck
+        run: |
+          echo "Type checks in this job run in full. No saved state is used."
+          bun run typecheck
 
       - name: Type check (hooks)
         run: bun run typecheck:hooks
