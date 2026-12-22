@@ -1083,18 +1083,23 @@ export function createApp(
       // webhook HMAC secret. The webhook secret stays GitHub->reviewer signature
       // verification only (see the Webhooks handler above), so on-demand
       // triggering never requires spreading the signing secret to operators.
+      // A locally supervised reviewer holds the same value as cfg.retriggerToken,
+      // which opens this route only (mt#5786).
       if (request.method === "POST" && url.pathname === "/retrigger") {
+        const retriggerToken = cfg.retriggerToken ?? cfg.mcpToken;
         // Fail closed when the MCP auth token isn't configured on the service,
         // rather than silently falling back to the webhook secret. The caller
         // gets a generic message (don't leak the internal env-var name to an
         // unauthenticated caller); the specific cause is logged server-side so
         // an operator can diagnose it in headless runs.
-        if (!cfg.mcpToken) {
+        if (!retriggerToken) {
           log.error("retrigger.auth_not_configured", {
             event: "retrigger.auth_not_configured",
             message:
-              "POST /retrigger received but MINSKY_MCP_AUTH_TOKEN is unset on the reviewer " +
-              "service; retrigger auth is unavailable until it is configured.",
+              "POST /retrigger received but neither REVIEWER_RETRIGGER_TOKEN nor " +
+              "MINSKY_MCP_AUTH_TOKEN is set on the reviewer service; retrigger auth is " +
+              "unavailable until one is configured. Run locally, set mcp.auth.token in the " +
+              "Minsky config and restart the reviewer.",
           });
           return new Response(JSON.stringify({ error: "retrigger auth not configured" }), {
             status: 503,
@@ -1102,8 +1107,7 @@ export function createApp(
           });
         }
         const authHeader = request.headers.get("authorization");
-        const expectedToken = `Bearer ${cfg.mcpToken}`;
-        if (authHeader !== expectedToken) {
+        if (authHeader !== `Bearer ${retriggerToken}`) {
           return new Response(JSON.stringify({ error: "unauthorized" }), {
             status: 401,
             headers: { "content-type": "application/json" },
@@ -1204,8 +1208,9 @@ export function createApp(
 
       // POST /alert-test — on-demand test send through the DEPLOYED alert sink
       // (mt#2451). Proves the production env-config → sink → Telegram → operator
-      // path without waiting for a real circuit-breaker trip. Same bearer auth
-      // as /retrigger (cfg.mcpToken, from MINSKY_MCP_AUTH_TOKEN).
+      // path without waiting for a real circuit-breaker trip. Bearer auth with
+      // cfg.mcpToken (from MINSKY_MCP_AUTH_TOKEN); cfg.retriggerToken does not
+      // open this route.
       if (request.method === "POST" && url.pathname === "/alert-test") {
         // Fail closed when the MCP auth token isn't configured (mirror /retrigger).
         if (!cfg.mcpToken) {
