@@ -6,7 +6,7 @@
  * is being deleted is no longer found under its name, and jobs on one directory never overlap.
  */
 import { existsSync } from "node:fs";
-import { rename, rm } from "node:fs/promises";
+import { rename } from "node:fs/promises";
 
 /** Marks a directory that is being deleted, or that an interrupted delete left behind. */
 export const DELETING_SUFFIX = ".deleting";
@@ -26,36 +26,52 @@ export function directoryRemains(
 
 export interface RemoveDirectoryFs {
   rename: (from: string, to: string) => Promise<void>;
-  rm: (path: string, options: { recursive: true; force: true }) => Promise<void>;
+  /** Delete a tree. Not an error when it is absent. */
+  removeTree: (path: string) => Promise<void>;
+}
+
+/**
+ * Its own process, not `fs.rm`: the server restarts whenever its code changes, and gives running
+ * calls 30 seconds. On a busy machine a workspace takes longer. This process outlives the server
+ * and finishes; `fs.rm` would stop half way and leave gigabytes behind.
+ */
+async function removeTree(path: string): Promise<void> {
+  const child = Bun.spawn(["rm", "-rf", "--", path], {
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+  if (exitCode !== 0) throw new Error(`rm failed (exit code ${exitCode}): ${stderr.trim()}`);
 }
 
 /**
  * Delete a directory tree and resolve once it is gone. Not an error when it is absent.
  *
  * The directory is renamed first, which is instant, so nobody can mistake a half-deleted tree for
- * a real one. A delete cut short by a server exit is finished by the next call for the same path.
+ * a real one. If a delete is cut short all the same, the next call for the same path finishes it.
  */
 export function removeDirectory(
   directory: string,
-  fs: RemoveDirectoryFs = { rename, rm }
+  fs: RemoveDirectoryFs = { rename, removeTree }
 ): Promise<void> {
   if (directory.endsWith(DELETING_SUFFIX)) {
     // The remains themselves, found by a cleanup: already out of the way.
     return runInDirectoryOrder(directory.slice(0, -DELETING_SUFFIX.length), () =>
-      fs.rm(directory, { recursive: true, force: true })
+      fs.removeTree(directory)
     );
   }
   return runInDirectoryOrder(directory, async () => {
     const doomed = deletingPath(directory);
     // Remains of an interrupted delete would make the rename fail.
-    await fs.rm(doomed, { recursive: true, force: true });
+    await fs.removeTree(doomed);
     try {
       await fs.rename(directory, doomed);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
-    await fs.rm(doomed, { recursive: true, force: true });
+    await fs.removeTree(doomed);
   });
 }
 

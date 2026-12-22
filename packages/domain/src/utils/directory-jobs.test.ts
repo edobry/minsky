@@ -10,7 +10,7 @@ import {
 const WORKSPACE = "/sessions/one";
 const DOOMED = deletingPath(WORKSPACE);
 
-/** Directories in memory. Each `rm` waits for the test to let it finish. */
+/** Directories in memory. Each delete waits for the test to let it finish. */
 function fakeFs(present: string[]) {
   const directories = new Set(present);
   const calls: string[] = [];
@@ -25,8 +25,8 @@ function fakeFs(present: string[]) {
       if (directories.has(to)) throw Object.assign(new Error("ENOTEMPTY"), { code: "ENOTEMPTY" });
       directories.add(to);
     },
-    rm: async (path) => {
-      calls.push(`rm ${path}`);
+    removeTree: async (path) => {
+      calls.push(`remove ${path}`);
       if (!directories.has(path)) return;
       await held;
       directories.delete(path);
@@ -67,7 +67,7 @@ describe("removeDirectory", () => {
     await removeDirectory(DOOMED, fs);
 
     expect([...directories]).toEqual([]);
-    expect(calls).toEqual([`rm ${DOOMED}`]);
+    expect(calls).toEqual([`remove ${DOOMED}`]);
   });
 
   test("deletes a directory whose earlier delete left remains", async () => {
@@ -100,7 +100,7 @@ describe("removeDirectory", () => {
     }).catch((error: unknown) => error);
 
     expect(failure).toBe(denied);
-    expect(calls).toEqual([`rm ${DOOMED}`]);
+    expect(calls).toEqual([`remove ${DOOMED}`]);
   });
 });
 
