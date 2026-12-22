@@ -336,6 +336,8 @@ describe("sessionCommit resumable push (mt#3049 AT2)", () => {
     expect(second.resumedPush).toBeFalsy();
     expect(second.pushed).toBe(false);
     expect(second.commitHash).toBeNull();
+    // mt#3881: after an aborted call, this is how its caller learns that the push had landed.
+    expect(second.pushState).toBe("landed");
   });
 });
 
@@ -344,15 +346,12 @@ describe("sessionCommit resumable push (mt#3049 AT2)", () => {
 // ---------------------------------------------------------------------------
 
 describe("sessionCommit push-timeout remote confirmation (mt#3177 acceptance tests)", () => {
-  test("AT1: push times out and the remote genuinely has not advanced -> pushUnconfirmed:true, pushed:false", async () => {
+  test("AT1: push times out and the remote genuinely has not advanced -> pushState:failed, pushed:false", async () => {
     // pre-receive fires BEFORE the remote updates its ref, so a client-side
     // timeout that fires during the sleep is genuinely correct: the push has
     // NOT landed. pushTimeoutMs (20ms) is far below the hook's sleep (2s), so
-    // the timeout deterministically wins. Sleep kept short (not the 5-8s used
-    // by an earlier revision) to minimize how long the abandoned background
-    // push subprocess lingers after this test returns — raceAgainstTimeout
-    // does not kill it (see pushWithConfirmation's doc comment), and a longer
-    // lingering orphan raised observed cross-test flakiness under load.
+    // the timeout deterministically wins. The push is stopped then (mt#3881),
+    // so the remote's answer is final.
     const repoDir = await makeTmpDirtyGitRepo();
     tmpDirs.push(repoDir);
     const bareDir = await addLocalRemoteWithHook(repoDir, "pre-receive", 2);
@@ -375,12 +374,10 @@ describe("sessionCommit push-timeout remote confirmation (mt#3177 acceptance tes
     expect(result.commitHash).toBeTruthy();
     expect(result.pushed).toBe(false);
     expect(result.pushTimedOut).toBe(true);
-    expect(result.pushUnconfirmed).toBe(true);
+    expect(result.pushState).toBe("failed");
+    expect(result.pushDetail).toContain("The remote does not have commit");
+    expect(result.pushUnconfirmed).toBeUndefined();
     expect(result.pushConfirmedVia).toBeUndefined();
-
-    // No consumer can mistake this for success: never both pushed:true and
-    // pushUnconfirmed:true at once.
-    expect(result.pushed && result.pushUnconfirmed).toBeFalsy();
   }, 15000);
 
   test("AT2: push times out but the remote already landed it -> pushed:true, pushConfirmedVia:'remote-check'", async () => {
@@ -393,8 +390,7 @@ describe("sessionCommit push-timeout remote confirmation (mt#3177 acceptance tes
     // far shorter than the hook's 3s sleep so the timeout still deterministically
     // wins (session_commit's own confirmation never waits for the hook to
     // finish) — the remote-ref check run immediately after is what discovers
-    // the ref already advanced. Sleep kept short for the same lingering-orphan
-    // reason noted on AT1 above.
+    // the ref already advanced.
     const repoDir = await makeTmpDirtyGitRepo();
     tmpDirs.push(repoDir);
     const bareDir = await addLocalRemoteWithHook(repoDir, "post-receive", 3);
@@ -425,6 +421,44 @@ describe("sessionCommit push-timeout remote confirmation (mt#3177 acceptance tes
     const remoteLog = gitLogOneline(bareDir, 2);
     expect(remoteLog).toContain("push confirmed via remote check");
   }, 15000);
+});
+
+// ---------------------------------------------------------------------------
+// sessionCommit: a caller that gives up, and a push that is running (mt#3881)
+// ---------------------------------------------------------------------------
+
+describe("sessionCommit when its caller gives up (mt#3881)", () => {
+  test("stops the push, and the next call pushes the commit", async () => {
+    const repoDir = await makeTmpDirtyGitRepo();
+    const bareDir = await addLocalRemoteWithHook(repoDir, "pre-receive", 30);
+    tmpDirs.push(repoDir, bareDir);
+    const session = "caller-gone-session";
+    const sessionProvider = makeSessionProvider(makeSessionRecord({ sessionId: session }), repoDir);
+    const caller = new AbortController();
+
+    const first = sessionCommit(
+      { session, message: "test: caller gives up", all: true, callSignal: caller.signal },
+      sessionProvider
+    );
+    const markers = new Bun.Glob("*.json");
+    const markerDirectory = join(repoDir, ".git", ".minsky-push");
+    const isPushClaimed = async () =>
+      (await Array.fromAsync(markers.scan(markerDirectory)).catch(() => [])).length > 0;
+    for (let i = 0; i < 200 && !(await isPushClaimed()); i++) await Bun.sleep(50);
+
+    // The tree is clean now, so this call asks for the same push.
+    const during = await sessionCommit({ session, message: "test: during" }, sessionProvider);
+    expect(during).toMatchObject({ pushed: false, pushState: "in-flight" });
+    expect(during.runningPush?.commit).toStartWith(during.commitHash ?? "no commit");
+
+    caller.abort();
+    expect(await first).toMatchObject({ success: true, pushed: false, pushState: "failed" });
+
+    await rm(join(bareDir, "hooks", "pre-receive")); // eslint-disable-line custom/no-real-fs-in-tests -- real git hook of a real temp bare repo
+    const next = await sessionCommit({ session, message: "test: next" }, sessionProvider);
+    expect(next).toMatchObject({ resumedPush: true, pushed: true, pushState: "landed" });
+    expect(gitLogOneline(bareDir, 1)).toContain("caller gives up");
+  }, 30_000);
 });
 
 // ---------------------------------------------------------------------------

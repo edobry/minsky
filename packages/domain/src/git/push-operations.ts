@@ -2,6 +2,8 @@ import { validateGitError } from "../schemas/error";
 import { validateProcess } from "../schemas/runtime";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
 import { safeShellQuote } from "@minsky/shared/exec";
+import { CommandStoppedError, type StartedCommand } from "@minsky/shared/process-tree";
+import type { ClaimPush, PushClaim, RunningPush } from "./push-claims";
 
 /**
  * Options for push operations.
@@ -16,6 +18,10 @@ export interface PushOptions {
    * When set, overrides the system credential helper with an HTTP
    * Authorization header — same approach as actions/checkout. */
   authToken?: string;
+  /** Stops the push and every process it started, its hooks included (mt#3881). */
+  stopSignal?: AbortSignal;
+  /** Called with the push's process as soon as it exists. */
+  onStart?: (command: StartedCommand) => void;
 }
 
 /** What a redacted credential is replaced WITH — kept recognizable so a reader can tell redaction happened. */
@@ -258,7 +264,10 @@ export async function pushImpl(options: PushOptions, deps: PushDependencies): Pr
 
   // 4. Execute push
   try {
-    await deps.execAsync(pushCmd);
+    await deps.execAsync(pushCmd, {
+      ...(options.stopSignal ? { stopSignal: options.stopSignal } : {}),
+      ...(options.onStart ? { onStart: options.onStart } : {}),
+    });
     return { workdir, pushed: true };
   } catch (err: unknown) {
     // Two intentional UX rewrites — see policy in JSDoc above. Each APPENDS
@@ -305,10 +314,12 @@ export interface RemoteRefVerification {
   remoteSha?: string;
   /**
    * Set when the verification check itself could not produce an answer
-   * (network failure, no matching ref, or the check's own timeout). This is
-   * NOT evidence the push failed — only that verification was inconclusive.
+   * (network failure or the check's own timeout), and when the remote has no
+   * such branch. Only the second is evidence about the push: see `branchMissing`.
    */
   checkError?: string;
+  /** The remote answered that it has no such branch. */
+  branchMissing?: true;
   /**
    * Set when the check was inconclusive specifically because IT ran out of
    * time, as distinct from a network failure or a missing ref (mt#3480,
@@ -367,6 +378,7 @@ export async function verifyRemoteRefAdvanced(
       return {
         confirmed: false,
         checkError: `ls-remote returned no matching ref for ${branch} on ${remote}`,
+        branchMissing: true,
       };
     }
     return { confirmed: remoteSha === expectedSha, remoteSha };
@@ -394,7 +406,9 @@ export async function verifyRemoteRefAdvanced(
  * for an hour by exactly this).
  *
  * 10 minutes is chosen to clear the measured cost with headroom for a loaded
- * machine, and matches the commit-phase default's order of magnitude. The cost
+ * machine, and matches the commit-phase default's order of magnitude. A push
+ * that reaches it is stopped (mt#3881); over seven days in December 2026 that
+ * was 1 of 1,142 `session_commit` calls. The cost
  * of the larger bound is that a GENUINELY stuck push now blocks longer — which
  * is why mt#3480 also added `elapsedMs`/`pushTimeoutMs`/`timedOutDuring` to the
  * result: a slow push is now distinguishable from a stuck one without re-running
@@ -406,19 +420,30 @@ export async function verifyRemoteRefAdvanced(
 export const DEFAULT_PUSH_CONFIRM_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
+ * What is known about a push once the call returns (mt#3881).
+ *
+ * - `landed`: the remote branch has the commit.
+ * - `failed`: it does not, and nothing is running any more.
+ * - `in-flight`: a push of this branch is still running.
+ * - `unknown`: nothing is running any more, and the remote could not be asked.
+ */
+export type PushState = "landed" | "failed" | "in-flight" | "unknown";
+
+/**
  * Result of `pushWithConfirmation` — a superset of `PushResult` (all
  * existing consumers of the plain `pushed`/`workdir` fields remain
  * unaffected) that adds the mt#3177 confirmation/timeout fields.
  */
 export interface PushWithConfirmationResult extends PushResult {
+  pushState: PushState;
+  /** One or two sentences for the caller, always set unless the push landed. */
+  pushDetail?: string;
+  /** The push that is still running, when this one was refused because of it (mt#3881). */
+  runningPush?: RunningPush;
   /**
-   * The underlying push call exceeded its bound without resolving — the
-   * subprocess may still be running in the background (see
-   * `raceAgainstTimeout`'s doc comment). `pushed` reflects the OUTCOME this
-   * function established below (a direct success, a remote-check
-   * confirmation, or `false` when neither confirms) — `pushTimedOut: true`
-   * can appear alongside `pushed: true` (slow but confirmed via remote
-   * check) or `pushed: false` (still unconfirmed).
+   * The push reached its limit and was stopped. `pushed` and `pushState` say what
+   * became of it: `pushTimedOut: true` appears alongside `pushed: true` when the
+   * remote turned out to have the commit already.
    */
   pushTimedOut?: boolean;
   /**
@@ -429,48 +454,25 @@ export interface PushWithConfirmationResult extends PushResult {
    */
   pushError?: string;
   /**
-   * Set (with `pushed: true`) when the push call itself timed out but a
-   * follow-up `verifyRemoteRefAdvanced` check confirmed the remote branch
-   * head already matches the local commit — the push landed server-side
-   * even though this call's own confirmation did not (mt#3177 recurrence:
-   * the observed 2nd occurrence's push had already landed while the tool's
-   * response was still hanging).
+   * Set (with `pushed: true`) when the push was stopped but a follow-up
+   * `verifyRemoteRefAdvanced` check confirmed the remote branch head already
+   * matches the local commit (mt#3177 recurrence: the observed 2nd
+   * occurrence's push had already landed while the tool's response was still
+   * hanging).
    */
   pushConfirmedVia?: "remote-check";
   /**
-   * Set (with `pushed: false`) when the push call timed out AND a follow-up
-   * remote-ref check did NOT confirm the push landed (either the remote
-   * genuinely has not advanced, or the verification check itself was
-   * inconclusive). This is the explicit "we do not know" state mt#3177
-   * exists to add: no consumer should read `pushUnconfirmed: true` as
-   * anything resembling success, and no caller should report a
-   * clean/synced-implying-pushed result while this is set.
+   * Set (with `pushed: false`) when nobody could tell whether the push landed:
+   * it was stopped and the remote could not be asked, or it could not be
+   * stopped. No consumer should read this as anything resembling success. A
+   * push that was stopped and that the remote does not have is `failed` instead.
    */
   pushUnconfirmed?: boolean;
   /**
-   * Wall-clock milliseconds the push call itself consumed, always set (mt#3480).
-   *
-   * Added because a bare `pushTimedOut: true` is not diagnosable. On 2026-07-31
-   * a routine one-commit session push repeatedly hit the 2-minute bound; the
-   * result said only "timed out", which reads as "hung" and sent an
-   * investigation through GitHub status, credential helpers, orphaned
-   * processes, and an MCP restart before a longer bound revealed the push was
-   * merely SLOW (it succeeded at 400s, unchanged). Had the result reported
-   * "elapsed 120000ms, bound 120000ms", the first question would have been "how
-   * much longer does it need?" instead of "what is broken?".
-   *
-   * This is wall time for the WHOLE call, always — including, on the timeout
-   * path, the remote-ref verification that runs after the push is abandoned.
-   * So a timed-out result's `elapsedMs` is `pushTimeoutMs` PLUS the verify
-   * time, not the bound alone (PR #2506 R1 non-blocking corrected an earlier
-   * version of this comment that claimed otherwise).
-   *
-   * What it is NOT, on that path, is the push's true duration: the call is
-   * abandoned at the bound and the underlying push may still be running, so
-   * its real cost is unobservable from here. `pushTimeoutMs` is reported
-   * alongside precisely so a reader can separate the two — a push that
-   * finished just under the wire shows `elapsedMs < pushTimeoutMs`, one that
-   * was cut off shows `elapsedMs >= pushTimeoutMs`.
+   * Wall-clock milliseconds of the WHOLE call (mt#3480). For a push that was
+   * stopped it also contains the stopping and the question to the remote, so it
+   * is larger than `pushTimeoutMs`. That is what tells a slow push, which needed
+   * more time, from a broken one.
    */
   elapsedMs?: number;
   /** The bound that applied, so `elapsedMs` can be read against it (mt#3480). */
@@ -478,7 +480,7 @@ export interface PushWithConfirmationResult extends PushResult {
   /**
    * How far the call got (mt#3480). `"push"` means the push itself was still
    * running when the bound elapsed; `"remote-verify"` means the push was
-   * abandoned and the follow-up remote-ref check is what did not settle.
+   * stopped and the follow-up remote-ref check is what did not settle.
    * Absent on a clean success, where there is no phase to disambiguate.
    */
   timedOutDuring?: "push" | "remote-verify";
@@ -496,11 +498,21 @@ export interface PushWithConfirmationConfig {
    * when omitted.
    */
   branch?: string;
+  /** Fires when the caller gives up on this push. The push is then stopped (mt#3881). */
+  callSignal?: AbortSignal;
+  /** How long a push may take to end after it was told to. Default `DEFAULT_PUSH_STOP_WAIT_MS`. */
+  stopWaitMs?: number;
+}
+
+/** What `pushWithConfirmation` needs on top of a plain push. */
+export interface PushWithConfirmationDependencies extends PushDependencies {
+  /** Takes the branch for this push, or names the push that has it (mt#3881). */
+  claimPush: ClaimPush;
 }
 
 /**
- * Resolve the (branch, expectedSha) pair `verifyRemoteRefAdvanced` needs,
- * bounded (mt#3177 R1 review). Both `rev-parse` calls are LOCAL — no
+ * Resolve the (branch, expectedSha) pair that names this push, bounded
+ * (mt#3177 R1 review). Both `rev-parse` calls are LOCAL — no
  * network — but local git commands can still hang (an `.git/index.lock`
  * left by another process, a stalled filesystem/NFS mount, a concurrent
  * `git gc`). Leaving these unbounded while only the push call and the
@@ -508,15 +520,10 @@ export interface PushWithConfirmationConfig {
  * exact "never hang" guarantee this task exists to establish — a reviewer
  * finding on PR #2297 caught this gap in the first version of this
  * function. Reuses `verifyTimeoutMs` (the SAME bound `verifyRemoteRefAdvanced`
- * applies to the remote check) rather than introducing a separate knob:
- * both calls are part of the same post-push-timeout verification phase's
- * wall-clock budget. Fails open (returns `undefined`) on EITHER a timeout
- * or a thrown error — identical to the pre-existing catch-based fail-open
- * behavior, just now also covering the timeout case. A caller that gets
- * `undefined` back treats it as "could not resolve" either way (see
- * `pushWithConfirmation`, which degrades straight to `pushUnconfirmed:
- * true` — never guesses, never hangs waiting for a resolution that isn't
- * bounded).
+ * applies to the remote check) rather than introducing a separate knob.
+ * Fails open (returns `undefined`) on EITHER a timeout or a thrown error. A
+ * caller that gets `undefined` back treats it as "could not resolve" either
+ * way: it then claims no branch and asks the remote nothing.
  */
 async function resolveVerificationTarget(
   workdir: string,
@@ -558,32 +565,117 @@ async function resolveVerificationTarget(
 }
 
 /**
- * Push with a bounded wait AND, on timeout, a follow-up remote-ref
- * verification instead of reporting an ambiguous result (mt#3177).
+ * How long a stopped push may take to end: five seconds after SIGTERM, two after SIGKILL
+ * (`@minsky/shared/process-tree`), and some room for a busy machine.
+ */
+export const DEFAULT_PUSH_STOP_WAIT_MS = 15 * 1000;
+
+type PushRun =
+  | { end: "pushed"; workdir: string }
+  | { end: "error"; message: string }
+  /** `stillRunning` is null when the push had started and never ended. */
+  | { end: "stopped"; by: "limit" | "caller"; stillRunning: number[] | null };
+
+/** Runs the push until it ends, reaches its limit or loses its caller. */
+async function runPush(
+  options: PushOptions,
+  deps: PushDependencies,
+  limits: { pushTimeoutMs: number; stopWaitMs: number; callSignal?: AbortSignal }
+): Promise<PushRun> {
+  const stop = new AbortController();
+  let hasStarted = false;
+  let stoppedBy: "limit" | "caller" | undefined;
+  const stopFor = (reason: "limit" | "caller") => () => {
+    stoppedBy ??= reason;
+    stop.abort();
+  };
+  const onCallerGone = stopFor("caller");
+  const timers = [setTimeout(stopFor("limit"), limits.pushTimeoutMs)];
+  if (limits.callSignal?.aborted) onCallerGone();
+  limits.callSignal?.addEventListener("abort", onCallerGone, { once: true });
+
+  const onStart = (command: StartedCommand): void => {
+    hasStarted = true;
+    options.onStart?.(command);
+  };
+  const push = pushImpl({ ...options, onStart, stopSignal: stop.signal }, deps).then(
+    (result): PushRun => ({ end: "pushed", workdir: result.workdir }),
+    (error: unknown): PushRun => {
+      if (stoppedBy !== undefined) {
+        const stillRunning = error instanceof CommandStoppedError ? error.survivors : [];
+        return { end: "stopped", by: stoppedBy, stillRunning };
+      }
+      return { end: "error", message: error instanceof Error ? error.message : String(error) };
+    }
+  );
+  // A git call before the push itself may hang, and no signal reaches those. The push cannot start
+  // after them any more, because the signal has fired.
+  const neverEnded = new Promise<PushRun>((resolve) => {
+    const giveUp = () => {
+      timers.push(
+        setTimeout(
+          () =>
+            resolve({
+              end: "stopped",
+              by: stoppedBy ?? "limit",
+              stillRunning: hasStarted ? null : [],
+            }),
+          limits.stopWaitMs
+        )
+      );
+    };
+    if (stop.signal.aborted) giveUp();
+    else stop.signal.addEventListener("abort", giveUp, { once: true });
+  });
+
+  try {
+    return await Promise.race([push, neverEnded]);
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    limits.callSignal?.removeEventListener("abort", onCallerGone);
+  }
+}
+
+const shortSha = (sha: string): string => sha.slice(0, 9);
+
+/** Why a push did not start, for the caller who has to decide what to do next. */
+export function describeRunningPush(running: RunningPush, ownCommit: string): string {
+  const { branch, commit, startedAt, ownerPid, command } = running;
+  const processes = [
+    ...(command ? [`process ${command.pid}`] : []),
+    ...(ownerPid === null ? [] : [`started by process ${ownerPid}`]),
+  ].join(", ");
+  const next =
+    commit === ownCommit
+      ? "It pushes the same commit. Wait until it has ended, then push again to see whether it landed."
+      : `Your commit ${shortSha(ownCommit)} is not part of it. Wait until it has ended, then push again.`;
+  return (
+    `Not started: a push of ${branch} is already running (commit ${shortSha(commit)}, ` +
+    `since ${startedAt}${processes ? `, ${processes}` : ""}). ${next}`
+  );
+}
+
+/**
+ * Push with a bounded wait, one push per branch at a time, and an answer about
+ * what became of it (mt#3177, mt#3881).
  *
- * Root-cause context (mt#3177 spec, 2nd occurrence 2026-07-25): a
- * `session_commit` push and a standalone `git_push` call both hung — the
- * former bounded at 2 minutes (mt#3049), the latter completely UNBOUNDED,
- * hanging the full ~1800s MCP-transport idle-timeout (the `git.push`
- * adapter command previously awaited `pushFromParams` with no bound at
- * all). In the observed recurrence, the underlying push had ALREADY LANDED
- * server-side (confirmed via the PR's reviewed HEAD sha, timestamped after
- * the hanging `git_push` call had already been issued) well before the hang
- * cleared — the gap is in confirming/reporting completion, not in push
- * reliability itself. This function is the shared fix for both call sites:
- * bound the wait, and on an inconclusive outcome, ask the remote directly
- * rather than reporting a state a caller could mistake for success OR
- * silently drop (leaving local git looking clean/synced while the caller
- * has no idea whether the push actually landed).
+ * A push here runs the local tests first, so it can take minutes, and its
+ * caller can give up on it. Three things follow:
  *
- * Deliberately conservative in scope: the remote-check fallback fires ONLY
- * on `pushTimedOut` — a definite `pushError` (rejected, no upstream, auth
- * failure, etc.) is already an unambiguous "not pushed" signal and is left
- * unchanged (no extra network call on that path).
+ * 1. **Nothing is left running.** When the limit is reached or the caller is
+ *    gone, the push and every process it started are stopped.
+ * 2. **No second run.** While a push of the branch is running, another one is
+ *    refused and told about it. It is refused rather than joined, because it
+ *    usually carries a newer commit than the one that is running.
+ * 3. **The remote decides what a stopped push achieved.** It may have landed
+ *    just before it was stopped, so the remote branch is read before anything is
+ *    reported (mt#3177: a session_commit push and a standalone `git_push` both
+ *    hung after the push had already landed). A definite `pushError` needs no
+ *    such question.
  */
 export async function pushWithConfirmation(
   options: PushOptions,
-  deps: PushDependencies,
+  deps: PushWithConfirmationDependencies,
   config: PushWithConfirmationConfig = {}
 ): Promise<PushWithConfirmationResult> {
   const pushTimeoutMs = config.pushTimeoutMs ?? DEFAULT_PUSH_CONFIRM_TIMEOUT_MS;
@@ -591,74 +683,119 @@ export async function pushWithConfirmation(
   // mt#3480: every return path reports how long it took and against what bound,
   // so a slow push is distinguishable from a stuck one WITHOUT re-running it.
   const startedAt = deps.now?.() ?? Date.now();
-  const elapsed = (): number => (deps.now?.() ?? Date.now()) - startedAt;
+  const timing = () => ({
+    elapsedMs: (deps.now?.() ?? Date.now()) - startedAt,
+    pushTimeoutMs,
+  });
 
-  let pushed = false;
-  let pushTimedOut = false;
-  let pushError: string | undefined;
-  let resolvedWorkdir = workdir;
-
-  try {
-    const raced = await raceAgainstTimeout(pushImpl(options, deps), pushTimeoutMs);
-    if (raced.timedOut) {
-      pushTimedOut = true;
-    } else {
-      pushed = raced.value.pushed;
-      resolvedWorkdir = raced.value.workdir;
+  const target = await resolveVerificationTarget(workdir, deps, config);
+  let claim: PushClaim | undefined;
+  if (target) {
+    const { branch, expectedSha: commit } = target;
+    const remote = options.remote ?? "origin";
+    const claimed = await deps.claimPush({ workdir, remote, branch, commit });
+    if (!claimed.claimed) {
+      return {
+        workdir,
+        pushed: false,
+        pushState: "in-flight",
+        pushDetail: describeRunningPush(claimed.running, commit),
+        runningPush: claimed.running,
+        ...timing(),
+      };
     }
-  } catch (err: unknown) {
-    pushError = err instanceof Error ? err.message : String(err);
+    claim = claimed.claim;
   }
 
-  if (!pushTimedOut) {
-    // Either a genuine success, or a definite thrown error (pushError set) —
-    // both are unambiguous outcomes; no remote-check needed.
-    return {
-      workdir: resolvedWorkdir,
-      pushed,
-      elapsedMs: elapsed(),
+  let run: PushRun;
+  try {
+    run = await runPush({ ...options, onStart: (command) => claim?.started(command) }, deps, {
       pushTimeoutMs,
-      ...(pushError !== undefined ? { pushError } : {}),
+      stopWaitMs: config.stopWaitMs ?? DEFAULT_PUSH_STOP_WAIT_MS,
+      callSignal: config.callSignal,
+    });
+  } catch (error) {
+    claim?.release();
+    throw error;
+  }
+  const isStillRunning =
+    run.end === "stopped" && (run.stillRunning === null || run.stillRunning.length > 0);
+  // Before the remote is asked: the push has ended, and a retry should not have to wait for that.
+  if (isStillRunning) claim?.abandon();
+  else claim?.release();
+
+  if (run.end === "pushed") {
+    return { workdir: run.workdir, pushed: true, pushState: "landed", ...timing() };
+  }
+  if (run.end === "error") {
+    return {
+      workdir,
+      pushed: false,
+      pushState: "failed",
+      pushDetail: "The push failed. Git's reason is in `pushError`.",
+      pushError: run.message,
+      ...timing(),
     };
   }
 
-  // pushTimedOut is true here — the ambiguous case this task exists to
-  // resolve. Attempt remote verification before reporting anything.
-  const target = await resolveVerificationTarget(workdir, deps, config);
+  const timedOut = run.by === "limit" ? { pushTimedOut: true } : {};
   const verification = target
     ? await verifyRemoteRefAdvanced(workdir, target.branch, target.expectedSha, deps, {
         remote: options.remote,
         timeoutMs: config.verifyTimeoutMs,
       })
     : undefined;
-
   if (verification?.confirmed) {
     return {
       workdir,
       pushed: true,
-      pushTimedOut: true,
+      pushState: "landed",
+      ...timedOut,
       pushConfirmedVia: "remote-check",
-      elapsedMs: elapsed(),
-      pushTimeoutMs,
       timedOutDuring: "push",
+      ...timing(),
     };
   }
 
+  const reason =
+    run.by === "limit"
+      ? `The push reached its limit of ${pushTimeoutMs / 1000} s`
+      : "The push lost its caller";
+  // Which phase ran out of time: "remote-verify" when the ls-remote check ITSELF
+  // timed out, leaving the outcome doubly unknown; "push" when the check
+  // completed and simply did not find the commit (PR #2506 R1).
+  const timedOutDuring = verification?.timedOut ? "remote-verify" : "push";
+  const rest = { workdir, pushed: false, ...timedOut, timedOutDuring } as const;
+
+  if (isStillRunning) {
+    const processes = run.stillRunning ? ` (${run.stillRunning.join(", ")})` : "";
+    return {
+      ...rest,
+      pushState: "in-flight",
+      pushDetail: `${reason} and could not be stopped. It may still be running${processes}.`,
+      pushUnconfirmed: true,
+      ...timing(),
+    };
+  }
+  if (target && (verification?.remoteSha !== undefined || verification?.branchMissing)) {
+    return {
+      ...rest,
+      pushState: "failed",
+      pushDetail:
+        `${reason} and was stopped with everything it had started. The remote does not have ` +
+        `commit ${shortSha(target.expectedSha)}. Push again, with a larger pushTimeoutMs if its ` +
+        `checks need more time.`,
+      ...timing(),
+    };
+  }
   return {
-    workdir,
-    pushed: false,
-    pushTimedOut: true,
+    ...rest,
+    pushState: "unknown",
+    pushDetail:
+      `${reason} and was stopped with everything it had started. Whether the commit had arrived ` +
+      `before that is not known (${verification?.checkError ?? "the branch could not be read"}). ` +
+      `Pushing again is safe.`,
     pushUnconfirmed: true,
-    elapsedMs: elapsed(),
-    pushTimeoutMs,
-    // Which phase actually ran out of time (PR #2506 R1 BLOCKING: this field
-    // previously advertised "remote-verify" in its type while the code could
-    // only ever emit "push" — a value no caller could observe).
-    //
-    // "remote-verify" when the ls-remote check ITSELF timed out, leaving the
-    // outcome doubly unknown; "push" when the check completed and simply did
-    // not find the ref, which is the common case and must not read as though
-    // the verification were the slow part.
-    timedOutDuring: verification?.timedOut ? "remote-verify" : "push",
+    ...timing(),
   };
 }

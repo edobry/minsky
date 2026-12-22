@@ -359,6 +359,7 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
               // through to sessionCommit's own DEFAULT_*_PHASE_TIMEOUT_MS.
               commitTimeoutMs: params.commitTimeoutMs as number | undefined,
               pushTimeoutMs: params.pushTimeoutMs as number | undefined,
+              callSignal: context.callSignal,
               // mt#3021 SC3: mass-deletion sanity gate override.
               overrideReason: params.overrideReason as string | undefined,
             },
@@ -384,18 +385,21 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
           return shapeCommitResultForTransport(
             {
               // mt#3205 (Gap 2): `success` must not read as a pass when the
-              // push is genuinely unconfirmed — `git.push`'s adapter already
-              // overrides `success` to track `pushed` (mt#3177); this mirrors
-              // that, but narrower: `pushUnconfirmed` is the specific
-              // ambiguous-outcome flag (push timed out AND the remote-ref
-              // check could not confirm it landed). A definite `pushError`
+              // push was stopped, refused or is genuinely unconfirmed —
+              // `git.push`'s adapter already overrides `success` to track
+              // `pushed` (mt#3177); this mirrors that, but narrower. A
+              // definite `pushError`
               // (rejected, no upstream, etc.) or a legitimate no-op
               // (`nothingToCommit` with nothing to push) intentionally keep
               // `success: true` — those are already distinguishable via the
               // `pushError`/`nothingToCommit` fields and existing callers
               // (see workflow-commands-commit-push-outcome.test.ts) rely on
               // `success: true` alongside a definite `pushError`.
-              success: result.success && !result.pushUnconfirmed,
+              success:
+                result.success &&
+                (result.pushed ||
+                  result.pushError !== undefined ||
+                  (result.nothingToCommit === true && !result.resumedPush)),
               sessionId: resolvedSessionId,
               commitHash: result.commitHash,
               shortHash: result.shortHash,
@@ -430,6 +434,10 @@ export function createSessionCommitCommand(getDeps: LazySessionDeps): CommandDef
               // NO way to tell WHY, defeating the point of returning a
               // structured outcome instead of throwing.
               nothingToCommit: result.nothingToCommit,
+              // mt#3881: what became of the push, and what to do about it.
+              pushState: result.pushState,
+              pushDetail: result.pushDetail,
+              runningPush: result.runningPush,
               pushError: result.pushError,
               pushTimedOut: result.pushTimedOut,
               // mt#3177: on a pushTimedOut outcome, a remote-ref check now runs

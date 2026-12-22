@@ -4,7 +4,12 @@
  * Session operations that accept session parameters.
  */
 
-import { MinskyError, NothingToCommitError, getLoggableErrorSummary } from "../errors/index";
+import {
+  MinskyError,
+  NothingToCommitError,
+  getErrorMessage,
+  getLoggableErrorSummary,
+} from "../errors/index";
 import { log } from "@minsky/shared/logger";
 import { safeShellQuote } from "@minsky/shared/exec";
 import { raceAgainstTimeout } from "@minsky/shared/timeout";
@@ -15,7 +20,11 @@ import { emitSystemEventFromProvider } from "../events/emit-best-effort";
 import type { PersistenceProvider } from "../persistence/types";
 import type { TokenProvider } from "../auth/token-provider";
 import type { GitServiceInterface } from "../git/types";
-import type { PushWithConfirmationResult } from "../git/push-operations";
+import {
+  redactPushCredentials,
+  type PushWithConfirmationConfig,
+  type PushWithConfirmationResult,
+} from "../git/push-operations";
 import { checkFreshnessCas, cleanupFreshnessMarker } from "./freshness-marker";
 import {
   computeCommitDeletionStats,
@@ -286,10 +295,8 @@ export function isPermissionDeniedPushError(message: string | undefined): boolea
  *
  * Deliberately conservative: the retry fires ONLY when (a) the ORIGINAL
  * attempt used the app-token path, (b) it did not merely time out
- * (`pushOutcome.pushTimedOut` — an ambiguous outcome mt#3177 already
- * verifies against the remote directly; retrying blind on top of that would
- * risk a redundant concurrent push against a possibly-still-running
- * background attempt), and (c) the failure text matches the permission-
+ * (`pushOutcome.pushTimedOut` — mt#3177 already asks the remote what became
+ * of it, and a second attempt would run the local tests again), and (c) the failure text matches the permission-
  * denied signature — an unrelated push failure (rejected non-fast-forward,
  * network error) is surfaced as-is rather than masked by a same-content
  * keychain retry.
@@ -297,7 +304,7 @@ export function isPermissionDeniedPushError(message: string | undefined): boolea
 export async function pushSessionCommitWithFallback(
   tokenProvider: Pick<TokenProvider, "isServiceAccountConfigured" | "getToken"> | undefined,
   pushParams: { repo: string; branch?: string },
-  config: { pushTimeoutMs: number; session?: string },
+  config: { pushTimeoutMs: number; session?: string; callSignal?: AbortSignal },
   deps: {
     pushFromParamsWithConfirmation: (
       params: {
@@ -307,7 +314,7 @@ export async function pushSessionCommitWithFallback(
         debug?: boolean;
         authToken?: string;
       },
-      config?: { pushTimeoutMs?: number; verifyTimeoutMs?: number; branch?: string }
+      config?: PushWithConfirmationConfig
     ) => Promise<PushWithConfirmationResult>;
     warn?: (message: string, context?: Record<string, unknown>) => void;
   }
@@ -316,10 +323,15 @@ export async function pushSessionCommitWithFallback(
 > {
   const warn = deps.warn ?? log.warn;
   const pushCredential = await resolvePushCredential(tokenProvider, { session: config.session });
+  const pushConfig: PushWithConfirmationConfig = {
+    pushTimeoutMs: config.pushTimeoutMs,
+    branch: pushParams.branch,
+    ...(config.callSignal ? { callSignal: config.callSignal } : {}),
+  };
 
   const pushOutcome = await deps.pushFromParamsWithConfirmation(
     { repo: pushParams.repo, authToken: pushCredential.authToken },
-    { pushTimeoutMs: config.pushTimeoutMs, branch: pushParams.branch }
+    pushConfig
   );
 
   const appTokenWasDenied =
@@ -371,7 +383,7 @@ export async function pushSessionCommitWithFallback(
 
   const retryOutcome = await deps.pushFromParamsWithConfirmation(
     { repo: pushParams.repo },
-    { pushTimeoutMs: config.pushTimeoutMs, branch: pushParams.branch }
+    pushConfig
   );
 
   return {
@@ -502,12 +514,20 @@ export interface SessionCommitResult {
    */
   pushError?: string;
   /**
-   * mt#3049: set (with `pushed: false`, no `pushError`) when the push phase
-   * exceeded `DEFAULT_PUSH_PHASE_TIMEOUT_MS` (or an injected override)
-   * rather than failing outright — distinguishes "push is still running in
-   * the background, outcome unknown" from "push actively failed."
+   * mt#3049: set when the push phase exceeded `DEFAULT_PUSH_PHASE_TIMEOUT_MS`
+   * (or an injected override) rather than failing outright. The push has then
+   * been stopped (mt#3881); `pushState` says what became of it.
    */
   pushTimedOut?: boolean;
+  /**
+   * mt#3881: `landed`, `failed`, `in-flight` or `unknown` — see `PushState`.
+   * Absent only when there is no remote to push to.
+   */
+  pushState?: PushWithConfirmationResult["pushState"];
+  /** mt#3881: what that means for the caller, unless the push landed. */
+  pushDetail?: string;
+  /** mt#3881: the push that this one was refused for. */
+  runningPush?: PushWithConfirmationResult["runningPush"];
   /**
    * mt#3177: set (with `pushed: true`) when the push phase timed out but a
    * follow-up remote-ref check (`git ls-remote`, see `verifyRemoteRefAdvanced`
@@ -518,11 +538,10 @@ export interface SessionCommitResult {
    */
   pushConfirmedVia?: "remote-check";
   /**
-   * mt#3177: set (with `pushed: false`) when the push phase timed out AND a
-   * follow-up remote-ref check did NOT confirm the push landed (either the
-   * remote genuinely has not advanced, or the verification check itself was
-   * inconclusive — network failure, no matching ref, or its own timeout).
-   * This is the explicit "we do not know" state: unlike a bare
+   * mt#3177: set (with `pushed: false`) when the push phase timed out AND
+   * nobody could tell whether the push landed: the remote could not be asked,
+   * or the push could not be stopped. (A remote that does not have the commit
+   * is an answer: `pushState: "failed"`, mt#3881.) This is the explicit "we do not know" state: unlike a bare
    * `pushTimedOut: true`, which a careless caller could still misread
    * against a `pushed: false` it never inspects, `pushUnconfirmed: true` is
    * the field intended to be checked directly — no consumer should read it
@@ -549,6 +568,25 @@ export interface SessionCommitResult {
   resumedPush?: boolean;
 }
 
+/** The part of a commit result that a push outcome decides. Only fields that are set. */
+function pushReport(
+  outcome: Awaited<ReturnType<typeof pushSessionCommitWithFallback>>
+): Pick<SessionCommitResult, "pushed"> & Partial<SessionCommitResult> {
+  const { pushDetail, runningPush, pushError, pushConfirmedVia, appTokenPushError } = outcome;
+  return {
+    pushed: outcome.pushed,
+    pushState: outcome.pushState,
+    ...(pushDetail !== undefined ? { pushDetail } : {}),
+    ...(runningPush !== undefined ? { runningPush } : {}),
+    ...(pushError !== undefined ? { pushError } : {}),
+    ...(outcome.pushTimedOut ? { pushTimedOut: true } : {}),
+    ...(outcome.pushUnconfirmed ? { pushUnconfirmed: true } : {}),
+    ...(pushConfirmedVia !== undefined ? { pushConfirmedVia } : {}),
+    ...(appTokenPushError !== undefined ? { appTokenPushError } : {}),
+    credentialPath: outcome.credentialPath,
+  };
+}
+
 /**
  * Session commit command - commits and pushes changes within a specific session
  *
@@ -566,6 +604,8 @@ export async function sessionCommit(
     commitTimeoutMs?: number;
     /** mt#3049: internal override for tests — see DEFAULT_PUSH_PHASE_TIMEOUT_MS. */
     pushTimeoutMs?: number;
+    /** mt#3881: fires when the caller gives up. A running push is stopped, a later one not started. */
+    callSignal?: AbortSignal;
     /**
      * mt#3021 SC3: justification required to push a commit whose staged
      * delta trips the mass-deletion sanity gate (see
@@ -653,17 +693,18 @@ export async function sessionCommit(
       // call on an otherwise-clean tree should complete the pending push
       // instead of silently reporting "nothing to commit" forever.
       if (!params.noFiles) {
-        const resumed = await tryResumePendingPush(workdir, {
+        const pending = await tryResumePendingPush(workdir, {
           session: params.session,
           tokenProvider,
           pushTimeoutMs: params.pushTimeoutMs ?? DEFAULT_PUSH_PHASE_TIMEOUT_MS,
+          callSignal: params.callSignal,
         });
-        if (resumed) {
+        if ("resumed" in pending) {
           log.debug("Resumed a pending push on an otherwise-clean tree", {
             session: params.session,
-            pushed: resumed.pushed,
+            pushed: pending.resumed.pushed,
           });
-          return resumed;
+          return pending.resumed;
         }
         log.debug("Nothing to commit in session (clean working tree)", { session: params.session });
         return {
@@ -672,6 +713,7 @@ export async function sessionCommit(
           commitHash: null,
           message: "Nothing to commit, working tree clean",
           pushed: false,
+          ...pending.lastCommit,
         };
       }
       log.debug("Creating empty commit (noFiles=true, clean tree) for webhook wake", {
@@ -1113,57 +1155,29 @@ export async function sessionCommit(
       // `pushConfirmedVia:"remote-check"` instead of the previous ambiguous
       // `pushed:false, pushTimedOut:true` shape; when it cannot confirm
       // either way, it reports the new explicit `pushUnconfirmed:true` state
-      // that no consumer can mistake for success. Same non-cancellation
-      // caveat as the commit phase (review R1, see
-      // SessionCommitPhaseTimeoutError's doc comment for the full
-      // explanation): on a still-inconclusive outcome, the underlying `git
-      // push` is NOT killed — it may still complete in the background after
-      // this function returns. A caller that retries immediately (including
-      // this file's own `tryResumePendingPush` on a later call) could in
-      // principle race a still-running abandoned push; the CAS check above
-      // and git's own atomicity around ref updates bound the damage (worst
-      // case: a harmless redundant push of the same content), but this is
-      // not a fully closed race. True cancellation would need `Bun.spawn` +
-      // an `AbortSignal` threaded through the push call.
+      // that no consumer can mistake for success.
+      //
+      // mt#3881: unlike the commit phase, a push that times out, or whose caller
+      // gives up, is stopped together with its pre-push tests, and a second push
+      // of the branch is refused while one is running.
       const pushTimeoutMs = params.pushTimeoutMs ?? DEFAULT_PUSH_PHASE_TIMEOUT_MS;
       const pushOutcome = await pushSessionCommitWithFallback(
         tokenProvider,
         { repo: workdir, branch: metadata.branch },
-        { pushTimeoutMs, session: params.session },
+        { pushTimeoutMs, session: params.session, callSignal: params.callSignal },
         { pushFromParamsWithConfirmation }
       );
-      const pushCredential = { credentialPath: pushOutcome.credentialPath };
-      const pushed = pushOutcome.pushed;
 
-      if (!pushed) {
+      if (!pushOutcome.pushed) {
         log.warn(
           "[session.commit] commit succeeded but push did not — returning structured partial outcome (mt#3049/mt#3177)",
           {
             session: params.session,
             commitHash: commitResult.commitHash,
-            pushTimedOut: pushOutcome.pushTimedOut,
-            pushError: pushOutcome.pushError,
-            pushUnconfirmed: pushOutcome.pushUnconfirmed,
+            ...pushReport(pushOutcome),
           }
         );
-        return {
-          success: true,
-          commitHash: commitResult.commitHash,
-          ...metadata,
-          message: reportedMessage,
-          pushed: false,
-          ...(stashRestore ? { stashRestore } : {}),
-          ...(pushOutcome.pushError !== undefined ? { pushError: pushOutcome.pushError } : {}),
-          ...(pushOutcome.pushTimedOut ? { pushTimedOut: true } : {}),
-          ...(pushOutcome.pushUnconfirmed ? { pushUnconfirmed: true } : {}),
-          ...(pushOutcome.appTokenPushError !== undefined
-            ? { appTokenPushError: pushOutcome.appTokenPushError }
-            : {}),
-          credentialPath: pushCredential.credentialPath,
-        };
-      }
-
-      if (pushOutcome.pushConfirmedVia) {
+      } else if (pushOutcome.pushConfirmedVia) {
         log.debug(
           "[session.commit] push timed out but remote-ref check confirmed it landed (mt#3177)",
           {
@@ -1179,14 +1193,8 @@ export async function sessionCommit(
         commitHash: commitResult.commitHash,
         ...metadata,
         message: reportedMessage,
-        pushed: true,
         ...(stashRestore ? { stashRestore } : {}),
-        ...(pushOutcome.pushTimedOut ? { pushTimedOut: true } : {}),
-        ...(pushOutcome.pushConfirmedVia ? { pushConfirmedVia: pushOutcome.pushConfirmedVia } : {}),
-        ...(pushOutcome.appTokenPushError !== undefined
-          ? { appTokenPushError: pushOutcome.appTokenPushError }
-          : {}),
-        credentialPath: pushCredential.credentialPath,
+        ...pushReport(pushOutcome),
       };
     } catch (error) {
       log.debug("Session commit failed", {
@@ -1357,6 +1365,21 @@ async function collectCommitMetadata(
   };
 }
 
+type PendingPush =
+  | { resumed: SessionCommitResult }
+  | { lastCommit: Pick<SessionCommitResult, "pushState" | "pushDetail"> };
+
+const NOTHING_KNOWN: PendingPush = { lastCommit: {} };
+
+function pushNotKnown(reason: string): PendingPush {
+  return {
+    lastCommit: {
+      pushState: "unknown",
+      pushDetail: `No push was started. Whether the last commit is on the remote is not known (${reason}).`,
+    },
+  };
+}
+
 /**
  * mt#3049 resumable-push path: on an otherwise-clean tree, check whether the
  * LOCAL branch already carries a commit that never reached `origin` — the
@@ -1367,13 +1390,15 @@ async function collectCommitMetadata(
  * unconditional "nothing to commit" no-op that never even looked at the
  * remote.
  *
- * Fails OPEN (returns `undefined`, meaning "fall back to the legacy no-op")
- * on any ambiguity: no `origin` remote configured, a failed fetch, an
- * undeterminable branch/HEAD, or HEAD already matching `origin/<branch>`
- * (genuinely nothing pending). This must never turn a routine "nothing to
- * commit" call into an unexpected push attempt when there is nothing to
- * resume — the existing `session-commit-no-files.test.ts` "noFiles=false on
- * clean tree" test (a repo with NO remote at all) pins this fallback.
+ * Fails OPEN (starts no push) on any ambiguity: no `origin` remote
+ * configured, a failed fetch, an undeterminable branch/HEAD, or HEAD already
+ * matching `origin/<branch>` (genuinely nothing pending). This must never turn
+ * a routine "nothing to commit" call into an unexpected push attempt when there
+ * is nothing to resume — the existing `session-commit-no-files.test.ts`
+ * "noFiles=false on clean tree" test (a repo with NO remote at all) pins this
+ * fallback. `lastCommit` then says what is known about the commit that is there
+ * already (mt#3881): after a call that was aborted, this is where its caller
+ * learns whether the push had landed.
  */
 async function tryResumePendingPush(
   workdir: string,
@@ -1381,8 +1406,9 @@ async function tryResumePendingPush(
     session: string;
     tokenProvider?: TokenProvider;
     pushTimeoutMs: number;
+    callSignal?: AbortSignal;
   }
-): Promise<SessionCommitResult | undefined> {
+): Promise<PendingPush> {
   const { createGitService, pushFromParamsWithConfirmation } = await import("../git");
   const gitService = createGitService();
 
@@ -1390,9 +1416,9 @@ async function tryResumePendingPush(
   try {
     branch = await gitService.getCurrentBranch(workdir);
   } catch {
-    return undefined;
+    return NOTHING_KNOWN;
   }
-  if (!branch) return undefined;
+  if (!branch) return NOTHING_KNOWN;
 
   try {
     const remotesOut = await gitService.execInRepository(workdir, "git remote");
@@ -1403,26 +1429,26 @@ async function tryResumePendingPush(
     if (!remotes.includes("origin")) {
       // No remote configured at all — the legacy "nothing to commit" no-op
       // is correct as-is (nothing CAN be pushed).
-      return undefined;
+      return NOTHING_KNOWN;
     }
   } catch {
-    return undefined;
+    return NOTHING_KNOWN;
   }
 
   try {
     await gitService.execInRepository(workdir, "git fetch origin --prune --no-tags --quiet");
-  } catch {
+  } catch (error) {
     // Fetch failure is ambiguous (network, auth, transient) — fail open
     // rather than risk a false "nothing pending" verdict or an unwanted push
     // attempt against a stale view of origin.
-    return undefined;
+    return pushNotKnown(`git fetch failed: ${redactPushCredentials(getErrorMessage(error))}`);
   }
 
   let headSha: string;
   try {
     headSha = (await gitService.execInRepository(workdir, "git rev-parse HEAD")).trim();
   } catch {
-    return undefined;
+    return NOTHING_KNOWN;
   }
 
   let remoteSha: string | null = null;
@@ -1445,7 +1471,7 @@ async function tryResumePendingPush(
 
   if (remoteSha === headSha) {
     // Local and remote already agree — genuinely nothing to resume.
-    return undefined;
+    return { lastCommit: { pushState: "landed" } };
   }
 
   log.debug("[session.commit] resumable-push: local HEAD is ahead of origin on a clean tree", {
@@ -1462,15 +1488,13 @@ async function tryResumePendingPush(
   const pushOutcome = await pushSessionCommitWithFallback(
     deps.tokenProvider,
     { repo: workdir, branch },
-    { pushTimeoutMs: deps.pushTimeoutMs, session: deps.session },
+    { pushTimeoutMs: deps.pushTimeoutMs, session: deps.session, callSignal: deps.callSignal },
     { pushFromParamsWithConfirmation }
   );
-  const pushCredential = { credentialPath: pushOutcome.credentialPath };
-  const pushed = pushOutcome.pushed;
 
   const metadata = await collectCommitMetadata(gitService, workdir);
 
-  return {
+  const resumed: SessionCommitResult = {
     success: true,
     nothingToCommit: true,
     resumedPush: true,
@@ -1484,17 +1508,10 @@ async function tryResumePendingPush(
     // metadata collection somehow failed to read it.
     commitHash: metadata.shortHash ?? headSha,
     ...metadata,
-    message: pushed
+    message: pushOutcome.pushed
       ? "Nothing new to commit; completed a previously pending push"
       : "Nothing new to commit; a previously pending push is still outstanding",
-    pushed,
-    ...(pushOutcome.pushError !== undefined ? { pushError: pushOutcome.pushError } : {}),
-    ...(pushOutcome.pushTimedOut ? { pushTimedOut: true } : {}),
-    ...(pushOutcome.pushConfirmedVia ? { pushConfirmedVia: pushOutcome.pushConfirmedVia } : {}),
-    ...(pushOutcome.pushUnconfirmed ? { pushUnconfirmed: true } : {}),
-    ...(pushOutcome.appTokenPushError !== undefined
-      ? { appTokenPushError: pushOutcome.appTokenPushError }
-      : {}),
-    credentialPath: pushCredential.credentialPath,
+    ...pushReport(pushOutcome),
   };
+  return { resumed };
 }

@@ -218,6 +218,8 @@ export async function sessionPrImpl(
   options?: {
     interface?: "cli" | "mcp";
     workingDirectory?: string;
+    /** Fires when the caller gives up; the update's push is then stopped (mt#3881). */
+    callSignal?: AbortSignal;
   }
 ): Promise<{
   prBranch: string;
@@ -383,6 +385,7 @@ export async function sessionPrImpl(
       sessionDB: deps.sessionDB,
       gitService: deps.gitService,
       getCurrentSession: async () => undefined,
+      callSignal: options?.callSignal,
     });
     log.cli("✅ Session updated successfully");
   } catch (error) {

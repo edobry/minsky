@@ -429,6 +429,7 @@ export async function executeSessionPrCreate(
       {
         interface: interfaceType,
         workingDirectory,
+        callSignal: context.callSignal,
       }
     );
 

@@ -1,0 +1,238 @@
+/* eslint-disable custom/no-real-fs-in-tests -- integration: real git, hook and process behavior */
+/**
+ * What a push leaves behind, against a real git, a real `pre-push` hook and a bare repository in a
+ * temp directory (mt#3881). The recorded pids are what the assertions check, so they see the
+ * processes themselves and not a report about them.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync, spawn } from "child_process";
+import { readFileSync, rmSync, writeFileSync } from "fs";
+import { join } from "path";
+import {
+  pushFromParamsWithConfirmation,
+  type PushWithConfirmationConfig,
+  type PushWithConfirmationResult,
+} from "../git";
+import {
+  BRANCH,
+  git,
+  hookRunning,
+  isAlive,
+  letHooksGo,
+  makePushFixture,
+  markers,
+  pidsIn,
+  remoteHead,
+  removePushFixtures,
+  survivors,
+  until,
+  type PushFixture,
+} from "./test-utils/push-fixture";
+
+const FAR_LIMIT_MS = 60_000;
+
+afterEach(removePushFixtures);
+
+/** A push in a process of its own, begun at `startAtMs`. It prints its result as one line of JSON. */
+function pushInOtherProcess(fixture: PushFixture, startAtMs = 0) {
+  const script = `
+    import "reflect-metadata";
+    const { pushFromParamsWithConfirmation } = await import("${import.meta.dir}/../git");
+    await Bun.sleep(Math.max(0, ${startAtMs} - Date.now()));
+    const result = await pushFromParamsWithConfirmation({ repo: "${fixture.work}" });
+    console.log("RESULT " + JSON.stringify(result));
+    process.exit(0);
+  `;
+  const child = spawn("bun", ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+  const result = new Promise<PushWithConfirmationResult | null>((resolve) => {
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+    child.once("close", () => {
+      const line = output.split("\n").find((candidate) => candidate.startsWith("RESULT "));
+      resolve(line ? (JSON.parse(line.slice(7)) as PushWithConfirmationResult) : null);
+    });
+  });
+  return { child, result };
+}
+
+const push = (fixture: PushFixture, config: PushWithConfirmationConfig = {}) =>
+  pushFromParamsWithConfirmation(
+    { repo: fixture.work },
+    { pushTimeoutMs: FAR_LIMIT_MS, ...config }
+  );
+
+describe("a push that is stopped", () => {
+  test("at its limit, leaves no process behind and says that it failed", async () => {
+    const fixture = await makePushFixture();
+
+    const result = await push(fixture, { pushTimeoutMs: 4_000 });
+
+    expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
+    expect(survivors(fixture)).toEqual([]);
+    expect(result).toMatchObject({ pushed: false, pushState: "failed", pushTimedOut: true });
+    expect(result.pushUnconfirmed).toBeUndefined();
+    expect(remoteHead(fixture)).toBeNull();
+    expect(markers(fixture)).toEqual([]);
+  }, 40_000);
+
+  test("because its caller is gone, leaves no process behind, and the next push goes through", async () => {
+    const fixture = await makePushFixture();
+    const caller = new AbortController();
+    const first = push(fixture, { callSignal: caller.signal });
+    await hookRunning(fixture);
+
+    caller.abort();
+    const result = await first;
+
+    expect(survivors(fixture)).toEqual([]);
+    expect(result).toMatchObject({ pushed: false, pushState: "failed" });
+    expect(result.pushTimedOut).toBeUndefined();
+
+    letHooksGo(fixture);
+    expect(await push(fixture)).toMatchObject({ pushed: true, pushState: "landed" });
+    expect(pidsIn(fixture.hookRuns)).toHaveLength(2);
+  }, 40_000);
+
+  test("does not start at all when its caller is gone already", async () => {
+    const fixture = await makePushFixture();
+    const result = await push(fixture, { callSignal: AbortSignal.abort() });
+    expect(result).toMatchObject({ pushed: false, pushState: "failed" });
+    expect(pidsIn(fixture.hookRuns)).toEqual([]);
+  }, 40_000);
+
+  test("after the commit arrived, says that it landed", async () => {
+    const fixture = await makePushFixture();
+    letHooksGo(fixture);
+    // The remote has moved its branch when this hook runs, and git still waits for it.
+    const arrived = join(fixture.root, "arrived");
+    const hook = join(fixture.remote, "hooks", "post-receive");
+    writeFileSync(hook, `#!/bin/sh\necho $$ > '${arrived}'\nsleep 30\n`, { mode: 0o755 });
+    const caller = new AbortController();
+
+    const running = push(fixture, { callSignal: caller.signal });
+    await until("the commit has arrived", () => pidsIn(arrived).length === 1);
+    caller.abort();
+
+    expect(await running).toMatchObject({
+      pushed: true,
+      pushState: "landed",
+      pushConfirmedVia: "remote-check",
+    });
+    expect(pidsIn(arrived).filter(isAlive)).toEqual([]);
+  }, 40_000);
+});
+
+describe("a second push of the same branch", () => {
+  test("is refused and told which push is running", async () => {
+    const fixture = await makePushFixture();
+    const pushedCommit = git(fixture.work, "rev-parse", "HEAD");
+    const first = push(fixture);
+    await hookRunning(fixture);
+    git(fixture.work, "commit", "--allow-empty", "-m", "second", "--no-verify");
+
+    const second = await push(fixture);
+
+    expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
+    expect(second).toMatchObject({
+      pushed: false,
+      pushState: "in-flight",
+      runningPush: {
+        branch: BRANCH,
+        remote: "origin",
+        commit: pushedCommit,
+        ownerPid: process.pid,
+      },
+    });
+    expect(second.pushDetail).toContain(`a push of ${BRANCH} is already running`);
+    expect(second.pushDetail).toContain(`process ${second.runningPush?.command?.pid}`);
+
+    letHooksGo(fixture);
+    expect(await first).toMatchObject({ pushed: true, pushState: "landed" });
+    expect(remoteHead(fixture)).toBe(pushedCommit);
+    expect(await push(fixture)).toMatchObject({ pushed: true, pushState: "landed" });
+    expect(remoteHead(fixture)).toBe(git(fixture.work, "rev-parse", "HEAD"));
+  }, 40_000);
+
+  test("does not block a push of another branch", async () => {
+    const fixture = await makePushFixture();
+    const first = push(fixture);
+    await hookRunning(fixture);
+    git(fixture.work, "checkout", "-b", "task/y");
+
+    const second = push(fixture);
+    await hookRunning(fixture, 2);
+
+    letHooksGo(fixture);
+    expect((await first).pushed).toBe(true);
+    expect((await second).pushed).toBe(true);
+  }, 40_000);
+
+  test("of several that start at the same instant, exactly one runs", async () => {
+    const fixture = await makePushFixture();
+    const startAtMs = Date.now() + 2_500;
+    const others = [startAtMs, startAtMs].map((at) => pushInOtherProcess(fixture, at));
+    await Bun.sleep(startAtMs - Date.now());
+    const own = [push(fixture), push(fixture), push(fixture)];
+    await hookRunning(fixture);
+    // Every other one ends by itself, because it is refused.
+    const all = [...own, ...others.map((other) => other.result)];
+    let refused = 0;
+    for (const one of all) void one.then((result) => (refused += result?.pushed === false ? 1 : 0));
+    await until("four pushes were refused", () => refused === 4, 20_000);
+
+    expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
+    letHooksGo(fixture);
+    const states = (await Promise.all(all)).map((result) => result?.pushState).sort();
+    expect(states).toEqual(["in-flight", "in-flight", "in-flight", "in-flight", "landed"]);
+  }, 40_000);
+});
+
+describe("the marker of a process that was killed", () => {
+  test("still names its push while that runs, and is gone with it", async () => {
+    const fixture = await makePushFixture();
+    const other = pushInOtherProcess(fixture);
+    await hookRunning(fixture);
+
+    other.child.kill("SIGKILL");
+    expect(await other.result).toBeNull();
+    const refused = await push(fixture);
+
+    expect(refused).toMatchObject({ pushState: "in-flight" });
+    expect(refused.runningPush?.ownerPid).toBe(other.child.pid ?? 0);
+    expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
+
+    letHooksGo(fixture);
+    await until("the orphaned push ends", () => {
+      const pid = refused.runningPush?.command?.pid;
+      return pid !== undefined && !isAlive(pid);
+    });
+    expect(await push(fixture)).toMatchObject({ pushed: true, pushState: "landed" });
+    expect(markers(fixture)).toEqual([]);
+  }, 40_000);
+
+  test("is replaced by exactly one of several pushes when nothing runs any more", async () => {
+    const fixture = await makePushFixture();
+    const first = push(fixture);
+    await hookRunning(fixture);
+    const [marker] = markers(fixture);
+    if (!marker) throw new Error("the running push left no marker");
+    const content = JSON.parse(readFileSync(marker, "utf8")) as Record<string, unknown>;
+    letHooksGo(fixture);
+    await first;
+    rmSync(fixture.letGo);
+    // A process that has ended for certain.
+    const ended = execFileSync("sh", ["-c", "echo $$"]).toString().trim();
+    writeFileSync(
+      marker,
+      JSON.stringify({ ...content, token: "left-over", ownerPid: Number(ended) })
+    );
+
+    const pushes = [push(fixture), push(fixture), push(fixture)];
+    await hookRunning(fixture, 2);
+    letHooksGo(fixture);
+
+    const states = (await Promise.all(pushes)).map((result) => result.pushState).sort();
+    expect(states).toEqual(["in-flight", "in-flight", "landed"]);
+    expect(pidsIn(fixture.hookRuns)).toHaveLength(2);
+  }, 40_000);
+});
