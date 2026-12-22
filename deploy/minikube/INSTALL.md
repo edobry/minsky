@@ -38,6 +38,12 @@ name of the cluster, `local-minsky`. Your own Minikube and kubectl settings are 
 changed. It refuses a cluster, volume or network of that name that it did not create, a port in
 use, and a Docker with too little free memory.
 
+`remove` deletes only the names that these commands write, and only when the folder has their
+record, `install.json`. Other files in it stay. An installation that stopped before its cluster
+existed has no record yet. Repeat `install`, or look into the folder and delete it yourself. No
+command accepts your home folder, or one that
+contains it, as the private folder.
+
 - `clients/<login>` holds the certificate, key and password of each login. Only you can read
   these files. The menu bar app refuses them otherwise.
 - `keys` holds the authority that signed them. They are valid for ten years, because nobody

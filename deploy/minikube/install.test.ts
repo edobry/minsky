@@ -1,5 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { AFTER_DOCKER, LOGINS, bytes, imageName, installSteps, secretKeys } from "./install-steps";
+import {
+  AFTER_DOCKER,
+  BACKUPS,
+  LOGINS,
+  OWN_NAMES,
+  bytes,
+  imageName,
+  installSteps,
+  paths,
+  secretKeys,
+} from "./install-steps";
 import { main, parse } from "./install";
 import { jobRemovalSteps, jobSteps, plist, type Describe } from "./jobs";
 import type { Mac } from "./mac";
@@ -71,6 +81,8 @@ const EMPTY: [string, Answer][] = [
   ["volume ls", ""],
   ["network ls", ""],
   ["docker ps", ""],
+  // The private folder is not there yet.
+  ["ls -A", ""],
 ];
 const CLUSTER: [string, Answer][] = [
   ["container ls", PROFILE],
@@ -102,7 +114,7 @@ describe("command line", () => {
 describe("preview", () => {
   /** What a preview may call. Anything else has to be looked at before it is added. */
   const LOOKING =
-    /^(docker (info|stats|ps|exec \S+ (crictl inspecti|sh -c if))|docker \w+ (inspect|ls)|lsof|ls|launchctl print|shasum|kubectl \S+ \S+ (\S+ )?(get|exec))/;
+    /^(sh -c if \[ -e "\$0" \]; then ls -A "\$0"; fi|docker (info|stats|ps|exec \S+ (crictl inspecti|sh -c if))|docker \w+ (inspect|ls)|lsof|ls|launchctl print|shasum|kubectl \S+ \S+ (\S+ )?(get|exec))/;
 
   test.each([
     ["install", "Nothing was changed."],
@@ -283,6 +295,25 @@ describe("files for the programs on this Mac", () => {
     const modes = acts.map(({ command }) => command).filter((c) => c.startsWith("chmod 600"));
     expect(modes).toContain(`chmod 600 ${folder}/ca.crt ${folder}/tls.crt ${folder}/tls.key`);
     expect(modes).toHaveLength(LOGINS.length + 1);
+  });
+});
+
+describe("the private folder", () => {
+  test("is never the user's home folder or one that contains it", () => {
+    const home = "/Users/somebody";
+    for (const command of [["remove"], ["install"], ["database", "--from", "old-db"]])
+      for (const folder of [home, `${home}/`, `${home}/a/..`, "/Users", "/"])
+        expect(() => parse([...command, "--home", folder], home)).toThrow("holds your own files");
+    expect(parse(["remove", "--home", `${home}/cluster`], home).settings.home).toEndWith("cluster");
+  });
+
+  test("every name this command writes into it is on the list", () => {
+    const { client, ...place } = paths(HOME);
+    const written = [...Object.values(place), client("minsky_cli")].map(
+      (path) => path.slice(HOME.length + 1).split("/")[0]
+    );
+    for (const name of written) expect([...OWN_NAMES, ...BACKUPS]).toContain(name);
+    expect(OWN_NAMES.at(-1)).toBe("install.json");
   });
 });
 

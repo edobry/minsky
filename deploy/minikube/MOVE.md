@@ -49,8 +49,10 @@ bun install.ts install --reviewer-secrets "$M-secrets" --execute \
 bun install.ts sign-in --execute
 ```
 
-If step 5 fails, `bun install.ts remove --execute` takes everything away again. The live services
-do not notice either.
+If step 5 fails, repeat the command. It goes on where it stopped. To give up instead,
+`bun install.ts remove --execute` takes everything away again, once the cluster existed. Before that
+there is only the folder `$M` with keys that nothing uses. Look into it and delete it yourself. The
+live services do not notice either.
 
 After step 6b the supervisor puts Eugene's token into the cluster and deletes the folder with the
 secrets. Check: the first command prints "patched".
