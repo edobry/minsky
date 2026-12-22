@@ -99,27 +99,15 @@ SQL
 }
 
 stop_service() {
-  local outcome=container code
-  if [[ "$1" == "$js" && "$service" == mcp ]]; then
-    # Probe PID 1 first. If the legacy shell doesn't forward TERM within
-    # Docker's usual 10s grace period, report it and check the child separately.
-    docker kill --signal TERM "$app"
-    timeout 10 docker wait "$app" || {
-      code=$?
-      [[ "$code" == 124 ]] || return "$code"
-      outcome=child-only
-      docker exec "$app" sh -ec '
-        test "$(cat /proc/1/comm)" = sh
-        set -- $(cat /proc/1/task/1/children)
-        test "$#" = 1
-        kill -TERM "$1"'
-    }
-  else
-    # Allow Reviewer's 280s drain budget. A Docker SIGKILL produces 137, never 0.
-    docker stop --signal TERM --timeout 300 "$app"
-  fi
+  # Every start is stopped by TERM to the container, with no child intervention.
+  # The default JS MCP server gets Docker's usual 10s window. Native MCP and
+  # Reviewer keep the 300s allowance for Reviewer's 280s drain budget.
+  local grace=300
+  if [[ "$1" == "$js" && "$service" == mcp ]]; then grace=10; fi
+  docker stop --signal TERM --timeout "$grace" "$app"
+  # A Docker SIGKILL after the grace period produces 137, never 0.
   [[ $(timeout 10 docker wait "$app") == 0 ]]
-  echo "$service $2 SIGTERM target=$outcome exit=0"
+  echo "$service $2 SIGTERM target=container exit=0"
 }
 
 # Use the same monotonic Linux host clock at both ends. Runner and container

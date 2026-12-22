@@ -472,13 +472,26 @@ one `bun test` process (~130s wall-clock for ~655 files, as measured).
 `src/hooks/pre-commit.ts` are unchanged and still use the sequential path.
 
 **CI assigns files deterministically.** Both jobs use eight workers on four cores to
-overlap waits for timers and subprocesses. CI uses round-robin assignment over the sorted
-file list without restoring prior timings. Adding, removing or renaming a test can change
-which files share a process.
+overlap waits for timers and subprocesses. The `--ci-shards` flag uses a fixed table in
+`scripts/ci/test-shard-weights.json` and leaves the local duration cache untouched.
+The runner assigns the longest files first to the least loaded worker, then distributes
+the rest round-robin in sorted order. Test discovery decides which files run. An obsolete
+weight cannot add a file, and a new test needs no entry.
 
-To reproduce that grouping locally, move `scripts/test-duration-cache.json` aside if it
-exists and run `TEST_SHARD_COUNT=8 bun run test:sharded`. For the second time zone, also
-set `TZ=Pacific/Kiritimati`. That job runs `bun run test:hooks` alongside the main suite.
+To refresh the table, use a clean checkout and set aside the original
+`scripts/test-duration-cache.json` if it exists. Take three successful runs of
+`TEST_SHARD_COUNT=8 bun run test:sharded` at the same revision. Start **each** run
+with no cache file. Move each fresh output to its own sample file before starting
+the next run. Discard any failed run's output. Restore the original cache when done,
+even if sampling stops early.
+
+Keep only files present in all three samples with at least one second in each.
+Use the median milliseconds for each. Missing JUnit measurements can otherwise carry
+over from a previous run. Compare the slowest worker in both time zones before
+committing a new snapshot. Timing drift affects balance, never test selection.
+
+To reproduce the CI grouping, run `TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards`.
+For the second time zone, also set `TZ=Pacific/Kiritimati`. That job runs `bun run test:hooks` alongside the main suite.
 The regular hook suite runs alongside `bun run test:components` in separate processes
 so only the component suite loads the DOM preload. Both jobs wait for both processes and
 fail if either exits unsuccessfully.
@@ -507,8 +520,10 @@ runner logs the shard count and per-shard timing on every invocation.
 - **Shard-splitting:** greedy LPT (longest-processing-time-first) bin-packing by historical
   per-file duration, round-robin fallback for files with no timing history yet (cold start).
 - **Duration cache:** `scripts/test-duration-cache.json` (gitignored, local/machine-specific)
-  — a flat `{ file: durationMs }` map self-updated from each run's own per-shard
-  `--reporter=junit` output. Delete it any time to reset to cold-start round-robin.
+  — a flat `{ file: durationMs }` map. Local runs merge fresh per-shard JUnit timings
+  into it and retain earlier entries for files without a new measurement.
+  `--ci-shards` still produces JUnit reports for scope checks and leaves the local
+  cache untouched. Remove the local cache to reset local grouping to round-robin.
   Corrupt or unreadable, it is silently ignored (falls back to round-robin), never a
   hard failure.
 - **Aggregation contract:** preserves this doc's fail-closed discipline per shard
