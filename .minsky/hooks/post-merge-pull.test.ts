@@ -82,19 +82,27 @@ const UPDATE_COMMAND = "git pull --ff-only origin main";
 const STOPPED = "git did not finish in time and was stopped";
 
 /** Says that the checkout is behind, and names the command that updates it. */
-function expectReportedBehind(message: string, cwd: string) {
+function expectReportedBehind(
+  message: string,
+  cwd: string,
+  command = `\`${UPDATE_COMMAND}\` in ${cwd}`
+) {
   expect(message).toContain("[post-merge-pull] The main checkout was not updated and is behind");
-  expect(message).toContain(`\`${UPDATE_COMMAND}\` in ${cwd}`);
+  expect(message).toContain(command);
 }
 
 /** Says so because of a lock, without calling it stale or suggesting to delete it. */
-function expectReportedLock(message: string, cwd: string, lockFile: string) {
-  expectReportedBehind(message, cwd);
+function expectReportedLock(message: string, cwd: string, lockFile: string, command?: string) {
+  expectReportedBehind(message, cwd, command);
   expect(message).toContain("a git lock blocked the update");
   expect(message).toContain(lockFile);
   expect(message).toContain("do not delete it");
   expect(message).not.toMatch(/stale|\brm\b|remove/i);
 }
+
+/** The command for an overlapping update that stopped halfway. */
+const hookCommand = (cwd: string) =>
+  `\`CLAUDE_PROJECT_DIR=${cwd} ${cwd}/.claude/hooks/post-merge-pull.ts\``;
 
 /** Says that the update's files may be there already, rather than that nothing changed. */
 function expectReportedAhead(message: string) {
@@ -725,9 +733,13 @@ describe("runHook — lock held past the limit", () => {
     expect(checkout.text()).toBe(EDITED_LOCALLY);
     expect(readFileSync(other, "utf8")).toBe(UPSTREAM_CHANGE);
 
-    // The command that the message names finishes the update.
+    // The commands that the message names work even if a second update changed the same line.
+    checkout.publish("other.txt", "SECOND CHANGE");
+    const installed = result.visible.match(/`git merge --ff-only (\w+)`/)?.[1] ?? "";
+    git(checkout.work, "merge", "--ff-only", installed);
     git(checkout.work, ...UPDATE_COMMAND.split(" ").slice(1));
     expect(checkout.upToDate()).toBe(true);
+    expect(readFileSync(other, "utf8")).toBe("SECOND CHANGE");
     expect(checkout.text()).toBe(EDITED_LOCALLY);
     expect(checkout.status()).toBe(UNSTAGED);
     expect(checkout.stashes()).toEqual(stashes);
@@ -742,7 +754,8 @@ describe("runHook — lock held past the limit", () => {
     const result = run(checkout, { before: atStep(step, () => checkout.lock(...locks)) });
     checkout.unlock(...locks);
 
-    expectReportedLock(result.visible, checkout.work, HEAD_LOCK);
+    const { work } = checkout;
+    expectReportedLock(result.visible, work, HEAD_LOCK, hookCommand(work));
     expectReportedAhead(result.visible);
     expect(checkout.head()).toBe(head);
     expect(checkout.text()).toBe(EDITED_AND_UPDATED);
@@ -783,7 +796,7 @@ describe("runHook — lock held past the limit", () => {
       },
     });
 
-    expectReportedBehind(result.visible, checkout.work);
+    expectReportedBehind(result.visible, checkout.work, hookCommand(checkout.work));
     expect(result.visible).toContain(STOPPED);
     expectReportedAhead(result.visible);
     expect(result.elapsedMs).toBeGreaterThan(PULL_LIMIT_MS);

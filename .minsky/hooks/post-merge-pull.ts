@@ -121,11 +121,21 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
 
   /** Files of the update may be in the checkout although the branch did not move. */
   let filesAhead = false;
+  /** The commit they are from, if it is known. */
+  let installed: string | undefined;
+  const readInstalled = (pull: GitResult) => pull.stdout.match(/^Updating \w+\.\.(\w+)$/m)?.[1];
 
   /** Says that the checkout is behind, why, and what to do. */
   const reportBehind = (failed: GitResult | string, overlap: boolean) => {
-    const update =
+    let update =
       `run \`git pull --ff-only origin main\` in ${cwd} ` + "(agents: `mcp__minsky__git_pull`)";
+    // Git would take files that are ahead for local edits, so these come first or instead.
+    if (filesAhead && overlap) {
+      const script = `${cwd}/.claude/hooks/post-merge-pull.ts`;
+      update = `run this hook again: \`CLAUDE_PROJECT_DIR=${cwd} ${script}\``;
+    } else if (filesAhead && installed) {
+      update = `run \`git merge --ff-only ${installed}\` in ${cwd} first, then ${update}`;
+    }
     let why = "the pull failed";
     let next = `Fix the cause if you can, then ${update}. If you cannot, tell the user.`;
     if (typeof failed !== "string" && metLock(failed)) {
@@ -241,7 +251,7 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
   const finishPull = (base: string, pull: GitResult): boolean => {
     // Merges the commit whose files these are, not whatever the remote has by now. Git checks the
     // files again, so this is safe even if someone has changed or restored them.
-    const target = pull.stdout.match(/^Updating \w+\.\.(\w+)$/m)?.[1];
+    const target = (installed = readInstalled(pull));
     if (!target) return settleFailedPull(base, pull);
     const merge = patiently(() => gitWithinLimit("merge", "--ff-only", target), metLock);
     return merge.exitCode === 0 || settleFailedPull(base, merge);
@@ -256,7 +266,10 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
       return true;
     }
     // A stopped pull may have got as far as the files.
-    if (pull.timedOut) filesAhead = true;
+    if (pull.timedOut) {
+      filesAhead = true;
+      installed ??= readInstalled(pull);
+    }
     reportBehind(pull, false);
     return false;
   };

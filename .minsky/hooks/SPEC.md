@@ -336,8 +336,9 @@ it. No other failure is retried.
    `git merge --ff-only <that commit>` once the lock is gone
 6. If the pull failed in any other way, or step 5 did: says that the checkout is behind, why, and
    which command updates it. For a lock it names the lock file and says not to delete it. If files
-   of the update may already be in the checkout, it says so and leaves them there, because taking
-   them back could take a local edit with them. If the checkout has the update although the pull
+   of the update may already be in the checkout, it says so and names the command that finishes
+   that update first. It leaves them there, because taking them back could take a local edit with
+   them. If the checkout has the update although the pull
    failed, says that instead, and that the post-merge git hook may be unfinished
 7. Records HEAD after pull
 8. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
