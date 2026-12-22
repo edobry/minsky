@@ -13,6 +13,7 @@ the earlier plans cover is changed.
 import argparse
 import json
 import math
+import re
 import shutil
 import subprocess as sp
 import tempfile
@@ -87,12 +88,12 @@ def with_model(plan, model):
     return dict(plan, model=model)
 
 
-def model_ids(out, model):
-    """The model ids the client reported in the runs so far."""
-    found = set()
-    for path in (out / 'runs' / model).glob('*/*/record.json'):
-        found |= set(json.loads(path.read_text()).get('models_used') or [])
-    return found
+def refuse_short_names(plan):
+    """What `opus` stands for is up to the client and changes with it, so a plan names the version."""
+    short = [name for name in (*plan['models'], plan['trial_model'])
+             if not re.fullmatch(r'claude-[a-z]+-\d+(-\d+)+', name)]
+    if short:
+        raise SystemExit(f'stopped: the plan names a model without its version: {", ".join(short)}')
 
 
 def score_run(plan, out, pilot, model, rid):
@@ -135,17 +136,15 @@ def run_stage(plan, out, stage):
         if not compare.FROZEN.exists() or compare.FROZEN.read_text().strip() != compare.checksum():
             raise SystemExit('stopped: the plan, texts, fixtures or scorer differ from the '
                              'frozen checksum')
-        where, before = folder(out, model, pilot), model_ids(out, model)
+        where = folder(out, model, pilot)
         _, arm, request, _ = rid.split('-')
         print(model, pilot, end=' ', flush=True)
         record = compare.run(with_model(plan, model), pilot, where, rid, arm, request, counted=True)
-        add_effort(where / rid, record)
+        if not record['setup'] and record['models_used'] != [model]:
+            record['setup'] = f'answered by {record["models_used"]}, not by {model}'
+        add_effort(where / rid, record)  # writes the record again
         if record['setup']:
             print(f'STOPPED: {record["setup"]}', flush=True)
-            return 1
-        if before and set(record['models_used']) != before:
-            print(f'STOPPED: {model} is now {record["models_used"]}, it was {sorted(before)}',
-                  flush=True)
             return 1
     print(f'stage {stage} complete', flush=True)
     return 0
@@ -283,6 +282,7 @@ def main(argv=None):
         print('frozen', compare.FROZEN.read_text().strip())
         return 0
     plan, out = compare.load_plan(), args.out.resolve()
+    refuse_short_names(plan)
     if args.report:
         print(report(plan, out))
         return 0

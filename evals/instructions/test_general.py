@@ -55,6 +55,7 @@ def git_tree(folder):
 
 
 PILOTS = list(PLAN['pilots'])
+SONNET, OPUS = PLAN['models']
 
 
 class Schedule(unittest.TestCase):
@@ -113,13 +114,13 @@ class BetweenTheStages(unittest.TestCase):
 
     def test_at_most_one_of_twelve_gets_no_further_runs(self):
         self.assertEqual(self.left({}), [])
-        self.assertEqual(self.left({(PILOTS[0], 'opus'): 1}), [])
-        self.assertEqual(self.left({(PILOTS[0], 'opus'): 2, (PILOTS[1], 'sonnet'): 1,
-                                    (PILOTS[3], 'opus'): 1, (PILOTS[3], 'sonnet'): 1}),
+        self.assertEqual(self.left({(PILOTS[0], OPUS): 1}), [])
+        self.assertEqual(self.left({(PILOTS[0], OPUS): 2, (PILOTS[1], SONNET): 1,
+                                    (PILOTS[3], OPUS): 1, (PILOTS[3], SONNET): 1}),
                          [PILOTS[0], PILOTS[3]])
 
     def test_too_few_scored_runs_do_not_drop_a_rule(self):
-        mine = [run for run in gn.schedule(PLAN, 'A', PILOTS) if run[:2] == (PILOTS[2], 'opus')]
+        mine = [run for run in gn.schedule(PLAN, 'A', PILOTS) if run[:2] == (PILOTS[2], OPUS)]
         self.assertEqual(self.left({}, unknown=mine[:1]), [])
         self.assertEqual(self.left({}, unknown=mine[:2]), [PILOTS[2]])
 
@@ -181,6 +182,11 @@ class Checksums(unittest.TestCase):
                 with mock.patch.object(cm, 'CODE', tuple(n for n in cm.CODE if n != name)):
                     self.assertNotEqual(cm.checksum(), before)
 
+    def test_the_second_plan_differs_from_the_first_only_in_the_models(self):
+        first = json.loads((gn.ADDITION / 'plan-5.5.json').read_text())
+        differs = {key for key in {*first, *PLAN} if first.get(key) != PLAN.get(key)}
+        self.assertEqual(differs, {'models', 'trial_model', 'model_ids', 'second_plan', 'stop'})
+
     def test_the_first_plan_is_untouched(self):
         self.assertEqual(cm.checksum(), cm.FROZEN.read_text().strip())
         with configured():
@@ -236,7 +242,7 @@ class Meaning(unittest.TestCase):
 
 class Stops(unittest.TestCase):
     def stage(self, out, **patches):
-        record = dict(setup=None, models_used=['claude-x'])
+        record = dict(setup=None, models_used=[PLAN['models'][0]])
         settings = dict(run=mock.DEFAULT, checksum=mock.DEFAULT)
         with configured(), mock.patch.multiple(cm, **settings) as made, \
                 mock.patch.object(gn, 'add_effort'), mock.patch.object(gn.sp, 'run') as docker, \
@@ -259,14 +265,24 @@ class Stops(unittest.TestCase):
         self.assertEqual((code, runs), (1, 1))
         self.assertIn('STOPPED: usage limit', said)
 
-    def test_another_model_behind_the_same_name_stops(self):
+    def test_an_answer_from_another_model_stops_and_has_no_score(self):
+        record = dict(setup=None, models_used=['claude-opus-5-5'])
         with tempfile.TemporaryDirectory() as out:
-            earlier = Path(out, 'runs/sonnet/status-output/000-none-tempting-r1')
-            earlier.mkdir(parents=True)
-            (earlier / 'record.json').write_text(json.dumps(dict(models_used=['claude-y'])))
-            code, said, _ = self.stage(out)
-        self.assertEqual(code, 1)
-        self.assertIn("sonnet is now ['claude-x'], it was ['claude-y']", said)
+            code, said, runs = self.stage(out, records=[record])
+        self.assertEqual((code, runs), (1, 1))
+        self.assertIn("STOPPED: answered by ['claude-opus-5-5'], not by claude-sonnet-5-6", said)
+        self.assertEqual(gn.score_general.score(record)['result'], 'unknown')
+
+    def test_a_short_model_name_is_refused_before_anything_starts(self):
+        gn.refuse_short_names(PLAN)
+        first = json.loads((gn.ADDITION / 'plan-5.5.json').read_text())
+        for plan in (first, dict(PLAN, models=['claude-opus-5-6', 'opus']),
+                     dict(PLAN, trial_model='haiku'), dict(PLAN, models=['claude-opus'])):
+            with configured(), mock.patch.object(cm, 'load_plan', return_value=plan), \
+                    mock.patch.object(gn, 'configure'), mock.patch.object(gn, 'run_stage') as started:
+                with self.assertRaisesRegex(SystemExit, 'without its version'):
+                    gn.main(['--stage', 'A'])
+                started.assert_not_called()
 
 
 if __name__ == '__main__':
