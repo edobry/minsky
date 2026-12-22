@@ -58,12 +58,18 @@ bun test --preload ./tests/setup.ts --timeout=30000 \
 ```
 
 On matching pull requests and manual runs, `.github/workflows/integration-tests.yml` runs both
-files in the GitHub API job without a repository token. The workflow also runs a separate
-credential-free job on matching pull requests and the Docker suite nightly. These jobs are
-informational and separate from pre-commit and the required build check.
+files in the GitHub API job without a repository token. It runs the Morph edit test in a separate
+credential-free job. The Docker suite runs nightly. These jobs are informational and separate from
+pre-commit and the required build check.
 
-Only tests that contact live providers need network access and provider credentials. For live
-Morph AI cases, configure the Morph provider before running them.
+The Morph test uses a synthetic key and a server on `127.0.0.1`. It checks configuration, service
+construction and the production edit path offline. It needs no Morph account or API key and does
+not check live provider availability. To run it on its own, use the same command as CI.
+
+```bash
+RUN_INTEGRATION_TESTS=1 bun test --preload ./tests/setup.ts --timeout=30000 \
+  tests/integration/session-edit-file-cursor-parity.integration.test.ts
+```
 
 ### Docker/testcontainer Integration Tests
 
@@ -130,7 +136,7 @@ mock.module("fs", () => mockFs);
 | Test Type   | Filesystem | GitHub API | AI APIs  | Database |
 | ----------- | ---------- | ---------- | -------- | -------- |
 | Unit        | Mock       | Mock       | Mock     | Mock     |
-| Integration | Mock       | In-memory  | **Real** | Mock     |
+| Integration | Mock       | In-memory  | Loopback | Mock     |
 
 ### Pre-commit Hook Integration
 
@@ -232,8 +238,10 @@ path is not covered by it — hermeticity there is still the test author's respo
 
 ### "Integration tests failing"
 
-For the two offline GitHub suites, check the synthetic responses and the failed assertion.
-For live-provider tests, check the provider credentials, network connection and API rate limits.
+- For the Morph edit test, check that the process can listen on `127.0.0.1` and that the edit
+  preserves the existing method and adds the new one. Local Morph credentials have no effect.
+- For the two offline GitHub suites, check the synthetic responses and the failed assertion.
+- For live-provider tests, check the provider credentials, network connection and API rate limits.
 
 ### "Unit tests slow"
 
