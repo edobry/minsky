@@ -389,5 +389,6 @@ lists themselves.
 
 `MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` is the canonical form. The per-guard `MINSKY_*` names are
 legacy and being retired into it (ADR-028 D3 and Phase 7, re-confirmed by an operator answer on
-2026-08-20). They still work. Do not mint a new one for a new guard: that population went from 34
+2026-08-20). They still work, and many standalone guards read only their own name, not the
+canonical form, so use what the denial message names. Do not mint a new one for a new guard: that population went from 34
 to 99 after ADR-028 was accepted, which is the growth the consolidation exists to stop.

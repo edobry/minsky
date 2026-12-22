@@ -207,8 +207,8 @@ used — see "Known limitations" below.
 
 ## Known limitations (upstream, not implemented)
 
-- **Fork context containment.** This guard contains a fork's WRITES to the shared session/PR
-  substrate. It does NOT, and structurally cannot, stop a fork from THINKING like an
+- **Fork context containment.** This guard stops a fork's commits, session file edits and PR
+  create/edit calls; shell commands, `session_exec` and task or memory changes pass. It does NOT, and structurally cannot, stop a fork from THINKING like an
   implementer — inheriting the full conversation context and reasoning as if it were continuing
   the parent's work is a harness capability (how `fork` subagents are constructed) outside
   Minsky's control. Whether to adopt Agent Teams or build a Minsky-native equivalent is an open

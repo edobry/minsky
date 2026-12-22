@@ -20,7 +20,7 @@
 - **No package script uses a bare `bun test`, and none may**: give a new one the gated runner or a
   path argument that is not `./src`. A bare run walks `src/mcp`; `bunfig.toml` does not ignore it.
 - **Format**: `bun run format:check` / `bun run format:all`
-- **All checks**: `bun run validate-all`
+- **Most checks**: `bun run validate-all` (no `src/mcp`, integration or reviewer tests)
 - **Bundle**: `bun run build` (produces `dist/minsky.js`, ~32 MB).
 - **Bundle-boot smoke (CI gate, mt#1787)**: every PR runs `.github/workflows/bundle-boot-smoke.yml` which builds the bundle and asserts `GET /health` returns 200 within 30s. The merge gate (`.claude/hooks/require-review-before-merge.ts`) denies merge unless this check fired and concluded `success`. Local repro: `bun run build && bun run dist/minsky.js mcp start --http --host=127.0.0.1 --port=<n>` then `curl http://127.0.0.1:<n>/health`. **Do not add `--preload reflect-metadata`** — the bundle installs the polyfill itself via `src/reflect-polyfill.ts` (mt#3680), so the flag is redundant, and adding it back would mask the very regression this gate exists to catch: a preloaded invocation boots whether or not the bundle is self-sufficient. From mt#3561 until mt#3680 the flag WAS required here and in `Dockerfile`'s CMD, because bun's bundler emitted reflect-metadata's CommonJS require after the init calls that reach tsyringe; both dropped it together. Override after manual verification: `MINSKY_SKIP_BUNDLE_SMOKE=1` (audit-logged).
 
@@ -322,7 +322,7 @@ Full detail: `docs/rules-rationale/cockpit-deeplinks.md`.
     pre-existing violations across 560 files; bulk cleanup + flip to `error` tracked at mt#3312.
   - `custom/prefer-loggable-error-summary` (mt#4632) — a caught error logged as `err.message`
     should use `getLoggableErrorSummary`, keeping `.cause`. Scoped to catch/rejection handlers;
-    a `throw` re-wrap is not flagged. `off`: 590 sites; flip at mt#4639.
+    a `throw` re-wrap is not flagged. `error`, with carve-outs in `eslint.config.js`.
   - `custom/require-subprocess-network-timeout` (mt#3299) — `execSync`/`spawnSync`/`fetch` calls
     need a `timeout`/`signal` option. Registered `off` for the same reason (542 pre-existing
     violations across 137 files; bulk cleanup + flip to `error` tracked at mt#3313).
@@ -387,7 +387,7 @@ in full in the task record (or after the plain-language lead, `user-preferences.
 
 **Tier 0 — interrupt (decision needed):** the Ask subsystem (`humility.mdc §Escalation
 packaging`). **Tier 1 — turn-end report:** the BLUF contract below, governed by this rule. **Tier
-2 — digest:** cross-session rollup, deferred to RFC Phase 3, owned by `mt#2869` (`## Scope`).
+2 — digest:** cross-session rollup, the cockpit's pull-only `/digest` page (`mt#2869`).
 **Tier 3 — archive:** everything queryable (tasks, PRs, transcripts, memory) — the "nothing lost"
 guarantee this contract depends on.
 
@@ -428,8 +428,8 @@ One marked terminal section (rule + heading) may close a report, restating — n
 body's own actionable content: never a Tier-0 decision (always `asks_create`). Absent, not empty,
 when nothing is actionable; marked position is not burial (§Anti-patterns).
 
-Interim — `mt#4439` builds the real primitive; 2+ buried-actionables reports in 14 days → record
-on `mt#4439`. `mem#664`'s six prior fixes are engaged, not dismissed:
+Interim — the real primitive is undecided (`mt#5862`); 2+ buried-actionables reports in 14 days →
+record on `mt#5862`. `mem#664`'s six prior fixes are engaged, not dismissed:
 `docs/rules-rationale/communication-contract.md §The terminal actionables block`.
 
 ## Altitude register (RFC Phase 2)
@@ -653,11 +653,14 @@ sources staged. Execute permission required. `.codex/hooks/*` is a second copy, 
 `.codex/` exists; scripts only, Codex enforces none: `docs/architecture/hooks/codex-hook-copy.md`.
 Override: `MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` — **the canonical form.
 The per-guard `MINSKY_*` names listed below are LEGACY and being retired into it** (ADR-028 D3 +
-Phase 7; mt#4428 owns the migration). They still work today.
+Phase 7; mt#4428 owns the migration). They still work today, and **use what the denial message
+names**: only dispatcher guards and a few standalone ones read the canonical form. The review,
+evidence, deploy, growth, branch-freshness, spec-read, bypass-merge and out-of-band gates do not.
 **Do not mint a new one for a new guard.**
 **On a denial, or any question of how or why a guard behaves, read
 `docs/architecture/hooks/<name>.md` before its source** (or `rules_get hook-files`).
-`<name>` is in parentheses after the guard.
+`<name>`, in parentheses after the guard, is the page name, not always the override name
+(parallel work: `parallel-work-open-pr`).
 **Adding a hook module? Read `.minsky/rules/hook-module-registries.mdc` first.** Scoped rules
 (it and `hook-observers`) load by themselves only on a native read or edit in the checkout the
 session started in; workers in another workspace read them by path.
@@ -680,8 +683,7 @@ session started in; workers in another workspace read them by path.
   `MINSKY_SKIP_TEST_FIRST_EVIDENCE` (a bugfix PR MODIFYING a test records it observed FAILING
   pre-fix); render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (a render change carries a URL or
   image); consumer-account (removing or newly guarding a signal-producing call needs a `Consumer account:`
-  section),
-  no name of its own: `MINSKY_HOOK_OVERRIDE=require-execution-evidence-before-merge`.
+  section), log-only with no override.
 - **Deploy-verification** (`deploy-verification-merge-gate`) — deploy-surface w/o commit; tray usability-claim. `[no-deploy-impact]`; `MINSKY_SKIP_DEPLOY_VERIFY`/`_USABILITY_CLAIM_CHECK`.
 - **Growth-justification** (`growth-justification-merge-gate`) — CLAUDE.md aggregate growth w/o justif; also denies a PR pushing a rule past the 15K per-rule ceiling. `MINSKY_SKIP_SIZE_JUSTIFICATION`.
 - **Pre-commit steps** — NUL/conflict-marker/workspace-COPY/deploy-domain/immutable+collision/fast-tests/migration-guard/duplicate-generated-content/adr-numbering-collision. `MINSKY_SKIP_*`.
@@ -935,7 +937,7 @@ Worked counter-examples for all three (R6 fabricated the reservation; R8 mis-cit
 - "The next move is user-driven."
 - "Re-attempting the change that took production down is your call." (R5, 2026-08-03 — the halt stood until the principal asked "sorry, what's my decision?")
 
-**Tracking task:** mt#1478. Status as of 2026-05-11: `/plan-task` Step 4's chain-walk amendment shipped; the analogous amendments to `/implement-task`, `/prepare-pr`, `/merge-coordination` SKILL exit texts are deferred until recurrence patterns at those boundaries justify the change. The bridge memory `feedback_auto_mode_chains_skills_at_affirmative_tokens` (id `4b83ff51`) covers the discipline at boundaries not yet structurally amended.
+The bridge memory `feedback_auto_mode_chains_skills_at_affirmative_tokens` (id `4b83ff51`) covers the discipline at boundaries whose skill text does not spell it out (`/plan-task` does).
 
 # Memory Usage
 
@@ -958,10 +960,10 @@ for hours in mt#3602's originating incident. Reserve `memory_update` for non-con
 
 ## Bridge mechanism (Claude Code only)
 
-`.claude/hooks/memory-search.ts` is a `UserPromptSubmit` hook that auto-injects top-K `mcp__minsky__memory_search` results for non-trivial prompts (length ≥ 50 chars, not a single-word affirmative — `MIN_PROMPT_LENGTH`, `memory-search.ts:93`). It restores preamble-parity for Claude Code only and is explicitly **temporary**: other harnesses don't have it, so the memory system isn't yet fully harness-agnostic at the read layer.
+`.claude/hooks/memory-search.ts` is a `UserPromptSubmit` hook that auto-injects top-K `mcp__minsky__memory_search` results for non-trivial prompts (length ≥ 50 chars, not a single-word affirmative — `MIN_PROMPT_LENGTH` in `memory-search.ts`). It restores preamble-parity for Claude Code only; other harnesses don't have it, so the memory system isn't yet fully harness-agnostic at the read layer.
 
-- **Tracking task (retirement):** mt#1588 — MCP middleware enrichment on `CallToolRequestSchema`. When that ships, every MCP-capable agent gets memory enrichment for free, the harness-specific hook is deleted, and the mechanism is fully agnostic.
-- **Budget:** escalate if mt#1588 is still TODO 5 days after this rule lands in its final state, OR if the Claude Code hook fires 3+ times in 24h without the underlying user-quality issue being investigated. Per CLAUDE.md `§Temporary mechanism budget`.
+- **The hook stays (mt#1588):** searching memory on every tool call proved too slow and a different signal from per-prompt search. Server-side delivery is behind default-off flags: a static memory bundle sent when the MCP connection opens, and per-tool-call enrichment (mt#4670 would extend it).
+- **Budget:** escalate if the Claude Code hook fires 3+ times in 24h without the underlying user-quality issue being investigated.
 
 # Operational Safety: Dry-Run First
 
@@ -1164,7 +1166,7 @@ Rationale: in a guard-dense repo, mid-pipeline interruption is the norm. A batch
 
 When spawning subagents, use the appropriate model and type:
 
-**Models:** `"sonnet"` for bounded tasks (implementation, refactoring, search, committing). `"opus"` (default) for complex investigation, architectural design, multi-step reasoning. `"haiku"` for simple search/formatting. Minsky uses `sonnet` (not the community-common `haiku` default) because subagents run full implementation workflows — edit, commit, PR — not just search/format.
+**Models:** `"sonnet"` (default) for bounded tasks (implementation, refactoring, search, committing). `"opus"` for complex investigation, architectural design, multi-step reasoning. `"haiku"` for simple search/formatting. Minsky uses `sonnet` (not the community-common `haiku` default) because subagents run full implementation workflows — edit, commit, PR — not just search/format.
 
 **Types:** `"refactorer"` for structural changes (built-in coherence verification). `"auditor"` for spec verification. `"reviewer"` for read-only PR review. `"Explore"` for codebase search. `"Plan"` for design. `"general-purpose"` as fallback.
 
@@ -1183,9 +1185,9 @@ dispatched from inside an active implementation session, use a fresh minimal-con
 `Explore` or `general-purpose` (per the Types table above) — NOT a fork. If a fork genuinely is the
 right shape, declare `intent: "read-only"` on `session_generate_prompt`/`tasks_dispatch` before
 dispatching it: the resulting dispatch-intent declaration is enforced structurally by
-`dispatch-intent-write-gate.ts`, which denies session-mutating/PR-mutating tool calls for the
-declared session regardless of which `agent_id` ends up making them — the gate contains a fork's
-WRITES to the shared substrate; it cannot stop a fork from THINKING like an implementer (a harness
+`dispatch-intent-write-gate.ts`, which denies a subagent in the declared session the commit, three
+file-edit and PR create/edit tools, not shell, `session_exec`, task or memory changes (other file
+tools: mt#5863). Nor can the gate stop a fork from THINKING like an implementer (a harness
 context-scoping capability outside Minsky's control, per mt#2512/mt#2521).
 
 **Undeclared nested fork dispatch is itself blocked (mt#3045).** The write-gate above is opt-in — it only fires once a declaration exists; a nested fork dispatched via the raw Agent tool with no declaration bypasses it entirely (mem#665, R2, 2026-07-21). `.claude/hooks/block-nested-fork-dispatch.ts` closes that gap: a PreToolUse guard on the Agent tool denies a NESTED `fork` dispatch (the calling agent's `agent_id` is itself set) unless a live dispatch-intent declaration already covers the calling subagent's session, or `MINSKY_ALLOW_NESTED_FORK=1` is set (registered, not free-text — `packages/domain/src/configuration/sources/environment.ts` `HOOK_ONLY_ENV_VARS`). A top-level fork dispatch from the main agent is unaffected. Full incident: `docs/rules-rationale/subagent-routing.md §Undeclared nested fork dispatch`.
@@ -1202,7 +1204,7 @@ context-scoping capability outside Minsky's control, per mt#2512/mt#2521).
 
 # Task Lifecycle
 
-Task lifecycle transitions are owned by per-phase skills: `/plan-task` (planning and READY gate), `/implement-task` (session, coding, PR creation), `/verify-task` (post-merge closeout). Also: BLOCKED (from PLANNING, READY, or IN-PROGRESS), CLOSED (from any state). Multi-kind workflows (umbrella, etc.) documented in `docs/task-kinds.md`.
+Task lifecycle transitions are owned by per-phase skills: `/plan-task` (planning and READY gate), `/implement-task` (session, coding, PR creation), `/verify-task` (post-merge closeout). Also: BLOCKED (from PLANNING, READY, IN-PROGRESS, or IN-REVIEW), CLOSED (from any state). Multi-kind workflows (umbrella, etc.) documented in `docs/task-kinds.md`.
 
 ## Related lifecycle rules (not always-loaded; read via `.minsky/rules/<name>.mdc` or `rules_get`)
 
@@ -1508,7 +1510,7 @@ Incidents, worked examples, and extended rationale live in
   Applies at **every altitude register, including executive-level summaries** (heartbeats are scroll lines the operator can glance at mid-stream, not notifications reserved for a final report). Content contract: one line, current activity + health signal — not a status essay. A genuine severity event (blocking error, unexpected destructive action, a finding that changes the plan) reports immediately regardless of where the cadence clock stands; don't hold it for the next scheduled heartbeat.
 
   Single source of truth for heartbeat cadence; `communication-contract.mdc`
-  cites it rather than restating the numbers. Detection-layer companion, log-only:
+  cites it rather than restating the numbers. Detection-layer companion, injects a reminder:
   `.minsky/hooks/silent-stretch-detector.ts` (indexed in `hook-observers.mdc`). Cadence grounding + originating incident:
   `docs/rules-rationale/user-preferences.md §Progress heartbeats`.
 
@@ -1602,7 +1604,7 @@ When a task spec introduces a **recovery layer** — sweeper, retry, fallback, a
 
 A recovery layer is only as strong as the failure modes its spec enumerates. Implicit "covers everything" framing produces false confidence and deferred follow-ups.
 
-**Trigger keywords:** "missed", "silent", "drop", "fail", "lost", "stale", "expired", "unhealthy", "out-of-sync" + a recovery mechanism. Same family as `Temporary mechanism budget`. Tracking: mt#1567.
+**Trigger keywords:** "missed", "silent", "drop", "fail", "lost", "stale", "expired", "unhealthy", "out-of-sync" + a recovery mechanism. Same family as `Temporary mechanism budget`. Origin: mt#1567.
 
 **Carve-out verification (mt#3217).** Enumerating `### Does NOT cover` is necessary but not
 sufficient — mt#3001/PR #2146 shipped an implementation that violated its own carve-out

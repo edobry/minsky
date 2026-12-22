@@ -309,8 +309,8 @@ export function extractConsumerAccountDeferral(prBody: string): string | null {
  * Nothing here needs escaping either: this surface is log-only, so there is no decision
  * to bypass; it appends a record and pushes a WARN string. If a calibration window shows
  * it noisy enough to want silencing, that is a tune with evidence behind it, not a hatch
- * shipped speculatively. `MINSKY_HOOK_OVERRIDE=require-execution-evidence-before-merge`
- * remains available and covers the whole gate.
+ * shipped speculatively. The hosting hook reads no `MINSKY_HOOK_OVERRIDE` either, so
+ * nothing skips this surface.
  */
 export const CONSUMER_ACCOUNT_STREAM = "execution-evidence-consumer-account";
 

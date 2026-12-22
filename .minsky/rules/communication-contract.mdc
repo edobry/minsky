@@ -69,7 +69,7 @@ in full in the task record (or after the plain-language lead, `user-preferences.
 
 **Tier 0 — interrupt (decision needed):** the Ask subsystem (`humility.mdc §Escalation
 packaging`). **Tier 1 — turn-end report:** the BLUF contract below, governed by this rule. **Tier
-2 — digest:** cross-session rollup, deferred to RFC Phase 3, owned by `mt#2869` (`## Scope`).
+2 — digest:** cross-session rollup, the cockpit's pull-only `/digest` page (`mt#2869`).
 **Tier 3 — archive:** everything queryable (tasks, PRs, transcripts, memory) — the "nothing lost"
 guarantee this contract depends on.
 
@@ -110,8 +110,8 @@ One marked terminal section (rule + heading) may close a report, restating — n
 body's own actionable content: never a Tier-0 decision (always `asks_create`). Absent, not empty,
 when nothing is actionable; marked position is not burial (§Anti-patterns).
 
-Interim — `mt#4439` builds the real primitive; 2+ buried-actionables reports in 14 days → record
-on `mt#4439`. `mem#664`'s six prior fixes are engaged, not dismissed:
+Interim — the real primitive is undecided (`mt#5862`); 2+ buried-actionables reports in 14 days →
+record on `mt#5862`. `mem#664`'s six prior fixes are engaged, not dismissed:
 `docs/rules-rationale/communication-contract.md §The terminal actionables block`.
 
 ## Altitude register (RFC Phase 2)
