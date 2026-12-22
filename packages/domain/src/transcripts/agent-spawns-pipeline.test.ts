@@ -1165,6 +1165,22 @@ describe("runForSession writes only what differs from the stored spawns (mt#5941
     expect([...store.entries()].sort()).toEqual([...rebuilt.entries()].sort());
   });
 
+  test("a call that stands in two turns has one row, for the later turn", async () => {
+    const store = new Map<string, FakeSpawnRow>();
+    const linked = new Set<string>();
+    const [first] = spawnTurns(1);
+    if (!first) throw new Error("no spawns");
+    const twice = [first, { ...first, turnIndex: 5 }];
+
+    await extract(store, twice, linked);
+    expect([...store.values()].map((row) => row.parentTurnIndex)).toEqual([5]);
+    const { upserts, result } = await extract(store, twice, linked);
+    expect({ upserts, spawnsWritten: result.spawnsWritten }).toEqual({
+      upserts: 0,
+      spawnsWritten: 1,
+    });
+  });
+
   test("a link that is missing for a stored spawn is written", async () => {
     const store = new Map<string, FakeSpawnRow>();
     const turns = spawnTurns(3);

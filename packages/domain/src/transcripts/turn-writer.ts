@@ -112,6 +112,8 @@ export interface WriteTurnsResult {
    * 500-row chunk silently failed outright.
    */
   chunkSplits: number;
+  /** What made the first chunk or the orphan delete fail, so that a caller can tell why. */
+  firstError?: unknown;
 }
 
 /**
@@ -602,6 +604,7 @@ async function writeTurnsLocked(
 
   let written = 0;
   let erroredChunks = 0;
+  let firstError: unknown;
   let chunkSplits = 0;
 
   while (pending.length > 0) {
@@ -647,6 +650,7 @@ async function writeTurnsLocked(
       // (written stays 0) is classified downstream as "skipped" (nothing to
       // do) rather than "errored" (something went wrong).
       erroredChunks++;
+      firstError ??= err;
       logSink.warn(
         `writeTurnsForTranscript: failed to upsert a chunk of ${chunk.length} turns for ` +
           `${agentSessionId} (turns ${chunk[0]?.turnIndex}-${chunk[chunk.length - 1]?.turnIndex})`,
@@ -697,6 +701,7 @@ async function writeTurnsLocked(
       }
     } catch (err) {
       orphanDeleteFailed = true;
+      firstError ??= err;
       logSink.warn(
         `writeTurnsForTranscript: failed to remove orphaned turn rows for ${agentSessionId} ` +
           `at turn_index >= ${orphanBound}`,
@@ -713,6 +718,7 @@ async function writeTurnsLocked(
     orphansDeleted,
     orphanDeleteFailed,
     chunkSplits,
+    ...(firstError === undefined ? {} : { firstError }),
   };
 }
 

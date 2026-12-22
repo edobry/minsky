@@ -875,7 +875,7 @@ describe("tasks.dispatch-recover", () => {
     expect(result.continuationPrompt as string).toContain("create the PR");
   });
 
-  test("stale, clean tree, commits ahead, PR already open -> committed-no-pr with convergence guidance", async () => {
+  test("stale, clean tree, commits ahead, PR already open -> committed-no-pr with fix-and-report guidance", async () => {
     const tracker = new FakeTracker();
     tracker.seed({
       taskId: "mt#2831",
@@ -904,7 +904,7 @@ describe("tasks.dispatch-recover", () => {
 
     expect(result.classification).toBe("committed-no-pr");
     expect(result.continuationPrompt as string).toContain("#4242");
-    expect(result.continuationPrompt as string).toContain("drive it to convergence");
+    expect(result.continuationPrompt as string).toContain("fix the findings, push, report");
   });
 
   test("2-attempt bound: a 3rd recover call for the same chain refuses and escalates instead of resuming again", async () => {

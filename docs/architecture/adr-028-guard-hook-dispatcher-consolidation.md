@@ -454,7 +454,7 @@ default-deny**, not a reflexive (a):
 - **Default (no grant): deny.** A `PreToolUse` guard on `mcp__minsky__session_pr_merge`
   (structurally identical in shape to `block-subagent-bypass-merge.ts`) denies when
   `agent_id` is present AND no live capability grant matches. This preserves the _already-
-  documented_ policy (`/implement-task` §9 "Subagent carve-out": subagents stop at PR
+  documented_ policy (`/implement-task` §8 "Subagent carve-out": subagents stop at PR
   creation; the main agent drives convergence) as a **structural** guarantee instead of an
   instruction-only one — closing the exact gap the 2 of 6 observed failures exposed.
 - **Escape valve: an explicit, TTL-bound capability grant.** A lightweight MCP tool call

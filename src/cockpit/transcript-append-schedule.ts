@@ -28,6 +28,7 @@ export type StartTimer = (run: () => Promise<void>, ms: number) => () => void;
 
 export class TranscriptAppendSchedule {
   private readonly due = new Map<string, { since: number; cancel: () => void }>();
+  private stopped = false;
   /** Appends run one after the other: each one reads and writes a whole transcript. */
   private lastAppend: Promise<void> = Promise.resolve();
 
@@ -39,6 +40,7 @@ export class TranscriptAppendSchedule {
 
   /** Call this whenever lines of a chat were stored. */
   linesStored(agentSessionId: string): void {
+    if (this.stopped) return;
     const earlier = this.due.get(agentSessionId);
     earlier?.cancel();
     const since = earlier?.since ?? this.now();
@@ -75,6 +77,7 @@ export class TranscriptAppendSchedule {
 
   /** Cancels what is due. The first sweep of the next start appends it. */
   stop(): void {
+    this.stopped = true;
     for (const { cancel } of this.due.values()) cancel();
     this.due.clear();
   }

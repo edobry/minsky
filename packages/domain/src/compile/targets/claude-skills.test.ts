@@ -484,3 +484,27 @@ describe("claudeSkillsTarget.compile (markdown source — mt#2279)", () => {
     expect(files).toEqual([]);
   });
 });
+
+describe("claude-skills reference files (mt#5923)", () => {
+  const SOURCE = `${WORKSPACE}/.minsky/skills/my-skill/references/more.md`;
+  const OUTPUT = `${WORKSPACE}/.claude/skills/my-skill/references/more.md`;
+  const fs = () =>
+    makeFakeFs({ [skillSourcePath("my-skill")]: "// stub", [SOURCE]: "# Second part\n" });
+  const target = makeClaudeSkillsTarget(async () => ({ default: sampleSkill }));
+
+  it("copies the file under a banner and keeps it out of SKILL.md", async () => {
+    const fakeFs = fs();
+    const result = await target.compile({}, WORKSPACE, fakeFs);
+
+    expect(result.filesWritten).toContain(OUTPUT);
+    const written = await fakeFs.readFile(OUTPUT, "utf-8");
+    expect(written.endsWith("# Second part\n")).toBe(true);
+    expect(GENERATION_BANNER_PATTERNS.some(({ re }) => re.test(written))).toBe(true);
+    const main = await fakeFs.readFile(`${WORKSPACE}/.claude/skills/my-skill/SKILL.md`, "utf-8");
+    expect(main).not.toContain("Second part");
+  });
+
+  it("lists the file, so --check sees it go stale", async () => {
+    expect(await target.listOutputFiles({}, WORKSPACE, fs())).toContain(OUTPUT);
+  });
+});
