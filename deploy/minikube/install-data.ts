@@ -1,8 +1,10 @@
 /** Moves a database into the cluster and out again, starts its backup, and takes it all away. */
 import {
+  BACKUPS,
   DATABASE_HOST,
   GIB,
   LOGINS,
+  OWN_NAMES,
   backupKey,
   buildBackup,
   bytes,
@@ -517,10 +519,27 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
     found.push(
       "The cluster holds a database, or it cannot be looked at. Hand it back first, or add --with-database to delete it."
     );
+  // An empty answer also stands for a folder that is not there. No answer is no permission.
+  const inside = () => {
+    const names = mac.read(["sh", "-c", 'if [ -e "$0" ]; then ls -A "$0"; fi', home]);
+    if (names === undefined) throw Error(`${home} cannot be read. Nothing in it is deleted.`);
+    return names.split("\n").filter(Boolean);
+  };
+  // Looked at before anything stops, with a record as well.
+  const strange = found.length ? [] : inside().filter((name) => !BACKUPS.includes(name));
+  if (!record && strange.length)
+    found.push(
+      `${home} has no install.json. Either this command did not make it, or an installation stopped before its cluster existed. Then repeat \`install\`, or look into the folder and delete it yourself.`
+    );
+  /** A write that was cut off leaves the name with a number behind it (mac.ts). */
+  const nameOf = (entry: string) => entry.replace(/\.\d+$/, "");
+  const rank = (entry: string) => OWN_NAMES.indexOf(nameOf(entry));
   const rest = () =>
-    (mac.read(["ls", "-A", home]) ?? "")
-      .split("\n")
-      .filter((name) => name && !["backup", "backup.key"].includes(name));
+    inside()
+      .filter(
+        (entry) => rank(entry) >= 0 || (nameOf(entry) !== entry && nameOf(entry) === "backup.key")
+      )
+      .sort((a, b) => rank(a) - rank(b));
   const names = () =>
     (mac.file(place.images)?.split("\n") ?? []).filter(
       (name) => mac.read(["docker", "image", "ls", "--quiet", name]) !== ""
@@ -550,11 +569,13 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
         name: `Delete keys and settings in ${home}. Backups and their key stay`,
         done: () => rest().length === 0,
         run: () => {
+          // Only an answer that says "empty" may cost a backup folder. No answer keeps it. And
+          // without our record a folder of that name can be anybody's.
+          if (record && mac.read(["ls", "-A", `${place.backup}/archive`]) === "")
+            for (const name of BACKUPS) mac.erase(`${home}/${name}`);
           for (const name of rest()) mac.erase(`${home}/${name}`);
-          // Only an answer that says "empty" may cost a backup folder. No answer keeps it.
-          const kept = mac.read(["ls", "-A", home]);
-          const saved = mac.read(["ls", "-A", `${place.backup}/archive`]);
-          if (kept === "" || saved === "") mac.erase(home);
+          // Anything else in the folder is not ours, and keeps it.
+          if (inside().length === 0) mac.erase(home);
         },
       },
     ],
