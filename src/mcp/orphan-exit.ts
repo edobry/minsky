@@ -40,15 +40,15 @@
  * only from `start-command.ts` — see `testing-standards.mdc §Testable
  * Design`.
  *
- * Hosted-deployment safety (Railway): the root `Dockerfile`'s CMD uses
- * shell form (`CMD bun run ... mcp start --http ...`), which Docker runs
- * as `/bin/sh -c "..."` — making the `bun` process a *child of that shell*,
- * which is the container's PID-1 process. So the hosted server's ppid is
- * 1 from the very first tick, and stays 1 for the life of the container
- * (the shell never exits until the container is torn down). That means:
+ * Hosted-deployment safety (Railway): the root `Dockerfile`'s CMD is exec
+ * form with an explicit shell (`["/bin/sh", "-c", "exec bun run ... mcp
+ * start --http ..."]`), so `bun` replaces the shell and is the container's
+ * PID-1 process, with ppid 0 from the very first tick for the life of the
+ * container. (The earlier shell-form CMD left `bun` a child of the PID-1
+ * shell, ppid 1; both values are treated as hosted.) That means:
  *   - The parent-death watcher never fires for the hosted deployment: a
  *     transition never happens because there is nothing else to transition
- *     TO — ppid is 1 at t=0 and stays 1 forever. No special-casing needed.
+ *     TO — ppid is 0 at t=0 and stays 0 forever. No special-casing needed.
  *   - The never-connected watcher WOULD be a hazard for the hosted
  *     deployment if armed unconditionally: a freshly-deployed Railway
  *     server can legitimately sit for longer than any reasonable idle
@@ -180,10 +180,13 @@ export function startNeverConnectedWatcher(
 }
 
 /**
- * True when the process's ppid AT STARTUP is 1 — the signature of the
- * Railway/Docker hosted entrypoint (the Dockerfile CMD's shell form makes
- * `bun` a direct child of the container's PID-1 shell from the first
- * tick, never reparented into that state later). Used to gate the
+ * True when the process's ppid AT STARTUP is 0 or 1 — the signature of the
+ * Railway/Docker hosted entrypoint. The Dockerfile CMD is exec form
+ * (`/bin/sh -c "exec bun ..."`), so `bun` replaces the shell and is the
+ * container's PID 1 itself, which reports ppid 0. Ppid 1 stays accepted for
+ * the previous shell-form CMD (bun a child of the PID-1 shell) and for
+ * rollback to it. Either way the value is fixed from the first
+ * tick, never reparented into that state later. Used to gate the
  * never-connected watcher: a process that starts with ppid 1 is treated
  * as hosted-shaped and does not get the never-connected watcher armed by
  * default, because a legitimate hosted deployment can sit unconnected
@@ -195,7 +198,7 @@ export function startNeverConnectedWatcher(
  * never trips a transition regardless).
  */
 export function looksLikeHostedEntrypoint(initialPpid: number): boolean {
-  return initialPpid === 1;
+  return initialPpid === 0 || initialPpid === 1;
 }
 
 export interface NeverConnectedArmDecision {

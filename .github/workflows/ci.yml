@@ -700,11 +700,9 @@ jobs:
       # `Ran N tests across M files.` line last, in bun's own shape, so
       # `tail -1` below reads the aggregate.
       #
-      # No duration cache is restored here, on purpose: without one the runner
-      # assigns files round-robin over the sorted file list, so which files
-      # share a process depends only on the file list. A restored cache would
-      # rebalance shards from the previous run's timings and change that
-      # grouping from run to run.
+      # Both jobs use the same checked-in weights for consistently slow
+      # files. New and unweighted files round-robin across the workers.
+      # Local timing history never affects CI grouping.
       # Some files wait on timers or subprocesses. Eight workers let other
       # files make progress while those wait, with no additional runner.
       - name: Test
@@ -712,7 +710,7 @@ jobs:
           TEST_SHARD_COUNT: "8"
         run: |
           set -o pipefail
-          bun run test:sharded 2>&1 | tee test-output.log
+          bun run test:sharded --ci-shards 2>&1 | tee test-output.log
           TEST_EXIT=${PIPESTATUS[0]}
 
           # Note: bun prints singular "1 file" (no trailing "s") when exactly
@@ -1560,7 +1558,7 @@ jobs:
         env:
           TEST_SHARD_COUNT: "8"
         run: |
-          bun run test:sharded > "$RUNNER_TEMP/sharded.log" 2>&1 &
+          bun run test:sharded --ci-shards > "$RUNNER_TEMP/sharded.log" 2>&1 &
           first=$!
           bun run test:hooks > "$RUNNER_TEMP/hooks.log" 2>&1 &
           second=$!
