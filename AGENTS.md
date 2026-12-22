@@ -81,23 +81,9 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 - Code reviews should specifically check for test quality and coverage
 - Periodically review test coverage and address gaps
 
-## Correct Mocking Approaches
+## Mocking
 
-**IMPORTANT: Always use centralized mocking utilities from `src/utils/test-utils/mocking.ts`**
-
-```typescript
-// ❌ INCORRECT - Using platform APIs directly
-const mockFn = jest.fn();
-mock.module("../path/to/module", () => ({}));
-
-// ✅ CORRECT - Using centralized utilities
-import { createMock, mockModule, setupTestMocks } from "../utils/test-utils/mocking";
-setupTestMocks();
-const mockFn = createMock();
-mockModule("../path/to/module", () => ({}));
-```
-
-See [bun-test-patterns](mdc:.minsky/rules/bun-test-patterns.mdc) for comprehensive guidance on mocking utilities.
+Pass fakes in as dependencies; `mock.module()` and `mockModule()` are rejected by lint. See [bun-test-patterns](mdc:.minsky/rules/bun-test-patterns.mdc).
 
 ## Code Style
 
@@ -515,52 +501,29 @@ Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(tr
 
 # Test Infrastructure
 
-Minsky provides centralized test utilities in `src/utils/test-utils/`. **All tests must use these utilities** instead of direct `bun:test` APIs.
+Fakes reach the code under test as dependencies. Module mocks (`mock.module()`, `mockModule()`) are rejected by `custom/no-global-module-mocks` (`eslint-rules/no-global-module-mocks.js`). How to inject one, with an example and the other lint bans, is in [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc).
 
-## Required: Use Centralized Utilities
+## What exists
 
-```typescript
-// ❌ Direct bun:test API usage
-import { jest, mock } from "bun:test";
-const mockFn = jest.fn();
-mock.module("../path/to/module", () => ({ /* ... */ }));
+| File under `src/utils/test-utils/` | Exports |
+| --- | --- |
+| `mocking.ts` | `createMock`, `createPartialMock`, `createMockFilesystem` (in-memory `fs` to inject) |
+| `dependencies.ts` | `createTestDeps`, `createTaskTestDeps`, `createSessionTestDeps`, `createGitTestDeps` |
+| `mock-logger.ts` | `createMockLogger` |
+| `factories.ts` | `createTaskData`, `createSessionData`, `createRepositoryData` |
 
-// ✅ Centralized utilities
-import { createMock, mockModule, setupTestMocks } from "../utils/test-utils/mocking";
-import { createMockLogger } from "../utils/test-utils/mock-logger";
-setupTestMocks();
-const mockFn = createMock();
-```
+`FakeX` classes sit next to the interface they fake, for example `FakeTaskService`, `FakeSessionProvider` and `FakeGitService` under `packages/domain/src/`. The `create*TestDeps` helpers assemble them.
 
-Enforced by ESLint: `src/eslint-rules/no-jest-patterns.js` flags direct `jest.fn()` and `mock.module()` calls.
+`mocking.ts` also exports `setupTestMocks()`. Its cleanup currently loads nothing, so new tests do not need it.
 
-## Why Centralized
+## Adding a helper
 
-- Consistent mocking patterns across the codebase
-- Automatic mock cleanup via `setupTestMocks()` — no manual `afterEach` plumbing
-- Type-safe mock creation
-- Centralized logger mocking prevents `log.cli is not a function` errors
-
-## Authoritative References
-
-- **Mocking recipes and patterns**: [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc) — comprehensive guide with `createMock`, `mockModule`, `createPartialMock`, async patterns, error cases.
-- **Full API documentation**: `src/utils/test-utils/README.md` — the canonical reference for every exported helper.
-
-## Module Organization Principle
-
-Test utilities live in focused, single-responsibility modules under `src/utils/test-utils/` (mocking, dependencies, factories, cleanup, etc.). Do not create "god modules" that mix state management, data generation, and database utilities — split by concern.
-
-When adding a new test helper:
-
-1. Check `src/utils/test-utils/README.md` for an existing module that covers the concern.
-2. If none fits, add a new focused module — do not extend an unrelated one.
-3. Re-export from `src/utils/test-utils/index.ts`.
+Write a new test double as a `FakeX` class next to its interface. Put a helper that is not a double in a focused module for that one concern.
 
 ## See Also
 
 - [testing-standards](mdc:.cursor/rules/testing-standards.mdc) — test structure, organization, testable design
 - [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc) — what to test and what NOT to test
-- [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc) — mocking recipes
 - `testing-guide` skill — entry-point decision guide
 
 # Testing Boundaries: What to Test and What NOT to Test

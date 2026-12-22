@@ -59,13 +59,7 @@ Decision tree:
 
 Common patterns and solutions:
 
-**Logger mock failures** (`log.cli is not a function`):
-
-```typescript
-import { createMockLogger } from "../utils/test-utils/logger-mock";
-const mockLog = createMockLogger();
-mockModule("../../../src/utils/logger", () => ({ log: mockLog }));
-```
+**Logger mock failures** (`log.cli is not a function`): pass the code a complete logger fake, `createMockLogger()`, as a dependency. Do not mock the logger module. See the `bun-test-patterns` rule.
 
 **Missing mock methods**: Define all methods explicitly rather than using factory functions.
 
@@ -108,9 +102,9 @@ Track specific metrics, not vague descriptions:
 
 | Issue                               | Solution                                     |
 | ----------------------------------- | -------------------------------------------- |
-| `mock.fn is not a function`         | Use `jest.fn()` instead                      |
+| `mock.fn is not a function`         | Use `mock()` from `bun:test`                 |
 | `mock.restoreAll is not a function` | Use `mock.restore()`                         |
-| `log.cli is not a function`         | Use `createMockLogger()` from logger-mock.ts |
+| `log.cli is not a function`         | Inject `createMockLogger()`                  |
 | Tests timeout after 30+ seconds     | Check for variable naming mismatches         |
 | "X is not defined" errors           | Apply variable naming decision tree (step 3) |
 | Property access errors              | Check `_property` vs `property` naming       |

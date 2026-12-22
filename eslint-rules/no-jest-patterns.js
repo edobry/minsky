@@ -20,7 +20,10 @@ export default {
     messages: {
       jestImport: "Use Bun test imports instead of Jest imports. Import from 'bun:test' instead.",
       jestFn: "Use Bun test patterns: import { mock } from 'bun:test'; const mockFn = mock();",
-      jestMock: "Use centralized mockModule() from test-utils/mocking.ts instead of jest.mock()",
+      jestMock:
+        "jest.mock() has no mechanical replacement, and module mocks are banned " +
+        "(custom/no-global-module-mocks). Pass a fake in as a dependency instead, per " +
+        "docs/architecture/adr-026-dependency-injection-convention.md.",
       jestSpyOn:
         "jest.spyOn() is not a Bun-API swap: in-place collaborator patching is banned in this " +
         "codebase (ADR-036: docs/architecture/adr-036-testing-doubles-mechanism-and-patching-" +
@@ -107,16 +110,11 @@ export default {
           node.callee.object.name === "jest" &&
           node.callee.property.name === "mock"
         ) {
+          // Not autofixed: the fix is a seam in the code under test, and any module-mock
+          // rewrite would be rejected by custom/no-global-module-mocks.
           context.report({
             node,
             messageId: "jestMock",
-            fix(fixer) {
-              // For simple cases, suggest using mockModule
-              const args = node.arguments
-                .map((arg) => context.getSourceCode().getText(arg))
-                .join(", ");
-              return fixer.replaceText(node, `mockModule(${args})`);
-            },
           });
         }
 
