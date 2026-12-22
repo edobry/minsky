@@ -87,64 +87,21 @@ describe("AgentTranscriptIngestService", () => {
       expect((row?.transcript as RawTurnLine[]).length).toBe(2);
     });
 
-    // ── mt#3482: the attachment insert's parent row ─────────────────────────
-    //
-    // `agent_transcript_attachments.agent_session_id` carries an FK to
-    // `agent_transcripts`. The attachment insert runs BEFORE the watermark-
-    // bearing upsert (mt#3278), so on a conversation's FIRST ingest there was
-    // no parent row to reference and the whole ingest aborted. These tests pin
-    // the ORDER; the constraint itself is exercised against a real Postgres in
-    // `tests/integration/transcript-attachment-parent-row.integration.test.ts`.
-
-    test("creates the parent transcript row before inserting attachments on first ingest", async () => {
+    // `agent_transcript_attachments.agent_session_id` carries an FK to `agent_transcripts`
+    // (mt#3482). That a failed attachment also takes the high-water mark back is checked
+    // against a real Postgres, see
+    // `tests/integration/transcript-tail-ingest.integration.test.ts`.
+    test("writes the transcript row before the attachments that refer to it", async () => {
       const source = new FakeTranscriptSource();
       source.addSession(SESSION_A, [...makeLines([TS1]), makeAttachmentLine(TS1)]);
-      const state = new Map<string, FakeRow>();
-      const db = makeDb(state);
+      const db = makeDb(new Map<string, FakeRow>());
       db._primeSession(SESSION_A);
 
       const result = await makeSvc(db, source).ingestSession(makeDiscovered(SESSION_A));
 
       expect(result.error).toBeUndefined();
-      const parentAt = db._writeOrder.indexOf("transcript-row");
-      const attachmentsAt = db._writeOrder.indexOf("attachments");
-      const upsertAt = db._writeOrder.indexOf("transcript-upsert");
-
-      expect(attachmentsAt).toBeGreaterThanOrEqual(0);
-      // The parent row exists before the FK-bearing insert…
-      expect(parentAt).toBeGreaterThanOrEqual(0);
-      expect(attachmentsAt).toBeGreaterThan(parentAt);
-      // …and mt#3278's guarantee still holds: the watermark-bearing upsert runs
-      // AFTER the attachments, so an attachment failure aborts before the
-      // watermark can advance.
-      expect(upsertAt).toBeGreaterThan(attachmentsAt);
-    });
-
-    test("does not re-insert the parent row once the conversation exists", async () => {
-      const source = new FakeTranscriptSource();
-      source.addSession(SESSION_A, [...makeLines([TS1]), makeAttachmentLine(TS1)]);
-      const state = new Map<string, FakeRow>();
-      const db = makeDb(state);
-      db._primeSession(SESSION_A);
-      const svc = makeSvc(db, source);
-
-      await svc.ingestSession(makeDiscovered(SESSION_A));
-      const afterFirstIngest = db._writeOrder.length;
-
-      source.addSession(SESSION_A, [
-        ...makeLines([TS1]),
-        makeAttachmentLine(TS1),
-        ...makeLines([TS3]),
-        makeAttachmentLine(TS3),
-      ]);
-      const result = await svc.ingestSession(makeDiscovered(SESSION_A));
-
-      expect(result.error).toBeUndefined();
-      const secondIngestWrites = db._writeOrder.slice(afterFirstIngest);
-      // The row already exists, so the §3a insert is skipped entirely — the
-      // fix costs one extra statement on first ingest, not on every poll.
-      expect(secondIngestWrites).not.toContain("transcript-row");
-      expect(secondIngestWrites).toContain("attachments");
+      const writes = db._writeOrder.filter((w) => w === "attachments" || w === "transcript-upsert");
+      expect(writes).toEqual(["transcript-upsert", "attachments"]);
     });
 
     test("returns 0 for empty session", async () => {

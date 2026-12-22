@@ -5,7 +5,7 @@
  * Implementation is split across:
  *   - rules/rules-parameters.ts  — parameter definitions
  *   - rules/crud-commands.ts     — get, create, update, generate
- *   - rules/list-search-commands.ts — list, search, index-embeddings
+ *   - rules/list-search-commands.ts — list, search
  *   - rules/compile-migrate-commands.ts — compile, migrate
  *   - rules/selection-commands.ts — enable, disable, config, presets
  */

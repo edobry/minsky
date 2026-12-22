@@ -289,14 +289,12 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
       {/* Field rows — 14 v1 fields */}
       <dl>
         {/* Field 1: Health check (with probe recency) */}
-        <Row label={payload.runtime?.reachability.bridge ? "Bridge readiness" : "Health check"}>
+        <Row label="Health check">
           <span className="flex flex-col items-end gap-0.5">
             {processProbe.ok ? (
               <span className="text-emerald-500">200 OK</span>
             ) : (
-              <span className="text-destructive">
-                {probeStatus(processProbe, payload.runtime?.reachability.bridge)}
-              </span>
+              <span className="text-destructive">{probeStatus(processProbe)}</span>
             )}
             <span className="text-xs text-muted-foreground" title={health.lastProbeAt}>
               probed {formatTimestampAgo(health.lastProbeAt)}

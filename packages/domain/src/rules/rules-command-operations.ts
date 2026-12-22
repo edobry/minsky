@@ -8,18 +8,16 @@
  *                                        disableRule, getRulesConfig, getRulesPresets
  *   - operations/crud-operations.ts    — listRulesFiltered, compileRules, getRule,
  *                                        createRule, updateRule
- *   - operations/migration-operations.ts — migrateRules, indexRuleEmbeddings,
- *                                          searchRulesEnhanced
+ *   - operations/migration-operations.ts — migrateRules, searchRulesEnhanced
  */
 
 export type {
   RulesSelectionConfig,
   MigrateRulesOptions,
   MigrateRulesResult,
-  IndexEmbeddingsOptions,
-  IndexEmbeddingsResult,
   EnhancedRuleSearchResult,
   SearchRulesEnhancedOptions,
+  SearchRulesEnhancedResult,
   RulesConfigResult,
   RulesPresetsResult,
   ListRulesOptions,
@@ -51,8 +49,4 @@ export {
   updateRule,
 } from "./operations/crud-operations";
 
-export {
-  migrateRules,
-  indexRuleEmbeddings,
-  searchRulesEnhanced,
-} from "./operations/migration-operations";
+export { migrateRules, searchRulesEnhanced } from "./operations/migration-operations";

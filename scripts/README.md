@@ -5,6 +5,12 @@ application (`src/`, `packages/`) but support development, deployment, and live
 verification. Classification below checks each script against `package.json` `scripts`
 and `.github/workflows/*.yml` before calling it "wired".
 
+A script that starts a Minsky service does it through `createIsolatedServices()`
+(`src/utils/test-utils/isolated-services.ts`). The service then gets a private home folder and no
+database of this machine; `freePort()` in the same file finds it a port. The lint rule
+`custom/require-isolated-service-start` checks this. A script that needs the real configuration
+disables the rule for that line and says why.
+
 ## Operator tools (invoked directly, part of the normal dev/build/deploy flow)
 
 | Script                           | Description                                                                                                                                                                                                                                                                                                                                                                |
@@ -78,6 +84,7 @@ to one change; the script header says what it verifies.
 | `live-verify-presence-write.ts`          | `writeTaskClaim` per-call repo fallback path                                                                                      |
 | `test-provenance-e2e.ts`                 | `AuthorshipJudge` against a real Claude Code JSONL transcript via the Anthropic API                                               |
 | `verify-cockpit-shell-scroll.ts`         | cockpit shell scroll/geometry invariants in a real browser                                                                        |
+| `verify-background-ask-wait.ts`          | a stopped chat's wait command survives a server restart and ends when the ask is answered; own server, throwaway Docker database  |
 | `verify-local-mcp-restart.ts`            | running calls survive a restart of the local MCP server for new code, against a real one on its own port                          |
 | `verify-conversation-footer-stack.ts`    | conversation bottom-edge controls stack without overlapping, in a real browser                                                    |
 | `verify-conversation-live-tail.ts`       | conversation live-tail scroll behavior in a real browser                                                                          |

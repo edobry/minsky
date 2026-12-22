@@ -5,7 +5,7 @@
  * so most tests run on a fake clock.
  */
 
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import express from "express";
 import type { AddressInfo } from "net";
 import { DisconnectTracker } from "./disconnect-tracker";
@@ -14,19 +14,13 @@ import { DaemonClient } from "./shim/client";
 import type { JsonRpcMessage } from "./shim/protocol";
 import { processRestartWait, setProcessStalenessDetector } from "./staleness-detector";
 import { createTestServer } from "./test-support/create-test-server";
+import { clock, pass as passTime } from "./test-support/fake-clock";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const WAIT_TOOL = "wait";
 const QUICK_TOOL = "quick";
-
-/** Bun has these, and the installed version of its types does not know them yet. */
-const clock = jest as typeof jest & {
-  useFakeTimers(): void;
-  useRealTimers(): void;
-  advanceTimersByTime(ms: number): void;
-};
 
 afterEach(() => {
   clock.useRealTimers();
@@ -65,14 +59,8 @@ function becomeStale(server: MinskyMCPServer): void {
   };
 }
 
-/** Lets time pass in steps, with whatever each step wakes up settling before the next. */
-async function pass(ms: number, everyStep: () => void = () => {}): Promise<void> {
-  for (let left = ms; left > 0; left -= SECOND) {
-    everyStep();
-    clock.advanceTimersByTime(Math.min(left, SECOND));
-    for (let turn = 0; turn < 30; turn++) await Promise.resolve();
-  }
-}
+/** These waits are minutes long, so time passes a second at a time. */
+const pass = (ms: number, everyStep?: () => void) => passTime(ms, { stepMs: SECOND, everyStep });
 
 /** Serves `server` over HTTP, on `port` if given. */
 async function listen(server: MinskyMCPServer, port = 0) {
