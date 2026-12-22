@@ -95,6 +95,11 @@ async function findTranscript(conversationId: string): Promise<string> {
   return latest.path;
 }
 
+/** When a conversation's transcript last changed. Throws when there is no transcript. */
+export async function transcriptChangedMs(conversationId: string): Promise<number> {
+  return (await stat(await findTranscript(conversationId))).mtimeMs;
+}
+
 /** Every line of a conversation's transcript, in order. Throws when there is no transcript. */
 export async function* transcriptLines(conversationId: string): AsyncGenerator<Row> {
   for await (const line of readJsonlLines(await findTranscript(conversationId))) {
@@ -111,8 +116,6 @@ async function readRecord(conversationId: string): Promise<ChatRecord> {
 
 export interface ChatsQuery {
   nowMs: number;
-  /** Chats idle for less than this are listed, but their transcripts are not read. */
-  idleMs: number;
   /** Which of the running conversations to look at. */
   include: (conversation: LiveConversation) => boolean;
 }
@@ -155,8 +158,10 @@ export async function readChats(
         ownTaskIds: [],
         endedWithQuestion: false,
       };
-      if (idleSinceMs !== null && query.nowMs - idleSinceMs >= query.idleMs) {
+      if (idleSinceMs !== null) {
         const record = await sources.record(conversationId);
+        // The app also counts from the end of a compaction, which is no work of the chat.
+        chat.idleSinceMs = Math.min(idleSinceMs, record.stoppedMs ?? idleSinceMs);
         chat.stopId = record.stopId ?? String(idleSinceMs);
         // A command cannot outlive the process that started it, with or without an end notice.
         chat.commands = record.commands.filter((c) => c.startedMs >= processStartedMs);

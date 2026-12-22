@@ -1,0 +1,247 @@
+import { describe, expect, test } from "bun:test";
+import type { LiveConversation } from "../conversation-run-state/claude-code-session-roster";
+import type { ChatRecord } from "./chat-record";
+import { decideLook, newWatchState, type SentMessage } from "./hourly-watch";
+import {
+  hasPrincipalTypedSince,
+  readChats,
+  readMainRedIssues,
+  readNightUsage,
+  readReviewerFallbacks,
+  type ChatsSources,
+} from "./hourly-watch-readers";
+
+const NOW = Date.parse("2026-12-22T07:00:00Z");
+const MINUTE = 60_000;
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+const conversation = (overrides: Partial<LiveConversation> = {}): LiveConversation => ({
+  conversationId: "chat-a",
+  surface: "claude-desktop",
+  name: "Design supervisor",
+  hostSessionId: "local_1",
+  idleSinceMs: NOW - 20 * MINUTE,
+  processStartedMs: NOW - 600 * MINUTE,
+  ...overrides,
+});
+
+const chatRecord = (overrides: Partial<ChatRecord> = {}): ChatRecord => ({
+  ownTaskIds: ["mt#1"],
+  commands: [],
+  nextTimerMs: () => null,
+  stopId: "stop-1",
+  stoppedMs: NOW - 20 * MINUTE,
+  endedWithQuestion: false,
+  ...overrides,
+});
+
+function sources(overrides: Partial<ChatsSources> = {}): ChatsSources {
+  return {
+    conversations: async () => ({ ok: true, conversations: [conversation()] }),
+    record: async () => chatRecord(),
+    tasksAndAsks: async () => ({ tasks: [], asks: [] }),
+    ...overrides,
+  };
+}
+
+const query = { nowMs: NOW, include: () => true };
+
+async function* each<T>(items: T[]): AsyncGenerator<T> {
+  yield* items;
+}
+
+describe("reading the chats", () => {
+  test("asks for the tasks of all chats at once", async () => {
+    const asked: string[][] = [];
+    const reading = await readChats(
+      query,
+      sources({
+        conversations: async () => ({
+          ok: true,
+          conversations: [conversation(), conversation({ conversationId: "chat-b" })],
+        }),
+        tasksAndAsks: async (taskIds, conversationIds) => {
+          asked.push(taskIds, conversationIds);
+          return { tasks: [], asks: [] };
+        },
+      })
+    );
+    expect(reading.ok).toBe(true);
+    expect(asked).toEqual([["mt#1"], ["chat-a", "chat-b"]]);
+  });
+
+  test("does not read the transcript of a busy chat, but lists the chat", async () => {
+    const reading = await readChats(
+      query,
+      sources({
+        conversations: async () => ({
+          ok: true,
+          conversations: [conversation({ idleSinceMs: null })],
+        }),
+        record: async () => {
+          throw new Error("not to be read");
+        },
+      })
+    );
+    expect(reading).toMatchObject({ ok: true, value: { chats: [{ idleSinceMs: null }] } });
+  });
+
+  test("counts idle time from the chat's last line, not from a later compaction", async () => {
+    const stoppedMs = NOW - 90 * MINUTE;
+    const reading = await readChats(
+      query,
+      sources({ record: async () => chatRecord({ stoppedMs }) })
+    );
+    expect(reading).toMatchObject({ ok: true, value: { chats: [{ idleSinceMs: stoppedMs }] } });
+  });
+
+  test("forgets commands of a process that is gone", async () => {
+    const started = (id: string, startedMs: number) => ({
+      id,
+      command: "bun x",
+      startedMs,
+      monitor: false,
+    });
+    const processStartedMs = NOW - 60 * MINUTE;
+    const reading = await readChats(
+      query,
+      sources({
+        conversations: async () => ({
+          ok: true,
+          conversations: [conversation({ processStartedMs })],
+        }),
+        record: async () =>
+          chatRecord({
+            commands: [started("old", processStartedMs - 1), started("new", processStartedMs)],
+          }),
+      })
+    );
+    const commands = reading.ok ? reading.value.chats.flatMap((chat) => chat.commands) : [];
+    expect(commands.map(({ id }) => id)).toEqual(["new"]);
+  });
+
+  const failures: Array<[string, Partial<ChatsSources>]> = [
+    ["the roster cannot be read", { conversations: async () => ({ ok: false, reason: "torn" }) }],
+    ["a transcript is missing", { record: () => Promise.reject(new Error("torn")) }],
+    ["the task lookup fails", { tasksAndAsks: () => Promise.reject(new Error("torn")) }],
+  ];
+  test.each(failures)("could not look when %s, and never clear", async (_, broken) => {
+    const chats = await readChats(query, sources(broken));
+    expect(chats).toMatchObject({ ok: false, reason: expect.stringContaining("torn") });
+    const nothing = { ok: true as const, value: [] };
+    const look = decideLook(
+      { chats, main: nothing, reviewer: nothing },
+      newWatchState("coordinator", NOW),
+      NOW
+    );
+    expect(look.checks.chats.state).toBe("could-not-look");
+    expect(look.report).toBe(true);
+  });
+});
+
+describe("reading the issues about a broken main", () => {
+  test("returns them, and an empty list when there are none", async () => {
+    const issue = { number: 7, title: "P0", url: "https://example.test/7" };
+    const out = `${JSON.stringify(issue)}\n`;
+    expect(await readMainRedIssues(async () => ({ code: 0, out, err: "" }))).toEqual({
+      ok: true,
+      value: [issue],
+    });
+    expect(await readMainRedIssues(async () => ({ code: 0, out: "", err: "" }))).toEqual({
+      ok: true,
+      value: [],
+    });
+  });
+
+  test("could not look when GitHub does not answer", async () => {
+    const reading = await readMainRedIssues(async () => ({ code: 1, out: "", err: "HTTP 503" }));
+    expect(reading).toMatchObject({ ok: false, reason: expect.stringContaining("HTTP 503") });
+  });
+});
+
+describe("reading the reviewer's log", () => {
+  const event = "reviewer_route_fallback";
+  const line = (atMs: number, nextProvider: string | null): string =>
+    JSON.stringify({ event, exhaustedProvider: "openai", nextProvider, timestamp: iso(atMs) });
+  const log = (changedMs: number, ...lines: string[]) => ({
+    changedMs: async () => changedMs,
+    lines: () => each(lines),
+  });
+
+  test("returns the fallbacks since the last look", async () => {
+    const lines = [line(NOW - 90 * MINUTE, "anthropic"), "torn {", line(NOW - 5 * MINUTE, null)];
+    expect(await readReviewerFallbacks(log(NOW, ...lines), NOW - 60 * MINUTE)).toEqual({
+      ok: true,
+      value: [{ atMs: NOW - 5 * MINUTE, from: "openai", to: null }],
+    });
+  });
+
+  test("could not look when the log stood still or is gone", async () => {
+    const still = await readReviewerFallbacks(log(NOW - 61 * MINUTE), NOW - 60 * MINUTE);
+    expect(still.ok).toBe(false);
+    const gone = { ...log(NOW), changedMs: () => Promise.reject(new Error("ENOENT")) };
+    expect((await readReviewerFallbacks(gone, NOW)).ok).toBe(false);
+  });
+});
+
+describe("the coordinating chat", () => {
+  const human = { origin: { kind: "human" } };
+  const line = (atMs: number, extra: Record<string, unknown>) => ({
+    timestamp: iso(atMs),
+    ...extra,
+  });
+
+  test("the principal is back once something typed came after the start, also while busy", async () => {
+    const typed = (atMs: number) =>
+      line(atMs, { type: "user", ...human, message: { content: "hi" } });
+    const queued = line(NOW + 1, {
+      type: "attachment",
+      attachment: { type: "queued_command", ...human, prompt: "hi" },
+    });
+    expect(await hasPrincipalTypedSince(each([typed(NOW - 1), typed(NOW)]), NOW)).toBe(false);
+    expect(await hasPrincipalTypedSince(each([typed(NOW + 1)]), NOW)).toBe(true);
+    expect(await hasPrincipalTypedSince(each([queued]), NOW)).toBe(true);
+  });
+
+  test("adds up the turns its reports started and the first turn of each woken chat", async () => {
+    const usage = (id: string, tokens: number) =>
+      line(NOW + 5, {
+        type: "assistant",
+        message: { id, usage: { output_tokens: tokens }, content: [] },
+      });
+    const command = "cd /x && bun scripts/hourly-watch.ts --execute --start";
+    const content = [{ type: "tool_use", id: "t1", name: "Bash", input: { command } }];
+    const notice = "<task-notification><task-id>b1</task-id><status>completed</status>";
+    const coordinator = [
+      line(NOW + 1, { type: "assistant", message: { content } }),
+      line(NOW + 2, {
+        type: "user",
+        toolUseResult: { backgroundTaskId: "b1" },
+        message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "" }] },
+      }),
+      usage("m0", 1),
+      line(NOW + 3, { type: "user", message: { content: notice } }),
+      usage("m1", 20),
+    ];
+    const woken = [
+      line(NOW + 4, { type: "user", message: { content: "x [hourly-watch 1] Start" } }),
+      usage("m2", 300),
+    ];
+    const sent = [1, 2].map(
+      (n): SentMessage => ({ n, atMs: NOW, key: `${n}`, conversationId: "chat-a", name: "A" })
+    );
+    const reading = await readNightUsage("coordinator", NOW, sent, (id) =>
+      each<Record<string, unknown>>(id === "coordinator" ? coordinator : woken)
+    );
+    expect(reading).toEqual({
+      ok: true,
+      value: {
+        relay: [{ calls: 1, tokens: 20 }],
+        woken: [
+          { n: 1, usage: { calls: 1, tokens: 300 } },
+          { n: 2, usage: null },
+        ],
+      },
+    });
+  });
+});

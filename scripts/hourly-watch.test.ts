@@ -1,0 +1,142 @@
+import { describe, expect, test } from "bun:test";
+import {
+  DEFAULT_WATCH_CONFIG,
+  type WatchReadings,
+  type WatchState,
+} from "../packages/domain/src/watch/hourly-watch";
+import { runWatch, type WatchDeps, type WatchOptions } from "./hourly-watch";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const START = Date.parse("2026-12-22T04:00:00Z");
+
+const options: WatchOptions = {
+  config: DEFAULT_WATCH_CONFIG,
+  coordinatorId: "coordinator",
+  only: [],
+  dir: "/mock",
+  restartCommand: "bun scripts/hourly-watch.ts --execute",
+};
+
+const quiet: WatchReadings = {
+  chats: { ok: true, value: { chats: [], tasks: [], asks: [] } },
+  main: { ok: true, value: [] },
+  reviewer: { ok: true, value: [] },
+};
+const mainRed: WatchReadings = {
+  ...quiet,
+  main: { ok: true, value: [{ number: 7, title: "P0", url: "https://example.test/7" }] },
+};
+const blind: WatchReadings = { ...quiet, chats: { ok: false, reason: "no database" } };
+
+/** A night on a clock that only moves when the program sleeps. */
+function night(
+  readingAt: (minute: number) => WatchReadings,
+  backAtMinute = Infinity,
+  overrides: Partial<WatchDeps> = {}
+) {
+  let nowMs = START;
+  let stored: WatchState | null = null;
+  const lookedAt: number[] = [];
+  const minute = (): number => Math.floor((nowMs - START) / MINUTE);
+  const deps: WatchDeps = {
+    now: () => nowMs,
+    sleep: async (ms) => {
+      nowMs += ms;
+    },
+    read: async () => {
+      lookedAt.push(minute());
+      return readingAt(minute());
+    },
+    isPrincipalBack: async () => minute() >= backAtMinute,
+    usage: async () => ({ ok: true, value: { relay: [], woken: [] } }),
+    load: async () => stored,
+    save: async (_, state) => {
+      stored = state;
+    },
+    log: async () => {},
+    ...overrides,
+  };
+  return { deps, lookedAt, state: () => stored, advance: (ms: number) => (nowMs += ms) };
+}
+
+describe("the hourly watch", () => {
+  test("looks once an hour without a report until the principal is back", async () => {
+    const { deps, lookedAt, state } = night(() => quiet, 200);
+    expect(await runWatch(options, true, deps)).toContain("Eugene is back");
+    expect(lookedAt).toEqual([60, 120, 180]);
+    expect(state()?.endedMs).toBe(START + 200 * MINUTE);
+  });
+
+  test("ends with a report, and goes on with the same rhythm when started again", async () => {
+    const { deps, lookedAt } = night((minute) => (minute >= 120 ? mainRed : quiet), 300);
+    expect(await runWatch(options, true, deps)).toContain("issue #7");
+    expect(lookedAt).toEqual([60, 120]);
+    // Nobody is idle, so the issue gives no second message.
+    expect(await runWatch(options, false, deps)).toContain("Eugene is back");
+    expect(lookedAt).toEqual([60, 120, 180, 240]);
+  });
+
+  test("sees a message that came between a report and the next start", async () => {
+    const { deps, lookedAt } = night(() => mainRed, 61);
+    await runWatch(options, true, deps);
+    await deps.sleep(2 * MINUTE);
+    expect(await runWatch(options, false, deps)).toContain("Eugene is back");
+    expect(lookedAt).toEqual([60]);
+  });
+
+  test("repeats a failed check after five minutes and reports it only if it fails again", async () => {
+    const recovered = night((minute) => (minute === 60 ? blind : quiet), 100);
+    expect(await runWatch(options, true, recovered.deps)).toContain("Eugene is back");
+    expect(recovered.lookedAt).toEqual([60, 65]);
+    const failing = night(() => blind);
+    expect(await runWatch(options, true, failing.deps)).toContain("no database");
+    expect(failing.lookedAt).toEqual([60, 65]);
+  });
+
+  test("tells about the hours in which the computer slept", async () => {
+    const { deps, advance } = night((minute) => (minute > 200 ? mainRed : quiet));
+    let slept = false;
+    const sleep: WatchDeps["sleep"] = async (ms) => {
+      if (deps.now() >= START + HOUR + MINUTE && !slept) {
+        slept = true;
+        advance(4 * HOUR);
+      }
+      advance(ms);
+    };
+    expect(await runWatch(options, true, { ...deps, sleep })).toContain("Nobody looked from");
+  });
+
+  test("does not run without a start, nor again after the principal came back", async () => {
+    const { deps } = night(() => quiet, 10);
+    expect(await runWatch(options, false, deps)).toContain("not on");
+    await runWatch(options, true, deps);
+    expect(await runWatch(options, false, deps)).toContain("not on");
+  });
+
+  test("an older run gives way to a second one", async () => {
+    const { deps, lookedAt, state } = night(() => mainRed);
+    let taken = false;
+    const sleep: WatchDeps["sleep"] = async (ms) => {
+      await deps.sleep(ms);
+      const current = state();
+      if (current && !taken) await deps.save(options, { ...current, runMs: current.runMs + 1 });
+      taken = true;
+    };
+    expect(await runWatch(options, true, { ...deps, sleep })).toContain("a second time");
+    expect(lookedAt).toEqual([]);
+  });
+
+  test("gives up when the chat's transcript stays unreadable, not after one torn read", async () => {
+    let reads = 0;
+    const torn = (failures: number) => async () => {
+      if (++reads <= failures) throw new Error("torn read");
+      return true;
+    };
+    const once = night(() => quiet, Infinity, { isPrincipalBack: torn(1) });
+    expect(await runWatch(options, true, once.deps)).toContain("Eugene is back");
+    reads = 0;
+    const always = night(() => quiet, Infinity, { isPrincipalBack: torn(Infinity) });
+    expect(runWatch(options, true, always.deps)).rejects.toThrow("torn read");
+  });
+});

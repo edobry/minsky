@@ -99,8 +99,9 @@ export interface ChatRecord {
   commands: BackgroundCommand[];
   /** When its next timer fires; a recurring one counts as due at any time. */
   nextTimerMs(nowMs: number): number | null;
-  /** Names the stop: the chat's last own line. */
+  /** Names the stop: the chat's last own line, and when it was written. */
   stopId: string | null;
+  stoppedMs: number | null;
   endedWithQuestion: boolean;
 }
 
@@ -111,6 +112,7 @@ export class ChatRecordReader {
   private readonly commands = new Map<string, BackgroundCommand>();
   private readonly timers = new Map<string, { firesMs: number; recurring: boolean }>();
   private stopId: string | null = null;
+  private stoppedMs: number | null = null;
   /** The app's closing tool named a question, or the last text ends in one. */
   private askedInWrapUp = false;
   private askedInText = false;
@@ -124,6 +126,7 @@ export class ChatRecordReader {
 
   private readAssistant(line: Json): void {
     this.stopId = String(line.uuid ?? line.timestamp ?? "") || this.stopId;
+    this.stoppedMs = lineTimeMs(line) ?? this.stoppedMs;
     for (const block of blocksOf(line)) {
       if (block.type === "text") this.askedInText = endsWithQuestion(String(block.text ?? ""));
       if (block.type !== "tool_use") continue;
@@ -214,6 +217,7 @@ export class ChatRecordReader {
         return due.length > 0 ? Math.min(...due) : null;
       },
       stopId: this.stopId,
+      stoppedMs: this.stoppedMs,
       endedWithQuestion: this.askedInWrapUp || this.askedInText,
     };
   }

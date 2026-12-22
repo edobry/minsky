@@ -56,6 +56,7 @@ import {
   readMainRedIssues,
   readNightUsage,
   readReviewerFallbacks,
+  transcriptChangedMs,
   transcriptLines,
 } from "../packages/domain/src/watch/hourly-watch-readers";
 
@@ -64,6 +65,8 @@ const MINUTE_MS = 60_000;
 const RETRY_MS = 5 * MINUTE_MS;
 /** How often the loop looks whether the principal is back, or an hour is over. */
 const TICK_MS = 30_000;
+/** So many failed looks in a row at the coordinating chat's transcript end the program. */
+const MAX_UNREADABLE_TICKS = 10;
 
 export interface WatchOptions {
   config: WatchConfig;
@@ -73,38 +76,6 @@ export interface WatchOptions {
   dir: string;
   restartCommand: string;
 }
-
-/** Everything the loop reads or waits for; a test passes its own. */
-export interface WatchDeps {
-  now: () => number;
-  sleep: (ms: number) => Promise<void>;
-  read: (options: WatchOptions, sinceMs: number, nowMs: number) => Promise<WatchReadings>;
-  isPrincipalBack: (options: WatchOptions, sinceMs: number) => Promise<boolean>;
-  usage: (options: WatchOptions, state: WatchState) => ReturnType<typeof readNightUsage>;
-}
-
-export const DEFAULT_WATCH_DEPS: WatchDeps = {
-  now: () => Date.now(),
-  sleep: (ms) => Bun.sleep(ms),
-  read: async ({ config, coordinatorId, only }, sinceMs, nowMs) => {
-    const include =
-      only.length > 0
-        ? ({ conversationId }: { conversationId: string }) => only.includes(conversationId)
-        : ({ surface, conversationId }: { surface: string; conversationId: string }) =>
-            surface === "claude-desktop" || conversationId === coordinatorId;
-    const log = fileLog(join(getMinskyStateDir(), "logs", "reviewer-stdout.log"));
-    const [chats, main, reviewer] = await Promise.all([
-      readChats({ nowMs, idleMs: config.idleMs, include }),
-      readMainRedIssues(),
-      readReviewerFallbacks(log, sinceMs),
-    ]);
-    return { chats, main, reviewer };
-  },
-  isPrincipalBack: ({ coordinatorId }, sinceMs) =>
-    hasPrincipalTypedSince(transcriptLines(coordinatorId), sinceMs),
-  usage: ({ coordinatorId }, state) =>
-    readNightUsage(coordinatorId, state.nightStartMs, state.sent, transcriptLines),
-};
 
 function statePath({ dir, coordinatorId }: WatchOptions): string {
   return join(dir, `${coordinatorId}.json`);
@@ -141,6 +112,55 @@ async function logLook(options: WatchOptions, result: LookResult, nowMs: number)
   await appendFile(join(options.dir, "looks.jsonl"), `${JSON.stringify(row)}\n`);
 }
 
+/** Everything the loop reads or waits for; a test passes its own. */
+export interface WatchDeps {
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+  read: (options: WatchOptions, sinceMs: number, nowMs: number) => Promise<WatchReadings>;
+  isPrincipalBack: (options: WatchOptions, sinceMs: number) => Promise<boolean>;
+  usage: (options: WatchOptions, state: WatchState) => ReturnType<typeof readNightUsage>;
+  load: (options: WatchOptions) => Promise<WatchState | null>;
+  save: (options: WatchOptions, state: WatchState) => Promise<void>;
+  log: (options: WatchOptions, result: LookResult, nowMs: number) => Promise<void>;
+}
+
+/** Reads the transcript, tens of megabytes, only when it has changed since the last time. */
+function principalCheck(): WatchDeps["isPrincipalBack"] {
+  let readMs = 0;
+  return async ({ coordinatorId }, sinceMs) => {
+    const changedMs = await transcriptChangedMs(coordinatorId);
+    if (changedMs === readMs) return false;
+    const typed = await hasPrincipalTypedSince(transcriptLines(coordinatorId), sinceMs);
+    readMs = changedMs;
+    return typed;
+  };
+}
+
+export const DEFAULT_WATCH_DEPS: WatchDeps = {
+  now: () => Date.now(),
+  sleep: (ms) => Bun.sleep(ms),
+  read: async ({ coordinatorId, only }, sinceMs, nowMs) => {
+    const include =
+      only.length > 0
+        ? ({ conversationId }: { conversationId: string }) => only.includes(conversationId)
+        : ({ surface, conversationId }: { surface: string; conversationId: string }) =>
+            surface === "claude-desktop" || conversationId === coordinatorId;
+    const log = fileLog(join(getMinskyStateDir(), "logs", "reviewer-stdout.log"));
+    const [chats, main, reviewer] = await Promise.all([
+      readChats({ nowMs, include }),
+      readMainRedIssues(),
+      readReviewerFallbacks(log, sinceMs),
+    ]);
+    return { chats, main, reviewer };
+  },
+  isPrincipalBack: principalCheck(),
+  usage: ({ coordinatorId }, state) =>
+    readNightUsage(coordinatorId, state.nightStartMs, state.sent, transcriptLines),
+  load: loadState,
+  save: saveState,
+  log: logLook,
+};
+
 /** One look. A check that could not look is repeated once after five minutes. */
 export async function look(
   options: WatchOptions,
@@ -166,26 +186,40 @@ export async function runWatch(
   start: boolean,
   deps: WatchDeps = DEFAULT_WATCH_DEPS
 ): Promise<string> {
-  const previous = await loadState(options);
+  const previous = await deps.load(options);
   if (!start && (previous === null || previous.endedMs !== null))
     return `The watch is not on. Start it only when Eugene signs off:\n${options.restartCommand} --start`;
-  let state =
-    start || previous === null ? startNight(previous, options.coordinatorId, deps.now()) : previous;
-  await saveState(options, state);
+  const runMs = deps.now();
+  let state: WatchState = {
+    ...(start || previous === null ? startNight(previous, options.coordinatorId, runMs) : previous),
+    runMs,
+  };
+  await deps.save(options, state);
 
+  let unreadable = 0;
   for (;;) {
-    if (await deps.isPrincipalBack(options, state.sinceMs)) {
-      await saveState(options, { ...state, endedMs: deps.now() });
+    let back = false;
+    try {
+      back = await deps.isPrincipalBack(options, state.sinceMs);
+      unreadable = 0;
+    } catch (error) {
+      // The app can rewrite the transcript during the read, so once is not a failure yet.
+      if (++unreadable >= MAX_UNREADABLE_TICKS) throw error;
+    }
+    if (back) {
+      await deps.save(options, { ...state, endedMs: deps.now() });
       return renderMorningReport(state, await deps.usage(options, state));
     }
     const waitMs = nextLookMs(state, options.config) - deps.now();
-    if (waitMs > 0) {
-      await deps.sleep(Math.min(waitMs, TICK_MS));
+    if (waitMs > 0 || unreadable > 0) {
+      await deps.sleep(Math.min(Math.max(waitMs, TICK_MS / 10), TICK_MS));
       continue;
     }
+    if ((await deps.load(options))?.runMs !== runMs)
+      return "The hourly watch was started a second time, and that run goes on. Do nothing.";
     const { result, nowMs } = await look(options, state, deps);
-    await logLook(options, result, nowMs);
-    await saveState(options, result.state);
+    await deps.log(options, result, nowMs);
+    await deps.save(options, result.state);
     if (result.report) return renderReport(result, state, options.restartCommand);
     state = result.state;
   }

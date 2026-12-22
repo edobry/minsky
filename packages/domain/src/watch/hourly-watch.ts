@@ -61,9 +61,9 @@ export interface ChatReading {
   name: string;
   /** Where `SendMessage` reaches it, or null when only the name is known. */
   address: string | null;
-  /** When the app last reported it idle, or null while it is busy. */
+  /** When it stopped, or null while it is busy. Compacting an idle chat does not change it. */
   idleSinceMs: number | null;
-  /** Names this stop: the chat's last own line. Compacting an idle chat does not change it. */
+  /** Names this stop: the chat's last own line. */
   stopId: string;
   /** Background commands without an end notice. */
   commands: BackgroundCommand[];
@@ -181,13 +181,13 @@ export function runningReason(
 // Which tasks could the chat start
 // ---------------------------------------------------------------------------
 
-/**
- * Work that can be begun, in the order in which to name it. A task whose planning was begun and
- * left comes last: in the replayed night those had been set aside for a reason.
- */
-const FRESH_STATUSES = ["READY", "TODO", "PLANNING"];
+/** Work nobody has begun, in the order in which to name it. */
+const UNTOUCHED_STATUSES = ["READY", "TODO"];
+/** Planning begun and left: in the replayed night most of these had been set aside. */
+const PARKED_STATUSES = ["PLANNING"];
 /** Begun: a stopped chat's own unfinished work, which is mostly what it stopped on. */
 const BEGUN_STATUSES = ["IN-PROGRESS", "IN-REVIEW"];
+const OPEN_STATUSES = [...UNTOUCHED_STATUSES, ...PARKED_STATUSES, ...BEGUN_STATUSES];
 /** Kinds that are never started themselves; their children or members are. */
 const CONTAINER_KINDS = new Set(["umbrella", "work-package"]);
 /** What a spec says when its task was filed for later on purpose, or put on hold since. */
@@ -199,6 +199,7 @@ const FILED_LATER_RES = [
   /\bstarts? (?:it |this )?only (?:after|once|when)\b/i,
   // An instruction ("Start stage 2 when ..."), not a description ("the service starts when").
   /(?:^|[.:] )Start (?:\w+ ){0,3}(?:after|once|when)\b/m,
+  /^\s*- \[ \] Eugene has (?:chosen|decided|answered|approved)\b/im,
   /^#+ Hold\b|\b(?:decided to hold|is on hold|it is held)\b/im,
 ];
 
@@ -220,7 +221,7 @@ export function obstacle(
   chat: ChatReading,
   asks: readonly AskReading[]
 ): string | null {
-  if (![...FRESH_STATUSES, ...BEGUN_STATUSES].includes(task.status)) return "status";
+  if (!OPEN_STATUSES.includes(task.status)) return "status";
   if (CONTAINER_KINDS.has(task.kind) || task.openChildren > 0) return "parent";
   if (task.openDependencies > 0) return "blocked";
   // Filing a task leaves no claim, so none at all is still this chat's own.
@@ -236,12 +237,12 @@ export function obstacle(
 }
 
 /**
- * The tasks this chat could start now, the one to start first on top.
+ * The tasks this chat could start now, the one to start first on top. Untouched tasks if there
+ * are any, else those it had begun to plan, else its unfinished work: in the replayed night
+ * all of that unfinished work was what the chat had stopped on.
  *
- * Work already begun is only offered when nothing else is there: in the replayed night every
- * such task was the one the chat had stopped on. A question the chat asked without filing it
- * as an ask is most likely about its begun work, or about its only task, so those do not
- * count then.
+ * A question the chat asked without filing it as an ask is most likely about its unfinished
+ * work, or about its only task, so those do not count then.
  */
 export function startableTasks(chat: ChatReading, reading: ChatsReading): TaskReading[] {
   const byId = new Map(reading.tasks.map((task) => [task.id, task]));
@@ -249,12 +250,14 @@ export function startableTasks(chat: ChatReading, reading: ChatsReading): TaskRe
     .map((id) => byId.get(id))
     .filter((task): task is TaskReading => task !== undefined)
     .filter((task) => obstacle(task, chat, reading.asks) === null);
+  const inOrder = (statuses: string[]): TaskReading[] =>
+    statuses.flatMap((status) => open.filter((task) => task.status === status));
+  const untouched = inOrder(UNTOUCHED_STATUSES);
+  const parked = inOrder(PARKED_STATUSES);
   const filedItsQuestion = reading.asks.some((ask) => ask.filedBy === chat.conversationId);
-  const unfiledQuestion = chat.endedWithQuestion && !filedItsQuestion;
-  const fresh = FRESH_STATUSES.flatMap((status) => open.filter((task) => task.status === status));
-  if (fresh.length > 0) return unfiledQuestion && fresh.length === 1 ? [] : fresh;
-  if (unfiledQuestion) return [];
-  return BEGUN_STATUSES.flatMap((status) => open.filter((task) => task.status === status));
+  if (chat.endedWithQuestion && !filedItsQuestion && untouched.length + parked.length < 2)
+    return [];
+  return [untouched, parked, inOrder(BEGUN_STATUSES)].find((tasks) => tasks.length > 0) ?? [];
 }
 
 export interface StalledChat {
@@ -351,6 +354,8 @@ export interface WatchState {
   noProviderAskMs: number | null;
   /** When the principal's message ended the watch, or null while it is on. */
   endedMs: number | null;
+  /** Start of the run that holds the watch. An older run that finds another one here stops. */
+  runMs: number;
 }
 
 export function newWatchState(coordinatorId: string, nowMs: number): WatchState {
@@ -369,6 +374,7 @@ export function newWatchState(coordinatorId: string, nowMs: number): WatchState 
     failures: [],
     noProviderAskMs: null,
     endedMs: null,
+    runMs: nowMs,
   };
 }
 
@@ -444,8 +450,10 @@ function stalledText(stalled: StalledChat): string {
   const [first] = named;
   const list = named.map((task) => `- ${task.id} ${clip(task.title, 90)}`).join("\n");
   const rest = stalled.tasks.length - named.length;
+  const [what, are] =
+    stalled.tasks.length === 1 ? ["it waits", "it is"] : ["each of these waits", "they are"];
   return [
-    `Start ${first?.id} now, or say what each of these waits for. You have been idle since ${clock(stalled.idleSinceMs)} with nothing running, and they are open and yours:`,
+    `Start ${first?.id} now, or say what ${what} for. You have been idle since ${clock(stalled.idleSinceMs)} with nothing running, and ${are} open and yours:`,
     list + (rest > 0 ? `\n(${rest} more)` : ""),
     "Eugene is away. If one of them needs him, file an ask and go on with the next.",
   ].join("\n");

@@ -71,6 +71,8 @@ export function readingAt(night: NightTimeline, at: number, startMs: number): Ch
   const existing = night.tasks.filter((task) => task.created <= at);
   const chats = night.chats.map((chat): ChatReading => {
     const idle = chat.idle.find((span) => during(span.from, span.to, at));
+    // A compaction splits a stretch in two, but it is still the same stop.
+    const stopped = chat.idle.find((span) => span.stop === idle?.stop);
     const own = existing.flatMap((task) => {
       const taken = latest(task.own.filter((entry) => entry.chat === chat.name));
       return taken ? [{ id: task.id, at: taken.at }] : [];
@@ -79,7 +81,7 @@ export function readingAt(night: NightTimeline, at: number, startMs: number): Ch
       conversationId: chat.name,
       name: chat.name,
       address: null,
-      idleSinceMs: idle ? ms(idle.from) : null,
+      idleSinceMs: stopped ? ms(stopped.from) : null,
       stopId: String(idle?.stop ?? ""),
       commands: chat.commands
         .filter((command) => during(command.from, command.to, at))
