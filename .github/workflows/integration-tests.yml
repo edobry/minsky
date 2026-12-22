@@ -8,18 +8,14 @@ name: Integration Tests
 # `test:integration:docker` run by hand — no CI signal ever ran them.
 #
 # This workflow is intentionally NOT part of branch protection's required
-# `build` check (see ci.yml). It is informational: every job below either
-# runs against real external services (flaky by nature) or needs secrets
-# that may not be configured on this repo. Treat a red job here as a
-# heads-up, not a merge blocker.
+# `build` check (see ci.yml). It is informational. External jobs may depend
+# on service availability and repository secrets. The edit test runs offline.
 #
 # Coverage decision per file (see the task spec for the full rationale):
 #
 #   - session-edit-file-cursor-parity.integration.test.ts
-#       Needs only RUN_INTEGRATION_TESTS=1 (no external creds — internally
-#       skips its Morph-API-dependent assertions when no Morph key is
-#       configured). Cheapest candidate; runs unconditionally on every
-#       matching PR via the `credential-free` job below.
+#       Needs only RUN_INTEGRATION_TESTS=1. Exercises the production edit path
+#       against a loopback Morph stand-in on every matching PR. No live coverage.
 #
 #   - github-api.integration.test.ts / github-issues-backend.integration.test.ts
 #       Create/close real issues against a DEDICATED test repo
@@ -158,7 +154,7 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --no-progress
 
-      - name: Run credential-free integration test
+      - name: Exercise offline Morph configuration, service and edit
         env:
           RUN_INTEGRATION_TESTS: "1"
         run: |
