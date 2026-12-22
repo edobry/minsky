@@ -20,8 +20,7 @@ test("handoff is deterministic, inactive and free of lab fixtures or credential 
       "NetworkPolicy",
       "CiliumNetworkPolicy",
       "CiliumNetworkPolicy",
-      "PersistentVolumeClaim",
-      "PersistentVolumeClaim",
+      ...Array(3).fill("PersistentVolumeClaim"),
       "Deployment",
       "Deployment",
     ].sort()
@@ -115,6 +114,9 @@ for (const app of apps)
     expect(pod.volumes).toEqual([
       { name: "state", persistentVolumeClaim: { claimName: `${app}-state` } },
       { name: "tmp", emptyDir: {} },
+      ...(reviewer
+        ? [{ name: "claude", persistentVolumeClaim: { claimName: "reviewer-claude" } }]
+        : []),
     ]);
     expect(container.volumeMounts).toContainEqual({ name: "state", mountPath: "/state" });
     expect(container.command.slice(0, 2)).toEqual(["/bin/sh", "-ec"]);
@@ -125,7 +127,11 @@ for (const app of apps)
     const keys: string[] = [];
     for (const entry of container.env) {
       if (entry.valueFrom) {
-        expect(entry.valueFrom).toEqual({ secretKeyRef: { name: `${app}-env`, key: entry.name } });
+        // Without Claude's token the pod starts and reviews with ChatGPT. Nothing else may miss.
+        const optional = entry.name === "CLAUDE_CODE_OAUTH_TOKEN" ? { optional: true } : {};
+        expect(entry.valueFrom).toEqual({
+          secretKeyRef: { name: `${app}-env`, key: entry.name, ...optional },
+        });
         keys.push(entry.name);
       } else vars.set(entry.name, entry.value);
     }
@@ -135,6 +141,7 @@ for (const app of apps)
         ...["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"].map(
           (k) => `MINSKY_REVIEWER_${k}`
         ),
+        "CLAUDE_CODE_OAUTH_TOKEN",
         "REVIEWER_RETRIGGER_TOKEN",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_CHAT_ID"
@@ -143,7 +150,8 @@ for (const app of apps)
         REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true",
         REVIEWER_PROVIDER: "openai",
         REVIEWER_OPENAI_AUTH: "subscription",
-        REVIEWER_ROUTE_BY_AUTHOR: "false",
+        REVIEWER_ROUTE_BY_AUTHOR: "true",
+        REVIEWER_ANTHROPIC_AUTH: "subscription",
         XDG_CONFIG_HOME: "/state",
         REVIEWER_STOP_LIMIT_SECONDS: "2080",
       });
@@ -167,3 +175,44 @@ for (const app of apps)
     }
     expect(keys.sort()).toEqual(expected.sort());
   });
+
+test("the container that fetches claude sees no secret and no sign-in, and cannot stop the pod", () => {
+  const find = (name: string) =>
+    render().items.find((r) => r.kind === "Deployment" && r.metadata.name === name)?.spec.template
+      .spec;
+  expect(find("ops").initContainers).toBeUndefined();
+  const pod = find("reviewer");
+  const [reviewer] = pod.containers;
+  expect(pod.initContainers).toHaveLength(1);
+  const [fetcher] = pod.initContainers;
+  expect(fetcher.image).toBe(reviewer.image);
+  expect(fetcher.env).toEqual([{ name: "HOME", value: "/tmp" }]);
+  expect(fetcher.envFrom).toBeUndefined();
+  // It waits for every service it or a review needs, its own download included.
+  expect(fetcher.command.slice(-6)).toEqual([
+    "/opt/claude",
+    "downloads.claude.ai",
+    "api.github.com",
+    "api.openai.com",
+    "auth.openai.com",
+    "api.anthropic.com",
+  ]);
+  expect(fetcher.securityContext).toEqual(reviewer.securityContext);
+  expect(fetcher.volumeMounts).toEqual([
+    { name: "claude", mountPath: "/opt/claude" },
+    { name: "tmp", mountPath: "/tmp" },
+  ]);
+  // The Reviewer runs the program but cannot change it.
+  expect(reviewer.volumeMounts).toContainEqual({
+    name: "claude",
+    mountPath: "/opt/claude",
+    readOnly: true,
+  });
+  // Ten reviews at once were seen on the live Reviewer. Each runs a claude of its own.
+  expect(reviewer.resources).toEqual({
+    requests: { memory: "512Mi" },
+    limits: { memory: "2560Mi" },
+  });
+  const path = reviewer.env.find((entry: { name: string }) => entry.name === "PATH").value;
+  expect(path.split(":").at(-1)).toBe("/opt/claude");
+});

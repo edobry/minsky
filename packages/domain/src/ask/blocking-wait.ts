@@ -18,6 +18,7 @@ import {
   notifyAskWaitProgress,
   type AskWaitForResponseDependencies,
 } from "./wait-for-response";
+import { SERVER_RESTARTS, type EndedForRestart } from "../utils/server-restart";
 
 // Keep the outer call short even on clients that do not request progress.
 // Each inner deadline renews on the same UUID, never on the create path.
@@ -25,7 +26,14 @@ const POLL_SECONDS = 15;
 const WINDOWS_PER_CALL = 3;
 
 export type BlockingWait = { id: string } & (
-  | { status: "pending" | "ready"; approved: false; waiterId: string; next: string }
+  | {
+      status: "pending" | "ready";
+      approved: false;
+      waiterId: string;
+      next: string;
+      /** Why the wait ended early (mt#6021). It says what happened, `next` says what to do. */
+      notFinished?: string;
+    }
   | { status: "answered"; approved: boolean; response: NonNullable<Ask["response"]> }
   | { status: "expired" | "cancelled" | "unarmed"; approved: false; reason: string }
 );
@@ -147,6 +155,17 @@ export async function waitForBlockingAsk(
     approved: false,
     reason,
   });
+  const pending = (restart?: EndedForRestart): BlockingWait => {
+    const next = pendingNext(id, waiterId, deps.callerActorId);
+    return {
+      id,
+      status: "pending",
+      approved: false,
+      waiterId,
+      next: restart ? `${next} ${PACE_DURING_RESTART}` : next,
+      ...restart,
+    };
+  };
   const owns = (ask: Ask) =>
     ask.id === id &&
     ask.routingTarget === "operator" &&
@@ -184,7 +203,10 @@ export async function waitForBlockingAsk(
         deps
       );
       if (!result.resolved) {
-        if (!result.terminal) continue;
+        if (!result.terminal) {
+          if (result.notFinished) return pending({ notFinished: SERVER_RESTARTS });
+          continue;
+        }
         if (endedUnanswered(result.lastState)) {
           return {
             id,
@@ -207,13 +229,7 @@ export async function waitForBlockingAsk(
         next: "Immediately call asks_wait_for_response with this id, waiterId and claim:true. Only the returned decision counts.",
       };
     }
-    return {
-      id,
-      status: "pending",
-      approved: false,
-      waiterId,
-      next: pendingNext(id, waiterId, deps.callerActorId),
-    };
+    return pending();
   } catch (error) {
     return unarmed(getLoggableErrorSummary(error));
   }
@@ -241,6 +257,9 @@ function pendingNext(id: string, waiterId: string, callerActorId: string | undef
     ? `Start \`${command}\` with Bash and run_in_background:true, then end your turn. It wakes you when the wait is over. If it cannot run here, keep calling asks_wait-for-response with this id and waiterId. Never recreate the Ask.`
     : "Keep this turn active. Call asks_wait_for_response with this id and waiterId until terminal. Never recreate the Ask.";
 }
+
+const PACE_DURING_RESTART =
+  "Until the server has restarted, such a call returns at once, so leave about a minute between calls.";
 
 // Two looks a minute wake the chat within a minute of the answer.
 const BACKGROUND_POLL_MS = 30_000;

@@ -191,6 +191,7 @@ test("Reviewer pins subscription auth, runs the live jobs and separates readines
     REVIEWER_PROVIDER: "openai",
     REVIEWER_OPENAI_AUTH: "subscription",
     REVIEWER_MODEL: "gpt-6.2-sol",
+    // The lab has no claude program, so it reviews with ChatGPT alone.
     REVIEWER_ROUTE_BY_AUTHOR: "false",
     MINSKY_REVIEWER_TIER2_ENABLED: "true",
     REVIEWER_COMPOSITION_CONVERGENCE_ENABLED: "true",
