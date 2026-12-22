@@ -21,6 +21,7 @@ import { loadAdaptedRules, type SkipLogFn, type DynamicImportFn } from "./rule-l
 import { createSkipRecorder } from "./skip-recorder";
 import { MONOLITHIC_GENERATED_BANNER } from "../../rules/compile/banner-constants";
 import { isForeignMonolith, monolithicSkipIfNotOurs } from "../monolithic-ownership";
+import { compactSelection, renderCompactAgents } from "./compact-agents";
 
 /**
  * Matches the legacy `rules/compile/targets/agents-md.ts` banner exactly (see claude-md.ts module doc).
@@ -178,14 +179,20 @@ function makeAgentsMdTarget(
       const { record: recordSkip, reasons: skipReasons } = createSkipRecorder(onSkip);
       const rules = await loadAdaptedRules(workspacePath, fs, recordSkip, dynamicImport);
 
-      const { content, rulesIncluded, rulesSkipped } = buildContent(
-        rules,
-        DEFAULT_AGENTS_MD_SECTIONS
-      );
+      const selection = await compactSelection(workspacePath, fs);
+      if (selection !== undefined && skipReasons.length) {
+        throw new Error(`Incomplete compact rule sources: ${skipReasons.join(", ")}`);
+      }
+      const compact =
+        selection === undefined
+          ? undefined
+          : await renderCompactAgents(selection, rules, workspacePath, fs);
+      const { content, rulesIncluded, rulesSkipped } =
+        compact ?? buildContent(rules, DEFAULT_AGENTS_MD_SECTIONS);
 
       const sizeEvaluation = evaluateSizeBudget({
         sizeChars: content.length,
-        rules,
+        rules: compact?.included ?? rules,
         includedIds: rulesIncluded,
         defaultBudget: DEFAULT_AGENTS_MD_SIZE_BUDGET,
         override: options.sizeBudget,
@@ -224,6 +231,7 @@ function makeAgentsMdTarget(
       return {
         target: "agents.md",
         filesWritten: [outputPath],
+        ...(compact && { projectBudget: compact.projectBudget }),
         definitionsIncluded: rulesIncluded,
         definitionsSkipped: rulesSkipped,
         skipReasons,

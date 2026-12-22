@@ -7,6 +7,8 @@
 
 import { join } from "path";
 import * as fs from "fs/promises";
+import { compactSelection } from "../../../compile/targets/compact-agents";
+import type { MinskyCompileFsDeps } from "../../../compile/types";
 import { classifyRuleType, RuleType } from "../../rule-classifier";
 import type { Rule } from "../../types";
 import type { CompileTarget, CompileResult, TargetOptions } from "../types";
@@ -139,55 +141,64 @@ function buildContent(
 /**
  * AGENTS.md compile target implementation
  */
-export const agentsMdTarget: CompileTarget = {
-  id: "agents.md",
-  displayName: "AGENTS.md",
+export function makeLegacyAgentsMdTarget(
+  io: Pick<MinskyCompileFsDeps, "readFile" | "writeFile">
+): CompileTarget {
+  return {
+    id: "agents.md",
+    displayName: "AGENTS.md",
 
-  defaultOutputPath(workspacePath: string): string {
-    return join(workspacePath, "AGENTS.md");
-  },
+    defaultOutputPath(workspacePath: string): string {
+      return join(workspacePath, "AGENTS.md");
+    },
 
-  listOutputFiles(_rules: Rule[], options: TargetOptions, workspacePath: string): string[] {
-    return [options.outputPath || this.defaultOutputPath(workspacePath)];
-  },
+    listOutputFiles(_rules: Rule[], options: TargetOptions, workspacePath: string): string[] {
+      return [options.outputPath || this.defaultOutputPath(workspacePath)];
+    },
 
-  async compile(
-    rules: Rule[],
-    options: TargetOptions,
-    workspacePath: string
-  ): Promise<CompileResult> {
-    const outputPath = options.outputPath || this.defaultOutputPath(workspacePath);
+    async compile(
+      rules: Rule[],
+      options: TargetOptions,
+      workspacePath: string
+    ): Promise<CompileResult> {
+      const outputPath = options.outputPath || this.defaultOutputPath(workspacePath);
+      if ((await compactSelection(workspacePath, io)) !== undefined) {
+        throw new Error("This project uses compact instructions. Use minsky compile instead.");
+      }
 
-    // Use default section mapping (can be extended via options in future)
-    const sectionMapping = DEFAULT_AGENTS_MD_SECTIONS;
+      // Use default section mapping (can be extended via options in future)
+      const sectionMapping = DEFAULT_AGENTS_MD_SECTIONS;
 
-    const { content, rulesIncluded, rulesSkipped } = buildContent(rules, sectionMapping);
+      const { content, rulesIncluded, rulesSkipped } = buildContent(rules, sectionMapping);
 
-    // Evaluate BEFORE writing — same ordering rationale as claude-md.ts
-    // (evaluation must describe the exact emitted content; reviewer R1).
-    const sizeEvaluation = evaluateSizeBudget({
-      sizeChars: content.length,
-      rules,
-      includedIds: rulesIncluded,
-      defaultBudget: DEFAULT_AGENTS_MD_SIZE_BUDGET,
-      override: options.sizeBudget,
-    });
+      // Evaluate BEFORE writing — same ordering rationale as claude-md.ts
+      // (evaluation must describe the exact emitted content; reviewer R1).
+      const sizeEvaluation = evaluateSizeBudget({
+        sizeChars: content.length,
+        rules,
+        includedIds: rulesIncluded,
+        defaultBudget: DEFAULT_AGENTS_MD_SIZE_BUDGET,
+        override: options.sizeBudget,
+      });
 
-    await fs.writeFile(outputPath, content, "utf-8");
+      await io.writeFile(outputPath, content, "utf-8");
 
-    return {
-      target: this.id,
-      filesWritten: [outputPath],
-      rulesIncluded,
-      rulesSkipped,
-      sizeChars: sizeEvaluation.sizeChars,
-      sizeBudget: sizeEvaluation.budget,
-      sizeBudgetStatus: sizeEvaluation.status,
-      topContributors: sizeEvaluation.topContributors,
-      ruleContentChars: sizeEvaluation.ruleContentChars,
-    };
-  },
-};
+      return {
+        target: this.id,
+        filesWritten: [outputPath],
+        rulesIncluded,
+        rulesSkipped,
+        sizeChars: sizeEvaluation.sizeChars,
+        sizeBudget: sizeEvaluation.budget,
+        sizeBudgetStatus: sizeEvaluation.status,
+        topContributors: sizeEvaluation.topContributors,
+        ruleContentChars: sizeEvaluation.ruleContentChars,
+      };
+    },
+  };
+}
+
+export const agentsMdTarget = makeLegacyAgentsMdTarget(fs);
 
 // Export helpers for testing
 export { buildContent, DEFAULT_AGENTS_MD_SECTIONS };

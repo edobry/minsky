@@ -35,6 +35,7 @@
    read the real files. */
 
 import { describe, test, expect } from "bun:test";
+import { readGuidance } from "./read-guidance";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import planTaskSkill from "../../.minsky/skills/plan-task/skill.ts";
@@ -123,7 +124,7 @@ describe("halt-on-principal-decision requires naming the reserved category (mt#3
 
   for (const surface of SURFACES) {
     test(`${surface} states the positive citation test`, () => {
-      const content = read(surface);
+      const content = readGuidance(read, surface, "key-workflows");
       expect(content).toContain(CITATION_MARKER);
       expect(content).toContain(SOURCE_MARKER);
       expect(content).toContain(DEMOTION_MARKER);
@@ -204,7 +205,7 @@ describe("both halt conditions require a supporting citation (mt#3855)", () => {
 
   for (const surface of PROSE_SURFACES) {
     test(`${surface} states both conditions' citation tests`, () => {
-      const content = readFlat(surface);
+      const content = readGuidance(readFlat, surface, "key-workflows");
       expect(content).toContain(PROVENANCE_MARKER);
       expect(content).toContain(NON_PROVENANCE_MARKER);
       expect(content).toContain(CONDITION1_MARKER);

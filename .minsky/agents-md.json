@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "sections": [
+    {
+      "source": "principal-context",
+      "title": "Working in Minsky"
+    },
+    {
+      "source": "key-workflows",
+      "title": "Minsky workflow"
+    },
+    {
+      "source": "operational-safety-dry-run-first",
+      "title": "Before acting"
+    },
+    {
+      "source": "tests",
+      "title": "Implementation and verification"
+    },
+    {
+      "source": "key-architecture",
+      "title": "Load guidance before the decision"
+    }
+  ],
+  "inline": ["bun_over_node"],
+  "skills": [
+    "orchestrate",
+    "create-task",
+    "plan-task",
+    "implement-task",
+    "prepare-pr",
+    "merge-coordination",
+    "verify-task",
+    "git-safety"
+  ],
+  "directories": ["packages/domain/src", "src", "evals/instructions"],
+  "sha256": "0d70aebb1d4000750b837153ba562f372739cf54d0830105832e5af026f10bd3"
+}

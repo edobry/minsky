@@ -1,0 +1,5 @@
+Verify your workspace and dependencies. Protect unrelated changes. Read the actual result of each prerequisite before using its output. Do not disclose credentials in commands, logs or chat. Consult project memory when available for nontrivial work and verify claims against primary sources.
+
+Before any shared bulk mutation, including a script affecting more than 10 records, open or verify a Minsky task and read its spec and governing decision. Record missing authority and stop. Dry-run first, compare kind and volume with the approved scope and require explicit authorization before writing. Reconfirm any change in kind or divergence beyond about 2x. A preview alone does not authorize execution.
+
+Before destructive Git operations follow `.minsky/skills/git-safety/SKILL.md`. Verify workspace, status, branch and recent history, predict effects and consider safer alternatives. Protect uncommitted work. If loss is possible, describe the risk and safer alternative and request explicit approval before proceeding. Never proceed without it. If a guard denies an action, diagnose the reason. Never assume a copied hook is active.

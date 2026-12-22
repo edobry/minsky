@@ -6,7 +6,7 @@
 // does NOT assert that an investigation obeyed the rule. It asserts what a test CAN settle:
 //
 //   1. PRESENCE (`describe` #1/#2) — the guidance is on every surface an agent reads it
-//      from. Both rules are `alwaysApply: true`, so each compiles into CLAUDE.md, AGENTS.md
+//      from. Both rules are `alwaysApply: true`, so each reaches CLAUDE.md, the Codex route
 //      AND .cursor/rules/ — a source-only assertion passes on a stale compile, which is the
 //      failure mode tests/domain/principal-knowledge-surface.test.ts already guards for its
 //      own rule. Same shape, same reason.
@@ -34,6 +34,7 @@
    the real files. */
 
 import { describe, test, expect } from "bun:test";
+import { PRINCIPAL_CONTEXT, readGuidance } from "./read-guidance";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -89,30 +90,30 @@ const KNOWLEDGE_HALF_MARKER = "When you do ask, ask in terms he does not have to
 describe("the vantage-point guidance is present on every surface (mt#4259)", () => {
   for (const surface of VANTAGE_SURFACES) {
     test(`${surface} states the inverted trigger and its narrowing conjunct`, () => {
-      const content = readFlat(surface);
+      const content = readGuidance(readFlat, surface, PRINCIPAL_CONTEXT);
       expect(content).toContain(FIRST_TIER_MARKER);
       expect(content).toContain(INDIRECT_MARKER);
     });
 
     test(`${surface} states the counter-case that keeps the trigger narrow`, () => {
-      expect(readFlat(surface)).toContain(COUNTER_CASE_MARKER);
+      expect(readGuidance(readFlat, surface, PRINCIPAL_CONTEXT)).toContain(COUNTER_CASE_MARKER);
     });
 
     test(`${surface} argues from cost, and does not require the agent to be blocked`, () => {
-      const content = readFlat(surface);
+      const content = readGuidance(readFlat, surface, PRINCIPAL_CONTEXT);
       expect(content).toContain(ASYMMETRY_MARKER);
       expect(content).toContain(NOT_DEFERRAL_MARKER);
     });
 
     test(`${surface} states the multi-channel floor for a decision-licensing negative`, () => {
-      expect(readFlat(surface)).toContain(CHANNEL_KINDS_MARKER);
+      expect(readGuidance(readFlat, surface, PRINCIPAL_CONTEXT)).toContain(CHANNEL_KINDS_MARKER);
     });
 
     test(`${surface} routes back to the knowledge half when the probe is a question`, () => {
       // mt#4248 ships the state half of this model and forward-references this one. The
       // reciprocal pointer has to exist too: an agent that reaches him without the knowledge
       // model asks in terms he must decode, which reproduces the root from the other side.
-      expect(readFlat(surface)).toContain(KNOWLEDGE_HALF_MARKER);
+      expect(readGuidance(readFlat, surface, PRINCIPAL_CONTEXT)).toContain(KNOWLEDGE_HALF_MARKER);
     });
   }
 });
@@ -128,13 +129,13 @@ const FALSIFIER_MARKER = "The falsifier for a rendered behaviour is a rendering"
 describe("the modality-match rule is present on every surface (mt#4259)", () => {
   for (const surface of MODALITY_SURFACES) {
     test(`${surface} states the check and why a mismatch carries no information`, () => {
-      const content = readFlat(surface);
+      const content = readGuidance(readFlat, surface, "claim-confidence");
       expect(content).toContain(MODALITY_MARKER);
       expect(content).toContain(CANNOT_FAIL_MARKER);
     });
 
     test(`${surface} carries the worked example, not just the principle`, () => {
-      const content = readFlat(surface);
+      const content = readGuidance(readFlat, surface, "claim-confidence");
       // A VISUAL subject probed by a TEXT search — both halves, or the example proves nothing.
       expect(content).toContain("a VISUAL behaviour");
       expect(content).toContain("TEXT search for a rendered artifact");

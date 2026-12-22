@@ -217,6 +217,126 @@ function ruleMdcPath(name: string): string {
 const SOME_RULE_BODY = "Some rule body.";
 const SOME_RULE_MDC = `---\ndescription: Some always rule\nalwaysApply: true\n---\n${SOME_RULE_BODY}\n`;
 
+describe("compact project instructions", () => {
+  const manifest = `${WORKSPACE}/.minsky/agents-md.json`;
+  const output = `${WORKSPACE}/AGENTS.md`;
+  const nested = `${WORKSPACE}/src/AGENTS.override.md`;
+  const source = "testing-standards";
+  const route = "Before testing read `testing-standards`.";
+  const fragment = `${WORKSPACE}/.minsky/rules/${source}.codex.md`;
+  const skill = `${WORKSPACE}/.minsky/skills/plan-task/skill.ts`;
+  const expected = [
+    AGENTS_MD_BANNER_FOR_TEST,
+    PROJECT_INSTRUCTIONS_HEADER,
+    "## Guidance",
+    route,
+    "<!-- End of Minsky project instructions -->\n",
+  ].join("\n\n");
+  const config = {
+    version: 1,
+    sections: [{ source, title: "Guidance" }],
+    inline: [],
+    skills: ["plan-task"],
+    directories: ["src"],
+    sha256: new Bun.CryptoHasher("sha256").update(expected).digest("hex"),
+  };
+  const files = {
+    [manifest]: JSON.stringify(config),
+    [fragment]: route,
+    [ruleMdcPath(source)]: "---\ndescription: Scoped\nglobs: ['src/**']\n---\nScoped body.",
+    [skill]: "export const procedure = 'plan';",
+  };
+  const compile = (overrides: FileMap = {}) =>
+    makeAgentsMdTarget().compile(
+      { dryRun: true },
+      WORKSPACE,
+      makeFakeFs({ ...files, ...overrides })
+    );
+
+  it("orders reviewed fragments without promoting a mapped scoped body or requiring installed skills", async () => {
+    const result = await compile();
+    expect(result.content).toBe(expected);
+    expect(result.contentsByPath?.get(output)).toBe(expected);
+    expect(result.definitionsIncluded).toEqual([source]);
+  });
+
+  it("counts UTF-8 bytes and separators, preferring a nested override", async () => {
+    const room = 32768 - new TextEncoder().encode(expected).length - 2;
+    const fit = `é${"a".repeat(room - 2)}`;
+    const result = await compile({ [nested]: fit, [`${WORKSPACE}/src/AGENTS.md`]: `${fit}x` });
+    expect(result).toMatchObject({
+      projectBudget: {
+        bytes: 32768,
+        remaining: 0,
+        contributors: [
+          { path: "AGENTS.md", bytes: 32768 - room - 2 },
+          { path: "src/AGENTS.override.md", bytes: room },
+        ],
+      },
+    });
+    await expect(compile({ [nested]: `${fit}x` })).rejects.toThrow(
+      /32769.*src\/AGENTS.override.md/
+    );
+  });
+
+  it("refuses malformed selection, missing fallbacks and unreviewed content before writing", async () => {
+    for (const overrides of [
+      { [manifest]: "{}" },
+      { [manifest]: "{" },
+      { [fragment]: "" },
+      { [skill]: "" },
+      { [ruleMdcPath(source)]: "# Header only" },
+      { [fragment]: `${route} Changed.` },
+      { [manifest]: JSON.stringify({ ...config, inline: ["unknown"] }) },
+      { [manifest]: JSON.stringify({ ...config, directories: ["../outside"] }) },
+    ]) {
+      const fakeFs = makeFakeFs({ ...files, ...overrides });
+      await expect(makeAgentsMdTarget().compile({}, WORKSPACE, fakeFs)).rejects.toThrow();
+      await expect(fakeFs.readFile(output, "utf-8")).rejects.toThrow("ENOENT");
+    }
+  });
+
+  it("rejects a metadata-only fallback, even when its name and description match", async () => {
+    const empty = "---\nname: plan-task\ndescription: Plan work\n---\n# Planning\n";
+    await expect(compile({ [skill]: empty })).rejects.toThrow(/plan-task/);
+  });
+
+  it("rejects a missing rule named only by the index before publishing", async () => {
+    await expect(compile({ [fragment]: "Read `missing-rule` before edits." })).rejects.toThrow(
+      /missing-rule/
+    );
+  });
+
+  it("rejects project overrides that shadow the root and unaccounted rule sources", async () => {
+    await expect(
+      compile({ [`${WORKSPACE}/AGENTS.override.md`]: "Private instructions" })
+    ).rejects.toThrow(/hide/);
+    await expect(compile({ [ruleMdcPath("new-source")]: SOME_RULE_MDC })).rejects.toThrow(
+      /new-source/
+    );
+  });
+
+  it("counts ancestors once per path and never adds together sibling directories", async () => {
+    const configPaths = { ...config, directories: ["src/child", "other"] };
+    const result = await compile({
+      [manifest]: JSON.stringify(configPaths),
+      [nested]: "   ",
+      [`${WORKSPACE}/src/AGENTS.md`]: "a".repeat(10000),
+      [`${WORKSPACE}/src/child/AGENTS.md`]: "b".repeat(8000),
+      [`${WORKSPACE}/other/AGENTS.md`]: "c".repeat(16000),
+    });
+    expect(result.projectBudget?.bytes).toBe(expected.length + 18004);
+  });
+
+  it("keeps foreign files outside the expected set even with compact selection", async () => {
+    const fakeFs = makeFakeFs({ ...files, [output]: "User guide" });
+    const target = makeAgentsMdTarget();
+    expect(await target.listOutputFiles({}, WORKSPACE, fakeFs)).toEqual([]);
+    expect((await target.compile({}, WORKSPACE, fakeFs)).filesWritten).toEqual([]);
+    expect(await fakeFs.readFile(output, "utf-8")).toBe("User guide");
+  });
+});
+
 describe("agentsMdTarget (end-to-end via fake fs + .mdc sources)", () => {
   it("listOutputFiles returns single path at <workspace>/AGENTS.md", async () => {
     const target = makeAgentsMdTarget();

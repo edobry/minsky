@@ -36,7 +36,16 @@ export interface MinskyTargetOptions {
   sizeBudget?: Partial<SizeBudget>;
 }
 
+export interface ProjectBudget {
+  bytes: number;
+  remaining: number;
+  contributors: Array<{ path: string; bytes: number }>;
+  reviewRoot: boolean;
+}
+
 export interface MinskyCompileResult {
+  /** Stock Codex budget of the longest supported project chain, including separators. */
+  projectBudget?: ProjectBudget;
   /** Target identifier */
   target: string;
   /** Absolute paths of files written (or would-be-written in dry-run) */

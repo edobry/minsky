@@ -1,5 +1,10 @@
 import { describe, it, expect } from "bun:test";
-import { agentsMdTarget, buildContent, DEFAULT_AGENTS_MD_SIZE_BUDGET } from "./agents-md";
+import {
+  agentsMdTarget,
+  buildContent,
+  DEFAULT_AGENTS_MD_SIZE_BUDGET,
+  makeLegacyAgentsMdTarget,
+} from "./agents-md";
 import {
   ALWAYS_APPLY_CONTENT,
   MANUAL_RULE_CONTENT,
@@ -7,6 +12,18 @@ import {
   PROJECT_INSTRUCTIONS_HEADER,
 } from "./test-fixtures";
 import { makeRule } from "../test-utils";
+
+it("refuses an explicit legacy write in an opted-in project", async () => {
+  const writes: string[] = [];
+  const target = makeLegacyAgentsMdTarget({
+    readFile: async () => "{}",
+    writeFile: async (path) => {
+      writes.push(path);
+    },
+  });
+  await expect(target.compile([], {}, "/workspace")).rejects.toThrow(/compact/);
+  expect(writes).toEqual([]);
+});
 
 describe("agents-md target: listOutputFiles()", () => {
   it("returns single path at <workspace>/AGENTS.md", () => {

@@ -7,7 +7,7 @@
 //
 //   1. PRESENCE (`describe` #1) — the guidance is on every surface an agent actually
 //      reads it from. `principal-context` is `alwaysApply: true`, so it compiles into
-//      CLAUDE.md, AGENTS.md AND .cursor/rules/ — a source-only assertion passes on a
+//      CLAUDE.md, the Codex route and .cursor/rules/ — a source-only assertion passes on a
 //      stale compile, which is the failure mode
 //      tests/domain/plan-task-halt-citation.test.ts already guards against for its own
 //      rule. Same shape, same reason.
@@ -29,6 +29,7 @@
    the real files. */
 
 import { describe, test, expect } from "bun:test";
+import { PRINCIPAL_CONTEXT, readGuidance } from "./read-guidance";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -65,25 +66,25 @@ const PLAIN_LANGUAGE_MARKER = "user-preferences.mdc §Plain-language first";
 describe("the knowledge-surface guidance is present on every surface (mt#4248)", () => {
   for (const surface of SURFACES) {
     test(`${surface} states the calibration target and the asymmetry`, () => {
-      const content = readFlat(surface);
+      const content = readGuidance(readFlat, surface, PRINCIPAL_CONTEXT);
       expect(content).toContain(EDGE_MARKER);
       expect(content).toContain(ASYMMETRY_MARKER);
       expect(content).toContain(OVER_EXPLAIN_MARKER);
     });
 
     test(`${surface} states the default-gloss rule for UNKNOWN terms`, () => {
-      expect(readFlat(surface)).toContain(GLOSS_MARKER);
+      expect(readGuidance(readFlat, surface, PRINCIPAL_CONTEXT)).toContain(GLOSS_MARKER);
     });
 
     test(`${surface} distinguishes this class from §Plain-language first`, () => {
-      const content = readFlat(surface);
+      const content = readGuidance(readFlat, surface, PRINCIPAL_CONTEXT);
       expect(content).toContain(PLAIN_LANGUAGE_MARKER);
       // Naming the rule is not enough — it must say the older rule does NOT cover this.
       expect(content).toContain("It would not have caught `Mach-O`");
     });
 
     test(`${surface} carries the seeded confirmed gaps`, () => {
-      const content = readFlat(surface);
+      const content = readGuidance(readFlat, surface, PRINCIPAL_CONTEXT);
       expect(content).toContain("Mach-O");
       expect(content).toContain("strings(1)");
       expect(content).toContain("2026-08-18");
