@@ -471,7 +471,9 @@ describe("formatDenialReason", () => {
 
   it("includes canonical source instructions for rule-pipeline outputs", () => {
     const reason = formatDenialReason(PROJECT_FILE, patternName, matchedLine, "Edit");
-    expect(reason).toContain("rules compile");
+    expect(reason).toContain("bun run minsky compile");
+    // The legacy `rules compile` command must not come back.
+    expect(reason).not.toContain("rules compile --target");
     expect(reason).toContain(".minsky/rules/");
   });
 });
