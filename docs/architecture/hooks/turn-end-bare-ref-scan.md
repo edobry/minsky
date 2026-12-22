@@ -25,12 +25,14 @@ tracks the COMPLEMENT of what the display linkifier repairs:
 | `bare-short-id` — bare `ask#N` / `mem#N` / `ws#N` | LIVE        |
 | `malformed-target`                                | LIVE        |
 | `raw-uuid-label`                                  | LIVE        |
+| `refused-link` — `minsky://` in a Claude app chat | LIVE        |
 | `bare-ref` — bare `mt#N` / `PR #N`                | RECORD-ONLY |
 | `author-linked-short-id`                          | RECORD-ONLY |
 
 `bare-ref` is record-only because the display linkifier repairs those refs
 at display time; 13 of 13 injected warnings for the class were measured false.
-`author-linked-short-id` is record-only for a different reason — see below.
+`author-linked-short-id` is record-only for a different reason — see below. `refused-link` exists
+because the Claude app opens nothing for a `minsky://` link, so there it does not count as a link.
 
 Both halves of that posture are operator decisions, not maintainer ones: the operator enabled the
 short-id class, and retired the task/PR warnings while keeping the two malformed classes live.
