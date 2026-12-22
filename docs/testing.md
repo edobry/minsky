@@ -58,8 +58,9 @@ bun test --preload ./tests/setup.ts --timeout=30000 \
 ```
 
 On matching pull requests and manual runs, `.github/workflows/integration-tests.yml` runs both
-files in the GitHub API job without a repository token. It runs the Morph edit test in a separate
-credential-free job. The Docker suite runs nightly. These jobs are informational and separate from
+files in its GitHub API step without a repository token. It runs the Morph edit test in a separate
+credential-free step of the same job, and the Postgres suites after them. A failure in one step does
+not stop the others. The Docker suite runs nightly. This workflow is informational and separate from
 pre-commit and the required build check.
 
 The Morph test uses a synthetic key and a server on `127.0.0.1`. It checks configuration, service

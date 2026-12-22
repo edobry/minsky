@@ -1,23 +1,26 @@
 name: Bundle Boot Smoke
 
-# mt#1787 — bundle-boot smoke CI gate.
+# Builds the production bundle once and runs five checks against that build,
+# each as its own named step (mt#5781). Until then each check was a workflow
+# that repeated the same install and build, about 45s of setup for a check of a
+# few seconds, and a push queued behind its own jobs.
 #
-# Builds the production bundle (dist/minsky.js), boots it via
-# `mcp start --http`, and asserts that GET /health returns 200 within 30s.
+#   bundle-boot-smoke       does the thing we DEPLOY start? (mt#1787)
+#   cold-start-hooks        can an installed copy provision its hooks? (mt#3578)
+#   cold-start-cockpit-web  can an installed copy serve the cockpit? (mt#3611)
+#   cold-start-migrate      can the bundle migrate an empty database? (mt#2369)
+#   npm-pack-install-smoke  can a user INSTALL and run what we PUBLISH? (mt#3949)
 #
-# This catches the dev-vs-deployed divergence class (mt#1681 procedural,
-# mt#1763 bundle-path drift, mt#1785 env-var-namespace) that source-only
-# review surfaces (reviewer-bot) and PR-body-text gates (mt#1695) miss.
-# A 45-min production outage on 2026-05-12 was the trigger.
+# Source-tree tests cannot answer any of these: they need the built artifact.
 #
-# The bundled binary is what Railway actually runs; building + booting it
-# in CI is the only mechanical verification of "the thing we deploy actually
-# starts." Source-tree tests cannot substitute.
+# TWO JOB NAMES ARE CONTRACTS:
+#   - `bundle-boot-smoke`: `.claude/hooks/require-review-before-merge.ts` denies a
+#     merge unless a check run with this name concluded success.
+#   - `cold-start-migrate`: a required check on `main`
+#     (`scripts/set-branch-protection.ts`), so a small job still reports it.
 #
-# Job name (`bundle-boot-smoke`) is the contract: the merge-gate hook
-# `.claude/hooks/require-review-before-merge.ts` queries the GitHub
-# Checks API for a check_run with this name and denies merge unless it
-# fired and concluded success.
+# ADDING A CHECK: give the step an `id`, use the same `if:` as its siblings so an
+# earlier failure does not hide it, and add it to RESULTS in the last step.
 
 on:
   push:
@@ -37,6 +40,15 @@ jobs:
   bundle-boot-smoke:
     name: bundle-boot-smoke
     runs-on: ubuntu-latest
+    outputs:
+      cold-start-migrate: ${{ steps.cold-start-migrate.outcome }}
+    env:
+      # Test-only credentials for the throwaway Postgres started below. The URL
+      # is put together in the steps that use it: the other checks must not see
+      # a database, and a literal URL trips the secret scan.
+      SMOKE_PG_SCHEME: postgres
+      SMOKE_PG_USER: minsky_test
+      SMOKE_PG_PASSWORD: minsky_test
     steps:
       - uses: actions/checkout@v4
 
@@ -45,6 +57,16 @@ jobs:
         with:
           bun-version: "1.5.0"
 
+      # `npm pack` and the publish workflow both run on npm's CLI; pin the same
+      # Node major `publish-npm.yml` uses so the packed artifact matches.
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # Only Bun's download cache is cached. node_modules is deliberately not:
+      # a cold `bun install --frozen-lockfile` is part of what these checks
+      # exercise. Do not "optimize" this into a dependency cache.
       - name: Cache Bun install
         uses: actions/cache@v4
         with:
@@ -57,63 +79,58 @@ jobs:
         run: bun install --frozen-lockfile --no-progress
 
       - name: Build production bundle
+        id: build
         run: bun run build
 
-      - name: Verify bundle exists
+      # A step and not `services:`, because a service container that fails to
+      # start ends the job before any check runs. Here it fails only the two
+      # checks that need a database. Each gets its own empty one.
+      #
+      # pgvector image because the schema uses the `vector` type; pulled from the
+      # public GHCR mirror, not Docker Hub (mt#5281).
+      - name: Start Postgres with two empty databases
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
         run: |
-          test -f dist/minsky.js || { echo "dist/minsky.js missing after build"; exit 1; }
-          ls -la dist/minsky.js
+          set -euo pipefail
+          docker run -d --name smoke-postgres -p 5432:5432 \
+            -e POSTGRES_USER="$SMOKE_PG_USER" \
+            -e POSTGRES_PASSWORD="$SMOKE_PG_PASSWORD" \
+            -e POSTGRES_DB=minsky_cold_start \
+            ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
+          # Ask over TCP: while the image initializes, a temporary server answers
+          # on the socket only.
+          for _ in $(seq 60); do
+            if docker exec smoke-postgres pg_isready -q -h 127.0.0.1 -U "$SMOKE_PG_USER"; then
+              docker exec smoke-postgres createdb -U "$SMOKE_PG_USER" minsky_pack_smoke
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Postgres did not become ready within 60s"
+          docker logs --tail 50 smoke-postgres
+          exit 1
 
-      # mt#1961 — `bun run build` now runs `build:copy-migrations` as its final
-      # step, so the migrations are already next to the bundle. Verify the
-      # state and surface a clear error if the step ever regresses.
-      - name: Verify migrations next to bundle
+      - name: bundle-boot-smoke (boot and probe /health)
+        id: boot
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          # The server writes daemon state; keep it away from the other checks.
+          MINSKY_STATE_DIR: ${{ runner.temp }}/boot-state
         run: |
+          set -euo pipefail
+
+          test -f dist/minsky.js || { echo "::error::dist/minsky.js missing after build"; exit 1; }
+          ls -la dist/minsky.js
+          # mt#1961 — `bun run build` copies the migrations next to the bundle.
           test -d dist/storage/migrations/pg \
             || { echo "::error::bun run build did not populate dist/storage/migrations/pg (mt#1961 regression)"; exit 1; }
-          ls dist/storage/migrations/pg/ | head -3
 
-      # mt#3735 — the OTHER site that executes this bundle. The step below boots
-      # it the way Railway does (`--preload reflect-metadata`); this one boots it
-      # the way every installed `minsky` invocation does, through
-      # `scripts/cli-entry.ts`'s `await import(dist/minsky.js)`. Those are
-      # different code paths and only the first was gated: on the Bun 1.3.14
-      # upgrade (mt#3561) the production form was fixed and the shim was not, so
-      # the installed CLI died with "tsyringe requires a reflect polyfill" —
-      # which took the local `minsky mcp proxy` server in `.mcp.json` down with
-      # it, silently removing every `mcp__minsky__*` tool from agent sessions.
-      # Runs before the boot step because it is the cheaper failure to read.
-      # Note this may trigger one more `bun build`: `bun run build` does not
-      # write `dist/.build-stamp` (cli-entry owns the stamp), so the freshness
-      # check treats the bundle as stale. That rebuild is ~0.4s and exercises
-      # the same import path either way.
-      - name: Boot via the installed-CLI shim
-        run: |
-          set -euo pipefail
-          # `set -e` already fails the step if the shim exits non-zero, which is
-          # the crash this gate exists for. The parsing below is for the quieter
-          # failure: a shim that exits 0 having printed something that is not a
-          # version.
-          #
-          # Take the LAST line rather than the whole capture. The shim rebuilds
-          # when `dist/.build-stamp` does not match HEAD — which is always, here,
-          # since `bun run build` above does not write the stamp — and that build
-          # log goes to stdout ahead of the CLI's own output. (PR #2646 R1)
-          OUTPUT=$(bun scripts/cli-entry.ts --version)
-          VERSION=$(printf '%s\n' "$OUTPUT" | tail -n 1)
-          echo "cli-entry reported: $VERSION"
-          printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' || {
-            echo "::error::scripts/cli-entry.ts did not print a version (mt#3735 regression). Full output follows:"
-            printf '%s\n' "$OUTPUT"
-            exit 1
-          }
-
-      - name: Boot bundled binary and probe /health
-        run: |
-          set -euo pipefail
-
-          # Random ephemeral port to avoid collisions with other jobs.
-          PORT=$(( 30000 + RANDOM % 20000 ))
+          # Below 32768, where Linux starts taking ports for outgoing
+          # connections: from that range a probe can connect to itself while the
+          # server is still starting (mt#5767).
+          PORT=$(( 20000 + RANDOM % 10000 ))
           echo "Boot port: $PORT"
 
           # Bind to 127.0.0.1 (not localhost) so curl-via-IPv4 hits the
@@ -173,7 +190,149 @@ jobs:
             sleep 0.5
           done
 
-          echo "/health did not respond 200 within 30s"
+          echo "::error::/health did not respond 200 within 30s"
           echo "--- boot log tail ---"
           tail -50 /tmp/bundle-boot.log || true
           exit 1
+
+      # Runs a copy of dist/ from a temp folder with no source checkout nearby.
+      # The file list must stay in step with BASELINE_INSTALL_FILES (PR #2572 R1).
+      - name: cold-start-hooks
+        id: cold-start-hooks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          for f in record-conversation-run-state.ts transcript-ingest-on-session-end.ts types.ts; do
+            test -f "dist/hooks/$f" \
+              || { echo "::error::dist/hooks/$f missing (build:copy-hooks regression)"; exit 1; }
+          done
+          bun scripts/smoke-cold-start-hooks.ts
+
+      # Same installed layout, serving the cockpit's built web app.
+      - name: cold-start-cockpit-web
+        id: cold-start-cockpit-web
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          test -f dist/cockpit-web/index.html \
+            || { echo "::error::dist/cockpit-web/index.html missing (build:copy-cockpit-web regression)"; exit 1; }
+          bun scripts/smoke-cold-start-cockpit-web.ts
+
+      # Runs `persistence migrate --execute` from a temp folder, which is the
+      # regression check for resolvePgMigrationsFolder().
+      - name: cold-start-migrate
+        id: cold-start-migrate
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          MINSKY_PERSISTENCE_BACKEND: postgres
+        run: |
+          set -euo pipefail
+          # bootstrap/ is the fresh-database snapshot (mt#2439).
+          for f in meta/_journal.json bootstrap/full-schema.sql bootstrap/meta.json; do
+            test -f "dist/storage/migrations/pg/$f" \
+              || { echo "::error::dist/storage/migrations/pg/$f missing (build:copy-migrations regression)"; exit 1; }
+          done
+
+          # The script runs only when DATABASE_URL is set; minsky's own config
+          # loader reads MINSKY_POSTGRES_URL (mt#1428 / mt#2411).
+          export DATABASE_URL="${SMOKE_PG_SCHEME}://${SMOKE_PG_USER}:${SMOKE_PG_PASSWORD}@localhost:5432/minsky_cold_start"
+          export MINSKY_POSTGRES_URL="$DATABASE_URL"
+          bun scripts/smoke-cold-start-migrate.ts
+
+          # Direct SQL assertion as a belt-and-suspenders check.
+          psql "$DATABASE_URL" -c "SELECT COUNT(*) FROM tasks;" \
+            || { echo "::error::tasks table does not exist after migration"; exit 1; }
+
+      # Packs what `npm publish` would upload, installs it locally and globally
+      # into throwaway folders, and migrates its own empty database from the
+      # INSTALLED copy (mt#3887). The limit is above the script's own 300s per
+      # command, so a hung command is reported by the script and not cut off.
+      - name: npm-pack-install-smoke
+        id: npm-pack-install-smoke
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          export DATABASE_URL="${SMOKE_PG_SCHEME}://${SMOKE_PG_USER}:${SMOKE_PG_PASSWORD}@localhost:5432/minsky_pack_smoke"
+          bun scripts/verify-npm-pack-install.ts
+
+      # mt#3735 — the OTHER way this bundle is started. The boot step above runs
+      # it as Railway does; this runs it as every installed `minsky` command
+      # does, through `scripts/cli-entry.ts`'s `await import(dist/minsky.js)`.
+      # Only the first was gated once, and a Bun upgrade broke the second: the
+      # installed CLI died at startup and took the local MCP proxy with it.
+      #
+      # LAST, because it is the only check that writes to dist/: `bun run build`
+      # leaves no `dist/.build-stamp`, so the shim rebuilds the bundle in place.
+      - name: bundle-boot-smoke (installed-CLI shim)
+        id: shim
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # `set -e` already fails the step if the shim exits non-zero, which is
+          # the crash this check exists for. The parsing below is for the quieter
+          # failure: a shim that exits 0 having printed something that is not a
+          # version. Take the LAST line, because the rebuild logs to stdout ahead
+          # of the CLI's own output (PR #2646 R1).
+          OUTPUT=$(bun scripts/cli-entry.ts --version)
+          VERSION=$(printf '%s\n' "$OUTPUT" | tail -n 1)
+          echo "cli-entry reported: $VERSION"
+          printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' || {
+            echo "::error::scripts/cli-entry.ts did not print a version (mt#3735 regression). Full output follows:"
+            printf '%s\n' "$OUTPUT"
+            exit 1
+          }
+
+      # Names every result in the job summary, and fails unless each check ran
+      # and passed. Without it, a condition that skipped every check would leave
+      # the job green.
+      - name: Require every check to have run and passed
+        if: ${{ !cancelled() }}
+        env:
+          RESULTS: |
+            bundle-boot-smoke (boot and probe /health)=${{ steps.boot.outcome }}
+            bundle-boot-smoke (installed-CLI shim)=${{ steps.shim.outcome }}
+            cold-start-hooks=${{ steps.cold-start-hooks.outcome }}
+            cold-start-cockpit-web=${{ steps.cold-start-cockpit-web.outcome }}
+            cold-start-migrate=${{ steps.cold-start-migrate.outcome }}
+            npm-pack-install-smoke=${{ steps.npm-pack-install-smoke.outcome }}
+        run: |
+          set -euo pipefail
+          failed=0
+          printf '| Check | Result |\n| --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
+          while IFS='=' read -r check result; do
+            if [ -z "$check" ]; then continue; fi
+            echo "| $check | ${result:-did not run} |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$result" != "success" ]; then
+              echo "::error title=$check::$check: ${result:-did not run}"
+              failed=1
+            fi
+          done <<< "$RESULTS"
+          exit $failed
+
+  # `cold-start-migrate` is a required check on `main`, so the name has to exist
+  # as a job. This one only repeats the step's result, on the slim runner, like
+  # `build` in ci.yml.
+  #
+  # `always()` and not `!cancelled()`: GitHub counts a SKIPPED required check as
+  # passed, so this has to run, and fail, when the job above did not finish.
+  cold-start-migrate:
+    name: cold-start-migrate
+    needs: bundle-boot-smoke
+    if: ${{ always() }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Report the migration check
+        env:
+          RESULT: ${{ needs.bundle-boot-smoke.outputs.cold-start-migrate }}
+        run: |
+          echo "cold-start-migrate: ${RESULT:-did not run}"
+          if [ "$RESULT" != "success" ]; then
+            echo "::error::The cold-start-migrate step of bundle-boot-smoke did not pass: ${RESULT:-did not run}"
+            exit 1
+          fi

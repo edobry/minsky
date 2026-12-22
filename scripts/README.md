@@ -28,7 +28,7 @@ Directly invoked from a `.github/workflows/*.yml` step (not via a `package.json`
 
 | Script                          | Wired from                                         | Description                                                         |
 | ------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------- |
-| `smoke-cold-start-migrate.ts`   | `.github/workflows/cold-start-migrate.yml`         | Verifies `minsky persistence migrate --execute` against a fresh DB. |
+| `smoke-cold-start-migrate.ts`   | `.github/workflows/bundle-boot-smoke.yml`          | Verifies `minsky persistence migrate --execute` against a fresh DB. |
 | `post-deploy-health-monitor.ts` | `.github/workflows/post-deploy-health-monitor.yml` | Checks every deployed Railway service's post-deploy health.         |
 
 ## package.json-wired smoke tests
