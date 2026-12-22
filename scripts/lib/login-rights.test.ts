@@ -86,7 +86,58 @@ describe("database rights of each program (mt#6014)", () => {
       ["asks D", "asks S", "tasks S", "tasks U"],
     ],
     ["SQL with a drizzle table", "sql`INSERT INTO ${tasksTable} (id) VALUES (1)`", ["tasks I"]],
-    ["a comment", "// db.delete(tasksTable)\n/* DELETE FROM asks */", []],
+    ["nothing in comments", "// db.delete(tasksTable)\n/* DELETE FROM asks */", []],
+    [
+      "code after a glob pattern in a string",
+      'const g = "src/*.ts"; db.delete(tasksTable); /** doc */',
+      ["tasks D", "tasks S"],
+    ],
+    [
+      "code after a glob pattern in a template",
+      "const g = `src/**`; db.insert(tasksTable).values(r); /* doc */",
+      ["tasks I"],
+    ],
+    [
+      "code after a glob pattern in a line comment",
+      "const a = 1; // nine are in `src/mcp/**`\ndb.delete(tasksTable);\n/** doc */",
+      ["tasks D", "tasks S"],
+    ],
+    [
+      "code after an address in a string",
+      'const u = "https://example.com"; db.delete(tasksTable);',
+      ["tasks D", "tasks S"],
+    ],
+    [
+      "SQL text that reads a new row back",
+      "sql`INSERT INTO tasks (id) VALUES (1) RETURNING id`",
+      ["tasks I", "tasks S"],
+    ],
+    [
+      "SQL text with a conflict target",
+      "sql`INSERT INTO tasks (id) VALUES (1) ON CONFLICT (id) DO NOTHING`",
+      ["tasks I", "tasks S"],
+    ],
+    [
+      "an upsert in SQL text",
+      "sql`INSERT INTO tasks (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 1`",
+      ["tasks I", "tasks S", "tasks U"],
+    ],
+    [
+      "SQL text in pieces",
+      '"INSERT INTO tasks (id) " + "VALUES (1) RETURNING id"',
+      ["tasks I", "tasks S"],
+    ],
+    [
+      "a nested piece of SQL text",
+      "sql`INSERT INTO tasks (id) VALUES (1) ${back ? sql`RETURNING id` : sql``}`",
+      ["tasks I", "tasks S"],
+    ],
+    [
+      "RETURNING of its own statement only",
+      "sql`INSERT INTO tasks (id) VALUES (1); INSERT INTO asks (id) VALUES (2) RETURNING id`",
+      ["asks I", "asks S", "tasks I"],
+    ],
+    ["a row lock in SQL text", "sql`SELECT id FROM tasks FOR UPDATE`", ["tasks S", "tasks U"]],
   ] as const) {
     test(`finds ${what}`, () => expect(uses(source)).toEqual([...expected]));
   }
