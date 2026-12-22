@@ -141,7 +141,7 @@ Note what this corpus does NOT establish: it is nine calls from three transcript
 sample, and it contains no example of a MODIFIED render-path file whose spec is non-visual — the
 false-positive case trigger 2 is designed to exclude. That case is covered by fixture
 (`new-surface-design-pass.test.ts`, "does NOT fire on the same diff when the spec is not visual")
-and remains unmeasured against real PRs. The posture stays log-only; the calibration log is what
+and remains unmeasured against real PRs. The posture stays advisory; the calibration log is what
 supplies the larger sample.
 
 ### Harness note worth keeping
@@ -168,9 +168,9 @@ This is a sibling surface, not a replacement — the two ask different questions
 
 ## Posture
 
-**Recorder-only, log-only.** The fire rate against real render-path PRs has not been measured, and
-the narrowing that makes the check plausible is itself what calibration has to size. Injecting
-before that is the noise failure mode: it trains the reader to discount the true positives.
+**Advisory: injects a warning on a match, never denies.** The fire rate against real render-path PRs has not been measured, and
+the narrowing that makes the check plausible is itself what calibration has to size. The risk of
+injecting before that is noise, which trains the reader to discount the true positives.
 
 ADR-024's ladder does **not** govern this module (ADR-024 scopes itself to `UserPromptSubmit`
 guidance hooks matching trigger phrases in the agent's own output; this is a PreToolUse seam guard

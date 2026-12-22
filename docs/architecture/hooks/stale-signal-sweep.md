@@ -1,6 +1,6 @@
 # `stale-signal-sweep`
 
-PreToolUse observer on `mcp__minsky__session_pr_create`. Log-only, fail-open, never denies.
+PreToolUse observer on `mcp__minsky__session_pr_create`. Injects a warning on a match; fail-open, never denies.
 
 ## What it does
 
@@ -72,7 +72,7 @@ label matching more artifacts than a genuine stale-reading cluster would.
 
 ## Posture
 
-Log-only because the FP rate is unmeasured and known non-zero (above). Fail-open because a missed
+Advisory only because the FP rate is unmeasured and known non-zero (above). Fail-open because a missed
 stale reading is cheaper than a blocked `session_pr_create`, and because the sweep needs a live
 database a canary process does not have — canary mode short-circuits to a recorded skip before any
 DB is touched.
