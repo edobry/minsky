@@ -1,5 +1,4 @@
-// PreToolUse guard on the `Agent` tool: write the dispatch row, and stamp the
-// dispatch key into the prompt so the close side can find it (mt#2292).
+// PreToolUse guard on the `Agent` tool: write the dispatch row (mt#2292).
 //
 // ## Why this guard exists at all
 //
@@ -9,39 +8,30 @@
 // spawn is the raw harness `Agent` tool, which touches no Minsky code. Measured
 // 2026-08-05: 208 rows, 47 closed (22.6%). This guard sits on the raw path.
 //
-// ## The two halves, and why both are needed
+// ## The key
 //
-//  1. **Write the dispatch row.** The PreToolUse payload carries `tool_use_id`,
-//     which is the SAME key `agent_spawns.parent_tool_use_id` already uses — so
-//     the row keys on harness-provided identity that the transcript pipeline
-//     also keys on, rather than on a token this task invents. A bespoke id would
-//     have left the two tables unjoinable.
-//  2. **Stamp that key into the prompt** via `updatedInput`. This is the part
-//     that looks redundant and is not. The Stop side gets `agent_id` and
-//     `agent_transcript_path` but NOT `tool_use_id`; the dispatch side gets
-//     `tool_use_id` but not `agent_id` (the subagent does not exist yet).
-//     Nothing in either payload joins them. Writing the key into the prompt puts
-//     it in the child's own transcript, which is the one artifact both sides can
-//     address.
+// The PreToolUse payload carries `tool_use_id`, the SAME key
+// `agent_spawns.parent_tool_use_id` already uses, so the row keys on
+// harness-provided identity that the transcript pipeline also keys on, rather
+// than on a token this task invents.
 //
-// ## Ordering: the stamp does not depend on the write
+// ## It does not change the call (mt#5792)
 //
-// The stamp is computed from the payload alone and returned even when the DB
-// write fails or times out. That is deliberate — a lost stamp is unrecoverable
-// (the prompt is already sent), whereas a lost dispatch row degrades to a
-// Stop-side INSERT that still carries the outcome. The cheap, irreversible half
-// must not be gated on the expensive, recoverable one.
+// Until mt#5792 this guard also wrote that key into the prompt via
+// `updatedInput`, so the stop event could find the row. Claude Code's auto mode
+// voids its review of a call that a hook changes afterwards, and of other calls
+// in the same response, so launches were refused. The after-launch event names
+// both sides without any rewrite: `record-agent-launch.ts` stores the join.
 //
 // ## Posture
 //
 // NEVER denies, and fails open on every error. A dispatch must not be blocked by
 // an observability writer; that would trade the failure this task fixes for a
-// strictly worse one.
+// strictly worse one. A lost row degrades to an INSERT when the worker stops.
 //
 // Diagnostics go to `auditLines` (stderr), never stdout: Claude Code discards a
 // PreToolUse hook's ENTIRE output when stdout carries anything besides the one
-// JSON object (mt#3625), and this guard's output includes `updatedInput` — so a
-// stray stdout write here would silently drop the stamp it exists to emit.
+// JSON object (mt#3625), another guard's deny included.
 
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
@@ -49,7 +39,7 @@ import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./
 import { CANARY_MODE_ENV } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
-import { decideDispatchRecording, stampPrompt, type DispatchStamp } from "./agent-dispatch-stamp";
+import { decideDispatchRecording, type DispatchStamp } from "./agent-dispatch-stamp";
 
 /**
  * Deadline for the whole dispatch-time recording path.
@@ -61,7 +51,7 @@ import { decideDispatchRecording, stampPrompt, type DispatchStamp } from "./agen
  * single upsert rather than a scan, so 10s covers the same boot with room for a
  * cold buffer cache while staying well under the dispatcher's 15s entry cap.
  *
- * Exceeding it costs the ROW, never the stamp — see the module header.
+ * Exceeding it costs the row, never the launch — see the module header.
  */
 export const DISPATCH_RECORD_TIMEOUT_MS = 10_000;
 
@@ -94,7 +84,7 @@ export type DispatchWriteResult =
 
 /**
  * Write (or enrich) the dispatch row for one `Agent` call. Never throws —
- * converts every failure to a value, so the caller can still emit the stamp.
+ * converts every failure to a value the caller records.
  *
  * ## The no-double-write reconciliation (revised criterion 5)
  *
@@ -236,13 +226,6 @@ export async function run(
     };
   }
 
-  // The stamp is computed first and emitted unconditionally below. Everything
-  // after this point can fail without costing it.
-  const updatedInput: Record<string, unknown> = {
-    ...toolInput,
-    prompt: stampPrompt(prompt, decision.stamp),
-  };
-
   const base = {
     timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
@@ -251,15 +234,14 @@ export async function run(
     reconciled: decision.subagentSessionId !== null,
   };
 
-  // Canary isolation: the canary exercises the STAMP, which is pure and
-  // deterministic, and must never reach the live corpus — the mt#3824 lesson
+  // Canary isolation: the canary exercises the recording DECISION, which is pure
+  // and deterministic, and must never reach the live corpus — the mt#3824 lesson
   // that a canary depending on real data flips receipts with no code change.
   if (process.env[CANARY_MODE_ENV] === "1" || isOverridden()) {
     return {
-      updatedInput,
       calibration: {
         ...base,
-        outcome: "stamped-only",
+        outcome: "not-written",
         reason: isOverridden() ? `overridden via ${OVERRIDE_ENV_VAR}` : "canary mode — no DB write",
       },
     };
@@ -276,7 +258,6 @@ export async function run(
     // indistinguishable from "no dispatches happened", which is the exact
     // reading error mt#3089's never-firing `error_summary` produced.
     return {
-      updatedInput,
       auditLines: [
         `[record-agent-dispatch] dispatch row not written: ${safeTruncate(write.reason, AUDIT_ERROR_MAX_CHARS, "head")}\n`,
       ],
@@ -285,7 +266,6 @@ export async function run(
   }
 
   return {
-    updatedInput,
     calibration: { ...base, outcome: write.reconciled ? "reconciled" : "inserted" },
   };
 }
