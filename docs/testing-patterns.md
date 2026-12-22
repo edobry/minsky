@@ -307,18 +307,21 @@ shard's ten does not show there.
 To reproduce the CI grouping, run `TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards`.
 For the second time zone, also set `TZ=Pacific/Kiritimati`. That job runs the hook suite
 (`bun run test:hooks --shards=2`) alongside the main suite. The `test-suites` job runs it
-(`--shards=3`) alongside `bun run test:components`, in separate processes so only the component
-suite loads the DOM preload. Both jobs wait for both suites and fail if either exits unsuccessfully.
+(also `--shards=2`) alongside `bun run test:components --shards=2`. Only the component suite's
+processes load the DOM preload. Both jobs wait for both suites and fail if either exits
+unsuccessfully.
 
-**Hook tests.** `bun run test:hooks` (`scripts/run-tests-hooks.ts`) runs the tests of
-`.minsky/hooks` in up to four processes, started and judged like the shards of the main suite.
-Give it part of a file name to run only the files that match, or `--shards=N` for another number
-of processes. It always uses the fixed weights in `scripts/ci/test-shard-weights.json` and has no
-local cache, so its groups are the same everywhere for the same N. To refresh its weights, take the
-median of three hosted `test-forced-tz` runs for every hook file of at least one second in the
-"slowest files" tables. Two tests that use the same file outside their own
-temporary folder, or of which one imports the other, must run in one process: list them in
-`RUN_TOGETHER` in that script.
+**Hook and component tests.** `bun run test:hooks` (`scripts/run-tests-hooks.ts`) runs the tests of
+`.minsky/hooks`, and `bun run test:components` (`scripts/run-tests-components.ts`) those of
+`src/cockpit/web`. Both use up to four processes, started and judged like the shards of the main
+suite. Give either command part of a file name to run only the files that match, or `--shards=N` for
+another number of processes. They always use the fixed weights in
+`scripts/ci/test-shard-weights.json` and have no local cache, so their groups are the same
+everywhere for the same N. To refresh the weights, take the median of three hosted `test-suites`
+runs for every file of at least half a second in the "slowest files" tables. If one process still
+ends last in all three, raise the weight of its slowest file. Two tests that use the same file
+outside their own temporary folder, or of which one imports the other, must run in one process:
+list them in `runTogether` in the suite's script.
 
 **Slow cases.** After the shard output, on passing and failing runs, the runner prints each
 shard's ten slowest cases and ten slowest files, read from that shard's JUnit report. `!`
@@ -491,9 +494,10 @@ group kill would signal the runner's own group. The leaf-first budget ordering a
 observed chain instead. A grandchild spawned by something other than these runners is not
 covered.
 
-## The `./` in `test:components` is load-bearing — do not tidy it away
+## A path given to `bun test` needs its leading `./`
 
-`package.json`'s `test:components` selects `./src/cockpit/web`. **The leading `./` is not style.**
+The runners start `bun test` with `./<path>` for every file. **The leading `./` is not style**, and
+a command typed by hand needs it too.
 
 Bun's positional filters are substrings, per its own docs: _"Any test file with a path that matches
 one of the filters runs. Filters are commonly file or directory names; glob patterns are not yet
@@ -512,17 +516,16 @@ lives in `src/cockpit/`, not the web tree, and is already covered by the main su
 A trailing slash (`src/cockpit/web/`) measures identically clean today, but it is still a substring
 filter — it works only because no other path happens to contain that string. The `./` form is bun's
 documented switch to literal-path semantics, so it is correct by specification rather than by
-accident of current filenames. `scripts/run-tests-main.ts`'s `toBunTestArgs` prefixes every path
-the same way for the same reason.
-
-`package.json` cannot carry a comment, which is why this note exists. The standing guard against
-the hole reopening is the test-reachability invariant below (assert every test file is reachable by some suite).
+accident of current filenames. `scripts/run-tests-main.ts`'s `toBunTestArgs` and
+`runShardedSuite` prefix every path for this reason, and a process that still runs a file it was
+not given fails the run.
 
 ### `--path-ignore-patterns` does NOT take a comma-separated list — repeat the flag
 
-The script also ignores `src/cockpit/web/dist/**`, a gitignored build output the widened selection
-would otherwise scan. Getting that right needed a control, because the wrong form **fails
-silently**:
+The flag replaces the list in `bunfig.toml`, which leaves `src/cockpit/web` out of plain `bun test`
+runs. `scripts/run-tests-components.ts` therefore passes it, and lists only
+`src/cockpit/web/dist/**`, a gitignored build output. Two patterns need the flag twice. The other
+form **fails silently**:
 
 ```bash
 # WRONG — the second pattern is dropped, with no error and no change in the test count
@@ -628,7 +631,7 @@ happened to look while doing something else:
 
 | Hole                                             | Found by                                  | Closed by                             |
 | ------------------------------------------------ | ----------------------------------------- | ------------------------------------- |
-| `src/cockpit/web/*.test.tsx` top level           | a person, mid-implementation              | the `test:components` selection       |
+| `src/cockpit/web/*.test.tsx` top level           | a person, mid-implementation              | selecting the whole folder            |
 | `scripts/**/*.test.ts` (20 files, 246 tests)     | a person placing a test beside its module | adding `scripts/` to the runner roots |
 | `tests/utils/` (2 files — **2 of them failing**) | a planning audit                          | a follow-up change                    |
 | `tests/*.test.ts` top level (4 files)            | a person choosing where to put a new test | a follow-up change                    |
