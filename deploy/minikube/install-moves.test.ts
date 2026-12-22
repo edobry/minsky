@@ -4,8 +4,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
-import { COPY, isProtected } from "./install-data";
-import { LOGINS } from "./install-steps";
+import { COPY, COPY_SPARE_GIB, DOCKER_SPARE_GIB, isProtected } from "./install-data";
+import { RESTORE_TEST_SPARE } from "./backup";
+import { GIB, LOGINS } from "./install-steps";
 import { main } from "./install";
 import type { Mac } from "./mac";
 
@@ -117,6 +118,7 @@ class PretendDocker {
     if (has("docker image inspect")) return IMAGE_ID;
     if (has("docker image ls")) return "";
     if (has("docker system df")) return JSON.stringify([{ Name: "old-volume", Size: "16GB" }]);
+    if (has("du -s --block-size=1")) return `${16e9}\n${this.freeGib * 1024 ** 3}`;
     if (has("df --output=avail")) return `Avail\n${this.freeGib * 1024 ** 3}`;
     if (has("docker exec") && !this.containers.has(PROFILE)) return undefined;
     if (has("then echo yes")) return this.cluster?.data ? "yes" : "no";
@@ -126,10 +128,12 @@ class PretendDocker {
         : undefined;
     if (has("ls -A")) {
       if (name === this.unreadable) return undefined;
+      // A path that ends with "/" stands for an empty folder.
       const inside = [...this.files.keys()].filter((path) => path.startsWith(`${name}/`));
-      return [...new Set(inside.map((path) => path.slice(name.length + 1).split("/")[0]))].join(
-        "\n"
-      );
+      // The real `ls` fails when there is no such folder, unless somebody asks for that first.
+      if (!inside.length && argv[0] === "ls") return undefined;
+      const names = inside.map((path) => path.slice(name.length + 1).split("/")[0]);
+      return [...new Set(names)].filter(Boolean).join("\n");
     }
     if (!this.cluster) return undefined;
     if (has("get statefulset postgres")) return String(this.cluster.replicas);
@@ -280,6 +284,14 @@ describe("a command that was cut off can be repeated", () => {
   test("moving in", () => survivesEveryCut(() => new PretendDocker(), moveIn));
   test("moving out", () => survivesEveryCut(moved, moveOut));
   test("removing", () => survivesEveryCut(moved, ["remove", "--with-database", "--execute"]));
+  test("removing what cut-off writes and an unused backup left", () =>
+    survivesEveryCut(() => {
+      const docker = moved();
+      for (const name of ["install.json.4711", "backup.key", "backup/compose.yaml"])
+        docker.files.set(`${HOME}/${name}`, "x");
+      docker.files.set(`${HOME}/backup/archive/`, "");
+      return docker;
+    }, ["remove", "--with-database", "--execute"]));
 });
 
 describe("database", () => {
@@ -366,14 +378,16 @@ describe("database", () => {
     expect(docker.changes).toEqual([]);
   });
 
-  test("needs room for the copy, for a tested backup and 15 GiB to spare", () => {
-    // Twice 16 GB are 29.8 GiB.
+  test("needs room for the copy, and for the restore test of a backup beside it", () => {
     const docker = new PretendDocker();
-    docker.freeGib = 44;
+    // After the copy the restore test must still pass its own check (backup.ts).
+    expect(DOCKER_SPARE_GIB * GIB).toBeGreaterThanOrEqual(RESTORE_TEST_SPARE);
+    // Twice 16 GB are 29.8 GiB.
+    docker.freeGib = 53;
     const { code, text } = docker.run("database", "--from", OLD);
     expect(code).toBe(1);
-    expect(text).toContain("44.0 GiB free. This move needs 44.8");
-    docker.freeGib = 45;
+    expect(text).toContain("53.0 GiB free. This move needs 53.8");
+    docker.freeGib = 54;
     expect(docker.run("database", "--from", OLD).code).toBe(0);
   });
 
@@ -438,6 +452,28 @@ describe("handback", () => {
       expect(docker.changes).toEqual([]);
       expect(docker.backup).toBe(true);
     }
+  });
+});
+
+describe("room for the way back", () => {
+  test("is asked for before anything stops", () => {
+    const docker = moved();
+    docker.freeGib = 29;
+    const { code, text } = docker.run(...moveOut);
+    expect(code).toBe(1);
+    expect(text).toContain("The way back needs 29.9: the database (14.9) and 15 to spare");
+    expect(docker.changes).toEqual([]);
+  });
+
+  test("is there wherever the way in was possible, without what a restore test needs", () => {
+    const docker = moved();
+    // More than the way back needs, less than the database and the spare part of the way in.
+    docker.freeGib = 35;
+    expect(35).toBeLessThan(14.9 + DOCKER_SPARE_GIB);
+    expect(docker.run(...moveOut).code).toBe(0);
+    // The copy itself asks once more, and must not ask for more than that.
+    expect(COPY).toContain(`-ge $((${COPY_SPARE_GIB} * 1024 * 1024))`);
+    expect(COPY_SPARE_GIB).toBeLessThan(DOCKER_SPARE_GIB);
   });
 });
 

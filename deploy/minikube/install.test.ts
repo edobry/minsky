@@ -7,7 +7,6 @@ import {
   bytes,
   imageName,
   installSteps,
-  paths,
   secretKeys,
 } from "./install-steps";
 import { main, parse } from "./install";
@@ -155,6 +154,8 @@ describe("install refuses", () => {
       [...roomy, ["docker stats", "10GiB / 20GiB\n2.5GiB / 20GiB\n16MiB / 1GiB"]],
     ],
     ["The image pgvector/pgvector:pg17 is not on this Mac", [["MemTotal", "99999999999"]]],
+    // A later `remove` could take a folder of the same name for its own.
+    ["already holds other files, such as logs", [...roomy, ["ls -A", ".DS_Store\nkeys\nlogs"]]],
   ] as [string, [string, Answer][]][])("%s", (reason, answers) => {
     const { mac, acts } = fakeMac(answers);
     const { code, text } = run(["install", "--execute"], mac);
@@ -245,6 +246,16 @@ describe("backup", () => {
   });
 });
 
+test("install can be repeated beside its own cut-off writes", () => {
+  const left = "keys\nbackup.key.4711\ncilium.yaml.12\ninstall.json.4711";
+  const { mac } = fakeMac([
+    ["MemTotal", String(20 * 1024 ** 3)],
+    [IMAGE_INSPECT, IMAGE_ID],
+    ["ls -A", left],
+  ]);
+  expect(run(["install"], mac).code).toBe(0);
+});
+
 describe("Mac jobs", () => {
   const { settings } = parse(["jobs", ...options]);
   const bridge: Describe = () => ({
@@ -307,13 +318,115 @@ describe("the private folder", () => {
     expect(parse(["remove", "--home", `${home}/cluster`], home).settings.home).toEndWith("cluster");
   });
 
-  test("every name this command writes into it is on the list", () => {
-    const { client, ...place } = paths(HOME);
-    const written = [...Object.values(place), client("minsky_cli")].map(
-      (path) => path.slice(HOME.length + 1).split("/")[0]
-    );
-    for (const name of written) expect([...OWN_NAMES, ...BACKUPS]).toContain(name);
+  test("every name that any of these commands writes into it is on the list", async () => {
+    // From the source itself: a new name that is missing on the list would stay behind.
+    const files = ["install-steps", "install-data", "jobs", "backup-alarm", "deploy"];
+    const read = (name: string) => Bun.file(`${import.meta.dir}/${name}.ts`).text();
+    const source = (await Promise.all(files.map(read))).join("\n");
+    const written = [
+      ...source.matchAll(/\$\{(?:target\.)?home\}\/([\w.-]+)/g),
+      ...source.matchAll(/join\(home, "([\w.-]+)"/g),
+    ].map(([, name]) => name);
+    for (const name of ["alarm", "helm", "logs", "deploy-", "old-database.json"])
+      expect(written).toContain(name);
+    const known = [...OWN_NAMES, ...BACKUPS];
+    for (const name of new Set(written))
+      expect([
+        name,
+        known.some((one) => one === name || (/-$/.test(name) && one.startsWith(name))),
+      ]).toEqual([name, true]);
     expect(OWN_NAMES.at(-1)).toBe("install.json");
+  });
+});
+
+describe("the Claude program", () => {
+  function fetching(said: string, phase = "Succeeded") {
+    const { mac, acts } = fakeMac([
+      [IMAGE_INSPECT, IMAGE_ID],
+      ["logs claude-program", said],
+      ["get pod/claude-program", phase],
+    ]);
+    const step = installSteps(mac, parse(["install", ...options]).settings).at(-1);
+    return { step, mac, acts };
+  }
+  const gone = "delete pod/claude-program";
+
+  test("is fetched by the Reviewer's own first container, without any secret", () => {
+    const { step, acts } = fetching('{"event":"claude_program.installed"}');
+    expect(step?.name).toContain("Claude program");
+    step?.run();
+    const pod = JSON.parse(acts.find(({ command }) => command.includes("create"))?.input ?? "");
+    // The network rules choose pods by this label.
+    expect(pod.metadata.labels).toEqual({ app: "reviewer" });
+    expect(pod.spec.initContainers).toBeUndefined();
+    expect(pod.spec.containers.map(({ name }: { name: string }) => name)).toEqual(["prepare"]);
+    expect(pod.spec.restartPolicy).toBe("Never");
+    // The Service of the public address chooses by that label too, but only among ready pods.
+    expect(pod.spec.containers[0].readinessProbe).toEqual({ exec: { command: ["false"] } });
+    const volumes = pod.spec.volumes.map(({ name }: { name: string }) => name).sort();
+    expect(volumes).toEqual(["claude", "tmp"]);
+    expect(JSON.stringify(pod)).not.toMatch(/secret/i);
+    // Its label is the Reviewer's, so it must not stay.
+    expect(acts.at(-1)?.command).toContain(gone);
+  });
+
+  test.each([
+    ["The download failed.", '{"event":"claude_program.failed"}', "Succeeded"],
+    ["The pod for the download failed,", "", "Failed"],
+  ])("says at once: %s And leaves no pod", (message, said, phase) => {
+    const { step, acts } = fetching(said, phase);
+    expect(() => step?.run()).toThrow(message);
+    expect(() => step?.run()).toThrow("Repeat this command.");
+    expect(acts.at(-1)?.command).toContain(gone);
+  });
+
+  test("is not fetched again, and is looked for on the volume that the pod uses", () => {
+    const paths: string[] = [];
+    const look = (there: string | undefined) => {
+      const { mac } = fakeMac([
+        [IMAGE_INSPECT, IMAGE_ID],
+        ["test -f", (argv) => (paths.push(argv.at(-1) ?? ""), there)],
+        ["get pod claude-program", ""],
+      ]);
+      return installSteps(mac, parse(["install", ...options]).settings).at(-1);
+    };
+    expect(look("")?.done()).toBe(true);
+    expect(look(undefined)?.done()).toBe(false);
+    const { step, acts } = fetching('{"event":"claude_program.installed"}');
+    step?.run();
+    const pod = JSON.parse(acts.find(({ command }) => command.includes("create"))?.input ?? "");
+    const claude = pod.spec.volumes.find(({ name }: { name: string }) => name === "claude");
+    expect(paths[0]).toEndWith(`/${claude.persistentVolumeClaim.claimName}/claude`);
+  });
+
+  test("removes the pod of an installation that was cut off, without a second download", () => {
+    let pod: string | undefined = "pod/claude-program";
+    const { mac, acts } = fakeMac([
+      [IMAGE_INSPECT, IMAGE_ID],
+      ["test -f", ""],
+      ["get pod claude-program", () => pod],
+    ]);
+    const step = installSteps(mac, parse(["install", ...options]).settings).at(-1);
+    expect(step?.done()).toBe(false);
+    step?.run();
+    expect(acts.map(({ command }) => command.includes(gone))).toEqual([true]);
+    pod = "";
+    expect(step?.done()).toBe(true);
+    // No answer does not mean that it is gone.
+    pod = undefined;
+    expect(step?.done()).toBe(false);
+  });
+
+  test("leaves no pod when something breaks in between", () => {
+    const { step, mac, acts } = fetching("");
+    const { act } = mac;
+    mac.act = (argv, input) => {
+      act(argv, input);
+      if (argv.includes("create")) throw Error("kubectl failed");
+      return "";
+    };
+    expect(() => step?.run()).toThrow("kubectl failed");
+    expect(acts.at(-1)?.command).toContain(gone);
   });
 });
 

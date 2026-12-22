@@ -30,16 +30,16 @@ K=(kubectl --kubeconfig "$M/kubeconfig" --context local-minsky --namespace local
 After Eugene's yes the supervisor does steps 1 to 5 without them. Then Eugene has three small
 things to do, at any time before the evening.
 
-| #   | What                                                                                                                       | Who        | Check                                | Time                             |
-| --- | -------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------------------------------ | -------------------------------- |
-| 1   | Every change that the move uses is merged. Those that only one reviewer saw got their second review                        | Supervisor | No open finding                      |                                  |
-| 2   | [The rehearsal](#rehearse) passed on this code and these images                                                            | Supervisor | `PASSED` at the end of its log       | 30 min                           |
-| 3   | Pull the images that GitHub built. **Never use images built from the working checkout:** pods cannot read all of its files | Supervisor | Both have the same `TAG`             | 5 min                            |
-| 4   | Collect the Reviewer's secrets, see below                                                                                  | Supervisor | One file per name, none empty        | 5 min                            |
-| 5   | Install the cluster. It stays empty and switched off, and uses 1 to 2 GiB of memory                                        | Supervisor | A second run says "Nothing to do"    | Rehearsed 5 to 8 min, at most 15 |
-| 6a  | Sign the Reviewer in to ChatGPT. It is a new sign-in beside the one on the Mac, so nothing changes yet                     | **Eugene** | A second run says "Nothing to do"    | 1 min                            |
-| 6b  | Make a Claude token with `claude setup-token`, as [CLAUDE-SIGN-IN.md](CLAUDE-SIGN-IN.md) says. It is valid for a year      | **Eugene** | "Saved"                              | 2 min                            |
-| 6c  | Put a second copy of `$M/backup.key` into Bitwarden, or into `pass`. Without this key no backup can be read                | **Eugene** | The copy opens and has 64 characters | 1 min                            |
+| #   | What                                                                                                                       | Who        | Check                                | Time                                                          |
+| --- | -------------------------------------------------------------------------------------------------------------------------- | ---------- | ------------------------------------ | ------------------------------------------------------------- |
+| 1   | Every change that the move uses is merged. Those that only one reviewer saw got their second review                        | Supervisor | No open finding                      |                                                               |
+| 2   | [The rehearsal](#rehearse) passed on this code and these images                                                            | Supervisor | `PASSED` at the end of its log       | 30 min                                                        |
+| 3   | Pull the images that GitHub built. **Never use images built from the working checkout:** pods cannot read all of its files | Supervisor | Both have the same `TAG`             | 5 min                                                         |
+| 4   | Collect the Reviewer's secrets, see below                                                                                  | Supervisor | One file per name, none empty        | 5 min                                                         |
+| 5   | Install the cluster. It stays empty and switched off, and uses 1 to 2 GiB of memory                                        | Supervisor | A second run says "Nothing to do"    | Rehearsed 5 to 8 min and 2 for the Claude program, at most 20 |
+| 6a  | Sign the Reviewer in to ChatGPT. It is a new sign-in beside the one on the Mac, so nothing changes yet                     | **Eugene** | A second run says "Nothing to do"    | 1 min                                                         |
+| 6b  | Make a Claude token with `claude setup-token`, as [CLAUDE-SIGN-IN.md](CLAUDE-SIGN-IN.md) says. It is valid for a year      | **Eugene** | "Saved"                              | 2 min                                                         |
+| 6c  | Put a second copy of `$M/backup.key` into Bitwarden, or into `pass`. Without this key no backup can be read                | **Eugene** | The copy opens and has 64 characters | 1 min                                                         |
 
 ```bash
 docker pull ghcr.io/edobry/minsky-reviewer:$TAG
@@ -63,6 +63,11 @@ jq -Rs '{stringData: {CLAUDE_CODE_OAUTH_TOKEN: .}}' "$M-secrets/CLAUDE_CODE_OAUT
     --type=merge --patch-file=/dev/stdin &&
   rm -r "${M:?}-secrets"
 ```
+
+**When the sign-in of 6a breaks off,** because the page was closed, a code was wrong or eight minutes
+were over, the command says so and ends. Run it again: it clears what is left of the first try and
+opens a new page. If it says that ChatGPT may still list the first try, Eugene can remove that
+connection in ChatGPT's settings. Nobody holds its key.
 
 **Without 6b** the move works all the same. ChatGPT then reviews everything, and nobody reviews
 while its plan is used up. Delete the folder with the secrets then too.
@@ -178,8 +183,8 @@ bun install.ts database --from "$OLD" --execute
 Check: the last line is "Give 9 logins their rights and passwords". If it fails, repeat it once.
 After that take [the short way back](#the-way-back).
 
-**11. Start Ops and the Reviewer in the cluster.** Rehearsed 12 seconds, expected 30 seconds, at
-most 10 minutes. From here on the menu bar app no longer runs this Ops job.
+**11. Start Ops and the Reviewer in the cluster.** Rehearsed 14 seconds, expected 30 seconds, at
+most 15 minutes, if the Reviewer has to download the Claude program after all. From here on the menu bar app no longer runs this Ops job.
 
 ```bash
 bun install.ts start ops --record "$S/ops-loops.json" --execute
@@ -279,14 +284,27 @@ bun ../../scripts/select-local-database.ts restore --execute
 open -a "Minsky Cockpit"
 ```
 
+Then have the webhooks sent again that were missed since step 8. The address itself still leads to
+this Mac. The same command without `--cluster-off` does it when you give up in step 8.
+
+```bash
+bun address.ts switch-back --since "$SINCE" --cluster-off --execute
+```
+
 **Long, from step 11 on.** Something may have written to the database in the cluster, and nothing
 of it is lost. The supervisor does all of it. Rehearsed 15 seconds, expected 5 to 10 minutes, up
 to 35 more if a long review still runs. Every command can be repeated.
 
-1. Note the time, and keep hand-started programs off:
+1. Note the time. **If step 12 did not finish, leave this out:** the webhooks missed since step 8
+   are still open, and step 6 needs the time from there.
 
    ```bash
    SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+   ```
+
+   Keep hand-started programs off:
+
+   ```bash
    bun ../../scripts/select-local-database.ts hold --execute
    ```
 
@@ -320,7 +338,7 @@ to 35 more if a long review still runs. Every command can be repeated.
    bun ../../scripts/select-local-database.ts restore --execute
    if [ -f "$S/from-cluster.json" ]; then
      jq --slurpfile new "$S/from-cluster.json" '. * $new[0]' "$S/ops-loops.json" >"$S/loops.new" &&
-       mv "$S/loops.new" "$S/ops-loops.json"
+       mv "$S/loops.new" "$S/ops-loops.json" && rm "$S/from-cluster.json"
    fi
    ```
 
@@ -347,10 +365,11 @@ Docker's memory today is 20 GiB of the Mac's 64. What it needs, in GiB:
 | Small helpers of the chats                                    |   0.5 |
 | Together. Docker gets 28                                      | 24.75 |
 
-Docker's disk: a move needs twice the database and 15 GiB to spare, 53 GiB for today's 19. Today 68
-are free, so the move fits without a change. `database` checks it again before it changes anything.
-The higher limit is for the next benchmarks, which need about 67. Raising it is safe, lowering it
-deletes everything in Docker.
+Docker's disk: a move needs twice the database and 24 GiB to spare, 62 GiB for today's 19. The
+spare part is what the restore test of each backup needs. The way back needs the database once more
+and 15 GiB, 34 in all. Today 68 are free, so both fit without a change. `database` and `handback`
+check it again before they stop anything. The higher limit is for the next benchmarks, which need
+about 67. Raising it is safe, lowering it deletes everything in Docker.
 
 ## Rehearse
 

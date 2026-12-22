@@ -114,6 +114,17 @@ export const OWN_NAMES = [
   "install.json",
 ];
 
+/** What an installation leaves that stopped before it wrote its record. */
+const BEFORE_RECORD = [
+  ...BACKUPS,
+  "cilium.tgz",
+  "cilium.yaml",
+  "clients",
+  "helm",
+  "keys",
+  ".DS_Store",
+];
+
 export function installed(mac: Mac, home: string): Installed | undefined {
   const text = mac.file(paths(home).record);
   return text === undefined ? undefined : (JSON.parse(text) as Installed);
@@ -222,6 +233,14 @@ export function obstacles(mac: Mac, settings: Settings): string[] {
     ];
   if (record) return [];
   const found: string[] = [];
+  const names = mac.read(["sh", "-c", 'if [ -e "$0" ]; then ls -A "$0"; fi', home]);
+  if (names === undefined) found.push(`${home} cannot be read.`);
+  // A write that was cut off leaves the name with a number behind it (mac.ts), the record's too.
+  const ours = (name: string) =>
+    BEFORE_RECORD.includes(name.replace(/\.\d+$/, "")) || /^install\.json\.\d+$/.test(name);
+  const foreign = names?.split("\n").filter((name) => name && !ours(name)) ?? [];
+  if (foreign.length)
+    found.push(`${home} already holds other files, such as ${foreign[0]}. Choose an empty folder.`);
   for (const kind of KINDS)
     if (dockerHas(mac, kind, profile))
       found.push(`A Docker ${kind} named ${profile} exists that this command did not create.`);
@@ -418,6 +437,97 @@ export function backupKey(mac: Mac, { home }: Settings): Step {
   };
 }
 
+interface PodTemplate {
+  metadata: { labels: Record<string, string> };
+  spec: {
+    initContainers: { name: string; volumeMounts: { name: string }[] }[];
+    volumes: { name: string }[];
+  };
+}
+/** Waits until a pod has ended, well or not. Returns whether it ended well in time. */
+export function untilOver(
+  mac: Mac,
+  inside: (...args: string[]) => string[],
+  pod: string,
+  limitMs: number
+): boolean {
+  const deadline = Date.now() + limitMs;
+  for (;;) {
+    const phase = mac.read(inside("get", `pod/${pod}`, "--output=jsonpath={.status.phase}"));
+    if (phase === "Succeeded" || phase === "Failed") return phase === "Succeeded";
+    if (Date.now() >= deadline) return false;
+    Bun.sleepSync(1000);
+  }
+}
+
+const FETCH = "claude-program";
+/** The download may take 5 minutes, and waiting for the network half a minute. */
+const FETCH_MS = 420_000;
+
+/**
+ * The Reviewer's pod fetches the program before its first start, 350 MB. Done here, that does
+ * not happen in the middle of the move. The pod runs the same container under the same network
+ * rules, and it gets no secret. Last, so that a failed download holds nothing else up. It looks
+ * only whether a program is there: another image may want another version, and then the pod
+ * fetches that at its next start.
+ */
+function claudeProgram(mac: Mac, settings: Settings, rendered: () => Manifest[]): Step {
+  const { inside } = toolbox(mac, settings);
+  const program = `/var/hostpath-provisioner/${NAMESPACE}/reviewer-claude/claude`;
+  const there = () =>
+    mac.read(["docker", "exec", settings.profile, "test", "-f", program]) !== undefined;
+  const clear = () =>
+    mac.act(inside("delete", `pod/${FETCH}`, "--ignore-not-found", "--grace-period=1"));
+  return {
+    name: "The Claude program for the Reviewer, 350 MB, so that the evening of the move does not wait for it",
+    // An installation that was cut off in between leaves the pod. It has the Reviewer's label, and
+    // `sign-in` would take it for one. Only an empty answer means that it is gone.
+    done: () =>
+      there() &&
+      mac.read(inside("get", "pod", FETCH, "--ignore-not-found", "--output=name")) === "",
+    run: () => {
+      if (there()) {
+        clear();
+        return;
+      }
+      const reviewer = rendered().find(
+        ({ kind, metadata }) => kind === "Deployment" && metadata.name === "reviewer"
+      );
+      const { metadata, spec } = (reviewer?.spec as { template: PodTemplate }).template;
+      // Never ready: the Service behind the public address chooses by the same label, and would send
+      // webhooks here while the Reviewer runs too.
+      const readinessProbe = { exec: { command: ["false"] } };
+      const containers = spec.initContainers
+        .filter(({ name }) => name === "prepare")
+        .map((container) => ({ ...container, readinessProbe }));
+      const used = new Set(containers.flatMap((one) => one.volumeMounts.map(({ name }) => name)));
+      const pod = {
+        ...{ apiVersion: "v1", kind: "Pod", metadata: { name: FETCH, labels: metadata.labels } },
+        spec: {
+          ...{ ...spec, initContainers: undefined, containers, restartPolicy: "Never" },
+          volumes: spec.volumes.filter(({ name }) => used.has(name)),
+        },
+      };
+      clear();
+      let said = "";
+      let ended = false;
+      try {
+        mac.act(inside("create", "--filename=-"), JSON.stringify(pod));
+        ended = untilOver(mac, inside, FETCH, FETCH_MS);
+        said = mac.read(inside("logs", FETCH, "--tail=1")) ?? "";
+      } finally {
+        // In every case: the pod has the Reviewer's label, and `sign-in` would take it for one.
+        clear();
+      }
+      // The container always ends well, because the Reviewer also starts without the program.
+      if (!said.includes("claude_program.installed") && !said.includes("claude_program.present"))
+        throw Error(
+          `${ended ? "The download failed" : "The pod for the download failed, or did not finish in 7 minutes"}. Repeat this command. The pod said: ${said || "nothing"}`
+        );
+    },
+  };
+}
+
 export function installSteps(mac: Mac, settings: Settings): Step[] {
   const { profile, port, images, reviewerSecrets } = settings;
   const { place, inside, kubectl } = toolbox(mac, settings);
@@ -551,6 +661,7 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
         create([secret(REVIEWER_ENV, values)]);
       },
     });
+  steps.push(claudeProgram(mac, settings, rendered));
   return steps;
 }
 

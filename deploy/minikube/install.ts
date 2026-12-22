@@ -22,7 +22,8 @@ import { thisMac, type Mac } from "./mac";
 
 const USAGE = `Usage: bun install.ts <command> [options] [--execute]
 
-  install                    cluster, storage, network rules, certificates, logins, images
+  install                    cluster, storage, network rules, certificates, logins, images, and
+                             the Claude program for the Reviewer (a download of 350 MB)
   database --from CONTAINER  copy a stopped database into the cluster and start it there
   backup                     start the backup and its check
   jobs                       the Mac jobs that look after the cluster
@@ -147,7 +148,7 @@ export function parse(argv: string[], home = homedir()): Request {
     service: service ?? "ops",
     record: values.record,
     macPort: values["mac-port"] === undefined ? undefined : count("mac-port", 1024, 65_535),
-    state: values.state ?? `${homedir()}/.local/state/minsky`,
+    state: values.state ?? `${home}/.local/state/minsky`,
     settings: {
       home: values.home,
       profile: values.profile,

@@ -415,6 +415,19 @@ describe("when Eugene is warned", () => {
     expect(observe(times(4, other)).unprotected).toBeNull();
   });
 
+  test("a new database that does not answer for a moment keeps its warning", () => {
+    const other = {
+      database: { system: "8", timeline: 1, end: 5, slot: { active: true, kept: 0 } },
+    };
+    let status = observe(times(4, other));
+    // The old cluster's report is still there. It must not speak for the new one now.
+    for (let look = 0; look < 3; look++) {
+      status = observe([{ database: null }], status);
+      expect(status.warnings[0]).toContain("no full backup");
+    }
+    expect(observe([other], status).warnings[0]).toContain("no full backup");
+  });
+
   test("a backup that never passed a restore test warns after six hours of backups", () => {
     const never = (hours: number) => ({
       report: { ...report, backups: [backup("one", hours)], tests: {} },
