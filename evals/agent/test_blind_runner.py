@@ -12,7 +12,7 @@ DESC = dict(task='F2', commandsForReview=['pytest -rA --tb=short --color=no test
             graderImage='reg/img@sha256:' + 'a' * 64, baseArchiveSha256=hashlib.sha256(b'frozen public workspace bytes').hexdigest(), baseRevision='b' * 40, phases=dict(f2p=['t::a'], p2p=['t::b']),
             required=dict(f2p=dict(passed=1), p2p=dict(passed=1, skipped=1)), missingPassIds=dict(f2p=0, p2p=0))
 DESC_BYTES = json.dumps(DESC).encode()
-ATT = dict(id=IMG, repo=DESC['graderImage'], manifest='a' * 64)
+ATT = dict(id=IMG, repo=DESC['graderImage'], manifest='sha256:' + 'a' * 64)
 TREE = '4' * 40
 
 
@@ -204,6 +204,40 @@ class BaseArchiveProvenanceTests(unittest.TestCase):
             self.assertEqual(br.verify_base_archive(data, d), d['baseArchiveSha256'], task)
             with self.assertRaises(bh.HandoffError, msg=task):
                 br.verify_base_archive(data[:-1] + bytes([data[-1] ^ 1]), d)
+
+
+class LoaderSeamTests(unittest.TestCase):
+    """The loader's real return shape (mt5546 `load`, mirrored by blind_replay.mt5546): manifest is the full
+    `sha256:<hex>` taken from `freeze.json`'s `image.split('@')[1]`, id is the manifest's config digest."""
+
+    def loader_image(self, repo):
+        return dict(id=IMG, tag='mt5653-x:probe', manifest=repo.split('@')[1], repo=repo)
+
+    def test_the_replay_builds_a_grader_from_the_loaders_real_representation(self):
+        d = dict(DESC, graderImage='libercoders/x@sha256:' + 'c' * 64)
+        db = json.dumps(d).encode()
+        att = rp.attestation_from_loader(self.loader_image(d['graderImage']))
+        g = br.Grader(task='F2', image=IMG, image_attestation=att, inspect=lambda i: IMG, spec=SPEC,
+                      descriptor_bytes=db, expectations=EXP, tree=TREE, secret=SECRET, base_archive=ARCHIVE)
+        self.assertEqual(g.image, IMG)
+
+    def test_a_loader_image_for_a_different_manifest_is_still_refused(self):
+        d = dict(DESC, graderImage='libercoders/x@sha256:' + 'c' * 64)
+        other = self.loader_image('libercoders/x@sha256:' + 'd' * 64)
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(task='F2', image=IMG, image_attestation=rp.attestation_from_loader(other), inspect=lambda i: IMG,
+                      spec=SPEC, descriptor_bytes=json.dumps(d).encode(), expectations=EXP, tree=TREE, secret=SECRET,
+                      base_archive=ARCHIVE)
+
+    def test_real_freeze_manifests_have_the_prefixed_shape_the_loader_returns(self):
+        freeze = REAL / 'mt5653-replay/freeze.json'
+        if not freeze.is_file():
+            self.skipTest('freeze.json not on this machine')
+        for t in json.loads(freeze.read_text())['tasks']:
+            if t.get('rank') in (1, 2, 3, 4, 6, 8):
+                att = rp.attestation_from_loader(self.loader_image(t['image']))
+                self.assertTrue(att['manifest'].startswith('sha256:'))
+                self.assertTrue(att['repo'].endswith('@' + att['manifest']))
 
 
 class GraderContractTests(unittest.TestCase):

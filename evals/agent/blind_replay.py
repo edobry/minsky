@@ -24,6 +24,12 @@ OPS = {
 }
 
 
+def attestation_from_loader(image: dict) -> dict:
+    """The trusted loader's result (mt5546 `load`: id = verified config digest, manifest = `sha256:<hex>`, repo = the
+    frozen `repo@sha256:<hex>`) reduced to exactly the fields `Grader` attests against."""
+    return dict(id=image['id'], repo=image['repo'], manifest=image['manifest'])
+
+
 def spec_for(evidence: Path, rank: int) -> dict:
     meta = next(x for x in json.load(open(evidence / 'private/offline.json')) if x['rank'] == rank)
     d = evidence / 'upstream/datasets/featurebench-lite' / meta['id']
@@ -106,6 +112,8 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
     rank, spec = RANKS[task], spec_for(Path(args.evidence), RANKS[task])
     variant = VARIANT[task]
     evidence = dict(task=task, rank=rank, descriptorSha256=bh.sha256(desc_bytes), variant=variant, started=time.ctime())
+    base_archive = (Path(args.archives) / str(rank) / 'workspace.tar.gz').read_bytes()
+    br.verify_base_archive(base_archive, descriptor)  # cheap trusted-input check before any image is loaded
     image = mt['load'](rank)
     if not descriptor['graderImage'].endswith('@' + image['manifest']) or descriptor['graderImage'] != image['repo']:
         raise RuntimeError('loaded image is not the descriptor graderImage')
@@ -128,10 +136,10 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
         evidence['expectationHold'] = exp['hold']
         if exp['hold']:
             return evidence
-        grader = br.Grader(task=task, image=image['id'], image_attestation=dict(id=image['id'], repo=image['repo'], manifest=image['manifest']),
+        grader = br.Grader(task=task, image=image['id'], image_attestation=attestation_from_loader(image),
                            spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
                            tree=prepared['tree'], secret=secret,
-                           base_archive=(Path(args.archives) / str(rank) / 'workspace.tar.gz').read_bytes())
+                           base_archive=base_archive)
         patches = dict(reference=prepared['reference'], unchanged=b'', defective=prepared['defective'])
         jobs = bh.shuffled_jobs(list(patches))
         sealed, labels = [], {}

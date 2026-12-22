@@ -309,9 +309,9 @@ def verify_image_binding(image: str, attestation: dict, descriptor: dict, inspec
     attestation (id, repo, manifest) comes from that loader, never from the descriptor or the candidate, and the
     live Docker id must equal the attested id. The descriptor only names which reviewed reference is expected."""
     manifest = attestation.get('manifest', '')
-    if (attestation.get('id') != image or not re.fullmatch(r'[0-9a-f]{64}', manifest)
+    if (attestation.get('id') != image or not re.fullmatch(r'sha256:[0-9a-f]{64}', manifest)
             or attestation.get('repo') != descriptor.get('graderImage')
-            or not attestation['repo'].endswith('@sha256:' + manifest)):
+            or not attestation['repo'].endswith('@' + manifest)):
         raise bh.HandoffError('image attestation does not match the loaded image and the reviewed graderImage')
     if inspect(image) != image:
         raise bh.HandoffError('live image id differs from the trusted loader attestation')
