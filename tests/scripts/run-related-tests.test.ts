@@ -8,7 +8,7 @@ import {
 import type { FsLike } from "../../scripts/find-related-tests";
 
 // mt#2932: these tests exercise the ORCHESTRATION logic (related-test lookup
-// -> mcp-isolation split -> evaluateBunTestSummary gating) with
+// -> partitions -> evaluateBunTestSummary gating) with
 // an injected `runBunTest` (no real `bun test` subprocess spawned) AND an
 // injected in-memory mock filesystem (no real disk I/O) -- mirrors how
 // tests/scripts/run-tests-gated.test.ts tests evaluateBunTestSummary directly
@@ -21,8 +21,9 @@ const repoRoot = "/repo";
 // mt#3776 fixture: a source file whose related test lives inside a service
 // workspace (the partition that must NOT run under the root cwd).
 const SERVICE_SOURCE_FILE = "services/reviewer/src/alert-sink.ts";
-/** Fixture source whose sibling test runs in its own isolated partition (mt#2665). */
 const MCP_SOURCE_FILE = "src/mcp/server.ts";
+/** The test of src/foo.ts as bun gets it: with "./", so that it reads a path and not a name. */
+const ANCHORED_FOO = "./src/foo.test.ts";
 /** Fixture source under a DOT-directory, where bun needs a `./` anchor to read the arg as a path. */
 const HOOK_SOURCE_FILE = ".minsky/hooks/guard.ts";
 const HOOK_TEST_FILE = ".minsky/hooks/guard.test.ts";
@@ -140,20 +141,35 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
     expect(result.reason).toContain("no completion summary");
   });
 
-  test("a related test under src/mcp/ runs isolated (its own runBunTest invocation, single file)", async () => {
+  test("a related test under src/mcp/ runs in one process with the others (mt#5868)", async () => {
     const fs = buildFixtureFs() as unknown as FsLike;
     const calls: string[][] = [];
-    const result = await runFastRelatedTestGate([MCP_SOURCE_FILE], repoRoot, {
+    const result = await runFastRelatedTestGate(["src/foo.ts", MCP_SOURCE_FILE], repoRoot, {
+      fs,
+      runBunTest: adapt((files) => {
+        calls.push(files);
+        return { exitCode: 0, combined: [" 2 pass", " 0 fail", ranLine(2, 2)].join("\n") };
+      }),
+    });
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual([[ANCHORED_FOO, "./src/mcp/server.test.ts"]]);
+  });
+
+  test("a change selects the src/mcp tests that import it from another directory (mt#5868)", async () => {
+    const fs = createMockFilesystem({
+      [`${repoRoot}/src/domain/port.ts`]: "export const port = 1;\n",
+      [`${repoRoot}/src/mcp/client.test.ts`]:
+        'import { port } from "../domain/port";\ntest("client", () => port);\n',
+    }) as unknown as FsLike;
+    const calls: string[][] = [];
+    await runFastRelatedTestGate(["src/domain/port.ts"], repoRoot, {
       fs,
       runBunTest: adapt((files) => {
         calls.push(files);
         return { exitCode: 0, combined: [" 1 pass", " 0 fail", ranLine(1, 1)].join("\n") };
       }),
     });
-    expect(result.ok).toBe(true);
-    // Updated expectation: paths handed to bun test now carry the "./" prefix
-    // (toBunTestPath) so bun treats them as paths, not name filters.
-    expect(calls).toEqual([["./src/mcp/server.test.ts"]]);
+    expect(calls).toEqual([["./src/mcp/client.test.ts"]]);
   });
 
   test("a related test under src/cockpit/web/ runs with the dom-setup preload (mt#2967)", async () => {
@@ -250,7 +266,7 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
     });
     expect(result.ok).toBe(true);
     expect(calls).toEqual([
-      { files: ["./src/foo.test.ts"], cwd: undefined },
+      { files: [ANCHORED_FOO], cwd: undefined },
       { files: ["./src/alert-sink.test.ts"], cwd: `${repoRoot}/services/reviewer` },
     ]);
   });
@@ -372,9 +388,7 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
     // so the tail is directly usable as an argument list rather than needing
     // the commas stripped first.
     const fs = buildFixtureFs() as unknown as FsLike;
-    // Two files so the join has something to join. `src/mcp/server.ts` runs in
-    // its own partition, which does not matter here: `describeSelection`
-    // renders the whole `related` set, not the failing partition's slice.
+    // Two files so the join has something to join.
     const result = await runFastRelatedTestGate(["src/foo.ts", MCP_SOURCE_FILE], repoRoot, {
       fs,
       runBunTest: adapt((files) => ({
@@ -517,7 +531,6 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
 });
 
 describe("toBunTestPath (mt#2446 dot-directory fix)", () => {
-  const ANCHORED_FOO = "./src/foo.test.ts";
   const ANCHORED_GUARD = `./${HOOK_TEST_FILE}`;
 
   test("prefixes bare repo-relative paths", () => {

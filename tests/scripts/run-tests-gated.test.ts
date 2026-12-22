@@ -6,10 +6,8 @@ import {
   type BunRunReport,
   resolveChangedBase,
   changedFilesSince,
-  touchesMcp,
   planRun,
   selectedNothing,
-  MCP_PATH_PREFIX,
 } from "../../scripts/run-tests-gated";
 
 // mt#2716: these fixtures assert the FAIL-CLOSED behavior of the pre-push test
@@ -213,8 +211,8 @@ describe("resolveChangedBase (mt#3562)", () => {
 
 describe("changedFilesSince (mt#3562)", () => {
   test("unions the ref diff with untracked files", () => {
-    // bun's --changed=<ref> does the same union (verified 2026-08-08), so the
-    // src/mcp routing decision is made over the same set bun selects from.
+    // bun's --changed=<ref> does the same union (verified 2026-08-08), so
+    // planRun learns whether git can read the set bun selects from.
     const git = fakeGit({
       "diff --name-only": "src/a.ts\nsrc/b.ts\n",
       "ls-files --others": "scratch/new.ts\n",
@@ -235,73 +233,26 @@ describe("changedFilesSince (mt#3562)", () => {
   });
 });
 
-describe("touchesMcp (mt#3562)", () => {
-  test("fires on a src/mcp file", () => {
-    expect(touchesMcp(["docs/x.md", `${MCP_PATH_PREFIX}server.ts`])).toBe(true);
-  });
-
-  test("does not fire on src/adapters/mcp, which is a different directory", () => {
-    // The isolated runner's domain is src/mcp/ specifically; src/adapters/mcp
-    // is part of the main suite and must not route work to it.
-    expect(touchesMcp(["src/adapters/mcp/task-edit-tools.ts"])).toBe(false);
-  });
-
-  test("does not fire on an empty diff", () => {
-    expect(touchesMcp([])).toBe(false);
-  });
-});
-
 describe("planRun — every uncertainty resolves to the full suite (PR #2729 R1)", () => {
   test("scopes when the base resolves and the changed-file list reads", () => {
     const plan = planRun({ forceFull: false, base: "abc123def", changedFiles: ["src/a.ts"] });
     expect(plan.base).toBe("abc123def");
-    expect(plan.runMcp).toBe(false);
-  });
-
-  test("runs the isolated runner when the diff reaches src/mcp", () => {
-    const plan = planRun({
-      forceFull: false,
-      base: "abc123def",
-      changedFiles: [`${MCP_PATH_PREFIX}server.ts`],
-    });
-    expect(plan.base).toBe("abc123def");
-    expect(plan.runMcp).toBe(true);
   });
 
   test("an unreadable changed-file list runs the FULL suite, not a scoped one", () => {
-    // The R1 finding: previously this forced the isolated runner to run
-    // (correct) while leaving the MAIN suite scoped (incorrect), so the
-    // documented fail-closed guarantee held for one half of the gate only.
     const plan = planRun({ forceFull: false, base: "abc123def", changedFiles: null });
     expect(plan.base).toBeNull();
-    expect(plan.runMcp).toBe(true);
     expect(plan.reason).toContain("FULL suite");
   });
 
   test("an unresolvable merge base runs the FULL suite", () => {
     const plan = planRun({ forceFull: false, base: null, changedFiles: null });
     expect(plan.base).toBeNull();
-    expect(plan.runMcp).toBe(true);
   });
 
   test("MINSKY_PREPUSH_FULL_SUITE wins over a resolvable base", () => {
     const plan = planRun({ forceFull: true, base: "abc123def", changedFiles: ["docs/x.md"] });
     expect(plan.base).toBeNull();
-    expect(plan.runMcp).toBe(true);
-  });
-
-  test("every full-suite branch also runs the isolated runner — no half-scoped state", () => {
-    // The invariant the R1 finding violated, asserted directly: base === null
-    // and runMcp === false must be unreachable.
-    const fullSuiteBranches = [
-      planRun({ forceFull: true, base: "abc", changedFiles: ["docs/x.md"] }),
-      planRun({ forceFull: false, base: null, changedFiles: null }),
-      planRun({ forceFull: false, base: "abc", changedFiles: null }),
-    ];
-    for (const plan of fullSuiteBranches) {
-      expect(plan.base).toBeNull();
-      expect(plan.runMcp).toBe(true);
-    }
   });
 });
 
@@ -377,6 +328,15 @@ describe("evaluateReportedRun (mt#5639)", () => {
     const verdict = evaluateReportedRun({ output: NESTED, exitCode: 1, report: failed });
     expect(verdict.reason).toContain(TWO_FAILING_REASON);
     expect(verdict.counts).toEqual({ tests: 5, files: 2, failures: 2 });
+  });
+
+  test("fails when the report lacks a file the run was given, and names it", () => {
+    const over = (files: string[]) =>
+      evaluateReportedRun({ output: CLEAN, exitCode: 0, report: report(), files });
+    expect(over(["a.test.ts", "b.test.ts"]).ok).toBe(true);
+    const verdict = over(["a.test.ts", "b.test.ts", "c.test.ts"]);
+    expect(verdict.ok).toBe(false);
+    expect(verdict.reason).toContain("no result for 1 file(s) it was given: c.test.ts");
   });
 
   test("fails when the run's own summary never printed, though a nested one did", () => {

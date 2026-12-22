@@ -22,11 +22,10 @@ Minsky has separate test suites to ensure fast, reliable development while maint
 **Examples**:
 
 ```bash
-bun run test               # Main unit list (src/mcp excluded)
-bun run test:mcp-isolated  # src/mcp, one process per file
-bun run test:unit          # Gated runner: what the branch's diff selects
-bun run test:watch         # Watch mode for development
-bun run test:coverage      # With coverage reporting
+bun run test           # Main unit list
+bun run test:unit      # Gated runner: what the branch's diff selects
+bun run test:watch     # Watch mode for development
+bun run test:coverage  # With coverage reporting
 ```
 
 ### Ops startup and shutdown

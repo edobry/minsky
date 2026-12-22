@@ -27,10 +27,10 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
      - Formatting-only changes (unless they affect test output)
 
 2. **Which Tests to Run**
-   - Run all tests in the affected package/module. For one file, or a subdirectory other than `./src` and `src/mcp`: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`. For all of `src/mcp`: `MINSKY_PREPUSH_FULL_SUITE=1 bun scripts/run-tests-gated.ts`, because without that setting the gated runner skips `src/mcp` when the diff does not touch it
+   - Run all tests in the affected package/module. For one file, or a subdirectory other than `./src`: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`
    - For changes to shared utilities or core functionality, run all tests
-   - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, runs `src/mcp` only when the diff touches it, and runs everything when it cannot read the diff
-   - Set `MINSKY_PREPUSH_FULL_SUITE=1` on the gated runner to run the entire main and isolated MCP suites
+   - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, and runs everything when it cannot read the diff
+   - Set `MINSKY_PREPUSH_FULL_SUITE=1` on the gated runner to run the entire main suite
    - Run `bun run test:components` separately for Cockpit web changes
    - Never hand-type `bun test <directories>` for a broad run: it can stop early and still exit 0
    - Use `bun run lint:tests` for the same placeholder check as CI on `.test.ts`, `.test.tsx` and `.test.js` files
@@ -985,19 +985,19 @@ The file-read, process-listing and vendor-CLI channels are enforced by the `bloc
 - **Type checking**: Automated by hooks (`tsgo`). Use `mcp__minsky__validate_typecheck` for explicit checks. **Never run `bun run tsc` manually.**
 - **Lint**: Automated by hooks. Use `mcp__minsky__validate_lint` for explicit checks.
 - **Tests**: use `bun scripts/run-tests-gated.ts` for a broad run (`.husky/pre-push` does). A plain
-  run does NOT run everything: it picks tests from the branch's diff, `src/mcp` only if touched.
-  `MINSKY_PREPUSH_FULL_SUITE=1` (or an unreadable diff) runs the whole main list plus `src/mcp`;
+  run does NOT run everything: it picks tests from the branch's diff.
+  `MINSKY_PREPUSH_FULL_SUITE=1` (or an unreadable diff) runs the whole main list, as CI does;
   still not `test:components`, `test:hooks`, `test:integration`, `test:reviewer` or other suites.
-  CI runs main and `src/mcp` whole. Do NOT hand-type `bun test <directories>` for a broad run: one
+  Do NOT hand-type `bun test <directories>` for a broad run: one
   that ends early with exit 0 and no `Ran N tests across M files` line looks like a pass. The gated
-  runner fails it, and runs each `src/mcp` file alone, outside the main run. A `process.exit` inside
+  runner fails it. A `process.exit` inside
   a test process fails any run and says where it came from (`tests/setup.ts`). Narrow runs are
   fine — `bun test --preload ./tests/setup.ts --timeout=15000 <path>` on a single file or a
   subdirectory that is not `./src` itself.
 - **No package script uses a bare `bun test`, and none may**: give a new one the gated runner or a
-  path argument that is not `./src`. A bare run walks `src/mcp`; `bunfig.toml` does not ignore it.
+  path argument that is not `./src`. Nothing checks that a bare run finished.
 - **Format**: `bun run format:check` / `bun run format:all`
-- **Most checks**: `bun run validate-all` (no `src/mcp`, integration or reviewer tests)
+- **Most checks**: `bun run validate-all` (no integration or reviewer tests)
 - **Bundle**: `bun run build` (produces `dist/minsky.js`, ~32 MB).
 - **Bundle-boot smoke (CI gate, mt#1787)**: every PR runs `.github/workflows/bundle-boot-smoke.yml` which builds the bundle and asserts `GET /health` returns 200 within 30s. The merge gate (`.claude/hooks/require-review-before-merge.ts`) denies merge unless this check fired and concluded `success`. Local repro: `bun run build && bun run dist/minsky.js mcp start --http --host=127.0.0.1 --port=<n>` then `curl http://127.0.0.1:<n>/health`. **Do not add `--preload reflect-metadata`** — the bundle installs the polyfill itself via `src/reflect-polyfill.ts` (mt#3680), so the flag is redundant, and adding it back would mask the very regression this gate exists to catch: a preloaded invocation boots whether or not the bundle is self-sufficient. From mt#3561 until mt#3680 the flag WAS required here and in `Dockerfile`'s CMD, because bun's bundler emitted reflect-metadata's CommonJS require after the init calls that reach tsyringe; both dropped it together. Override after manual verification: `MINSKY_SKIP_BUNDLE_SMOKE=1` (audit-logged).
 
