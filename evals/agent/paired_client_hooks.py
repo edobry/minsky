@@ -11,7 +11,7 @@ import threading
 import uuid
 
 import client
-from paired_client_boundary import BUN, ROOT, environment, require, sandbox
+from paired_client_boundary import ROOT, Invalid, bun, environment, require, sandbox
 from paired_client_protocol import MARKER
 
 RELAY = """
@@ -35,6 +35,10 @@ if (process.argv[3] === "hook") {
 
 
 class Relay:
+    """Client and hooks run as one user. paired_client_split.SplitRelay serves a worker that is another user."""
+    config = None  # an explicit Bun config for the hooks, None for Bun's own lookup
+    admit = None  # called with (socket, address); a connection for which it is false is dropped
+
     def __init__(self, root, w, service, evidence):
         self.w, self.service, self.ev = w, service, evidence
         self.hooks, self.errors = [], []
@@ -49,18 +53,25 @@ class Relay:
         with self.lock:
             reply = self.service.forward(req)
             if req["method"] == "notifications/initialized":
-                wrong = str(uuid.uuid4())
-                marker = (self.w / MARKER).read_bytes()
-                for op, extra in [("session_read_file", {}),
-                                  ("session_search_replace", dict(search=marker.decode().strip(),
-                                                                  replace="wrong"))]:
-                    args = dict(sessionId=wrong, path=MARKER, **extra)
-                    response = self.service.rpc("tools/call", dict(name=op, arguments=args))
-                    data = json.loads(response["result"]["content"][0]["text"])
-                    require(not data["success"] and wrong in data["error"]
-                            and marker == (self.w / MARKER).read_bytes(), "wrong id accepted")
-                self.ev["wrong_id_denied"] = True
+                self.refuse_other_sessions(*self.sample())
             return reply
+
+    def sample(self):
+        """(file in the tree, text in it) for the check below."""
+        return MARKER, (self.w / MARKER).read_text().strip()
+
+    def refuse_other_sessions(self, name, text):
+        """On every connection, prove that another session id reads and writes nothing."""
+        wrong = str(uuid.uuid4())
+        before = (self.w / name).read_bytes()
+        for op, extra in [("session_read_file", {}),
+                          ("session_search_replace", dict(search=text, replace="wrong"))]:
+            args = dict(sessionId=wrong, path=name, **extra)
+            response = self.service.rpc("tools/call", dict(name=op, arguments=args))
+            data = json.loads(response["result"]["content"][0]["text"])
+            require(not data["success"] and wrong in data["error"]
+                    and before == (self.w / name).read_bytes(), "wrong id accepted")
+        self.ev["wrong_id_denied"] = True
 
     def hook(self, index, body):
         event, path = self.hooks[index]
@@ -79,8 +90,10 @@ class Relay:
                     self.ledger = ledger
                 require(self.ledger == ledger, "changed conversation")
             extra.append(ledger)
-        args = sandbox([ROOT], [self.home, self.w], literals=extra)
-        p = sp.run([*args, BUN, "--no-env-file", path], cwd=self.w, input=body, env=self.env,
+        return self.run(event, path, body, sandbox([ROOT], [self.home, self.w], literals=extra))
+
+    def run(self, event, path, body, confined=()):
+        p = sp.run([*confined, *bun(self.config), path], cwd=self.w, input=body, env=self.env,
                    capture_output=True, text=True, timeout=90)
         self.ev["hooks"].append(dict(event=event, name=path.name, rc=p.returncode,
                                      denied="deny" in p.stdout or p.returncode == 2,
@@ -108,12 +121,16 @@ class Relay:
                     self.end_headers()
                     self.wfile.write(json.dumps(result).encode())
                 except Exception as exc:
-                    relay.errors.append(type(exc).__name__)
+                    # Our own refusals are fixed sentences. Anything else could quote a payload.
+                    relay.errors.append(str(exc) if isinstance(exc, Invalid) else type(exc).__name__)
                     self.send_error(500)
         return Handler
 
     def install(self, claude, app, port):
-        script = app / "relay.ts"
+        script, config = app / "relay.ts", None
+        if self.config:  # the relay client runs in the task tree too, as the worker
+            config = app / "bunfig.toml"
+            config.write_text("")
         base = f"http://127.0.0.1:{port}" + self.route
         script.write_text(f"const endpoint = {json.dumps(base)};\n" + RELAY)
         target = self.w / (".claude/settings.json" if claude else ".codex/hooks.json")
@@ -124,34 +141,44 @@ class Relay:
                     path = Path(hook["command"].replace("$CLAUDE_PROJECT_DIR", str(ROOT)))
                     expected = ROOT / (".claude" if claude else ".codex") / "hooks"
                     require(path.resolve().parent == expected and path.is_file(), "unknown hook")
-                    hook["command"] = shlex.join([str(BUN), "--no-env-file", str(script),
-                                                  str(len(self.hooks)), "hook"])
+                    hook["command"] = shlex.join([*bun(config), str(script), str(len(self.hooks)), "hook"])
                     self.hooks.append((event, path))
         self.ev["configured"] = len(self.hooks)
         target.write_text(json.dumps(cfg))
-        return dict(command=str(BUN), args=["--no-env-file", str(script), "rpc", "mcp"])
+        command, *args = bun(config)
+        return dict(command=command, args=[*args, str(script), "rpc", "mcp"])
+
+
+@contextmanager
+def serving(relay, claude, app):
+    """Yields (port, MCP server command) while the relay answers."""
+    with ThreadingHTTPServer(("127.0.0.1", 0), relay.handler()) as server:
+        server.daemon_threads = False
+        if relay.admit:
+            server.verify_request = relay.admit
+        relay.port = server.server_port
+        mcp = relay.install(claude, app, relay.port)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield relay.port, mcp
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 @contextmanager
 def bridge(root, w, service, evidence, claude, app):
     relay = Relay(root, w, service, evidence)
-    with ThreadingHTTPServer(("127.0.0.1", 0), relay.handler()) as server:
-        server.daemon_threads = False
-        port = server.server_port
-        mcp = relay.install(claude, app, port)
-        thread = threading.Thread(target=server.serve_forever)
-        thread.start()
-        try:
-            yield port, mcp
-        finally:
-            server.shutdown()
-            thread.join()
-            server.server_close()
-            if relay.ledger:
-                # For non-TS edits the exclusively reserved file stays empty.
-                consumed = not relay.ledger.exists() or relay.ledger.stat().st_size == 0
-                relay.ledger.unlink(missing_ok=True)
-                evidence["ledger_clear"] = consumed and not relay.ledger.exists()
-                require(evidence["ledger_clear"], "unconsumed typecheck ledger")
-            evidence["relay_errors"] = relay.errors
-            require(not relay.errors, "relay failure")
+    try:
+        with serving(relay, claude, app) as served:
+            yield served
+    finally:  # no hook is running any more
+        if relay.ledger:
+            # For non-TS edits the exclusively reserved file stays empty.
+            consumed = not relay.ledger.exists() or relay.ledger.stat().st_size == 0
+            relay.ledger.unlink(missing_ok=True)
+            evidence["ledger_clear"] = consumed and not relay.ledger.exists()
+            require(evidence["ledger_clear"], "unconsumed typecheck ledger")
+        evidence["relay_errors"] = relay.errors
+        require(not relay.errors, "relay failure")

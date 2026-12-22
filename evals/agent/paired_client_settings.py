@@ -1,0 +1,53 @@
+"""The reviewed settings of the container backend: paired_client/settings.json, and the check of a staging record.
+
+`trusted` describes the one image that holds the harness and the clients. `cases` holds, per case: the pins of the public
+archive, prompt and tree; the image ids; `pin_differences`, entries that git stores differently from the checked-out
+archive; `image_files`, files the project's install left in the image's /testbed, named one by one because an install can
+also leave copies of the removed code; `byproducts`, files the project's own tests write; and `check`, a one-line change
+that makes a public test fail. A case without image ids cannot run and `confirm` says what is still open.
+"""
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+
+from paired_client_boundary import require
+
+FILE = Path(__file__).with_name("paired_client") / "settings.json"
+CASE_FIELDS = {"id", "source_image", "project_image", "agent_image", "archive", "prompt", "tree", "package", "imports", "readme",
+               "check", "pin_differences", "image_files", "byproducts", "confirm"}
+
+
+@dataclass(frozen=True)
+class Approved:
+    key: str
+    case: dict
+    trusted: dict
+
+
+def load(path=FILE):
+    settings = json.loads(Path(path).read_text())
+    require(set(settings) == {"trusted", "cases"} and set(settings["trusted"]) == {
+        "image", "harness", "versions", "hooks", "protectedFiles"}, "malformed container settings")
+    for key, case in settings["cases"].items():
+        require(set(case) == CASE_FIELDS, f"malformed container settings for {key}")
+        for name in ("project_image", "agent_image"):
+            require(case[name] is None or re.fullmatch("sha256:[0-9a-f]{64}", case[name]),
+                    f"{key}: {name} must be a content id")
+        require(bool(case["agent_image"] and case["project_image"]) != bool(case["confirm"]),
+                f"{key}: a case has images, or says what is still open")
+    return settings
+
+
+def approved(record, settings=None):
+    """The settings for one validated staging record. Refuses a case that is not ready, and a record that names
+    another image or another protected file set than the reviewed ones."""
+    settings = settings or load()
+    key, trusted = record.get("task"), settings["trusted"]
+    case = settings["cases"].get(key)
+    require(case, f"no reviewed container settings for {key}")
+    require(not case["confirm"], f"{key} cannot run in a container yet. Still open: " + "; ".join(case["confirm"]))
+    for field, want in (("workerImageDigest", case["agent_image"]), ("trustedImageDigest", trusted["image"]),
+                        ("protectedFilesDigest", trusted["protectedFiles"])):
+        require(record.get(field) == want, f"{field} is not the reviewed one")
+    return Approved(key, case, trusted)

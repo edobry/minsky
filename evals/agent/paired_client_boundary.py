@@ -9,7 +9,11 @@ import sys
 import subprocess as sp
 from contextlib import contextmanager
 
-ROOT = Path(__file__).resolve().parents[2]
+import client
+
+# The harness checkout that client.py stages from: this one, or in the trusted container the image's own copy
+# (paired_client_trusted.py points client.ROOT at it before importing anything else).
+ROOT = client.ROOT
 BUN = Path(shutil.which("bun") or "/missing/bun").resolve()
 SANDBOX = "/usr/bin/sandbox-exec"
 
@@ -21,6 +25,29 @@ class Invalid(RuntimeError):
 def require(ok, reason):
     if not ok:
         raise Invalid(reason)
+
+
+def bun(config=None):
+    """Start of a Bun command line. Without an explicit config Bun runs the `preload` of a bunfig.toml in its working
+    directory, so a process started in the task tree would run the worker's code."""
+    return [str(BUN), *([f"--config={config}"] if config else []), "--no-env-file"]
+
+
+def read_beneath(top, path):
+    """The bytes of top/path, refusing a link at every step. Unlike a path check, this cannot be raced."""
+    parts = path.split("/")
+    fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for i, part in enumerate(parts):
+            kind = os.O_DIRECTORY if i + 1 < len(parts) else os.O_NONBLOCK
+            fd, parent = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | kind, dir_fd=fd), fd
+            os.close(parent)
+        with os.fdopen(os.dup(fd), "rb") as f:
+            return f.read()
+    except OSError as exc:
+        raise Invalid("read left the tree") from exc
+    finally:
+        os.close(fd)
 
 
 def environment(home, workspace):

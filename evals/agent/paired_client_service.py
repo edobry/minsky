@@ -11,7 +11,7 @@ import time
 import uuid
 from urllib.parse import quote, urlunsplit
 
-from paired_client_boundary import BUN, ROOT, environment, process, require, sandbox
+from paired_client_boundary import ROOT, bun, environment, process, read_beneath, require, sandbox
 
 TOOLS = ("rules_list", "rules_get", "session_read_file", "session_search_replace")
 IMAGE = "pgvector/pgvector:pg17"
@@ -80,9 +80,11 @@ def database(root, secret, evidence):
 
 
 class Service:
-    def __init__(self, p, workspace, sid, secret, evidence):
+    def __init__(self, p, workspace, sid, secret, evidence, protected=()):
+        """`protected`: top-level names in the workspace that no edit may reach, though the service could write them."""
         self.p, self.workspace, self.sid = p, workspace, sid
         self.secret, self.evidence = secret, evidence
+        self.protected = protected
         self.seq = 0
 
     def rpc(self, method, params):
@@ -126,6 +128,8 @@ class Service:
             name, args = params["name"], params.get("arguments", {})
             require(permit(name, args, self.sid), "out-of-scope tool")
             if "path" in args:
+                require("replace" not in args or args["path"].split("/")[0] not in self.protected,
+                        "protected path")
                 target = self.workspace / args["path"]
                 require(target.resolve(strict=True) == target and target.is_file()
                         and target.stat().st_nlink == 1, "unsafe tool path")
@@ -146,7 +150,10 @@ class Service:
             if "path" in args:
                 require(data["session"] == self.sid, "wrong checkout")
                 if name == "session_read_file":
-                    require(data["content"] == target.read_text(), "divergent read")
+                    # The service follows links, and the file can be swapped after the check above. Only
+                    # what a link-free open returns is passed on, compared without converting line endings.
+                    require(data["content"].encode() == read_beneath(self.workspace, args["path"]),
+                            "divergent read")
                 else:
                     require(data["edited"] and data["replaced"], "ineffective write")
             self.evidence["calls"].append(name)
@@ -154,21 +161,27 @@ class Service:
 
 
 @contextmanager
-def service(root, w, evidence):
-    """Register one canonical UUID pointing at the edited tree. No tasks or history."""
-    sid = str(uuid.uuid4())
+def service(root, w, evidence, *, db=None, confine=sandbox, config=None, sid=None, protected=()):
+    """Register one canonical UUID pointing at the edited tree. No tasks or history.
+
+    The defaults are the single-user path. In the trusted container, `db` is a local Postgres, `confine` adds
+    nothing because the container is the boundary, `config` is an empty Bun config outside the tree, `sid` is the
+    id already written to the instruction file, and `protected` names what no edit may reach."""
+    sid = sid or str(uuid.uuid4())
     secret = secrets.token_hex(32)
     home = root / "service"
     env = environment(home, w)
     state = home / ".local/state/minsky"
     env.update(MINSKY_STATE_DIR=str(state))
+    if config:
+        env.update(BUN_OPTIONS=f"--config={config}")  # for Bun processes the service itself starts
     env["HOME"] = str(home)
     scratch = home / "init"
     scratch.mkdir()
     evidence["calls"] = []
     try:
-        with database(root, secret, evidence) as (port, sql):
-            sb = sandbox([ROOT], [home], [port])
+        with (db or database)(root, secret, evidence) as (port, sql):
+            sb = confine([ROOT], [home], [port])
 
             def run(args, data=""):
                 p = sp.run(sb + args, cwd=scratch, env=env, input=data, text=True,
@@ -177,14 +190,14 @@ def service(root, w, evidence):
 
             run(["git", "init", "-q"])
             repo = ["--client", "codex", "--repo", str(scratch)]
-            bun = [BUN, "--no-env-file"]
-            run([*bun, CLI, "init", *repo, "--mcp", "false", "--backend", "minsky"])
+            start = bun(config)
+            run([*start, CLI, "init", *repo, "--mcp", "false", "--backend", "minsky"])
             # Never put the disposable password in OS argv or the candidate environment.
             loader = home / "connection.ts"
             loader.write_text("process.argv.push(...JSON.parse(await Bun.stdin.text()))")
             authority = f"postgres:{quote(secret, safe='')}@127.0.0.1:{port}"
             url = urlunsplit(("postgresql", authority, "/postgres", "", ""))
-            run([*bun, "--preload", loader, CLI, "setup", *repo, "--yes"],
+            run([*start, "--preload", loader, CLI, "setup", *repo, "--yes"],
                 json.dumps(["--connection-string", url]))
             config = home / ".config/minsky/config.yaml"
             require(secret in config.read_text(), "missing service credential")
@@ -203,8 +216,11 @@ def service(root, w, evidence):
                 insert into sessions(session,repo_name,repo_url,created_at,status,backend_type,project_id)
                 select '{sid}','{sid}','{path}',now(),'ACTIVE','local',id from project""")
             require(sql("select session from sessions") == sid, "registration failed")
-            with process(sandbox([ROOT], [home, w], [port]) + [*bun, CLI, "mcp", "start"],
+            with process(confine([ROOT], [home, w], [port]) + [*start, CLI, "mcp", "start"],
                          w, env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL, bufsize=0) as p:
-                yield Service(p, w, sid, secret, evidence)
+                yield Service(p, w, sid, secret, evidence, protected)
     finally:
+        for p in [home, *home.rglob("*")]:
+            if p.is_dir() and not p.is_symlink():
+                p.chmod(0o700)  # the trusted container makes its own config read-only
         shutil.rmtree(home)

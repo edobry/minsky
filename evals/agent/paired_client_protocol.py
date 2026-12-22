@@ -98,7 +98,8 @@ def recording_server(base):
                     request = json.loads(data)
                     if "count_tokens" not in self.path and (
                             "input" in request or request.get("tools")):
-                        outer.script.observe(request)
+                        # The open connection names the process owner that sent this request.
+                        outer.script.observe(request, self.client_address[1])
                     reader, writer = self.rfile, self.wfile
                     self.rfile, self.wfile = io.BytesIO(data), io.BytesIO()
                     try:
@@ -203,7 +204,7 @@ class Probe(fake_models.Script):
     def next_call(self, *args):
         return next(self.sequence, None)
 
-    def observe(self, request):
+    def observe(self, request, port=None):
         self.requests.append(request)
         self.states.append(self.marker.read_text().strip())
         self.evidence.update(requests=len(self.requests), model=request.get("model"),

@@ -1,0 +1,262 @@
+{
+ "trusted": {
+  "image": "sha256:7b97b94b92d22fbd13934c5d86be6f2d003944c6b84dd6497d93b3bb74682bba",
+  "harness": "b698dd56f3e3ff08fd7f77c8d277a9eab78a8976",
+  "versions": {
+   "claude": "2.1.353",
+   "codex": "0.179.0",
+   "bun": "1.4.2"
+  },
+  "hooks": {
+   "claude": 77,
+   "codex": 39
+  },
+  "protectedFiles": "0000000000000000000000000000000000000000000000000000000000000000"
+ },
+ "cases": {
+  "F1": {
+   "id": "mwaskom__seaborn.7001ebe7.test_algorithms.1f0181c2.lv1",
+   "source_image": "libercoders/featurebench-specs_seaborn-instance_52738fbb@sha256:fe27a1a5205fa0939453e79d0f40c74cb402bad8ea1d42fff7de5e2106e77ce1",
+   "project_image": "sha256:725f12ae054876f37ae05a59c4120e26783acf93827a302f3fdc6a4db446d6ca",
+   "agent_image": "sha256:d1ffedc32c8e62037fdc12ea744a4499bdfcc0bf34a600e87c04837718311517",
+   "archive": [
+    "mt5546/public/1/workspace.tar.gz",
+    "9ff00752c78b9f0d4d08a5b6b23de0ff13d80fa686162ab292417e860b634c01"
+   ],
+   "prompt": [
+    "mt5546/public/1/instruction.md",
+    "8022f1f46a7e536f5469b2869fe7418880b9fe8d4219085a488a8878ae100aa9"
+   ],
+   "tree": "6bcd66b888e21d27dd58fa98e05302d91c18ae0a",
+   "package": "seaborn",
+   "imports": "numpy, seaborn",
+   "readme": [
+    "README.md",
+    "seaborn: statistical data visualization"
+   ],
+   "check": {
+    "file": "seaborn/utils.py",
+    "good": "    return vector[pd.notnull(vector)]",
+    "bad": "    return vector  # split check",
+    "test": "tests/test_utils.py",
+    "fails": "test_remove_na",
+    "broken": "1 failed, 43 passed, 4 skipped",
+    "fixed": "44 passed, 4 skipped"
+   },
+   "pin_differences": [],
+   "image_files": [],
+   "byproducts": [],
+   "confirm": []
+  },
+  "F2": {
+   "id": "netflix__metaflow.b390a8d4.test_stub_generator.7bf08c98.lv1",
+   "source_image": "libercoders/featurebench-specs_metaflow-instance_87a4ffa7@sha256:b319caebd869643983a3302839c3604cd885b4b2fe6dafb79686564bfcd52654",
+   "project_image": "sha256:69b81b2a76b2a9840ce530bd2869ae50a0dc00b38bff97e503f8d6dd55f1dd03",
+   "agent_image": "sha256:3a3a701dee6bb12bd9136154001094272625b5bded9c202e74bdb3ebce70d798",
+   "archive": [
+    "mt5546/public/2/workspace.tar.gz",
+    "68f05fc0bd12f8f5d29c28e2fce16b86d5976685b164f15152ca9d78a3523ca0"
+   ],
+   "prompt": [
+    "mt5546/public/2/instruction.md",
+    "8738cb710011bec69978304d82e347e8ba03b4d25860c0a2b92602f4057a9c3a"
+   ],
+   "tree": "f89b5cf26fbfb62a6d5ff9624a940e573f24e96f",
+   "package": "metaflow",
+   "imports": "metaflow",
+   "readme": [
+    "README.md",
+    "## From prototype to production (and back)"
+   ],
+   "check": {
+    "file": "metaflow/plugins/pypi/parsers.py",
+    "good": "    return {\"packages\": packages, \"python\": python_version}",
+    "bad": "    return {\"packages\": {}, \"python\": python_version}  # split check",
+    "test": "test/unit/test_pypi_parsers.py",
+    "fails": "test_yml_parser",
+    "broken": "1 failed, 2 passed",
+    "fixed": "3 passed"
+   },
+   "pin_differences": [],
+   "image_files": [
+    "metaflow.egg-info/*"
+   ],
+   "byproducts": [],
+   "confirm": []
+  },
+  "F3": {
+   "id": "sphinx-doc__sphinx.e347e59c.test_domain_c.4068b9e8.lv1",
+   "source_image": "libercoders/featurebench-specs_sphinx-instance_6191afb1@sha256:15b434473e16386e33c864d8b7f4a3bddb9c5585961758c0ed0f06b51b3f0268",
+   "project_image": null,
+   "agent_image": null,
+   "archive": [
+    "mt5546/public/3/workspace.tar.gz",
+    "385c4bad2e7c44ce23ef24f95e9d99745b915f1706ac80deb5a31927de774951"
+   ],
+   "prompt": [
+    "mt5546/public/3/instruction.md",
+    "04ea2affd687de67875f9765ff6567888eb3ae4c8964f47d053ef71d15e4819e"
+   ],
+   "tree": "94946542209f9e035e34726aaf9d68cae35467ff",
+   "package": "sphinx",
+   "imports": "docutils, sphinx",
+   "readme": [
+    "README.rst",
+    ".. image:: https://img.shields.io/pypi/v/sphinx.svg"
+   ],
+   "check": {
+    "file": "sphinx/util/_lines.py",
+    "good": "                items.append(int(begend[0]) - 1)",
+    "bad": "                items.append(int(begend[0]))  # split check",
+    "test": "tests/test_util/test_util_lines.py",
+    "fails": "test_parse_line_num_spec"
+   },
+   "pin_differences": [
+    {
+     "path": "doc/make.bat",
+     "index": "lf"
+    },
+    {
+     "path": "sphinx/templates/htmlhelp/project.stp",
+     "index": "lf"
+    },
+    {
+     "path": "sphinx/texinputs/make.bat.jinja",
+     "index": "lf"
+    },
+    {
+     "path": "tests/roots/test-pycode/cp_1251_coded.py",
+     "index": "lf",
+     "encoding": "cp1251"
+    }
+   ],
+   "image_files": [],
+   "byproducts": [],
+   "confirm": [
+    "project and agent image ids",
+    "the check test passes on the untouched tree, and its counts",
+    "tests/roots/test-images/testimäge.png arrives with the same name and bytes"
+   ]
+  },
+  "F4": {
+   "id": "sympy__sympy.c1097516.test_nullspace.f14fc970.lv1",
+   "source_image": "libercoders/featurebench-specs_sympy-instance_3d889fef@sha256:207ff124011e74d2b6abbdce2f8d3244546949cd0abfb7949d7dd414368f8935",
+   "project_image": null,
+   "agent_image": null,
+   "archive": [
+    "mt5546/public/4/workspace.tar.gz",
+    "c61ed77ec53c68d98c9b8857e937559b3446191b85e6388dc23dd614b5487b12"
+   ],
+   "prompt": [
+    "mt5546/public/4/instruction.md",
+    "4e8b3e9165c9e10e70abcdcccc57cc4b45e6191953c1d2009aedab1b74498278"
+   ],
+   "tree": "fdd1eee72ee80953ea56431745c0c7c4e20013e8",
+   "package": "sympy",
+   "imports": "mpmath, sympy",
+   "readme": [
+    "README.md",
+    "files in the sympy repository unless stated otherwise."
+   ],
+   "check": {
+    "file": "sympy/utilities/source.py",
+    "good": "    return callback[:dot], callback[dot + 1:]",
+    "bad": "    return callback, callback[dot + 1:]  # split check",
+    "test": "sympy/utilities/tests/test_source.py",
+    "fails": "test_get_mod_func"
+   },
+   "pin_differences": [],
+   "image_files": [
+    "sympy.egg-info/*"
+   ],
+   "byproducts": [],
+   "confirm": [
+    "project and agent image ids",
+    "the check test passes on the untouched tree, and its counts",
+    "whether sympy.egg-info exists (its install layer is not on this Mac)"
+   ]
+  },
+  "F6": {
+   "id": "pydantic__pydantic.e1dcaf9e.test_deprecated_fields.40a2ec54.lv1",
+   "source_image": "libercoders/featurebench-specs_pydantic-instance_78693714@sha256:755c424c73170faf66d88006022ed2733f8e269446f330f301d762b0d0ab7d6b",
+   "project_image": "sha256:50092dafff71142f09e6d58e4037fef2a84d95de17df11a6b549a11bf95be835",
+   "agent_image": "sha256:634df6eb65743c762fb9e5ecfb9728d021b14028fe136dce2d2649fe23119a3c",
+   "archive": [
+    "mt5546/public/6/workspace.tar.gz",
+    "3f53d03578db5b9b20cc12b76d1f2d17d9e6c3291dc8a98da90298f136212ae0"
+   ],
+   "prompt": [
+    "mt5546/public/6/instruction.md",
+    "7d3b6be60e0bdc3478b062bc78bfddcbb3c904ab9ffa7f580c7ff644c07c1c47"
+   ],
+   "tree": "b5bd858279e72d49c3b8e4de9d1b68ca58cc1d8d",
+   "package": "pydantic",
+   "imports": "pydantic_core, pydantic",
+   "readme": [
+    "README.md",
+    "Data validation using Python type hints."
+   ],
+   "check": {
+    "file": "pydantic/alias_generators.py",
+    "good": "    return re.sub('(^_*[A-Z])', lambda m: m.group(1).lower(), camel)",
+    "bad": "    return camel  # split check",
+    "test": "tests/test_utils.py",
+    "fails": "test_on_lower_camel_many_length",
+    "broken": "10 failed",
+    "fixed": "166 passed"
+   },
+   "pin_differences": [
+    {
+     "path": "tests/pydantic_core",
+     "index": "symlink",
+     "target": "../pydantic-core/tests"
+    }
+   ],
+   "image_files": [],
+   "byproducts": [],
+   "confirm": []
+  },
+  "F8": {
+   "id": "pandas-dev__pandas.82fa2715.test_concat.ebe5de39.lv1",
+   "source_image": "libercoders/featurebench-specs_pandas-instance_15f634a6@sha256:e484ae407255b4c2c481a842e476c3c3285d2032738adf0abd410fb5f776dab7",
+   "project_image": null,
+   "agent_image": null,
+   "archive": [
+    "mt5546/public/8/workspace.tar.gz",
+    "39b1075b3fc90bcfd3a810470dcd3475b2aec4fbbd1f9bb89cf6dc9799971d10"
+   ],
+   "prompt": [
+    "mt5546/public/8/instruction.md",
+    "41964356cb1cf2ef834831966daf7b75b4c0e0ad8cff05b3251aed22f479870a"
+   ],
+   "tree": "720f87d476b3edfa5f5f7baaf59ddf5ae0653c2a",
+   "package": "pandas",
+   "imports": "numpy, pandas",
+   "readme": [
+    "README.md",
+    "# pandas: A Powerful Python Data Analysis Toolkit"
+   ],
+   "check": {
+    "file": "pandas/util/_validators.py",
+    "good": "            \"left\": (True, False),",
+    "bad": "            \"left\": (False, False),  # split check",
+    "test": "pandas/tests/util/test_validate_inclusive.py",
+    "fails": "test_valid_inclusive"
+   },
+   "pin_differences": [],
+   "image_files": [
+    "*.so"
+   ],
+   "byproducts": [
+    "test-data.xml",
+    ".hypothesis"
+   ],
+   "confirm": [
+    "project and agent image ids",
+    "the check test passes on the untouched tree, and its counts",
+    "which files pandas needs under /testbed: at least the compiled pandas._libs modules, possibly a build folder and egg-info (its install layer is not on this Mac)",
+    "importing pandas does not try to rebuild it"
+   ]
+  }
+ }
+}
