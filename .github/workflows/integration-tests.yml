@@ -38,7 +38,15 @@ name: Integration Tests
 #       `run_docker_suite` workflow_dispatch input, or locally via
 #       `bun run test:integration:docker`.
 #
-# Manual fallback for everything in this file: `bun run test:integration`
+#   - engprod-ledger-suppression-verdict.integration.test.ts and
+#     transcript-divergence-verdict-update.integration.test.ts
+#       Need the migrated Postgres. Run in the Postgres step on every matching PR.
+#
+#   - services/reviewer/src/inflight-marker-conflict.testcontainer.integration.test.ts
+#       Needs Docker and its own postgres:17 server. Runs in the `docker-suite`
+#       job (nightly and manual), which the manual fallback below does not cover.
+#
+# Manual fallback for the tests/integration files in this file: `bun run test:integration`
 # (including the offline GitHub suites) or
 # `bun run test:integration:docker` (the Docker suite).
 
@@ -58,7 +66,7 @@ on:
   workflow_dispatch:
     inputs:
       run_docker_suite:
-        description: "Also run the Docker/testcontainer Postgres-saturation suite"
+        description: "Also run the Docker suites (testcontainer, and the reviewer in-flight marker)"
         type: boolean
         default: false
   # Nightly, for the `docker-suite` job ONLY (mt#4347). Every other job in this
@@ -343,7 +351,7 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile --no-progress
 
-      - name: Run Docker/testcontainer pool-saturation integration test
+      - name: Run the Docker/testcontainer suites under tests/integration
         run: bun run test:integration:docker
 
       # The one Docker-gated file outside tests/integration, so the glob above
