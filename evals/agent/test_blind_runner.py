@@ -9,7 +9,7 @@ SPEC = dict(id='t', source=['pkg/a.py', 'tests/test_a.py'], tests=['tests/test_a
             files={'setup_patch.diff': b'', 'test_patch.diff': b''})
 DESC = dict(task='F2', commandsForReview=['pytest -rA --tb=short --color=no tests/test_a.py',
                                           'pytest -rA --tb=short --color=no tests/test_b.py'],
-            baseArchiveSha256='1' * 64, baseRevision='b' * 40, phases=dict(f2p=['t::a'], p2p=['t::b']),
+            graderImage='reg/img@sha256:' + 'a' * 64, baseArchiveSha256='1' * 64, baseRevision='b' * 40, phases=dict(f2p=['t::a'], p2p=['t::b']),
             required=dict(f2p=dict(passed=1), p2p=dict(passed=1, skipped=1)), missingPassIds=dict(f2p=0, p2p=0))
 DESC_BYTES = json.dumps(DESC).encode()
 TREE = '4' * 40
@@ -169,8 +169,13 @@ class GradeJobTests(unittest.TestCase):
 
 class GraderContractTests(unittest.TestCase):
     def make(self):
-        return br.Grader(task='F2', image=IMG, spec=SPEC, descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE,
+        return br.Grader(task='F2', image=IMG, image_source=DESC['graderImage'], spec=SPEC, descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE,
                          secret=SECRET)
+
+    def test_unbound_image_refused(self):
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(task='F2', image=IMG, image_source='other/img@sha256:' + 'b' * 64, spec=SPEC,
+                      descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE, secret=SECRET)
 
     def call(self, g, j, result):
         with mock.patch.object(br, 'run_container', return_value=result):

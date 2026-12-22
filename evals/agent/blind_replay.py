@@ -128,7 +128,7 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
         evidence['expectationHold'] = exp['hold']
         if exp['hold']:
             return evidence
-        grader = br.Grader(task=task, image=image['id'], spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
+        grader = br.Grader(task=task, image=image['id'], image_source=image['repo'], spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
                            tree=prepared['tree'], secret=secret)
         patches = dict(reference=prepared['reference'], unchanged=b'', defective=prepared['defective'])
         jobs = bh.shuffled_jobs(list(patches))

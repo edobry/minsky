@@ -293,10 +293,14 @@ class Grader:
     """Per-task grader the controller holds: one prepared task (image, reviewed descriptor, expectations, baseline
     tree) plus the host-only MAC secret. `grade_candidate` is the controller's callable contract."""
 
-    def __init__(self, *, task: str, image: str, spec: dict, descriptor_bytes: bytes, expectations: dict,
-                 tree: str, secret: bytes):
+    def __init__(self, *, task: str, image: str, image_source: str, spec: dict, descriptor_bytes: bytes,
+                 expectations: dict, tree: str, secret: bytes):
         self.task, self.image, self.spec, self.tree, self._secret = task, image, spec, tree, secret
         self.descriptor_bytes, self.descriptor = descriptor_bytes, json.loads(descriptor_bytes)
+        # image_source is the reviewed repo@sha256 reference the executed image was loaded from; the executed image
+        # is only acceptable when that reference is exactly the reviewed descriptor's graderImage.
+        if image_source != self.descriptor.get('graderImage') or '@sha256:' not in image_source:
+            raise bh.HandoffError('image is not bound to the reviewed descriptor graderImage')
         self.expectations = expectations
         self.ledger, self.closed = [], False
 
