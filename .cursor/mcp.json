@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "minsky-server": {
+    "minsky": {
       "command": "minsky",
-      "args": ["mcp", "start"]
+      "args": ["mcp", "shim", "--url", "http://127.0.0.1:48765/mcp"]
     }
   }
 }

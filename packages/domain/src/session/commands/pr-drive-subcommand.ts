@@ -39,6 +39,7 @@ import {
   sessionPrWaitForReview,
   type AnnotatedReview,
   type ReviewerCheckRunState,
+  type SetupPhase,
   type SessionPrWaitForReviewDependencies,
   type TrimmedReview,
 } from "./pr-wait-for-review-subcommand";
@@ -64,7 +65,7 @@ export interface SessionPrDriveParams {
   requireCurrentHead?: boolean;
   /** Max seconds to wait for a matching review (default 600, max 1800). */
   reviewTimeoutSeconds?: number;
-  /** Review polling interval in seconds (default 15, [5,60]). */
+  /** Review polling interval in seconds (default 30, [5,60]). */
   reviewIntervalSeconds?: number;
   /** Max seconds to wait for checks to complete (default 600). */
   checksTimeoutSeconds?: number;
@@ -160,6 +161,10 @@ export interface SessionPrDriveReviewTimeout extends SessionPrDriveResultBase {
   lastSeenReviews: AnnotatedReview[];
   finalCheckPerformed: boolean;
   reviewerCheckRunState: ReviewerCheckRunState | null;
+  /** See `SessionPrWaitForReviewTimeout.setupStalledAt` (mt#4021). */
+  setupStalledAt?: SetupPhase;
+  /** See `SessionPrWaitForReviewTimeout.githubRateLimit` (mt#4021). */
+  githubRateLimit?: string;
 }
 
 export type SessionPrDriveResult =
@@ -207,6 +212,8 @@ export async function sessionPrDrive(
         lastSeenReviews: waitResult.lastSeenReviews,
         finalCheckPerformed: waitResult.finalCheckPerformed,
         reviewerCheckRunState: waitResult.reviewerCheckRunState,
+        ...(waitResult.setupStalledAt ? { setupStalledAt: waitResult.setupStalledAt } : {}),
+        ...(waitResult.githubRateLimit ? { githubRateLimit: waitResult.githubRateLimit } : {}),
       };
     }
 

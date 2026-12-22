@@ -31,6 +31,7 @@ import {
   REFRESH_USAGE_ENV,
 } from "../packages/domain/src/capacity/claude-refresh";
 import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity/claude-plan";
+import { CLOCK_SHIFT_ENV_VAR, parseShiftMs } from "../tests/clock-shift";
 
 const REQUIRES_DIAGNOSIS = "requires-diagnosis";
 const UNEXPECTED = "unexpected-command" as const;
@@ -40,6 +41,22 @@ const FAKE_FILE = "fake-claude";
 const ACCOUNT = "abcdabcd-0000-4000-8000-00000000ffff";
 const PRIVATE = "fixture-private";
 const OTHER = "abcdabcd-0000-4000-8000-00000000dddd";
+
+// The checker compares times this file writes with times that it and the fake client read, so all
+// three need one clock. A process started here does not load the preload, and the fake client gets
+// no variable from the checker, so the shift is written into the source each of them runs first.
+// Empty in a normal run.
+const SHIFT_CLOCK =
+  parseShiftMs(process.env) === null
+    ? ""
+    : `const { installClockShift } = await import(${JSON.stringify(
+        resolve(import.meta.dir, "../tests/clock-shift.ts")
+      )});
+installClockShift(${JSON.stringify({ [CLOCK_SHIFT_ENV_VAR]: process.env[CLOCK_SHIFT_ENV_VAR] })});
+`;
+// How a child loads the checker from its source file. The import is dynamic so that the shift is
+// already installed when the checker's modules are evaluated.
+const LOAD_SOURCE = `const { runRefresh } = await import(${JSON.stringify(TOOL)});`;
 
 // The fake client: `auth status` signs in; usage behaves per the `mode` file.
 const FAKE = `
@@ -168,7 +185,7 @@ function checker(args: string[], opts: RunOptions) {
   // The built checker is imported as bytes. For a file, Bun lists every parent directory,
   // and TMPDIR can hold tens of thousands of entries.
   const load = opts.productionLimits
-    ? `import { runRefresh } from ${JSON.stringify(TOOL)};`
+    ? LOAD_SOURCE
     : `const built = readFileSync(${JSON.stringify(join(dirname(root), BUILT_FILE))});
 const { runRefresh } = await import(
   URL.createObjectURL(new Blob([built], { type: "text/javascript" }))
@@ -184,7 +201,7 @@ const { runRefresh } = await import(
   // the command boundary actually used.
   const snippet = `
 import { appendFileSync, readFileSync } from "node:fs";
-${load}
+${SHIFT_CLOCK}${load}
 const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = ((fn, ms, ...rest) => {
   appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
@@ -248,7 +265,9 @@ let enabledHome: string | undefined;
 function newHome(): string {
   if (base === undefined) {
     base = mkdtempSync(join(tmpdir(), "claude-refresh-test-"));
-    writeFileSync(join(base, FAKE_FILE), `#!${process.execPath}\n${FAKE}`, { mode: 0o700 });
+    writeFileSync(join(base, FAKE_FILE), `#!${process.execPath}\n${SHIFT_CLOCK}${FAKE}`, {
+      mode: 0o700,
+    });
     const built = Bun.spawnSync(
       [process.execPath, "build", TOOL, "--target=bun", `--outfile=${join(base, BUILT_FILE)}`],
       { stdout: "ignore", stderr: "pipe", timeout: 30_000 }
@@ -949,7 +968,7 @@ describe("the ledger alone carries the requirement", () => {
     haltedAfterSuccess();
     setMode("hang");
     const snippet = `
-import { runRefresh } from ${JSON.stringify(TOOL)};
+${SHIFT_CLOCK}${LOAD_SOURCE}
 await runRefresh(["--diagnose"], () => ({ success: true, stdout: Buffer.from("fixture\\n") }), {
   usageMs: 60_000,
   exitGraceMs: 0,

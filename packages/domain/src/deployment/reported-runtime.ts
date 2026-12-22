@@ -24,6 +24,25 @@ export type ReportedSchema =
     }
   | { state: "unknown"; reason: string };
 
+/**
+ * Why a service that restarts itself has not done so yet, and the limit on that,
+ * as the service itself reports it (`restartWait` on its health body, mt#5830).
+ * The limits are declared by the service; a reader copies none of them.
+ */
+export type RestartWait =
+  /**
+   * It looks for new code only when a request arrives (the MCP daemon), at most
+   * once per `checkIntervalSeconds`. `secondsSinceCheck` is how long ago a
+   * request last had it look, or null when none has since it started.
+   */
+  | { waitsFor: "request"; checkIntervalSeconds: number; secondsSinceCheck: number | null }
+  /**
+   * It knows it has to restart and is letting running work finish (the reviewer
+   * and ops daemons). `maxWaitSeconds` is the longest it holds the restart,
+   * counted like `waitedSeconds` from when it saw the new code.
+   */
+  | { waitsFor: "running-work"; waitedSeconds: number; maxWaitSeconds: number };
+
 export interface ReportedRuntime {
   /** Git commit the process started from, or null when not reported. */
   commit: string | null;
@@ -33,6 +52,8 @@ export interface ReportedRuntime {
   schema: ReportedSchema | null;
   /** The process id the instance reports, or null when it reports none. */
   pid: number | null;
+  /** Null when the instance reports no reason it may still be waiting to restart. */
+  restartWait: RestartWait | null;
 }
 
 /** A body that reports nothing: non-JSON, not an object, or an unreachable instance. */
@@ -41,6 +62,7 @@ export const NOTHING_REPORTED: ReportedRuntime = {
   startedAt: null,
   schema: null,
   pid: null,
+  restartWait: null,
 };
 
 /**
@@ -81,6 +103,26 @@ export function readReportedSchema(raw: unknown): ReportedSchema | null {
   return null;
 }
 
+const isDuration = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+/** Null when `raw` is not a recognisable restart-wait report. */
+export function readReportedRestartWait(raw: unknown): RestartWait | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const fields = raw as Record<string, unknown>;
+  const { waitsFor, checkIntervalSeconds, secondsSinceCheck } = fields;
+  if (waitsFor === "request") {
+    if (!isDuration(checkIntervalSeconds)) return null;
+    if (secondsSinceCheck !== null && !isDuration(secondsSinceCheck)) return null;
+    return { waitsFor, checkIntervalSeconds, secondsSinceCheck };
+  }
+  const { waitedSeconds, maxWaitSeconds } = fields;
+  if (waitsFor === "running-work" && isDuration(waitedSeconds) && isDuration(maxWaitSeconds)) {
+    return { waitsFor, waitedSeconds, maxWaitSeconds };
+  }
+  return null;
+}
+
 /** Read the self-reported runtime facts off a parsed health body. Never throws. */
 export function readReportedRuntime(body: unknown): ReportedRuntime {
   if (typeof body !== "object" || body === null) return NOTHING_REPORTED;
@@ -92,5 +134,6 @@ export function readReportedRuntime(body: unknown): ReportedRuntime {
     startedAt: readReportedStart(fields),
     schema: readReportedSchema(fields["schema"]),
     pid: typeof pid === "number" && Number.isInteger(pid) ? pid : null,
+    restartWait: readReportedRestartWait(fields["restartWait"]),
   };
 }

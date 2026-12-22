@@ -279,7 +279,7 @@ This hook is one layer of a three-layer enforcement stack — it covers only the
 | ----- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | 1     | Claude Code tool invocations (`mcp__minsky__session_pr_merge`, agent `gh api PUT /merge`) | This hook (`require-review-before-merge.ts`)                                 |
 | 2     | Operator-terminal commands, GitHub web UI                                                 | GitHub branch protection (`required_status_checks` + `enforce_admins: true`) |
-| 3     | Universal post-merge backstop                                                             | `.github/workflows/main-watch.yml` — opens P0 issue on red main CI           |
+| 3     | Universal post-merge backstop                                                             | `.github/workflows/main-watch.yml` — one open P0 issue per failing workflow  |
 
 Claude Code hooks cannot see operator-terminal shell invocations of `gh api PUT /merge`. The operator-API path that produced the originating incident (PR #1163) is structurally outside this hook's reach; layer 2 (branch protection with `enforce_admins: true`) is the load-bearing fix for that path. Layer 3 catches anything that gets past layers 1 and 2.
 

@@ -39,8 +39,11 @@
  *   suddenly `offset` old. Real elapsed time advances the clock and the mtime TOGETHER; this
  *   advances only the clock, so such a test cannot rot on its own. These are `probe-artifact`
  *   entries in `clock-shift-exemptions.ts` — debts against this shim, not bombs in the corpus.
- * - **Subprocesses.** A test that spawns the real CLI gets an unshifted child: the env var is
- *   inherited, but the child never preloads this module. In-process coverage only.
+ * - **Subprocesses.** A process that a test starts does not load this module by itself, even when it
+ *   inherits the env var, so it reads the real clock. That matters when it judges a time the test
+ *   wrote. Such a test must call {@link installClockShift} at the start of every process involved,
+ *   including one that its child starts with its own environment (there the value has to be written
+ *   into the source). `scripts/refresh-claude-usage.test.ts` does this.
  * - **Monotonic clocks.** `performance.now()` and `process.hrtime()` measure elapsed time rather
  *   than wall-clock instants, so no fixture can rot against them.
  * - **`Date.parse`.** It parses a string and never reads the clock; there is nothing to move.
