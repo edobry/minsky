@@ -21,6 +21,7 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ENTITY_REF_ATTR } from "../lib/peek-dismiss";
 import { AskDetail, type AskItem, type AskActionInFlight } from "./AskDetail";
+import { inlineActionsFor } from "../lib/ask-groups";
 
 const originalFetch = global.fetch;
 
@@ -483,5 +484,96 @@ describe("AskDetail — the in-flight action is visible and named (mt#4503)", ()
 
     expect(screen.getByTestId("ask-action-status").textContent).toBe("Saving your response…");
     expect(screen.queryByTestId("ask-action-error")).toBeNull();
+  });
+});
+
+describe("AskDetail — default option labels match the Asks list (mt#5925)", () => {
+  /** The list's words for an ask's answers, without its trailing Defer. */
+  function listLabels(ask: AskItem): string[] {
+    return inlineActionsFor(ask)
+      .filter((a) => a.action === "resolve")
+      .map((a) => a.label);
+  }
+
+  function radioNames(container: HTMLElement): string[] {
+    return Array.from(container.querySelectorAll("label")).map((l) => l.textContent ?? "");
+  }
+
+  test("a review ask without options reads Request changes in the text, choice and send", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    const ask = baseAsk({ kind: "quality.review" });
+    const { container } = renderAsk(ask);
+
+    expect(radioNames(container)).toEqual(["A) Approve", "B) Request changes"]);
+    expect(radioNames(container)).toEqual(
+      listLabels(ask).map((label, i) => `${"AB"[i]}) ${label}`)
+    );
+    expect(container.textContent).not.toContain("Deny");
+
+    fireEvent.click(screen.getByRole("radio", { name: "B) Request changes" }));
+    expect(screen.getByRole("button", { name: "Send: B) Request changes" })).toBeTruthy();
+  });
+
+  test("an authorization ask without options still reads Approve and Deny", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    const ask = baseAsk({ kind: "authorization.approve" });
+    const { container } = renderAsk(ask);
+
+    expect(radioNames(container)).toEqual(["A) Approve", "B) Deny"]);
+    expect(container.textContent).not.toContain("Request changes");
+    fireEvent.click(screen.getByRole("radio", { name: "B) Deny" }));
+    expect(screen.getByRole("button", { name: "Send: B) Deny" })).toBeTruthy();
+  });
+
+  test("a review ask with its own options keeps them", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    const { container } = renderAsk(
+      baseAsk({
+        kind: "quality.review",
+        options: [
+          { label: "Ship it", value: "ship" },
+          { label: "Hold it", value: "hold" },
+        ],
+      })
+    );
+
+    expect(radioNames(container)).toEqual(["A) Ship it", "B) Hold it"]);
+    expect(container.textContent).not.toContain("Request changes");
+  });
+});
+
+describe("AskDetail — a failed send keeps the choice (mt#5925)", () => {
+  test("the chosen answer and its send control survive the failure, and can be sent again", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    const ask = baseAsk({ kind: "quality.review" });
+    const sent: string[] = [];
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const panel = (acting: AskActionInFlight | null, actionError?: unknown) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AskDetail
+            ask={ask}
+            onResolve={(_, letter) => sent.push(letter)}
+            onDefer={() => {}}
+            onEscalate={() => {}}
+            acting={acting}
+            actionError={actionError}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(panel(null));
+    fireEvent.click(screen.getByRole("radio", { name: "B) Request changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send: B) Request changes" }));
+    rerender(panel({ kind: "resolve", optionLetter: "B" }));
+    rerender(panel(null, new Error("resolve failed (503): unavailable")));
+
+    const option = screen.getByRole("radio", {
+      name: "B) Request changes",
+    }) as HTMLInputElement;
+    expect(option.checked).toBe(true);
+    expect(screen.getByTestId("ask-action-error").textContent).toContain("503");
+    fireEvent.click(screen.getByRole("button", { name: "Send: B) Request changes" }));
+    expect(sent).toEqual(["B", "B"]);
   });
 });

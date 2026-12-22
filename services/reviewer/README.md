@@ -92,6 +92,10 @@ from the Minsky config to the reviewer as `REVIEWER_RETRIGGER_TOKEN`, so that `r
 works against it (see [Programmatic retrigger](#programmatic-retrigger)). Without that token the
 reviewer still starts, and prints that `POST /retrigger` is off.
 
+At startup the reviewer applies its pending migrations to that database. If one of them is not on
+`origin/main`, it changes nothing and exits with the reason in its log, unless the database is
+[marked as a throwaway](../../docs/persistence-configuration.md#migration-safety-unmerged-migration-guard-mt2277).
+
 **Choosing a tunnel.** The server does not know or care what is in front of it. A tunnel works if it
 gives you:
 
