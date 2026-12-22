@@ -7,13 +7,27 @@ import { LexicalSimilarityBackend } from "../similarity/backends/lexical-backend
 import { createHash } from "crypto";
 import { log } from "@minsky/shared/logger";
 import { resolveWorkspacePath } from "../workspace";
+import { RuleService } from "./rule-service";
+import { RULE_SEARCH_METHOD, searchRuleTexts, type RuleTextMatch } from "./rule-text-search";
+import type { Rule } from "./types";
 
 export interface RuleSimilarityServiceConfig {
   similarityThreshold?: number; // maximum distance for inclusion (backend-specific semantics)
+  /** Where the search reads rules from. Defaults to the workspace's rule files. */
+  listRules?: () => Promise<Rule[]>;
+}
+
+export interface RuleSearchOutcome {
+  matches: RuleTextMatch[];
+  searchedBy: typeof RULE_SEARCH_METHOD;
+  rulesSearched: number;
+  /** True when the search could not cover the corpus, so no match means nothing. */
+  degraded: boolean;
+  degradedReason?: string;
 }
 
 /**
- * RuleSimilarityService: embedding-based rule retrieval
+ * RuleSimilarityService: rule retrieval (text search), and the embeddings index
  */
 @injectable()
 export class RuleSimilarityService {
@@ -53,33 +67,34 @@ export class RuleSimilarityService {
   }
 
   /**
-   * Search rules by natural language query using embeddings.
+   * Search the rule files by name, description, tags and text (mt#6031).
    *
-   * `threshold` is a minimum SIMILARITY — higher is more similar (mt#4805).
+   * Deliberately does not read `rules_embeddings`: an empty or outdated index
+   * answered "no match" for every query, and nothing fills it automatically.
    *
-   * It was accepted here and silently dropped: declared on the signature, never
-   * read, so `suggestRules`' documented "Minimum similarity threshold for
-   * agent-requested rules" (`rule-suggestion-enhanced.ts`) had no effect and the
-   * `threshold: 0.1` that `workspace-rules.ts` passes did nothing. Same shape as
-   * the tasks-side defect mt#3305 fixed, on the third of the three services that
-   * share this backend — found while enumerating consumers for mt#4805.
-   *
-   * Applied on every backend. `SimilarityItem.score` guarantees DIRECTION across
-   * backends but not UNITS, so a threshold calibrated against cosine similarity
-   * over-filters `lexical-backend`'s Jaccard coefficient — but it over-filters in
-   * the right direction, keeping the best matches. Silently dropping the filter
-   * instead is the failure mt#3305 was filed for, and the degraded flag on
-   * `SimilaritySearchResponse` is what tells a caller which backend answered.
+   * `threshold` is a minimum score, higher is closer (mt#4805).
    */
+  async search(query: string, limit = 10, threshold?: number): Promise<RuleSearchOutcome> {
+    const listRules =
+      this.config.listRules ?? (() => new RuleService(this.workspacePath).listRules());
+    const rules = await listRules();
+    const found = searchRuleTexts(rules, query);
+    const kept = threshold === undefined ? found : found.filter((m) => m.score >= threshold);
+
+    return {
+      matches: kept.slice(0, limit),
+      searchedBy: RULE_SEARCH_METHOD,
+      rulesSearched: rules.length,
+      degraded: rules.length === 0,
+      ...(rules.length === 0 && {
+        degradedReason: `no rule files were read from ${this.workspacePath}`,
+      }),
+    };
+  }
+
   async searchByText(query: string, limit = 10, threshold?: number): Promise<SearchResult[]> {
-    const core = await createRuleSimilarityCore(this.workspacePath, {
-      persistenceProvider: this.persistence,
-    });
-    const response = await core.search({ queryText: query, limit });
-    // Map to SearchResult shape (id/score compatible)
-    const results = response.items.map((i) => ({ id: i.id, score: i.score }) as SearchResult);
-    if (threshold === undefined) return results;
-    return results.filter((r) => r.score >= threshold);
+    const { matches } = await this.search(query, limit, threshold);
+    return matches.map((m) => ({ id: m.rule.id, score: m.score }));
   }
 
   /**

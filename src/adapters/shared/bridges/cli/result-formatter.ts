@@ -297,8 +297,13 @@ export class DefaultCommandResultFormatter implements CommandResultFormatter {
             description?: string;
             format?: string;
           }>;
+          if (result.degraded === true) {
+            log.cli(`Search was degraded: ${String(result.degradedReason)}`);
+          }
           if (results.length === 0) {
-            log.cli("No rules found.");
+            log.cli(
+              `No rules found. Searched the text of ${String(result.rulesSearched)} rule file(s).`
+            );
           } else {
             // Visual separator after any header emitted by the command implementation
             log.cli("");

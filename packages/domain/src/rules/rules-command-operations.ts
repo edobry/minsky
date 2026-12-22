@@ -20,6 +20,7 @@ export type {
   IndexEmbeddingsResult,
   EnhancedRuleSearchResult,
   SearchRulesEnhancedOptions,
+  SearchRulesEnhancedResult,
   RulesConfigResult,
   RulesPresetsResult,
   ListRulesOptions,

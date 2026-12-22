@@ -186,7 +186,7 @@ export const rulesSearchCommandParams = composeParams(
     },
     threshold: {
       schema: z.number().optional(),
-      help: "Optional distance threshold (lower is closer)",
+      help: "Optional minimum score from 0 to 1 (higher is closer)",
       required: false,
     },
     details: {

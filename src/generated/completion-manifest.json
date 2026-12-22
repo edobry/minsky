@@ -4730,7 +4730,7 @@
         },
         {
           "name": "search",
-          "description": "Search for rules by content or metadata",
+          "description": "Search for rules by name, description, tags and text",
           "options": [
             {
               "flags": ["--query"],

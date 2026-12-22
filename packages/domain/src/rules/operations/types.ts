@@ -6,6 +6,7 @@
  */
 
 import type { RuleFormat } from "../../rules";
+import type { Rule } from "../types";
 import type { MemoryLoadingMode } from "../../configuration/schemas/memory";
 import type { SizeBudget, SizeBudgetStatus, RuleContribution } from "../../compile/size-budget";
 
@@ -83,6 +84,16 @@ export interface SearchRulesEnhancedOptions {
   query?: string;
   limit?: number;
   threshold?: number;
+  /** Where the search reads rules from. Defaults to the workspace's rule files. */
+  listRules?: () => Promise<Rule[]>;
+}
+
+export interface SearchRulesEnhancedResult {
+  results: EnhancedRuleSearchResult[];
+  searchedBy: string;
+  rulesSearched: number;
+  degraded: boolean;
+  degradedReason?: string;
 }
 
 // ─── Config / Presets ────────────────────────────────────────────────────────

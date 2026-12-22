@@ -112,7 +112,7 @@ export function registerListSearchCommands(
     id: "rules.search",
     category: CommandCategory.RULES,
     name: "search",
-    description: "Search for rules by content or metadata",
+    description: "Search for rules by name, description, tags and text",
     parameters: rulesSearchCommandParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing rules.search command", { params });
@@ -127,21 +127,11 @@ export function registerListSearchCommands(
         }
 
         if (params.details) {
-          try {
-            const cfg = await (await import("@minsky/domain/configuration")).getConfiguration();
-            const provider = cfg.embeddings?.provider || cfg.ai?.defaultProvider || "openai";
-            const model = cfg.embeddings?.model || "text-embedding-3-small";
-            const effThreshold = params.threshold ?? "(default)";
-            log.cliWarn(`Search provider: ${provider}`);
-            log.cliWarn(`Model: ${model}`);
-            log.cliWarn(`Limit: ${limit}`);
-            log.cliWarn(`Threshold: ${String(effThreshold)}`);
-          } catch {
-            // ignore diagnostics failures
-          }
+          log.cliWarn(`Limit: ${limit}`);
+          log.cliWarn(`Threshold: ${String(params.threshold ?? "(none)")}`);
         }
 
-        const enhancedResults = await searchRulesEnhanced({
+        const { results, ...how } = await searchRulesEnhanced({
           workspacePath,
           query: params.query,
           limit,
@@ -150,8 +140,9 @@ export function registerListSearchCommands(
 
         return {
           success: true,
-          count: enhancedResults.length,
-          results: enhancedResults,
+          count: results.length,
+          results,
+          ...how,
           details: params.details,
         };
       } catch (error) {

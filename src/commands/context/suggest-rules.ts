@@ -78,7 +78,7 @@ async function executeSuggestRules(query: string, options: SuggestRulesOptions):
   const config = getConfiguration();
   const rulesService = new RuleService(workspacePath);
 
-  // Choose embeddings-first path unless disabled
+  // Choose the rule-file text search unless disabled
   const useEmbeddings = options.noEmbeddings !== true;
 
   // Load workspace rules (for fallback/metadata enrichment)
@@ -126,11 +126,11 @@ async function executeSuggestRules(query: string, options: SuggestRulesOptions):
       suggestions: results.slice(0, limit).map((r) => ({
         ruleId: r.id,
         relevanceScore: 1,
-        reasoning: "Embedding similarity match",
+        reasoning: "Rule text match",
         confidenceLevel: "high" as const,
       })),
       queryAnalysis: {
-        intent: `Embeddings search for: ${query}`,
+        intent: `Rule search for: ${query}`,
         keywords: query
           .toLowerCase()
           .split(/\s+/)
