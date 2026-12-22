@@ -71,9 +71,7 @@ every byte, and every name, owner, mode and size. Only after that does PostgreSQ
 old database was started again in the meantime, the copy is not used. Then decide which of the two
 counts, and start over with `remove --with-database` if it is the old one.
 
-At last `logins.sql` gives every login its rights, and the command sets the passwords. **This file
-is not in the repository yet.** Until it is, `database` refuses, and so `backup` and `handback`
-have nothing to work on.
+At last `logins.sql` gives every login its rights, and the command sets the passwords.
 
 ## Go back
 
