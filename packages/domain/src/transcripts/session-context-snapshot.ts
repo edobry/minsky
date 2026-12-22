@@ -25,7 +25,13 @@ import { agentSpawnsTable } from "../storage/schemas/agent-spawns-schema";
 import { getLoggableErrorSummary } from "../errors/index";
 import type { AgentSessionId } from "./transcript-source";
 import { MAX_SNAPSHOT_WINDOW_LIMIT } from "./snapshot-window-limit";
-import { classifyUserLineOrigin, DISPATCH_BRIEF_ORIGIN } from "./user-line-origin";
+import {
+  classifyUserLineOrigin,
+  DISPATCH_BRIEF_ORIGIN,
+  readWorkerLaunch,
+  withWorkerLaunch,
+} from "./user-line-origin";
+import { findWorkerLaunch } from "./worker-launch";
 import {
   applyAbandonedBlockIds,
   computeAbandonedBlockIds,
@@ -213,6 +219,7 @@ export function turnLineToBlock(
     rawJsonlType === "user" && userLineCarriesText(l.message)
       ? classifyUserLineOrigin(l)
       : undefined;
+  const workerLaunch = readWorkerLaunch(l);
 
   return {
     id: turnBlockId(agentSessionId, turnIndex),
@@ -222,6 +229,7 @@ export function turnLineToBlock(
     ...(isCompactSummary ? { isCompactSummary } : {}),
     ...(isMeta ? { isMeta } : {}),
     ...(userOrigin ? { userOrigin } : {}),
+    ...(workerLaunch ? { workerLaunch } : {}),
     ...(model ? { model } : {}),
     uuid,
     parentUuid,
@@ -333,8 +341,8 @@ export async function assembleSessionContextSnapshot(
   //    The spawn resolvers swallow their own errors and degrade to null, so the
   //    only rejection this `Promise.all` can see comes from the two reads below,
   //    which is the same failure the sequential form propagated.
-  const [transcriptRows, attachmentRows, spawnChildrenByToolUseId, spawnParent] = await Promise.all(
-    [
+  const [transcriptRows, attachmentRows, spawnChildrenByToolUseId, spawnParent, workerLaunch] =
+    await Promise.all([
       db
         .select({
           harness: agentTranscriptsTable.harness,
@@ -351,14 +359,14 @@ export async function assembleSessionContextSnapshot(
         .orderBy(asc(agentTranscriptAttachmentsTable.lineIndex)),
       resolveSpawnChildren(db, agentSessionId),
       resolveSpawnParent(db, agentSessionId),
-    ]
-  );
+      findWorkerLaunch(db, agentSessionId),
+    ]);
 
   const parentRow = transcriptRows[0];
   if (!parentRow) return null;
 
   const { harness, transcript } = parentRow;
-  const turnArray = Array.isArray(transcript) ? transcript : [];
+  const turnArray = withWorkerLaunch(Array.isArray(transcript) ? transcript : [], workerLaunch);
 
   // 3. Convert both streams to unified blocks.
   const blocks: SessionContextSnapshotBlock[] = [];
@@ -682,8 +690,9 @@ async function assembleWindowedSessionContextSnapshot(
   // `agent_transcripts.transcript` holds only user/assistant lines (attachments
   // live in their own table), which is why the ETag's `jsonb_array_length` and
   // the renderable count agree at 2,236 on this conversation.
-  const [rowsWindow, snapshotStructure, spawnChildrenByToolUseId, spawnParent] = await Promise.all([
-    db.execute<WindowedQueryRow>(sql`
+  const [rowsWindow, snapshotStructure, spawnChildrenByToolUseId, spawnParent, workerLaunch] =
+    await Promise.all([
+      db.execute<WindowedQueryRow>(sql`
       with t as (
         select harness, transcript, jsonb_array_length(transcript) as total
         from agent_transcripts
@@ -788,10 +797,11 @@ async function assembleWindowedSessionContextSnapshot(
         ) as attachments
       from sliced s
     `),
-    resolvedStructure,
-    resolveSpawnChildren(db, agentSessionId),
-    resolveSpawnParent(db, agentSessionId),
-  ]);
+      resolvedStructure,
+      resolveSpawnChildren(db, agentSessionId),
+      resolveSpawnParent(db, agentSessionId),
+      findWorkerLaunch(db, agentSessionId),
+    ]);
 
   const row = rowsWindow[0];
   // `harness` is null only when no `agent_transcripts` row matched — every
@@ -804,7 +814,11 @@ async function assembleWindowedSessionContextSnapshot(
   let returnedTurns = 0;
   let oldestTurnIndex: number | null = null;
 
-  (row.lines ?? []).forEach((line, position) => {
+  // The slice holds the opening line only when it starts at index 0; otherwise that line is
+  // `head_line` below.
+  const lines = row.lines ?? [];
+  const markedLines = sliceStart === 0 ? withWorkerLaunch(lines, workerLaunch) : lines;
+  markedLines.forEach((line, position) => {
     // The ORIGINAL transcript-array index — not the position in this page.
     // Block ids embed it and `SemanticEvent.turnIndex` is index-identical with
     // it, so re-basing here would silently renumber every id and break deep
@@ -837,7 +851,8 @@ async function assembleWindowedSessionContextSnapshot(
 
   // The SQL supplies `head_line` only when the slice did not reach index 0, so
   // the in-window case arrives null here and this is a no-op (mt#4909).
-  const headBlock = dispatchBriefHeadBlock(agentSessionId, row.head_line);
+  const [headLine] = withWorkerLaunch([row.head_line], workerLaunch);
+  const headBlock = dispatchBriefHeadBlock(agentSessionId, headLine);
 
   const window: SessionContextSnapshotWindow = {
     // The RAW array length, which is also what the route's version token counts

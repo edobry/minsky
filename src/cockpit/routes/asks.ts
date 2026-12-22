@@ -7,7 +7,7 @@
  *   POST /api/asks/:id/resolve   — mark an Ask as resolved
  */
 import type express from "express";
-import type { Ask } from "@minsky/domain/ask/types";
+import type { AnswerPath, Ask } from "@minsky/domain/ask/types";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import { respondAndCloseAsk } from "@minsky/domain/ask/repository";
 import { getServerAskRepository, describeServerPersistenceUnavailability } from "../db-providers";
@@ -18,6 +18,8 @@ import { respondIfDatabaseUnavailable } from "../db-unavailable-response";
 export interface AskRoutesOptions {
   /** Override the AskRepository used by every endpoint (used in tests). */
   askRepoOverride: AskRepository | null;
+  /** Which way an answering request came in. The server knows; the request does not say. */
+  answeredVia: (req: express.Request) => AnswerPath;
 }
 
 /**
@@ -309,7 +311,7 @@ function makeDeferOrEscalateHandler(
 
 /** Mount the /api/asks* routes on `app`. */
 export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): void {
-  const { askRepoOverride } = opts;
+  const { askRepoOverride, answeredVia } = opts;
 
   /**
    * GET /api/asks — list operator-routed asks (mt#1916; state filter mt#4092)
@@ -573,7 +575,7 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
   /**
    * POST /api/asks/:id/resolve — mark an Ask as resolved (mt#1147)
    *
-   * Body: { responder?: string, payload?: unknown }
+   * Body: { payload?: unknown }. A `responder` in the body is ignored.
    *
    * Routes through the shared `respondAndCloseAsk` domain function (mt#2615)
    * — the same suspended-state precondition check, responder trimming, and
@@ -624,18 +626,17 @@ export function mountAskRoutes(app: express.Express, opts: AskRoutesOptions): vo
         return;
       }
 
-      // Trust-boundary guard: only `responder` and `payload` are read from the
-      // request body. `attentionCost` is deliberately NOT read here — it is
-      // always the fixed server-computed value below, closing the
-      // unvalidated-attentionCost-passthrough finding (mt#2607 audit #3).
-      const body = req.body as {
-        responder?: string;
-        payload?: unknown;
-      };
+      // Trust-boundary guard: only `payload` is read from the request body.
+      // Who answered and which way it came are decided here (mt#2898), because
+      // the merge guard and the ask-permission bridge act on `operator`.
+      // `attentionCost` is always the fixed server-computed value below, closing
+      // the unvalidated-attentionCost-passthrough finding (mt#2607 audit #3).
+      const body = req.body as { payload?: unknown };
 
       const { ask } = await respondAndCloseAsk(repo, {
         id: askId,
-        responder: body.responder,
+        responder: "operator",
+        answeredVia: answeredVia(req),
         payload: body.payload ?? {},
         attentionCost: { transport: "inbox", resolvedIn: "inbox" },
       });

@@ -6,15 +6,19 @@
  * fake `claude` program. Nothing reaches the network, the operator's configuration, the live
  * database or a model.
  *
- *   bun scripts/verify-reviewer-restart.ts [--server <path to server.ts>] [--keep-logs]
+ *   bun scripts/verify-reviewer-restart.ts [--check <name>] [--server <path to server.ts>] [--keep-logs]
  *
- * Three checks:
- *   crash    A Reviewer is killed during six reviews. The next one reviews all six heads,
- *            once each, together.
+ * Four checks:
+ *   crash    A Reviewer is killed during six reviews. Its `claude` runs end with it. The next
+ *            one reviews all six heads, once each, together.
  *   records  Twenty webhook records that are not reviews and three that are: all three are
  *            recovered. The sweeper is off, so only the recovery can find them.
  *   overlap  A second Reviewer starts while the first still runs three reviews. It leaves them
  *            alone, and takes them over when the first one is killed.
+ *   merge    The checkout moves to new code while three reviews run, and three more are requested:
+ *            by a push, at `/retrigger` and with a `/review` comment. The Reviewer finishes the
+ *            three, starts no other, and exits. The next one starts the other three together. The
+ *            sweeper is off. Takes a minute longer, because the checkout is read once a minute.
  *
  * Exit codes: 0 all checks passed, or skipped because Docker is not available; 1 a check failed.
  */
@@ -44,21 +48,25 @@ const OWNER = "fixture-owner";
 const REPO = "fixture-repo";
 const BOT = "fixture-reviewer";
 const SECRET = "fixture-webhook-secret";
+const TOKEN = "fixture-token";
 const HEALTH_TIMEOUT_MS = 60_000;
 const START_TIMEOUT_MS = 60_000;
 /** Reviews that belong together may start this far apart. */
 const TOGETHER_MS = 10_000;
 
-const serverFlag = process.argv.indexOf("--server");
+function option(name: string): string | undefined {
+  const index = process.argv.indexOf(name);
+  return index > 0 ? process.argv[index + 1] : undefined;
+}
+
 const SERVER = resolve(
-  serverFlag > 0
-    ? (process.argv[serverFlag + 1] ?? "")
-    : join(import.meta.dir, "../services/reviewer/src/server.ts")
+  option("--server") ?? join(import.meta.dir, "../services/reviewer/src/server.ts")
 );
 
 const dir = mkdtempSync(join(tmpdir(), "reviewer-restart-"));
 const startsFile = join(dir, "claude-starts.log");
 const releaseFile = join(dir, "release");
+const gitHeadFile = join(dir, "git-head");
 const servers = new Set<ReturnType<typeof Bun.spawn>>();
 
 // ---------------------------------------------------------------------------
@@ -68,6 +76,7 @@ const servers = new Set<ReturnType<typeof Bun.spawn>>();
 interface PostedReview {
   pr: number;
   commit: string;
+  at: string;
 }
 
 const headOf = (pr: number) => pr.toString(16).padStart(4, "0").repeat(10);
@@ -101,7 +110,7 @@ const reviewJson = (review: PostedReview, id: number) => ({
   state: "APPROVED",
   body: "fixture",
   commit_id: review.commit,
-  submitted_at: new Date().toISOString(),
+  submitted_at: review.at,
   html_url: `https://github.invalid/${review.pr}#${id}`,
 });
 
@@ -138,7 +147,7 @@ const github = Bun.serve({
         return Response.json(posted.filter((review) => review.pr === pr).map(reviewJson));
       }
       const { commit_id } = (await request.json()) as { commit_id?: string };
-      const review = { pr, commit: commit_id ?? headOf(pr) };
+      const review = { pr, commit: commit_id ?? headOf(pr), at: new Date().toISOString() };
       posted.push(review);
       return Response.json(reviewJson(review, posted.length));
     }
@@ -159,7 +168,7 @@ const github = Bun.serve({
 });
 
 // ---------------------------------------------------------------------------
-// Fake `claude`, and the preload that keeps a Reviewer off the network
+// Fake `claude` and `git`, and the preload that keeps a Reviewer off the network
 // ---------------------------------------------------------------------------
 
 const binDir = join(dir, "bin");
@@ -169,7 +178,7 @@ mkdirSync(binDir);
 const CLAUDE = `#!${process.execPath}
 import { appendFileSync, existsSync } from "node:fs";
 const pr = (await Bun.stdin.text()).match(/FIXTURE-PR-(\\d+)-END/)?.[1];
-appendFileSync(${JSON.stringify(startsFile)}, JSON.stringify({ pr: Number(pr), at: Date.now(), parent: process.ppid }) + "\\n");
+appendFileSync(${JSON.stringify(startsFile)}, JSON.stringify({ pr: Number(pr), at: Date.now(), pid: process.pid }) + "\\n");
 for (let waited = 0; waited < 180_000 && !existsSync(${JSON.stringify(releaseFile)}); waited += 100) await Bun.sleep(100);
 console.log(JSON.stringify({ subtype: "success", is_error: false, usage: { input_tokens: 1, output_tokens: 1 },
   structured_output: { findings: [], spec_verifications: [],
@@ -178,6 +187,18 @@ console.log(JSON.stringify({ subtype: "success", is_error: false, usage: { input
 `;
 writeFileSync(join(binDir, "claude"), CLAUDE);
 chmodSync(join(binDir, "claude"), 0o755);
+
+// A checkout whose HEAD is in a file, and whose every move changes the Reviewer's own code.
+const GIT = `#!/bin/sh
+case "$1" in
+  rev-parse) cat ${JSON.stringify(gitHeadFile)} ;;
+  diff) printf 'services/reviewer/src/server.ts\\0' ;;
+  *) exit 1 ;;
+esac
+`;
+writeFileSync(join(binDir, "git"), GIT);
+chmodSync(join(binDir, "git"), 0o755);
+writeFileSync(gitHeadFile, "a".repeat(40));
 
 const preload = join(dir, "preload.ts");
 writeFileSync(
@@ -206,6 +227,7 @@ interface Reviewer {
   name: string;
   url: string;
   kill: () => Promise<void>;
+  exitCode: () => number | null;
 }
 
 async function until(what: string, timeoutMs: number, done: () => boolean | Promise<boolean>) {
@@ -218,7 +240,11 @@ async function until(what: string, timeoutMs: number, done: () => boolean | Prom
   return false;
 }
 
-async function startReviewer(name: string, dbUrl: string, sweeper = true): Promise<Reviewer> {
+async function startReviewer(
+  name: string,
+  dbUrl: string,
+  { sweeper = true, followsCheckout = false } = {}
+): Promise<Reviewer> {
   // A free port, released again right before the Reviewer binds it.
   const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
   const port = probe.port;
@@ -244,7 +270,8 @@ async function startReviewer(name: string, dbUrl: string, sweeper = true): Promi
       MINSKY_REVIEWER_TIER2_ENABLED: "true",
       REVIEWER_PROVIDER: "anthropic",
       REVIEWER_ANTHROPIC_AUTH: "subscription",
-      REVIEWER_DISABLE_STALENESS_EXIT: "1",
+      REVIEWER_DISABLE_STALENESS_EXIT: followsCheckout ? "0" : "1",
+      MINSKY_MCP_AUTH_TOKEN: TOKEN,
       SWEEPER_ENABLED: String(sweeper),
       SWEEPER_REPO_OWNER: OWNER,
       SWEEPER_REPO_NAME: REPO,
@@ -269,6 +296,7 @@ async function startReviewer(name: string, dbUrl: string, sweeper = true): Promi
   return {
     name,
     url,
+    exitCode: () => child.exitCode,
     kill: async () => {
       child.kill("SIGKILL");
       await child.exited;
@@ -290,13 +318,18 @@ const pullRequestEvent = (pr: number, action: string) => ({
   repository: { name: REPO, full_name: `${OWNER}/${REPO}`, owner: { login: OWNER } },
 });
 
-async function sendWebhook(reviewer: Reviewer, pr: number): Promise<void> {
-  const body = JSON.stringify(pullRequestEvent(pr, "synchronize"));
+async function sendWebhook(
+  reviewer: Reviewer,
+  pr: number,
+  event = "pull_request",
+  payload: object = pullRequestEvent(pr, "synchronize")
+): Promise<void> {
+  const body = JSON.stringify(payload);
   const response = await fetch(`${reviewer.url}/webhook`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-github-event": "pull_request",
+      "x-github-event": event,
       "x-github-delivery": `delivery-${pr}`,
       "x-hub-signature-256": `sha256=${createHmac("sha256", SECRET).update(body).digest("hex")}`,
     },
@@ -309,6 +342,17 @@ async function sendWebhook(reviewer: Reviewer, pr: number): Promise<void> {
 interface ClaudeStart {
   pr: number;
   at: number;
+  pid: number;
+}
+
+function isRunning({ pid }: ClaudeStart): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    // intentional-swallow: no such process is the answer "no"
+    return false;
+  }
 }
 
 const claudeStarts = (): ClaudeStart[] =>
@@ -360,8 +404,15 @@ async function crash(dbUrl: string): Promise<Check> {
   );
   if (!running)
     throw new Error(`the first Reviewer did not start six reviews\n${logTail("crash-1")}`);
+  const runsOfTheFirst = claudeStarts();
   await first.kill();
   const killedAt = Date.now();
+  await until(
+    "the killed Reviewer's claude runs to end",
+    5_000,
+    () => !runsOfTheFirst.some(isRunning)
+  );
+  const leftoverRuns = runsOfTheFirst.filter(isRunning).length;
 
   const second = await startReviewer("crash-2", dbUrl);
   const again = () => claudeStarts().filter((s) => s.at > killedAt);
@@ -377,7 +428,9 @@ async function crash(dbUrl: string): Promise<Check> {
         prs
       ) &&
       spread(restarted) <= TOGETHER_MS &&
-      same(reviewed, prs),
+      same(reviewed, prs) &&
+      leftoverRuns === 0,
+    leftoverRuns,
     restarted: numbers(restarted.map((s) => s.pr)),
     startedWithinMs: restarted.length > 0 ? spread(restarted) : null,
     lastStartAfterKillMs: Math.max(0, ...restarted.map((s) => s.at - killedAt)),
@@ -389,7 +442,7 @@ async function records(dbUrl: string): Promise<Check> {
   const prs = [11, 12, 13];
   reset(prs);
   // Creates the tables.
-  await (await startReviewer("records-setup", dbUrl, false)).kill();
+  await (await startReviewer("records-setup", dbUrl, { sweeper: false })).kill();
   const sql = postgres(dbUrl, { max: 1 });
   try {
     const insert = (id: string, event: object, secondsAgo: number) =>
@@ -401,7 +454,7 @@ async function records(dbUrl: string): Promise<Check> {
     }
     for (const pr of prs) await insert(`delivery-${pr}`, pullRequestEvent(pr, "opened"), 60);
 
-    const reviewer = await startReviewer("records", dbUrl, false);
+    const reviewer = await startReviewer("records", dbUrl, { sweeper: false });
     await until("three recovered reviews", 20_000, () => claudeStarts().length >= prs.length);
     const started = claudeStarts().map((s) => s.pr);
     const reviewed = await finishReviews(prs);
@@ -452,6 +505,71 @@ async function overlap(dbUrl: string): Promise<Check> {
   };
 }
 
+async function merge(dbUrl: string): Promise<Check> {
+  const running = [31, 32, 33];
+  const requested = [34, 35, 36];
+  reset([...running, ...requested]);
+  // Reviewed an hour ago. Asking for it by name must still get it a new review.
+  posted = [{ pr: 35, commit: headOf(35), at: new Date(Date.now() - 3_600_000).toISOString() }];
+  const options = { sweeper: false, followsCheckout: true };
+  const first = await startReviewer("merge-1", dbUrl, options);
+  await Promise.all(running.map((pr) => sendWebhook(first, pr)));
+  await until("three running reviews", START_TIMEOUT_MS, () => claudeStarts().length >= 3);
+
+  writeFileSync(gitHeadFile, "b".repeat(40));
+  await until("the Reviewer to notice the new code", 70_000, () =>
+    logTail("merge-1").includes("staleness_exit.pending")
+  );
+  await sendWebhook(first, 34);
+  const retrigger = await fetch(`${first.url}/retrigger`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+    body: JSON.stringify({ owner: OWNER, repo: REPO, pr: 35 }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  await sendWebhook(first, 36, "issue_comment", {
+    action: "created",
+    issue: { number: 36, state: "open", pull_request: {}, user: { login: "fixture-author" } },
+    comment: { body: "/review", author_association: "OWNER", user: { login: "fixture-author" } },
+    repository: pullRequestEvent(36, "created").repository,
+  });
+  await Bun.sleep(5_000);
+  const startedByOldCode = claudeStarts().slice(3);
+
+  const releasedAt = Date.now();
+  writeFileSync(releaseFile, "");
+  await until("the Reviewer to exit", 30_000, () => first.exitCode() !== null);
+  const exitedAfterMs = Date.now() - releasedAt;
+  const finished = posted.slice(1).map((review) => review.pr);
+  rmSync(releaseFile, { force: true });
+
+  const second = await startReviewer("merge-2", dbUrl, options);
+  await until("the requested reviews", START_TIMEOUT_MS, () => claudeStarts().length >= 6);
+  const next = claudeStarts().slice(3 + startedByOldCode.length);
+  const reviewed = await finishReviews([...running, ...requested, 35]);
+  await second.kill();
+  return {
+    name: "merge",
+    pass:
+      startedByOldCode.length === 0 &&
+      retrigger.ok &&
+      first.exitCode() === 0 &&
+      same(finished, running) &&
+      same(
+        next.map((s) => s.pr),
+        requested
+      ) &&
+      spread(next) <= TOGETHER_MS &&
+      same(reviewed, [...running, ...requested, 35]),
+    startedByOldCode: numbers(startedByOldCode.map((s) => s.pr)),
+    finishedBeforeExit: numbers(finished),
+    exitCode: first.exitCode(),
+    exitedAfterMs,
+    startedByNewCode: numbers(next.map((s) => s.pr)),
+    postedReviews: numbers(reviewed),
+  };
+}
+
 // ---------------------------------------------------------------------------
 
 try {
@@ -466,7 +584,10 @@ let failed = true;
 try {
   const { port } = await startThrowawayPostgres(handle, "reviewer-restart", "postgres");
   const results: Check[] = [];
-  for (const check of [crash, records, overlap]) {
+  const only = option("--check");
+  const checks = [crash, records, overlap, merge].filter((c) => !only || c.name === only);
+  if (checks.length === 0) throw new Error(`no check is called ${only}`);
+  for (const check of checks) {
     // Each check gets its own database, so a mark or a record cannot leak into the next.
     const admin = postgres(`postgresql://postgres@127.0.0.1:${port}/postgres`, { max: 1 });
     await admin.unsafe(`CREATE DATABASE "${check.name}"`);

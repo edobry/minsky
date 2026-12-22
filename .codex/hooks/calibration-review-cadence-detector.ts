@@ -802,7 +802,7 @@ export async function run(
         [...new Set(pendingToShow.map((d) => d.openAskId as string))],
         now
       );
-      parts.push(formatPendingAskLines(pendingToShow, askStates, isClaudeAppChat()));
+      parts.push(formatPendingAskLines(pendingToShow, askStates, isClaudeAppChat(process.env)));
     }
 
     return { additionalContext: parts.join("\n\n") };
@@ -903,7 +903,7 @@ export async function main(): Promise<void> {
         [...new Set(pendingToShow.map((d) => d.openAskId as string))],
         now
       );
-      parts.push(formatPendingAskLines(pendingToShow, askStates, isClaudeAppChat()));
+      parts.push(formatPendingAskLines(pendingToShow, askStates, isClaudeAppChat(process.env)));
     }
 
     const output: HookOutput = {

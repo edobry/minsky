@@ -43,6 +43,7 @@ import { getPgRetryCounters } from "@minsky/domain/persistence/postgres-retry";
 import { getSurvivedExceptions } from "../daemon-error-policy";
 import { getPrincipalChannelStatus } from "../principal-channel-launch";
 import { getSchemaReadiness } from "../schema-readiness";
+import { createLaunchJobWatch } from "../launch-job-priority";
 import { nextConsecutiveDegraded } from "../degraded-run-length";
 import { findRepoRoot } from "../web-dist";
 import { lastBuildProblem } from "@minsky/shared/last-build";
@@ -205,6 +206,8 @@ export function readPageStatus(
 /** Mount /api/health, /api/widgets, and /api/widget/:id/data on `app`. */
 export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOptions): void {
   const { serverDirname, availableWidgets, indexHtml } = opts;
+
+  const launchJobWatch = createLaunchJobWatch();
 
   /** GET /api/health */
   app.get("/api/health", (_req, res) => {
@@ -427,6 +430,9 @@ export function mountHealthRoutes(app: express.Express, opts: HealthRoutesOption
       // green. `current: null` means the check could not run, and is
       // deliberately NOT reported as current.
       schema: getSchemaReadiness(),
+      // mt#5968: which Minsky launch jobs macOS slows down. It does not change `status`: the tray
+      // restarts the daemon on an unhealthy one, and a restart gets the same priority.
+      launchJobs: launchJobWatch.current(),
       // mt#4532: the tracker's counters are PROCESS-scoped and reset on every
       // restart, which on a working day is a median 13.4 minutes — shorter than
       // one sweep tick. `acrossRestarts` is the durable journal beside them, and

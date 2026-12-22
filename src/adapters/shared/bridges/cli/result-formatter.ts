@@ -411,6 +411,11 @@ export class DefaultCommandResultFormatter implements CommandResultFormatter {
             });
           }
         }
+        if (result.pushState !== undefined && result.pushState !== "landed") {
+          log.cli(
+            `Not pushed (${String(result.pushState)}): ${String(result.pushError ?? result.pushDetail)}`
+          );
+        }
         break;
       }
 
