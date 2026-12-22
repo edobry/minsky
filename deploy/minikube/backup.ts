@@ -157,7 +157,7 @@ export function assess(before: Status | undefined, sample: Sample): Status {
   if (database) {
     const now = { at, end: database.end };
     marks = [...marks.filter((m) => segment(m.end) !== segment(now.end)), now].slice(-1000);
-    if (typeof kept === "number" && !gap) {
+    if (typeof kept === "number" && !gap && newest) {
       const since = marks.findLast((m) => m.end <= kept)?.at ?? safe?.since ?? null;
       safe = { end: kept, since };
       marks = marks.filter((m) => m.end > kept);
@@ -197,10 +197,10 @@ export function assess(before: Status | undefined, sample: Sample): Status {
     ? ` Not in the backup: up to ${(unprotected.bytes / MIB).toFixed(1)} MiB${since ? ` written after ${clock(since)}` : ""}.`
     : "";
   const texts: Record<Problem, string> = {
-    gap: `The backup has a gap and ends there until a new full backup is done.${missing}`,
-    stopped: `The backup is stopped.${missing}`,
-    behind: `The backup is behind.${missing}`,
-    database: `The backup check cannot reach the database.${missing}`,
+    gap: "The backup has a gap and ends there until a new full backup is done.",
+    stopped: "The backup is stopped.",
+    behind: "The backup is behind.",
+    database: "The backup check cannot reach the database.",
     space: `The backup is short of disk: ${gib(disk.used)} of ${LIMITS.archive / GIB} GiB used, ${gib(disk.free)} GiB free.`,
     test: `The last restore test failed: ${(newest && report?.tests[newest.name]?.reason) ?? "no reason given"}.`,
     none: "There is no full backup yet, so nothing can be restored.",
@@ -208,9 +208,10 @@ export function assess(before: Status | undefined, sample: Sample): Status {
     untested: `The last backup that passed a restore test is from ${passed ? clock(passed.start) : "never"}.`,
   };
   const raised = (Object.keys(LOOKS) as Problem[]).filter((p) => (counts[p] ?? 0) >= LOOKS[p]);
+  const warnings = raised.map((problem, i) => (i ? texts[problem] : texts[problem] + missing));
   return {
     at,
-    warnings: raised.map((problem) => texts[problem]),
+    warnings,
     unprotected,
     system: database?.system ?? last?.system,
     kept: database ? kept : last?.kept,

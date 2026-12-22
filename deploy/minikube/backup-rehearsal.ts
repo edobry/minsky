@@ -599,8 +599,14 @@ DROP TABLE burst;`);
     writesWereFine("disk full", from);
     compose(project, "down", "-v");
     // The first backup lost its slot to this one, so it has to notice the gap and recover.
+    const before = report()?.backups.at(-1)?.name;
+    const again = Date.now();
     compose(LAB, "start");
-    await until("the first backup recovered", 400, () => !report()?.broken && tested() && quiet());
+    await until("the first backup recovered", 400, () => {
+      const now = tested();
+      const fresh = (status()?.at ?? 0) > again && quiet();
+      return now && now.newest.name !== before && fresh;
+    });
   },
 };
 

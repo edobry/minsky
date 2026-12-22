@@ -312,6 +312,7 @@ describe("when Eugene is warned", () => {
 
     expect(observe([full]).warnings).toEqual([]);
     expect(observe([full, full]).warnings[0]).toContain("91.0 of 100 GiB");
+    expect(observe([full, full]).warnings[0]).toContain("Not in the backup: up to 0.0 MiB");
     expect(observe([low, low]).warnings[0]).toContain("41.0 GiB");
   });
 
@@ -322,10 +323,20 @@ describe("when Eugene is warned", () => {
     expect(observe(times(60, old)).warnings[0]).toContain("last full backup");
   });
 
+  test("several problems name the unprotected amount once", () => {
+    const both = { ...stopped, disk: { used: 91 * GIB, free: 200 * GIB } };
+    const { warnings } = observe(times(4, both));
+
+    expect(warnings).toHaveLength(2);
+    expect(warnings.join(" ").match(/Not in the backup/g)).toHaveLength(1);
+  });
+
   test("no backup at all and an unreachable database both warn", () => {
     const none = { report: { ...report, backups: [], tests: {} } };
 
     expect(observe(times(4, none)).warnings[0]).toContain("no full backup");
+    // Archived changes alone restore nothing, so no amount may look safe.
+    expect(observe(times(4, none)).unprotected).toBeNull();
     expect(observe(times(4, { database: null })).warnings[0]).toContain("cannot reach");
   });
 
