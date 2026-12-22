@@ -684,12 +684,9 @@ test("commander correctly parses command line arguments", () => {
 ❌ **DO NOT TEST:** CLI or MCP interfaces directly - test the domain methods they call
 
 ```typescript
-// packages/domain/src/tasks/commands/mutation-commands.test.ts
 import { expect, test } from "bun:test";
 import { exec } from "child_process";
 import { promisify } from "util";
-import { createTaskFromTitleAndSpec } from "./mutation-commands";
-import { FakeTaskService } from "../fake-task-service";
 
 // ❌ BAD test example - Testing CLI interface directly
 test("CLI command prints correct output", async () => {
@@ -698,6 +695,13 @@ test("CLI command prints correct output", async () => {
   // Don't test the specific output formatting
   expect(stdout).toContain("TODO");
 });
+```
+
+```typescript
+// packages/domain/src/tasks/commands/mutation-commands.test.ts
+import { expect, test } from "bun:test";
+import { createTaskFromTitleAndSpec } from "./mutation-commands";
+import { FakeTaskService } from "../fake-task-service";
 
 // ✅ GOOD test example - Testing domain method instead
 test("createTaskFromTitleAndSpec returns the created task", async () => {
@@ -721,7 +725,6 @@ test("createTaskFromTitleAndSpec returns the created task", async () => {
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { createConfigWriter } from "./config-writer";
-import { createMockFs } from "../interfaces/mock-fs";
 
 // ❌ BAD test example - Testing filesystem operations directly
 test("setConfigValue saves the config to disk", async () => {
@@ -733,6 +736,13 @@ test("setConfigValue saves the config to disk", async () => {
   const content = readFileSync("/tmp/minsky-config/config.yaml", "utf8");
   expect(content).toContain("level: info");
 });
+```
+
+```typescript
+// packages/domain/src/configuration/config-writer.test.ts
+import { expect, test } from "bun:test";
+import { createConfigWriter } from "./config-writer";
+import { createMockFs } from "../interfaces/mock-fs";
 
 // ✅ GOOD test example - Using mock filesystem
 test("setConfigValue saves the config to the correct path", async () => {
@@ -767,7 +777,6 @@ import { expect, spyOn, test } from "bun:test";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { log } from "@minsky/shared/logger";
 import { writeTurnsForTranscript } from "./turn-writer";
-import { classifyBackendUnavailableSeverity } from "../tasks/taskService";
 
 // Never reached: a transcript that yields no turns returns before the database is used
 const db = {} as PostgresJsDatabase;
@@ -780,6 +789,17 @@ test("writeTurnsForTranscript logs a warning", async () => {
 
   expect(spy).toHaveBeenCalledWith(expect.stringContaining("zero turns"), expect.anything());
 });
+```
+
+```typescript
+// packages/domain/src/transcripts/turn-writer.test.ts
+import { expect, test } from "bun:test";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { writeTurnsForTranscript } from "./turn-writer";
+import { classifyBackendUnavailableSeverity } from "../tasks/taskService";
+
+// Never reached: a transcript that yields no turns returns before the database is used
+const db = {} as PostgresJsDatabase;
 
 // ✅ GOOD — the log event IS the contract here; observe it via an injected sink, not a patched logger
 test("writeTurnsForTranscript reports a transcript that yields no turns", async () => {

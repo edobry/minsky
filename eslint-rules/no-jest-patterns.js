@@ -3,6 +3,8 @@
  * @author Original Jest migration rule - refactored to focus only on Jest patterns
  */
 
+// The rule reports and never rewrites: each message says what to write instead.
+
 //------------------------------------------------------------------------------
 // Rule Definition
 //------------------------------------------------------------------------------
@@ -15,7 +17,6 @@ export default {
       category: "Best Practices",
       recommended: true,
     },
-    fixable: "code",
     schema: [],
     messages: {
       jestImport: "Use Bun test imports instead of Jest imports. Import from 'bun:test' instead.",
@@ -28,17 +29,19 @@ export default {
         "jest.spyOn() is not a Bun-API swap: in-place collaborator patching is banned in this " +
         "codebase (ADR-036: docs/architecture/adr-036-testing-doubles-mechanism-and-patching-" +
         "ban.md), and custom/no-spy-patching enforces the Bun-native spyOn() form separately. " +
-        "Not autofixed — the fix is a seam, not a s/jest.spyOn/spyOn/: extract the decision " +
+        "The fix is a seam, not a s/jest.spyOn/spyOn/: extract the decision " +
         "into a function that returns the observable and inject the collaborator instead, " +
         "per testing-standards.mdc §Testable Design.",
       mockImplementation:
-        "Use Bun mock patterns: mock(() => returnValue) or mock().mockImplementation(() => returnValue)",
+        "Use Bun mock patterns: mock(implementation) instead of .mockImplementation()",
       mockReturnValue:
         "Use Bun mock patterns: mock(() => returnValue) instead of .mockReturnValue()",
       mockResolvedValue:
-        "Use Bun mock patterns: mock(() => Promise.resolve(value)) instead of .mockResolvedValue()",
+        "Use Bun mock patterns: mock(() => Promise.resolve(value)) instead of .mockResolvedValue(), " +
+        "or .mockImplementationOnce() instead of .mockResolvedValueOnce()",
       mockRejectedValue:
-        "Use Bun mock patterns: mock(() => Promise.reject(error)) instead of .mockRejectedValue()",
+        "Use Bun mock patterns: mock(() => Promise.reject(error)) instead of .mockRejectedValue(), " +
+        "or .mockImplementationOnce() instead of .mockRejectedValueOnce()",
     },
   },
 
@@ -53,82 +56,6 @@ export default {
       return {}; // Only apply Jest pattern detection to test files
     }
 
-    const sourceCode = context.getSourceCode();
-
-    function findVariable(node, name) {
-      for (let scope = sourceCode.getScope(node); scope; scope = scope.upper) {
-        const variable = scope.set.get(name);
-        if (variable) return variable;
-      }
-      return undefined;
-    }
-
-    // `mock` must already be Bun's, because the rewrite adds no import. An imported `jest`
-    // would be left unused, and Jest's type arguments do not fit `mock`.
-    function canUseMock(node) {
-      const def = findVariable(node, "mock")?.defs[0];
-      return (
-        def?.type === "ImportBinding" &&
-        def.parent.source.value === "bun:test" &&
-        def.node.imported?.name === "mock" &&
-        !findVariable(node, "jest")?.defs.length &&
-        !node.typeArguments &&
-        !node.typeParameters
-      );
-    }
-
-    // The rewrite moves the value into a function that runs later, so only a value that
-    // is the same then is moved. That also rules out `await` and `yield`.
-    function isSameLater(value) {
-      if (!value) return false;
-      switch (value.type) {
-        case "Literal":
-          return true;
-        case "TemplateLiteral":
-          return value.expressions.length === 0;
-        case "Identifier": {
-          if (value.name === "undefined") return true;
-          const def = findVariable(value, value.name)?.defs[0];
-          return def?.type === "ImportBinding" || def?.parent?.kind === "const";
-        }
-        case "UnaryExpression":
-          return isSameLater(value.argument);
-        case "ArrayExpression":
-          return value.elements.every(isSameLater);
-        case "ObjectExpression":
-          return value.properties.every(
-            (property) =>
-              property.type === "Property" &&
-              property.kind === "init" &&
-              !property.computed &&
-              !property.method &&
-              isSameLater(property.value)
-          );
-        case "NewExpression":
-          return value.callee.type === "Identifier" && value.arguments.every(isSameLater);
-        default:
-          return false;
-      }
-    }
-
-    // prefer-promise-reject-errors rejects a literal or `undefined` as a rejection reason.
-    function isSameLaterError(value) {
-      const mayBeError =
-        value?.type === "NewExpression" ||
-        (value?.type === "Identifier" && value.name !== "undefined");
-      return mayBeError && isSameLater(value);
-    }
-
-    function onceFix(node, settle, canMove) {
-      const [value] = node.arguments;
-      if (node.arguments.length !== 1 || !canMove(value)) return null;
-      return (fixer) => [
-        fixer.replaceText(node.callee.property, "mockImplementationOnce"),
-        fixer.insertTextBefore(value, `() => Promise.${settle}(`),
-        fixer.insertTextAfter(value, ")"),
-      ];
-    }
-
     return {
       // Check import statements for Jest imports
       ImportDeclaration(node) {
@@ -137,8 +64,6 @@ export default {
           node.source.value.includes("@jest/") ||
           node.source.value === "@testing-library/jest-dom"
         ) {
-          // Not autofixed: the old rewrite dropped the imported name, and declared `mock`
-          // twice in a file that already imported it.
           context.report({ node, messageId: "jestImport" });
         }
       },
@@ -151,12 +76,7 @@ export default {
           node.callee.object.name === "jest" &&
           node.callee.property.name === "fn"
         ) {
-          context.report({
-            node,
-            messageId: "jestFn",
-            // Only the callee changes, so an implementation passed to jest.fn() is kept.
-            fix: canUseMock(node) ? (fixer) => fixer.replaceText(node.callee, "mock") : null,
-          });
+          context.report({ node, messageId: "jestFn" });
         }
 
         // Check for jest.mock() calls
@@ -165,8 +85,6 @@ export default {
           node.callee.object.name === "jest" &&
           node.callee.property.name === "mock"
         ) {
-          // Not autofixed: the fix is a seam in the code under test, and any module-mock
-          // rewrite would be rejected by custom/no-global-module-mocks.
           context.report({
             node,
             messageId: "jestMock",
@@ -179,10 +97,6 @@ export default {
           node.callee.object.name === "jest" &&
           node.callee.property.name === "spyOn"
         ) {
-          // Deliberately NOT autofixed (mt#3565 / ADR-036): the mechanical `jest.spyOn(x, 'y')`
-          // -> `spyOn(x, 'y')` rewrite this rule used to apply landed exactly on the now-banned
-          // form that custom/no-spy-patching flags separately. Autofixing toward a banned
-          // mechanism contradicts the ban; the correct fix is a seam, which no autofix can derive.
           context.report({
             node,
             messageId: "jestSpyOn",
@@ -204,12 +118,10 @@ export default {
           context.report({ node, messageId: "mockImplementation" });
         }
 
-        // The next three are reported only. Each old rewrite assigned a new mock over the
-        // receiver, which is a syntax error or an assignment to a `const`.
-        const assigned = ["mockReturnValue", "mockResolvedValue", "mockRejectedValue"];
+        const valueSetters = ["mockReturnValue", "mockResolvedValue", "mockRejectedValue"];
         if (
           node.callee.type === "MemberExpression" &&
-          assigned.includes(node.callee.property.name)
+          valueSetters.includes(node.callee.property.name)
         ) {
           context.report({ node, messageId: node.callee.property.name });
         }
@@ -222,7 +134,6 @@ export default {
           context.report({
             node,
             messageId: "mockResolvedValue",
-            fix: onceFix(node, "resolve", isSameLater),
           });
         }
 
@@ -234,7 +145,6 @@ export default {
           context.report({
             node,
             messageId: "mockRejectedValue",
-            fix: onceFix(node, "reject", isSameLaterError),
           });
         }
       },
