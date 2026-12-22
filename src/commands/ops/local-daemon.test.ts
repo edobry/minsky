@@ -147,6 +147,16 @@ describe("buildOpsDaemonHealthBody", () => {
     // The tray and the deployment check identify the daemon from this body.
     expect(isOpsDaemonHealthBody(body)).toBe(true);
   });
+
+  test("carries what is holding a restart, only while something is", () => {
+    const wait = { waitsFor: "running-work", waitedSeconds: 3, maxWaitSeconds: 2705 } as const;
+    const identity = { commit: HEAD, pid: 4242, processStartedAtMs: START_MS };
+
+    expect(buildOpsDaemonHealthBody([], identity, true, START_MS, wait).restartWait).toEqual(wait);
+    expect(buildOpsDaemonHealthBody([], identity, true, START_MS)).not.toHaveProperty(
+      "restartWait"
+    );
+  });
 });
 
 describe("the ops daemon", () => {
@@ -284,6 +294,28 @@ describe("the ops daemon", () => {
       expect(w.ticks).toEqual([LIFECYCLE, LIFECYCLE]);
     } finally {
       await second.daemon.shutdown("test");
+    }
+  });
+
+  test("/health says a running tick is holding a stale restart (mt#5830)", async () => {
+    const w = world();
+    const { daemon, check } = start(w, { held: true, stale: true });
+    const running = check(LIFECYCLE);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    try {
+      daemon.staleness.tick();
+      w.nowMs += MINUTE_MS;
+      const { body } = await readHealth(daemon.port);
+      // The 45-minute cap plus the default five-second drain.
+      expect(body.restartWait).toEqual({
+        waitsFor: "running-work",
+        waitedSeconds: 60,
+        maxWaitSeconds: 2705,
+      });
+    } finally {
+      w.release?.();
+      await running;
+      await daemon.shutdown("test");
     }
   });
 

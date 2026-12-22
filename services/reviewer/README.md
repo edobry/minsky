@@ -363,7 +363,8 @@ How a review runs:
 - Runs use `--effort medium` unless `REVIEWER_CLAUDE_EFFORT` names another level (`low`, `medium`,
   `high`, `xhigh`, `max`). On one 32K-character diff: low took 55 seconds and about 2,800 output
   tokens, medium 147 seconds and about 8,200, the CLI's default 262 seconds and about 16,000.
-- Reviews run one at a time, however many webhooks arrive.
+- A review starts as soon as it is requested, however many are already running. Each has its own CLI
+  process, temporary directory, file-tool listener and time limit.
 - The reviewer has the same two read-only file tools as the OpenAI path, `read_file` and
   `list_directory` at the pull request's head commit (see [Tool access](#tool-access)). The CLI
   reaches them through a small MCP server that the reviewer starts for the run, and is granted
@@ -426,7 +427,7 @@ When every usable provider is out of usage, no review is posted and the failure 
 
 All attempts for one review run under a single in-flight marker and against the same fetched head, so a fallback cannot be overtaken by another review of that head.
 
-ChatGPT-plan reviews are not queued; Claude-plan reviews run one at a time (see above).
+Reviews on either plan are not queued: they start as soon as they are requested.
 
 Each decision is logged as `reviewer_route_selected`, and each fallback as `reviewer_route_fallback`.
 

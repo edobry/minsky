@@ -26,6 +26,7 @@ import {
   type OpsShutdownClock,
 } from "./shutdown";
 import { NO_LOCAL_SETTINGS, type OpsLocalSettings } from "./job-settings";
+import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
 import { resolve } from "node:path";
 import {
@@ -138,6 +139,8 @@ export interface OpsDaemonHealthBody extends OpsDaemonIdentity {
   restartPending: boolean;
   /** The config file read for job settings, and what in it was not used. */
   localSettings: Pick<OpsLocalSettings, "file" | "problems">;
+  /** Present while running loops hold a pending restart (mt#5830). */
+  restartWait?: RestartWait;
   loops: OpsLoopHealth[];
 }
 
@@ -146,6 +149,7 @@ export function buildOpsDaemonHealthBody(
   identity: OpsDaemonIdentity,
   restartPending: boolean,
   nowMs: number,
+  restartWait: RestartWait | null = null,
   local: OpsLocalSettings = NO_LOCAL_SETTINGS
 ): OpsDaemonHealthBody {
   return {
@@ -156,6 +160,7 @@ export function buildOpsDaemonHealthBody(
     ...identity,
     restartPending,
     localSettings: { file: local.file, problems: local.problems },
+    ...(restartWait ? { restartWait } : {}),
     loops,
   };
 }
@@ -250,6 +255,7 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
               identity,
               staleness?.isPending() ?? false,
               now(),
+              staleness?.restartWait() ?? null,
               options.localSettings
             )
           );
@@ -281,6 +287,7 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
     startCommit,
     repoRoot,
     inflightCount: () => countRunningTicks(loops()),
+    drainTimeoutMs: timeoutMs,
     requestExit: (request: StaleExitRequest) => {
       log.warn("ops_staleness_exit.exiting", {
         event: "ops_staleness_exit.exiting",

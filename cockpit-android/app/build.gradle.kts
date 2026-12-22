@@ -89,8 +89,8 @@ android {
         applicationId = (findProperty("cockpitApplicationId") as String?) ?: "dev.minsky.cockpit"
         minSdk = 24
         targetSdk = 36
-        versionCode = intProperty("cockpitVersionCode", 4)
-        versionName = (findProperty("cockpitVersionName") as String?)?.trim()?.ifEmpty { null } ?: "0.2.1"
+        versionCode = intProperty("cockpitVersionCode", 5)
+        versionName = (findProperty("cockpitVersionName") as String?)?.trim()?.ifEmpty { null } ?: "0.2.2"
 
         buildConfigField("String", "COCKPIT_ORIGIN", "\"$origin\"")
         buildConfigField("String", "UPDATE_MANIFEST_URL", "\"$updateUrl\"")

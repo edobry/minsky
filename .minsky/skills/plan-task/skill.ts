@@ -80,7 +80,7 @@ a status transition; everything else is investigation and gate-check.
 2. Check that the spec is substantive — not just a one-line title. If the spec is empty or
    only contains a title, that is itself a blocking gap (surface it now).
 3. Note any file:line references and verify them against the current codebase (use
-   \`mcp__minsky__session_exec\` or \`mcp__minsky__session_grep_search\` to confirm they exist
+   \`Read\`, \`Grep\` or \`Bash\` in the main checkout to confirm they exist
    and point to the right code).
 4. **Heartbeat reminder (mt#2824).** This investigation step and the premise audit below
    commonly chain several tool calls back-to-back with no interstitial prose. Emit a
@@ -91,7 +91,7 @@ a status transition; everything else is investigation and gate-check.
 5. **Search BEFORE you write an ownership claim (mt#3806).** If rescoping this spec is about
    to put a claim about *who owns something* into it — "unowned", "no task covers this",
    "nothing handles this", or a file-level collision with named other work — run the search
-   that would falsify it FIRST: \`mcp__minsky__tasks_search\` for the ownership claim,
+   that would falsify it FIRST: \`mcp__minsky__tasks_search\` with \`all: true\` for the ownership claim,
    \`get_files\`/\`git_log --path\` for the file claim (gate (g) check 1 spells both out). **A
    negative ownership claim must cite the search that supports it, or not be written.**
 
@@ -206,7 +206,7 @@ convention; OR (b) **explicit justification for a new pattern** — why the exis
 pattern doesn't fit and what alternatives were rejected. A spec that introduces a new
 structural element without naming the extend-vs-introduce choice fails this sub-check.
 Originating incident (2026-05-15, mt#1852 / ADR-010): the substrate choice was framed
-as novel without checking it against the existing \`project_supabase\` pattern, which
+as novel without checking it against the existing "Supabase Remote Database" pattern, which
 let "session vs transaction pool mode" and "pooled vs direct connection" collapse under
 the salient phrase "no LISTEN/NOTIFY."
 
@@ -218,7 +218,7 @@ the agent to either (a) **cite a specific corpus source** (task ID, memory ID, N
 ID, ADR number, CLAUDE.md section), or (b) **explicitly disclaim it as a hypothesis** ("I'm
 asserting this without evidence; treat as hypothesis"). If neither is present, the sub-check
 fails — surface the gap before recommending the action. This is the _asserting_ direction
-(agent invents a frame to justify a tactical preference); \`feedback_strategic_reframe_first\`
+(agent invents a frame to justify a tactical preference); memory "Connect tactical asks to strategic frames before specking"
 covers the _connecting_ direction (user's tactical ask → existing frame). Originating incident
 (2026-05-08 hosted-MCP framing failure): the agent asserted "hosted MCP is the task-management
 substrate, not a session-runner" with no evidence and against the actual corpus (mt#263,

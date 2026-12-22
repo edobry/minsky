@@ -9,12 +9,17 @@
  * shard-splitting / concurrency / aggregation design (mt#2981's Outcome
  * section -- read that before touching this file).
  *
- * Where it runs: CI's `test-unit` and `test-forced-tz` jobs
+ * Where it runs: CI's `test-unit-part` and `test-forced-tz-part` jobs
  * (.github/workflows/ci.yml, mt#5296) invoke this script as
  * `bun run test:sharded`. It is NOT wired into `bun run test`,
  * `.husky/pre-push`, or `src/hooks/pre-commit.ts`; those still use the serial
  * scripts/run-tests-main.ts. CI uses --ci-shards to pin a sparse snapshot
  * of slow-file weights. Grouping then depends only on checked-in inputs.
+ *
+ * Parts (mt#5882): `--part=1/2` runs the first of two parts of the suite, which
+ * CI gives to separate machines. Every part works out the whole split and
+ * reports it with the files it ran, so that a CI job which sees all the reports
+ * can tell that together they are the suite. See `describePart`.
  *
  * Native alternative, not adopted: when this file was written the pinned bun
  * (1.2.21) had no `--shard`/`--parallel` flag. The bun pinned now (1.5.0)
@@ -111,12 +116,13 @@
  * Each shard's slowest cases and files are printed from that same report,
  * passing or failing (mt#5788). The printing never changes a shard's result.
  *
- * Apart from --ci-shards, extra CLI args are forwarded to every shard's `bun test` invocation,
+ * Apart from --ci-shards and --part, extra CLI args are forwarded to every shard's `bun test` invocation,
  * mirroring run-tests-main.ts -- EXCEPT `--reporter`/`--reporter-outfile`.
  * Either one would replace the per-shard JUnit report this script judges each
  * shard by (bun honours only the last), so passing one is refused.
  */
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
@@ -588,6 +594,88 @@ export function planShards(
   return { ...profile, shards };
 }
 
+// ---------------------------------------------------------------------------
+// Parts: one suite split over several CI machines (mt#5882).
+// ---------------------------------------------------------------------------
+
+/** One part of a suite, counted from 1. */
+export interface Part {
+  index: number;
+  count: number;
+}
+
+const PART = "--part";
+
+/** Takes `--part=<index>/<count>` out of the arguments. */
+export function takePart(args: readonly string[]): { part?: Part; rest: string[] } {
+  const given = args.filter((arg) => arg === PART || arg.startsWith(`${PART}=`));
+  if (given.length === 0) return { rest: [...args] };
+  const [, index, count] = /^--part=([1-9]\d*)\/([1-9]\d*)$/.exec(given.join(" ")) ?? [];
+  const part = { index: Number(index), count: Number(count) };
+  // Also true for a value that did not match, which leaves two NaN.
+  if (!(part.index <= part.count)) {
+    throw new Error(
+      `${PART} takes one <index>/<count>, such as ${PART}=1/2, not "${given.join(" ")}"`
+    );
+  }
+  return { part, rest: args.filter((arg) => !given.includes(arg)) };
+}
+
+/** The files of `part`, from a plan that must have exactly as many parts as were asked for. */
+export function filesOfPart(plan: readonly string[][], part: Part): string[] {
+  const files = plan.length === part.count ? plan[part.index - 1] : undefined;
+  if (!files) {
+    throw new Error(`cannot split the suite into ${part.count} parts, only into ${plan.length}`);
+  }
+  return files;
+}
+
+/** The main suite, or the part of it that `args` name, split over this machine's processes. */
+export function planMainSuite(
+  files: readonly string[],
+  args: readonly string[],
+  readLocal = readDurationCache
+) {
+  const { part, rest } = takePart(args);
+  if (!part) {
+    const shardCount = resolveShardCount(files.length);
+    return { ...planShards(files, shardCount, rest, readLocal), part: undefined };
+  }
+  if (!rest.includes(CI_SHARDS)) {
+    throw new Error(
+      `${PART} needs ${CI_SHARDS}: with the timing history of its own machine, each part would ` +
+        "split the suite differently"
+    );
+  }
+  const plan = planShards(files, part.count, rest).shards;
+  const own = filesOfPart(plan, part);
+  return {
+    ...planShards(own, resolveShardCount(own.length), rest),
+    part: { suite: "main", index: part.index, plan },
+  };
+}
+
+const digestOf = (files: readonly string[]): string =>
+  createHash("sha256")
+    .update([...files].sort().join("\n"))
+    .digest("hex");
+
+/**
+ * What a part tells the CI job that sees all parts (`Require every CI leg to have succeeded` in
+ * ci.yml): the file list of every part as this one planned it, and the list that its own JUnit
+ * reports show, as digests. The parts ran the whole suite once when each index is there once, all
+ * plans are equal, and each part ran its own entry of the plan. Every part has checked the plan
+ * against the test files it found.
+ */
+export function describePart(
+  plan: readonly string[][],
+  index: number,
+  ran: readonly string[],
+  tests: number
+) {
+  return { part: index, plan: plan.map(digestOf), ran: digestOf(ran), files: ran.length, tests };
+}
+
 export function readDurationCache(path: string = DURATION_CACHE_PATH): DurationCache {
   if (!existsSync(path)) return {};
   try {
@@ -886,8 +974,12 @@ export interface ShardedSuite {
   shardCountOption: string;
   /** Every file of the suite. */
   files: readonly string[];
-  /** The same files, split over the `bun test` processes. */
+  /** The same files, or those of `part`, split over the `bun test` processes. */
   shards: string[][];
+  /** Set when this run is one part of the suite. `plan` has the files of every part. */
+  part?: { suite: string; index: number; plan: string[][] };
+  /** A file in the format of `$GITHUB_OUTPUT`. A part that passes adds what it ran to it. */
+  outputPath?: string;
   /** Arguments for every one of those processes, without the files. */
   testArgs: string[];
   /** Gets the path of each shard's JUnit report before it is deleted. */
@@ -896,7 +988,7 @@ export interface ShardedSuite {
 
 /** Runs the shards side by side and prints one result. Returns the exit code. */
 export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
-  const { script, shardCountOption, files, shards, testArgs, onReports } = suite;
+  const { script, shardCountOption, files, shards, part, outputPath, testArgs, onReports } = suite;
   if (files.length === 0) {
     console.error(
       `${script}: found zero test files -- this is almost certainly a bug in the list of test ` +
@@ -904,10 +996,14 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
     );
     return 1;
   }
-  assertBinPackCompleteness(
-    files.map((path) => ({ path, durationMs: 0 })),
-    shards
-  );
+  const checkSplit = (whole: readonly string[], split: string[][]) =>
+    assertBinPackCompleteness(
+      whole.map((path) => ({ path, durationMs: 0 })),
+      split
+    );
+  if (part) checkSplit(files, part.plan);
+  const own = part ? (part.plan[part.index - 1] ?? []) : files;
+  checkSplit(own, shards);
 
   const callerSuppliesReporter = testArgs.some(
     (a) =>
@@ -931,12 +1027,12 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   const shardTimeoutMs = resolveShardTimeoutMs();
 
   const shardTmpDir = mkdtempSync(join(tmpdir(), "run-tests-sharded-"));
-  const parts = shards.map((assignedFiles, i) => {
+  const assigned = shards.map((assignedFiles, i) => {
     const label = `shard-${i}`;
     return { label, assignedFiles, reportPath: join(shardTmpDir, `${label}.xml`) };
   });
 
-  const shardCommands: ShardCommand[] = parts.map(({ label, assignedFiles, reportPath }) => {
+  const shardCommands: ShardCommand[] = assigned.map(({ label, assignedFiles, reportPath }) => {
     const command = [
       "bun",
       "test",
@@ -963,11 +1059,13 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   });
 
   console.log(
-    `${script}: ${files.length} file(s) across ${shardCommands.length} shard(s) ` +
+    `${script}: ${own.length} file(s)${
+      part ? ` of ${files.length}, part ${part.index} of ${part.plan.length},` : ""
+    } across ${shardCommands.length} shard(s) ` +
       `(os.cpus().length=${cpus().length}; override with ${shardCountOption}), per-shard timeout ` +
       `${shardTimeoutMs}ms (override with TEST_SHARD_TIMEOUT_MS)...\n`
   );
-  parts.forEach((p) => console.log(`  ${p.label}: ${p.assignedFiles.length} file(s)`));
+  assigned.forEach((p) => console.log(`  ${p.label}: ${p.assignedFiles.length} file(s)`));
   console.log("");
 
   const startedAt = Date.now();
@@ -988,23 +1086,23 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   }
 
   const outcomes = rawOutcomes.map((outcome, i) => {
-    // `parts` and `rawOutcomes` are index-aligned by construction (one command
-    // per part). Fail loudly if that ever breaks, rather than check a shard
-    // against another shard's files.
-    const part = parts[i];
-    if (part?.label !== outcome.label) {
+    // `assigned` and `rawOutcomes` are index-aligned by construction (one
+    // command per shard). Fail loudly if that ever breaks, rather than check a
+    // shard against another shard's files.
+    const shard = assigned[i];
+    if (shard?.label !== outcome.label) {
       throw new Error(
         `${script}: invariant violated -- outcome ${i} is of ${outcome.label}, not of ` +
-          `${part?.label} (${parts.length} shards, ${rawOutcomes.length} outcomes)`
+          `${shard?.label} (${assigned.length} shards, ${rawOutcomes.length} outcomes)`
       );
     }
-    return { ...attachShardReport(outcome, part.assignedFiles, part.reportPath), filtered };
+    return { ...attachShardReport(outcome, shard.assignedFiles, shard.reportPath), filtered };
   });
 
   const result = aggregateShardResults(outcomes);
 
-  printSlowReports(parts, resolveCaseTimeoutMs(testArgs));
-  onReports?.(parts.map((p) => p.reportPath));
+  printSlowReports(assigned, resolveCaseTimeoutMs(testArgs));
+  onReports?.(assigned.map((p) => p.reportPath));
   try {
     rmSync(shardTmpDir, { recursive: true, force: true });
   } catch {
@@ -1014,6 +1112,12 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   console.log(`\n${script}: wall-clock ${wallClockMs}ms across ${shardCommands.length} shard(s).`);
   for (const r of result.shardResults) {
     if (!r.passed) console.error(`::error::${r.label}: ${r.reason}`);
+  }
+  if (part && result.passed) {
+    const ran = outcomes.flatMap((o) => o.report?.files ?? []);
+    const done = JSON.stringify(describePart(part.plan, part.index, ran, result.totalTests));
+    console.log(`${script}: ${part.suite}-${part.index}=${done}`);
+    if (outputPath) appendFileSync(outputPath, `${part.suite}-${part.index}=${done}\n`);
   }
   // Synthesized in bun's own exact textual shape -- see
   // run-tests-main-sharded.test.ts's contract-fidelity tests (hardening
@@ -1026,12 +1130,14 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
 
 if (import.meta.main) {
   const files = discoverTestFiles();
-  const profile = planShards(files, resolveShardCount(files.length), process.argv.slice(2));
+  const profile = planMainSuite(files, process.argv.slice(2));
   const exitCode = await runShardedSuite({
     script: "run-tests-main-sharded.ts",
     shardCountOption: "TEST_SHARD_COUNT",
     files,
     shards: profile.shards,
+    part: profile.part,
+    outputPath: process.env.GITHUB_OUTPUT,
     testArgs: [
       "--preload",
       "./tests/setup.ts",
