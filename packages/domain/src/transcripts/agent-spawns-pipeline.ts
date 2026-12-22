@@ -47,6 +47,7 @@ import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-t
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { agentSpawnsTable } from "../storage/schemas/agent-spawns-schema";
 import { minskySessionLinksTable } from "../storage/schemas/minsky-session-links-schema";
+import { anyExcludedDiffers, setFromExcluded } from "../storage/upsert-guard";
 import { writeSpawnLink } from "./spawn-link-writer";
 import { CHILD_AGENT_SESSION_ID_KEY } from "./turn-extractor";
 import {
@@ -129,9 +130,22 @@ interface StoredSpawn {
 }
 
 /**
+ * Columns that are safe to overwrite: each is derived from the tool call itself, so
+ * deriving it again yields the same value rather than a weaker one. The turn index is
+ * among them, because a re-extraction can move a spawn to a different index, and the
+ * row should follow it rather than strand a stale pointer (that orphaned 179 rows).
+ */
+const SPAWN_DERIVED_COLUMNS = {
+  parentTurnIndex: agentSpawnsTable.parentTurnIndex,
+  spawnType: agentSpawnsTable.spawnType,
+  agentKind: agentSpawnsTable.agentKind,
+  spawnedAt: agentSpawnsTable.spawnedAt,
+};
+
+/**
  * What the database already holds for one parent session (mt#5941). A run over one
- * session follows every ingest, so it must not write what is there already. The full
- * sweep passes nothing and writes every row, as a repair.
+ * session follows every ingest, so it must not send what is there already. The full
+ * sweep passes nothing and sends every row; the upsert then skips the unchanged ones.
  */
 interface StoredSpawnState {
   /** By `parent_tool_use_id`. */
@@ -532,32 +546,23 @@ export class AgentSpawnsPipeline {
     parentToolUseId: string,
     spawn: StoredSpawn
   ): Promise<void> {
+    // A resolved child is never downgraded back to NULL (PR #2634 R1).
+    // The cwd-time-window fallback is time-and-corpus dependent: the
+    // same spawn can resolve on one sweep and come back ambiguous on
+    // the next, once another transcript lands in its ±30s window. A
+    // bare EXCLUDED here would erase a good link on that later sweep,
+    // and the erasure is invisible — an unresolved spawn renders as
+    // the ordinary static badge. Resolution is monotonic instead: a
+    // link, once found, survives; mt#3702 only ever adds to it.
+    const child = agentSpawnsTable.childAgentSessionId;
+    const keptChild = sql`COALESCE(EXCLUDED.child_agent_session_id, ${child})`;
     await this.db
       .insert(agentSpawnsTable)
       .values({ parentAgentSessionId, parentToolUseId, ...spawn })
       .onConflictDoUpdate({
         target: [agentSpawnsTable.parentAgentSessionId, agentSpawnsTable.parentToolUseId],
-        set: {
-          // parent_turn_index is refreshed too: re-extraction can move a spawn
-          // to a different index, and the row should follow it rather than
-          // stranding a stale pointer (the defect that orphaned 179 rows).
-          parentTurnIndex: sql`EXCLUDED.parent_turn_index`,
-          // A resolved child is never downgraded back to NULL (PR #2634 R1).
-          // The cwd-time-window fallback is time-and-corpus dependent: the
-          // same spawn can resolve on one sweep and come back ambiguous on
-          // the next, once another transcript lands in its ±30s window. A
-          // bare EXCLUDED here would erase a good link on that later sweep,
-          // and the erasure is invisible — an unresolved spawn renders as
-          // the ordinary static badge. Resolution is monotonic instead: a
-          // link, once found, survives; mt#3702 only ever adds to it.
-          childAgentSessionId: sql`COALESCE(EXCLUDED.child_agent_session_id, ${agentSpawnsTable.childAgentSessionId})`,
-          // The remaining columns ARE safe to overwrite — each is derived
-          // deterministically from the tool call itself, so re-deriving
-          // yields the same value rather than a weaker one.
-          spawnType: sql`EXCLUDED.spawn_type`,
-          agentKind: sql`EXCLUDED.agent_kind`,
-          spawnedAt: sql`EXCLUDED.spawned_at`,
-        },
+        set: { ...setFromExcluded(SPAWN_DERIVED_COLUMNS), childAgentSessionId: keptChild },
+        setWhere: sql`${anyExcludedDiffers(SPAWN_DERIVED_COLUMNS)} OR ${child} IS DISTINCT FROM ${keptChild}`,
       });
   }
 

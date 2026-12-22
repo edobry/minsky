@@ -42,6 +42,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { agentToolCallProjectionTable } from "../storage/schemas/agent-tool-call-projection-schema";
+import { anyExcludedDiffers, setFromExcluded } from "../storage/upsert-guard";
 import { parseToolName, computeArgFingerprint } from "./tool-call-projection-fields";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
@@ -108,6 +109,14 @@ export interface ToolCallProjectionRunResult {
 
 /** Rows per INSERT. Seven columns each, far below Postgres's limit of 65,535 parameters. */
 const PROJECTION_INSERT_CHUNK_SIZE = 500;
+
+/** What an upsert writes besides the key. */
+const PROJECTION_DATA_COLUMNS = {
+  toolName: agentToolCallProjectionTable.toolName,
+  server: agentToolCallProjectionTable.server,
+  argFingerprint: agentToolCallProjectionTable.argFingerprint,
+  timestamp: agentToolCallProjectionTable.timestamp,
+};
 
 /** One row of agent_tool_call_projection, without the session id that a run is about. */
 interface ProjectionRow {
@@ -427,12 +436,10 @@ export class ToolCallProjectionPipeline {
           agentToolCallProjectionTable.turnIndex,
           agentToolCallProjectionTable.ordinal,
         ],
-        set: {
-          toolName: sql`EXCLUDED.tool_name`,
-          server: sql`EXCLUDED.server`,
-          argFingerprint: sql`EXCLUDED.arg_fingerprint`,
-          timestamp: sql`EXCLUDED.timestamp`,
-        },
+        set: setFromExcluded(PROJECTION_DATA_COLUMNS),
+        // `sameRow` has filtered already. This covers a second writer, which may have
+        // written the same rows since they were read.
+        setWhere: anyExcludedDiffers(PROJECTION_DATA_COLUMNS),
       });
   }
 }
