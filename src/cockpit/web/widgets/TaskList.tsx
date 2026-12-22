@@ -404,7 +404,9 @@ function TaskTableHeader({
   onSort: (key: TaskSortKey) => void;
 }) {
   return (
-    <div className="flex items-center gap-3 py-1.5 mb-0.5 border-b border-border">
+    // Hidden on a narrow list, where the rows have no columns to label. The
+    // control bar's "Sort:" buttons offer the same four keys (mt#5659).
+    <div className="hidden items-center gap-3 py-1.5 mb-0.5 border-b border-border [@container_(min-width:56rem)]:flex">
       <button
         onClick={() => onSort("status")}
         className="text-eyebrow font-mono uppercase text-muted-foreground flex-shrink-0 w-24 text-left hover:text-foreground transition-colors"
@@ -459,22 +461,32 @@ function TaskRowItem({
     <div className="border-b border-border last:border-0">
       <Link
         to={`/tasks/${encodeURIComponent(task.id)}`}
-        className="flex items-center gap-3 py-1.5 w-full text-left hover:bg-muted/30 transition-colors rounded-sm"
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 w-full text-left [@container_(min-width:56rem)]:flex-nowrap hover:bg-muted/30 transition-colors rounded-sm"
       >
-        <div className="flex-shrink-0 w-24">
+        <div className="flex-shrink-0 [@container_(min-width:56rem)]:w-24">
           <TaskStatusBadge status={task.status} className="text-small whitespace-nowrap" />
         </div>
-        <span className="text-small font-mono text-muted-foreground flex-shrink-0 w-20">
+        <span className="text-small font-mono text-muted-foreground flex-shrink-0 [@container_(min-width:56rem)]:w-20">
           {task.id}
         </span>
-        <div className="flex-1 min-w-0 flex items-center gap-2">
-          <span className="text-body truncate">{task.title}</span>
+        {/* `contents` on a narrow list, so the title can take the whole first
+            line while the badge joins the other metadata below it. */}
+        <div className="contents [@container_(min-width:56rem)]:flex [@container_(min-width:56rem)]:min-w-0 [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:items-center [@container_(min-width:56rem)]:gap-2">
+          <span className="order-first min-w-0 basis-full text-body [overflow-wrap:anywhere] [@container_(min-width:56rem)]:order-none [@container_(min-width:56rem)]:basis-auto [@container_(min-width:56rem)]:truncate">
+            {task.title}
+          </span>
           {projectLabel && <ProjectBadge label={projectLabel} className="flex-shrink-0" />}
         </div>
-        <span className="text-small text-muted-foreground flex-shrink-0 w-28 truncate">
+        <span className="text-small text-muted-foreground flex-shrink-0 truncate [@container_(min-width:56rem)]:w-28">
           {task.kind}
         </span>
-        <span className="text-small font-mono text-muted-foreground flex-shrink-0 w-16">
+        <span
+          className={`text-small font-mono text-muted-foreground flex-shrink-0 [@container_(min-width:56rem)]:block [@container_(min-width:56rem)]:w-16 ${
+            task.parentId ? "" : "hidden"
+          }`}
+        >
+          {/* Without a column header, a bare second id would not say what it is. */}
+          {task.parentId && <span className="[@container_(min-width:56rem)]:hidden">parent </span>}
           {task.parentId ?? "—"}
         </span>
       </Link>
@@ -655,7 +667,7 @@ function TaskListInner({
           </Button>
         </div>
       ) : (
-        <div>
+        <div className="[container-type:inline-size]">
           <TaskTableHeader sortKey={sortKey} sortDir={sortDir} onSort={setSort} />
           {pageItems.map((task) => (
             <TaskRowItem

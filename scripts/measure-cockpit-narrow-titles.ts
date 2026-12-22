@@ -1,0 +1,476 @@
+#!/usr/bin/env bun
+/**
+ * Title widths in the Cockpit's Asks, Agents, Tasks and Workstreams lists,
+ * measured in a real browser at phone, tablet and desktop widths (mt#5659).
+ *
+ * The component suite runs under happy-dom, which has no layout: a title at
+ * zero width passes every text assertion there. This script is the geometry
+ * half of those tests.
+ *
+ * It needs no running Cockpit and touches no real data. It serves a built web
+ * bundle itself, answers every API request from the invented fixtures below,
+ * and records any non-GET request (there must be none). It launches its own
+ * headless Chrome with a throwaway profile and stops only that process.
+ *
+ * ## Assertions
+ *
+ * For every row title, at every width:
+ *   1. The title is at least `MIN_TITLE_PX` wide.
+ *   2. Below the sidebar breakpoint the title is not clipped (it wraps).
+ *   3. No list row runs off the right edge. Sideways scroll caused by a page
+ *      header is printed as a note.
+ *   4. Below the sidebar breakpoint every answer button starts under the title.
+ *
+ * ## Usage
+ *
+ *   bunx vite build
+ *   bun scripts/measure-cockpit-narrow-titles.ts
+ *   bun scripts/measure-cockpit-narrow-titles.ts --sparse
+ *   bun scripts/measure-cockpit-narrow-titles.ts --dist <dir> --shots <dir> --report-only
+ *
+ * `CHROME_PATH` overrides the browser. Without one, Playwright's
+ * `chrome-headless-shell` is used; with neither the script prints `SKIP:` and
+ * exits 0.
+ */
+
+import { mkdtemp, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { cdp, evaluate, openTab, pollUntil, setViewport, sleep } from "./lib/cdp-tab";
+
+function arg(name: string): string | undefined {
+  const index = process.argv.indexOf(name);
+  return index === -1 ? undefined : process.argv[index + 1];
+}
+
+const WIDTHS = [320, 375, 390, 430, 768, 1024, 1440];
+const SHOT_WIDTHS = arg("--shot-widths")?.split(",").map(Number) ?? [390, 1440];
+const PHONE_MAX = 767;
+const MIN_TITLE_PX = 160;
+const CHECK_TIMEOUT_MS = 40_000;
+
+// ---------------------------------------------------------------------------
+// Invented fixtures
+// ---------------------------------------------------------------------------
+
+const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+
+const PROJECTS = [
+  { id: "p-orchard", slug: "orchard-ledger", displayName: "Orchard Ledger" },
+  { id: "p-tide", slug: "tidepool-relay-service", displayName: "Tidepool Relay Service" },
+];
+
+const ASK_TITLES = [
+  "Should the orchard ledger keep archived harvest records after the season closes?",
+  "Which relay region should receive the overnight tide readings first?",
+  "Approve rewriting the pruning schedule importer before the spring rollout?",
+  "Is the duplicate-crate warning worth a release of its own this week?",
+];
+
+const TASK_TITLES = [
+  "Keep harvest totals correct when two pickers submit the same crate at once",
+  "Retry tide readings that arrive while the relay is restarting",
+  "Show which orchard block a spoiled shipment came from",
+  "Stop the pruning reminder from firing twice after daylight saving changes",
+];
+
+const SUBAGENT_LABEL = "Check the crate merge rule against last season's duplicate submissions";
+
+const asks = ASK_TITLES.map((title, i) => ({
+  id: `00000000-0000-4000-8000-00000000000${i}`,
+  shortId: `ask#${9100 + i}`,
+  kind: i === 2 ? "quality.review" : "direction.decide",
+  state: "suspended",
+  projectId: PROJECTS[i % 2]?.id,
+  title,
+  question: `${title} The season report is due soon and either answer changes what it shows.`,
+  requestor: "minsky.native-subagent:invented-fixture",
+  parentTaskId: `mt#${7000 + i}`,
+  options:
+    i === 2
+      ? undefined
+      : [
+          { label: "[a] Keep every record for a full year (recommended)", value: "a" },
+          { label: "[b] Keep only the season totals", value: "b" },
+        ],
+  createdAt: ago(30 + i),
+  windowMissedCount: 0,
+  metadata: {},
+}));
+
+const agents = TASK_TITLES.map((taskTitle, i) => ({
+  sessionId: `10000000-0000-4000-8000-00000000000${i}`,
+  kind: "dispatched-agent",
+  title: `task/mt-${7000 + i}`,
+  liveness: "healthy",
+  taskId: `mt#${7000 + i}`,
+  taskTitle,
+  projectId: PROJECTS[i % 2]?.id,
+  prNumber: 4200 + i,
+  prStatus: "open",
+  lastActivityAt: ago(i + 1),
+  agentId: null,
+  conversationId: `20000000-0000-4000-8000-00000000000${i}`,
+  cwd: null,
+  subagents:
+    i === 0
+      ? [
+          {
+            conversationId: "30000000-0000-4000-8000-000000000000",
+            label: SUBAGENT_LABEL,
+            model: "claude-sonnet-5",
+            startedAt: ago(2),
+            endedAt: ago(1),
+          },
+        ]
+      : [],
+  model: "claude-sonnet-5",
+  driven: i === 1 ? { sessionId: "driven-fixture", status: "running" } : null,
+  attachState: null,
+  interfaceBinding: null,
+}));
+
+const tasks = TASK_TITLES.map((title, i) => ({
+  id: `mt#${7000 + i}`,
+  title,
+  status: ["IN-REVIEW", "IN-PROGRESS", "BLOCKED", "PLANNING"][i] ?? "TODO",
+  kind: "implementation",
+  tags: [],
+  parentId: i % 2 === 0 ? "mt#6900" : null,
+  project: PROJECTS[i % 2]?.slug ?? null,
+}));
+
+const workstreams = [0, 1].map((w) => ({
+  parentId: `mt#${6900 + w}`,
+  parentTitle:
+    w === 0
+      ? "Make the season report trustworthy enough to send to growers unreviewed"
+      : "Move tide readings onto the new relay without losing a night of data",
+  parentStatus: "IN-PROGRESS",
+  children: tasks.map((t) => ({ id: t.id, title: t.title, status: t.status })),
+  activeChildCount: 4,
+  doneChildCount: 12,
+  blockedChildCount: 1,
+  lastActivityAt: ago(150),
+  projectId: PROJECTS[w]?.id,
+}));
+
+// `--sparse`: one known project (so no badges) and rows missing their optional
+// metadata, which is the other shape these lists take.
+if (process.argv.includes("--sparse")) {
+  PROJECTS.splice(1);
+  for (const ask of asks) Object.assign(ask, { shortId: undefined, parentTaskId: undefined });
+  for (const agent of agents) {
+    Object.assign(agent, {
+      taskId: null,
+      prNumber: null,
+      prStatus: null,
+      model: null,
+      driven: null,
+    });
+  }
+  for (const task of tasks) Object.assign(task, { parentId: null, project: null });
+  for (const stream of workstreams) Object.assign(stream, { lastActivityAt: null });
+}
+
+// ---------------------------------------------------------------------------
+// Fixture server
+// ---------------------------------------------------------------------------
+
+const mutations: string[] = [];
+
+function apiResponse(pathname: string): unknown {
+  // A local Cockpit has no sign-in gate, and says so here.
+  if (pathname === "/api/auth/status") {
+    return { gated: false, authenticated: true, enrollmentOpen: false };
+  }
+  if (pathname === "/api/projects") return { projects: PROJECTS };
+  if (pathname === "/api/asks") return { asks, total: asks.length };
+  if (pathname === "/api/widget/agents/data") {
+    return { state: "ok", payload: { agents, totalCount: agents.length } };
+  }
+  if (pathname === "/api/widget/task-list/data") return { state: "ok", payload: { tasks } };
+  if (pathname === "/api/widget/workstreams/data") {
+    return { state: "ok", payload: { workstreams } };
+  }
+  if (pathname === "/api/widgets") return [];
+  return null;
+}
+
+function serve(dist: string) {
+  return Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (request.method !== "GET" && request.method !== "HEAD") {
+        mutations.push(`${request.method} ${pathname}`);
+        return new Response("fixtures are read-only", { status: 405 });
+      }
+      if (pathname.startsWith("/api/")) {
+        const body = apiResponse(pathname);
+        if (body === null) process.stderr.write(`no fixture: ${pathname}\n`);
+        return body === null
+          ? new Response("no fixture", { status: 404 })
+          : Response.json(body as Record<string, unknown>);
+      }
+      const file = Bun.file(join(dist, pathname));
+      if (pathname !== "/" && (await file.exists())) return new Response(file);
+      return new Response(Bun.file(join(dist, "index.html")));
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Browser
+// ---------------------------------------------------------------------------
+
+async function findChrome(): Promise<string | null> {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  const root = join(homedir(), "Library/Caches/ms-playwright");
+  const glob = new Bun.Glob("chromium_headless_shell-*/*/chrome-headless-shell");
+  const found: string[] = [];
+  try {
+    for await (const match of glob.scan({ cwd: root })) found.push(join(root, match));
+  } catch {
+    // intentional-swallow: no Playwright cache on this machine; the caller skips.
+    return null;
+  }
+  return found.sort().at(-1) ?? null;
+}
+
+async function launchChrome(binary: string) {
+  const profile = await mkdtemp(join(tmpdir(), "mt5659-chrome-"));
+  const probe = Bun.serve({ port: 0, fetch: () => new Response() });
+  const port = probe.port;
+  await probe.stop(true);
+  const child = Bun.spawn(
+    [
+      binary,
+      "--headless",
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${profile}`,
+      "--no-first-run",
+      "--hide-scrollbars",
+      "about:blank",
+    ],
+    { stdout: "ignore", stderr: "ignore" }
+  );
+  const cdpUrl = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const ok = await fetch(`${cdpUrl}/json/version`).then(
+      (r) => r.ok,
+      () => false
+    );
+    if (ok) break;
+    await sleep(100);
+  }
+  return {
+    cdpUrl,
+    async stop() {
+      child.kill();
+      await child.exited;
+      await rm(profile, { recursive: true, force: true });
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Measurement
+// ---------------------------------------------------------------------------
+
+type Page = { name: string; path: string; titles: string[]; expand?: string };
+
+const PAGES: Page[] = [
+  { name: "asks", path: "/asks", titles: ASK_TITLES },
+  {
+    name: "agents",
+    path: "/agents",
+    titles: [...TASK_TITLES, SUBAGENT_LABEL],
+    expand: 'button[aria-label^="Expand subagents"]',
+  },
+  { name: "tasks", path: "/tasks", titles: TASK_TITLES },
+  {
+    name: "workstreams",
+    path: "/workstreams",
+    titles: [...workstreams.map((w) => w.parentTitle), ...TASK_TITLES],
+  },
+];
+
+type TitleBox = { text: string; width: number; lines: number; clipped: boolean; bottom: number };
+type Measurement = {
+  titles: TitleBox[];
+  overflowX: number;
+  offenders: { inList: boolean; name: string }[];
+  buttonsAboveTitle: string[];
+  standingChipLines: number;
+};
+
+function measureExpression(titles: string[]): string {
+  return `(() => {
+    const wanted = ${JSON.stringify(titles)};
+    const main = document.querySelector("main");
+    const pastRight = (e) =>
+      e.getBoundingClientRect().right > main.getBoundingClientRect().right + 1;
+    const found = [];
+    const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!wanted.includes(node.textContent)) continue;
+      const el = node.parentElement;
+      const rect = el.getBoundingClientRect();
+      const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 20;
+      found.push({
+        el,
+        text: node.textContent,
+        width: Math.round(rect.width),
+        lines: Math.round(rect.height / lineHeight),
+        clipped: el.scrollWidth > el.clientWidth + 1,
+        bottom: rect.bottom,
+      });
+    }
+    const buttonsAboveTitle = [];
+    for (const button of main.querySelectorAll("button")) {
+      // The expand control holds the title itself; it is not an answer.
+      if (found.some((f) => button.contains(f.el))) continue;
+      const label = button.textContent.trim();
+      if (!/Keep|Defer|Approve|Deny|Request changes/.test(label)) continue;
+      const top = button.getBoundingClientRect().top;
+      let card = button.parentElement;
+      while (card && !found.some((f) => card.contains(f.el))) card = card.parentElement;
+      const title = found.find((f) => card && card.contains(f.el));
+      if (title && top < title.bottom - 0.5) buttonsAboveTitle.push(label);
+    }
+    const chip = [...main.querySelectorAll("h1 span")].find((s) => /standing/.test(s.textContent));
+    return JSON.stringify({
+      titles: found.map(({ el, ...rest }) => rest),
+      overflowX: main.scrollWidth - main.clientWidth,
+      // The innermost elements poking past the right edge, so a failure names
+      // them. A list's own wrapper is marked by its container type.
+      offenders: [...main.querySelectorAll("*")]
+        .filter(pastRight)
+        .filter((e) => ![...e.children].some(pastRight))
+        .slice(0, 4)
+        .map((e) => ({
+          inList: e.closest('[class*="container-type"]') !== null,
+          name: e.tagName.toLowerCase() + " " + JSON.stringify((e.textContent || "").slice(0, 40)),
+        })),
+      buttonsAboveTitle,
+      standingChipLines: chip ? chip.getClientRects().length : 0,
+    });
+  })()`;
+}
+
+async function measure(
+  cdpUrl: string,
+  base: string,
+  page: Page,
+  width: number,
+  shots: string | undefined
+): Promise<Measurement> {
+  const tab = await openTab({ cdpUrl, url: `${base}${page.path}`, newTabTimeoutMs: 10_000 });
+  try {
+    await setViewport(tab.ws, { width, height: width <= PHONE_MAX ? 844 : 900 });
+    const ready = await pollUntil(
+      tab.ws,
+      `String(document.querySelector("main")?.textContent?.includes(${JSON.stringify(
+        page.titles[0]
+      )}) ?? false)`,
+      (v) => v === "true",
+      CHECK_TIMEOUT_MS / 2
+    );
+    if (!ready) {
+      const seen = await evaluate(
+        tab.ws,
+        'location.href + " :: " + (document.body?.innerText ?? "").slice(0, 600)'
+      );
+      throw new Error(`${page.name} at ${width}px never showed its rows: ${seen}`);
+    }
+    if (page.expand) {
+      await evaluate(tab.ws, `String(document.querySelector('${page.expand}')?.click())`);
+    }
+    await sleep(500);
+    const result = JSON.parse(
+      await evaluate(tab.ws, measureExpression(page.titles))
+    ) as Measurement;
+    if (shots && SHOT_WIDTHS.includes(width)) {
+      const shot = await cdp(tab.ws, "Page.captureScreenshot", { format: "png" });
+      await Bun.write(
+        join(shots, `${page.name}-${width}.png`),
+        Buffer.from(shot.data ?? "", "base64")
+      );
+    }
+    return result;
+  } finally {
+    await tab.close();
+  }
+}
+
+function failuresFor(page: Page, width: number, m: Measurement): string[] {
+  const at = `${page.name} at ${width}px`;
+  const out: string[] = [];
+  if (m.titles.length < page.titles.length) {
+    out.push(`${at}: found ${m.titles.length} of ${page.titles.length} titles`);
+  }
+  const narrowest = Math.min(...m.titles.map((t) => t.width));
+  if (narrowest < MIN_TITLE_PX) out.push(`${at}: narrowest title ${narrowest}px`);
+  if (width <= PHONE_MAX && m.titles.some((t) => t.clipped)) out.push(`${at}: a title is clipped`);
+  if (width <= PHONE_MAX && m.buttonsAboveTitle.length > 0) {
+    out.push(`${at}: answer buttons beside or above the title: ${m.buttonsAboveTitle.join(", ")}`);
+  }
+  const stray = m.offenders.filter((o) => o.inList).map((o) => o.name);
+  if (stray.length > 0) out.push(`${at}: a list row runs off the page: ${stray.join(", ")}`);
+  if (m.standingChipLines > 1) out.push(`${at}: standing count breaks across lines`);
+  return out;
+}
+
+const chrome = await findChrome();
+if (!chrome) {
+  process.stdout.write("SKIP: no headless Chrome found (set CHROME_PATH)\n");
+  process.exit(0);
+}
+const dist = resolve(arg("--dist") ?? "src/cockpit/web/dist");
+if (!(await Bun.file(join(dist, "index.html")).exists())) {
+  process.stdout.write(`SKIP: no built bundle at ${dist} (run bunx vite build)\n`);
+  process.exit(0);
+}
+const shots = arg("--shots");
+const server = serve(dist);
+const browser = await launchChrome(chrome);
+const failures: string[] = [];
+try {
+  const base = `http://127.0.0.1:${server.port}`;
+  for (const page of PAGES) {
+    const results = await Promise.all(
+      WIDTHS.map((width) => measure(browser.cdpUrl, base, page, width, shots))
+    );
+    results.forEach((m, i) => {
+      const width = WIDTHS[i] as number;
+      const widths = m.titles.map((t) => t.width);
+      process.stdout.write(
+        `${page.name.padEnd(12)}${String(width).padStart(5)}px  title widths ${Math.min(
+          ...widths
+        )}-${Math.max(...widths)}px  max lines ${Math.max(...m.titles.map((t) => t.lines))}  ` +
+          `clipped ${m.titles.filter((t) => t.clipped).length}/${m.titles.length}\n`
+      );
+      failures.push(...failuresFor(page, width, m));
+      // Page headers and control bars are outside the lists this checks, so
+      // they are reported without failing the run.
+      const outside = m.offenders.filter((o) => !o.inList).map((o) => o.name);
+      if (m.overflowX > 1 && outside.length > 0) {
+        process.stdout.write(
+          `  note: page scrolls sideways by ${m.overflowX}px, outside the list: ${outside.join(", ")}\n`
+        );
+      }
+    });
+  }
+} finally {
+  await browser.stop();
+  await server.stop(true);
+}
+
+if (mutations.length > 0) failures.push(`the pages sent mutations: ${mutations.join(", ")}`);
+process.stdout.write(`non-GET requests: ${mutations.length}\n`);
+for (const failure of failures) process.stdout.write(`FAIL ${failure}\n`);
+process.stdout.write(failures.length === 0 ? "PASS\n" : `${failures.length} failure(s)\n`);
+process.exit(failures.length === 0 || process.argv.includes("--report-only") ? 0 : 1);

@@ -882,11 +882,11 @@ function SubagentRowItem({ entry, isLive }: { entry: SubagentEntry; isLive: bool
   return (
     <Link
       to={`/conversation/${encodeURIComponent(entry.conversationId)}`}
-      className="flex items-center gap-2 py-1 pl-8 border-b border-border/60 last:border-0 hover:bg-accent/40 transition-colors rounded-sm"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1 pl-8 [@container_(min-width:56rem)]:flex-nowrap border-b border-border/60 last:border-0 hover:bg-accent/40 transition-colors rounded-sm"
       aria-label={`Open subagent conversation ${entry.label}`}
     >
       <KindBadge kind="subagent-group" />
-      <span className="flex-1 min-w-0 flex items-center gap-1.5 text-sm truncate">
+      <span className="order-first flex min-w-0 basis-full items-center gap-1.5 text-sm [overflow-wrap:anywhere] [@container_(min-width:56rem)]:order-none [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:basis-0 [@container_(min-width:56rem)]:truncate">
         {entry.label}
         {isLive && <LiveDot />}
       </span>
@@ -986,8 +986,8 @@ function AgentRowItem({
 
       {/* Primary label: task title when available, branch/sessionId as fallback.
           The taskId secondary line gives the operator the canonical reference. */}
-      <div className="flex-1 min-w-0">
-        <span className="text-sm font-medium truncate flex items-center gap-1.5">
+      <div className="order-first min-w-0 basis-full [@container_(min-width:56rem)]:order-none [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:basis-0">
+        <span className="flex items-center gap-1.5 text-sm font-medium [overflow-wrap:anywhere] [@container_(min-width:56rem)]:truncate">
           {agent.taskTitle ?? agent.title}
           {isLive && <LiveDot />}
         </span>
@@ -1053,7 +1053,7 @@ function AgentRowItem({
           <Link
             to={path}
             className={cn(
-              "flex flex-1 min-w-0 items-center gap-3 py-1.5 hover:bg-accent/50 transition-colors rounded-sm"
+              "flex flex-1 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-1.5 [@container_(min-width:56rem)]:flex-nowrap hover:bg-accent/50 transition-colors rounded-sm"
             )}
             aria-label={`Open ${
               agent.kind === "dispatched-agent"
@@ -1069,7 +1069,7 @@ function AgentRowItem({
           <button
             type="button"
             onClick={() => setExpanded((prev) => !prev)}
-            className="flex flex-1 min-w-0 items-center gap-3 py-1.5 text-left hover:bg-accent/30 transition-colors rounded-sm"
+            className="flex flex-1 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-left [@container_(min-width:56rem)]:flex-nowrap hover:bg-accent/30 transition-colors rounded-sm"
           >
             {body}
           </button>
@@ -1110,7 +1110,7 @@ function AgentRowItem({
 
 function AgentsTableHeader() {
   return (
-    <div className="flex items-center gap-3 py-1 mb-0.5 border-b border-border">
+    <div className="hidden items-center gap-3 py-1 mb-0.5 border-b border-border [@container_(min-width:56rem)]:flex">
       <span className="text-eyebrow font-mono uppercase text-muted-foreground flex-shrink-0 w-20">
         Status
       </span>
@@ -1326,7 +1326,7 @@ function AgentsInner({
           </Button>
         </div>
       ) : (
-        <div>
+        <div className="[container-type:inline-size]">
           <AgentsTableHeader />
           {pageItems.map((agent) => (
             <AgentRowItem

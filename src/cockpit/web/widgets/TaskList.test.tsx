@@ -342,3 +342,41 @@ describe("selectionNeedsTerminal (mt#4774)", () => {
     expect(needsFetch.sort()).toEqual(["CLOSED", "DONE"]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Narrow lists (mt#5659) — widths are measured in a real browser by
+// scripts/measure-cockpit-narrow-titles.ts.
+// ---------------------------------------------------------------------------
+
+describe("TaskList rows on narrow lists (mt#5659)", () => {
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    cleanup();
+  });
+
+  test("one link per task carries the title and ids, and names the parent id", async () => {
+    stubTasks([
+      task({ id: "mt#100", status: "TODO", title: "Child work", parentId: "mt#90" }),
+      task({ id: "mt#101", status: "TODO", title: "Root work" }),
+    ]);
+    renderList();
+    await waitFor(() => expect(screen.getByText("Child work")).toBeDefined());
+
+    const child = screen.getByText("Child work").closest("a");
+    expect(child?.getAttribute("href")).toBe("/tasks/mt%23100");
+    expect(child?.textContent).toContain("mt#100");
+    expect(child?.textContent).toContain("parent mt#90");
+    expect(screen.getByText("Root work").closest("a")?.textContent).not.toContain("parent");
+  });
+
+  test("sorting stays reachable from the control bar, which the narrow list keeps", async () => {
+    stubTasks([task({ id: "mt#100", status: "TODO" })]);
+    renderList();
+    await waitFor(() => expect(screen.getByText("Task mt#100")).toBeDefined());
+
+    for (const name of [/^ID/, /^Title/, /^Status/, /^Kind/]) {
+      const sorters = screen.getAllByRole("button", { name });
+      expect(sorters.some((b) => b.getAttribute("aria-pressed") !== null)).toBe(true);
+    }
+  });
+});
