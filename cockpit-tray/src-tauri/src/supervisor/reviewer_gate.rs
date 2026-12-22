@@ -179,13 +179,34 @@ async fn wait_until_idle(
     poll: Duration,
     ceiling: Duration,
 ) -> GateOutcome {
-    let deadline = tokio::time::Instant::now() + ceiling;
+    wait_until_idle_with_clock(
+        client,
+        port,
+        health_path,
+        is_idle,
+        poll,
+        ceiling,
+        tokio::time::Instant::now,
+    )
+    .await
+}
+
+async fn wait_until_idle_with_clock(
+    client: &reqwest::Client,
+    port: u16,
+    health_path: &str,
+    is_idle: fn(&HealthProbe) -> bool,
+    poll: Duration,
+    ceiling: Duration,
+    mut now: impl FnMut() -> tokio::time::Instant,
+) -> GateOutcome {
+    let deadline = now() + ceiling;
     loop {
         let probe = probe_health(client, port, health_path).await;
         if is_idle(&probe) {
             return GateOutcome::Idle;
         }
-        if tokio::time::Instant::now() >= deadline {
+        if now() >= deadline {
             return GateOutcome::CeilingReached;
         }
         tokio::time::sleep(poll).await;
@@ -334,19 +355,38 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_gate_gives_up_at_the_ceiling() {
+    // Only the deadline clock is scripted. Each busy answer still comes from
+    // the HTTP fixture, independent of how long the OS takes to schedule it.
+    async fn busy_reviewer_at(elapsed_ms: &[u64]) -> (GateOutcome, Arc<AtomicUsize>) {
         let (port, served) = fake_reviewer(vec![1]);
         let client = reqwest::Client::new();
-        let outcome = wait_until_idle(
+        let start = tokio::time::Instant::now();
+        let mut times = elapsed_ms.iter();
+        let wait = wait_until_idle_with_clock(
             &client,
             port,
             REVIEWER_HEALTH_PATH,
             reviewer_is_idle,
             Duration::from_millis(10),
             Duration::from_millis(100),
-        )
-        .await;
+            || start + Duration::from_millis(*times.next().expect("polled past the deadline")),
+        );
+        let outcome = tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("reviewer polling did not finish");
+        (outcome, served)
+    }
+
+    #[tokio::test]
+    async fn a_slow_first_busy_probe_can_exhaust_the_ceiling() {
+        let (outcome, served) = busy_reviewer_at(&[0, 101]).await;
+        assert_eq!(outcome, GateOutcome::CeilingReached);
+        assert_eq!(served.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn the_gate_gives_up_at_the_ceiling() {
+        let (outcome, served) = busy_reviewer_at(&[0, 90, 100]).await;
         assert_eq!(outcome, GateOutcome::CeilingReached);
         assert!(
             served.load(Ordering::SeqCst) >= 2,
