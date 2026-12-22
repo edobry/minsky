@@ -85,6 +85,32 @@ function buildFetchMock(
 }
 
 // ---------------------------------------------------------------------------
+// Tests: API error messages
+// ---------------------------------------------------------------------------
+
+describe("NotionKnowledgeProvider API errors", () => {
+  const failingWith = (body: Record<string, unknown>) =>
+    new NotionKnowledgeProvider("root-id", "test-token", "test-source", {
+      fetch: async () =>
+        new Response(JSON.stringify(body), { status: 404, statusText: "Not Found" }),
+    }).fetchDocument("missing-page");
+
+  it("adds no detail separator when the error body names neither code nor message", async () => {
+    await expect(failingWith({})).rejects.toHaveProperty(
+      "message",
+      "Notion API error: 404 Not Found"
+    );
+  });
+
+  it("appends the code when the error body names one", async () => {
+    await expect(failingWith({ code: "object_not_found" })).rejects.toHaveProperty(
+      "message",
+      "Notion API error: 404 Not Found - code=object_not_found"
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Tests: fetchDocument
 // ---------------------------------------------------------------------------
 
