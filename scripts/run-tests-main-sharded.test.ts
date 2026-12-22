@@ -11,8 +11,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   aggregateShardResults,
   assertBinPackCompleteness,
+  attachShardReport,
   binPackFiles,
-  collectShardActualFiles,
   collectShardDurationsSec,
   detectShardScopeViolations,
   mergeDurationsIntoCache,
@@ -28,6 +28,13 @@ import {
   writeDurationCache,
   type ShardOutcome,
 } from "./run-tests-main-sharded";
+import { bunReportArgs, readBunRunReport, type BunRunReport } from "./run-tests-gated";
+
+/** The JUnit report a real shard with these counts would have written. */
+function reportOf(tests: number, fileCount: number, failures = 0): BunRunReport {
+  const files = Array.from({ length: fileCount }, (_, i) => `src/file-${i}.test.ts`);
+  return { tests, skipped: 0, failures, files };
+}
 
 // Shared `bun test` invocation args, reused across several real-subprocess
 // tests below.
@@ -297,6 +304,7 @@ describe("verifyShard", () => {
       stderr: "5 pass\n0 fail\n10 expect() calls\nRan 5 tests across 2 files. [12.00ms]\n",
       exitCode: 0,
       timedOut: false,
+      report: reportOf(5, 2),
     };
     const v = verifyShard(healthy);
     expect(v.passed).toBe(true);
@@ -313,6 +321,7 @@ describe("verifyShard", () => {
         "\x1b[32m 4 pass\x1b[0m\n\x1b[31m 1 fail\x1b[0m\n1 expect() calls\nRan 5 tests across 2 files.\n",
       exitCode: 1,
       timedOut: false,
+      report: reportOf(5, 2, 1),
     };
     const v = verifyShard(colored);
     expect(v.passed).toBe(false);
@@ -327,6 +336,7 @@ describe("verifyShard", () => {
       stderr: "", // real bun output never leaves stderr empty on a genuine run
       exitCode: 0,
       timedOut: false,
+      report: reportOf(999, 1),
     };
     const v = verifyShard(misleadingStdout);
     expect(v.passed).toBe(false);
@@ -353,6 +363,7 @@ describe("verifyShard", () => {
       stderr: "Ran 2 tests across 1 file. [1.00ms]\n",
       exitCode: 0,
       timedOut: false,
+      report: reportOf(2, 1),
     };
     const v = verifyShard(malformed);
     expect(v.passed).toBe(false);
@@ -366,6 +377,7 @@ describe("verifyShard", () => {
       stderr: "2 pass\n0 fail\n4 expect() calls\nRan 2 tests across 1 file. [2.00ms]\n",
       exitCode: 1,
       timedOut: false,
+      report: reportOf(2, 1),
     };
     const v = verifyShard(contradictory);
     expect(v.passed).toBe(false);
@@ -379,6 +391,7 @@ describe("verifyShard", () => {
       stderr: "1 pass\n0 fail\n2 expect() calls\nRan 1 tests across 1 file. [1.00ms]\n",
       exitCode: 0,
       timedOut: false,
+      report: reportOf(1, 1),
     };
     expect(verifyShard(single).passed).toBe(true);
   });
@@ -395,6 +408,7 @@ describe("verifyShard", () => {
         stderr: "1 pass\n0 fail\n1 expect() calls\nRan 1 test across 1 file. [1.00ms]\n",
         exitCode: 0,
         timedOut: false,
+        report: reportOf(1, 1),
       };
       expect(verifyShard(single).passed).toBe(true);
     }
@@ -408,6 +422,7 @@ describe("verifyShard", () => {
       stderr: "5 pass\n0 fail\nRan 5 tests across 2 files.\n",
       exitCode: 0,
       timedOut: true,
+      report: reportOf(5, 2),
     };
     const v = verifyShard(timedOut);
     expect(v.passed).toBe(false);
@@ -421,6 +436,7 @@ describe("verifyShard", () => {
       stderr: "6 pass\n0 fail\nRan 6 tests across 2 files.\n",
       exitCode: 0,
       timedOut: false,
+      report: reportOf(6, 2),
       scopeViolationFiles: [REAL_COLLISION_LONG_PATH],
     };
     const v = verifyShard(leaked);
@@ -435,9 +451,26 @@ describe("verifyShard", () => {
       stderr: "1 pass\n0 fail\nRan 1 tests across 1 file.\n",
       exitCode: 0,
       timedOut: false,
+      report: reportOf(1, 1),
       scopeViolationFiles: [],
+      missingFiles: [],
     };
     expect(verifyShard(clean).passed).toBe(true);
+  });
+
+  it("FAILS a shard whose own report omits a file it was assigned", () => {
+    const incomplete: ShardOutcome = {
+      label: "shard-incomplete",
+      stdout: "",
+      stderr: "1 pass\n0 fail\nRan 1 tests across 1 file.\n",
+      exitCode: 0,
+      timedOut: false,
+      report: reportOf(1, 1),
+      missingFiles: ["src/never-ran.test.ts"],
+    };
+    const v = verifyShard(incomplete);
+    expect(v.passed).toBe(false);
+    expect(v.reason).toContain("src/never-ran.test.ts");
   });
 });
 
@@ -453,6 +486,7 @@ describe("aggregateShardResults", () => {
     stderr: "5 pass\n0 fail\n10 expect() calls\nRan 5 tests across 2 files. [12.00ms]\n",
     exitCode: 0,
     timedOut: false,
+    report: reportOf(5, 2),
   };
   const healthyB: ShardOutcome = {
     label: "shard-b",
@@ -460,6 +494,7 @@ describe("aggregateShardResults", () => {
     stderr: "3 pass\n0 fail\n6 expect() calls\nRan 3 tests across 1 file. [8.00ms]\n",
     exitCode: 0,
     timedOut: false,
+    report: reportOf(3, 1),
   };
   const truncated: ShardOutcome = {
     label: "shard-c",
@@ -483,6 +518,25 @@ describe("aggregateShardResults", () => {
     expect(result.shardResults.find((r) => r.label === "shard-c")?.passed).toBe(false);
     expect(result.shardResults.find((r) => r.label === "shard-a")?.passed).toBe(true);
     expect(result.shardResults.find((r) => r.label === "shard-b")?.passed).toBe(true);
+  });
+
+  it("totals the shards' own counts when one shard's output opens with nested summaries (mt#5639)", () => {
+    // The shape of CI job 157392492823's shard 6, which was reported as 1 test and 0 failures.
+    const nested =
+      " 1 pass\n 0 fail\n 1 expect() calls\nRan 1 test across 1 file. [3.00ms]\n\n" +
+      " 17 pass\n 0 fail\n 49 expect() calls\nRan 17 tests across 1 file. [232.00ms]\n\n";
+    const withFailure: ShardOutcome = {
+      label: "shard-6",
+      stdout: "",
+      stderr: `${nested} 2585 pass\n 1 fail\n 14218 expect() calls\nRan 2586 tests across 170 files. [86.36s]\n`,
+      exitCode: 1,
+      timedOut: false,
+      report: reportOf(2586, 170, 1),
+    };
+    const result = aggregateShardResults([healthyA, withFailure, healthyB]);
+    expect(result.passed).toBe(false);
+    expect(result.summaryLine).toBe("Ran 2594 tests across 173 files.");
+    expect(result.failLine).toBe("1 fail");
   });
 
   it("synthesized summaryLine matches .github/workflows/ci.yml's exact grep pattern", () => {
@@ -537,7 +591,10 @@ describe("runShardsConcurrently", () => {
       },
     ]);
     expect(outcomes).toHaveLength(2);
-    const result = aggregateShardResults(outcomes);
+    // Neither stand-in process is a `bun test` run, so supply the healthy one's report here.
+    const result = aggregateShardResults(
+      outcomes.map((o) => (o.label === "shard-healthy" ? { ...o, report: reportOf(2, 1) } : o))
+    );
     expect(result.passed).toBe(false);
     expect(result.shardResults.find((r) => r.label === "shard-truncated")?.passed).toBe(false);
     expect(result.shardResults.find((r) => r.label === "shard-healthy")?.passed).toBe(true);
@@ -583,7 +640,8 @@ describe("runShardsConcurrently", () => {
       60_000
     );
     expect(outcomes[0]?.timedOut).toBe(false);
-    expect(aggregateShardResults(outcomes).passed).toBe(true);
+    const reported = outcomes.map((o) => ({ ...o, report: reportOf(1, 1) }));
+    expect(aggregateShardResults(reported).passed).toBe(true);
   });
 });
 
@@ -646,8 +704,26 @@ describe("duration cache", () => {
     const totals = collectShardDurationsSec([xmlPath, missingPath]);
     expect(totals.get("x.test.ts")).toBeCloseTo(0.000012, 6);
   });
+});
 
-  it("collectShardActualFiles returns the unique file set from a real bun JUnit fragment", () => {
+describe("attachShardReport", () => {
+  let dir: string;
+  const outcome: ShardOutcome = {
+    label: "shard-1",
+    stdout: "",
+    stderr: "",
+    exitCode: 0,
+    timedOut: false,
+  };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "run-tests-main-sharded-report-test-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("records the leaked and the missing files a real bun JUnit report shows", () => {
     const xmlPath = join(dir, "shard-1.xml");
     writeFileSync(
       xmlPath,
@@ -661,21 +737,20 @@ describe("duration cache", () => {
   </testsuite>
 </testsuites>`
     );
-    expect(collectShardActualFiles(xmlPath)).toEqual(["a.test.ts", "b.test.ts"]);
+    const attached = attachShardReport(outcome, ["a.test.ts", "c.test.ts"], xmlPath);
+    expect(attached.report?.files).toEqual(["a.test.ts", "b.test.ts"]);
+    expect(attached.scopeViolationFiles).toEqual(["b.test.ts"]);
+    expect(attached.missingFiles).toEqual(["c.test.ts"]);
   });
 
-  it("collectShardActualFiles returns undefined for a missing file (best-effort, never throws)", () => {
-    expect(collectShardActualFiles(join(dir, "does-not-exist.xml"))).toBeUndefined();
-  });
-
-  it("collectShardActualFiles never throws on non-XML content (parseTestcases tolerates it, yielding [])", () => {
-    const xmlPath = join(dir, "corrupt.xml");
-    writeFileSync(xmlPath, "not xml at all {{{");
-    // parseTestcases's regex simply finds no <testcase> matches in
-    // non-matching content -- it returns [] rather than throwing, so this
-    // is the safe (not `undefined`) outcome; asserting the actual behavior
-    // rather than a stronger claim.
-    expect(collectShardActualFiles(xmlPath)).toEqual([]);
+  it("leaves the outcome without a report when the file is missing or is not a report", () => {
+    const corrupt = join(dir, "corrupt.xml");
+    writeFileSync(corrupt, "not xml at all {{{");
+    for (const path of [join(dir, "does-not-exist.xml"), corrupt]) {
+      const attached = attachShardReport(outcome, ["a.test.ts"], path);
+      expect(attached.report).toBeUndefined();
+      expect(verifyShard(attached).passed).toBe(false);
+    }
   });
 });
 
@@ -709,7 +784,7 @@ describe("cross-shard file-targeting: the real src/composition/container.test.ts
         ],
         30_000
       );
-      const actualFiles = collectShardActualFiles(junitPath);
+      const actualFiles = readBunRunReport(junitPath)?.files;
       expect(actualFiles).toBeDefined();
       // The sibling leaked in, proving the collision is real against this
       // repo's actual files (not a synthetic fixture).
@@ -744,7 +819,7 @@ describe("cross-shard file-targeting: the real src/composition/container.test.ts
         ],
         30_000
       );
-      const actualFiles = collectShardActualFiles(junitPath);
+      const actualFiles = readBunRunReport(junitPath)?.files;
       expect(actualFiles).toEqual([REAL_COLLISION_SHORT_PATH]);
       const violations = detectShardScopeViolations([REAL_COLLISION_SHORT_PATH], actualFiles ?? []);
       expect(violations).toEqual([]);
@@ -762,6 +837,9 @@ describe("cross-shard file-targeting: the real src/composition/container.test.ts
 
 describe("fault-injection acceptance test: truncated shard vs a REAL suite file", () => {
   it("fails the aggregate even though a real, healthy test file ran successfully in a sibling shard", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-tests-main-sharded-fault-test-"));
+    const realFile = "scripts/run-tests-sharded-prototype.test.ts";
+    const reportPath = join(dir, "real-shard.xml");
     const outcomes = await runShardsConcurrently(
       [
         {
@@ -770,7 +848,8 @@ describe("fault-injection acceptance test: truncated shard vs a REAL suite file"
             "bun",
             "test",
             ...BUN_TEST_PRELOAD_ARGS,
-            "scripts/run-tests-sharded-prototype.test.ts",
+            ...bunReportArgs(reportPath),
+            `./${realFile}`,
           ],
         },
         {
@@ -784,7 +863,12 @@ describe("fault-injection acceptance test: truncated shard vs a REAL suite file"
       ],
       60_000
     );
-    const result = aggregateShardResults(outcomes);
+    const result = aggregateShardResults(
+      outcomes.map((o) =>
+        o.label === "real-shard" ? attachShardReport(o, [realFile], reportPath) : o
+      )
+    );
+    rmSync(dir, { recursive: true, force: true });
     expect(result.passed).toBe(false);
 
     const real = result.shardResults.find((r) => r.label === "real-shard");
