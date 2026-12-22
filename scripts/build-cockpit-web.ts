@@ -17,8 +17,7 @@ const ROOT = join(import.meta.dir, "..");
 /** Where a Cockpit that runs from the checkout looks for its page. */
 export const PAGE_FOLDER = "src/cockpit/web/dist";
 
-const vite = (root: string, args: string[]) =>
-  run(root, [join(root, "node_modules/.bin/vite"), "build", ...args]);
+const vite = (root: string, args: string[]) => run(root, ["bun", "run", "vite", "build", ...args]);
 
 export function buildPage(root: string, outDir: string): void {
   vite(root, ["--outDir", outDir, "--emptyOutDir"]);

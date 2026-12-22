@@ -23,9 +23,10 @@ export function buildNativeAssets(
   timeout: number
 ): void {
   // Straight into the assets: the checkout's own page folder also keeps scripts of earlier builds.
+  // With vite itself, because the image build has only a few files of `scripts/`.
   const page = resolve(assetRoot, "cockpit-web");
   const cockpit = Bun.spawnSync(
-    [bunPath, "run", "cockpit:build", "--outDir", page, "--emptyOutDir"],
+    [bunPath, "run", "vite", "build", "--outDir", page, "--emptyOutDir"],
     { cwd: repoRoot, timeout, stdout: "inherit", stderr: "inherit" }
   );
   if (cockpit.exitCode !== 0) throw new Error("Cockpit frontend build failed");

@@ -12,6 +12,7 @@
 import { spawn } from "child_process";
 import { openSync, writeFileSync } from "node:fs";
 import {
+  BUILD_LIMIT_MS,
   isBuilding,
   lastBuildLog,
   lastBuildPath,
@@ -79,8 +80,11 @@ if (import.meta.main) {
           cwd: ROOT,
           stdout: "inherit",
           stderr: "inherit",
+          timeout: BUILD_LIMIT_MS,
         });
-        return result.success ? null : `see ${lastBuildLog(ROOT)}`;
+        if (result.success) return null;
+        const reason = result.exitedDueToTimeout ? "it took too long; " : "";
+        return `${reason}see ${lastBuildLog(ROOT)}`;
       },
     });
   } else {

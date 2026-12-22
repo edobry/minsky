@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  BUILD_LIMIT_MS,
   lastBuildPath,
   lastBuildProblem,
   readLastBuild,
@@ -22,7 +23,7 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 const leave = (last: LastBuild) => writeFileSync(lastBuildPath(root), JSON.stringify(last));
-const BUILD = { commit: "0123456789abcdef", startedAt: "2026-12-22T19:44:00.000Z" };
+const BUILD = { commit: "0123456789abcdef", startedAt: new Date().toISOString() };
 
 /** Runs the loop on a checkout that `during` can move while a build runs. */
 function runLoop(during: (move: (commit: string) => void) => string | null) {
@@ -58,6 +59,13 @@ test("starts nothing while another process builds", () => {
   expect(readLastBuild(root)?.pid).toBe(process.ppid);
 });
 
+test("takes over from a build that is long over its limit, whoever has its process id now", () => {
+  const startedAt = new Date(Date.now() - 2 * BUILD_LIMIT_MS).toISOString();
+  leave({ ...BUILD, startedAt, pid: process.ppid });
+  expect(lastBuildProblem(root)).toContain("was stopped");
+  expect(runLoop(() => null)).toEqual(["first"]);
+});
+
 test("takes over from a process that was stopped", () => {
   leave({ ...BUILD, pid: Bun.spawnSync(["true"]).pid });
   expect(runLoop(() => null)).toEqual(["first"]);
@@ -72,7 +80,7 @@ describe("what it says about the last build", () => {
   test("a stopped one", () => {
     leave({ ...BUILD, pid: 1 });
     expect(lastBuildProblem(root, () => "dead")).toBe(
-      "the build of 012345678, started 2026-12-22T19:44:00.000Z, was stopped before it was done"
+      `the build of 012345678, started ${BUILD.startedAt}, was stopped before it was done`
     );
   });
 
