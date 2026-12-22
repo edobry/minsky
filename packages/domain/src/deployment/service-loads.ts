@@ -96,6 +96,10 @@ export const COMPUTED_LOADS: Readonly<Record<string, ComputedLoad>> = {
     places: 1,
     why: "imports one encoding of an npm package, which only an install changes",
   },
+  "packages/domain/src/compile/loaded-definitions.ts": {
+    places: 2,
+    why: "only clears the list of modules already loaded, so that a compile reads them again",
+  },
   "packages/domain/src/compile/targets/agent-target.ts": { places: 1, why: NOT_OWN_CODE },
   "packages/domain/src/compile/targets/claude-skills.ts": { places: 1, why: NOT_OWN_CODE },
   "packages/domain/src/compile/targets/cursor-rules-ts.ts": { places: 1, why: NOT_OWN_CODE },

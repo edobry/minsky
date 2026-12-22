@@ -424,7 +424,7 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
     instance is unreachable at that point, its `CRASHED` record is returned.
   - Over MCP it never polls and answers at once. The MCP daemon hosts the
     call, and the daemon is itself a self-restarting local service: its
-    restart waits for the calls in flight and cuts them off after 30 seconds.
+    restart waits for the calls in flight, up to their own time limits.
     A poll for the daemon's own restart would hold that restart back and then
     be cut off with it. A poll for another service could be cut off by the
     daemon's own restart for the same merge. So the caller checks again after
