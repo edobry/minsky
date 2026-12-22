@@ -10,13 +10,32 @@ import "reflect-metadata";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 
 import * as os from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterAll, mock } from "bun:test";
-import { machineSettings } from "../src/utils/test-utils/machine-settings";
+import { dotenvVariables, machineSettings } from "../src/utils/test-utils/machine-settings";
 import { mockLogger } from "../src/utils/test-utils/mock-logger";
 import { TEST_LOGGER_SILENCED_FLAG } from "@minsky/shared/logger";
 import { enableSynchronousStdout } from "@minsky/shared/stdout-sync";
 import { installClockShift } from "./clock-shift";
+
+// Bun loads `.env` before any preload runs, so its values are already here (mt#5865). They are taken
+// out before anything below reads a variable. Both the checkout and the working folder count: a
+// script at the top of the checkout may start a run in `services/reviewer` and pass its values on.
+//
+// A variable that the caller sets AND the file defines goes too, because nothing tells the two
+// apart. The names are printed for that case. Never print a value here.
+const checkout = join(import.meta.dir, "..");
+// eslint-disable-next-line custom/no-real-fs-in-tests -- the real working folder is the point
+const runFolders = [...new Set([checkout, process.cwd()])];
+const fromDotenv = [...new Set(runFolders.flatMap(dotenvVariables))].filter(
+  (name) => name in process.env
+);
+for (const name of fromDotenv) delete process.env[name];
+if (fromDotenv.length > 0) {
+  process.stdout.write(
+    `🔒 Not used in tests, because .env defines them: ${fromDotenv.join(", ")}\n`
+  );
+}
 
 // Wall-clock offset (mt#4726). Installed FIRST in this file's body, before any other setup runs,
 // so nothing here captures an unshifted `Date.now`. Inert unless MINSKY_TEST_CLOCK_SHIFT_DAYS is
@@ -74,9 +93,10 @@ process.env.XDG_STATE_HOME ||= isolatedRoot;
 // Unlike the state folder, a home or config folder set by the caller is always replaced, because
 // the caller's value normally IS the real one.
 //
-// Not covered: two untracked files inside the checkout, `.minsky/config.local.yaml` and `.env`.
-// Minsky reads both from its working folder, so tests that build a configuration in a checkout with
-// such a file still see it. Processes from `isolatedMinsky` do not, because they run elsewhere.
+// Two untracked files in the checkout can configure Minsky as well, `.minsky/config.local.yaml` and
+// `.env`. The variables from `.env` are gone already, see above. What follows keeps Minsky from
+// reading either file again, here or in a process that a test starts. A test that writes such a
+// file into a folder of its own still gets it read.
 //
 // `src/utils/test-utils/isolated-environment.test.ts` fails if any part of this stops working.
 for (const name of machineSettings(process.env)) delete process.env[name];
@@ -86,9 +106,13 @@ const isolatedConfigHome = join(isolatedHome, ".config");
 mkdirSync(isolatedConfigHome, { recursive: true });
 process.env.HOME = isolatedHome;
 process.env.XDG_CONFIG_HOME = isolatedConfigHome;
-// Bun loads `.env` from the working folder by itself, so a child started in the checkout would read
-// back what was removed above.
-process.env.BUN_OPTIONS = `${process.env.BUN_OPTIONS ?? ""} --no-env-file`.trim();
+const withoutLocalFiles = {
+  // Read by Minsky: see packages/domain/src/configuration/sources/local-files.ts.
+  MINSKY_TEST_IGNORE_LOCAL_FILES_IN: runFolders.join(delimiter),
+  // Read by Bun, which would load `.env` again in every child that starts in the checkout.
+  BUN_OPTIONS: `${process.env.BUN_OPTIONS ?? ""} --no-env-file`.trim(),
+};
+Object.assign(process.env, withoutLocalFiles);
 
 // Two parts of Bun keep using the environment that this process was STARTED with, whatever happens
 // to `process.env` later:
@@ -106,9 +130,11 @@ const startEnvironment = { ...process.env };
 type SpawnOptions = Record<string, unknown>;
 type AnySpawn = (command: unknown, options?: SpawnOptions) => unknown;
 const withStartEnvironment = (start: AnySpawn): AnySpawn => {
+  // An environment that a test builds itself keeps the two files out as well, unless it sets these
+  // variables too. `node:child_process` is included: Bun runs it on top of these two functions.
   const complete = (options?: SpawnOptions): SpawnOptions => ({
     ...options,
-    env: options?.env ?? startEnvironment,
+    env: options?.env ? { ...withoutLocalFiles, ...options.env } : startEnvironment,
   });
   // `Bun.spawn(["ls"], options)` or `Bun.spawn({ cmd: ["ls"], ...options })`
   return (command, options) =>
@@ -228,8 +254,8 @@ if (runsTests) {
     ];
     // Without this, output that is still waiting is lost when the process ends.
     enableSynchronousStdout();
-    const checkout = join(import.meta.dir, "..", "/");
-    process.stderr.write(`\n${report.filter(Boolean).join("\n").replaceAll(checkout, "")}\n`);
+    const text = report.filter(Boolean).join("\n").replaceAll(join(checkout, "/"), "");
+    process.stderr.write(`\n${text}\n`);
     return exit(status);
   };
 }

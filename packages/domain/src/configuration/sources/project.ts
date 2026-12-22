@@ -11,6 +11,7 @@ import type { PartialConfiguration } from "../schemas";
 import { log } from "@minsky/shared/logger";
 import { deepMergeConfigs } from "../deep-merge";
 import { loadConfigFile, validateConfigFile } from "./config-file-format";
+import { findLocalFile } from "./local-files";
 import { getLoggableErrorSummary } from "../../errors/index";
 
 /**
@@ -52,10 +53,10 @@ export function loadProjectConfiguration(workingDir?: string): Partial<PartialCo
 
   // Try the canonical .minsky/ pair first (base + local overlay)
   const basePath = join(projectRoot, PROJECT_CONFIG_BASE);
-  const localPath = join(projectRoot, PROJECT_CONFIG_LOCAL);
+  const localPath = findLocalFile(projectRoot, PROJECT_CONFIG_LOCAL);
 
   const baseConfig = existsSync(basePath) ? loadConfigFile(basePath) : null;
-  const localConfig = existsSync(localPath) ? loadConfigFile(localPath) : null;
+  const localConfig = localPath ? loadConfigFile(localPath) : null;
 
   if (baseConfig || localConfig) {
     const base = (baseConfig || {}) as Record<string, unknown>;
@@ -159,7 +160,9 @@ export function getProjectConfiguration(workingDir?: string): {
     searchedPaths.push(basePath, localPath);
 
     const baseConfig = existsSync(basePath) ? loadConfigFile(basePath) : null;
-    const localConfig = existsSync(localPath) ? loadConfigFile(localPath) : null;
+    const localConfig = findLocalFile(projectRoot, PROJECT_CONFIG_LOCAL)
+      ? loadConfigFile(localPath)
+      : null;
 
     if (baseConfig || localConfig) {
       config = deepMergeConfigs(
