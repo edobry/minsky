@@ -11,6 +11,7 @@ import {
   loadBootstrapSnapshot,
 } from "../../packages/domain/src/persistence/postgres-bootstrap";
 import { embeddedAssetRoot } from "@minsky/shared/native-distribution";
+import { migrationAssetDigest } from "@minsky/shared/native-asset-digest";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
 
 const PROBE_TIMEOUT_MS = 60_000;
@@ -250,6 +251,23 @@ export async function verifyNativeDatabase(
   }
   console.log("Postgres reference snapshot: SQL and metadata present");
 
+  // Database-independent proof that the executable carries the migration payload:
+  // its own embedded bytes must match the reference bytes, and an executable built
+  // without the payload must fail the same probe.
+  const expectedDigest = migrationAssetDigest(migrationDir);
+  const embedded = runNativeProbe([exe, "__native-asset-digest"], env, cwd);
+  if (embedded.exitCode !== 0 || embedded.stdout.trim() !== expectedDigest) {
+    throw new Error(
+      `native executable's embedded migration payload does not match the source: ${embedded.stderr.trim() || embedded.stdout.trim()}`
+    );
+  }
+  const withoutPayload = incomplete ?? compileWithoutAssets(cwd, env);
+  const missingPayload = runNativeProbe([withoutPayload, "__native-asset-digest"], env, cwd);
+  if (missingPayload.exitCode === 0) {
+    throw new Error("an executable without the migration payload produced a digest");
+  }
+  console.log("Native embedded migration payload: digest matches the source bytes");
+
   if (databaseUrl) {
     const migrationArgs = [exe, "persistence", "migrate", "--dry-run"];
     const migrationEnv = {
@@ -272,11 +290,7 @@ export async function verifyNativeDatabase(
     }
     console.log(`Native Postgres migration dry-run: ${sqlCount} SQL files from the executable`);
 
-    const missing = runNativeProbe(
-      [incomplete ?? compileWithoutAssets(cwd, env), ...migrationArgs.slice(1)],
-      migrationEnv,
-      cwd
-    );
+    const missing = runNativeProbe([withoutPayload, ...migrationArgs.slice(1)], migrationEnv, cwd);
     if (
       missing.exitCode === 0 ||
       !(missing.stdout + missing.stderr).includes("Native Minsky runtime asset missing")
