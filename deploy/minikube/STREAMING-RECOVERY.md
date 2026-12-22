@@ -47,3 +47,13 @@ This is a synthetic round trip, with no durable archive, key escrow, monitoring,
 admission control or authority to migrate. On refusal keep the original.
 After a crash or forced timeout inspect private minsky-verify-\* directories
 and confirm ownership and server exit before removing only this run's copy.
+
+## Observed space
+
+In a disposable Mac rehearsal, 2,097,152 generated rows occupied 16 GiB
+before indexes. The streaming round trip started with 463.76 GiB free, reached
+a sampled minimum of 432.82 GiB and finished with 465.29 GiB free. The observed
+drop was 30.94 GiB across one-second samples. Other processes also affected
+free space, so this is neither a precise peak nor a safe reservation. Allow
+room for both copies, WAL and replay growth independently. The command took
+117.45 seconds and reported 133,644,288 bytes maximum resident memory.

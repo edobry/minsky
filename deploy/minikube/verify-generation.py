@@ -15,7 +15,16 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from supervise import SEGMENT, Challenge, check, lsn, private, reaped, segment_names
+from supervise import (
+    SEGMENT,
+    Challenge,
+    bounded_inventory,
+    check,
+    lsn,
+    private,
+    reaped,
+    segment_names,
+)
 
 CHUNK = 1024**2
 
@@ -33,16 +42,16 @@ def seal(src, pin, key, archive, stream, deadline):
     sample = Challenge("", pin["system"], 1, "", lsn(pin["end"]))
     wal = src / "wal"
     private(wal, True)
-    selected = segment_names(wal, pin["start"], sample, stream=stream)
+    selected = segment_names(wal, pin["start"], sample, stream=stream, deadline=deadline)
     entries = []
     files = []
     size = 0
     for item in [
-        *sorted((src / "base").rglob("*")),
+        *bounded_inventory(src / "base", 10000 - len(selected), deadline),
         *(wal / name for name in selected),
     ]:
         name = item.relative_to(src).as_posix()
-        check(len(entries) < 10000)
+        check(time.monotonic() < deadline and len(entries) < 10000)
         if item.is_dir():
             private(item, True)
             entries.append([name, None])

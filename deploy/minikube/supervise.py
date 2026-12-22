@@ -224,12 +224,35 @@ def verify_base(base, env, system, timeline):
     return span
 
 
-def segment_names(wal, start, sample, *, stream=False):
+def bounded_inventory(root, limit, deadline, clock=time.monotonic):
+    pending = [root]
     names = []
-    for item in wal.iterdir():
-        check(len(names) < wal_inventory_limit(stream))
-        private(item)
-        names.append(item.name)
+    while pending:
+        check(clock() < deadline)
+        directory = pending.pop()
+        private(directory, True)
+        # scandir yields lazily even when a single directory is very wide.
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                check(len(names) < limit and clock() < deadline)
+                item = directory / entry.name
+                names.append(item)
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(item)
+                else:
+                    private(item)
+    check(clock() < deadline)
+    return sorted(names)
+
+
+def segment_names(wal, start, sample, *, stream=False, deadline=None):
+    names = []
+    with os.scandir(wal) as entries:
+        for entry in entries:
+            check(deadline is None or time.monotonic() < deadline)
+            check(len(names) < wal_inventory_limit(stream))
+            private(wal / entry.name)
+            names.append(entry.name)
     return chain(lsn(start), sample, names, stream=stream)
 
 

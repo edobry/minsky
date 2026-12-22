@@ -181,3 +181,23 @@ with ownership(d/'owner') as alive:
                 chain(start, sample, invalid, stream=True)
         with self.assertRaises(ValueError):
             chain(start - 6 * SEGMENT, sample, names, stream=True)
+
+    def test_inventory_bounds_even_a_single_wide_directory_before_sorting(self):
+        import tempfile
+        from pathlib import Path
+
+        from supervise import bounded_inventory
+
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            for entry in ("c", "b", "a"):
+                (root / entry).touch(mode=0o600)
+            with self.assertRaises(ValueError):
+                bounded_inventory(root, 2, 10, lambda: 9)
+            self.assertEqual(
+                bounded_inventory(root, 3, 10, lambda: 9),
+                [root / entry for entry in ("a", "b", "c")],
+            )
+            ticks = iter([9, 9, 10])
+            with self.assertRaises(ValueError):
+                bounded_inventory(root, 3, 10, lambda: next(ticks))
