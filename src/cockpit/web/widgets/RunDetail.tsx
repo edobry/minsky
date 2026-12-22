@@ -656,7 +656,9 @@ export function RunDetail({
   return (
     // `flex-1` on the film tab only (mt#5888): the film takes whatever the
     // chrome leaves of the page, so this root has to take the page's height.
-    <div className={cn("flex flex-col gap-4", tab === "film" && "flex-1")}>
+    // `min-h-0` is what `Layout.test.tsx`'s column sweep asks of a `flex-1`
+    // column; the film's own `min-h` is still the floor.
+    <div className={cn("flex flex-col gap-4", tab === "film" && "min-h-0 flex-1")}>
       {/* The pinned run-detail chrome (mt#3344). `sticky top-0` resolves
           against Layout's `<main>` scroller — nothing between here and it
           clips overflow or establishes a containing block. The negative
@@ -840,8 +842,9 @@ export function RunDetail({
         The height is whatever is left of the page below the chrome (mt#5888), not
         the viewport minus a fixed number: the chrome's height changes with the
         window width and with the waiting-question notice. `ConversationPage`
-        gives this tab's wrapper `min-h-full` and the root above takes it. The
-        inner box is absolute so that the film's own content (a long ribbon)
+        gives this tab's wrapper `min-h-full` and the root above takes it, so
+        every element from `<main>` down to here has to keep passing its height
+        on. The inner box is absolute so that the film's own content (a long ribbon)
         cannot stretch the page; only the `min-h` floor can, on a window too
         short to hold it, and then the page scrolls.
 
