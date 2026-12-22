@@ -1,105 +1,113 @@
-/**
- * Merge Simulation
- *
- * Provides merge simulation functionality extracted from ConflictDetectionService
- * for better maintainability and focused responsibility.
- */
-import { execAsync, safeShellQuote } from "@minsky/shared/exec";
-import { access } from "fs/promises";
+import { mkdtemp, rmdir } from "fs/promises";
+import { tmpdir } from "os";
 import { join } from "path";
+import { classifyExecFailure, execAsync, safeShellQuote } from "@minsky/shared/exec";
 import { log } from "@minsky/shared/logger";
-import type { ConflictFile } from "./conflict-detection-types";
+import { getErrorMessage } from "../errors/index";
 import { analyzeConflictFiles } from "./conflict-analysis-operations";
+import type { ConflictFile } from "./conflict-detection-types";
 
+interface MergeSimulationOptions {
+  analyzeConflictFiles?: typeof analyzeConflictFiles;
+  tempRoot?: string;
+  exec?: typeof execAsync;
+}
+
+// These overrides take precedence over git -C. Even a detached worktree
+// can write conflict stages into a caller's explicitly selected index.
+const WORKTREE_OVERRIDES = ["GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_DIR", "GIT_COMMON_DIR"];
+
+// Resolve both inputs in the caller. In particular, HEAD in the disposable
+// worktree will refer to the target even when the caller is detached.
+async function resolveCommit(repo: string, ref: string, exec: typeof execAsync): Promise<string> {
+  const revision = safeShellQuote(`${ref}^{commit}`);
+  const { stdout } = await exec(`${repo} rev-parse --verify --end-of-options ${revision}`);
+  return stdout.trim();
+}
+
+async function removeSimulation(
+  repo: string,
+  path: string,
+  added: boolean,
+  exec: typeof execAsync
+): Promise<void> {
+  if (!added) {
+    // Git may have failed before registering the worktree, or removed it
+    // itself. A late failure (e.g. post-checkout) can leave it populated.
+    try {
+      await rmdir(path);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return;
+      if (code !== "ENOTEMPTY") throw error;
+    }
+  }
+
+  // A simulated merge deliberately leaves a dirty index, including on success.
+  // Only remove the unique directory allocated for this invocation.
+  await exec(`${repo} worktree remove --force ${safeShellQuote(path)}`);
+}
+
+/**
+ * Predict conflicts without switching branches or writing the caller's index.
+ * Even if cleanup fails, the simulation has no branch that a later push can publish.
+ */
 export async function simulateMergeImpl(
   repoPath: string,
   sourceBranch: string,
-  targetBranch: string
+  targetBranch: string,
+  {
+    analyzeConflictFiles: analyze = analyzeConflictFiles,
+    tempRoot = tmpdir(),
+    exec = execAsync,
+  }: MergeSimulationOptions = {}
 ): Promise<ConflictFile[]> {
   log.debug("Simulating merge", { repoPath, sourceBranch, targetBranch });
 
-  // mt#1829: repoPath is operator-controlled (CLI input / session path),
-  // sourceBranch and targetBranch are PR/operator-controlled. All git
-  // -C interpolations below use safeShellQuote per the mt#1742 pattern.
-  const qRepoPath = safeShellQuote(repoPath);
-  const qSourceBranch = safeShellQuote(sourceBranch);
-  const qTargetBranch = safeShellQuote(targetBranch);
+  const override = WORKTREE_OVERRIDES.find((key) => process.env[key] !== undefined);
+  if (override) {
+    throw new Error(`Cannot isolate merge simulation while ${override} is set`);
+  }
+
+  const repo = `git -C ${safeShellQuote(repoPath)}`;
+  const source = await resolveCommit(repo, sourceBranch, exec);
+  const target = await resolveCommit(repo, targetBranch, exec);
+  const path = await mkdtemp(join(tempRoot, "minsky-merge-"));
+  const worktree = safeShellQuote(path);
+  let added = false;
+  let result: { conflicts: ConflictFile[] } | { error: unknown };
 
   try {
-    // Capture the caller's current HEAD so we can restore it in finally.
-    // `rev-parse --abbrev-ref HEAD` returns the branch name when on a branch,
-    // or the literal string "HEAD" when in detached-HEAD state.
-    let originalCheckout: string;
-    const abbrevRef = (
-      await execAsync(`git -C ${qRepoPath} rev-parse --abbrev-ref HEAD`)
-    ).stdout.trim();
-    if (abbrevRef === "HEAD") {
-      // Detached HEAD — capture the SHA so we can restore the exact commit.
-      originalCheckout = (await execAsync(`git -C ${qRepoPath} rev-parse HEAD`)).stdout.trim();
-    } else {
-      originalCheckout = abbrevRef;
-    }
-
-    // Create a temporary branch for simulation. Internally generated
-    // (timestamp-based) but quote consistently.
-    const tempBranch = `conflict-simulation-${Date.now()}`;
-    const qTempBranch = safeShellQuote(tempBranch);
-
+    await exec(`${repo} worktree add --detach ${worktree} ${safeShellQuote(target)}`);
+    added = true;
     try {
-      // Create temp branch from target
-      await execAsync(`git -C ${qRepoPath} checkout -b ${qTempBranch} ${qTargetBranch}`);
-
-      // Attempt merge
-      try {
-        await execAsync(`git -C ${qRepoPath} merge --no-commit --no-ff ${qSourceBranch}`);
-
-        // If merge succeeds, reset and return no conflicts
-        await execAsync(`git -C ${qRepoPath} reset --hard HEAD`);
-        return [];
-      } catch (mergeError) {
-        // Merge failed, analyze conflicts
-        const conflictFiles = await analyzeConflictFiles(repoPath);
-
-        // Only abort merge if there's actually a merge in progress
-        // --no-commit flag means merge might not have started a transaction.
-        // mt#1829: use fs.access() programmatically instead of
-        // `execAsync("test -f ${repoPath}/.git/MERGE_HEAD")` so shell
-        // metacharacters in repoPath cannot escape the test command.
-        let mergeHeadExists = true;
-        try {
-          await access(join(repoPath, ".git", "MERGE_HEAD"));
-        } catch {
-          mergeHeadExists = false;
-        }
-        if (mergeHeadExists) {
-          // If MERGE_HEAD exists, we can safely abort
-          await execAsync(`git -C ${qRepoPath} merge --abort`);
-        } else {
-          // No MERGE_HEAD means no merge transaction to abort, just reset
-          await execAsync(`git -C ${qRepoPath} reset --hard HEAD`);
-        }
-
-        return conflictFiles;
-      }
-    } finally {
-      // Clean up temporary branch and restore the caller's original HEAD.
-      try {
-        await execAsync(`git -C ${qRepoPath} checkout ${safeShellQuote(originalCheckout)}`);
-        await execAsync(`git -C ${qRepoPath} branch -D ${qTempBranch}`);
-      } catch (cleanupError) {
-        log.warn("Failed to clean up temporary branch", {
-          tempBranch,
-          cleanupError,
-        });
-      }
+      await exec(`git -C ${worktree} merge --no-commit --no-ff ${safeShellQuote(source)}`);
+      result = { conflicts: [] };
+    } catch (error) {
+      // Git reports unresolved conflicts with exit 1. An execution error
+      // (e.g. a timeout) must not be mistaken for a clean prediction.
+      const failure = classifyExecFailure(error);
+      if (failure.kind !== "exit" || failure.exitCode !== 1) throw error;
+      result = { conflicts: await analyze(path) };
     }
   } catch (error) {
-    log.error("Error simulating merge", {
-      error,
-      repoPath,
-      sourceBranch,
-      targetBranch,
-    });
-    throw error;
+    result = { error };
   }
+
+  try {
+    await removeSimulation(repo, path, added, exec);
+  } catch (cleanupError) {
+    const message = `Failed to remove detached merge worktree ${path}: ${getErrorMessage(cleanupError)}`;
+    if ("error" in result) {
+      throw new AggregateError(
+        [result.error, cleanupError],
+        `${getErrorMessage(result.error)}. ${message}`,
+        { cause: result.error }
+      );
+    }
+    throw new Error(message, { cause: cleanupError });
+  }
+  if ("error" in result) throw result.error;
+  return result.conflicts;
 }
