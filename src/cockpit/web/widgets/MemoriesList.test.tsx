@@ -224,6 +224,26 @@ describe("MemoriesList — sort requests the server (mt#4762 AT2)", () => {
   });
 });
 
+describe("MemoriesList — rows while a re-sort is pending (mt#4762, mt#5937)", () => {
+  test("the current rows stay on screen", async () => {
+    const { container } = renderList({ records: [baseRecord({ shortId: "mem#4200" })] });
+    await waitFor(() => expect(container.textContent).toContain("mem#4200"));
+
+    let asked = false;
+    global.fetch = mock(async () => {
+      asked = true;
+      return new Promise<Response>(() => {});
+    }) as unknown as typeof fetch;
+    const header = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.startsWith("Accesses")
+    );
+    fireEvent.click(header as Element);
+
+    await waitFor(() => expect(asked).toBe(true));
+    expect(container.textContent).toContain("mem#4200");
+  });
+});
+
 describe("MemoriesList — tag provenance demotion (mt#4762 AT4)", () => {
   test("the provenance tag never occupies a visible slot, even when a semantic tag would otherwise be hidden", async () => {
     // 4 semantic tags + 2 provenance tags, 3 visible slots: even though ONE
@@ -500,8 +520,7 @@ describe("MemoriesList — keys and clicks on the controls inside a row (mt#5924
     });
   }
 
-  // A click made from the keyboard carries a click count of 0; a mouse click or
-  // a tap carries 1 or more.
+  // Click count: 0 from the keyboard, 1 from a mouse or a tap.
   for (const [source, detail] of [
     ["from Enter", 0],
     ["from a mouse or a tap", 1],

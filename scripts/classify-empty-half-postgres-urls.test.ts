@@ -13,11 +13,17 @@
 import { describe, test, expect } from "bun:test";
 import {
   classifySecret,
+  cleanStored,
+  cleanText,
   decideOutcome,
+  describeFailure,
+  readOptions,
   scanText,
+  splitIntoPortions,
   tallyDistinct,
   entropy,
   caseMix,
+  whyRefused,
   type SessionMatch,
   type Verdict,
 } from "./classify-empty-half-postgres-urls";
@@ -283,6 +289,182 @@ describe("decideOutcome", () => {
 
   test("clean requires BOTH zero real-shaped and zero undecidable", () => {
     expect(decideOutcome(0, 0)).toBe("clean");
+  });
+
+  test("a place that was not read is not clean either", () => {
+    expect(decideOutcome(0, 0, 1)).toBe("inconclusive");
+  });
+});
+
+const MARKER = "[REDACTED:postgres-url-credentials:postgres…]";
+const REAL_ADDRESS = `postgresql://minsky:${REAL_SHAPED}@127.0.0.1:55432`;
+
+/**
+ * What `scrubText` wrote before mt#5981 for a second address that followed the first
+ * without a space or a path between them. Chats stored then still hold this text.
+ */
+const EARLIER_LEFTOVER = `${MARKER}//minsky:${REAL_SHAPED}@127.0.0.1:55432`;
+
+// mt#5945: what the script counts, it must also be able to clean.
+describe("cleanText", () => {
+  test("replaces the address and keeps its path and the words around it", () => {
+    expect(cleanText(`before ${REAL_ADDRESS}/minsky after`)).toBe(`before ${MARKER}/minsky after`);
+  });
+
+  test("leaves nothing to count in any form that is counted", () => {
+    for (const text of [
+      `postgresql://:${REAL_SHAPED}@prod-db-7f2a.internal/db`,
+      `postgresql://${REAL_SHAPED}:@prod-db-7f2a.internal/db`,
+      // No host: `scrubText` does not match these.
+      `postgresql://:${REAL_SHAPED}@`,
+      `postgresql://minsky:${REAL_SHAPED}@/minsky`,
+      `"postgresql://minsky:${REAL_SHAPED}@"`,
+      "postgresql://postgres:postgres@127.0.0.1:5432/dev",
+      `${REAL_ADDRESS}/a?from=${REAL_ADDRESS}`,
+      `${REAL_ADDRESS},${REAL_ADDRESS}`,
+      `postgresql://:${REAL_ADDRESS}@db`,
+    ]) {
+      expect(scanText(text).length).toBeGreaterThan(0);
+      const clean = cleanText(text);
+      expect(scanText(clean)).toEqual([]);
+      expect(clean).not.toContain(REAL_SHAPED);
+    }
+  });
+
+  test("writes the marker that new chat lines get", () => {
+    const text = `see ${REAL_ADDRESS}/minsky now`;
+    expect(cleanText(text)).toBe(scrubText(text).text);
+  });
+
+  test("keeps the path, unless it may hold a part of the password", () => {
+    expect(cleanText(`postgresql://minsky:${REAL_SHAPED}@db/a?b=c`)).toBe(`${MARKER}/a?b=c`);
+    expect(cleanText(`postgresql://minsky:first@x/${REAL_SHAPED}@db/a`)).toBe(MARKER);
+  });
+
+  test("counts and cleans what the scrubber leaves of a second address", () => {
+    // Compact JSON in a tool result, stored the way new chat lines are.
+    const inner = JSON.stringify({ a: "postgresql://u:first@db-a", b: REAL_ADDRESS });
+    expect(scrubText(inner).text).not.toContain(REAL_SHAPED);
+    const text = `{"a":"${EARLIER_LEFTOVER}"}`;
+    expect(scanText(text).map((match) => match.verdict)).toEqual(["real-shaped"]);
+    expect(cleanText(text)).not.toContain(REAL_SHAPED);
+    expect(scanText(cleanText(text))).toEqual([]);
+  });
+
+  test("counts and judges every address of a list by itself", () => {
+    const example = "postgresql://postgres:postgres@db.example.com:5432";
+    const list = [example, REAL_ADDRESS, example, REAL_ADDRESS].join(",");
+    const verdicts = (text: string) => scanText(text).map((match) => match.verdict);
+    expect(verdicts(list)).toEqual(["synthetic", "real-shaped", "synthetic", "real-shaped"]);
+    expect(scrubText(list).text).not.toContain(REAL_SHAPED);
+    // The earlier scrubber took the first and the third, and left the other two.
+    const text = [EARLIER_LEFTOVER, EARLIER_LEFTOVER].join(",");
+    expect(verdicts(text)).toEqual(["real-shaped", "real-shaped"]);
+    for (const dirty of [list, text]) {
+      expect(verdicts(cleanText(dirty))).toEqual([]);
+      expect(cleanText(dirty)).not.toContain(REAL_SHAPED);
+    }
+  });
+
+  test("does not touch text without an address", () => {
+    const text = `postgres at postgresql://localhost:5432/dev, mail a@b.example, ${REAL_SHAPED}`;
+    expect(cleanText(text)).toBe(text);
+  });
+});
+
+describe("cleanStored with JSON", () => {
+  /** The spacing that Postgres prints: a space after the colon and the comma. */
+  const stored = (json: string) => cleanStored(json, "json");
+
+  test("an address at the end of a string does not take the closing quote with it", () => {
+    const { matches, clean } = stored(`{"a": "${REAL_ADDRESS}", "b": "kept"}`);
+    expect(matches).toHaveLength(1);
+    expect(JSON.parse(clean)).toEqual({ a: MARKER, b: "kept" });
+  });
+
+  test("copies everything that is not an address as it is", () => {
+    const rest = String.raw`"n": 12345678901234567890.10, "s": "a \"b\" \\", "u": "\u00e9\n"`;
+    expect(stored(`{${rest}, "a": "${REAL_ADDRESS}", ${rest}}`).clean).toBe(
+      `{${rest}, "a": "${MARKER}", ${rest}}`
+    );
+    expect(stored(`{${rest}}`)).toEqual({ matches: [], clean: `{${rest}}` });
+  });
+
+  test("reads through quotes and backslashes in front of an address", () => {
+    const value = { a: `\\"${REAL_ADDRESS}\\`, b: JSON.stringify({ url: REAL_ADDRESS }) };
+    const { matches, clean } = stored(JSON.stringify(value));
+    expect(matches).toHaveLength(2);
+    expect(JSON.parse(clean).a).toBe(`\\"${MARKER}\\`);
+    expect(scanText(clean)).toEqual([]);
+  });
+
+  test("two addresses used as keys stay two keys", () => {
+    const { clean } = stored(`{"${REAL_ADDRESS}/a": 1, "${REAL_ADDRESS}/a?": 2, "${MARKER}": 3}`);
+    expect(Object.values(JSON.parse(clean))).toEqual([1, 2, 3]);
+    expect(clean).not.toContain(REAL_SHAPED);
+  });
+});
+
+describe("splitIntoPortions", () => {
+  const split = (...bytes: number[]) =>
+    splitIntoPortions(
+      bytes.map((size, i) => ({ key: [i], bytes: size })),
+      10
+    ).map((portion) => portion.flat());
+
+  test("fills a portion up to the limit, and not beyond it", () => {
+    expect(split(4, 6, 1, 9, 1)).toEqual([[0, 1], [2, 3], [4]]);
+  });
+
+  test("a row above the limit is read alone", () => {
+    expect(split(3, 50, 3, 3)).toEqual([[0], [1], [2, 3]]);
+  });
+
+  test("no rows, no portion", () => {
+    expect(split()).toEqual([]);
+  });
+});
+
+describe("--execute on a live database", () => {
+  const TARGET = "127.0.0.1:55432/minsky";
+  const LIVE = "its server is not marked as a throwaway";
+
+  test("needs a second flag that names exactly this database", () => {
+    expect(whyRefused(LIVE, TARGET, undefined)).toContain(LIVE);
+    for (const other of ["", "minsky", "127.0.0.1:55432", "127.0.0.1:55433/minsky"]) {
+      expect(whyRefused(LIVE, TARGET, other)).not.toBeNull();
+    }
+    expect(whyRefused(LIVE, TARGET, TARGET)).toBeNull();
+  });
+
+  test("a throwaway needs no name, but a wrong name still stops the run", () => {
+    expect(whyRefused(null, TARGET, undefined)).toBeNull();
+    expect(whyRefused(null, TARGET, "127.0.0.1:1/other")).not.toBeNull();
+  });
+});
+
+describe("readOptions", () => {
+  test("changes nothing unless told to", () => {
+    expect(readOptions([]).execute).toBe(false);
+  });
+
+  test("rejects a mistyped flag, a missing value and a date that is none", () => {
+    for (const argv of [["--excute"], ["execute"], ["--live-database"], ["--exclude-after", "x"]]) {
+      expect(() => readOptions(argv)).toThrow();
+    }
+  });
+});
+
+describe("describeFailure", () => {
+  test("names the kind and the code, never the message", () => {
+    const error = Object.assign(new Error(`invalid input: ${REAL_ADDRESS}`), { code: "22P02" });
+    expect(describeFailure(error)).toBe("Error 22P02");
+  });
+
+  test("leaves out a name or code that is more than a plain word", () => {
+    expect(describeFailure({ name: REAL_ADDRESS, code: REAL_ADDRESS })).toBe("unknown error");
+    expect(describeFailure(undefined)).toBe("unknown error");
+    expect(describeFailure(REAL_ADDRESS)).toBe("unknown error");
   });
 });
 

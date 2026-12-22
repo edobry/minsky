@@ -20,7 +20,7 @@ literal command after approving it.
    referenced Ask server-side via `minsky tools asks list` (`.minsky/hooks/ask-verification.ts`):
    the ask must exist among recent responded/closed asks, have kind `authorization.approve`,
    `response.responder === "operator"` (agent/policy/timeout responders refused — the
-   self-respond vector), and an approving response value (`{ approved: true }`-shaped;
+   self-respond vector; see [What `operator` proves](#what-operator-on-an-answer-proves)), and an approving response value (`{ approved: true }`-shaped;
    conservative default is NOT approving — the inbox `{ message }` payload does not qualify,
    so approval flows through the cockpit's approve control).
 3. **Allow** — the grant is consumed (one-shot, BEFORE the decision is emitted), a
@@ -63,16 +63,30 @@ the other matchers for Minsky tools: a server name does not prove that the serve
 Source in `.minsky/hooks/`; compiled to
 `.claude/hooks/` via `minsky compile --target claude-hooks`.
 
-## Residual risk (tracked)
+## What `operator` on an answer proves
 
-Responder attribution on ask responses is caller-supplied on every surface today (cockpit
-resolve body, MCP `asks_respond` param) — the bridge's verification defeats accidental and
-naive fabrication (random uuid, unresponded ask, non-approval value, agent-attributed
-response) but not a deliberately forged `responder: "operator"` response. Authenticated,
-server-ascribed responder attribution is not implemented yet; once it exists, the bridge's check
-becomes trustworthy with no bridge-side change. Until then every grant issuance, allow, and
-the underlying ask row remain fully audited (store file + `hook.fired` event + permission
-reason), so a forged approval is detectable after the fact even though not preventable.
+Minsky decides the name on an answer; the caller cannot. An answer over MCP is stored under the
+agent's own id, also when it asks for `operator`. So an agent cannot approve its own request by
+mistake, or by passing on what the operator said in chat. Each answer also stores which way it came
+in (`response.answeredVia`):
+
+| `answeredVia`       | How it came in                                                  | Name on it                                               |
+| ------------------- | --------------------------------------------------------------- | -------------------------------------------------------- |
+| `cockpit-local`     | The Cockpit, let in by the daemon's token                       | `operator`                                               |
+| `cockpit-remote`    | The Cockpit, let in by the owner's Tailscale sign-in or passkey | `operator`                                               |
+| `client-dialog`     | A question that the agent's client showed to its user           | `operator`                                               |
+| `cli`               | `minsky asks respond`                                           | The agent in a Claude Code or Codex shell, or `operator` |
+| `principal-channel` | The phone chat channel                                          | `principal-channel`                                      |
+| `mcp`               | A Minsky tool call                                              | The agent                                                |
+
+**What it does not prove.** Every program on the operator's machine runs with the operator's rights.
+One that sets out to cheat can still answer as `operator`: through the local Cockpit, by imitating
+the headers of the remote one on its local port, or from a shell without the agent's variables.
+`answeredVia` is therefore a record of the path and no proof of the person. A proof would need
+something only the operator can do for each answer, such as a passkey; that is not built.
+
+Every grant, every allow and the ask itself are recorded (store file, `hook.fired` event, permission
+reason), so a forged approval can be found afterwards.
 
 ## Cross-references
 

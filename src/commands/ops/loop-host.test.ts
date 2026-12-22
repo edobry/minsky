@@ -137,7 +137,11 @@ describe("resolveLoopSettings", () => {
   };
 
   test("with no variable set, only the locally declared loops are on, in dry-run", () => {
-    expect(LOCAL_DEFAULT_ENABLED_PREFIXES).toEqual(["ADOPTION_SWEEPER", LIFECYCLE_PREFIX]);
+    expect(LOCAL_DEFAULT_ENABLED_PREFIXES).toEqual([
+      "ADOPTION_SWEEPER",
+      LIFECYCLE_PREFIX,
+      "TABLE_WRITES",
+    ]);
     expect(resolveLoopSettings(lifecycle, {})).toEqual({
       enabled: true,
       intervalMs: FIFTEEN_MINUTES_MS,
@@ -1327,6 +1331,17 @@ describe("exclusive file store", () => {
 });
 
 describe("required package lifecycle state", () => {
+  test("where Ops runs one job only, every other default job is switched off", async () => {
+    const chartFile = `${import.meta.dir}/../../../deploy/minikube/chart.ts`;
+    const chart = await Bun.file(chartFile).text();
+    const instructions = await Bun.file(`${import.meta.dir}/README.md`).text();
+    for (const prefix of LOCAL_DEFAULT_ENABLED_PREFIXES) {
+      if (prefix === LIFECYCLE_PREFIX) continue;
+      expect(chart).toContain(`${prefix}_ENABLED: "false"`);
+      expect(instructions).toContain(`${prefix}_ENABLED=false`);
+    }
+  });
+
   const path = "/state/ops/loops.json";
   const start = new Date(START_MS).toISOString();
   const record = { lastStartedAt: start, startedByPid: 1, lastRunAt: start, lastErrorAt: null };

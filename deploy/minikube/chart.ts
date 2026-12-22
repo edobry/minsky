@@ -1,6 +1,7 @@
 import { ApiObject, App, Chart } from "cdk8s";
 import { guardedCommand, type Database } from "./preflight";
 import { parseInputs, type Inputs } from "./inputs";
+import { reviewerEnvironment } from "./reviewer-settings";
 
 type Workload = keyof Inputs["images"];
 const account = "lab";
@@ -105,17 +106,16 @@ function application(app: "reviewer" | "ops", target?: Database) {
     ADOPTION_SWEEPER_ENABLED: "false",
   };
   const reviewer = app === "reviewer";
+  // reviewer-settings.ts says for every setting of the Reviewer what the pod does about it.
+  const own = reviewerEnvironment();
   const settings = reviewer
     ? {
         PORT: String(reviewerPort),
         XDG_CONFIG_HOME: state,
-        REVIEWER_PROVIDER: "openai",
-        REVIEWER_OPENAI_AUTH: "subscription",
-        REVIEWER_ROUTE_BY_AUTHOR: "false",
-        SWEEPER_ENABLED: "false",
-        MERGE_STATE_SWEEPER_ENABLED: "false",
-        PR_WATCH_ENABLED: "false",
+        ...own.values,
         REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+        // Below the pod's grace period. A higher value lets longer reviews finish before a stop.
+        REVIEWER_STOP_LIMIT_SECONDS: "280",
         ...(target ? { REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true" } : {}),
       }
     : {
@@ -125,6 +125,7 @@ function application(app: "reviewer" | "ops", target?: Database) {
         TOIL_MINER_ENABLED: "false",
         REMAINDER_EXPIRY_ENABLED: "false",
         REMAINDER_EXPIRY_EXECUTE: "false",
+        TABLE_WRITES_ENABLED: "false",
         PACKAGE_LIFECYCLE_ENABLED: "true",
         PACKAGE_LIFECYCLE_EXECUTE: "false",
         PACKAGE_LIFECYCLE_INTERVAL_MS: String(cadenceMs),
@@ -149,12 +150,7 @@ function application(app: "reviewer" | "ops", target?: Database) {
     ...(reviewer ? { ports: [{ containerPort: reviewerPort }] } : {}),
     env: [
       ...Object.entries({ ...common, ...settings }).map(([name, value]) => ({ name, value })),
-      secret(app, postgresUrl),
-      ...(reviewer
-        ? ["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"].map((key) =>
-            secret(app, `MINSKY_REVIEWER_${key}`)
-          )
-        : []),
+      ...(reviewer ? own.secrets : [postgresUrl]).map((name) => secret(app, name)),
     ],
     startupProbe: { ...health(app), periodSeconds: 5, failureThreshold: 30 },
     readinessProbe: reviewer

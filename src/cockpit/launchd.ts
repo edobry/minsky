@@ -8,6 +8,7 @@
 import fs from "fs";
 import path from "path";
 import { execSync } from "child_process";
+import { renderLaunchJob } from "@minsky/shared/launch-job";
 
 export const LAUNCHD_LABEL = "com.minsky.cockpit";
 export const DEFAULT_DAEMON_PORT = 3737;
@@ -74,8 +75,6 @@ export function generatePlist(options: PlistOptions): string {
     String(port),
   ];
 
-  const argsXml = programArgs.map((arg) => `    <string>${escapeXml(arg)}</string>`).join("\n");
-
   // Environment variables — inherit PATH so bun/node are findable,
   // and pass through HOME for config resolution.
   const envEntries: Record<string, string> = {
@@ -89,59 +88,18 @@ export function generatePlist(options: PlistOptions): string {
     envEntries["SUPABASE_ANON_KEY"] = process.env["SUPABASE_ANON_KEY"];
   }
 
-  const envXml = Object.entries(envEntries)
-    .map(([k, v]) => `      <key>${escapeXml(k)}</key>\n      <string>${escapeXml(v)}</string>`)
-    .join("\n");
-
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>${LAUNCHD_LABEL}</string>
-
-  <key>ProgramArguments</key>
-  <array>
-${argsXml}
-  </array>
-
-  <key>EnvironmentVariables</key>
-  <dict>
-${envXml}
-  </dict>
-
-  <key>RunAtLoad</key>
-  <true/>
-
-  <key>KeepAlive</key>
-  <dict>
-    <key>SuccessfulExit</key>
-    <false/>
-  </dict>
-
-  <key>StandardOutPath</key>
-  <string>${escapeXml(stdoutLog)}</string>
-
-  <key>StandardErrorPath</key>
-  <string>${escapeXml(stderrLog)}</string>
-
-  <key>WorkingDirectory</key>
-  <string>${escapeXml(options.repoPath)}</string>
-
-  <key>ThrottleInterval</key>
-  <integer>60</integer>
-</dict>
-</plist>
-`;
-}
-
-function escapeXml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
+  return renderLaunchJob({
+    label: LAUNCHD_LABEL,
+    programArguments: programArgs,
+    processType: "Interactive",
+    environment: envEntries,
+    runAtLoad: true,
+    keepAlive: "on-failure",
+    standardOutPath: stdoutLog,
+    standardErrorPath: stderrLog,
+    workingDirectory: options.repoPath,
+    throttleIntervalSeconds: 60,
+  });
 }
 
 /**

@@ -18,6 +18,7 @@ import { OPS_LOOP_DEFINITIONS } from "./start-command";
 
 const LIFECYCLE = "package-lifecycle";
 const REMAINDER = "remainder-expiry";
+const TABLE_WRITES = "table-writes";
 const CONFIG = "/cfg/config.yaml";
 
 function job(name: string): OpsJob {
@@ -234,16 +235,18 @@ describe("a local setting in the loop host", () => {
 
     for (const definition of OPS_LOOP_DEFINITIONS) await host.attempt(definition.name);
 
-    expect(scheduled).toEqual([`ops ${REMAINDER}`, `ops ${LIFECYCLE}`]);
+    expect(scheduled).toEqual([`ops ${REMAINDER}`, `ops ${LIFECYCLE}`, `ops ${TABLE_WRITES}`]);
     expect(told).toEqual([
       [REMAINDER, true],
       [LIFECYCLE, false],
+      [TABLE_WRITES, false],
     ]);
     expect(host.health().map((loop) => [loop.mode, loop.source])).toEqual([
       ["off", "local"],
       ["off", "default"],
       ["live", "local"],
       ["dry-run", "local"],
+      ["dry-run", "default"],
     ]);
   });
 });

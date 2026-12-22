@@ -68,7 +68,7 @@ The offline renderer cannot attest to enforcement.
 
 - Each app may query kube-system kube-dns on port 53 for its exact names and use
   the chosen DB name and TCP port. Reviewer alone has HTTPS to auth.openai.com,
-  api.openai.com and api.github.com with matching server names. No wildcard, generic
+  api.openai.com, api.github.com and api.telegram.org with matching server names. No wildcard, generic
   private range or internet-wide allow. Confirm these are sufficient for the integrated
   versions. Unlisted redirects and destinations must fail. Keep `ndots: 1` for both apps
   and enrollment. In the isolated rehearsal Bun tried search suffixes first at the
@@ -93,10 +93,39 @@ in a manifest, argument, log, trace or PR. Use the exact host and port supplied 
 the renderer, a database path, encoded user and password and only `?sslmode=verify-full`.
 An omitted port means 5432. The startup check validates the URL shape before launching.
 
-| Secret       | Required keys                                                                                                                                         |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ops-env      | MINSKY_PERSISTENCE_POSTGRES_URL                                                                                                                       |
-| reviewer-env | MINSKY_PERSISTENCE_POSTGRES_URL, MINSKY_REVIEWER_APP_ID, MINSKY_REVIEWER_INSTALLATION_ID, MINSKY_REVIEWER_PRIVATE_KEY, MINSKY_REVIEWER_WEBHOOK_SECRET |
+| Secret       | Required keys                                                                                                                                                                                                         |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ops-env      | MINSKY_PERSISTENCE_POSTGRES_URL                                                                                                                                                                                       |
+| reviewer-env | MINSKY_PERSISTENCE_POSTGRES_URL, MINSKY_REVIEWER_APP_ID, MINSKY_REVIEWER_INSTALLATION_ID, MINSKY_REVIEWER_PRIVATE_KEY, MINSKY_REVIEWER_WEBHOOK_SECRET, REVIEWER_RETRIGGER_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID |
+
+REVIEWER_RETRIGGER_TOKEN is `mcp.auth.token` of the Minsky configuration, the value
+`reviewer.retrigger` sends. The two Telegram values are the ones the native Reviewer
+reads from the Pulumi stack. A pod with a missing key does not start.
+
+### Settings the Reviewer has on the Mac
+
+`reviewer-settings.ts` names every setting and background job of the Reviewer and what
+the pod does about each: a value, a key of the Secret, or the reason it is not set. Its
+test fails when the Reviewer gets a setting or a job that the file does not name.
+
+The native Reviewer reads `services/reviewer/.env.local`, which is not in the
+repository. Compare it before each move. This prints names and never values, and ends
+with an error while a difference has no reason:
+
+```bash
+bun deploy/minikube/reviewer-settings.ts services/reviewer/.env.local
+```
+
+What differs from the native Reviewer on purpose:
+
+- Reviews by Claude are off. A pull request waits while the ChatGPT plan is used up.
+- The pod records a merge but leaves the session workspace and its record alone, because
+  the folder is on the Mac. `session_pr_merge` on the Mac removes both. After a merge
+  made another way they stay until someone deletes the session.
+- The pod does not restart itself onto new code. It needs a new image.
+
+The jobs read and write more than the Reviewer's own tables: sessions, tasks, asks,
+memories, PR watches and system events. The Reviewer's database login needs these rights.
 
 Both claims require local SQLite locking, a writable /state mount, UID/GID 10001 and
 no other writer. Verify claim UIDs and perform a separate contention check. Recreate,

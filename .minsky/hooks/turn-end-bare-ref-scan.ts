@@ -338,8 +338,8 @@ export async function run(
   // short id — the pre-mt#3914 behavior, and the direction ADR-024's
   // "fail to Rung-1, never silent-skip" invariant requires.
   //
-  // mt#5919: not in a Claude app chat. The display path writes minsky:// links,
-  // which the app refuses, so a ref it would rewrite is still not clickable.
+  // mt#5919: not in a Claude app chat. The display path writes web links there
+  // (mt#5964) but does not reach every message, so this check still asks.
   const claudeApp = isClaudeAppChat(deps.env);
   const scan = scanMessage(text, {
     shortIdMap: claudeApp ? undefined : deps.readShortIdMap(),
