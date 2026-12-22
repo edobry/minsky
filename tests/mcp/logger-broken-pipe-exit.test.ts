@@ -58,11 +58,12 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { spawn, spawnSync, type ChildProcess } from "child_process";
+import { spawnSync, type ChildProcess } from "child_process";
 import { closeSync, constants, mkdtempSync, openSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { readProcessMemory } from "@minsky/shared/process-memory";
+import { isolatedMinsky } from "../../src/utils/test-utils/isolated-environment";
 
 /**
  * Covers `bun` booting the CLI up to its first stdout write, on a cold or
@@ -94,6 +95,7 @@ const RUNAWAY_ABORT_BYTES = 1_500 * 1024 * 1024;
 /** Readiness attempts before giving up, for the port race. Matches mt#2764's. */
 const READY_ATTEMPTS = 3;
 
+const minsky = isolatedMinsky();
 const spawned: ChildProcess[] = [];
 const tempDirs: string[] = [];
 
@@ -209,22 +211,9 @@ function spawnServer(options: { readerlessStdout?: boolean } = {}): ChildProcess
   tempDirs.push(runDir);
   const stdoutFd = options.readerlessStdout ? openReaderlessStdout(runDir) : undefined;
 
-  const child = spawn(
-    "bun",
-    [
-      "src/cli.ts",
-      "mcp",
-      "start",
-      "--http",
-      "--port",
-      String(findFreePort()),
-      "--host",
-      "127.0.0.1",
-    ],
-    {
-      stdio: ["pipe", stdoutFd ?? "pipe", "pipe"],
-      env: { ...process.env, DATABASE_URL: "", MINSKY_STATE_DIR: runDir },
-    }
+  const child = minsky.start(
+    ["mcp", "start", "--http", "--port", String(findFreePort()), "--host", "127.0.0.1"],
+    { stdio: ["pipe", stdoutFd ?? "pipe", "pipe"], env: { MINSKY_STATE_DIR: runDir } }
   );
   if (stdoutFd !== undefined) closeSync(stdoutFd);
   spawned.push(child);

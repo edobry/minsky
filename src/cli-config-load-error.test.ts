@@ -10,10 +10,12 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- spawn-based CLI test requires a real config file on disk; mock-fs would not be visible to the subprocess */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { spawnSync } from "child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { isolatedMinsky } from "./utils/test-utils/isolated-environment";
+
+const minsky = isolatedMinsky();
 
 describe("CLI config-load error rendering (mt#1801)", () => {
   let tmpHome: string;
@@ -27,17 +29,8 @@ describe("CLI config-load error rendering (mt#1801)", () => {
     rmSync(tmpHome, { recursive: true, force: true });
   });
 
-  function runCli(args: string[]): { stdout: string; stderr: string; status: number } {
-    const result = spawnSync("bun", ["run", "src/cli.ts", ...args], {
-      env: { ...process.env, XDG_CONFIG_HOME: tmpHome },
-      encoding: "utf8",
-      timeout: 15000,
-    });
-    return {
-      stdout: result.stdout ?? "",
-      stderr: result.stderr ?? "",
-      status: result.status ?? -1,
-    };
+  function runCli(args: string[], env: Record<string, string> = {}) {
+    return minsky.run(args, { env: { XDG_CONFIG_HOME: tmpHome, ...env } });
   }
 
   test("unknown top-level key: warns but does not crash (mt#2161)", () => {
@@ -76,17 +69,11 @@ describe("CLI config-load error rendering (mt#1801)", () => {
       "version: 1\nbackendConfig: {}\nrogueKey: value\n"
     );
 
-    const result = spawnSync("bun", ["run", "src/cli.ts", "config", "get", "version"], {
-      env: {
-        ...process.env,
-        XDG_CONFIG_HOME: tmpHome,
-        MINSKY_LOG_MODE: "STRUCTURED",
-        LOGLEVEL: "debug",
-      },
-      encoding: "utf8",
-      timeout: 15000,
+    const result = runCli(["config", "get", "version"], {
+      MINSKY_LOG_MODE: "STRUCTURED",
+      LOGLEVEL: "debug",
     });
-    const combined = (result.stdout ?? "") + (result.stderr ?? "");
+    const combined = result.stdout + result.stderr;
 
     // mt#2161: warn-and-continue, not crash
     expect(result.status).toBe(0);

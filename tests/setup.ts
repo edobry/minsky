@@ -7,11 +7,12 @@ import "reflect-metadata";
  */
 
 // eslint-disable-next-line custom/no-real-fs-in-tests -- this is the test PRELOAD, not a test: it must create a REAL writable temp dir so any code path that writes Minsky state during tests lands somewhere harmless (a fake path would make fail-open writers degrade and change behavior under test)
-import { mkdtempSync, rmSync } from "node:fs";
-// eslint-disable-next-line custom/no-real-fs-in-tests -- see above; mkdtempSync guarantees per-run uniqueness, no race
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+
+import * as os from "node:os";
 import { join } from "node:path";
 import { afterAll, mock } from "bun:test";
+import { machineSettings } from "../src/utils/test-utils/machine-settings";
 import { mockLogger } from "../src/utils/test-utils/mock-logger";
 import { TEST_LOGGER_SILENCED_FLAG } from "@minsky/shared/logger";
 import { installClockShift } from "./clock-shift";
@@ -57,21 +58,70 @@ if (clockShift.active) {
 // restore their own for path-specific cases, and that must keep working.
 // ONE temp root serves both, so a run has one directory to remove rather than
 // two (PR #2883 R1). They do not collide: the inline family writes directly
-// under the root, and `getMinskyStateDir()` appends `minsky` to it. The root is
-// created lazily — if the invoker already set both, none is made at all.
-let isolatedStateRoot: string | undefined;
-const stateRoot = (): string =>
-  (isolatedStateRoot ??= mkdtempSync(join(tmpdir(), "minsky-test-state-")));
+// under the root, and `getMinskyStateDir()` appends `minsky` to it.
+// eslint-disable-next-line custom/no-real-fs-in-tests -- see the imports
+const isolatedRoot = mkdtempSync(join(os.tmpdir(), "minsky-test-state-"));
 
-if (!process.env.MINSKY_STATE_DIR) {
-  process.env.MINSKY_STATE_DIR = stateRoot();
-}
-if (!process.env.XDG_STATE_HOME) {
-  process.env.XDG_STATE_HOME = stateRoot();
-}
+process.env.MINSKY_STATE_DIR ||= isolatedRoot;
+process.env.XDG_STATE_HOME ||= isolatedRoot;
 
-// Remove that root when the run ends (mt#5853). Only a root made above is ever removed: a nested
-// `bun test`, or a run whose caller set both variables, inherits its folder and leaves it alone.
+// Isolation from this machine's settings (mt#5857). A test, or a Minsky process it started, used to
+// find the real `~/.config/minsky/config.yaml`, connect to the database named there and start the
+// server's background work on it. So a run gets an empty home, and loses the variables that would
+// lead to a configuration, a database, transcripts or a provider key.
+//
+// Unlike the state folder, a home or config folder set by the caller is always replaced, because
+// the caller's value normally IS the real one.
+//
+// Not covered: two untracked files inside the checkout, `.minsky/config.local.yaml` and `.env`.
+// Minsky reads both from its working folder, so tests that build a configuration in a checkout with
+// such a file still see it. Processes from `isolatedMinsky` do not, because they run elsewhere.
+//
+// `src/utils/test-utils/isolated-environment.test.ts` fails if any part of this stops working.
+for (const name of machineSettings(process.env)) delete process.env[name];
+const isolatedHome = join(isolatedRoot, "home");
+const isolatedConfigHome = join(isolatedHome, ".config");
+// eslint-disable-next-line custom/no-real-fs-in-tests -- see the imports
+mkdirSync(isolatedConfigHome, { recursive: true });
+process.env.HOME = isolatedHome;
+process.env.XDG_CONFIG_HOME = isolatedConfigHome;
+// Bun loads `.env` from the working folder by itself, so a child started in the checkout would read
+// back what was removed above.
+process.env.BUN_OPTIONS = `${process.env.BUN_OPTIONS ?? ""} --no-env-file`.trim();
+
+// Two parts of Bun keep using the environment that this process was STARTED with, whatever happens
+// to `process.env` later:
+// - `os.homedir()`;
+// - `Bun.spawn` and `Bun.spawnSync` without an `env` option. `node:child_process` and `Bun.$` do
+//   follow `process.env`.
+// On Bun 1.5.0 this prints an empty line, and `yes` with `env: process.env`:
+//   process.env.ADDED = "yes";
+//   console.log(Bun.spawnSync(["sh", "-c", "echo $ADDED"]).stdout.toString());
+const isolatedOs = { ...os, homedir: () => isolatedHome };
+mock.module("node:os", () => ({ ...isolatedOs, default: isolatedOs }));
+
+// Taken before the log settings below, which such a process did not get before either.
+const startEnvironment = { ...process.env };
+type SpawnOptions = Record<string, unknown>;
+type AnySpawn = (command: unknown, options?: SpawnOptions) => unknown;
+const withStartEnvironment = (start: AnySpawn): AnySpawn => {
+  const complete = (options?: SpawnOptions): SpawnOptions => ({
+    ...options,
+    env: options?.env ?? startEnvironment,
+  });
+  // `Bun.spawn(["ls"], options)` or `Bun.spawn({ cmd: ["ls"], ...options })`
+  return (command, options) =>
+    Array.isArray(command)
+      ? start(command, complete(options))
+      : start(complete(command as SpawnOptions));
+};
+Object.assign(Bun, {
+  spawn: withStartEnvironment(Bun.spawn as AnySpawn),
+  spawnSync: withStartEnvironment(Bun.spawnSync as AnySpawn),
+});
+
+// Remove that root when the run ends (mt#5853). Only the root made above is ever removed: a state
+// folder that a caller set, or that a nested `bun test` inherited, is left alone.
 //
 // Two events, because neither covers every ending (measured on Bun 1.5.0):
 // - A preload's `afterAll` runs once, after the last file's own hooks, when the run passes, fails
@@ -85,22 +135,19 @@ if (!process.env.XDG_STATE_HOME) {
 //
 // The variables stay set afterwards, so a late write from this process or a child still resolves
 // inside the temp folder and never in the operator's real state dir.
-if (isolatedStateRoot !== undefined) {
-  const ownRoot = isolatedStateRoot;
-  const removeOwnRoot = (): void => {
-    try {
-      // eslint-disable-next-line custom/no-real-fs-in-tests -- removes the real temp dir made above
-      rmSync(ownRoot, { recursive: true, force: true });
-    } catch {
-      // intentional-swallow: a child may still be writing here; an error would fail a passing run
-    }
-  };
-  process.once("exit", removeOwnRoot);
+const removeOwnRoot = (): void => {
   try {
-    afterAll(removeOwnRoot);
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- removes the real temp dir made above
+    rmSync(isolatedRoot, { recursive: true, force: true });
   } catch {
-    // intentional-swallow: not under `bun test`, so the `exit` handler above does the cleanup
+    // intentional-swallow: a child may still be writing here; an error would fail a passing run
   }
+};
+process.once("exit", removeOwnRoot);
+try {
+  afterAll(removeOwnRoot);
+} catch {
+  // intentional-swallow: not under `bun test`, so the `exit` handler above does the cleanup
 }
 
 // Global test setup - logger mocks apply to all tests

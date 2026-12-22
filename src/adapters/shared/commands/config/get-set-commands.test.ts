@@ -15,10 +15,12 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- spawn-based CLI test needs a real config dir on disk; a mocked fs is not visible to the subprocess */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { spawnSync } from "child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { isolatedMinsky } from "../../../../utils/test-utils/isolated-environment";
+
+const minsky = isolatedMinsky();
 
 const FAKE_SECRET = "mt2702-fake-token-do-not-use-9z9z9z";
 const FAKE_PRIOR_SECRET = "mt2702-fake-prior-token-1a1a1a";
@@ -36,15 +38,11 @@ describe("config write-echo credential masking (mt#2702)", () => {
   });
 
   function runCli(args: string[]): { combined: string; status: number } {
-    const result = spawnSync("bun", ["run", "src/cli.ts", ...args], {
-      env: { ...process.env, XDG_CONFIG_HOME: tmpHome },
-      encoding: "utf8",
+    const { stdout, stderr, status } = minsky.run(args, {
+      env: { XDG_CONFIG_HOME: tmpHome },
       timeout: 60000,
     });
-    return {
-      combined: (result.stdout ?? "") + (result.stderr ?? ""),
-      status: result.status ?? -1,
-    };
+    return { combined: stdout + stderr, status };
   }
 
   /** Seed a config that already holds a credential, so unset has one to echo. */
