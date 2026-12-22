@@ -17,7 +17,10 @@ import "reflect-metadata";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import postgres from "postgres";
-import { ALL_DATABASE_ADDRESS_VARIABLES } from "@minsky/domain/configuration/database-address";
+import {
+  ALL_DATABASE_ADDRESS_VARIABLES,
+  SESSION_ADDRESS_VARIABLES,
+} from "@minsky/domain/configuration/database-address";
 import { LOCAL_CLI_SELECTION_RELATIVE_PATH } from "@minsky/domain/configuration/local-cli-selection";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { runPostgresSchemaMigrations } from "@minsky/domain/persistence/postgres-migration-operations";
@@ -267,16 +270,25 @@ async function checkMigrations(): Promise<void> {
       }
       const psql = ["docker", "exec", server.id, "psql", "-U", "postgres", "-Atc", ledger];
       assert(Number(command(psql)) > Number(before), "the named database was not migrated");
-      const both = program(["services/reviewer/scripts/migrate.ts"], {
-        MINSKY_PERSISTENCE_POSTGRES_CONNECTION_STRING: url,
-        MINSKY_POSTGRES_URL: urlOf(MIGRATE),
-      });
-      assert(!both.ok && both.output.includes("does not name one database"), both.output);
-      assert(operator(ledger) === before, "two addresses changed the selected database");
-      const unread = program(["services/reviewer/scripts/migrate.ts"], { DATABASE_URL: url });
-      assert(!unread.ok && unread.output.includes("does not read it"), unread.output);
-      assert(operator(ledger) === before, "DATABASE_URL changed the selected database");
-      return "the named database is migrated, the selected one is unchanged, two or an unread one are refused";
+      // The refusals. Nothing here names the database to migrate, or two variables do.
+      const refused = (script: string, env: Record<string, string>) => {
+        const what = `${script} with ${Object.keys(env).join(" and ")}`;
+        const run = program([`services/reviewer/scripts/${script}`, "--execute"], env);
+        assert(operator(ledger) === before, `${what} changed the selected database`);
+        assert(!run.ok, `${what} was not refused`);
+        assert(!run.output.includes("synthetic"), `${what} printed a password`);
+      };
+      const spoken = [...SESSION_ADDRESS_VARIABLES, "DATABASE_URL", "SOME_OTHER_DB"];
+      for (const name of spoken) refused("migrate.ts", { [name]: url });
+      for (const script of ["migrate.ts", "reconcile-schema.ts"]) {
+        refused(script, {
+          MINSKY_PERSISTENCE_POSTGRES_CONNECTION_STRING: url,
+          MINSKY_POSTGRES_URL: urlOf(MIGRATE),
+        });
+        const unreadable = url.replace("postgres://postgres@", "postgres:synthetic@");
+        refused(script, { MINSKY_POSTGRES_URL: unreadable });
+      }
+      return "the named one is migrated, the selected one never, and anything unclear is refused";
     } finally {
       removeThrowawayPostgres(other);
     }
@@ -288,7 +300,13 @@ async function checkMigrations(): Promise<void> {
     assert(run.ok && run.output.includes(`Login: ${MIGRATE}`), run.output);
     const after = await reviewerStart();
     assert(after === "ready", after);
-    return "its start refuses a pending one, the script applies it, then it starts";
+    // With nothing pending it still runs CREATE SCHEMA, which every other login is refused.
+    const repair = program(["services/reviewer/scripts/reconcile-schema.ts", "--execute"], {
+      MINSKY_PERSISTENCE_POSTGRES_URL: urlOf("minsky_reviewer"),
+      MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: join(lab.clients, "minsky_reviewer"),
+    });
+    assert(repair.ok && repair.output.includes("apply-completed"), repair.output);
+    return "its start refuses a pending one, the script applies it, then it starts; the repair script gets the same login";
   });
   // As `migrate` in deploy/minikube/chart.ts: the address and certificate of the login come
   // from the environment, and there is no selection file. With nothing pending the script

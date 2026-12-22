@@ -13,8 +13,14 @@ export const DATABASE_ADDRESS_VARIABLES = [
   "MINSKY_POSTGRES_URL",
 ] as const;
 
+/** The LISTEN connection, which otherwise follows the address. Also compared by a test. */
+export const SESSION_ADDRESS_VARIABLES = [
+  "MINSKY_PERSISTENCE_POSTGRES_SESSION_CONNECTION_STRING",
+  "MINSKY_POSTGRES_SESSION_URL",
+] as const;
+
 /**
- * Every name that any part of Minsky reads as the address of its database: those above, and
+ * Every name that any part of Minsky reads as the address of its database: the first list, and
  * an old one that only the Reviewer still knows. A program that changes a database asks for
  * all of them. A test compares this with the Reviewer's list (`src/db/client.ts`).
  */
@@ -33,10 +39,18 @@ export class DatabaseAddressError extends Error {
 
 const LOOPBACK_HOST = "127.0.0.1";
 
-/** `host:port/database` of a connection string, or null when it cannot be read. */
+/**
+ * `host:port/database` of a PostgreSQL address, or null when the text is not a complete one.
+ *
+ * The result is printed, so it must never hold a password. A URL parser alone is too kind
+ * for that. Without `postgres://` it takes the user name for the scheme and the password for
+ * the path. With an unescaped `/` in the password it takes the user name for the host.
+ */
 export function databaseTarget(connectionString: string): string | null {
   try {
     const url = new URL(connectionString);
+    if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return null;
+    if (url.hostname === "" || !/^\/[^/@:]+$/.test(url.pathname)) return null;
     const host = url.hostname === "localhost" ? LOOPBACK_HOST : url.hostname;
     return `${host}:${url.port || "5432"}${decodeURIComponent(url.pathname)}`;
   } catch {
@@ -66,7 +80,8 @@ export function databaseFromEnvironment(
     const address = env[variable];
     if (!address?.trim()) continue;
     const target = databaseTarget(address);
-    if (target === null) throw new DatabaseAddressError(`${variable} is not a database address`);
+    if (target === null)
+      throw new DatabaseAddressError(`${variable} is not a complete database address`);
     if (found && found.target !== target) {
       throw new DatabaseAddressError(
         `${found.variable} names ${found.target}, and ${variable} names ${target}`

@@ -31,7 +31,9 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 import {
+  ALL_DATABASE_ADDRESS_VARIABLES,
   DATABASE_ADDRESS_VARIABLES,
+  SESSION_ADDRESS_VARIABLES,
   databaseFromEnvironment,
   databaseTarget,
 } from "./database-address";
@@ -243,11 +245,7 @@ function readString(obj: Record<string, unknown>, key: string): string {
 }
 
 const ADDRESS_NAMES: ReadonlySet<string> = new Set(DATABASE_ADDRESS_VARIABLES);
-/** The variables that name the LISTEN connection, which otherwise follows the address. */
-const SESSION_ADDRESS_NAMES: ReadonlySet<string> = new Set([
-  "MINSKY_PERSISTENCE_POSTGRES_SESSION_CONNECTION_STRING",
-  "MINSKY_POSTGRES_SESSION_URL",
-]);
+const SESSION_ADDRESS_NAMES: ReadonlySet<string> = new Set(SESSION_ADDRESS_VARIABLES);
 
 /**
  * Leftover names of a route that the command line does not read. They are removed. So is
@@ -372,6 +370,31 @@ function readLogin(
 }
 
 /** The connection of {@link LOCAL_MIGRATION_ROLE}. The password is not part of the URL. */
+/** Names that hold a database address, whoever reads them. */
+const ADDRESS_LIKE_NAME = /(POSTGRES|DATABASE|SESSIONDB)\w*(URL|CONNECTION_?STRING)$/;
+
+/**
+ * Throws when a variable speaks against changing the selected database.
+ *
+ * With `everyVariable` all of them count, whatever they are called. Then nobody named the
+ * selected database, and somebody who set an address of another one means that one, although
+ * the program does not read it. No list of names can be complete enough for that.
+ */
+function refuseOtherDatabase(env: Environment, selected: string, everyVariable: boolean): void {
+  const read = new Set<string>([...ALL_DATABASE_ADDRESS_VARIABLES, ...SESSION_ADDRESS_VARIABLES]);
+  for (const [name, value] of Object.entries(env)) {
+    if (!value?.trim() || !(everyVariable || read.has(name))) continue;
+    const target = databaseTarget(value);
+    if (target === selected) continue;
+    if (target === null && !read.has(name) && !ADDRESS_LIKE_NAME.test(name)) continue;
+    throw new LocalCliSelectionError(
+      `${name} in the environment ${target ? `names ${target}` : "is not a complete database address"}. ` +
+        `Name the database to migrate in ${DATABASE_ADDRESS_VARIABLES[0]}, or unset ${name} ` +
+        `to migrate ${selected}`
+    );
+  }
+}
+
 export interface LocalMigrationLogin {
   url: string;
   tlsDir: string;
@@ -388,7 +411,8 @@ export interface LocalMigrationLogin {
  * keeps its own connection.
  *
  * Without a target the environment is asked first, with every name that some part of Minsky
- * reads. So a caller that overlooks a variable gets null and not the selected database.
+ * reads. So a caller that overlooks a variable gets null and not the selected database. And
+ * the login is refused while any variable names another database ({@link refuseOtherDatabase}).
  *
  * @param target  The connection string that the caller would use, if it has one
  */
@@ -403,20 +427,7 @@ export function resolveLocalMigrationLogin(
   const selected = `${LOOPBACK_HOST}:${endpoint.port}/${endpoint.database}`;
   const named = target ?? databaseFromEnvironment(deps.env)?.address;
   if (named !== undefined && databaseTarget(named) !== selected) return null;
-  if (named === undefined) {
-    // Somebody who sets one of these means that database, although Minsky does not read it.
-    const unread = Object.keys(deps.env).filter(isUnreadRouteName);
-    const meant = unread.find((name) => {
-      const other = databaseTarget(deps.env[name] ?? "");
-      return other !== null && other !== selected;
-    });
-    if (meant) {
-      throw new LocalCliSelectionError(
-        `${meant} names another database than the selection, but Minsky does not read it. ` +
-          `Use ${DATABASE_ADDRESS_VARIABLES[0]}, or unset it to migrate ${selected}`
-      );
-    }
-  }
+  refuseOtherDatabase(deps.env, selected, named === undefined);
 
   const { migrate } = selection;
   if (typeof migrate !== "object" || migrate === null || Array.isArray(migrate)) {

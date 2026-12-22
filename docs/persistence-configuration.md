@@ -1134,8 +1134,10 @@ Behavior:
   another target, and for a dry run, the configured login is used.
   The Reviewer's script, and `reconcile-schema.ts` beside it, count every variable that names a
   database, `MINSKY_SESSIONDB_POSTGRES_URL` included. They stop when two of them name different
-  databases, when one cannot be read, or when only a name that Minsky does not read, such as
-  `DATABASE_URL`, names another database than the selection.
+  databases or one is not a complete address (`postgres://host:port/database`). When none of them
+  is set, any other variable that holds the address of another database stops the migration too,
+  for example `MINSKY_POSTGRES_SESSION_URL` or `DATABASE_URL`. Name the database in
+  `MINSKY_PERSISTENCE_POSTGRES_URL` or unset the other variable.
 - Only the TLS client receives the password. Configuration shows a passwordless URL.
   The CLI does not export the selected
   connection string to children. A child running as the same user can still read the files.

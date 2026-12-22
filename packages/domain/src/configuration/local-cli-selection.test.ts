@@ -1,4 +1,8 @@
-import { loadEnvironmentConfiguration } from "./sources/environment";
+import {
+  HOOK_ONLY_ENV_VARS,
+  environmentMappings,
+  loadEnvironmentConfiguration,
+} from "./sources/environment";
 import { beforeEach, describe, expect, test } from "bun:test";
 import {
   LocalCliMaintenanceHoldError,
@@ -13,7 +17,11 @@ import {
   type LocalCliSelectionDeps,
   type LocalFileStat,
 } from "./local-cli-selection";
-import { ALL_DATABASE_ADDRESS_VARIABLES, DatabaseAddressError } from "./database-address";
+import {
+  ALL_DATABASE_ADDRESS_VARIABLES,
+  DatabaseAddressError,
+  SESSION_ADDRESS_VARIABLES,
+} from "./database-address";
 import { shouldAutoMigrate } from "../persistence/providers/postgres-provider";
 import { resolvePostgresTlsConnection } from "../persistence/postgres-tls";
 
@@ -720,20 +728,67 @@ describe("migration login (mt#5992)", () => {
     expect(resolveLocalMigrationLogin(target, deps)?.tlsDir).toBe(MIGRATE_TLS);
   });
 
-  // A program that overlooks one of these passes no target. It must not get the login then.
-  for (const name of ALL_DATABASE_ADDRESS_VARIABLES) {
-    test(`without a target, ${name} with another database keeps it away`, () => {
-      const deps = { ...login({ ...goodSelection, migrate }), env: { HOME, [name]: TEST_URL } };
-      expect(resolveLocalMigrationLogin(undefined, deps)).toBeNull();
-    });
-  }
+  // Every variable that any part of Minsky reads or knows, from the lists that the code and
+  // the lint rule for unregistered names use, so that a new one is tried as well.
+  const knownVariables = new Set<string>([
+    ...Object.keys(environmentMappings),
+    ...HOOK_ONLY_ENV_VARS,
+    ...ALL_DATABASE_ADDRESS_VARIABLES,
+    ...SESSION_ADDRESS_VARIABLES,
+    "DATABASE_URL",
+    "SOME_OTHER_PROGRAM_DB",
+  ]);
+  const migrationLogin = (target: string | undefined, env: Record<string, string>) => {
+    const deps = { ...login({ ...goodSelection, migrate }), env: { HOME, ...env } };
+    try {
+      return resolveLocalMigrationLogin(target, deps) === null ? "own login" : "minsky_migrate";
+    } catch (error) {
+      if (!(error instanceof LocalCliSelectionError)) throw error;
+      expect(String(error)).not.toContain("tester");
+      return "refused";
+    }
+  };
 
-  for (const name of ["DATABASE_URL", "MINSKY_PERSISTENCE_POSTGRES_CONNECTIONSTRING"]) {
-    test(`without a target, ${name} is refused, because somebody meant that database`, () => {
-      const deps = { ...login({ ...goodSelection, migrate }), env: { HOME, [name]: TEST_URL } };
-      expect(() => resolveLocalMigrationLogin(undefined, deps)).toThrow(LocalCliSelectionError);
-    });
-  }
+  test("without a target, no variable with another database leads to the selected one", () => {
+    expect(knownVariables.size).toBeGreaterThan(200);
+    const named: ReadonlySet<string> = new Set(ALL_DATABASE_ADDRESS_VARIABLES);
+    for (const name of knownVariables) {
+      const expected = named.has(name) ? "own login" : "refused";
+      expect(`${name}: ${migrationLogin(undefined, { [name]: TEST_URL })}`).toBe(
+        `${name}: ${expected}`
+      );
+    }
+  });
+
+  test("without a target, a database variable that cannot be read is refused", () => {
+    const names = [...knownVariables].filter((name) =>
+      /(POSTGRES|DATABASE|SESSIONDB).*(URL|STRING)$/.test(name)
+    );
+    expect(names).toContain("MINSKY_POSTGRES_CONNECTION_STRING");
+    for (const name of names) {
+      const attempt = () => migrationLogin(undefined, { [name]: "tester:x@127.0.0.1:60000/test" });
+      if ((ALL_DATABASE_ADDRESS_VARIABLES as readonly string[]).includes(name)) {
+        expect(attempt).toThrow(DatabaseAddressError);
+      } else {
+        expect(`${name}: ${attempt()}`).toBe(`${name}: refused`);
+      }
+    }
+  });
+
+  test("a variable that says nothing about another database changes nothing", () => {
+    const env = { DATABASE_URL: "", PATH: "/usr/bin", MINSKY_POSTGRES_SESSION_URL: SERVICE_URL };
+    expect(migrationLogin(undefined, env)).toBe("minsky_migrate");
+  });
+
+  test("a named target counts more than unread variables, but not than those that are read", () => {
+    expect(migrationLogin(SERVICE_URL, { DATABASE_URL: TEST_URL })).toBe("minsky_migrate");
+    for (const name of [...ALL_DATABASE_ADDRESS_VARIABLES, ...SESSION_ADDRESS_VARIABLES]) {
+      expect(`${name}: ${migrationLogin(SERVICE_URL, { [name]: TEST_URL })}`).toBe(
+        `${name}: refused`
+      );
+      expect(migrationLogin(TEST_URL, { [name]: SERVICE_URL })).toBe("own login");
+    }
+  });
 
   test("without a target, two different databases in the environment are refused", () => {
     const env = {
