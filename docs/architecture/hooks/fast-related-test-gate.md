@@ -68,10 +68,14 @@ lint-staged) — `bun test` has no native equivalent, so this gate builds one.
      test files are known to silently truncate when run in combination with
      other files.
    - **Fail-closed gating REUSES** `evaluateBunTestSummary` from
-     `scripts/run-tests-gated.ts` (the full-suite gate) — not a
-     reimplementation. A silently truncated related-test run (exit 0, no
-     "Ran N tests across M files" completion summary) fails this gate
-     exactly like it fails the full-suite one.
+     `scripts/run-tests-gated.ts` — not a reimplementation. A silently
+     truncated related-test run (exit 0, no "Ran N tests across M files"
+     completion summary) fails this gate. This check is weaker than the
+     full-suite gate's: it reads only printed text, so a summary that a test
+     prints from a nested `bun test` can stand in for a missing one. The
+     full-suite gate reads the run's own JUnit report instead (see
+     "A printed summary is not a result" in `docs/testing-patterns.md`).
+     Not handled yet: moving this gate to the same check.
 3. **Pre-commit wiring** (`src/hooks/pre-commit.ts`'s `runFastRelatedTests()`,
    delegating spawn+capture to `src/hooks/related-tests-check.ts`) — spawns
    `scripts/run-related-tests.ts` and blocks the commit on a non-zero exit

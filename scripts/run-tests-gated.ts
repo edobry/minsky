@@ -5,10 +5,10 @@
  * Runs the same two test steps CI runs (.github/workflows/ci.yml), in sequence:
  *   1. scripts/run-tests-main.ts — explicit file list that EXCLUDES src/mcp (the
  *      `bun test` 1.2.21 truncation trigger; see docs/testing-patterns.md and
- *      mt#2665). Its combined output is gated fail-CLOSED on the completion
- *      summary line + "<N> fail" count via `evaluateBunTestSummary`.
+ *      mt#2665). Gated fail-CLOSED on the run's own JUnit report via
+ *      `evaluateReportedRun`.
  *   2. scripts/run-tests-mcp-isolated.ts — each src/mcp file in its own process;
- *      SELF-gates on the per-file summary (non-zero exit on a missing summary),
+ *      SELF-gates on each process's report (non-zero exit on a missing one),
  *      so here we only check its exit code.
  *
  * This is the local sibling of ci.yml's "Test" + "Test (src/mcp, isolated)"
@@ -40,6 +40,10 @@
  * first makes the parser agnostic to whether the child process was
  * colorized; a no-op on already-plain output (CI, non-color terminals).
  */
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readTextFileSync } from "@minsky/shared/fs";
 import {
   spawnWithWatchdog,
   resolveWatchdogBudgetMs,
@@ -68,6 +72,9 @@ import { stripAnsi } from "./lib/strip-csi-ansi";
  *
  * ANSI-stripped via `stripAnsi` before line-matching (mt#3075 / mt#3078 —
  * fixed independently on two branches; this is the reconciled single copy).
+ *
+ * This reads only text, so a test that prints a nested summary can satisfy it.
+ * A caller that starts `bun test` itself should use `evaluateReportedRun`.
  */
 export function evaluateBunTestSummary(
   rawOutput: string,
@@ -114,6 +121,164 @@ export function evaluateBunTestSummary(
     };
   }
   return { ok: true, reason: "" };
+}
+
+// ---------------------------------------------------------------------------
+// Judging a run by its own JUnit report (mt#5639)
+// ---------------------------------------------------------------------------
+
+/** What one `bun test` process recorded about itself in its JUnit report. */
+export interface BunRunReport {
+  /** Every registered test. Includes skipped ones and any left out by a `-t` filter. */
+  tests: number;
+  skipped: number;
+  failures: number;
+  /** Every test file bun loaded, including files that registered no tests. */
+  files: string[];
+}
+
+const XML_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+function readXmlAttribute(attributes: string, name: string): string | undefined {
+  const value = new RegExp(`\\s${name}="([^"]*)"`).exec(attributes)?.[1];
+  return value?.replace(/&(amp|lt|gt|quot|apos);/g, (whole, key) => XML_ENTITIES[key] ?? whole);
+}
+
+/**
+ * Parses a complete bun JUnit report, or returns undefined for anything else. Bun escapes
+ * `<` and `>` in test names and error messages, so a tag matched here is always bun's own.
+ */
+export function parseBunRunReport(xml: string): BunRunReport | undefined {
+  const root = /^\s*(?:<\?xml[^>]*\?>\s*)?<testsuites\b([^>]*)>[\s\S]*<\/testsuites>\s*$/.exec(xml);
+  if (!root) return undefined;
+  const attributes = root[1] ?? "";
+  const tests = Number(readXmlAttribute(attributes, "tests") ?? NaN);
+  const skipped = Number(readXmlAttribute(attributes, "skipped") ?? NaN);
+  const failures = Number(readXmlAttribute(attributes, "failures") ?? NaN);
+  if (![tests, skipped, failures].every(Number.isInteger)) return undefined;
+
+  // The outermost suites are the files; the suites nested inside them are `describe` blocks.
+  const files: string[] = [];
+  let depth = 0;
+  for (const [, closing, suite = ""] of xml.matchAll(/<(\/?)testsuite\b([^>]*)>/g)) {
+    if (closing) {
+      if (--depth < 0) return undefined;
+      continue;
+    }
+    if (depth++ > 0) continue;
+    const file = readXmlAttribute(suite, "file");
+    if (file === undefined) return undefined;
+    files.push(file);
+  }
+  return depth === 0 ? { tests, skipped, failures, files } : undefined;
+}
+
+export function readBunRunReport(path: string): BunRunReport | undefined {
+  if (!existsSync(path)) return undefined;
+  return parseBunRunReport(readTextFileSync(path));
+}
+
+/** The `bun test` flags that make a run write its report to `path`. */
+export function bunReportArgs(path: string): string[] {
+  return ["--reporter=junit", `--reporter-outfile=${path}`];
+}
+
+export interface ReportedRunVerdict {
+  ok: boolean;
+  reason: string;
+  /** The run's own counts. Absent when it left no report, because nothing else can supply them. */
+  counts?: { tests: number; files: number; failures: number };
+}
+
+/**
+ * Bun's completion block: the "<N> fail" line, then only the detail lines bun prints there, then
+ * "Ran N tests across M files". Matched as one unit so that both counts come from the same run.
+ * Any other line in between means the "fail" line belongs to something else.
+ */
+const COMPLETION_BLOCK = new RegExp(
+  [
+    /^ *(\d+) fail\n/,
+    /(?:(?: *\d+ errors?|snapshots: .*| *(?:\d+ snapshots?, )?\d+ expect\(\) calls?)\n)*/,
+    /Ran (\d+) tests? across (\d+) files?/,
+  ]
+    .map((part) => part.source)
+    .join(""),
+  "gm"
+);
+
+/**
+ * Decides whether one `bun test` process passed, from the JUnit report it wrote plus its output
+ * and exit code.
+ *
+ * Bun writes the report itself, to a path only the runner chose, after its last test file. A
+ * process that stops early leaves none, even when it exits 0. Output is different: a test can
+ * print a nested run's "Ran 1 test across 1 file" and "0 fail" into the same stream. So the
+ * report supplies the result, and printed text can only add a reason to fail: it must still
+ * contain a completion block with the report's counts.
+ */
+export function evaluateReportedRun({
+  output,
+  exitCode,
+  report,
+  filtered = false,
+}: {
+  output: string;
+  exitCode: number | null;
+  report: BunRunReport | undefined;
+  /**
+   * The run was given a test-name filter. Bun then prints only the tests that matched, while the
+   * report also lists the rest as skipped, so the printed count is the lower of the two.
+   */
+  filtered?: boolean;
+}): ReportedRunVerdict {
+  if (!report) {
+    return {
+      ok: false,
+      reason:
+        `no completion summary of its own: the run left no complete JUnit report (exited ` +
+        `${exitCode}). This is the silent-truncation signature (see docs/testing-patterns.md), ` +
+        `treated as a failure regardless of exit code. Any summary in its output was printed ` +
+        `by a test.`,
+    };
+  }
+
+  const clean = stripAnsi(output);
+  const fewestPrinted = filtered ? report.tests - report.skipped : report.tests;
+  const own = [...clean.matchAll(COMPLETION_BLOCK)].findLast(([, failures, tests, files]) => {
+    return (
+      Number(failures) === report.failures &&
+      Number(files) === report.files.length &&
+      Number(tests) >= fewestPrinted &&
+      Number(tests) <= report.tests
+    );
+  });
+  const counts = {
+    tests: filtered && own ? Number(own[2]) : report.tests,
+    files: report.files.length,
+    failures: report.failures,
+  };
+  const fail = (reason: string): ReportedRunVerdict => ({ ok: false, reason, counts });
+
+  if (report.failures > 0) {
+    return fail(`bun test reported ${report.failures} failing test(s)`);
+  }
+  if (!/Ran \d+ tests? across \d+ files?/.test(clean)) {
+    return fail(`no completion summary in the output (exited ${exitCode}) — fail-closed`);
+  }
+  if (!own) {
+    return fail(
+      `the run's JUnit report counts ${report.tests} test(s) in ${report.files.length} file(s) ` +
+        `with 0 failures, but the output has no completion summary and "0 fail" line that ` +
+        `agree — fail-closed`
+    );
+  }
+  if (exitCode !== 0) {
+    return fail(
+      `exited ${exitCode} although it reported 0 failures — the non-zero exit contradicts the ` +
+        `summary, so this counts as a failure`
+    );
+  }
+  return { ok: true, reason: "", counts };
 }
 
 /**
@@ -289,13 +454,26 @@ export function touchesMcp(changedFiles: string[]): boolean {
   return changedFiles.some((f) => f.startsWith(MCP_PATH_PREFIX));
 }
 
+const EMPTY_SELECTION_OUTPUT = new RegExp(
+  [
+    /^\s*(?:bun test v\S+ \(\w+\)\s+)?/,
+    /--changed: (?:no changed files, nothing to run|\d+ changed files?, but no test files are affected)\s+/,
+    /0 pass\s+0 fail\s+Ran 0 tests across 0 files\. \[[^\]\n]*\]\s*$/,
+  ]
+    .map((part) => part.source)
+    .join("")
+);
+
 /**
- * bun's own wording when a selection legitimately matches nothing. Distinct
- * from a truncated run, which emits no summary at all — `evaluateBunTestSummary`
- * separates those two, and this only controls how loudly we SAY which happened.
+ * Did this `--changed` run legitimately select no test file? Bun then writes no
+ * JUnit report, so this is the one case that has to be read from output.
+ *
+ * It therefore matches the WHOLE output, not a line in it. A run that loads any
+ * test file first prints the `tests/setup.ts` preload's banner, and a test can
+ * add text to the output but cannot take that banner out.
  */
 export function selectedNothing(output: string): boolean {
-  return /--changed: \d+ changed files, but no test files are affected/.test(stripAnsi(output));
+  return EMPTY_SELECTION_OUTPUT.test(stripAnsi(output));
 }
 
 if (import.meta.main) {
@@ -311,18 +489,27 @@ if (import.meta.main) {
 
   console.log(`→ ${plan.reason}`);
 
-  const mainArgs = plan.base === null ? [] : [`--changed=${plan.base}`];
+  const scopeArgs = plan.base === null ? [] : [`--changed=${plan.base}`];
   console.log("→ Main suite (scripts/run-tests-main.ts, src/mcp excluded)...");
-  const main = await runStep("scripts/run-tests-main.ts", mainArgs);
-  const gate = evaluateBunTestSummary(main.combined, main.exitCode);
-  if (!gate.ok) {
-    console.error(`\nrun-tests-gated.ts: main suite FAILED (fail-closed): ${gate.reason}`);
-    process.exit(1);
-  }
-  if (selectedNothing(main.combined)) {
+  const reportDir = mkdtempSync(join(tmpdir(), "run-tests-gated-"));
+  const reportPath = join(reportDir, "main.xml");
+  const main = await runStep("scripts/run-tests-main.ts", [
+    ...scopeArgs,
+    ...bunReportArgs(reportPath),
+  ]);
+  const report = readBunRunReport(reportPath);
+  rmSync(reportDir, { recursive: true, force: true });
+
+  if (plan.base !== null && !report && main.exitCode === 0 && selectedNothing(main.combined)) {
     console.log(
       "   No affected tests in the main suite for this diff — passing explicitly, not silently."
     );
+  } else {
+    const gate = evaluateReportedRun({ output: main.combined, exitCode: main.exitCode, report });
+    if (!gate.ok) {
+      console.error(`\nrun-tests-gated.ts: main suite FAILED (fail-closed): ${gate.reason}`);
+      process.exit(1);
+    }
   }
 
   // The isolated runner has no `--changed` equivalent (it drives one bun
