@@ -18,8 +18,6 @@ Fakes reach the code under test as dependencies. Module mocks (`mock.module()`, 
 
 `FakeX` classes sit next to the interface they fake, for example `FakeTaskService`, `FakeSessionProvider` and `FakeGitService` under `packages/domain/src/`. The `create*TestDeps` helpers assemble them.
 
-`mocking.ts` also exports `setupTestMocks()`. Its cleanup currently loads nothing, so new tests do not need it.
-
 ## Adding a helper
 
 Write a new test double as a `FakeX` class next to its interface. Put a helper that is not a double in a focused module for that one concern.

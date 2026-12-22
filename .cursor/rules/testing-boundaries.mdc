@@ -99,13 +99,14 @@ tags:
 ✅ **DO TEST:** Business rules, pure functions, state transitions, data transformation logic
 
 ```typescript
+// packages/domain/src/tasks/task-id.test.ts
 // Good test example - Testing domain logic
-import { calculateRating } from "../domain/rating";
+import { expect, test } from "bun:test";
+import { parseTaskId } from "./task-id";
 
-test("calculateRating returns correct rating based on score", () => {
-  expect(calculateRating(95)).toBe("A");
-  expect(calculateRating(85)).toBe("B");
-  expect(calculateRating(75)).toBe("C");
+test("parseTaskId splits a qualified id and rejects a bare number", () => {
+  expect(parseTaskId("md#123")).toEqual({ backend: "md", localId: "123", full: "md#123" });
+  expect(parseTaskId("123")).toBeNull();
 });
 ```
 
@@ -113,9 +114,13 @@ test("calculateRating returns correct rating based on score", () => {
 ✅ **DO TEST:** Error conditions, invalid inputs, edge cases, boundary values
 
 ```typescript
+// packages/domain/src/tasks/task-id.test.ts
 // Good test example - Testing error handling
-test("processData throws an error with invalid data format", () => {
-  expect(() => processData({ malformed: true })).toThrowError("Invalid data format");
+import { expect, test } from "bun:test";
+import { formatTaskId } from "./task-id";
+
+test("formatTaskId rejects an empty local id", () => {
+  expect(() => formatTaskId("md", "")).toThrow("Local ID must be a non-empty string");
 });
 ```
 
@@ -123,16 +128,20 @@ test("processData throws an error with invalid data format", () => {
 ✅ **DO TEST:** Integration between domain modules, correct flow of data between components
 
 ```typescript
+// packages/domain/src/tasks/commands/query-commands.test.ts
 // Good test example - Testing integration between modules
-test("session uses task repository correctly", () => {
-  const mockTaskRepo = createMock();
-  mockTaskRepo.findTask.mockReturnValue({ id: "123", title: "Test Task" });
+import { expect, mock, test } from "bun:test";
+import { getTaskStatusFromParams } from "./query-commands";
+import { FakeTaskService } from "../fake-task-service";
 
-  const session = createSession({ taskRepo: mockTaskRepo });
-  const result = session.getCurrentTask();
+test("getTaskStatusFromParams asks the task service for the task", async () => {
+  const getTask = mock((id: string) => Promise.resolve({ id, title: "Test Task", status: "TODO" }));
+  const taskService = Object.assign(new FakeTaskService(), { getTask });
 
-  expect(mockTaskRepo.findTask).toHaveBeenCalled();
-  expect(result.id).toBe("123");
+  const status = await getTaskStatusFromParams({ taskId: "md#123" }, { taskService });
+
+  expect(getTask).toHaveBeenCalledWith("md#123");
+  expect(status).toBe("TODO");
 });
 ```
 
@@ -142,11 +151,14 @@ test("session uses task repository correctly", () => {
 ❌ **DO NOT TEST:** Internal behavior of Commander.js, Winston, Bun, or other libraries
 
 ```typescript
-// BAD test example - Testing framework internals
+// ❌ BAD test example - Testing framework internals
+import { expect, test } from "bun:test";
+import { Command } from "commander";
+
 test("commander correctly parses command line arguments", () => {
   const program = new Command();
-  program.option('-d, --debug', 'debug mode');
-  program.parse(['-d']);
+  program.option("-d, --debug", "debug mode");
+  program.parse(["-d"], { from: "user" });
 
   // Don't test the framework's argument parsing logic
   expect(program.opts().debug).toBe(true);
@@ -157,20 +169,32 @@ test("commander correctly parses command line arguments", () => {
 ❌ **DO NOT TEST:** CLI or MCP interfaces directly - test the domain methods they call
 
 ```typescript
-// BAD test example - Testing CLI interface directly
+// packages/domain/src/tasks/commands/mutation-commands.test.ts
+import { expect, test } from "bun:test";
+import { exec } from "child_process";
+import { promisify } from "util";
+import { createTaskFromTitleAndSpec } from "./mutation-commands";
+import { FakeTaskService } from "../fake-task-service";
+
+// ❌ BAD test example - Testing CLI interface directly
 test("CLI command prints correct output", async () => {
-  const { stdout } = await execCommand('task create "Test Task"');
+  const { stdout } = await promisify(exec)("minsky tasks list");
 
   // Don't test the specific output formatting
-  expect(stdout).toContain('Task "Test Task" created successfully');
+  expect(stdout).toContain("TODO");
 });
 
-// GOOD test example - Testing domain method instead
-test("createTask returns the created task", async () => {
-  const task = await createTask("Test Task");
+// ✅ GOOD test example - Testing domain method instead
+test("createTaskFromTitleAndSpec returns the created task", async () => {
+  const taskService = new FakeTaskService();
+
+  const task = await createTaskFromTitleAndSpec(
+    { title: "Test Task", spec: "Details", force: false },
+    { taskService }
+  );
 
   expect(task.title).toBe("Test Task");
-  expect(task.status).toBe("open");
+  expect(task.status).toBe("TODO");
 });
 ```
 
@@ -178,22 +202,34 @@ test("createTask returns the created task", async () => {
 ❌ **DO NOT TEST:** Actual file reading/writing or directory operations
 
 ```typescript
-// BAD test example - Testing filesystem operations directly
-test("writeConfig saves the config to disk", () => {
-  writeConfig({ setting: "value" });
+// packages/domain/src/configuration/config-writer.test.ts
+import { expect, test } from "bun:test";
+import { readFileSync } from "fs";
+import { createConfigWriter } from "./config-writer";
+import { createMockFs } from "../interfaces/mock-fs";
+
+// ❌ BAD test example - Testing filesystem operations directly
+test("setConfigValue saves the config to disk", async () => {
+  const writer = createConfigWriter({ configDir: "/tmp/minsky-config", validate: false });
+
+  await writer.setConfigValue("logger.level", "info");
 
   // Don't test actual filesystem operations
-  const content = fs.readFileSync(CONFIG_PATH, 'utf8');
-  expect(JSON.parse(content)).toEqual({ setting: "value" });
+  const content = readFileSync("/tmp/minsky-config/config.yaml", "utf8");
+  expect(content).toContain("level: info");
 });
 
-// GOOD test example - Using mock filesystem
-test("writeConfig saves the config to the correct path", () => {
-  const mockFS = createMockFileSystem();
+// ✅ GOOD test example - Using mock filesystem
+test("setConfigValue saves the config to the correct path", async () => {
+  const mockFs = createMockFs();
+  const writer = createConfigWriter(
+    { configDir: "/mock/config", validate: false },
+    { fs: mockFs, userConfigFiles: ["config.yaml"] }
+  );
 
-  writeConfig({ setting: "value" });
+  await writer.setConfigValue("logger.level", "info");
 
-  expect(mockFS.written[CONFIG_PATH]).toEqual(JSON.stringify({ setting: "value" }));
+  expect(await mockFs.readFile("/mock/config/config.yaml", "utf8")).toContain("level: info");
 });
 ```
 
@@ -211,30 +247,40 @@ throwing"), assert that an event was emitted with the right structured fields �
 the logger in place, and never by matching on message-string formatting.
 
 ```typescript
-// BAD — patches the logger in place (banned per ADR-036) and asserts on a formatted string
-test("reportStatus logs the status", () => {
-  const spy = spyOn(log, "info");
+// packages/domain/src/transcripts/turn-writer.test.ts
+import { expect, spyOn, test } from "bun:test";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { log } from "@minsky/shared/logger";
+import { writeTurnsForTranscript } from "./turn-writer";
+import { classifyBackendUnavailableSeverity } from "../tasks/taskService";
 
-  reportStatus({ status: "completed" });
+// Never reached: a transcript that yields no turns returns before the database is used
+const db = {} as PostgresJsDatabase;
 
-  expect(spy).toHaveBeenCalledWith(expect.stringContaining("Status: completed"));
+// ❌ BAD — patches the logger in place (banned per ADR-036) and asserts on a formatted string
+test("writeTurnsForTranscript logs a warning", async () => {
+  const spy = spyOn(log, "warn");
+
+  await writeTurnsForTranscript(db, "abc", [{}]);
+
+  expect(spy).toHaveBeenCalledWith(expect.stringContaining("zero turns"), expect.anything());
 });
 
-// GOOD — the log event IS the contract here; observe it via an injected sink, not a patched logger
-test("reportStatus emits a completion event through the injected sink", () => {
-  const events: LogEvent[] = [];
+// ✅ GOOD — the log event IS the contract here; observe it via an injected sink, not a patched logger
+test("writeTurnsForTranscript reports a transcript that yields no turns", async () => {
+  const warnings: unknown[] = [];
 
-  reportStatus({ status: "completed" }, { logSink: (e) => events.push(e) });
+  await writeTurnsForTranscript(db, "abc", [{}], {
+    warn: (_message, fields) => warnings.push(fields),
+    error: () => {},
+  });
 
-  expect(events).toContainEqual(expect.objectContaining({ level: "info", status: "completed" }));
+  expect(warnings).toContainEqual({ agentSessionId: "abc", transcriptLines: 1 });
 });
 
-// GOOD — when no event needs to be a contract, test the returned value instead
-test("getStatusReport returns the correct status information", () => {
-  const report = getStatusReport({ status: "completed" });
-
-  expect(report.status).toBe("completed");
-  expect(report.timestamp).toBeDefined();
+// ✅ GOOD — when no event needs to be a contract, test the returned value instead
+test("a configured backend that is unavailable is an error", () => {
+  expect(classifyBackendUnavailableSeverity(true)).toBe("error");
 });
 ```
 

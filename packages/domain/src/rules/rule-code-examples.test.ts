@@ -31,6 +31,7 @@ import noGlobalModuleMocks from "../../../../eslint-rules/no-global-module-mocks
 const TEACHING_FILES = [
   "./.minsky/rules/bun-test-patterns.mdc",
   "./.minsky/rules/test-infrastructure.mdc",
+  "./.minsky/rules/testing-boundaries.mdc",
   "./.minsky/rules/tests.mdc",
   "./.minsky/skills/testing-guide/SKILL.md",
   "./.minsky/skills/debug-tests/SKILL.md",
