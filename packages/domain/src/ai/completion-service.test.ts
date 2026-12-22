@@ -134,7 +134,12 @@ describe("provider failure diagnostics", () => {
     const events: unknown[] = [];
     const streamText = fakeStreamText();
     const service = makeService({
-      logger: { debug() {}, warn() {}, error: (_, fields) => events.push(fields) },
+      logger: {
+        debug() {},
+        warn() {},
+        systemDebug() {},
+        error: (_, fields) => events.push(fields),
+      },
       streamText: (options) => {
         void options.onError?.({ error: { statusCode, request } });
         return streamText(options);
@@ -158,11 +163,20 @@ describe("provider failure diagnostics", () => {
       });
       const events: unknown[] = [];
       const capture = (_message: string, fields?: unknown) => events.push(fields);
+      const systemEvents: unknown[] = [];
       function reject(): never {
         throw failure;
       }
       const service = makeService({
-        logger: { debug: capture, error: capture, warn: capture },
+        logger: {
+          debug: capture,
+          error: capture,
+          warn: capture,
+          systemDebug: (message, fields) => {
+            systemEvents.push(fields);
+            capture(message, fields);
+          },
+        },
         generateText: reject,
         generateObject: reject,
         streamText: reject,
@@ -184,6 +198,8 @@ describe("provider failure diagnostics", () => {
       expect(events).toHaveLength(2);
       expect(events[0]).not.toHaveProperty("model");
       expect(events[1]).toEqual({ provider, category: "client", statusCode });
+      // Ordinary debug events are dropped when stderr is an interactive terminal.
+      expect(systemEvents).toEqual(operation === "complete" ? [events[1]] : []);
     });
   }
 });

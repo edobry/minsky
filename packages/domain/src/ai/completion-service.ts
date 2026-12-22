@@ -46,13 +46,22 @@ import { log } from "@minsky/shared/logger";
  * and its namespace-object property aliased to the same export slot.
  */
 export interface AICompletionServiceDeps {
-  logger?: Pick<typeof log, "debug" | "error" | "warn">;
+  logger?: Pick<typeof log, "debug" | "error" | "warn"> & {
+    systemDebug(message: string, fields: ReturnType<typeof getAIErrorLogContext>): void;
+  };
   generateText: typeof generateText;
   streamText: typeof streamText;
   generateObject: typeof generateObject;
 }
 
-const defaultAICompletionServiceDeps: AICompletionServiceDeps = {
+const defaultAICompletionServiceDeps: Required<AICompletionServiceDeps> = {
+  logger: {
+    debug: log.debug,
+    error: log.error,
+    warn: log.warn,
+    // systemDebug takes one string and reaches stderr even on an interactive terminal.
+    systemDebug: (message, fields) => log.systemDebug(`${message} ${JSON.stringify(fields)}`),
+  },
   generateText,
   streamText,
   generateObject,
@@ -77,7 +86,7 @@ export class DefaultAICompletionService implements AICompletionService {
     // sources of truth: a fetcher added to the registry was silently absent
     // here (mt#3337).
     this.modelCacheService = createModelCacheServiceWithFetchers();
-    this.deps = { ...defaultAICompletionServiceDeps, ...deps, logger: deps.logger ?? log };
+    this.deps = { ...defaultAICompletionServiceDeps, ...deps };
   }
 
   /**
@@ -191,7 +200,10 @@ export class DefaultAICompletionService implements AICompletionService {
         },
       };
     } catch (error) {
-      this.deps.logger.debug("AI completion failed", getAIErrorLogContext(error, request.provider));
+      this.deps.logger.systemDebug(
+        "AI completion failed",
+        getAIErrorLogContext(error, request.provider)
+      );
       throw transformError(error, request.provider, request.model);
     }
   }
@@ -359,7 +371,7 @@ export class DefaultAICompletionService implements AICompletionService {
 
       return allModels;
     } catch (error) {
-      this.deps.logger.debug(
+      this.deps.logger.systemDebug(
         "Failed to get available models",
         getAIErrorLogContext(error, provider)
       );
