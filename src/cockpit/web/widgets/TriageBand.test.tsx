@@ -6,8 +6,8 @@
  * collapse, tier-distribution health chip.
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { render, screen, cleanup, waitFor, fireEvent, act } from "@testing-library/react";
+import { BrowserRouter, MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   TriageBand,
@@ -17,9 +17,10 @@ import {
   FLOOD_THRESHOLD,
   MIN_N_FOR_DISTRIBUTION,
 } from "./TriageBand";
+import { AsksPage } from "../pages/AsksPage";
 import type { AskItem } from "./AskDetail";
 import { ProjectProvider } from "../lib/project-context";
-import { stubProjectsRoute } from "../lib/test-support/projects";
+import { MINSKY_PROJECT, requestUrl, stubProjectsRoute } from "../lib/test-support/projects";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -180,5 +181,143 @@ describe("TriageBand component", () => {
     stubAsks(queue);
     renderBand();
     await waitFor(() => expect(screen.getByText("tiering: 20% high")).toBeDefined());
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Grouped count -> filtered Asks list (mt#5806)
+// ---------------------------------------------------------------------------
+
+// The key `ProjectProvider` persists the selection under.
+const PROJECT_STORAGE_KEY = "cockpit.project.v1"; // gitleaks:allow
+
+const KIND_COUNTS = [
+  ["authorization.approve", 2],
+  ["direction.decide", 7],
+  ["coordination.notify", 4],
+] as const;
+
+function askSet(prefix: string, counts: ReadonlyArray<readonly [AskItem["kind"], number]>) {
+  return counts.flatMap(([kind, n]) =>
+    Array.from({ length: n }, (_, i) =>
+      ask({ id: `${prefix}-${kind}-${i}`, kind, createdAt: "2026-07-01T00:00:00Z" })
+    )
+  );
+}
+
+const ALL_PROJECTS_ASKS = askSet("all", KIND_COUNTS);
+// Different counts, so a page reading the wrong scope shows the wrong number.
+const ONE_PROJECT_ASKS = askSet("one", [
+  ["authorization.approve", 3],
+  ["direction.decide", 9],
+  ["coordination.notify", 1],
+]);
+
+/** Answers `/api/asks` by the request's `project` param, as the server does. */
+function stubScopedAsks() {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(requestUrl(input), "http://localhost");
+    if (url.pathname !== "/api/asks") return new Response("{}", { status: 404 });
+    const asks = url.searchParams.get("project") ? ONE_PROJECT_ASKS : ALL_PROJECTS_ASKS;
+    return new Response(JSON.stringify({ asks, total: asks.length }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as unknown as typeof fetch;
+  stubProjectsRoute();
+}
+
+type HappyDomWindow = { happyDOM: { setURL: (url: string) => void } };
+
+// A real BrowserRouter: the Asks page reads its filter from `window.location`,
+// which a MemoryRouter never writes.
+function renderHomeAndAsks() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <ProjectProvider>
+          <Routes>
+            <Route path="/" element={<TriageBand />} />
+            <Route path="/asks" element={<AsksPage />} />
+          </Routes>
+        </ProjectProvider>
+      </BrowserRouter>
+    </QueryClientProvider>
+  );
+}
+
+function location(): string {
+  return `${window.location.pathname}${window.location.search}`;
+}
+
+describe("TriageBand grouped counts", () => {
+  let originalHref = "about:blank";
+
+  beforeEach(() => {
+    originalHref = window.location.href;
+    (window as unknown as HappyDomWindow).happyDOM.setURL("http://localhost/");
+    stubScopedAsks();
+  });
+
+  afterEach(() => {
+    cleanup();
+    globalThis.fetch = originalFetch;
+    localStorage.removeItem(PROJECT_STORAGE_KEY);
+    (window as unknown as HappyDomWindow).happyDOM.setURL(originalHref);
+  });
+
+  const SCOPES = [
+    { name: "all projects", slug: null, asks: ALL_PROJECTS_ASKS },
+    { name: "one project", slug: MINSKY_PROJECT.slug, asks: ONE_PROJECT_ASKS },
+  ];
+
+  for (const scope of SCOPES) {
+    const groups = groupByKind(scope.asks);
+
+    test(`each kind links to its own filter, and the total to none (${scope.name})`, async () => {
+      if (scope.slug) localStorage.setItem(PROJECT_STORAGE_KEY, scope.slug);
+      renderHomeAndAsks();
+      const total = await screen.findByRole("link", { name: `${scope.asks.length} pending →` });
+      expect(total.getAttribute("href")).toBe("/asks");
+      for (const group of groups) {
+        const row = screen.getByRole("link", { name: new RegExp(`× ${group.kind}`) });
+        expect(row.getAttribute("href")).toBe(`/asks?asks_f_kind=${group.kind}`);
+      }
+    });
+
+    for (const group of groups) {
+      test(`${group.kind}: the filtered list holds the ${group.count} counted (${scope.name})`, async () => {
+        if (scope.slug) localStorage.setItem(PROJECT_STORAGE_KEY, scope.slug);
+        renderHomeAndAsks();
+        fireEvent.click(await screen.findByText(`${group.count} × ${group.kind}`));
+
+        await screen.findByText(new RegExp(`^${group.count} pending · \\d+ decisions$`));
+        const filter = screen.getByRole("combobox", { name: "Filter by kind" });
+        expect(filter.textContent).toContain(group.kind);
+        for (const other of groups) {
+          if (other.kind === group.kind) continue;
+          expect(screen.queryByText(new RegExp(other.kind.replace(".", "\\.")))).toBeNull();
+        }
+
+        fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+        await screen.findByText(new RegExp(`^${scope.asks.length} pending ·`));
+        expect(location()).toBe("/asks");
+      });
+    }
+  }
+
+  test("Back from the filtered list returns to Home", async () => {
+    renderHomeAndAsks();
+    fireEvent.click(await screen.findByText("7 × direction.decide"));
+    await screen.findByRole("combobox", { name: "Filter by kind" });
+    expect(location()).toBe("/asks?asks_f_kind=direction.decide");
+
+    await act(async () => {
+      window.history.back();
+    });
+
+    await screen.findByText("7 × direction.decide");
+    expect(location()).toBe("/");
   });
 });

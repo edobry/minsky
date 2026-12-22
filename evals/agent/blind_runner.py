@@ -6,13 +6,14 @@ container, authenticates it with a MAC whose key never enters a container, cross
 summary line, and only then lets `blind_grader.grade` compare it with the independently derived expectations.
 Docker operations must run under `held_locks` (architecture-probes then hard51-tools, mt5546's order).
 """
-import fcntl, io, json, os, re, shlex, signal, subprocess as sp, tarfile, time, uuid
+import base64, fcntl, io, json, os, re, shlex, signal, subprocess as sp, tarfile, time, uuid
 from contextlib import contextmanager
 from pathlib import Path
-from agent import blind_grader as bg, blind_handoff as bh
+from agent import blind_grader as bg, blind_handoff as bh, blind_submission as bs
 
 LOCKS = ('architecture-probes.lock', 'hard51-tools.lock')
 PLUGIN = Path(__file__).with_name('blind_report_plugin.py')
+SUBMISSION = Path(__file__).with_name('blind_submission.py')
 OUT = '/tmp/blind-out'
 SUMMARY_KEYS = ('passed', 'failed', 'skipped', 'xfailed', 'xpassed')
 
@@ -124,22 +125,18 @@ def phase_command(command: str) -> str:
     return 'pytest -p blindreport -p no:cacheprovider ' + command[len('pytest '):]
 
 
-def grading_script(spec: dict, descriptor: dict, has_patch: bool) -> str:
-    paths = shlex.join(x for x in spec['source'] if x not in spec['tests'])
+def grading_script(spec: dict, descriptor: dict) -> str:
+    """Setup, then `blind_submission.py` (applies the submission and puts the reviewed test files back), then the tests.
+    That step runs the image's own Python in isolated mode, before anything from the submission can run."""
     cmds = dict(zip(('f2p', 'p2p'), descriptor['commandsForReview']))
-    apply = f'''git apply /tmp/input.diff
-echo "APPLY_RC=$?"
-git diff --binary "$tree" -- {paths} >/tmp/replayed
-cmp /tmp/input.diff /tmp/replayed
-echo "CANONICAL_RC=$?"
-''' if has_patch else 'echo "APPLY_RC=0"\necho "CANONICAL_RC=0"\n'
     runs = ''.join(f'''BLIND_REPORT={OUT}/{ph}.jsonl {phase_command(cmd)} >{OUT}/{ph}.out 2>&1
 echo "EXIT_{ph.upper()}=$?"
 ''' for ph, cmd in cmds.items())
     return setup_script(spec) + f'''mkdir -p {OUT} /tmp/blind
 cp /tmp/blindreport.py /tmp/blind/blindreport.py
-{apply}source /opt/miniconda3/bin/activate testbed
-git checkout -- $(awk '/^--- a\\// {{print substr($0, 7)}}' /tmp/test_patch.diff) 2>/dev/null || git apply -R /tmp/test_patch.diff || patch -R --fuzz=5 -p1 -i /tmp/test_patch.diff || true
+git ls-tree -r -z --name-only "$tree" >/tmp/baseline.files
+/opt/miniconda3/bin/python -IS /tmp/blind_submission.py /testbed /tmp
+source /opt/miniconda3/bin/activate testbed
 sha256sum -c /tmp/gold.tests >/dev/null 2>&1
 echo "GOLD_TESTS_RC=$?"
 export PYTHONPATH=/tmp/blind PYTHONDONTWRITEBYTECODE=1
@@ -151,6 +148,19 @@ export PYTHONPATH=/tmp/blind PYTHONDONTWRITEBYTECODE=1
 def marker(log: bytes, key: str):
     m = re.findall(rb'^' + key.encode() + rb'=(\S*)\s*$', log, re.M)
     return m[-1].decode() if m else None
+
+
+def submission_record(log: bytes) -> dict:
+    """What the grading container applied, left out and ignored. The record is printed before submitted code runs, so
+    exactly one line may exist: none means the step did not finish, a second one was printed by something else."""
+    found = re.findall(rb'^SUBMISSION=(\S*)\s*$', log, re.M)
+    try:
+        record, = [json.loads(base64.b64decode(x, validate=True)) for x in found]
+        return {k: [str(p) for p in record[k]] for k in ('graded', 'leftOut', 'ignored', 'replaced')}
+    except (ValueError, KeyError, TypeError) as e:
+        why = re.search(rb'^\w*Error: .*$', log, re.M)
+        raise bg.EvidenceError(f'no single valid record of the applied submission ({len(found)} found; '
+                               f'{why[0].decode("utf-8", "replace")[:200] if why else "no error shown"})') from e
 
 
 def pytest_summary(out: bytes) -> dict:
@@ -225,17 +235,24 @@ def collect(result: dict, secret: bytes, blind_id: str) -> tuple:
 def execute(image: str, spec: dict, descriptor: dict, patch: bytes, secret: bytes, blind_id: str) -> dict:
     """One graded execution: observed per-node maps plus trusted markers; hold-worthy evidence raises."""
     files = {'setup_patch.diff': spec['files']['setup_patch.diff'], 'test_patch.diff': spec['files']['test_patch.diff'],
-             'input.diff': patch, 'blindreport.py': PLUGIN.read_bytes()}
-    result = run_container(image, files, grading_script(spec, descriptor, bool(patch)),
+             'input.diff': patch, 'blindreport.py': PLUGIN.read_bytes(), 'blind_submission.py': SUBMISSION.read_bytes(),
+             'rules.json': json.dumps(bs.rules_for(spec['id'], descriptor['commandsForReview'],
+                                                   spec['tests'])).encode()}
+    result = run_container(image, files, grading_script(spec, descriptor),
                            [f'{OUT}/{ph}.{ext}' for ph in bg.PHASES for ext in ('jsonl', 'out')])
     if result['timedOut'] or result['oomKilled']:
         raise bg.EvidenceError('container timed out or was OOM-killed')
     marks = {k: marker(result['log'], k) for k in ('HEAD', 'TREE', 'APPLY_RC', 'CANONICAL_RC', 'GOLD_TESTS_RC')}
     if not marks['TREE']:
         raise bg.EvidenceError('setup did not complete (no baseline tree)')
-    observed, reasons = collect(result, secret, blind_id)
+    submission = submission_record(result['log'])
+    try:
+        observed, reasons = collect(result, secret, blind_id)
+    except bg.EvidenceError as e:
+        e.submission = submission  # a held job still says what was left out
+        raise
     tails = {ph: (result['files'].get(f'{OUT}/{ph}.out') or b'')[-1500:].decode('utf-8', 'replace') for ph in bg.PHASES}
-    return dict(observed=observed, markers=marks, log=result['log'], reasons=reasons, tails=tails)
+    return dict(observed=observed, markers=marks, log=result['log'], reasons=reasons, tails=tails, submission=submission)
 
 
 def verdict_for(run: dict, expectations: dict, handoff_tree: str, descriptor: dict) -> dict:
@@ -257,31 +274,6 @@ def verdict_for(run: dict, expectations: dict, handoff_tree: str, descriptor: di
     return verdict
 
 
-SAFE_PATH = re.compile(r'[A-Za-z0-9_./+-]+')
-
-
-def patch_paths(patch: bytes) -> list:
-    """Every path git would act on: both sides of each `diff --git` header, the ---/+++ lines and any rename/copy
-    targets. A header git could read differently (spaces, quotes, escapes) is returned as `<unparseable>`."""
-    paths = set()
-    for line in patch.decode('utf-8', 'replace').splitlines():
-        if line.startswith('diff --git '):
-            m = re.fullmatch(r'diff --git a/(\S+) b/(\S+)', line)
-            paths.update(m.groups() if m else ['<unparseable>'])
-        elif line.startswith(('--- ', '+++ ')) and line[4:] != '/dev/null':
-            m = re.fullmatch(r'(?:---|\+\+\+) [ab]/(\S+)', line)
-            paths.add(m.group(1) if m else '<unparseable>')
-        elif re.match(r'(rename|copy) (from|to) ', line):
-            paths.add('<rename-or-copy>')
-    return sorted(paths)
-
-
-def patch_outside_source(patch: bytes, spec: dict) -> list:
-    """Patch paths outside the descriptor's source set (tests, conftest, pytest/setup config, .pth, ...)."""
-    allowed = {x for x in spec['source'] if x not in spec['tests']}
-    return [p for p in patch_paths(patch) if p not in allowed or not SAFE_PATH.fullmatch(p)]
-
-
 def grade_job(job: dict, *, image: str, spec: dict, descriptor: dict, descriptor_bytes: bytes, expectations: dict,
               secret: bytes, base_sha256: str, tree: str, retirement: dict, storage: dict) -> dict:
     """Release-check the handoff, execute offline, and return a sealed verdict. Raises HandoffError on refusal;
@@ -291,15 +283,15 @@ def grade_job(job: dict, *, image: str, spec: dict, descriptor: dict, descriptor
                                  retirement=job['retirement'], grader_writable=storage['grader'],
                                  worker_writable=storage['worker'])
     blind_id = job['handoff']['blindId']
-    outside = patch_outside_source(patch, spec)
-    if outside:  # test infrastructure and config can never be part of a candidate; refuse before executing anything
-        return bg.seal(blind_id, dict(verdict='fail', reasons=[f'path-outside-source-set:{p}' for p in outside]))
+    submission = None
     try:
         run = execute(image, spec, descriptor, patch, secret, blind_id)
+        submission = run['submission']
         verdict = verdict_for(run, expectations, job['handoff']['treeOid'], descriptor)
     except bg.EvidenceError as e:
+        submission = submission or e.submission
         verdict = dict(verdict='hold', reasons=[f'evidence: {e}'])
-    return bg.seal(blind_id, verdict)
+    return bg.seal(blind_id, {**verdict, 'submission': submission})
 
 
 def verify_base_archive(archive: bytes, descriptor: dict) -> str:
