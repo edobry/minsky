@@ -472,9 +472,9 @@ entry point in the same file fails to thread (rule 2 above).
 
 ## CLI Testing
 
-Prefer **integration tests over E2E** for CLI commands: invoke the command handler directly with injected dependencies. Reserve E2E (spawning a subprocess) for critical user flows that cannot be covered by integration tests.
+Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers. A handler test injects its dependencies; end-to-end spawns a subprocess.
 
-When E2E is warranted:
+When end-to-end is warranted:
 
 - **Test both TTY and non-TTY output modes** when the CLI changes behavior based on isatty.
 - **Test both human-readable and structured output** (`--json`, CSV, etc.). Parse structured output and assert on fields, not on formatting.
@@ -539,14 +539,10 @@ Write a new test double as a `FakeX` class next to its interface. Put a helper t
      * Bun.js runtime behavior
      * NodeJS built-in module implementation details
 
-3. **NEVER Test Interfaces Directly - Test Domain Methods Behind Them**
-   * Tests MUST NOT directly test CLI or MCP interfaces
-   * Instead, test the domain methods that these interfaces call
-   * **Examples of what NOT to test directly:**
-     * CLI command execution or option parsing
-     * MCP tool interaction patterns
-     * Terminal output formatting or styling
-     * Terminal interactive prompts
+3. **Command Tests**
+   * Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers.
+   * Never test MCP interfaces directly; test the methods behind them
+   * Do not test option parsing, terminal output formatting or styling, interactive prompts, or MCP tool interaction patterns
 
 4. **Split log output into support vs. diagnostic — test only the support half, and never as text**
    * A **support** log event is one the system is contractually required to emit — the log call
@@ -591,8 +587,7 @@ Write a new test double as a `FakeX` class next to its interface. Put a helper t
      1. Fix the actual code bug causing the test to fail
      2. Fix merge conflicts in test files by properly resolving the conflicts
      3. Update tests to match intentional API changes
-     4. Disable specific test cases temporarily with clear documentation
-     5. Only consider deletion after discussion with user and with documented rationale
+     4. Only consider deletion after discussion with user and with documented rationale
 
    * **For merge conflict resolution:**
      * Examine both versions of conflicted test code before resolving
@@ -679,14 +674,14 @@ test("commander correctly parses command line arguments", () => {
 ```
 
 ### Direct Interface Testing
-❌ **DO NOT TEST:** CLI or MCP interfaces directly - test the domain methods they call
+❌ **DO NOT TEST:** CLI output text, or MCP interfaces directly
 
 ```typescript
 import { expect, test } from "bun:test";
 import { exec } from "child_process";
 import { promisify } from "util";
 
-// ❌ BAD test example - Testing CLI interface directly
+// ❌ BAD test example - Asserting on CLI output
 test("CLI command prints correct output", async () => {
   const { stdout } = await promisify(exec)("minsky tasks list");
 
@@ -701,7 +696,7 @@ import { expect, test } from "bun:test";
 import { createTaskFromTitleAndSpec } from "./mutation-commands";
 import { FakeTaskService } from "../fake-task-service";
 
-// ✅ GOOD test example - Testing domain method instead
+// ✅ GOOD test example - Testing the handler instead
 test("createTaskFromTitleAndSpec returns the created task", async () => {
   const taskService = new FakeTaskService();
 

@@ -151,9 +151,9 @@ entry point in the same file fails to thread (rule 2 above).
 
 ## CLI Testing
 
-Prefer **integration tests over E2E** for CLI commands: invoke the command handler directly with injected dependencies. Reserve E2E (spawning a subprocess) for critical user flows that cannot be covered by integration tests.
+Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers. A handler test injects its dependencies; end-to-end spawns a subprocess.
 
-When E2E is warranted:
+When end-to-end is warranted:
 
 - **Test both TTY and non-TTY output modes** when the CLI changes behavior based on isatty.
 - **Test both human-readable and structured output** (`--json`, CSV, etc.). Parse structured output and assert on fields, not on formatting.
