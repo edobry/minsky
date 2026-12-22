@@ -1,5 +1,8 @@
 import { injectable } from "tsyringe";
-import { createToolSimilarityCore } from "./create-tool-similarity-core";
+import {
+  createToolSimilarityCore,
+  type ToolSimilarityCoreOptions,
+} from "./create-tool-similarity-core";
 import {
   sharedCommandRegistry,
   type SharedCommand,
@@ -14,7 +17,8 @@ export interface SearchResult {
   score: number;
 }
 
-export interface ToolSimilarityServiceConfig {
+export interface ToolSimilarityServiceConfig
+  extends Omit<ToolSimilarityCoreOptions, "persistenceProvider"> {
   /** Minimum similarity for inclusion, higher is more similar (mt#4805). */
   threshold?: number;
 }
@@ -79,11 +83,23 @@ export class ToolSimilarityService {
     private readonly config: ToolSimilarityServiceConfig = {}
   ) {}
 
+  private get registry() {
+    return this.config.registry ?? sharedCommandRegistry;
+  }
+
+  private createCore() {
+    return createToolSimilarityCore({
+      persistenceProvider: this.persistenceProvider,
+      registry: this.registry,
+      disableEmbeddings: this.config.disableEmbeddings,
+    });
+  }
+
   /**
    * Find tools similar to a given tool using embeddings
    */
   async similarToTool(toolId: string, limit = 10, threshold?: number): Promise<SearchResult[]> {
-    const tool = sharedCommandRegistry.getCommand(toolId);
+    const tool = this.registry.getCommand(toolId);
     if (!tool) {
       log.debug(`Tool not found: ${toolId}`);
       return [];
@@ -103,7 +119,7 @@ export class ToolSimilarityService {
       .filter(Boolean)
       .join(" ");
 
-    const core = await createToolSimilarityCore({ persistenceProvider: this.persistenceProvider });
+    const core = await this.createCore();
     const response = await core.search({ queryText: toolContent, limit });
 
     // Filter out the original tool from results
@@ -116,7 +132,7 @@ export class ToolSimilarityService {
    * Search tools by natural language query using embeddings and fallback mechanisms
    */
   async searchByText(query: string, limit = 10, threshold?: number): Promise<SearchResult[]> {
-    const core = await createToolSimilarityCore({ persistenceProvider: this.persistenceProvider });
+    const core = await this.createCore();
     const response = await core.search({ queryText: query, limit });
 
     return response.items.map((i) => ({ id: i.id, score: i.score }) as SearchResult);
@@ -127,7 +143,7 @@ export class ToolSimilarityService {
    * Primary interface for context-aware tool filtering
    */
   async findRelevantTools(request: ToolSearchRequest): Promise<RelevantTool[]> {
-    const core = await createToolSimilarityCore({ persistenceProvider: this.persistenceProvider });
+    const core = await this.createCore();
     const response = await core.search({
       queryText: request.query,
       limit: request.limit || 20,
@@ -136,7 +152,7 @@ export class ToolSimilarityService {
 
     const results: RelevantTool[] = [];
     for (const item of items) {
-      const tool = sharedCommandRegistry.getCommand(item.id);
+      const tool = this.registry.getCommand(item.id);
       if (!tool) {
         continue; // Skip if tool not found in registry
       }
@@ -174,7 +190,7 @@ export class ToolSimilarityService {
    * Useful for debugging and understanding which backend was used
    */
   async getLastUsedBackend(): Promise<string | null> {
-    const core = await createToolSimilarityCore({ persistenceProvider: this.persistenceProvider });
+    const core = await this.createCore();
     return core.getLastUsedBackend();
   }
 

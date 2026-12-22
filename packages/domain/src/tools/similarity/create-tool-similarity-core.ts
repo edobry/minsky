@@ -6,21 +6,25 @@ import { createEmbeddingServiceFromConfig } from "../../ai/embedding-service-fac
 import { createToolsVectorStorageFromConfig } from "../../storage/vector/vector-storage-factory";
 import { getEmbeddingDimension } from "../../ai/embedding-models";
 import { getConfiguration } from "../../configuration";
-import { sharedCommandRegistry } from "../../../../../src/adapters/shared/command-registry";
+import {
+  sharedCommandRegistry,
+  type CommandRegistry,
+} from "../../../../../src/adapters/shared/command-registry";
 import type { PersistenceProvider } from "../../persistence/types";
 
 export interface ToolSimilarityCoreOptions {
+  registry?: Pick<CommandRegistry, "getCommand" | "getAllCommands">;
   disableEmbeddings?: boolean;
   persistenceProvider: PersistenceProvider;
 }
 
 export async function createToolSimilarityCore(options: ToolSimilarityCoreOptions) {
-  const cfg = getConfiguration();
-  const model = cfg?.embeddings?.model || "text-embedding-3-small";
-  const dimension = getEmbeddingDimension(model, 1536);
-
+  const registry = options.registry ?? sharedCommandRegistry;
   let embeddings: EmbeddingsSimilarityBackend | null = null;
   if (!options.disableEmbeddings) {
+    const cfg = getConfiguration();
+    const model = cfg?.embeddings?.model || "text-embedding-3-small";
+    const dimension = getEmbeddingDimension(model, 1536);
     try {
       const embedding = await createEmbeddingServiceFromConfig();
       const storage = await createToolsVectorStorageFromConfig(
@@ -34,23 +38,23 @@ export async function createToolSimilarityCore(options: ToolSimilarityCoreOption
   }
 
   // Tool-specific keyword backend for intent-based matching
-  const keywords = new ToolKeywordBackend();
+  const keywords = new ToolKeywordBackend(registry);
 
-  // Build lexical resolvers from shared command registry
+  // Build lexical resolvers from the same registry as keyword search
   const lexical = new LexicalSimilarityBackend({
     getById: async (id: string) => {
       try {
-        return sharedCommandRegistry.getCommand(id) as { id: string } | null;
+        return registry.getCommand(id) as { id: string } | null;
       } catch {
         return null;
       }
     },
     listCandidateIds: async () => {
-      const tools = sharedCommandRegistry.getAllCommands();
+      const tools = registry.getAllCommands();
       return tools.map((t) => t.id);
     },
     getContent: async (id: string) => {
-      const tool = sharedCommandRegistry.getCommand(id);
+      const tool = registry.getCommand(id);
       if (!tool) return "";
 
       // Extract same content as ToolEmbeddingService for consistency
