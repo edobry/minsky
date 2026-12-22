@@ -8,8 +8,9 @@
  * in the pre-split server.ts. Uses the `getProvider` test seam so no real DB
  * or `shared-persistence` module mocking is needed.
  */
-import { describe, test, expect } from "bun:test";
+import { afterEach, beforeEach, describe, test, expect } from "bun:test";
 import {
+  ALLOW_TEST_DB_ENV_VAR,
   createCachedSqlDbGetter,
   __resetDbProvidersForTests,
   shouldRefuseTestEnvironmentDb,
@@ -304,6 +305,15 @@ describe("test-process live-database guard (mt#3254)", () => {
     // No test-only seam is needed to exercise these: the guard decides from
     // the resolution SHAPE and the environment, so a getter built with no
     // `getProvider` throws before it ever reaches a provider.
+
+    // A run may carry the caller's opt-in, and with it the guard is meant to let these through.
+    const callersOptIn = process.env[ALLOW_TEST_DB_ENV_VAR];
+    beforeEach(() => {
+      delete process.env[ALLOW_TEST_DB_ENV_VAR];
+    });
+    afterEach(() => {
+      if (callersOptIn !== undefined) process.env[ALLOW_TEST_DB_ENV_VAR] = callersOptIn;
+    });
 
     test("a production-resolution getter in a test process THROWS", async () => {
       const getDb = createCachedSqlDbGetter({ cacheNegative: false });

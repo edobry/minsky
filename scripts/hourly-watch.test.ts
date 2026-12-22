@@ -104,6 +104,45 @@ describe("the hourly watch", () => {
     expect(await runWatch(options, true, { ...deps, sleep })).toContain("Nobody looked from");
   });
 
+  test("tells about a sleep before the first look", async () => {
+    const { deps, advance } = night(() => mainRed);
+    let slept = false;
+    const sleep: WatchDeps["sleep"] = async (ms) => {
+      if (!slept) advance(8 * HOUR);
+      slept = true;
+      advance(ms);
+    };
+    expect(await runWatch(options, true, { ...deps, sleep })).toContain("Nobody looked from");
+  });
+
+  test("tells about a gap that ended with the principal's return", async () => {
+    const { deps, state, advance } = night(() => mainRed, 500);
+    await runWatch(options, true, deps);
+    // The app was closed after that report, and the watch only starts again when he is back.
+    advance(8 * HOUR);
+    expect(await runWatch(options, false, deps)).toContain("Nobody looked: ");
+    expect(state()?.gaps).toHaveLength(1);
+  });
+
+  test("reports no gap when he comes back within the hour after a look", async () => {
+    const { deps } = night(() => quiet, 149);
+    expect(await runWatch(options, true, deps)).not.toContain("Nobody looked");
+  });
+
+  test("looks at the reviewer's log from the last time it could be read", async () => {
+    const since: number[] = [];
+    const { deps } = night(() => quiet, 250);
+    const read: WatchDeps["read"] = async (_, sinceMs) => {
+      since.push(Math.round((sinceMs - START) / MINUTE));
+      const reviewer = { ok: false as const, reason: "gone" };
+      return since.length === 2 || since.length === 3 ? { ...quiet, reviewer } : quiet;
+    };
+    await runWatch(options, true, { ...deps, read });
+    await runWatch(options, false, { ...deps, read });
+    // Read at 60. Failed at 120 and 125, so at 185 it still starts from 60.
+    expect(since).toEqual([0, 60, 60, 60, 185]);
+  });
+
   test("does not run without a start, nor again after the principal came back", async () => {
     const { deps } = night(() => quiet, 10);
     expect(await runWatch(options, false, deps)).toContain("not on");
@@ -134,6 +173,6 @@ describe("the hourly watch", () => {
     expect(await runWatch(options, true, once.deps)).toContain("Eugene is back");
     reads = 0;
     const always = night(() => quiet, Infinity, { isPrincipalBack: torn(Infinity) });
-    expect(runWatch(options, true, always.deps)).rejects.toThrow("torn read");
+    await expect(runWatch(options, true, always.deps)).rejects.toThrow("torn read");
   });
 });

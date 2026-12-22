@@ -71,12 +71,18 @@ export interface TurnUsage {
 export interface NightUsage {
   /** Turns of the coordinating chat that a report started. */
   relay: TurnUsage[];
-  /** First turn of a chat after a message of the watch, by message number. */
-  woken: Array<{ n: number; usage: TurnUsage | null }>;
+  /** The first turn of a chat after a message of the watch, by message number. */
+  woken: WokenTurn[];
 }
 
-function total(usages: Array<TurnUsage | null>): number {
-  return usages.reduce((sum, usage) => sum + (usage?.tokens ?? 0), 0);
+export type WokenTurn =
+  | { n: number; state: "arrived"; usage: TurnUsage }
+  /** `own`: for the coordinating chat itself, which does it within the turn that reports. */
+  /** `unknown`: no running chat had the name, so there was no transcript to look into. */
+  | { n: number; state: "own" | "unknown" | "missing" };
+
+function total(usages: TurnUsage[]): string {
+  return usages.reduce((sum, usage) => sum + usage.tokens, 0).toLocaleString("en-US");
 }
 
 /** The report at the end of the night, with the usage as a number. */
@@ -105,11 +111,15 @@ export function renderMorningReport(state: WatchState, usage: Reading<NightUsage
     lines.push(`- Usage: could not be added up (${usage.reason}).`);
   } else {
     const { relay, woken } = usage.value;
-    const missing = woken.filter((entry) => entry.usage === null).map((entry) => entry.n);
+    const arrived = woken.flatMap((entry) => (entry.state === "arrived" ? [entry.usage] : []));
+    const numbers = (state: WokenTurn["state"]): string =>
+      woken.flatMap((entry) => (entry.state === state ? [entry.n] : [])).join(", ");
     lines.push(
-      `- Usage: ${total(relay).toLocaleString("en-US")} tokens for ${relay.length} turns in this chat, ${total(woken.map((entry) => entry.usage)).toLocaleString("en-US")} for the first turn of each woken chat. Both include what was re-read from the cache.`
+      `- Usage: ${total(relay)} tokens for ${relay.length} turns in this chat, ${total(arrived)} for the first turn of each woken chat. Both include what was re-read from the cache.`
     );
-    if (missing.length > 0) lines.push(`- Never arrived: message ${missing.join(", ")}.`);
+    if (numbers("missing")) lines.push(`- Never arrived: message ${numbers("missing")}.`);
+    if (numbers("unknown"))
+      lines.push(`- Not known whether it arrived: message ${numbers("unknown")}.`);
   }
   return lines.join("\n");
 }

@@ -7,6 +7,7 @@ import {
   startNight,
   TESTS_CHAT,
   type LookResult,
+  type ReviewerFallback,
   type WatchReadings,
   type WatchState,
 } from "./hourly-watch";
@@ -332,7 +333,11 @@ describe("a broken main", () => {
 });
 
 describe("a reviewer without quota", () => {
-  const fell = (to: string | null, atMs = NOW - MINUTE) => ({ atMs, from: "openai", to });
+  const fell = (
+    to: string | null,
+    atMs = NOW - MINUTE,
+    cause: ReviewerFallback["cause"] = "usage"
+  ): ReviewerFallback => ({ atMs, from: "openai", to, cause });
 
   test("one message a night while another provider takes over, and no ask", () => {
     const reviewer = { ok: true as const, value: [fell("anthropic")] };
@@ -348,6 +353,27 @@ describe("a reviewer without quota", () => {
     expect(first.ask?.title).toContain("No reviewer");
     expect(renderReport(first, state(), "restart")).toContain('severity "incident"');
     expect(look({ reviewer: { ok: true, value } }, first.state, NOW + HOUR).ask).toBeNull();
+  });
+
+  test("never calls a refused sign-in a used-up plan, nor advises to wait for it", () => {
+    const reviewer = { ok: true as const, value: [fell(null, NOW - MINUTE, "sign-in")] };
+    const { messages, ask } = look({ reviewer });
+    for (const text of [messages[0]?.text ?? "", ask?.question ?? ""]) {
+      expect(text).toContain("sign-in is refused");
+      expect(text).not.toMatch(/no usage left|renews|wait until/);
+    }
+  });
+
+  test("the ask names each provider's own cause", () => {
+    const other = { ...fell(null, NOW - MINUTE, "sign-in"), from: "anthropic" };
+    const { ask } = look({ reviewer: { ok: true, value: [fell("anthropic"), other] } });
+    expect(ask?.question).toContain("openai: plan has no usage left; anthropic: sign-in");
+  });
+
+  test("remembers when the log was last read, not when it was last tried", () => {
+    const failed = look({ reviewer: { ok: false, reason: "gone" } }, state({ reviewerReadMs: 5 }));
+    expect(failed.state.reviewerReadMs).toBe(5);
+    expect(look({}, failed.state).state.reviewerReadMs).toBe(NOW);
   });
 
   test("no ask when a later review found a provider again", () => {
@@ -382,14 +408,23 @@ describe("a night", () => {
     expect(text.endsWith(WATCH)).toBe(true);
   });
 
-  test("the morning report gives the usage as a number and names what never arrived", () => {
-    const sent = look({ chats: { ok: true, value: reading() } }).state;
-    const text = renderMorningReport(sent, {
+  test("the morning report gives the usage and names only what really never arrived", () => {
+    const text = renderMorningReport(state(), {
       ok: true,
-      value: { relay: [{ calls: 2, tokens: 700_000 }], woken: [{ n: 1, usage: null }] },
+      value: {
+        relay: [{ calls: 2, tokens: 700_000 }],
+        woken: [
+          { n: 1, state: "arrived", usage: { calls: 1, tokens: 5_000 } },
+          { n: 2, state: "own" },
+          { n: 3, state: "unknown" },
+          { n: 4, state: "missing" },
+        ],
+      },
     });
-    expect(text).toContain("700,000 tokens for 1 turns");
-    expect(text).toContain("Never arrived: message 1");
+    expect(text).toContain("700,000 tokens for 1 turns in this chat, 5,000 for");
+    expect(text).toContain("Never arrived: message 4.");
+    expect(text).toContain("Not known whether it arrived: message 3.");
+    expect(text).not.toContain("message 2");
   });
 });
 

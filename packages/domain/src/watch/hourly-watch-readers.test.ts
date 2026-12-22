@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import {
+  SubscriptionSignInError,
+  SubscriptionUsageLimitError,
+} from "../../../../services/reviewer/src/subscription-limit-error";
 import type { LiveConversation } from "../conversation-run-state/claude-code-session-roster";
 import type { ChatRecord } from "./chat-record";
 import { decideLook, newWatchState, type SentMessage } from "./hourly-watch";
@@ -163,8 +167,14 @@ describe("reading the issues about a broken main", () => {
 
 describe("reading the reviewer's log", () => {
   const event = "reviewer_route_fallback";
-  const line = (atMs: number, nextProvider: string | null): string =>
-    JSON.stringify({ event, exhaustedProvider: "openai", nextProvider, timestamp: iso(atMs) });
+  const line = (atMs: number, nextProvider: string | null, error = ""): string =>
+    JSON.stringify({
+      event,
+      exhaustedProvider: "openai",
+      nextProvider,
+      error,
+      timestamp: iso(atMs),
+    });
   const log = (changedMs: number, ...lines: string[]) => ({
     changedMs: async () => changedMs,
     lines: () => each(lines),
@@ -174,8 +184,22 @@ describe("reading the reviewer's log", () => {
     const lines = [line(NOW - 90 * MINUTE, "anthropic"), "torn {", line(NOW - 5 * MINUTE, null)];
     expect(await readReviewerFallbacks(log(NOW, ...lines), NOW - 60 * MINUTE)).toEqual({
       ok: true,
-      value: [{ atMs: NOW - 5 * MINUTE, from: "openai", to: null }],
+      value: [{ atMs: NOW - 5 * MINUTE, from: "openai", to: null, cause: "unknown" }],
     });
+  });
+
+  test("tells a used-up plan from a refused sign-in by the reviewer's own errors", async () => {
+    const errors = [
+      new SubscriptionUsageLimitError("openai", "limit_exceeded", "Try again later").message,
+      new SubscriptionSignInError("openai", "HTTP 401").message,
+      new SubscriptionSignInError("openai", "HTTP 403", "access").message,
+    ];
+    const reading = await readReviewerFallbacks(
+      log(NOW, ...errors.map((error) => line(NOW, null, error))),
+      NOW
+    );
+    const causes = reading.ok ? reading.value.map(({ cause }) => cause) : [];
+    expect(causes).toEqual(["usage", "sign-in", "sign-in"]);
   });
 
   test("could not look when the log stood still or is gone", async () => {
@@ -229,8 +253,15 @@ describe("the coordinating chat", () => {
       line(NOW + 4, { type: "user", message: { content: "x [hourly-watch 1] Start" } }),
       usage("m2", 300),
     ];
-    const sent = [1, 2].map(
-      (n): SentMessage => ({ n, atMs: NOW, key: `${n}`, conversationId: "chat-a", name: "A" })
+    const targets = ["chat-a", "chat-a", "coordinator", null];
+    const sent = targets.map(
+      (conversationId, i): SentMessage => ({
+        n: i + 1,
+        atMs: NOW,
+        key: `${i}`,
+        conversationId,
+        name: "A",
+      })
     );
     const reading = await readNightUsage("coordinator", NOW, sent, (id) =>
       each<Record<string, unknown>>(id === "coordinator" ? coordinator : woken)
@@ -240,8 +271,10 @@ describe("the coordinating chat", () => {
       value: {
         relay: [{ calls: 1, tokens: 20 }],
         woken: [
-          { n: 1, usage: { calls: 1, tokens: 300 } },
-          { n: 2, usage: null },
+          { n: 1, state: "arrived", usage: { calls: 1, tokens: 300 } },
+          { n: 2, state: "missing" },
+          { n: 3, state: "own" },
+          { n: 4, state: "unknown" },
         ],
       },
     });

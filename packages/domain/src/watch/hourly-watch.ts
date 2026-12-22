@@ -39,11 +39,13 @@ export interface MainRedIssue {
   url: string;
 }
 
-/** One provider that ran out of quota during a review; `to` is null when none was left. */
+/** One provider that could not review; `to` is null when no other was left. */
 export interface ReviewerFallback {
   atMs: number;
   from: string;
   to: string | null;
+  /** A used-up plan comes back by itself. A refused sign-in waits until someone repairs it. */
+  cause: "usage" | "sign-in" | "unknown";
 }
 
 export interface WatchReadings {
@@ -95,6 +97,8 @@ export interface WatchState {
   gaps: WatchGap[];
   /** Gaps that already stand in a report. */
   gapsReported: number;
+  /** When the reviewer's log was last read. What it says after that is still to be judged. */
+  reviewerReadMs: number | null;
   /** Checks whose failure was reported and that have not succeeded since. */
   failing: Partial<Record<CheckName, string>>;
   /** Every failure of the night, for the morning report. */
@@ -118,6 +122,7 @@ export function newWatchState(coordinatorId: string, nowMs: number): WatchState 
     held: [],
     gaps: [],
     gapsReported: 0,
+    reviewerReadMs: null,
     failing: {},
     failures: [],
     noProviderAskMs: null,
@@ -137,7 +142,28 @@ export function startNight(
 ): WatchState {
   const sameNight = previous !== null && nowMs - previous.nightStartMs < 12 * 60 * MINUTE_MS;
   if (!sameNight) return newWatchState(coordinatorId, nowMs);
-  return { ...previous, sinceMs: nowMs, lastLookMs: null, endedMs: null };
+  return {
+    ...previous,
+    sinceMs: nowMs,
+    lastLookMs: null,
+    reviewerReadMs: null,
+    endedMs: null,
+  };
+}
+
+/** The time in which nobody looked, if it is a gap: since the last look, or since the start. */
+function gapUntil(state: WatchState, nowMs: number, config: WatchConfig): WatchGap[] {
+  const fromMs = state.lastLookMs ?? state.sinceMs;
+  return nowMs - fromMs > GAP_INTERVALS * config.intervalMs ? [{ fromMs, toMs: nowMs }] : [];
+}
+
+/** State for the end of the watch: the principal is back. A gap can end with that, too. */
+export function endWatch(
+  state: WatchState,
+  nowMs: number,
+  config: WatchConfig = DEFAULT_WATCH_CONFIG
+): WatchState {
+  return { ...state, gaps: [...state.gaps, ...gapUntil(state, nowMs, config)], endedMs: nowMs };
 }
 
 /** The next look is one interval after the last one, or after the start. */
@@ -243,6 +269,16 @@ function mainDrafts(
   });
 }
 
+/** What is wrong with the provider a fallback left, in words that name the right remedy. */
+const CAUSES: Record<ReviewerFallback["cause"], { what: string; remedy: string }> = {
+  usage: { what: "plan has no usage left", remedy: "Check when it renews" },
+  "sign-in": {
+    what: "sign-in is refused",
+    remedy: "It does not come back by itself: find out what it takes to sign in again",
+  },
+  unknown: { what: "plan cannot be used", remedy: "Find out why" },
+};
+
 function reviewerDrafts(
   fallbacks: ReviewerFallback[],
   owner: ChatReading | undefined,
@@ -251,11 +287,12 @@ function reviewerDrafts(
   const first = fallbacks.find((fallback) => fallback.to !== null) ?? fallbacks[0];
   if (!first || state.sent.some((message) => message.key === "reviewer")) return [];
   const next = first.to ? `reviews now run on ${first.to}` : "no other provider took over";
-  const text = `The reviewer's ${first.from} plan has no usage left since ${clock(first.atMs)} at the latest; ${next}.\nCheck when it renews, and tell the chats that merge what the fallback means for their reviews. Eugene is away.`;
+  const { what, remedy } = CAUSES[first.cause];
+  const text = `The reviewer's ${first.from} ${what} since ${clock(first.atMs)} at the latest; ${next}.\n${remedy}, and tell the chats that merge what the fallback means for their reviews. Eugene is away.`;
   return [{ key: "reviewer", name: REVIEWER_CHAT, chat: owner, text }];
 }
 
-/** The last fallback of the window had nowhere to go: no plan is left to review with. */
+/** The last fallback of the window had nowhere to go: nobody is left to review with. */
 function noProviderLeft(fallbacks: ReviewerFallback[]): boolean {
   const last = [...fallbacks].sort((a, b) => a.atMs - b.atMs).at(-1);
   return last !== undefined && last.to === null;
@@ -324,13 +361,8 @@ export function decideLook(
     return result.state === "could-not-look" ? [{ check, reason: result.reason }] : [];
   });
   const newFailures = failed.filter(({ check }) => state.failing[check] === undefined);
-  const gap =
-    state.lastLookMs !== null && nowMs - state.lastLookMs > GAP_INTERVALS * config.intervalMs
-      ? [{ fromMs: state.lastLookMs, toMs: nowMs }]
-      : [];
-
   const report = messages.length > 0 || wantsAsk || newFailures.length > 0;
-  const gaps = [...state.gaps, ...gap];
+  const gaps = [...state.gaps, ...gapUntil(state, nowMs, config)];
   return {
     checks,
     quiet: readings.chats.ok ? explainQuietChats(readings.chats.value, nowMs, config) : {},
@@ -355,6 +387,7 @@ export function decideLook(
       held: [...state.held, ...held],
       gaps,
       gapsReported: report ? gaps.length : state.gapsReported,
+      reviewerReadMs: readings.reviewer.ok ? nowMs : state.reviewerReadMs,
       failing: Object.fromEntries(failed.map(({ check, reason }) => [check, reason])),
       failures: [...state.failures, ...failed.map((failure) => ({ atMs: nowMs, ...failure }))],
       noProviderAskMs: wantsAsk ? nowMs : state.noProviderAskMs,
@@ -362,10 +395,16 @@ export function decideLook(
   };
 }
 
+/** The ask that reaches the phone. A refused sign-in never repairs itself, so it says so. */
 function noProviderAsk(fallbacks: ReviewerFallback[]): { title: string; question: string } {
-  const providers = [...new Set(fallbacks.map((fallback) => fallback.from))].join(" and ");
-  return {
-    title: "No reviewer has usage left, so nothing can merge",
-    question: `Every plan the reviewer can use is out of usage (${providers}), since ${clock(fallbacks.at(-1)?.atMs ?? 0)} at the latest. New pull requests get no review and cannot merge until a plan renews. Do you want to add usage to one of them now, or let the merges wait until it renews? Waiting costs nothing but time: the chats go on with work that needs no merge.`,
-  };
+  // The latest state of each provider; an earlier cause may be over.
+  const latest = new Map(fallbacks.map((fallback) => [fallback.from, fallback]));
+  const states = [...latest.values()].map(({ from, cause }) => `${from}: ${CAUSES[cause].what}`);
+  const since = clock(fallbacks.at(-1)?.atMs ?? 0);
+  const opening = `No provider can review since ${since} at the latest (${states.join("; ")}). New pull requests get no review and cannot merge.`;
+  const waits = [...latest.values()].some(({ cause }) => cause === "usage");
+  const question = waits
+    ? "Do you want to add usage to a plan now, or let the merges wait until one renews? Until then the chats go on with work that needs no merge."
+    : "This does not end by itself: a provider needs to be signed in again. Can you do that now? Until then the chats go on with work that needs no merge.";
+  return { title: "No reviewer is left, so nothing can merge", question: `${opening} ${question}` };
 }

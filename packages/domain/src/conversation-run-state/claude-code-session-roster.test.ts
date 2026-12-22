@@ -605,6 +605,18 @@ describe("listLiveConversations (mt#5978)", () => {
     });
   });
 
+  test("lists a conversation held by two processes once, and idle only if both are", async () => {
+    const twice = async (second: Record<string, unknown>) => {
+      const same = { sessionId: CONVERSATION_ID };
+      const other = { ...same, entrypoint: "cli", hostSessionId: undefined, ...second };
+      const result = await list({ ...entry(1, same), ...entry(2, other) });
+      return result.ok ? result.conversations : [];
+    };
+    const later = { hostSessionId: "local_1", idleSinceMs: NOW_MS - 1000 };
+    expect(await twice({ statusUpdatedAt: NOW_MS - 1000 })).toMatchObject([later]);
+    expect(await twice({ status: "busy" })).toMatchObject([{ idleSinceMs: null }]);
+  });
+
   test("fails as a whole when one entry cannot be read or judged", async () => {
     expect((await list({ ...entry(1), "2.json": "{ torn" })).ok).toBe(false);
     expect((await list(entry(1), fakeProbe({ startTimeOf: () => null }))).ok).toBe(false);

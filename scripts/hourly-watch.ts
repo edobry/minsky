@@ -38,6 +38,7 @@ import { getLoggableErrorSummary } from "../packages/domain/src/errors/index";
 import {
   CHECK_NAMES,
   decideLook,
+  endWatch,
   newWatchState,
   nextLookMs,
   startNight,
@@ -114,6 +115,7 @@ async function logLook(options: WatchOptions, result: LookResult, nowMs: number)
 export interface WatchDeps {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
+  /** `sinceMs` is for the reviewer's log; the other two checks read what is true now. */
   read: (options: WatchOptions, sinceMs: number, nowMs: number) => Promise<WatchReadings>;
   isPrincipalBack: (options: WatchOptions, sinceMs: number) => Promise<boolean>;
   usage: (options: WatchOptions, state: WatchState) => ReturnType<typeof readNightUsage>;
@@ -166,7 +168,9 @@ export async function look(
   deps: WatchDeps
 ): Promise<{ result: LookResult; nowMs: number }> {
   const startedMs = deps.now();
-  const sinceMs = state.lastLookMs ?? startedMs - options.config.intervalMs;
+  // Since the log was last read, not since the last look: that one may have failed.
+  const sinceMs =
+    state.reviewerReadMs ?? Math.min(state.sinceMs, startedMs - options.config.intervalMs);
   let nowMs = startedMs;
   let readings = await deps.read(options, sinceMs, nowMs);
   if (CHECK_NAMES.some((check) => !readings[check].ok)) {
@@ -205,8 +209,9 @@ export async function runWatch(
       if (++unreadable >= MAX_UNREADABLE_TICKS) throw error;
     }
     if (back) {
-      await deps.save(options, { ...state, endedMs: deps.now() });
-      return renderMorningReport(state, await deps.usage(options, state));
+      const ended = endWatch(state, deps.now(), options.config);
+      await deps.save(options, ended);
+      return renderMorningReport(ended, await deps.usage(options, ended));
     }
     const waitMs = nextLookMs(state, options.config) - deps.now();
     if (waitMs > 0 || unreadable > 0) {

@@ -32,7 +32,7 @@ import {
   type ChatRecord,
 } from "./chat-record";
 import type { MainRedIssue, ReviewerFallback, SentMessage } from "./hourly-watch";
-import type { NightUsage, TurnUsage } from "./hourly-watch-text";
+import type { NightUsage, TurnUsage, WokenTurn } from "./hourly-watch-text";
 import type { AskReading, ChatReading, ChatsReading, Reading, TaskReading } from "./stalled-chats";
 
 const COMMAND_TIMEOUT_MS = 60_000;
@@ -349,7 +349,14 @@ function parseFallback(line: string): ReviewerFallback | null {
     atMs,
     from: String(row.exhaustedProvider ?? "unknown"),
     to: typeof row.nextProvider === "string" ? row.nextProvider : null,
+    cause: causeOf(String(row.error ?? "")),
   };
+}
+
+/** The same event is logged for both. The words are those of `subscription-limit-error.ts`. */
+function causeOf(error: string): ReviewerFallback["cause"] {
+  if (/\bsubscription usage unavailable\b/.test(error)) return "usage";
+  return /\b(?:did not accept the sign-in|refused access)\b/.test(error) ? "sign-in" : "unknown";
 }
 
 /** A log file; tests pass their own. */
@@ -366,8 +373,8 @@ export function fileLog(path: string): LogSource {
 }
 
 /**
- * Fallbacks for lack of quota since `sinceMs`. The reviewer logs one only when a plan has run
- * out. It writes several lines a minute, so a log that stood still since the last look means
+ * Fallbacks since `sinceMs`: a plan had no usage left, or its sign-in was refused. The
+ * reviewer writes several lines a minute, so a log that stood still since the last look means
  * that nobody reviews, and that is not "clear".
  */
 export async function readReviewerFallbacks(
@@ -431,17 +438,20 @@ export async function readNightUsage(
     }
     const byChat = new Map<string, Map<string, TurnUsage>>();
     for (const { conversationId } of sent) {
-      if (conversationId === null || byChat.has(conversationId)) continue;
+      if (conversationId === null || conversationId === coordinatorId) continue;
+      if (byChat.has(conversationId)) continue;
       const wakes = new TurnUsageReader((line) =>
         inNight(line) ? (/\[hourly-watch (\d+)\]/.exec(incomingText(line))?.[1] ?? null) : null
       );
       await usagesOf(linesOf(conversationId), wakes);
       byChat.set(conversationId, wakes.result());
     }
-    const woken = sent.map(({ n, conversationId }) => ({
-      n,
-      usage: byChat.get(conversationId ?? "")?.get(String(n)) ?? null,
-    }));
+    const woken = sent.map(({ n, conversationId }): WokenTurn => {
+      if (conversationId === null) return { n, state: "unknown" };
+      if (conversationId === coordinatorId) return { n, state: "own" };
+      const usage = byChat.get(conversationId)?.get(String(n));
+      return usage ? { n, state: "arrived", usage } : { n, state: "missing" };
+    });
     return { ok: true, value: { relay: [...relays.result().values()], woken } };
   } catch (error) {
     return failed("the transcripts", error);

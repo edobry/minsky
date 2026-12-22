@@ -444,13 +444,15 @@ simulated minutes of renewals and the local Cockpit response endpoint.
     chat itself said counts for 12 hours: that its work is paused, or what a task, named by its id
     in the same sentence, waits for. So a chat that answers a message does not get it again.
   - _A broken main branch:_ open GitHub issues labelled `main-red`.
-  - _A reviewer without quota:_ `reviewer_route_fallback` in the reviewer's log. Only when no
+  - _A reviewer without quota:_ `reviewer_route_fallback` in the reviewer's log. The same event
+    also stands for a refused sign-in, so the message says which of the two it is. Only when no
     provider is left does it ask for an ask with `severity: "incident"`, which reaches the phone.
 - **Limits:** one message per stop of a chat, at most 12 a night. The rest stands in the morning
   report.
 - **When it cannot look:** each check answers found, clear or could not look. A failed check is
   repeated after five minutes, then reported once until it has worked again. A gap of more than
-  90 minutes between two looks stands in the next report.
+  90 minutes without a look, also right after the start or before the principal's return, stands
+  in the next report.
 - **How it ends:** with the principal's next typed message in that chat. It then prints the
   morning report, with the tokens of the turns it caused.
 - **Try it:** without `--execute` it looks once, prints what it would report, and why each idle

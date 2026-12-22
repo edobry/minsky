@@ -31,7 +31,7 @@ If it fails all four categories, it's noise.
 ### Meaningful Output
 ```
 ✅ Authentication: GitHub token configured
-   Token prefix: gith...                    ← Diagnostic: verify correct token
+   Token: present (classic personal access token)  ← Diagnostic: verify correct token
    Rate limit: 4233/5000 remaining         ← Actionable: shows quota status
 ```
 
@@ -55,7 +55,7 @@ If it fails all four categories, it's noise.
 **Problem**: Showing internal system mechanics without user benefit
 ```
 ❌ "Token source: configuration system"
-✅ "Token prefix: gith..." (helps verify correct token)
+✅ "Token: present (classic personal access token)" (helps verify correct token)
 ```
 
 ### 3. Noise Padding
@@ -78,7 +78,7 @@ Verbose output should provide **additional diagnostic value**, not just **more n
 
 ### Good Verbose Information
 - Timing information for performance debugging
-- Token prefixes for credential verification
+- That a token is present and what kind it is, for credential verification (never any of its characters: even the first few are a partial leak)
 - Detailed error context for troubleshooting
 - Configuration paths for system understanding
 
