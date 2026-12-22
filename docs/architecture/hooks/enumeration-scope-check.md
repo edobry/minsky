@@ -184,6 +184,10 @@ erodes trust in its correct output, and precision here is measured on a single c
 `declined` is a distinct outcome from `clean` on purpose: conflating them would report "we checked
 and found nothing" for a case that was never checked.
 
+The figures above are for row 1. With row 2 (the replaced-message check) added, a replay over 1,124 windows had the
+two rows together decide 29.7%, against 1.2% for row 1 alone; in live use row 1 had decided 0 of
+86 invocations. The check runs at `session_pr_create`, not at ADR-042's READY seam.
+
 ## v1 coverage
 
 - **Decides:** the `Config key / schema field` row of gate (h)'s consumer table — the only row whose
