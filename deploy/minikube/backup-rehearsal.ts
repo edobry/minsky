@@ -425,11 +425,8 @@ DROP TABLE burst;`);
     // What the backup costs a database that has nothing to do, scaled up to a day.
     const minutes = 16;
     docker("stop", "-t", "2", WRITER);
-    await until(
-      "the last changes are archived",
-      400,
-      () => (status()?.unprotected?.bytes ?? MIB) < MIB
-    );
+    // PostgreSQL closes the last file it wrote to after five minutes. That is not idling.
+    await Bun.sleep(330_000);
     const end = () => Number(sql("SELECT pg_current_wal_lsn() - '0/0'"));
     const size = () =>
       sh(["find", `${root}/${LAB}/archive`, "-path", "*wal_005*", "-type", "f"])
@@ -702,9 +699,12 @@ const size = Number(words.find((w) => w.startsWith("--gib="))?.slice(6) ?? 0.25)
 const chosen = words.filter((w) => !w.startsWith("--")) as Phase[];
 if (chosen.some((phase) => !PHASES.includes(phase)) || !(size > 0 && size < 4))
   throw Error(`Phases: ${PHASES.join(", ")}. Size: under 4 GiB`);
-if (words.includes("--execute")) await main(chosen.length ? chosen : [...PHASES], size);
+const wanted: Phase[] = chosen.length ? chosen : [...PHASES];
+if (size > 0.4 && (wanted.includes("interrupt") || wanted.includes("full")))
+  throw Error("interrupt and full need a quick backup and a small one. Use up to 0.4 GiB");
+if (words.includes("--execute")) await main(wanted, size);
 else {
   rmSync(root, { recursive: true });
   say(`Would create ${size} GiB of generated data in containers named ${LAB}-*, run
-${(chosen.length ? chosen : PHASES).join(", ")}, and remove all of it. Add --execute to do it.`);
+${wanted.join(", ")}, and remove all of it. Add --execute to do it.`);
 }

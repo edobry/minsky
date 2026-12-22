@@ -19,16 +19,17 @@ Minikube, and so is sending the warnings to a phone.
 | History kept                                   | 24 to 48 hours                                                             | Setting             |
 | Most that can be lost                          | About 5 minutes of writes, or 16 MiB if that fills up sooner               | Setting             |
 | Restore                                        | About 2 minutes, plus 1 minute for every 4 GiB of changes since the backup | Calculated          |
-| Full backup                                    | About 2 minutes, 7.5 GiB on disk                                           | Calculated          |
+| Full backup                                    | About 2 minutes, up to 13 on a busy Mac. 7.5 GiB on disk                   | Calculated          |
 | Written to the SSD per day                     | About 28 GiB, plus the changes themselves in compressed form               | Calculated          |
 | Most kept in the database for a stopped backup | 8 GB, on top of the usual 1 GB                                             | Setting             |
 
 The calculated values scale up a rehearsal with a 2 GiB database on this Mac. Its full backup
-took 13.5 seconds and 958 MiB, and a restore by hand took 7.7 seconds. Changes were replayed at
-75 to 190 MiB a second. Real data may compress differently, and 16 GiB has not been tried.
+took 14 to 17 seconds and 958 MiB, but up to 100 seconds while the Mac was busy. A restore by hand
+took 8 to 11 seconds. Changes were replayed at 75 to 190 MiB a second. Real data may compress
+differently, and 16 GiB has not been tried.
 
 The 28 GiB are one full backup (7.5), one restore test on Docker's disk (16) and change files
-closed before they are full (at most 4.5, IDLE).
+closed before they are full (at most 4.5, and 2.7 for an idle database).
 
 In random stops under constant writing, a restore missed the last 3 to 35 seconds. A quiet
 database fills its files more slowly, so there it can be the full five minutes.
