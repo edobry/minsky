@@ -23,268 +23,209 @@ type ExecResult = { exitCode: number; stdout: string; stderr: string; timedOut?:
 
 const OK: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
 
-/** Build a stub exec that answers by git subcommand; `head` lists successive HEAD values. */
-function stubGit(answers: { head: string[]; pull: ExecResult; diff?: ExecResult }) {
+/** The time every run sees, and that every commit and stash entry is dated from. */
+const NOW = Date.parse("2026-01-01T00:00:00Z");
+const HOUR = 60 * 60 * 1000;
+
+/** The hook stops its own pull at the first, any other git command at the second. */
+const PULL_LIMIT_MS = 17_000;
+const HOOK_LIMIT_MS = 19_000;
+
+interface ClockOptions {
+  onPause?: (elapsedMs: number) => void;
+  /** How long each git command takes. One that would outlast its timeout is stopped instead. */
+  commandMs?: number;
+}
+
+/** Runs the hook on a clock that only its own pauses and `commandMs` move. */
+function runOnFakeClock(
+  exec: Parameters<typeof runHook>[0],
+  cwd: string,
+  { onPause = () => {}, commandMs = 0 }: ClockOptions = {}
+) {
+  let elapsedMs = 0;
+  let stdout = "";
+  const timedExec: typeof exec = (cmd, opts) => {
+    const timeout = opts?.timeout ?? Infinity;
+    elapsedMs += Math.min(commandMs, timeout);
+    if (commandMs > timeout) return { exitCode: 1, stdout: "", stderr: "", timedOut: true };
+    return exec(cmd, opts);
+  };
+  const sleep = (ms: number) => onPause((elapsedMs += ms));
+  const deps = { now: () => NOW + elapsedMs, sleep, writeStdout: (s: string) => (stdout += s) };
+  let killed = false;
+  try {
+    runHook(timedExec, cwd, deps);
+  } catch (err) {
+    if (!(err instanceof Killed)) throw err;
+    killed = true;
+  }
+  return { stdout, visible: visibleMessage(stdout), elapsedMs, killed };
+}
+
+class Killed extends Error {}
+
+/**
+ * Claude Code shows a PostToolUse hook's message to the agent and the user only as JSON on
+ * stdout. Anything else is not a visible message.
+ */
+function visibleMessage(stdout: string): string {
+  if (!stdout.startsWith("{")) return "";
+  const output = JSON.parse(stdout);
+  expect(output.hookSpecificOutput.hookEventName).toBe("PostToolUse");
+  expect(output.hookSpecificOutput.additionalContext).toBe(output.systemMessage);
+  return output.systemMessage;
+}
+
+const PROJECT = "/fake/project";
+const UPDATE_COMMAND = "git pull --ff-only origin main";
+const STOPPED = "git did not finish in time and was stopped";
+
+/** Says that the checkout is behind, and names the command that updates it. */
+function expectReportedBehind(
+  message: string,
+  cwd: string,
+  command = `\`${UPDATE_COMMAND}\` in ${cwd}`
+) {
+  expect(message).toContain("[post-merge-pull] The main checkout was not updated and is behind");
+  expect(message).toContain(command);
+}
+
+/** Says so because of a lock, without calling it stale or suggesting to delete it. */
+function expectReportedLock(message: string, cwd: string, lockFile: string, command?: string) {
+  expectReportedBehind(message, cwd, command);
+  expect(message).toContain("a git lock blocked the update");
+  expect(message).toContain(lockFile);
+  expect(message).toContain("do not delete it");
+  expect(message).not.toMatch(/stale|\brm\b|remove/i);
+}
+
+/** The command for an overlapping update that stopped halfway. */
+const hookCommand = (cwd: string) =>
+  `\`CLAUDE_PROJECT_DIR=${cwd} ${cwd}/.claude/hooks/post-merge-pull.ts\``;
+
+/** Says that the update's files may be there already, rather than that nothing changed. */
+function expectReportedAhead(message: string) {
+  expect(message).toContain("Files of the update may already be in the checkout");
+  expect(message).toContain("Do not commit or revert those");
+  expect(message).not.toContain("unchanged");
+}
+
+/** Says that the update is in although the pull failed, why, and how to finish. */
+function expectReportedUnfinished(message: string, reason: string) {
+  expect(message).toContain("The main checkout is updated, but the pull did not end cleanly");
+  expect(message).toContain(reason);
+  expect(message).toContain("sh .husky/post-merge");
+  expect(message).not.toContain("behind");
+}
+
+/** Runs the hook on canned git answers; `head` lists successive HEAD values. */
+function runStubbed(answers: { head: string[]; pull: ExecResult; diff?: ExecResult }) {
   const heads = [...answers.head];
-  return (cmd: string[], _opts?: { cwd?: string }): ExecResult => {
-    if (cmd[1] === "rev-parse") return { ...OK, stdout: heads.shift() ?? "" };
-    if (cmd[1] === "pull") return answers.pull;
+  let pulls = 0;
+  const exec = (cmd: string[], _opts?: { cwd?: string }): ExecResult => {
+    if (cmd[1] === "rev-parse") {
+      if (cmd[2] !== "HEAD") return { ...OK, stdout: SHA_B };
+      return { ...OK, stdout: (heads.length > 1 ? heads.shift() : heads[0]) ?? "" };
+    }
+    if (cmd[1] === "pull") {
+      pulls++;
+      return answers.pull;
+    }
     if (cmd[1] === "diff") return answers.diff ?? OK;
     return OK;
   };
+  return { ...runOnFakeClock(exec, PROJECT), pulls: () => pulls };
 }
 
 const SHA_A = "abc1234567890";
 const SHA_B = "def9876543210";
 
-/** Stale-lock recovery hint substrings asserted across multiple stale-lock tests. */
-const STALE_LOCK_HINT_PHRASE = "Stale `.git/index.lock`";
-const STALE_LOCK_RM_HINT = "rm .git/index.lock";
+const failedPull = (stderr: string): ExecResult => ({ exitCode: 1, stdout: "", stderr });
+
+const LOCK_LINE = `fatal: Unable to create '${PROJECT}/.git/index.lock': File exists.`;
+const ANOTHER_PROCESS = "Another git process seems to be running in this repository, e.g.";
 
 // ---------------------------------------------------------------------------
 // Failure cases
 // ---------------------------------------------------------------------------
 
-describe("runHook — stale-lock failure", () => {
-  it("exits 1 and writes stale-lock recovery hint to stderr", () => {
-    const staleLockStderr =
-      "fatal: Unable to create '/path/to/project/.git/index.lock': File exists.\n\n" +
-      "Another git process seems to be running in this repository, e.g.\n" +
-      "an editor opened by 'git commit'. Please make sure all processes\n" +
-      "are terminated then try again.";
+describe("runHook — pull fails on a held lock", () => {
+  // mt#2653: some git versions and truncated logs carry only one of the two signs. The advice to
+  // remove the file is what older git versions print.
+  it.each([
+    ["both signs", `${LOCK_LINE}\n\n${ANOTHER_PROCESS}\nremove the file manually to continue.`],
+    ["only the lock file", LOCK_LINE],
+    ["only the other process", ANOTHER_PROCESS],
+  ])("tries again, then reports it (%s)", (_signs, stderr) => {
+    const result = runStubbed({ head: [SHA_A], pull: failedPull(stderr) });
 
-    const stderrMessages: string[] = [];
-    const exitCodes: number[] = [];
-
-    const exec = stubGit({
-      head: [SHA_A],
-      pull: { exitCode: 1, stdout: "", stderr: staleLockStderr },
-    });
-
-    runHook(
-      exec,
-      "/fake/project",
-      (msg) => stderrMessages.push(msg),
-      (code) => exitCodes.push(code)
-    );
-
-    expect(exitCodes).toEqual([1]);
-    const combinedStderr = stderrMessages.join("");
-    expect(combinedStderr).toContain(STALE_LOCK_HINT_PHRASE);
-    expect(combinedStderr).toContain(STALE_LOCK_RM_HINT);
-  });
-});
-
-describe("runHook — stale-lock failure, single marker only (mt#2653)", () => {
-  it("exits 1 and writes stale-lock recovery hint when stderr contains ONLY 'index.lock'", () => {
-    // Realistic single-marker stderr: some git versions / truncated CI logs
-    // emit only the fatal line without the "Another git process..."
-    // elaboration paragraph. Before mt#2653, `.every()` required BOTH markers
-    // to be present, so this case never classified as stale-lock.
-    const singleMarkerStderr =
-      "fatal: Unable to create '/path/to/project/.git/index.lock': File exists.";
-
-    const stderrMessages: string[] = [];
-    const exitCodes: number[] = [];
-
-    const exec = stubGit({
-      head: [SHA_A],
-      pull: { exitCode: 1, stdout: "", stderr: singleMarkerStderr },
-    });
-
-    runHook(
-      exec,
-      "/fake/project",
-      (msg) => stderrMessages.push(msg),
-      (code) => exitCodes.push(code)
-    );
-
-    expect(exitCodes).toEqual([1]);
-    const combinedStderr = stderrMessages.join("");
-    expect(combinedStderr).toContain(STALE_LOCK_HINT_PHRASE);
-    expect(combinedStderr).toContain(STALE_LOCK_RM_HINT);
+    const lockFile = stderr.includes(LOCK_LINE)
+      ? `${PROJECT}/.git/index.lock`
+      : "git did not name it";
+    expectReportedLock(result.visible, PROJECT, lockFile);
+    expect(result.pulls()).toBeGreaterThan(5);
+    expect(result.elapsedMs).toBeGreaterThan(PULL_LIMIT_MS / 2);
+    expect(result.elapsedMs).toBeLessThan(PULL_LIMIT_MS);
   });
 
-  it("exits 1 and writes stale-lock recovery hint when stderr contains ONLY 'Another git process'", () => {
-    // The other single-marker direction: only the elaboration text, without
-    // the literal "index.lock" substring (e.g. a wrapped/rephrased message).
-    const singleMarkerStderr =
-      "Another git process seems to be running in this repository, e.g. an editor.";
+  it("does not wait for a lock file that cannot be created for another reason", () => {
+    const stderr = `fatal: Unable to create '${PROJECT}/.git/index.lock': Permission denied`;
 
-    const stderrMessages: string[] = [];
-    const exitCodes: number[] = [];
+    const result = runStubbed({ head: [SHA_A], pull: failedPull(stderr) });
 
-    const exec = stubGit({
-      head: [SHA_A],
-      pull: { exitCode: 1, stdout: "", stderr: singleMarkerStderr },
-    });
-
-    runHook(
-      exec,
-      "/fake/project",
-      (msg) => stderrMessages.push(msg),
-      (code) => exitCodes.push(code)
-    );
-
-    expect(exitCodes).toEqual([1]);
-    const combinedStderr = stderrMessages.join("");
-    expect(combinedStderr).toContain(STALE_LOCK_HINT_PHRASE);
-    expect(combinedStderr).toContain(STALE_LOCK_RM_HINT);
+    expect(result.pulls()).toBe(1);
+    expectReportedBehind(result.visible, PROJECT);
+    expect(result.visible).toContain("Permission denied");
   });
 });
 
 describe("runHook — generic non-zero pull failure", () => {
-  it("exits 1 and writes stderr output to stderr writer", () => {
-    const genericStderr = "fatal: refusing to merge unrelated histories";
+  it("reports git's reason at once and does not blame a lock", () => {
+    const stderr = "fatal: refusing to merge unrelated histories";
 
-    const stderrMessages: string[] = [];
-    const exitCodes: number[] = [];
+    const result = runStubbed({ head: [SHA_A], pull: failedPull(stderr) });
 
-    const exec = stubGit({
-      head: [SHA_A],
-      pull: { exitCode: 1, stdout: "", stderr: genericStderr },
-    });
-
-    runHook(
-      exec,
-      "/fake/project",
-      (msg) => stderrMessages.push(msg),
-      (code) => exitCodes.push(code)
-    );
-
-    expect(exitCodes).toEqual([1]);
-    const combinedStderr = stderrMessages.join("");
-    expect(combinedStderr).toContain("refusing to merge unrelated histories");
-  });
-
-  it("does NOT write stale-lock hint for generic failures", () => {
-    const genericStderr = "fatal: refusing to merge unrelated histories";
-
-    const stderrMessages: string[] = [];
-    const exitCodes: number[] = [];
-
-    const exec = stubGit({
-      head: [SHA_A],
-      pull: { exitCode: 1, stdout: "", stderr: genericStderr },
-    });
-
-    runHook(
-      exec,
-      "/fake/project",
-      (msg) => stderrMessages.push(msg),
-      (code) => exitCodes.push(code)
-    );
-
-    const combinedStderr = stderrMessages.join("");
-    expect(combinedStderr).not.toContain("index.lock");
-    expect(combinedStderr).not.toContain(STALE_LOCK_RM_HINT);
+    expect(result.pulls()).toBe(1);
+    expect(result.elapsedMs).toBe(0);
+    expectReportedBehind(result.visible, PROJECT);
+    expect(result.visible).toContain(stderr);
+    expect(result.visible).not.toContain("lock");
   });
 });
 
 describe("runHook — pull stopped at the hook's own time limit", () => {
-  it("exits 1 and says so, although git printed nothing", () => {
-    const stderrMessages: string[] = [];
-    const exitCodes: number[] = [];
+  it("says so, although git printed nothing", () => {
+    const pull = { exitCode: 1, stdout: "", stderr: "", timedOut: true };
 
-    runHook(
-      stubGit({ head: [SHA_A], pull: { exitCode: 1, stdout: "", stderr: "", timedOut: true } }),
-      "/fake/project",
-      (msg) => stderrMessages.push(msg),
-      (code) => exitCodes.push(code)
-    );
+    const result = runStubbed({ head: [SHA_A], pull });
 
-    expect(exitCodes).toEqual([1]);
-    expect(stderrMessages.join("")).toContain("did not finish within 17s");
+    expect(result.pulls()).toBe(1);
+    expectReportedBehind(result.visible, PROJECT);
+    expect(result.visible).toContain(STOPPED);
+    expectReportedAhead(result.visible);
   });
 });
 
 // ---------------------------------------------------------------------------
-// Success cases — clean working tree (no stash needed)
+// Success cases — clean working tree
 // ---------------------------------------------------------------------------
 
-describe("runHook — clean tree, already up to date", () => {
-  it("exits 0 and does not write anything user-facing to stderr", () => {
-    const stderrMessages: string[] = [];
-    const exitCodes: number[] = [];
+const SOURCE_WARNING = "Minsky source code updated by this merge";
 
-    const exec = stubGit({
-      head: [SHA_A, SHA_A],
-      pull: { exitCode: 0, stdout: "", stderr: "" },
-    });
-
-    runHook(
-      exec,
-      "/fake/project",
-      (msg) => stderrMessages.push(msg),
-      (code) => exitCodes.push(code)
-    );
-
-    expect(exitCodes).toEqual([0]);
-    expect(stderrMessages).toHaveLength(0);
+describe("runHook — clean tree", () => {
+  it("prints nothing when already up to date", () => {
+    expect(runStubbed({ head: [SHA_A], pull: OK }).stdout).toBe("");
   });
-});
 
-describe("runHook — clean tree, src/ changed", () => {
-  it("writes existing Minsky source code updated warning to stdout", () => {
-    const stdoutMessages: string[] = [];
-    const originalWrite = process.stdout.write.bind(process.stdout);
+  it("warns when src/ changed", () => {
+    const diff = { ...OK, stdout: "src/foo.ts\nsrc/bar.ts" };
 
-    process.stdout.write = (msg: string | Uint8Array) => {
-      if (typeof msg === "string") {
-        stdoutMessages.push(msg);
-      }
-      return true;
-    };
-
-    const exec = stubGit({
-      head: [SHA_A, SHA_B],
-      pull: { exitCode: 0, stdout: "", stderr: "" },
-      diff: { exitCode: 0, stdout: "src/foo.ts\nsrc/bar.ts", stderr: "" },
-    });
-
-    runHook(
-      exec,
-      "/fake/project",
-      (_msg) => {},
-      (_code) => {}
-    );
-
-    process.stdout.write = originalWrite;
-
-    const combinedStdout = stdoutMessages.join("");
-    expect(combinedStdout).toContain("Minsky source code updated by this merge");
+    expect(runStubbed({ head: [SHA_A, SHA_B], pull: OK, diff }).stdout).toContain(SOURCE_WARNING);
   });
-});
 
-describe("runHook — clean tree, no src/ changes", () => {
-  it("does NOT write Minsky source code warning when only non-src files changed", () => {
-    const stdoutMessages: string[] = [];
-    const originalWrite = process.stdout.write.bind(process.stdout);
-
-    process.stdout.write = (msg: string | Uint8Array) => {
-      if (typeof msg === "string") {
-        stdoutMessages.push(msg);
-      }
-      return true;
-    };
-
-    const exec = stubGit({
-      head: [SHA_A, SHA_B],
-      pull: { exitCode: 0, stdout: "", stderr: "" },
-      diff: { exitCode: 0, stdout: "", stderr: "" },
-    });
-
-    runHook(
-      exec,
-      "/fake/project",
-      (_msg) => {},
-      (_code) => {}
-    );
-
-    process.stdout.write = originalWrite;
-
-    const combinedStdout = stdoutMessages.join("");
-    expect(combinedStdout).not.toContain("Minsky source code updated");
+  it("does not warn when only other files changed", () => {
+    expect(runStubbed({ head: [SHA_A, SHA_B], pull: OK }).stdout).toBe("");
   });
 });
 
@@ -296,10 +237,6 @@ const EDITED = "settings.json";
 const LOCAL_EDIT = "LOCAL EDIT";
 const UPSTREAM_CHANGE = "UPSTREAM CHANGE";
 const AUTO_STASH = "post-merge-pull: auto-stash";
-
-/** The time every run sees, and that every commit and stash entry is dated from. */
-const NOW = Date.parse("2026-01-01T00:00:00Z");
-const HOUR = 60 * 60 * 1000;
 
 /**
  * Drop inherited GIT_* variables: under a git hook GIT_DIR points at the repository being
@@ -399,67 +336,52 @@ function checkoutWithEdit(upstream: Upstream) {
   writeFileSync(join(work, EDITED), EDITED_LOCALLY);
   const text = () =>
     existsSync(join(work, EDITED)) ? readFileSync(join(work, EDITED), "utf8") : "";
+  const remote = join(dir, "remote.git");
+  const lockFile = (name: string) => join(work, ".git", name);
   return {
     work,
-    lock: join(work, ".git", "index.lock"),
+    remote,
+    lockFile,
+    lock: (...names: string[]) => names.forEach((name) => writeFileSync(lockFile(name), "")),
+    unlock: (...names: string[]) => names.forEach((name) => rmSync(lockFile(name))),
+    /** Another update reaches the remote. */
+    publish: (file: string, content: string) => {
+      const publisher = join(dir, "publisher");
+      writeFileSync(join(publisher, file), content);
+      git(publisher, "commit", "-qam", "another update");
+      git(publisher, "push", "-q", remote, "main");
+    },
+    head: () => git(work, "rev-parse", "HEAD"),
     text,
     editInTree: () => text().includes(LOCAL_EDIT),
     stashes: () => git(work, "stash", "list", "--format=%H").split("\n"),
     status: () => git(work, "status", "--porcelain"),
-    upToDate: () =>
-      git(work, "rev-parse", "HEAD") === git(join(dir, "remote.git"), "rev-parse", "main"),
+    upToDate: () => git(work, "rev-parse", "HEAD") === git(remote, "rev-parse", "main"),
   };
 }
 type Checkout = ReturnType<typeof checkoutWithEdit>;
 
-class Killed extends Error {}
-
-interface RunOptions {
+interface RunOptions extends ClockOptions {
   before?: (cmd: string[]) => void;
-  after?: (cmd: string[]) => void;
+  /** May return an answer to give the hook in place of git's. */
+  after?: (cmd: string[], result: ExecResult) => ExecResult | void;
 }
 
 function run(checkout: Checkout, options: RunOptions = {}) {
-  let stdout = "";
-  let stderr = "";
-  let exitCode: number | undefined;
-  let killed = false;
   /** Commands that left the edit out of the tree. */
   const hidBy: string[] = [];
   const exec = (cmd: string[], opts?: { cwd?: string }): ExecResult => {
     options.before?.(cmd);
     const result = tryGit(opts?.cwd ?? checkout.work, cmd.slice(1));
     if (!checkout.editInTree()) hidBy.push(cmd.join(" "));
-    options.after?.(cmd);
-    return result;
+    return options.after?.(cmd, result) ?? result;
   };
-  try {
-    runHook(
-      exec,
-      checkout.work,
-      (msg) => (stderr += msg),
-      (code) => (exitCode = code),
-      { now: () => NOW, writeStdout: (text) => (stdout += text) }
-    );
-  } catch (err) {
-    if (!(err instanceof Killed)) throw err;
-    killed = true;
-  }
-  return { exitCode, stderr, visible: visibleMessage(exitCode, stdout), killed, hidBy };
+  return { ...runOnFakeClock(exec, checkout.work, options), hidBy };
 }
 
-/**
- * Claude Code shows a PostToolUse hook's message to the agent and the user only as JSON on
- * stdout with exit 0. Anything else is not a visible message.
- */
-function visibleMessage(exitCode: number | undefined, stdout: string): string {
-  if (exitCode !== 0 || !stdout.startsWith("{")) return "";
-  const output = JSON.parse(stdout);
-  expect(output.hookSpecificOutput.additionalContext).toBe(output.systemMessage);
-  return output.systemMessage;
-}
-
-const QUIET_SUCCESS = { exitCode: 0, stderr: "", visible: "", killed: false, hidBy: [] };
+const QUIET_SUCCESS = { stdout: "", visible: "", elapsedMs: 0, killed: false, hidBy: [] };
+/** Waited for a lock that was held for two seconds, and otherwise the same. */
+const LATE_SUCCESS = { ...QUIET_SUCCESS, elapsedMs: expect.any(Number) };
 
 /** Every git command a run issues when the update overlaps an edit, in order. */
 const COMMANDS = [
@@ -474,12 +396,14 @@ const COMMANDS = [
   "read-tree",
   "update-ref",
   "reset",
-  "rev-parse",
   "update-ref",
   "hook",
   "rev-parse",
   "diff",
 ];
+const PULL = COMMANDS.indexOf("pull");
+const INDEX_LOCK = "index.lock";
+const HEAD_LOCK = "HEAD.lock";
 const STEPS = COMMANDS.map((name, step) => [step, name] as const);
 const FILE_MOVE = COMMANDS.lastIndexOf("read-tree");
 
@@ -489,6 +413,13 @@ function atStep(step: number, action: () => void) {
   return () => {
     if (issued++ === step) action();
   };
+}
+
+/** Someone else commits to the branch. Returns their commit id. */
+function commitMeanwhile({ work }: Checkout): string {
+  const theirs = git(work, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs");
+  git(work, "update-ref", "HEAD", theirs);
+  return theirs;
 }
 
 const UNSTAGED = `M ${EDITED}`;
@@ -502,6 +433,15 @@ function expectUpdatedWithEdit(checkout: Checkout, stashesBefore: string[], stat
   expect(checkout.stashes()).toEqual(stashesBefore);
 }
 
+/** Everything a run that could not update must leave as it was. */
+const snapshot = (checkout: Checkout) => ({
+  head: checkout.head(),
+  text: checkout.text(),
+  other: readFileSync(join(checkout.work, "other.txt"), "utf8"),
+  status: checkout.status(),
+  stashes: checkout.stashes(),
+});
+
 describe("runHook — local edits, update touches other files", () => {
   it("fast-forwards without the edit ever leaving the tree", () => {
     const checkout = checkoutWithEdit("unrelated");
@@ -514,35 +454,17 @@ describe("runHook — local edits, update touches other files", () => {
     expect(checkout.stashes()).toEqual(stashes);
   });
 
-  // The 2026-12-22 case: the pull and the restore both failed within 720 ms, and popping the
-  // entry by hand four minutes later worked, so a lock was in the way rather than a conflict.
-  it("keeps the edit when another git process holds the index lock throughout", () => {
+  it("reports an unreachable remote", () => {
     const checkout = checkoutWithEdit("unrelated");
-    const stashes = checkout.stashes();
-    const lock = (cmd: string[]) => {
-      if (cmd[1] === "pull") writeFileSync(checkout.lock, "");
-    };
-
-    const result = run(checkout, { before: lock });
-    rmSync(checkout.lock);
-
-    expect(checkout.text()).toBe(EDITED_LOCALLY);
-    expect(checkout.stashes()).toEqual(stashes);
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain(STALE_LOCK_HINT_PHRASE);
-  });
-
-  it("keeps the edit when the pull fails on a ref lock", () => {
-    const checkout = checkoutWithEdit("unrelated");
-    const stashes = checkout.stashes();
-    writeFileSync(join(checkout.work, ".git/refs/remotes/origin/main.lock"), "");
+    const untouched = snapshot(checkout);
+    rmSync(checkout.remote, { recursive: true });
 
     const result = run(checkout);
 
-    expect(checkout.text()).toBe(EDITED_LOCALLY);
-    expect(checkout.stashes()).toEqual(stashes);
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).not.toBe("");
+    expectReportedBehind(result.visible, checkout.work);
+    expect(result.visible).toContain("does not appear to be a git repository");
+    expect(result.elapsedMs).toBe(0);
+    expect(snapshot(checkout)).toEqual(untouched);
   });
 
   it("does not take someone else's stash entry for its own", () => {
@@ -602,17 +524,28 @@ describe("runHook — local edits, update touches the same file", () => {
     expect(checkout.text()).toBe(fileWith(`${LOCAL_EDIT}, newer`, UPSTREAM_CHANGE));
   });
 
+  it("finishes when an unrelated file changes while the hook runs", () => {
+    const checkout = checkoutWithEdit("overlapping");
+    const notes = join(checkout.work, "notes.txt");
+    const edit = () => writeFileSync(notes, "theirs\n");
+
+    const result = run(checkout, { before: atStep(COMMANDS.indexOf("update-index"), edit) });
+
+    expect(result).toEqual(QUIET_SUCCESS);
+    expect(checkout.upToDate()).toBe(true);
+    expect(checkout.text()).toBe(EDITED_AND_UPDATED);
+    expect(readFileSync(notes, "utf8")).toBe("theirs\n");
+  });
+
   it("puts the files back when the branch moves while the hook runs", () => {
     const checkout = checkoutWithEdit("overlapping");
     let theirs = "";
-    const moveBranch = () => {
-      theirs = git(checkout.work, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs");
-      git(checkout.work, "update-ref", "HEAD", theirs);
-    };
+    const moveBranch = () => (theirs = commitMeanwhile(checkout));
 
     const result = run(checkout, { before: atStep(FILE_MOVE + 1, moveBranch) });
 
-    expect(git(checkout.work, "rev-parse", "HEAD")).toBe(theirs);
+    expect(result.elapsedMs).toBe(0);
+    expect(checkout.head()).toBe(theirs);
     expect(checkout.text()).toBe(EDITED_LOCALLY);
     expect(checkout.status()).toBe(UNSTAGED);
     expect(result.visible).toContain("not updated");
@@ -630,16 +563,22 @@ describe("runHook — local edits, update touches the same file", () => {
     expect(checkout.text()).toBe(EDITED_AND_UPDATED);
   });
 
-  it("runs the repository's post-merge hook with the edit and the update in place", () => {
-    const checkout = checkoutWithEdit("overlapping");
-    const log = join(checkout.work, "..", "post-merge.log");
-    const hook = `#!/bin/sh\ncat ${EDITED} > '${log}'\ngit diff --name-only ORIG_HEAD HEAD >> '${log}'\n`;
-    writeFileSync(join(checkout.work, ".git/hooks/post-merge"), hook, { mode: 0o755 });
+  it.each([
+    ["an overlapping edit", "overlapping", EDITED_AND_UPDATED, EDITED],
+    ["a branch that was locked", "unrelated", EDITED_LOCALLY, "other.txt"],
+  ] as const)(
+    "runs the repository's post-merge hook after %s, with edit and update in place",
+    (_what, upstream, text, updatedFile) => {
+      const checkout = checkoutWithEdit(upstream);
+      const log = join(checkout.work, "..", "post-merge.log");
+      const hook = `#!/bin/sh\ncat ${EDITED} > '${log}'\ngit diff --name-only ORIG_HEAD HEAD >> '${log}'\n`;
+      writeFileSync(join(checkout.work, ".git/hooks/post-merge"), hook, { mode: 0o755 });
 
-    run(checkout);
+      run(checkout, upstream === "unrelated" ? heldForTwoSeconds(checkout, PULL, HEAD_LOCK) : {});
 
-    expect(readFileSync(log, "utf8")).toBe(`${EDITED_AND_UPDATED}added.txt\n${EDITED}\n`);
-  });
+      expect(readFileSync(log, "utf8")).toBe(`${text}added.txt\n${updatedFile}\n`);
+    }
+  );
 });
 
 describe("runHook — interrupted or overlapped while moving an edit", () => {
@@ -677,16 +616,312 @@ describe("runHook — interrupted or overlapped while moving an edit", () => {
       const checkout = checkoutWithEdit("overlapping");
       const stashes = checkout.stashes();
 
-      const first = run(checkout, {
-        before: atStep(step, () => writeFileSync(checkout.lock, "")),
-      });
-      rmSync(checkout.lock);
+      const first = run(checkout, { before: atStep(step, () => checkout.lock(INDEX_LOCK)) });
+      checkout.unlock(INDEX_LOCK);
 
       expect(first.hidBy).toEqual([]);
       expect(run(checkout).visible).toBe("");
       expect(checkout.upToDate()).toBe(true);
       expect(checkout.text()).toBe(EDITED_AND_UPDATED);
       expect(checkout.stashes()).toEqual(stashes);
+    }
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Another git process holds a lock (mt#5840)
+// ---------------------------------------------------------------------------
+
+/** One for each part of a pull: the fetch, moving the files, and moving the branch. */
+const PULL_LOCKS = ["refs/remotes/origin/main.lock", INDEX_LOCK, HEAD_LOCK];
+
+/** The commands that only read, or write nothing but new objects, and so meet no lock. */
+const LOCKLESS = ["rev-parse", "merge-tree", "hook", "diff"];
+
+/** Takes the locks before command number `step` and gives them back two seconds later. */
+function heldForTwoSeconds(checkout: Checkout, step: number, ...locks: string[]): RunOptions {
+  return {
+    before: atStep(step, () => checkout.lock(...locks)),
+    onPause: (elapsedMs) => {
+      if (elapsedMs >= 2000 && existsSync(checkout.lockFile(locks[0] ?? ""))) {
+        checkout.unlock(...locks);
+      }
+    },
+  };
+}
+
+describe("runHook — lock held for two seconds", () => {
+  it.each(PULL_LOCKS)("%s during the pull: updates and reports nothing", (name) => {
+    const checkout = checkoutWithEdit("unrelated");
+    const stashes = checkout.stashes();
+
+    const result = run(checkout, heldForTwoSeconds(checkout, PULL, name));
+
+    expect(result).toEqual(LATE_SUCCESS);
+    expect(result.elapsedMs).toBeGreaterThanOrEqual(2000);
+    expect(checkout.upToDate()).toBe(true);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.status()).toBe(UNSTAGED);
+    expect(checkout.stashes()).toEqual(stashes);
+  });
+
+  it.each(STEPS.filter(([step, name]) => step >= PULL && !LOCKLESS.includes(name)))(
+    "before command %i (%s) of an overlapping update: waits and finishes it",
+    (step) => {
+      const checkout = checkoutWithEdit("overlapping");
+      const stashes = checkout.stashes();
+      const locks = [INDEX_LOCK, HEAD_LOCK, "ORIG_HEAD.lock"];
+
+      const result = run(checkout, heldForTwoSeconds(checkout, step, ...locks));
+
+      expect(result).toEqual(LATE_SUCCESS);
+      expect(result.elapsedMs).toBeGreaterThanOrEqual(2000);
+      expectUpdatedWithEdit(checkout, stashes);
+    }
+  );
+});
+
+describe("runHook — lock held past the limit", () => {
+  it.each(PULL_LOCKS.filter((name) => name !== HEAD_LOCK))(
+    "%s during the pull: changes nothing and says so",
+    (name) => {
+      const checkout = checkoutWithEdit("unrelated");
+      const untouched = snapshot(checkout);
+
+      const result = run(checkout, { before: atStep(PULL, () => checkout.lock(name)) });
+      checkout.unlock(name);
+
+      expectReportedLock(result.visible, checkout.work, name);
+      expect(result.visible).toContain("Local edits are unchanged");
+      expect(result.elapsedMs).toBeLessThan(PULL_LIMIT_MS);
+      expect(snapshot(checkout)).toEqual(untouched);
+      expect(run(checkout)).toEqual(QUIET_SUCCESS);
+      expect(checkout.upToDate()).toBe(true);
+    }
+  );
+
+  it.each([
+    [COMMANDS.indexOf("stash", PULL), INDEX_LOCK],
+    [COMMANDS.indexOf("update-ref"), HEAD_LOCK],
+  ])("before command %i of an overlapping update (%s): changes nothing", (step, name) => {
+    const checkout = checkoutWithEdit("overlapping");
+    const untouched = snapshot(checkout);
+
+    const result = run(checkout, { before: atStep(step, () => checkout.lock(name)) });
+    checkout.unlock(name);
+
+    expectReportedLock(result.visible, checkout.work, name);
+    expect(snapshot(checkout)).toEqual(untouched);
+  });
+
+  // Git has moved the files by then. Taking them back could take a local edit with them, such as
+  // this staged one, which already has the content that the update brings.
+  it("branch lock during the pull: keeps every edit and says that the files are ahead", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    const { head, stashes } = snapshot(checkout);
+    const other = join(checkout.work, "other.txt");
+    writeFileSync(other, UPSTREAM_CHANGE);
+    git(checkout.work, "add", "other.txt");
+
+    const result = run(checkout, { before: atStep(PULL, () => checkout.lock(HEAD_LOCK)) });
+    checkout.unlock(HEAD_LOCK);
+
+    expectReportedLock(result.visible, checkout.work, HEAD_LOCK);
+    expectReportedAhead(result.visible);
+    expect(result.elapsedMs).toBeLessThan(PULL_LIMIT_MS);
+    expect(checkout.head()).toBe(head);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(readFileSync(other, "utf8")).toBe(UPSTREAM_CHANGE);
+
+    // The commands that the message names work even if a second update changed the same line.
+    checkout.publish("other.txt", "SECOND CHANGE");
+    const installed = result.visible.match(/`git merge --ff-only (\w+)`/)?.[1] ?? "";
+    git(checkout.work, "merge", "--ff-only", installed);
+    git(checkout.work, ...UPDATE_COMMAND.split(" ").slice(1));
+    expect(checkout.upToDate()).toBe(true);
+    expect(readFileSync(other, "utf8")).toBe("SECOND CHANGE");
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.status()).toBe(UNSTAGED);
+    expect(checkout.stashes()).toEqual(stashes);
+  });
+
+  it("two locks during an overlapping update: says that the files are ahead", () => {
+    const checkout = checkoutWithEdit("overlapping");
+    const { head, stashes } = snapshot(checkout);
+    const locks = [HEAD_LOCK, INDEX_LOCK];
+    const step = COMMANDS.indexOf("update-ref");
+
+    const result = run(checkout, { before: atStep(step, () => checkout.lock(...locks)) });
+    checkout.unlock(...locks);
+
+    const { work } = checkout;
+    expectReportedLock(result.visible, work, HEAD_LOCK, hookCommand(work));
+    expectReportedAhead(result.visible);
+    expect(checkout.head()).toBe(head);
+    expect(checkout.text()).toBe(EDITED_AND_UPDATED);
+
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    expectUpdatedWithEdit(checkout, stashes);
+  });
+
+  it("pull stopped between moving the files and the branch: does not call them unchanged", () => {
+    const checkout = checkoutWithEdit("unrelated");
+
+    const result = run(checkout, {
+      before: atStep(PULL, () => checkout.lock(HEAD_LOCK)),
+      after: (cmd) => (cmd[1] === "pull" ? { ...failedPull(""), timedOut: true } : undefined),
+    });
+    checkout.unlock(HEAD_LOCK);
+
+    expect(existsSync(join(checkout.work, "added.txt"))).toBe(true);
+    expect(checkout.upToDate()).toBe(false);
+    expectReportedBehind(result.visible, checkout.work);
+    expectReportedAhead(result.visible);
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    expect(checkout.upToDate()).toBe(true);
+    expect(checkout.status()).toBe(UNSTAGED);
+  });
+
+  it("still reports in time when git is slow and the lock goes late", () => {
+    const checkout = checkoutWithEdit("overlapping");
+    const step = COMMANDS.indexOf("stash", PULL);
+
+    const result = run(checkout, {
+      commandMs: 1500,
+      before: atStep(step, () => checkout.lock(INDEX_LOCK)),
+      onPause: (elapsedMs) => {
+        if (elapsedMs > 11_000 && existsSync(checkout.lockFile(INDEX_LOCK))) {
+          checkout.unlock(INDEX_LOCK);
+        }
+      },
+    });
+
+    expectReportedBehind(result.visible, checkout.work, hookCommand(checkout.work));
+    expect(result.visible).toContain(STOPPED);
+    expectReportedAhead(result.visible);
+    expect(result.elapsedMs).toBeGreaterThan(PULL_LIMIT_MS);
+    expect(result.elapsedMs).toBeLessThan(HOOK_LIMIT_MS + 100);
+    expect(checkout.editInTree()).toBe(true);
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    expect(checkout.upToDate()).toBe(true);
+    expect(checkout.text()).toBe(EDITED_AND_UPDATED);
+  });
+});
+
+describe("runHook — another process updates the checkout meanwhile", () => {
+  const isPull = (cmd: string[]) => cmd[1] === "pull";
+
+  it("pulls again when another fetch moved the remote ref", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    // From the recorded run of 2026-08-19, ids shortened.
+    const lost = "error: cannot lock ref 'refs/remotes/origin/main': is at 3642 but expected d905";
+    let pulls = 0;
+
+    const result = run(checkout, {
+      after: (cmd) => (isPull(cmd) && pulls++ === 0 ? failedPull(lost) : undefined),
+    });
+
+    expect(result).toEqual(LATE_SUCCESS);
+    expect(pulls).toBe(2);
+  });
+
+  it("does not take the first update for a local edit when a second one arrives", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    let published = false;
+
+    const result = run(checkout, {
+      before: atStep(PULL, () => checkout.lock(HEAD_LOCK)),
+      onPause: () => {
+        if (published) return;
+        published = true;
+        checkout.publish("other.txt", "SECOND CHANGE");
+        checkout.unlock(HEAD_LOCK);
+      },
+    });
+
+    // The branch ends up where the files are, and the next pull brings the second update.
+    expect(result).toEqual(LATE_SUCCESS);
+    expect(checkout.status()).toBe(UNSTAGED);
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    expect(checkout.upToDate()).toBe(true);
+    expect(readFileSync(join(checkout.work, "other.txt"), "utf8")).toBe("SECOND CHANGE");
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.status()).toBe(UNSTAGED);
+  });
+
+  it("updates the files again when someone restores them while the branch is locked", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    let restored = false;
+
+    const result = run(checkout, {
+      before: atStep(PULL, () => checkout.lock(HEAD_LOCK)),
+      onPause: () => {
+        if (restored) return;
+        restored = true;
+        git(checkout.work, "read-tree", "-m", "-u", "origin/main", "HEAD");
+        expect(checkout.status()).toBe(UNSTAGED);
+        checkout.unlock(HEAD_LOCK);
+      },
+    });
+
+    expect(result).toEqual(LATE_SUCCESS);
+    expect(checkout.upToDate()).toBe(true);
+    expect(readFileSync(join(checkout.work, "other.txt"), "utf8")).toBe(UPSTREAM_CHANGE);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.status()).toBe(UNSTAGED);
+  });
+
+  it("says so when this pull failed but another run made the update", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    const reason = "fatal: Cannot fast-forward to multiple branches.";
+
+    const result = run(checkout, {
+      before: atStep(PULL, () => expect(run(checkout)).toEqual(QUIET_SUCCESS)),
+      after: (cmd) => (isPull(cmd) ? failedPull(reason) : undefined),
+    });
+
+    expect(checkout.upToDate()).toBe(true);
+    expectReportedUnfinished(result.visible, reason);
+  });
+
+  it("does not move the branch when someone commits while it is locked", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    let theirs = "";
+
+    const result = run(checkout, {
+      before: atStep(PULL, () => checkout.lock(HEAD_LOCK)),
+      onPause: () => {
+        if (theirs) return;
+        checkout.unlock(HEAD_LOCK);
+        theirs = commitMeanwhile(checkout);
+      },
+    });
+
+    expectReportedBehind(result.visible, checkout.work);
+    expectReportedAhead(result.visible);
+    expect(checkout.head()).toBe(theirs);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+  });
+});
+
+describe("runHook — git's post-merge hook outlasts the limit", () => {
+  const stopped = (result: ExecResult) => ({ ...result, exitCode: 1, timedOut: true });
+
+  it.each([
+    ["pull", "unrelated"],
+    ["hook", "overlapping"],
+  ] as const)(
+    "during git %s: says that the update is in but may be unfinished",
+    (name, upstream) => {
+      const checkout = checkoutWithEdit(upstream);
+
+      const result = run(checkout, {
+        after: (cmd, answer) => (cmd[1] === name ? stopped(answer) : undefined),
+      });
+
+      expect(checkout.upToDate()).toBe(true);
+      expect(checkout.editInTree()).toBe(true);
+      expectReportedUnfinished(result.visible, STOPPED);
     }
   );
 });
@@ -708,14 +943,34 @@ describe("runHook — entry left by the version of this hook that stashed", () =
 });
 
 describe("post-merge-pull.ts as its own process", () => {
+  const runScript = (checkout: Checkout) => {
+    const result = Bun.spawnSync(["bun", join(import.meta.dir, "post-merge-pull.ts")], {
+      env: { ...gitEnv(NOW), CLAUDE_PROJECT_DIR: checkout.work },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr] = [result.stdout.toString(), result.stderr.toString()];
+    return { exitCode: result.exitCode, stdout, stderr };
+  };
+
   it("prints one JSON object when an edit blocks the update", () => {
     const checkout = checkoutWithEdit("conflicting");
 
-    const result = Bun.spawnSync(["bun", join(import.meta.dir, "post-merge-pull.ts")], {
-      env: { ...gitEnv(NOW), CLAUDE_PROJECT_DIR: checkout.work },
-    });
+    const result = runScript(checkout);
 
-    expect(visibleMessage(result.exitCode, result.stdout.toString())).toContain(EDITED);
+    expect(result.exitCode).toBe(0);
+    expect(visibleMessage(result.stdout)).toContain(EDITED);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+  });
+
+  it("waits out a lock that another process holds for two seconds", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    checkout.lock(INDEX_LOCK);
+    Bun.spawn(["sh", "-c", `sleep 2; rm '${checkout.lockFile(INDEX_LOCK)}'`]);
+
+    expect(runScript(checkout)).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+
+    expect(checkout.upToDate()).toBe(true);
     expect(checkout.text()).toBe(EDITED_LOCALLY);
   });
 });
