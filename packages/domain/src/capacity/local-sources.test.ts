@@ -212,6 +212,22 @@ describe("latestRateLimitLine — a suspect newest event is a failure, not a fal
     expect(codeOf(() => latestRateLimitLine(`${rateLine(1)}\n${huge}\n`, true))).toBe("too-large");
   });
 
+  test("takes a rate-limit line of exactly 256 KiB and refuses one character more", () => {
+    const limit = 256 * 1024;
+    const build = (pad: string) =>
+      JSON.stringify({
+        type: "event_msg",
+        payload: { type: "token_count", rate_limits: {} },
+        pad,
+      });
+    const lineOf = (length: number) => build("z".repeat(length - build("").length));
+    const atLimit = lineOf(limit);
+
+    expect(atLimit).toHaveLength(limit);
+    expect(latestRateLimitLine(`${atLimit}\n`, true)).toBe(atLimit);
+    expect(codeOf(() => latestRateLimitLine(`${lineOf(limit + 1)}\n`, true))).toBe("too-large");
+  });
+
   test("text that merely mentions rate_limits inside a string is unrelated", () => {
     const transcript = JSON.stringify({ type: "response_item", text: '{"rate_limits": broken' });
     expect(latestRateLimitLine(`${rateLine(1)}\n${transcript}\n`, true)).toBe(rateLine(1));

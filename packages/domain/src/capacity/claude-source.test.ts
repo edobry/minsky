@@ -319,6 +319,15 @@ describe("fromClaudeCache", () => {
     }
   });
 
+  test("accepts a resets_at at second 59 of its minute and refuses second 60", () => {
+    const resettingAt = (resetsAt: string) =>
+      ingest(cache([sessionLimit({ resets_at: resetsAt })]));
+
+    const atLastSecond = frameOf(resettingAt("2026-12-20T05:50:59Z"));
+    expect(itemAt(atLastSecond.readings, 0).resetAt).toBe(SESSION_RESET + 59_000);
+    expect(resettingAt("2026-12-20T05:50:60Z")).toEqual({ kind: "refused", reason: "malformed" });
+  });
+
   test("refuses a nonfinite or implausible receipt time", () => {
     for (const receivedAt of [Number.NaN, Number.POSITIVE_INFINITY, 1e300, 1.5]) {
       expect(

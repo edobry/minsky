@@ -12,6 +12,7 @@ import {
   createSessionPrChecksCommand,
   formatChecksStatusLine,
   shapeChecksResultForStructuredOutput,
+  formatChecksMessage,
 } from "./pr-checks-command";
 import { ResourceNotFoundError, ValidationError } from "@minsky/domain/errors/index";
 import type { ChecksResult } from "@minsky/domain/repository/github-pr-checks";
@@ -234,5 +235,44 @@ describe("shapeChecksResultForStructuredOutput — the mt#4657 projection", () =
     );
     expect(shaped.timedOut).toBe(true);
     expect((shaped as { mergeBlocked?: string }).mergeBlocked).toContain("merge conflicts");
+  });
+});
+
+describe("formatChecksStatusLine — unreadable workflow runs (mt#5791)", () => {
+  test("says why the result is not green instead of '0 check(s) pending'", () => {
+    const line = formatChecksStatusLine({
+      allPassed: false,
+      timedOut: true,
+      workflowRunsUnreadable: "Could not read the workflow runs of this commit: Forbidden",
+      summary: { failed: 0, pending: 0 },
+    });
+    expect(line).toContain("Could not read the workflow runs");
+  });
+});
+
+describe("formatChecksMessage — unfinished workflow runs (mt#5791)", () => {
+  const listedJobPending: ChecksResult = {
+    allPassed: false,
+    summary: { total: 1, passed: 0, failed: 0, pending: 1 },
+    checks: [{ name: "build", status: "queued", conclusion: null, url: null }],
+    pendingWorkflowRuns: [
+      { id: 1, name: "CI", status: "in_progress", url: "https://example.test/runs/1" },
+      { id: 2, name: "Docker Build Smoke", status: "pending", url: "https://example.test/runs/2" },
+    ],
+  };
+
+  test("names them on one line even when their jobs are listed as pending", () => {
+    const named = formatChecksMessage(listedJobPending)
+      .split("\n")
+      .filter((line) => line.includes("Unfinished workflow runs"));
+
+    expect(named).toEqual([
+      "Unfinished workflow runs: CI (in_progress), Docker Build Smoke (pending)",
+    ]);
+  });
+
+  test("adds no line when nothing is unfinished", () => {
+    const message = formatChecksMessage({ ...listedJobPending, pendingWorkflowRuns: undefined });
+    expect(message).not.toContain("Unfinished workflow runs");
   });
 });

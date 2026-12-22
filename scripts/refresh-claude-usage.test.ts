@@ -9,20 +9,23 @@
 /* eslint-disable custom/no-real-fs-in-tests -- this suite IS the filesystem boundary: the
    helper under test is a separate process whose behavior is the private files it writes
    under an isolated HOME (ledger, diagnostic log, lock, fake client). Each test gets its
-   own mkdtemp root and removes it; nothing outside that root is read or written. */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+   own HOME under one mkdtemp directory, which is removed at the end; nothing outside that
+   directory is read or written. */
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   REFRESH_DEADLINES,
   REFRESH_USAGE_ENV,
@@ -32,6 +35,8 @@ import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity
 const REQUIRES_DIAGNOSIS = "requires-diagnosis";
 const UNEXPECTED = "unexpected-command" as const;
 const TOOL = resolve(import.meta.dir, "refresh-claude-usage.ts");
+const BUILT_FILE = "checker.js";
+const FAKE_FILE = "fake-claude";
 const ACCOUNT = "abcdabcd-0000-4000-8000-00000000ffff";
 const PRIVATE = "fixture-private";
 const OTHER = "abcdabcd-0000-4000-8000-00000000dddd";
@@ -93,6 +98,14 @@ let state: string;
 let ledgerPath: string;
 let diagPath: string;
 
+/** Make `home` the HOME that every helper below reads, writes and runs the checker in. */
+function useHome(home: string) {
+  root = home;
+  state = join(root, ".local/state/minsky/conductor");
+  ledgerPath = join(state, "claude-refresh.json");
+  diagPath = join(state, "claude-refresh-diagnostic.json");
+}
+
 function writePrivate(path: string, data: string) {
   if (existsSync(path)) rmSync(path);
   writeFileSync(path, data, { mode: 0o600 });
@@ -138,19 +151,28 @@ interface Run {
   out: string;
   json: Record<string, unknown>;
 }
-// Runs the imported entry point in a child with an isolated HOME and an
+interface RunOptions {
+  ops?: boolean;
+  usageMs?: number;
+  exitGraceMs?: number;
+  /**
+   * Run as Ops does: from the source file, with the entry point's own default deadlines.
+   * Every other run loads the built checker and injects its deadlines.
+   */
+  productionLimits?: boolean;
+  env?: Record<string, string>;
+}
+// The child that runs the imported entry point with an isolated HOME and an
 // injected login lookup and deadline. CAPACITY_OPS is set only for ticks.
-function run(
-  args: string[],
-  opts: {
-    ops?: boolean;
-    usageMs?: number;
-    exitGraceMs?: number;
-    /** Run with the entry point's own default deadlines, as Ops does, injecting none. */
-    productionLimits?: boolean;
-    env?: Record<string, string>;
-  } = {}
-): Run {
+function checker(args: string[], opts: RunOptions) {
+  // The built checker is imported as bytes. For a file, Bun lists every parent directory,
+  // and TMPDIR can hold tens of thousands of entries.
+  const load = opts.productionLimits
+    ? `import { runRefresh } from ${JSON.stringify(TOOL)};`
+    : `const built = readFileSync(${JSON.stringify(join(dirname(root), BUILT_FILE))});
+const { runRefresh } = await import(
+  URL.createObjectURL(new Blob([built], { type: "text/javascript" }))
+);`;
   const limits = opts.productionLimits
     ? ""
     : `, {
@@ -161,8 +183,8 @@ function run(
   // the client deadlines are the only timers it sets, so this observes the deadline
   // the command boundary actually used.
   const snippet = `
-import { appendFileSync } from "node:fs";
-import { runRefresh } from ${JSON.stringify(TOOL)};
+import { appendFileSync, readFileSync } from "node:fs";
+${load}
 const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = ((fn, ms, ...rest) => {
   appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
@@ -170,9 +192,9 @@ globalThis.setTimeout = ((fn, ms, ...rest) => {
 });
 const args = JSON.parse(process.argv[1]);
 await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});`;
-  const result = Bun.spawnSync(
-    [process.execPath, "--no-env-file", "-e", snippet, JSON.stringify(args)],
-    {
+  return {
+    command: [process.execPath, "--no-env-file", "-e", snippet, JSON.stringify(args)],
+    spawn: {
       env: {
         HOME: root,
         PATH: process.env.PATH ?? "/usr/bin:/bin",
@@ -182,9 +204,10 @@ await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n")
       stdout: "pipe",
       stderr: "pipe",
       timeout: 30_000,
-    }
-  );
-  const out = result.stdout.toString();
+    } as const,
+  };
+}
+function finished(exitCode: number | null, out: string, err: string): Run {
   const last = out.trim().split("\n").at(-1) ?? "";
   let json: Record<string, unknown> = {};
   try {
@@ -192,17 +215,51 @@ await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n")
   } catch {
     // intentional-swallow: some modes print nothing; callers assert on `code`.
   }
-  return { code: result.exitCode ?? -1, out: out + result.stderr.toString(), json };
+  return { code: exitCode ?? -1, out: out + err, json };
+}
+/** Run the checker in the current HOME and wait for it. */
+function run(args: string[], opts: RunOptions = {}): Run {
+  const { command, spawn } = checker(args, opts);
+  const result = Bun.spawnSync(command, spawn);
+  return finished(result.exitCode, result.stdout.toString(), result.stderr.toString());
+}
+/** Start the checker in the current HOME; it keeps that HOME when the current one changes. */
+async function start(args: string[], opts: RunOptions = {}): Promise<Run> {
+  const { command, spawn } = checker(args, opts);
+  const child = Bun.spawn(command, spawn);
+  const [out, err] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return finished(await child.exited, out, err);
 }
 function pinArgs(): string[] {
   const ops = JSON.parse(readFileSync(join(state, "ops.json"), "utf8"));
   return ops.pin;
 }
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "claude-refresh-test-"));
-  chmodSync(root, 0o700);
-  state = join(root, ".local/state/minsky/conductor");
+// Everything this file creates is under one directory. Beside the HOMEs it holds what they
+// share and no test writes: the fake client, which the ledger pins by device, inode, size and
+// mtime; the checker, built from its current source so that each child loads one file; and a
+// HOME as one real `--enable` left it, which no test runs in.
+let base: string | undefined;
+let enabledHome: string | undefined;
+
+function newHome(): string {
+  if (base === undefined) {
+    base = mkdtempSync(join(tmpdir(), "claude-refresh-test-"));
+    writeFileSync(join(base, FAKE_FILE), `#!${process.execPath}\n${FAKE}`, { mode: 0o700 });
+    const built = Bun.spawnSync(
+      [process.execPath, "build", TOOL, "--target=bun", `--outfile=${join(base, BUILT_FILE)}`],
+      { stdout: "ignore", stderr: "pipe", timeout: 30_000 }
+    );
+    if (built.exitCode !== 0) throw new Error(`checker build failed: ${built.stderr}`);
+  }
+  return mkdtempSync(join(base, "home-"));
+}
+/** Enter a new HOME that Ops has enrolled and where the checker has never run. */
+function enterEnrolledHome() {
+  useHome(newHome());
   mkdirSync(state, { recursive: true, mode: 0o700 });
   for (const dir of [
     join(root, ".local"),
@@ -213,10 +270,7 @@ beforeEach(() => {
     chmodSync(dir, 0o700);
   }
   mkdirSync(join(root, ".claude/projects"), { recursive: true, mode: 0o700 });
-  ledgerPath = join(state, "claude-refresh.json");
-  diagPath = join(state, "claude-refresh-diagnostic.json");
-  const bin = join(root, "fake-claude");
-  writeFileSync(bin, `#!${process.execPath}\n${FAKE}`, { mode: 0o700 });
+  const bin = join(dirname(root), FAKE_FILE);
   const stat = statSync(bin);
   const pin = [
     bin,
@@ -226,11 +280,67 @@ beforeEach(() => {
   writePrivate(join(state, "ops.json"), JSON.stringify({ enabled: true, pin }));
   seedCache(4000 * 1000);
   setMode("normal");
-  const enabled = run(["--enable"]);
-  if (enabled.code !== 0) throw new Error(`fixture enable failed: ${enabled.out}`);
+}
+/** Enter a new HOME holding a copy of exactly what one real `--enable` left. */
+function enterEnabledHome() {
+  if (enabledHome === undefined) {
+    enterEnrolledHome();
+    const enabled = run(["--enable"]);
+    if (enabled.code !== 0) throw new Error(`fixture enable failed: ${enabled.out}`);
+    enabledHome = root;
+  }
+  useHome(newHome());
+  cpSync(enabledHome, root, { recursive: true });
+  // The checker refuses state that is not private, so the copy takes the original's modes.
+  for (const name of readdirSync(enabledHome, { recursive: true, encoding: "utf8" })) {
+    chmodSync(join(root, name), statSync(join(enabledHome, name)).mode & 0o777);
+  }
+}
+
+// Runs whose client waits on real time. Each has a HOME of its own and is started before the
+// first test, so these waits overlap the other tests instead of adding up. The clocks and
+// deadlines are real, and nothing depends on which test runs first.
+interface Ahead {
+  arrange: () => Promise<Run>;
+  begun?: { home: string; result: Promise<Run> };
+}
+const aheads: Ahead[] = [];
+/**
+ * Register a run to start early. `arrange` prepares its HOME and starts the checker. The
+ * returned function enters that HOME and waits for the run, so a test asserts on it as usual.
+ */
+function ahead(arrange: () => Promise<Run>): () => Promise<Run> {
+  const entry: Ahead = { arrange };
+  aheads.push(entry);
+  return () => {
+    if (entry.begun === undefined) throw new Error("the run was not started");
+    rmSync(root, { recursive: true, force: true });
+    useHome(entry.begun.home);
+    return entry.begun.result;
+  };
+}
+function beginAheads() {
+  for (const entry of aheads) {
+    if (entry.begun !== undefined) continue;
+    enterEnabledHome();
+    const result = (async () => entry.arrange())();
+    // A failure belongs to the test that awaits this run, not to the one that started it.
+    result.catch(() => {});
+    entry.begun = { home: root, result };
+  }
+}
+
+beforeEach(() => {
+  beginAheads();
+  enterEnabledHome();
 });
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
+});
+afterAll(async () => {
+  // A filtered run leaves some of these unread; let their processes end before the cleanup.
+  await Promise.allSettled(aheads.map((entry) => entry.begun?.result));
+  if (base !== undefined) rmSync(base, { recursive: true, force: true });
 });
 
 /** The 21 December shape: halted, but the ledger's last outcome was a success. */
@@ -247,7 +357,31 @@ function noLeaks(text: string) {
   expect(text).not.toContain(PRIVATE);
   expect(text).not.toContain(ACCOUNT);
   expect(text).not.toContain(root);
+  // The pinned client is outside this test's HOME, so its directory is checked as well.
+  expect(text).not.toContain(dirname(root));
 }
+
+describe("enabling", () => {
+  test("--enable from an empty state writes an enabled ledger and starts no client", () => {
+    enterEnrolledHome();
+    expect(existsSync(ledgerPath)).toBe(false);
+    const enabled = run(["--enable"], { productionLimits: true });
+    expect(enabled.code).toBe(0);
+    expect(enabled.json).toMatchObject({ checks: "enabled", outcome: "enabled" });
+    const config = JSON.parse(readFileSync(join(root, ".claude.json"), "utf8"));
+    const fetched = config.cachedUsageUtilization.fetchedAtMs;
+    expect(ledger()).toMatchObject({
+      enabled: true,
+      halted: null,
+      pin: pinArgs(),
+      account: ACCOUNT,
+      attempts: [fetched],
+      observedAt: fetched,
+    });
+    expect(launches()).toBe(0);
+    noLeaks(enabled.out);
+  });
+});
 
 describe("halted after an earlier success", () => {
   test("status reports stopped checks and the earlier outcome only as priorOutcome", () => {
@@ -327,10 +461,13 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
     noLeaks(result.out + readFileSync(diagPath, "utf8"));
   });
 
-  test("a client past its deadline is a timeout, not a success, even if nothing else happened", () => {
+  const pastDeadline = ahead(() => {
     haltedAfterSuccess();
     setMode("hang");
-    const result = run(["--diagnose"], { usageMs: 500, exitGraceMs: 2_000 });
+    return start(["--diagnose"], { usageMs: 500, exitGraceMs: 2_000 });
+  });
+  test("a client past its deadline is a timeout, not a success, even if nothing else happened", async () => {
+    const result = await pastDeadline();
     expect(result.json).toMatchObject({
       result: "diagnosed",
       termination: "timeout",
@@ -417,52 +554,16 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
   });
 });
 
-// The usage deadline must leave room for the fake client to start and print under a loaded
-// parallel suite (300 ms did not); each linger is still past that deadline, so the exit-grace
-// phase is what decides every case below.
-const SLOW_USAGE_MS = 2_500;
-const LINGER_INSIDE_MS = 3_500;
+// The usage deadline must leave room for the fake client to start and print while the other
+// early runs start too, under a loaded parallel suite. Measured on 16 cores, that took up to
+// 0.25 s with one copy of this file and 0.87 s with four; CI has four cores. Each linger starts
+// after the output and is still past that deadline, so the exit-grace phase is what decides
+// every case that uses these: the first ends inside the wide grace, the second after the narrow.
+const SLOW_USAGE_MS = 5_000;
+const LINGER_INSIDE_MS = 5_250;
 const WIDE_GRACE_MS = 6_000;
 const LINGER_PAST_MS = 9_000;
 const NARROW_GRACE_MS = 500;
-
-describe("a client that is slow to exit after its result", () => {
-  test("an exit inside the grace counts: the scheduled check refreshes", () => {
-    editLedger({ attempts: [], observedAt: 0 });
-    setMode(`linger:${LINGER_INSIDE_MS}`);
-    const tick = run(["--tick", ...pinArgs()], {
-      ops: true,
-      usageMs: SLOW_USAGE_MS,
-      exitGraceMs: WIDE_GRACE_MS,
-    });
-    expect(tick.code).toBe(0);
-    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
-  });
-
-  test("no exit by the end of the grace halts as exit-delay, though the cache advanced", () => {
-    editLedger({ attempts: [], observedAt: 0 });
-    setMode(`linger:${LINGER_PAST_MS}`);
-    const tick = run(["--tick", ...pinArgs()], {
-      ops: true,
-      usageMs: SLOW_USAGE_MS,
-      exitGraceMs: NARROW_GRACE_MS,
-    });
-    expect(tick.code).toBe(1);
-    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
-    expect(ledger()).not.toHaveProperty("clientPid");
-    expect(run(["--status"]).json).toMatchObject({
-      lastFailure: { source: "check", termination: "exit-delay", output: "local" },
-      rearm: REQUIRES_DIAGNOSIS,
-    });
-  });
-
-  test("a diagnosis that exits inside the grace is verified", () => {
-    haltedAfterSuccess();
-    setMode(`linger:${LINGER_INSIDE_MS}`);
-    const result = run(["--diagnose"], { usageMs: SLOW_USAGE_MS, exitGraceMs: WIDE_GRACE_MS });
-    expect(result.json).toMatchObject({ termination: "exit-0", output: "local", verified: true });
-  });
-});
 
 // Scaled stand-ins for the prior first-output cutoff and the derived one: the client's first
 // output arrives after the narrow deadline and inside the wide one.
@@ -471,26 +572,32 @@ const NARROW_USAGE_MS = 500;
 const WIDE_USAGE_MS = 6_000;
 
 describe("a client that is slow to produce its first output", () => {
-  test("output after a narrow cutoff but inside the usage deadline refreshes", () => {
+  const outputInsideDeadline = ahead(() => {
     editLedger({ attempts: [], observedAt: 0 });
     setMode(`delay:${FIRST_OUTPUT_DELAY_MS}`);
-    const tick = run(["--tick", ...pinArgs()], {
+    return start(["--tick", ...pinArgs()], {
       ops: true,
       usageMs: WIDE_USAGE_MS,
       exitGraceMs: WIDE_GRACE_MS,
     });
+  });
+  test("output after a narrow cutoff but inside the usage deadline refreshes", async () => {
+    const tick = await outputInsideDeadline();
     expect(tick.code).toBe(0);
     expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
   });
 
-  test("the same delay past the usage deadline still halts as a timeout with no output", () => {
+  const outputPastDeadline = ahead(() => {
     editLedger({ attempts: [], observedAt: 0 });
     setMode(`delay:${FIRST_OUTPUT_DELAY_MS}`);
-    const tick = run(["--tick", ...pinArgs()], {
+    return start(["--tick", ...pinArgs()], {
       ops: true,
       usageMs: NARROW_USAGE_MS,
       exitGraceMs: WIDE_GRACE_MS,
     });
+  });
+  test("the same delay past the usage deadline still halts as a timeout with no output", async () => {
+    const tick = await outputPastDeadline();
     expect(tick.code).toBe(1);
     expect(ledger()).toMatchObject({ halted: UNEXPECTED });
     expect(ledger()).not.toHaveProperty("clientPid");
@@ -505,7 +612,7 @@ function timers(): number[] {
   const path = join(root, "timers");
   return existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map(Number) : [];
 }
-function freshTick(opts: Parameters<typeof run>[1]) {
+function freshTick(opts: RunOptions) {
   editLedger({ attempts: [], observedAt: 0 });
   rmSync(join(root, "timers"), { force: true });
   return run(["--tick", ...pinArgs()], { ops: true, ...opts });
@@ -550,15 +657,20 @@ describe("the usage deadline at the command boundary", () => {
     });
   }
 
-  test("the shorter of an injected limit and Ops's wait applies, so scaled cases stay scaled", () => {
+  const scaledWithOpsWait = ahead(() => {
     // Ops's wait cannot go below 15 s, so the scaled slow-output cases above keep
     // their injected limits even when Ops's environment is present.
     setMode(`delay:${FIRST_OUTPUT_DELAY_MS}`);
-    const tick = freshTick({
+    editLedger({ attempts: [], observedAt: 0 });
+    return start(["--tick", ...pinArgs()], {
+      ops: true,
       usageMs: WIDE_USAGE_MS,
       exitGraceMs: WIDE_GRACE_MS,
       env: { [REFRESH_USAGE_ENV]: String(REFRESH_DEADLINES.usageMs) },
     });
+  });
+  test("the shorter of an injected limit and Ops's wait applies, so scaled cases stay scaled", async () => {
+    const tick = await scaledWithOpsWait();
     expect(tick.code).toBe(0);
     expect(timers()).toContain(WIDE_USAGE_MS);
     expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
@@ -729,6 +841,56 @@ describe("the requirement survives failed, interrupted and foreign diagnoses", (
     editLedger({ halted: "auth" });
     expect(run(["--rearm"]).code).toBe(0);
   });
+});
+
+// Late in the file only so that these overlapped waits are over by now; any order passes.
+// Run alone or early they wait out the whole deadline, past Bun's default 5 s limit, so each
+// case sets its own.
+describe("a client that is slow to exit after its result", () => {
+  const exitsInsideGrace = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode(`linger:${LINGER_INSIDE_MS}`);
+    return start(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: SLOW_USAGE_MS,
+      exitGraceMs: WIDE_GRACE_MS,
+    });
+  });
+  test("an exit inside the grace counts: the scheduled check refreshes", async () => {
+    const tick = await exitsInsideGrace();
+    expect(tick.code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+  }, 40_000);
+
+  const exitsPastGrace = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode(`linger:${LINGER_PAST_MS}`);
+    return start(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: SLOW_USAGE_MS,
+      exitGraceMs: NARROW_GRACE_MS,
+    });
+  });
+  test("no exit by the end of the grace halts as exit-delay, though the cache advanced", async () => {
+    const tick = await exitsPastGrace();
+    expect(tick.code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(ledger()).not.toHaveProperty("clientPid");
+    expect(run(["--status"]).json).toMatchObject({
+      lastFailure: { source: "check", termination: "exit-delay", output: "local" },
+      rearm: REQUIRES_DIAGNOSIS,
+    });
+  }, 40_000);
+
+  const diagnosedInsideGrace = ahead(() => {
+    haltedAfterSuccess();
+    setMode(`linger:${LINGER_INSIDE_MS}`);
+    return start(["--diagnose"], { usageMs: SLOW_USAGE_MS, exitGraceMs: WIDE_GRACE_MS });
+  });
+  test("a diagnosis that exits inside the grace is verified", async () => {
+    const result = await diagnosedInsideGrace();
+    expect(result.json).toMatchObject({ termination: "exit-0", output: "local", verified: true });
+  }, 40_000);
 });
 
 // The ledger is authoritative: removing, corrupting or forging the diagnostic log
