@@ -225,6 +225,16 @@ export function isCompletionInvocation(cmd: Command): boolean {
   return cmd.name() === "completion-server" && cmd.parent?.name() === "minsky";
 }
 
+/** The local recommendation owns its optional history connection. */
+export function isCapacityRecommendInvocation(cmd: Command): boolean {
+  return (
+    cmd.name() === "recommend" &&
+    cmd.parent?.name() === "capacity" &&
+    cmd.parent.parent?.name() === "observability" &&
+    cmd.parent.parent.parent?.name() === "minsky"
+  );
+}
+
 /**
  * mt#2699: detect any `minsky cockpit <subcommand>` invocation. Used by the
  * preAction hook in `src/cli.ts` to skip eager DI initialization: the

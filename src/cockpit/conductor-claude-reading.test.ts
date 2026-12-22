@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
+import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
+import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
+import {
+  assessProviderCapacity,
+  type ProviderAssessment,
+} from "@minsky/domain/capacity/provider-assessment";
+import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibility";
+import { answerOf } from "@minsky/domain/capacity/snapshot-cache";
 import {
   CONDUCTOR_CLAUDE_READING_PATH,
   createConductorClaudeReadingHandler,
@@ -417,5 +424,168 @@ describe("handler", () => {
     await handler(req as never, res);
     expect(out.status).toBe(403);
     expect(collected).toBe(0);
+  });
+});
+
+// Owner-bound automatic-check state. Every edge is injected: collection, the
+// ledger state and the clock. No file, account, provider or client is touched.
+const UNEXPECTED = "unexpected-command" as const;
+const NOW = Date.UTC(2026, 11, 21, 22, 40, 0);
+const OWNER = "0193a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
+const OTHER = "0193a3b4-5c6d-7e8f-9a0b-000000000000";
+function collect(account: string) {
+  return async (request: CapacityCollectRequest): Promise<CapacitySnapshot> => {
+    const readings = [
+      {
+        provider: request.provider,
+        accountRef: account,
+        limitId: "claude",
+        scope: "all",
+        durationMinutes: 10_080,
+        source: CLAUDE_USAGE_SOURCE,
+        usedPercent: 20,
+        // Old evidence: an enabled state must not imply a fresh reading.
+        observedAt: NOW - 3 * 3_600_000,
+        resetAt: NOW + 48 * 3_600_000,
+        receivedAt: NOW - 3 * 3_600_000,
+        share: null,
+        epoch: 0,
+      },
+    ];
+    return {
+      kind: "collected",
+      provider: request.provider,
+      accountRef: account,
+      readings,
+      accountState: { latestAnswer: answerOf(readings), boundaries: {} },
+    };
+  };
+}
+
+function ledger(over: Partial<RefreshPolicyState> = {}): RefreshPolicyState {
+  return {
+    enabled: true,
+    halted: null,
+    account: OWNER,
+    attempts: [NOW - 60_000],
+    failures: 0,
+    checkedAt: NOW - 60_000,
+    observedAt: NOW - 3 * 3_600_000,
+    enrolled: true,
+    ...over,
+  };
+}
+
+function assessWith(
+  state: RefreshPolicyState | "unreadable" | null | (() => never),
+  signedIn = OWNER
+): () => Promise<ProviderAssessment> {
+  return () =>
+    assessProviderCapacity(
+      { provider: "anthropic", model: "fable" },
+      {
+        caller: { kind: "local", env: {} },
+        claudeVersion: async () => "2.1.353",
+        collect: collect(signedIn),
+        refreshPolicy: async () => (typeof state === "function" ? state() : state),
+        now: () => NOW,
+      }
+    );
+}
+
+async function checksFor(
+  state: Parameters<typeof assessWith>[0],
+  signedIn = OWNER
+): Promise<unknown> {
+  const result = projectClaudeReading(await assessWith(state, signedIn)());
+  return result.status === "ok" ? result.automaticChecks : `unavailable:${result.reason}`;
+}
+
+describe("automaticChecks on the Cockpit Claude reading", () => {
+  test("halted with an earlier refreshed outcome reads stopped", async () => {
+    // The ledger's last outcome was "refreshed"; the halt alone decides.
+    expect(await checksFor(ledger({ halted: UNEXPECTED }))).toBe("stopped");
+  });
+
+  test("disabled reads stopped for the verified owner", async () => {
+    expect(await checksFor(ledger({ enabled: false }))).toBe("stopped");
+  });
+
+  test("enabled with stale evidence reads enabled, and the reading stays stale", async () => {
+    const result = projectClaudeReading(await assessWith(ledger())());
+    if (result.status !== "ok") throw new Error("expected ok");
+    expect(result.automaticChecks).toBe("enabled");
+    expect(result.reading.observations[0]?.freshness).not.toBe("fresh");
+  });
+
+  test("missing, corrupt or unreadable state is unknown", async () => {
+    expect(await checksFor(null)).toBe("unknown");
+    expect(await checksFor("unreadable")).toBe("unknown");
+    expect(
+      await checksFor(() => {
+        throw new Error("EACCES /Users/someone");
+      })
+    ).toBe("unknown");
+  });
+
+  test("another owner's ledger is unknown and never leaks its state", async () => {
+    for (const state of [ledger({ halted: "auth" }), ledger({ enabled: false }), ledger()]) {
+      expect(await checksFor(state, OTHER)).toBe("unknown");
+    }
+  });
+
+  test("an unverified enrollment is unknown", async () => {
+    expect(await checksFor(ledger({ enrolled: false }))).toBe("unknown");
+    const { enrolled: _e, ...unverified } = ledger();
+    expect(await checksFor(unverified)).toBe("unknown");
+  });
+
+  test("only the allowlisted value leaves; no diagnosis, halt code or account", async () => {
+    const assessment = await assessWith(
+      ledger({
+        halted: UNEXPECTED,
+        diagnosis: {
+          source: "check",
+          termination: "timeout",
+          output: "empty",
+          fields: [],
+          cache: "advanced",
+        },
+      })
+    )();
+    const text = JSON.stringify(projectClaudeReading(assessment));
+    for (const leaked of [UNEXPECTED, "timeout", "advanced", OWNER, "diagnosis"]) {
+      expect(text).not.toContain(leaked);
+    }
+    const forged = { ...assessment, automaticChecks: "halted: unexpected-command" };
+    const result = projectClaudeReading(forged as unknown as ProviderAssessment);
+    expect(result.status === "ok" && result.automaticChecks).toBe("unknown");
+  });
+});
+
+describe("automaticChecks: remote access", () => {
+  test("the verified Tailscale owner reads the state; a non-owner reads nothing", async () => {
+    let reads = 0;
+    const handler = createConductorClaudeReadingHandler({
+      mainPort: MAIN_PORT,
+      identityPolicy: policy,
+      assess: async () => {
+        reads++;
+        return assessWith(ledger({ halted: UNEXPECTED }))();
+      },
+    });
+    const owner = fakeRes();
+    await handler(remoteReq() as never, owner.res);
+    expect(owner.out.status).toBe(200);
+    expect(owner.out.body).toMatchObject({ status: "ok", automaticChecks: "stopped" });
+    const base = remoteReq();
+    const stranger = fakeRes();
+    await handler(
+      remoteReq({ headers: { ...base.headers, [LOGIN_HEADER]: "someone@example.com" } }) as never,
+      stranger.res
+    );
+    expect(stranger.out.status).toBe(403);
+    expect(stranger.out.body).toEqual({ status: "denied" });
+    expect(reads).toBe(1);
   });
 });

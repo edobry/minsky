@@ -429,6 +429,8 @@ describe("capacity.assess registration", () => {
   });
 });
 
+const UNEXPECTED = "unexpected-command" as const;
+
 describe("parseRefreshPolicy", () => {
   const ledger = {
     enabled: true,
@@ -486,6 +488,69 @@ describe("refreshPolicyOf", () => {
     expect(refreshPolicyOf({ kind: "missing" })).toBeNull();
     expect(refreshPolicyOf({ kind: "unsafe" })).toBe("unreadable");
     expect(refreshPolicyOf({ kind: "ok", raw: "not json" })).toBe("unreadable");
+  });
+
+  const pin = ["/usr/local/bin/claude", "1-2-3-4", "2.1.353"];
+  const halted = JSON.stringify({
+    enabled: true,
+    pin,
+    account: SESSION_UUID,
+    attempts: [NOW - 60_000],
+    checkedAt: NOW - 60_000,
+    observedAt: NOW - 120_000,
+    failures: 0,
+    halted: UNEXPECTED,
+    outcome: "refreshed",
+    gate: "none",
+  });
+  const ops = (value: unknown) => ({ kind: "ok" as const, raw: JSON.stringify(value) });
+  const diagnostics = (at: number) =>
+    ops({
+      records: [
+        {
+          at,
+          source: "check",
+          termination: "timeout",
+          output: "empty",
+          fields: [],
+          cache: "advanced",
+        },
+      ],
+    });
+
+  test("enrollment is verified only when ops.json pins the ledger's client", () => {
+    const ledger = { kind: "ok" as const, raw: halted };
+    const enrolled = (extras: Parameters<typeof refreshPolicyOf>[1]) => {
+      const state = refreshPolicyOf(ledger, extras);
+      return typeof state === "object" && state !== null ? state.enrolled : "none";
+    };
+    expect(enrolled({ ops: ops({ enabled: true, pin }) })).toBe(true);
+    expect(enrolled({ ops: ops({ enabled: true, pin: [pin[0], "9-9-9-9", pin[2]] }) })).toBe(false);
+    expect(enrolled({ ops: ops({ enabled: true, disabled: "probe-failed" }) })).toBe(false);
+    expect(enrolled({ ops: { kind: "missing" } })).toBe(false);
+    expect(enrolled({ ops: { kind: "unsafe" } })).toBe(false);
+    expect(enrolled({ ops: { kind: "ok", raw: "{" } })).toBe(false);
+    // Not supplied: not verified, and not reported at all.
+    expect(enrolled({})).toBeUndefined();
+  });
+
+  test("only a diagnosis of the ledger's latest attempt is attached, as categories", () => {
+    const ledger = { kind: "ok" as const, raw: halted };
+    const state = refreshPolicyOf(ledger, { diagnostics: diagnostics(NOW - 60_000) });
+    expect(state).toMatchObject({
+      diagnosis: {
+        source: "check",
+        termination: "timeout",
+        output: "empty",
+        fields: [],
+        cache: "advanced",
+      },
+    });
+    expect(state).not.toHaveProperty("diagnosis.at");
+    const stale = refreshPolicyOf(ledger, { diagnostics: diagnostics(NOW - 120_000) });
+    expect(stale).not.toHaveProperty("diagnosis");
+    const corrupt = refreshPolicyOf(ledger, { diagnostics: { kind: "ok", raw: "{" } });
+    expect(corrupt).not.toHaveProperty("diagnosis");
   });
 });
 
@@ -547,6 +612,40 @@ describe("capacity.assess freshness wiring", () => {
       freshness: { nextCheck: { kind: "unavailable", reason: "state-unreadable" } },
     });
     expect(JSON.stringify(claude)).not.toContain("EACCES");
+  });
+
+  test("a halted check is visible to placement even after an earlier refreshed outcome", async () => {
+    const command = wired(async () => ({
+      enabled: true,
+      halted: UNEXPECTED,
+      account: SESSION_UUID,
+      attempts: [NOW - 60_000],
+      failures: 0,
+      checkedAt: NOW - 60_000,
+      observedAt: NOW - 120_000,
+      enrolled: true,
+      diagnosis: {
+        source: "check",
+        termination: "exit-nonzero",
+        output: "error-result",
+        fields: ["subtype", "is_error"],
+        cache: "unchanged",
+      },
+    }));
+    const result = await command.execute({ provider: "anthropic" }, { interface: "cli" });
+    expect(result).toMatchObject({
+      automaticChecks: "stopped",
+      freshness: {
+        nextCheck: {
+          kind: "unavailable",
+          reason: "halted",
+          halt: UNEXPECTED,
+          diagnosis: { termination: "exit-nonzero", output: "error-result" },
+        },
+      },
+    });
+    const codex = await command.execute({ provider: "openai" }, { interface: "cli" });
+    expect(codex).not.toHaveProperty("automaticChecks");
   });
 
   test("a five-minute-old reading is shown with its age and is not safe to use", async () => {

@@ -44,6 +44,12 @@
  * `gaps` restricted to known codes. Unknown results collapse to three fixed
  * reasons; errors carry no message, path, binding or identifier. Always
  * `Cache-Control: no-store`.
+ *
+ * An `ok` result also carries `automaticChecks` (`stopped`, `enabled` or
+ * `unknown`), computed by the assessment from the same local ledger read it
+ * already makes plus `ops.json`, and bound to the signed-in account: another
+ * account's ledger is `unknown`. No halt code, diagnosis, account or rearm
+ * control leaves, and reading it starts no check.
  */
 import type { IncomingHttpHeaders } from "http";
 import type { Application } from "express";
@@ -125,9 +131,19 @@ export interface ClaudeReading {
   observations: ClaudeReadingObservation[];
 }
 
+/**
+ * Whether the signed-in owner's automatic Claude checks are configured: `stopped`
+ * (disabled or halted), `enabled` (configured, not halted; says nothing about
+ * health or freshness) or `unknown`. Only an `ok` result carries it; an
+ * unavailable result has no verified owner, so its state is unknown.
+ */
+export type ConductorAutomaticChecks = "stopped" | "enabled" | "unknown";
+
 export type ClaudeReadingResult =
-  | { status: "ok"; reading: ClaudeReading }
+  | { status: "ok"; reading: ClaudeReading; automaticChecks: ConductorAutomaticChecks }
   | { status: "unavailable"; reason: ConductorUnavailableReason };
+
+const AUTOMATIC_CHECKS: ReadonlySet<string> = new Set(["stopped", "enabled", "unknown"]);
 
 const UNAVAILABLE: ClaudeReadingResult = { status: "unavailable", reason: "unavailable" };
 
@@ -170,8 +186,13 @@ export function projectClaudeReading(assessment: ProviderAssessment): ClaudeRead
     if (assessment.reason === "no-reading") return { status: "unavailable", reason: "no-reading" };
     return UNAVAILABLE;
   }
+  const checks: unknown = assessment.automaticChecks;
   return {
     status: "ok",
+    automaticChecks:
+      typeof checks === "string" && AUTOMATIC_CHECKS.has(checks)
+        ? (checks as ConductorAutomaticChecks)
+        : "unknown",
     reading: {
       kind: "assessment",
       provider: "anthropic",
@@ -293,7 +314,11 @@ export function liveClaudeAssessment(): Promise<ProviderAssessment> {
       caller: { kind: "local", env: process.env },
       claudeVersion: cachedClaudeVersion,
       collect: (request) => collectCapacityLive(request),
-      refreshPolicy: async () => refreshPolicyOf(readMarkerOutcome("claude-refresh.json")),
+      // The Ops enrollment is read to verify `automaticChecks`; diagnostics are not read.
+      refreshPolicy: async () =>
+        refreshPolicyOf(readMarkerOutcome("claude-refresh.json"), {
+          ops: readMarkerOutcome("ops.json"),
+        }),
       now: () => Date.now(),
       resetLedger: createFileResetLedger(defaultCapacityStateDir()),
     }
