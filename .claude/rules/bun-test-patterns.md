@@ -40,6 +40,12 @@ A plain object literal or a `FakeX` class works as well as `createPartialMock`.
 | `jest.fn()`, `jest.mock()`, Jest imports | `no-jest-patterns` | `mock()` from `bun:test`; a fake passed in |
 | `.mockReturnValue()`, `.mockResolvedValue()`, `.mockRejectedValue()`, `.mockImplementation()` | `no-jest-patterns` | Give the implementation to `mock()` when you create it |
 
+## Keeping a test honest
+
+- Tests that pass alone and fail together: find what leaks between them. Do not add automatic mock cleanup to hide it.
+- Do not pass `force` or another bypass flag to get past the logic the test is about.
+- Give a fake the same formats as the real thing (ids, separators, paths).
+
 ## Mock functions
 
 Use `mock()` when the test asserts on calls. Create it inside the test, or call `.mockClear()` between tests.
