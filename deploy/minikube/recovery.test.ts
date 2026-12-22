@@ -133,3 +133,45 @@ test("independent expectations reject a self-consistent but stale generation", (
   }
   expect(() => checkReceipt(pin, expected.slice(1))).toThrow();
 });
+
+import { authenticatedReader, reconcileScale } from "./recovery-stream";
+import { digest } from "./recovery-bundle";
+
+test("authenticate the entire stream before exposing entries and recheck the extraction pass", () => {
+  const key = Buffer.alloc(32, 1);
+  const data = Buffer.alloc(3 * 1024 ** 2 + 7, 42);
+  const sealed = seal(key, data, Buffer.alloc(12, 3));
+  const hash = digest(sealed);
+  const open = (bytes = sealed, expected = hash, secret = key) =>
+    authenticatedReader(
+      bytes.length,
+      (offset, n) => bytes.subarray(offset, offset + n),
+      secret,
+      expected
+    );
+  expect(() => open(sealed, "0".repeat(64))).toThrow();
+  expect(() => open(sealed, hash, Buffer.alloc(32))).toThrow();
+  const short = sealed.subarray(0, -1);
+  expect(() => open(short, digest(short))).toThrow();
+  const reader = open();
+  expect(reader.read(7)).toEqual(data.subarray(0, 7));
+  expect(reader.read(data.length - 7)).toEqual(data.subarray(7));
+  reader.finish();
+  const changed = open();
+  sealed[sealed.length - 17] ^= 1;
+  changed.read(data.length);
+  expect(() => changed.finish()).toThrow();
+  expect(() => open(sealed, digest(sealed))).toThrow();
+});
+
+test("require both singleton migration journals and exact bulk cardinality", () => {
+  const expected = ["126", "12", "2097152"];
+  reconcileScale(expected, [[126], [12], 2097152]);
+  for (const values of [
+    [[126, 126], [12], 2097152],
+    [[126], [], 2097152],
+    [[126], [12], 1],
+  ]) {
+    expect(() => reconcileScale(expected, values)).toThrow();
+  }
+});
