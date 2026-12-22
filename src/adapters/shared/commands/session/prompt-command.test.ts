@@ -127,6 +127,7 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
         task: TASK_ID,
         type: "implementation",
         instructions: "do the thing",
+        callerActorId: "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
       },
       {}
     )) as { success: boolean; suggestedModel?: string; agentType?: string };
@@ -138,6 +139,8 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
     expect(row).toBeDefined();
     expect(row?.taskId).toBe(TASK_ID);
     expect(row?.subagentSessionId).toBe(SESSION_ID);
+    // mt#5610: the caller's conversation owns the dispatch from the start.
+    expect(row?.parentAgentSessionId).toBe("2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61");
     // mt#1770: the seed is `pending`, matching what this test is already NAMED for
     // ("writes a pending invocation row"). It previously asserted `crashed-no-output`
     // — the old pessimistic default, which made a never-closed row indistinguishable

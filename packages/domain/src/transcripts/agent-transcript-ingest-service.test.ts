@@ -259,6 +259,7 @@ function makeNoopToolCallProjector(): ToolCallProjector {
     runForSession: async () => ({
       turnsScanned: 0,
       toolCallsProjected: 0,
+      rowsWritten: 0,
       turnsErrored: 0,
       skippedNonArray: 0,
       orphansDeleted: 0,
