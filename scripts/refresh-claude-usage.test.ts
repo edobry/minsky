@@ -23,6 +23,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import {
+  REFRESH_DEADLINES,
+  REFRESH_USAGE_ENV,
+} from "../packages/domain/src/capacity/claude-refresh";
 
 const REQUIRES_DIAGNOSIS = "requires-diagnosis";
 const UNEXPECTED = "unexpected-command" as const;
@@ -117,15 +121,34 @@ interface Run {
 // injected login lookup and deadline. CAPACITY_OPS is set only for ticks.
 function run(
   args: string[],
-  opts: { ops?: boolean; usageMs?: number; exitGraceMs?: number } = {}
+  opts: {
+    ops?: boolean;
+    usageMs?: number;
+    exitGraceMs?: number;
+    /** Run with the entry point's own default deadlines, as Ops does, injecting none. */
+    productionLimits?: boolean;
+    env?: Record<string, string>;
+  } = {}
 ): Run {
-  const snippet = `
-import { runRefresh } from ${JSON.stringify(TOOL)};
-const args = JSON.parse(process.argv[1]);
-await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") }), {
+  const limits = opts.productionLimits
+    ? ""
+    : `, {
   usageMs: ${opts.usageMs ?? 10_000},
   exitGraceMs: ${opts.exitGraceMs ?? 0},
-});`;
+}`;
+  // Every timer the helper arms is appended to HOME/timers before it runs as usual:
+  // the client deadlines are the only timers it sets, so this observes the deadline
+  // the command boundary actually used.
+  const snippet = `
+import { appendFileSync } from "node:fs";
+import { runRefresh } from ${JSON.stringify(TOOL)};
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = ((fn, ms, ...rest) => {
+  appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
+  return realSetTimeout(fn, ms, ...rest);
+});
+const args = JSON.parse(process.argv[1]);
+await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n") })${limits});`;
   const result = Bun.spawnSync(
     [process.execPath, "--no-env-file", "-e", snippet, JSON.stringify(args)],
     {
@@ -133,6 +156,7 @@ await runRefresh(args, () => ({ success: true, stdout: Buffer.from("fixture\\n")
         HOME: root,
         PATH: process.env.PATH ?? "/usr/bin:/bin",
         ...(opts.ops ? { CAPACITY_OPS: "1" } : {}),
+        ...opts.env,
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -453,6 +477,70 @@ describe("a client that is slow to produce its first output", () => {
       lastFailure: { source: "check", termination: "timeout", output: "empty", cache: "unchanged" },
       rearm: REQUIRES_DIAGNOSIS,
     });
+  });
+});
+
+function timers(): number[] {
+  const path = join(root, "timers");
+  return existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map(Number) : [];
+}
+function freshTick(opts: Parameters<typeof run>[1]) {
+  editLedger({ attempts: [], observedAt: 0 });
+  rmSync(join(root, "timers"), { force: true });
+  return run(["--tick", ...pinArgs()], { ops: true, ...opts });
+}
+
+describe("the usage deadline at the command boundary", () => {
+  test("with nothing injected, a scheduled tick waits the production deadline, not 15 s", () => {
+    const tick = freshTick({ productionLimits: true });
+    expect(tick.code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+    // Two client commands: the sign-in preflight, then usage.
+    expect(timers()).toEqual([REFRESH_DEADLINES.authMs, REFRESH_DEADLINES.usageMs]);
+    expect(timers()).not.toContain(15_000);
+    expect(REFRESH_DEADLINES.usageMs).toBe(27_000);
+  });
+
+  test("Ops's per-tick wait from its claim is the one the usage command uses", () => {
+    const tick = freshTick({ productionLimits: true, env: { [REFRESH_USAGE_ENV]: "20000" } });
+    expect(tick.code).toBe(0);
+    expect(timers()).toEqual([REFRESH_DEADLINES.authMs, 20_000]);
+  });
+
+  test("the environment can never lengthen the wait past the production deadline", () => {
+    const tick = freshTick({ productionLimits: true, env: { [REFRESH_USAGE_ENV]: "600000" } });
+    expect(tick.code).toBe(0);
+    expect(timers()).toEqual([REFRESH_DEADLINES.authMs, REFRESH_DEADLINES.usageMs]);
+  });
+
+  for (const bad of ["", "abc", "0", "14999", "-1"]) {
+    test(`an unusable wait ${JSON.stringify(bad)} starts nothing and leaves the ledger`, () => {
+      editLedger({ attempts: [], observedAt: 0 });
+      const before = readFileSync(ledgerPath, "utf8");
+      const launched = launches();
+      const tick = run(["--tick", ...pinArgs()], {
+        ops: true,
+        productionLimits: true,
+        env: { [REFRESH_USAGE_ENV]: bad },
+      });
+      expect(tick.code).toBe(1);
+      expect(launches()).toBe(launched);
+      expect(readFileSync(ledgerPath, "utf8")).toBe(before);
+    });
+  }
+
+  test("the shorter of an injected limit and Ops's wait applies, so scaled cases stay scaled", () => {
+    // Ops's wait cannot go below 15 s, so the scaled slow-output cases above keep
+    // their injected limits even when Ops's environment is present.
+    setMode(`delay:${FIRST_OUTPUT_DELAY_MS}`);
+    const tick = freshTick({
+      usageMs: WIDE_USAGE_MS,
+      exitGraceMs: WIDE_GRACE_MS,
+      env: { [REFRESH_USAGE_ENV]: String(REFRESH_DEADLINES.usageMs) },
+    });
+    expect(tick.code).toBe(0);
+    expect(timers()).toContain(WIDE_USAGE_MS);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
   });
 });
 

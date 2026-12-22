@@ -3,10 +3,15 @@ import {
   DAY_LIMIT,
   DAY_MS,
   REFRESH_DEADLINES,
+  REFRESH_HOST_RESERVE_MS,
+  REFRESH_MIN_USAGE_MS,
   REFRESH_TICK_BUDGET_MS,
   REFRESH_TICK_WATCHDOG_MS,
   REFRESH_WATCHDOG_MARGIN_MS,
   classifyCommand,
+  parseRefreshUsageMs,
+  refreshTickPlan,
+  refreshWatchdogMs,
 } from "./claude-refresh";
 import {
   DIAGNOSIS_LIMIT,
@@ -403,16 +408,21 @@ describe("deadlines", () => {
       REFRESH_DEADLINES.exitGraceMs;
     // The loop host claims a fixed one-minute tick up to one second early.
     expect(REFRESH_TICK_BUDGET_MS).toBe(60_000 - 1_000);
-    expect(REFRESH_TICK_WATCHDOG_MS).toBe(REFRESH_TICK_BUDGET_MS);
+    // The host's outcome record after the helper exits is inside the budget too.
+    expect(REFRESH_HOST_RESERVE_MS).toBeGreaterThan(0);
+    expect(REFRESH_TICK_WATCHDOG_MS).toBe(REFRESH_TICK_BUDGET_MS - REFRESH_HOST_RESERVE_MS);
     expect(REFRESH_DEADLINES.usageMs).toBe(
-      REFRESH_TICK_BUDGET_MS - others - REFRESH_WATCHDOG_MARGIN_MS
+      REFRESH_TICK_BUDGET_MS - REFRESH_HOST_RESERVE_MS - others - REFRESH_WATCHDOG_MARGIN_MS
     );
     expect(REFRESH_WATCHDOG_MARGIN_MS).toBeGreaterThan(0);
   });
 
-  test("output after the prior 15 s cutoff, as in observed 27.2 s ticks, is inside the deadline", () => {
-    expect(REFRESH_DEADLINES.usageMs).toBeGreaterThan(15_000);
-    expect(REFRESH_DEADLINES.usageMs).toBeGreaterThan(27_200);
+  test("output after the prior 15 s cutoff is inside the deadline", () => {
+    // 27.2 s was a whole completed tick, auth and identity reads included, so its
+    // first output came earlier; the longest first-output wait is now 27 s.
+    expect(REFRESH_DEADLINES.usageMs).toBe(27_000);
+    expect(REFRESH_DEADLINES.usageMs).toBeGreaterThan(REFRESH_MIN_USAGE_MS);
+    expect(REFRESH_MIN_USAGE_MS).toBe(15_000);
     // The deadline only grew: the exit grace and every other wait are unchanged.
     expect(REFRESH_DEADLINES).toMatchObject({
       identityMs: 3_000,
@@ -420,6 +430,51 @@ describe("deadlines", () => {
       authMs: 5_000,
       exitGraceMs: 10_000,
     });
+  });
+
+  test("setup time after the claim comes out of the usage wait, never the margin", () => {
+    const claim = 1_000_000;
+    // No setup: the full wait, and a tick that still ends inside the budget.
+    expect(refreshTickPlan(claim, claim)).toEqual({
+      usageMs: REFRESH_DEADLINES.usageMs,
+      watchdogMs: REFRESH_TICK_WATCHDOG_MS,
+    });
+    // A 2 s container build, as in the review's example: 2 s less to wait.
+    const delayed = refreshTickPlan(claim, claim + 2_000);
+    expect(delayed).toEqual({
+      usageMs: REFRESH_DEADLINES.usageMs - 2_000,
+      watchdogMs: refreshWatchdogMs(REFRESH_DEADLINES.usageMs - 2_000),
+    });
+    for (const setup of [0, 1, 2_000, 9_999, 12_000]) {
+      const plan = refreshTickPlan(claim, claim + setup);
+      if (!plan) throw new Error(`no plan for ${setup}`);
+      // Setup, the watchdog and the host's outcome record all fit the tick budget.
+      expect(setup + plan.watchdogMs + REFRESH_HOST_RESERVE_MS).toBeLessThanOrEqual(
+        REFRESH_TICK_BUDGET_MS
+      );
+      // The inner deadlines plus the whole margin, so the helper's own kills come first.
+      expect(plan.watchdogMs).toBe(refreshWatchdogMs(plan.usageMs));
+    }
+  });
+
+  test("too little left after setup, or a clock that ran backwards, starts nothing", () => {
+    const claim = 1_000_000;
+    const lastSetup = REFRESH_DEADLINES.usageMs - REFRESH_MIN_USAGE_MS;
+    expect(refreshTickPlan(claim, claim + lastSetup)?.usageMs).toBe(REFRESH_MIN_USAGE_MS);
+    expect(refreshTickPlan(claim, claim + lastSetup + 1)).toBeNull();
+    expect(refreshTickPlan(claim, claim + 60_000)).toBeNull();
+    expect(refreshTickPlan(claim, claim - 1)).toBeNull();
+    expect(refreshTickPlan(claim, Number.NaN)).toBeNull();
+  });
+
+  test("the helper's environment can only shorten the usage wait", () => {
+    expect(parseRefreshUsageMs(undefined)).toBe(REFRESH_DEADLINES.usageMs);
+    expect(parseRefreshUsageMs("20000")).toBe(20_000);
+    expect(parseRefreshUsageMs(String(REFRESH_MIN_USAGE_MS))).toBe(REFRESH_MIN_USAGE_MS);
+    expect(parseRefreshUsageMs("600000")).toBe(REFRESH_DEADLINES.usageMs);
+    for (const bad of ["", "abc", "-1", "0", "14999", "1e5", "20000.5", " 20000", "9".repeat(20)]) {
+      expect(parseRefreshUsageMs(bad)).toBeNull();
+    }
   });
 
   test("an exit after the grace is its own category and fails the attestation path", () => {
