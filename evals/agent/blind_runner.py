@@ -212,7 +212,7 @@ def collect(result: dict, secret: bytes, blind_id: str) -> tuple:
         failing = any(v in ('failed', 'error') for v in observed.values())
         complete = ((status == 0 and not failing) or (status == 1 and failing)
                     or (status == 2 and facts['collectFailed'] and failing)  # complete session with collection errors
-                    or (status == 5 and not observed))  # nothing collected: no executed test records may exist
+                    or (status == 5 and not observed and not facts['testReports']))  # nothing collected: no test records at all
         if shell != str(status) or not complete:
             raise bg.EvidenceError(f'{ph}: session did not complete consistently (pytest {status}, shell {shell})')
         mismatch = cross_check(observed, summary, facts['collectSkipped'])

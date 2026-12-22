@@ -184,6 +184,17 @@ class GradeJobTests(unittest.TestCase):
         r = fake_result(f2p={'t::a': 'failed'}, exits={'f2p': 5}, finish={'f2p': 5})
         self.assertEqual(grade(r)['verdict']['verdict'], 'hold')
 
+    def test_exit_5_with_only_a_successful_setup_record_still_holds(self):
+        skip = {'$report_type': 'CollectReport', 'nodeid': 't.py', 'outcome': 'skipped'}
+        setup = {'$report_type': 'TestReport', 'nodeid': 't.py::x', 'when': 'setup', 'outcome': 'passed'}
+        ok = fake_result(f2p={}, extra=[skip], exits={'f2p': 5}, finish={'f2p': 5}, summary=b'1 skipped in 0.10s')
+        ok['files'][f'{br.OUT}/p2p.out'] = b'1 passed, 1 skipped in 0.10s'
+        self.assertEqual(grade(ok)['verdict']['verdict'], 'fail')  # valid collection-skip-only case is preserved
+        bad = fake_result(f2p={}, extra=[skip, setup], exits={'f2p': 5}, finish={'f2p': 5},
+                          summary=b'1 skipped in 0.10s')
+        bad['files'][f'{br.OUT}/p2p.out'] = b'1 passed, 1 skipped in 0.10s'
+        self.assertEqual(grade(bad)['verdict']['verdict'], 'hold')
+
     def test_a_real_assertion_failure_under_complete_evidence_is_still_scored(self):
         v = grade(fake_result(f2p={'t::a': 'failed'}))['verdict']
         self.assertEqual(v['verdict'], 'fail')

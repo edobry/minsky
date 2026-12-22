@@ -91,6 +91,7 @@ def session_facts(text: str) -> dict:
         raise EvidenceError('report has no single integer SessionFinish exitstatus')
     return dict(exitstatus=finish[0]['exitstatus'],
                 collectFailed=any(r.get('$report_type') == 'CollectReport' and r.get('outcome') == 'failed' for r in rows),
+                testReports=sum(r.get('$report_type') == 'TestReport' for r in rows),
                 collectSkipped=sum(r.get('$report_type') == 'CollectReport' and r.get('outcome') == 'skipped' for r in rows))
 
 
