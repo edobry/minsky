@@ -301,3 +301,13 @@ describe("SqliteSnapshotStore — same-measurement plan enrichment (mt#5623)", (
     expect(store.read(ACCOUNT, NOW)[0]?.planType).toBeUndefined();
   });
 });
+
+test("a full set of allowance keys survives an account state round trip", () => {
+  const store = openStore();
+  const allowanceKeys = Array.from({ length: 32 }, (_, i) =>
+    JSON.stringify(["codex", "none", i + 1])
+  );
+  const latestAnswer = { receivedAt: T0, allowanceKeys };
+  store.write(ACCOUNT, [row()], NOW, { state: { latestAnswer } });
+  expect(store.readState(ACCOUNT).latestAnswer).toEqual(latestAnswer);
+});

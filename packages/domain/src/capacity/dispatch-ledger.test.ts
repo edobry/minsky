@@ -566,3 +566,10 @@ describe("transactional ordering and state guards (both stores)", () => {
     ).toThrow();
   });
 });
+
+test("a twenty-character model segment survives recording", () => {
+  const { ledger } = setup();
+  const target = { ...codex, model: "gpt-abcdefghijklmnopqrst" };
+  ledger.recordDecision(decision({ chosen: target, recommended: target, alternatives: [] }));
+  expect(only(ledger).chosen).toEqual(target);
+});

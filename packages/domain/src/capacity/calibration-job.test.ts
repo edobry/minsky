@@ -115,3 +115,7 @@ describe("promotional isolation (mt#5692)", () => {
     expect((await buildCalibrationReport(input(row), cutoff)).promotional).toBeUndefined();
   });
 });
+
+test("the first calibration window can start and end at the epoch", () => {
+  expect(calibrationRange(0)).toEqual({ fromMs: 0, cutoffMs: 0 });
+});
