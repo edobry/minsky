@@ -12,7 +12,8 @@
  * process that holds it (`marker-holder.ts`):
  *
  *   - ended: void at once. After a crash or a restart nothing has to wait for the lease.
- *   - this process: valid while its review runs, however late a renewal is.
+ *   - this process: valid while it is reviewing that head, however late a renewal is. What a
+ *     failed removal leaves behind is void when the lease has lapsed.
  *   - another running process on this machine: valid, also with a lapsed lease, for
  *     RUNNING_HOLDER_GRACE_MS. A renewal comes late on an overloaded or sleeping machine.
  *   - unknown (another machine or container, or a row from before holders were recorded): the
@@ -190,7 +191,7 @@ export interface MarkerInfo {
   acquiredBy: string;
   deliveryId: string;
   expiresAt: Date;
-  /** True when this process runs the review; it needs no takeover, whatever happens to it. */
+  /** True when this process runs the review. */
   heldHere: boolean;
 }
 
@@ -227,8 +228,22 @@ export interface AcquireMarkerInput {
 // Core helpers
 // ---------------------------------------------------------------------------
 
-/** The markers of the reviews that run in this process, by row id. */
-const heldHere = new Set<string>();
+/** The heads that are being reviewed in this process, by `markerKey`. */
+const reviewedHere = new Set<string>();
+
+/**
+ * Claim a head within this process. Returns the function that gives it back, or null when a
+ * review of it already runs here.
+ *
+ * The marker does the same between processes, but only while the database answers. Without it a
+ * review starts all the same (fail-open), and then this is what keeps a sweep from repeating
+ * every review that is running.
+ */
+export function claimHere(key: string): (() => void) | null {
+  if (reviewedHere.has(key)) return null;
+  reviewedHere.add(key);
+  return () => reviewedHere.delete(key);
+}
 
 const markerColumns = {
   id: inflightReviewsTable.id,
@@ -247,24 +262,33 @@ const markerColumns = {
 };
 
 interface MarkerRow {
-  id: string;
+  owner: string;
+  repo: string;
+  prNumber: number;
+  headSha: string;
   holder: unknown;
   overdueMs: number;
 }
 
-/** Whether a marker no longer protects a running review. See the top of this file. */
+/**
+ * Whether a marker no longer protects a running review. See the top of this file.
+ *
+ * Does not know which heads this process is reviewing; ask `isReviewedHere` first.
+ */
 function isVoid(row: MarkerRow, stateOf: (holder: unknown) => HolderState): boolean {
   switch (stateOf(row.holder)) {
     case "ended":
       return true;
-    case "this_process":
-      // The lease still counts here: a marker taken a moment ago may not be in `heldHere` yet.
-      return !heldHere.has(row.id) && row.overdueMs > 0;
     case "other_process":
       return row.overdueMs > RUNNING_HOLDER_GRACE_MS;
+    case "this_process":
     case "unknown":
       return row.overdueMs > 0;
   }
+}
+
+function isReviewedHere(row: MarkerRow): boolean {
+  return reviewedHere.has(markerKey(row.owner, row.repo, row.prNumber, row.headSha));
 }
 
 /**
@@ -280,6 +304,9 @@ function isVoid(row: MarkerRow, stateOf: (holder: unknown) => HolderState): bool
  * look: a renewal or another takeover moves `expires_at`.
  *
  * A takeover keeps the row and its id.
+ *
+ * The caller has claimed the head with `claimHere`, so a lapsed marker of this process is not
+ * one of a running review.
  *
  * Callers MUST wrap this in try/catch and proceed without the marker on DB errors
  * (fail-open contract per SC #6).
@@ -310,10 +337,7 @@ export async function acquireMarker(
         RETURNING id`
   );
   const id = rows[0]?.id;
-  if (id) {
-    heldHere.add(id);
-    return { acquired: true, id };
-  }
+  if (id) return { acquired: true, id };
 
   try {
     const [held] = await db
@@ -344,7 +368,6 @@ export async function acquireMarker(
         RETURNING id`
     );
     if (taken.length === 0) return { acquired: false, heldBy: null };
-    heldHere.add(held.id);
     log.info("inflight_marker.taken_over", {
       event: "inflight_marker.taken_over",
       marker_id: held.id,
@@ -375,7 +398,6 @@ export async function releaseMarker(
   markerId: string,
   deliveryId: string
 ): Promise<void> {
-  heldHere.delete(markerId);
   await db.execute(
     sql`DELETE FROM reviewer_inflight_reviews
          WHERE id = ${markerId} AND delivery_id = ${deliveryId}`
@@ -520,7 +542,7 @@ export async function pruneStaleMarkers(db: ReviewerDb): Promise<number> {
     .from(inflightReviewsTable)
     .where(sql`${inflightReviewsTable.holder}->>'place' = ${place}`);
   const voided = heldOnThisMachine
-    .filter((row) => isVoid(row, stateOf))
+    .filter((row) => !isReviewedHere(row) && isVoid(row, stateOf))
     .map((row) => ({ id: row.id, expires_at: row.expiresAtText }));
   if (voided.length === 0) return lapsed.length;
 
@@ -565,13 +587,14 @@ export async function listActiveMarkersForPRs(
   const stateOf = holderStates();
   const result = new Map<string, MarkerInfo>();
   for (const row of rows) {
-    if (isVoid(row, stateOf)) continue;
+    const heldHere = isReviewedHere(row);
+    if (!heldHere && isVoid(row, stateOf)) continue;
     result.set(markerKey(row.owner, row.repo, row.prNumber, row.headSha), {
       id: row.id,
       acquiredBy: row.acquiredBy,
       deliveryId: row.deliveryId,
       expiresAt: row.expiresAt,
-      heldHere: stateOf(row.holder) === "this_process",
+      heldHere,
     });
   }
   return result;

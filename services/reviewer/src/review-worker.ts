@@ -118,7 +118,13 @@ import {
   matchPathsForFileRef,
 } from "./structural-claim-verifier";
 import type { ReviewToolCall } from "./output-tools";
-import { acquireMarker, releaseMarker, startMarkerHeartbeat } from "./inflight-marker";
+import {
+  acquireMarker,
+  claimHere,
+  markerKey,
+  releaseMarker,
+  startMarkerHeartbeat,
+} from "./inflight-marker";
 import { log } from "./logger";
 import { reconcileApprovalCheck } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
@@ -545,6 +551,7 @@ export async function runReview(
     : deliveryId.startsWith("recovered-")
       ? "recovered"
       : "webhook";
+  let giveBackHead: (() => void) | null = null;
   let markerId: string | null = null;
   // mt#4993: no-op until a marker is actually held, so the finally below can
   // call it unconditionally on every path — including the fail-open one, where
@@ -552,17 +559,24 @@ export async function runReview(
   let stopMarkerHeartbeat: () => void = () => {};
 
   if (deps.db !== undefined) {
+    // Within this process first (mt#5912). That needs no database, so it also holds while the
+    // marker fails open.
+    giveBackHead = claimHere(markerKey(owner, repo, prNumber, pr.headSha));
     try {
-      const markerResult = await acquireMarker(deps.db, {
-        owner,
-        repo,
-        prNumber,
-        headSha: pr.headSha,
-        acquiredBy,
-        deliveryId,
-      });
+      const markerResult =
+        giveBackHead === null
+          ? { acquired: false as const, heldBy: "this process" }
+          : await acquireMarker(deps.db, {
+              owner,
+              repo,
+              prNumber,
+              headSha: pr.headSha,
+              acquiredBy,
+              deliveryId,
+            });
 
       if (!markerResult.acquired) {
+        giveBackHead?.();
         // Another caller holds the marker — skip to avoid duplicate review.
         log.info("runReview.skipped_concurrent_inflight", {
           event: "runReview.skipped_concurrent_inflight",
@@ -694,6 +708,8 @@ export async function runReview(
         });
       });
     }
+    // After the marker, so that no moment is left in which neither guards the head.
+    giveBackHead?.();
   }
 }
 

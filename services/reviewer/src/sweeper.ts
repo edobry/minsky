@@ -563,11 +563,6 @@ export interface SweeperDeps {
    * `selection: "all"`, and coverage-call-failure branches hermetically.
    */
   getInstallationCoverage?: GetInstallationCoverageFn;
-  /**
-   * The heads whose sweeper review runs in this process. The marker normally keeps a later sweep
-   * off them. This does the same while the marker table cannot be reached.
-   */
-  inProgress?: Set<string>;
 }
 
 /**
@@ -803,19 +798,16 @@ async function startMissingReviews(
   const { octokit, botLogin, runReviewFn, db, askEmitter, alertSink, reviewDomainDeps } = deps;
   const listOpenCircuitsFn = deps.listOpenCircuitsFn ?? listOpenCircuitsForPRs;
   const markCircuitAlertedFn = deps.markCircuitAlertedFn ?? markCircuitAlerted;
-  const inProgress = deps.inProgress ?? new Set<string>();
   const blocked: MissingReviewPR[] = [];
 
   // 2b. Leave out the heads that are being reviewed (mt#1907). A second review would only repeat
   // the first. If that review fails, a later sweep finds the head again.
-  let filteredMissing = missing.filter(
-    (m) => !inProgress.has(markerKey(m.owner, m.repo, m.number, m.headSha))
-  );
-  if (db !== undefined && filteredMissing.length > 0) {
+  let filteredMissing = missing;
+  if (db !== undefined && missing.length > 0) {
     try {
       const markerLookup = await listActiveMarkersForPRs(
         db,
-        filteredMissing.map((m) => ({
+        missing.map((m) => ({
           owner: m.owner,
           repo: m.repo,
           prNumber: m.number,
@@ -823,7 +815,7 @@ async function startMissingReviews(
         }))
       );
 
-      filteredMissing = filteredMissing.filter((m) => {
+      filteredMissing = missing.filter((m) => {
         const key = markerKey(m.owner, m.repo, m.number, m.headSha);
         const marker = markerLookup.get(key);
         if (marker !== undefined) {
@@ -844,7 +836,7 @@ async function startMissingReviews(
     } catch (lookupErr: unknown) {
       log.warn("sweeper.marker_lookup_failed_proceeding", {
         event: "sweeper.marker_lookup_failed_proceeding",
-        missing_count: filteredMissing.length,
+        missing_count: missing.length,
         ...extractPgErrorContext(lookupErr),
       });
       // Fail-open: proceed with all missing PRs if lookup fails.
@@ -1000,10 +992,8 @@ async function startMissingReviews(
 
       const dispatch = () =>
         retriggerViaRunReview(config, pr.owner, pr.repo, pr, runReviewFn, db, reviewDomainDeps);
-      const key = markerKey(pr.owner, pr.repo, pr.number, pr.headSha);
-      const finished = () => inProgress.delete(key);
-      inProgress.add(key);
-      (work ? work.review(dispatch) : dispatch()).then(finished, finished);
+      // Not awaited. It reports its own errors and never throws.
+      void (work ? work.review(dispatch) : dispatch());
       return true;
     })
   );
@@ -1184,20 +1174,35 @@ export function startSweeper(
   // mt#2660: depsOverride (test seam) pre-seeds the cache so the boot
   // catch-up cycle below never calls the real buildSweeperDeps.
   let cachedDeps: Promise<SweeperDeps> | null = depsOverride ? Promise.resolve(depsOverride) : null;
-  const inProgress = new Set<string>();
 
   /**
    * Pick up the reviews of another process if it ends without finishing them. That process can be
    * an old one that is shutting down, so waiting for the next sweep would cost up to ten minutes.
+   *
+   * While the markers cannot be read, nothing is started: that these heads were being reviewed is
+   * the last thing known about them.
    */
   let blockedTimer: ReturnType<typeof setTimeout> | undefined;
   const watchBlocked = (deps: SweeperDeps, blocked: MissingReviewPR[]): void => {
     clearTimeout(blockedTimer);
-    if (blocked.length === 0) return;
+    const { db } = deps;
+    if (blocked.length === 0 || db === undefined) return;
+    const recheck = async (): Promise<MissingReviewPR[]> => {
+      const held = await listActiveMarkersForPRs(
+        db,
+        blocked.map((m) => ({ ...m, prNumber: m.number }))
+      );
+      const isHeld = (m: MissingReviewPR) =>
+        held.has(markerKey(m.owner, m.repo, m.number, m.headSha));
+      const freed = blocked.filter((m) => !isHeld(m));
+      if (freed.length === 0) return blocked;
+      const again = await startMissingReviews(config, deps, freed, work);
+      return [...blocked.filter(isHeld), ...again.blocked];
+    };
     blockedTimer = setTimeout(() => {
       if (work?.closed) return;
-      startMissingReviews(config, deps, blocked, work).then(
-        (result) => watchBlocked(deps, result.blocked),
+      recheck().then(
+        (still) => watchBlocked(deps, still),
         (err: unknown) => {
           log.warn("sweeper.blocked_recheck_failed", {
             event: "sweeper.blocked_recheck_failed",
@@ -1237,8 +1242,7 @@ export function startSweeper(
       cachedDeps = buildSweeperDeps(config, db, askEmitter, alertSink, reviewDomainDeps);
     }
     cachedDeps
-      .then(async (built) => {
-        const deps = { ...built, inProgress };
+      .then(async (deps) => {
         const { blocked } = await runSweep(config, sweeperConfig, deps, work);
         watchBlocked(deps, blocked);
       })
