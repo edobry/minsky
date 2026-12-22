@@ -1000,8 +1000,10 @@ Reviewer applies migrations at startup by default. For an operator-managed
 database, set `MINSKY_REVIEWER_MIGRATIONS=verify` on the service. The startup
 check reads `drizzle.__drizzle_migrations_reviewer` in ID order and compares
 every hash and timestamp with the bundled journal. It also checks that the
-expected public tables exist. Missing, extra or inconsistent entries, unreadable
-metadata and unknown modes stop startup before the HTTP listener opens.
+expected public tables exist. Missing or inconsistent entries, unreadable
+metadata and unknown modes stop startup before the HTTP listener opens. More
+entries after the bundled ones are logged and accepted: they come from a newer
+build, and the older one has to start again when that build is taken back.
 Table presence alone cannot prove that every column or grant is correct.
 
 1. Test the release against a restored copy first. Back up the database and
@@ -1011,10 +1013,15 @@ Table presence alone cannot prove that every column or grant is correct.
    application permissions. Set verify mode in the environment inherited by
    `scripts/local-start.ts` or the container. Verify the startup event
    `migrations_verified` and readiness before routing traffic.
-3. A previous build can start in verify mode only with its matching schema
-   and ledger. If they differ, keep traffic paused and use the rehearsed
-   recovery plan, preserving newer writes. Never edit journal rows to force
-   a match or elevate the application role.
+3. A previous build starts in verify mode on a newer schema if the newer
+   migrations left in place everything it uses. If an entry differs, keep
+   traffic paused and use the rehearsed recovery plan, preserving newer
+   writes. Never edit journal rows to force a match or elevate the
+   application role.
+
+`MINSKY_REVIEWER_MIGRATIONS=report` only logs pending migrations and starts anyway.
+It is for the [trial start of a new version](../../deploy/minikube/DEPLOY.md), which
+runs before they are applied. Do not serve traffic with it.
 
 ## Self-hosting
 

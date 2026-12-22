@@ -42,6 +42,7 @@ import { join } from "node:path";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { sql, type SQL } from "drizzle-orm";
+import { log } from "@minsky/shared/logger";
 import {
   refuseUnmergedMigrationsAtStart,
   type MigrationTree,
@@ -147,19 +148,24 @@ export async function applyMigrations(
 /** Env var selecting how startup treats migrations. Unset applies them (default). */
 export const REVIEWER_MIGRATIONS_ENV_VAR = "MINSKY_REVIEWER_MIGRATIONS";
 
-export type MigrationsMode = "apply" | "verify";
+/**
+ * `apply` changes the schema. `verify` refuses to start while a migration is pending. `report`
+ * only logs what is pending: it is for the trial start of a new version, which runs before
+ * the migrations are applied (`deploy/minikube/trial.ts`).
+ */
+export type MigrationsMode = "apply" | "verify" | "report";
 
 /**
  * Parse MINSKY_REVIEWER_MIGRATIONS. Only `undefined` (unset) and the exact
- * value `verify` are accepted; anything else, including the empty string,
- * throws so a typo cannot silently fall back to applying DDL.
+ * values `verify` and `report` are accepted; anything else, including the empty
+ * string, throws so a typo cannot silently fall back to applying DDL.
  */
 export function parseMigrationsMode(raw: string | undefined): MigrationsMode {
   if (raw === undefined) return "apply";
-  if (raw === "verify") return "verify";
+  if (raw === "verify" || raw === "report") return raw;
   throw new Error(
     `Invalid ${REVIEWER_MIGRATIONS_ENV_VAR} value (length ${raw.length}): ` +
-      `expected "verify" or unset.`
+      `expected "verify", "report" or unset.`
   );
 }
 
@@ -169,20 +175,23 @@ export function readBundledMigrations(): MigrationMeta[] {
 }
 
 /**
- * Verify, read-only, that the database was migrated out of band to exactly the
- * bundled journal. The tracking-table rows, in id order, must equal the bundled
- * migrations in order on both hash and timestamp: a shorter ledger is pending
- * work, a longer one holds migrations this build does not know, and any
- * differing pair is an inconsistent ledger. Only SELECTs are issued, so no
+ * Verify, read-only, that the database was migrated out of band and has every
+ * bundled migration. The tracking-table rows, in id order, must start with the
+ * bundled migrations in order on both hash and timestamp: a shorter ledger is
+ * pending work, and any differing pair is an inconsistent ledger. More rows
+ * after them are accepted: they come from a newer version, and an older one has
+ * to start again when that version is taken back. Only SELECTs are issued, so no
  * privileged credential is needed. Error text never includes driver messages
  * (which can echo connection strings).
  *
  * @param db - Drizzle DB instance
  * @param expected - Bundled journal; injected by tests
+ * @param whenPending - `accept` logs pending migrations instead of refusing them
  */
 export async function verifyMigrations(
   db: ReviewerDb,
-  expected: readonly MigrationMeta[] = readBundledMigrations()
+  expected: readonly MigrationMeta[] = readBundledMigrations(),
+  whenPending: "refuse" | "accept" = "refuse"
 ): Promise<void> {
   if (expected.length === 0) throw new Error("Reviewer bundled migration journal is empty");
   let rows: { hash: string; created_at: string | number }[];
@@ -218,10 +227,14 @@ export async function verifyMigrations(
     );
   }
   if (rows.length > expected.length) {
-    throw new Error(
-      `Reviewer migration verification FAILED: ${rows.length - expected.length} unexpected ` +
-        `ledger row(s) beyond the ${expected.length} bundled migration(s).`
-    );
+    const newer = rows.length - expected.length;
+    log.warn("migrations_newer_than_build", { event: "migrations_newer_than_build", newer });
+  }
+  if (rows.length < expected.length && whenPending === "accept") {
+    // Their tables do not exist yet, so the check below would refuse them.
+    const pending = expected.length - rows.length;
+    log.warn("migrations_pending", { event: "migrations_pending", pending });
+    return;
   }
   if (rows.length < expected.length) {
     throw new Error(
@@ -236,6 +249,7 @@ export async function verifyMigrations(
 export interface PrepareDatabaseDeps {
   applyMigrations: (db: ReviewerDb) => Promise<void>;
   verifyMigrations: (db: ReviewerDb) => Promise<void>;
+  reportMigrations?: (db: ReviewerDb) => Promise<void>;
 }
 
 /**
@@ -245,19 +259,24 @@ export interface PrepareDatabaseDeps {
 export async function prepareReviewerDatabase(
   db: ReviewerDb,
   rawMode: string | undefined,
-  deps: PrepareDatabaseDeps = { applyMigrations, verifyMigrations: (d) => verifyMigrations(d) },
+  deps: PrepareDatabaseDeps = {
+    applyMigrations,
+    verifyMigrations: (d) => verifyMigrations(d),
+    reportMigrations: (d) => verifyMigrations(d, undefined, "accept"),
+  },
   sharedAutoMigrate?: string
 ): Promise<MigrationsMode> {
   const mode = parseMigrationsMode(rawMode);
-  if (mode === "verify") {
+  if (mode !== "apply") {
     if (/^(true|1|yes|on)$/i.test(sharedAutoMigrate?.trim() ?? "")) {
       throw new Error("MINSKY_AUTO_MIGRATE conflicts with Reviewer verify mode");
     }
-    await deps.verifyMigrations(db);
+    const check = mode === "report" && deps.reportMigrations;
+    await (check || deps.verifyMigrations)(db);
   } else {
     await deps.applyMigrations(db);
   }
-  return mode;
+  return mode === "apply" ? "apply" : "verify";
 }
 
 /**

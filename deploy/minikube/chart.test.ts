@@ -174,7 +174,7 @@ test("Reviewer pins subscription auth, disables watchers and separates readiness
   const [c] = p.containers;
   expect(c.command).toEqual(["bun", "run", "services/reviewer/src/server.ts"]);
   expect(c.ports).toEqual([{ containerPort: 3000 }]);
-  expect(p.terminationGracePeriodSeconds).toBe(2160);
+  expect(p.terminationGracePeriodSeconds).toBe(2100);
   expect(c.readinessProbe.httpGet).toEqual({ path: "/ready", port: 3000 });
   const keys = ["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"].map(
     (s) => `MINSKY_REVIEWER_${s}`
@@ -189,7 +189,7 @@ test("Reviewer pins subscription auth, disables watchers and separates readiness
     SWEEPER_ENABLED: "false",
     MERGE_STATE_SWEEPER_ENABLED: "false",
     PR_WATCH_ENABLED: "false",
-    REVIEWER_DRAIN_TIMEOUT_MS: "2100000",
+    REVIEWER_STOP_LIMIT_SECONDS: "2080",
     [dbUrl]: ref("reviewer", dbUrl),
     ...Object.fromEntries(keys.map((key) => [key, ref("reviewer", key)])),
   });

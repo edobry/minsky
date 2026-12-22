@@ -1,0 +1,122 @@
+name: Publish service images
+
+# Builds the images that run in the local cluster (deploy/minikube/DEPLOY.md) and publishes them:
+#
+#   ghcr.io/edobry/minsky-reviewer:main-<date>-<time>-<commit>   the Reviewer
+#   ghcr.io/edobry/minsky:main-<date>-<time>-<commit>            Minsky, for the Ops jobs
+#
+# The tag has the commit's own time in UTC, so that a list of tags is in order and a repeated run
+# writes the same tag. ARM64, because the cluster runs on a Mac. The older tags `latest` and
+# `sha-...` belong to the hosted deployment (deploy-reviewer.yml, deploy-minsky-mcp.yml, both
+# switched off) and are not touched. This workflow deploys nothing and applies no migration.
+#
+# The packages are public. The image may therefore contain nothing but this repository's files at
+# that commit and its published dependencies. A step below compares them.
+
+on:
+  push:
+    branches: [main]
+    # What the two Dockerfiles copy, and what builds and tries the images.
+    paths:
+      - "Dockerfile"
+      - "services/reviewer/Dockerfile"
+      - ".dockerignore"
+      - "package.json"
+      - "bun.lock"
+      - "tsconfig.json"
+      - ".minsky/config.yaml"
+      - "src/**"
+      - "packages/**"
+      - "services/*/package.json"
+      - "services/reviewer/tsconfig.json"
+      - "services/reviewer/src/**"
+      - "services/reviewer/migrations/**"
+      - "services/reviewer/scripts/migrate.ts"
+      - "scripts/verify-bundle-portability.ts"
+      - "scripts/ci/smoke-published-image.sh"
+      - ".github/workflows/publish-service-images.yml"
+  # A change to the workflow itself is tried before it is merged, without publishing.
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/ci/smoke-published-image.sh"
+      - ".github/workflows/publish-service-images.yml"
+  workflow_dispatch:
+
+# Two merges shortly after each other: the running build finishes, and of those that wait only
+# the newest stays.
+concurrency:
+  group: publish-service-images-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  publish:
+    name: publish (${{ matrix.service }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: reviewer
+            dockerfile: services/reviewer/Dockerfile
+            image: ghcr.io/edobry/minsky-reviewer
+          - service: ops
+            dockerfile: Dockerfile
+            image: ghcr.io/edobry/minsky
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Name the image
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -euo pipefail
+          time=$(TZ=UTC git log -1 --date=format-local:%Y%m%d-%H%M%S --format=%cd)
+          commit=$(git rev-parse HEAD)
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+          echo "TAGGED=$IMAGE:main-$time-$commit" >> "$GITHUB_ENV"
+
+      # The wrapper builds the committed Dockerfile unchanged and takes the pinned base image from
+      # the public mirror (mt#5281).
+      - name: Build
+        run: >-
+          scripts/ci/docker-build-with-mirrored-base.sh "${{ matrix.dockerfile }}"
+          --load --build-arg "MINSKY_BUILD_COMMIT=$COMMIT" --tag "$TAGGED" .
+
+      # Every file of the image is a file of this commit with the same content. Left out: installed
+      # packages, and the bundle that the Dockerfile builds from these files.
+      - name: Check that nothing else got into the image
+        run: |
+          set -euo pipefail
+          test -z "$(git status --porcelain)"
+          docker run --rm --network none --entrypoint sh "$TAGGED" -c '
+            find . \( -name node_modules -o -path ./dist \) -prune -o -type f -exec sha256sum {} +
+          ' > "$RUNNER_TEMP/files"
+          test "$(wc -l < "$RUNNER_TEMP/files")" -gt 100
+          sha256sum --check --quiet --strict "$RUNNER_TEMP/files"
+          cut -c67- "$RUNNER_TEMP/files" | tr '\n' '\0' | xargs -0 git ls-files --error-unmatch > /dev/null
+
+      - name: Start it once
+        run: scripts/ci/smoke-published-image.sh "${{ matrix.service }}" "$TAGGED" "$COMMIT"
+
+      - name: Log in to the registry
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          scripts/ci/docker-push-with-retry.sh "$TAGGED"
+          echo "Published \`$TAGGED\`" >> "$GITHUB_STEP_SUMMARY"

@@ -45,6 +45,7 @@ on:
       - "Infra Drift Check"
       - "Integration Tests"
       - "Mirror CI Images"
+      - "Publish service images"
       - "Site Build Smoke"
       - "Test Quality Check"
       - "deploy-talks"

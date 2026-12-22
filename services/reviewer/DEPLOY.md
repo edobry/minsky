@@ -81,8 +81,9 @@ CLI still applies migrations. Leave `MINSKY_AUTO_MIGRATE` unset because a
 shared migration opt-in conflicts with verification. With the Reviewer
 variable unset, startup applies migrations.
 
-For rollback, keep verification enabled on compatible builds and verify
-the restored schema matches the old journal before restarting. Earlier
+For rollback, keep verification enabled on compatible builds. They accept
+entries of newer builds after their own, so the newer migrations must have
+left in place everything the old build uses. Earlier
 builds ignore the variable and always attempt DDL. Restore their compatible
 database and original launch configuration together under the prior
 migration policy. Never elevate a restricted runtime role to repair startup.

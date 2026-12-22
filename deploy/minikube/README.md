@@ -245,8 +245,8 @@ check_reviewer
   Check unchanged claim UIDs, the Reviewer state directory and Ops lastStartedAt/dueAt
   after replacement soon after a successful tick. Do not shorten the 15-minute interval.
   The scheduler permits up to one minute of lead. A 20-second trial ran again at boot.
-- Application deadlines are 90000 ms for Ops and 2100000 ms for Reviewer, inside 120 s and
-  2160 s pod grace. Keep cleanup margin when tuning. Check clean and interrupted outcomes
+- Application deadlines are 90000 ms for Ops and 2080 s for Reviewer, inside 120 s and
+  2100 s pod grace. Keep cleanup margin when tuning. Check clean and interrupted outcomes
   separately. Grace cannot establish safe retries or exactly-once effects.
 
 After both apps pass these checks, record their admitted Deployment specs once, before

@@ -60,7 +60,9 @@ Do not routinely reapply preparation. It sets all replicas to zero.
   with the same three filenames. Check read access as 10001 and effective key
   mode 0440. The apps use MINSKY_PERSISTENCE_POSTGRES_TLS_DIR=/run/db-tls with
   the verify-full URL in each app's own environment Secret per [handoff](HANDOFF.md).
-  Reviewer requires MINSKY_REVIEWER_MIGRATIONS=verify. Verify both journals under
+  Reviewer requires MINSKY_REVIEWER_MIGRATIONS=verify. Its init container `migrate`
+  alone uses minsky_migrate, from migrate-env and migrate-db-tls, and applies the
+  Reviewer's pending migrations at every start. Verify both journals under
   the intended roles. Require the PVC driver to preserve private state modes across
   mounts. Pre-provision volume roots for OnRootMismatch or use a compatible driver.
   Check 0700 state children and 0600 grant before and after restart. Stop on drift.

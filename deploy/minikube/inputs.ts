@@ -5,7 +5,8 @@ export interface Inputs {
 }
 
 export const HANDOFF_TARGET = "minsky-handoff";
-const LOCAL_PREFIX = "docker.io/library/";
+/** Images that were loaded by hand, and those that GitHub publishes. */
+const PREFIXES = ["docker.io/library/", "ghcr.io/edobry/"];
 const TARGET = /^minsky-[a-z0-9-]*[a-z0-9]$/;
 const IMAGE = /^[a-z0-9]+(?:(?:[.]|_{1,2}|-+)[a-z0-9]+)*:[a-z0-9_][a-z0-9_.-]{0,127}$/;
 const MAX_LABEL_LENGTH = 63;
@@ -27,13 +28,14 @@ function validTarget(value: string): boolean {
 }
 
 export function localName(value: string): string {
-  return value.startsWith(LOCAL_PREFIX) ? value.slice(LOCAL_PREFIX.length) : value;
+  const prefix = PREFIXES.find((known) => value.startsWith(known)) ?? "";
+  return value.slice(prefix.length);
 }
 
 export function validImage(value: string): boolean {
   const name = localName(value);
   return (
-    LOCAL_PREFIX.length + name.indexOf(":") <= MAX_REPOSITORY_LENGTH &&
+    PREFIXES[0].length + name.indexOf(":") <= MAX_REPOSITORY_LENGTH &&
     IMAGE.test(name) &&
     !name.endsWith(":latest")
   );
