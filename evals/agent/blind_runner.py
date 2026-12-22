@@ -236,7 +236,8 @@ def execute(image: str, spec: dict, descriptor: dict, patch: bytes, secret: byte
     """One graded execution: observed per-node maps plus trusted markers; hold-worthy evidence raises."""
     files = {'setup_patch.diff': spec['files']['setup_patch.diff'], 'test_patch.diff': spec['files']['test_patch.diff'],
              'input.diff': patch, 'blindreport.py': PLUGIN.read_bytes(), 'blind_submission.py': SUBMISSION.read_bytes(),
-             'rules.json': json.dumps(bs.rules_for(spec['id'], descriptor['commandsForReview'], spec['tests'])).encode()}
+             'rules.json': json.dumps(bs.rules_for(spec['id'], descriptor['commandsForReview'],
+                                                   spec['tests'])).encode()}
     result = run_container(image, files, grading_script(spec, descriptor),
                            [f'{OUT}/{ph}.{ext}' for ph in bg.PHASES for ext in ('jsonl', 'out')])
     if result['timedOut'] or result['oomKilled']:

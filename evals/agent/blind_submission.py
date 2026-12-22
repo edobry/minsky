@@ -15,13 +15,15 @@ import base64, hashlib, json, os, shlex, stat, subprocess, sys
 TEST_DIRS = {'test', 'tests', 'testing'}
 # Settings files are protected whole. They also hold project settings, but the grader never reinstalls the project, so
 # pytest and tox settings are the only part of them that a graded run reads.
-CONFIG = {'pytest.ini', '.pytest.ini', 'pytest.toml', '.pytest.toml', 'tox.ini', 'tox.toml', 'setup.cfg', 'pyproject.toml'}
+CONFIG = {'pytest.ini', '.pytest.ini', 'pytest.toml', '.pytest.toml', 'tox.ini', 'tox.toml', 'setup.cfg',
+          'pyproject.toml'}
 # Modules that pytest or Python loads by itself, whatever form they take: x.py, x/__init__.py, x.cpython-311.so
 STARTUP = {'conftest', 'sitecustomize', 'usercustomize'}
 # Python runs .pth lines at startup, and pytest loads plugins that package metadata names.
 METADATA = ('.pth', '.egg-link', '.egg-info', '.dist-info')
 
-GENERATED = {'__pycache__', '.pytest_cache', '.hypothesis', '.mypy_cache', '.ruff_cache', '.tox', '.nox', '.venv', '.coverage'}
+GENERATED = {'__pycache__', '.pytest_cache', '.hypothesis', '.mypy_cache', '.ruff_cache', '.tox', '.nox', '.venv',
+             '.coverage'}
 # Reviewed per case against its own test settings, tests and .gitignore. Empty: nothing beyond the list above.
 CASE_GENERATED = {
     'mwaskom__seaborn.7001ebe7.test_algorithms.1f0181c2.lv1': (),
@@ -29,13 +31,13 @@ CASE_GENERATED = {
     'sphinx-doc__sphinx.e347e59c.test_domain_c.4068b9e8.lv1': (),
     'sympy__sympy.c1097516.test_nullspace.f14fc970.lv1': (),
     'pydantic__pydantic.e1dcaf9e.test_deprecated_fields.40a2ec54.lv1': (),
-    'pandas-dev__pandas.82fa2715.test_concat.ebe5de39.lv1': ('test-data.xml',),  # pyproject.toml: --junitxml=test-data.xml
+    'pandas-dev__pandas.82fa2715.test_concat.ebe5de39.lv1': ('test-data.xml',),  # its pytest settings: --junitxml
 }
 
 # One spelling for every candidate diff. Full blob ids let the grader compare what a patch claims with what it did.
 DIFF = ('diff', '--binary', '--full-index', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color')
-CLAIMS = tuple(x.encode() for x in ('diff --git ', 'index ', 'old mode ', 'new mode ', 'new file mode ', 'deleted file mode ',
-                                    'similarity ', 'dissimilarity ', 'rename ', 'copy '))
+CLAIMS = (b'diff --git ', b'index ', b'old mode ', b'new mode ', b'new file mode ', b'deleted file mode ',
+          b'similarity ', b'dissimilarity ', b'rename ', b'copy ')
 # Bytes in, bytes out: no line-ending, encoding, ident or filter rule from a checkout's own .gitattributes applies.
 RAW_ATTRIBUTES = '* -text !eol !ident !filter !working-tree-encoding !diff !merge\n'
 
@@ -73,6 +75,13 @@ class Rules:
 
 def text(raw):
     return raw.decode('utf-8', 'surrogateescape')
+
+
+def regular(path):
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        return False
 
 
 def claims(patch):
@@ -117,10 +126,10 @@ class Checkout:
         for folder, dirs, files in os.walk(os.fsencode(self.root)):
             dirs[:] = [d for d in dirs if d != b'.git']
             for path in (os.path.join(folder, f) for f in files):
-                name, info = os.path.relpath(path, os.fsencode(self.root)), os.lstat(path)
-                if rules.protected(text(name)) and stat.S_ISREG(info.st_mode):
+                name = os.path.relpath(path, os.fsencode(self.root))
+                if rules.protected(text(name)) and regular(path):
                     with open(path, 'rb') as f:
-                        found[name] = bool(info.st_mode & 0o111), hashlib.sha256(f.read()).hexdigest()
+                        found[name] = bool(os.lstat(path).st_mode & 0o111), hashlib.sha256(f.read()).hexdigest()
         return found
 
 
@@ -138,8 +147,7 @@ def install(root, tmp):
     reviewed = repo.protected_files(rules)
     # The baseline is the public checkout byte for byte. It is read from disk because some images differ from their own
     # commit (re-encoded files, a link that is a folder); entries that are not regular files are not in the checkout.
-    tracked = [n for n in read('baseline.files').split(b'\0')[:-1]
-               if stat.S_ISREG(os.lstat(os.path.join(os.fsencode(root), n)).st_mode)]
+    tracked = [n for n in read('baseline.files').split(b'\0')[:-1] if regular(os.path.join(os.fsencode(root), n))]
     repo.git('update-index', '--add', '-z', '--stdin', data=b'\0'.join(tracked) + b'\0')
     base = sent = repo.tree()
 
@@ -148,7 +156,7 @@ def install(root, tmp):
         applied = not repo.git('apply', '--cached', '--whitespace=nowarn', os.path.join(tmp, 'input.diff'),
                                check=False).returncode
         sent = repo.tree()
-        if any(new_mode not in (b'000000', b'100644', b'100755') for _, _, new_mode, _ in repo.changes(base, sent).values()):
+        if any(mode not in (b'000000', b'100644', b'100755') for _, _, mode, _ in repo.changes(base, sent).values()):
             applied = False  # links and submodules cannot come from a workspace
         if not applied:
             repo.git('read-tree', base)

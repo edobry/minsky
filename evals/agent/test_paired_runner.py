@@ -96,6 +96,13 @@ class RunEntry(unittest.TestCase):
         for secret in ('minsky', 'stock', 'claude', 'low', 'p1'):
             self.assertNotIn(f"'{secret}'", flat)
 
+    def test_the_submission_record_is_kept_for_the_operator_and_never_reaches_the_grader(self):
+        f, record = Fakes(), dict(protected=['tests/conftest.py'], ignored=['x.pyc'])
+        f.submission = lambda case: (PATCH, TREE, record)
+        out = run(f, entry(1, 'stock'), self.work)
+        self.assertEqual((out['status'], out['submission']), ('completed', record))
+        self.assertNotIn('conftest', repr(f.grader_calls))
+
     def test_non_completed_client_is_invalid_and_never_graded(self):
         for status in ('invalid', 'timeout'):
             f = Fakes(status=status)

@@ -374,18 +374,70 @@ class Rule(unittest.TestCase):
         for word in ('minsky', 'stock', 'claude', 'codex'):
             self.assertNotIn(word, text)
 
-    def test_no_reviewed_checkout_contains_a_generated_name(self):
-        """Otherwise ignoring a new file and ignoring an edit to a real one could be confused."""
-        import tarfile
+
+FROZEN = Path('/Users/edobry/.local/share/minsky-eval-runs/mt5652-replay')
+
+
+@unittest.skipUnless((FROZEN / 'public').is_dir(), 'frozen archives are not on this machine')
+class RealCheckouts(unittest.TestCase):
+    """The container step over the six real public checkouts, as data. No project code runs, so this says nothing about
+    test results; it covers what the small bench cannot: real sizes, names, attributes, settings and patches."""
+
+    def test_the_reference_solution_plus_extra_and_protected_changes_is_rebuilt_exactly(self):
         from agent import blind_submission as bs
-        public = Path('/Users/edobry/.local/share/minsky-eval-runs/mt5652-replay/public')
-        if not public.is_dir():
-            self.skipTest('frozen archives are not on this machine')
-        ranks = {'mwaskom': 1, 'netflix': 2, 'sphinx': 3, 'sympy': 4, 'pydantic': 6, 'pandas': 8}
-        for case in bs.CASE_GENERATED:
-            rank = next(r for p, r in ranks.items() if case.startswith(p))
-            with tarfile.open(public / str(rank) / 'workspace.tar.gz') as t:
-                self.assertEqual([m.name for m in t if self.rules(case).generated(m.name)], [], case)
+        from agent.paired_featurebench_data import unpack
+        for run in json.loads((FROZEN / 'manifest.json').read_text())['runs']:
+            if run['id'] not in bs.CASE_GENERATED:
+                continue
+            with self.subTest(run['id']), tempfile.TemporaryDirectory() as d:
+                inputs = FROZEN / 'upstream/datasets/featurebench-lite' / run['id'] / 'environment'
+                base, dirs = unpack((FROZEN / 'public' / str(run['rank']) / 'workspace.tar.gz').read_bytes(), run['tests'])
+                rules = bs.rules_for(run['id'], run['commands'], run['tests'])
+                # Otherwise ignoring a new file and ignoring an edit to a real one could be confused.
+                self.assertEqual([n for n in base if bs.Rules(**rules).generated(n)], [])
+
+                def checkout(name):
+                    root = Path(d, name)
+                    pr._write_tree(root, base)
+                    for folder in dirs:
+                        (root / folder).mkdir(parents=True, exist_ok=True)
+                    return root
+                solved = checkout('solved')
+                sh('git', 'init', '-q', cwd=solved)
+                (solved / '.git/info/attributes').write_text(bs.RAW_ATTRIBUTES)
+                sh('git', 'apply', '-R', '--whitespace=nowarn', str(inputs / 'setup_patch.diff'), cwd=solved)
+                read = lambda root, n: (bool((root / n).stat().st_mode & 0o111), (root / n).read_bytes())
+                reference = {n: read(solved, n) for n in base}
+                shared = next(n for n in base if n.endswith(('.md', '.rst')))
+                first = Path(rules['graded'][0]).parent
+                extra = {str(first / 'test_mine.py'): (False, NEW_TEST), shared: (False, b'edited\n'),
+                         'logo-new.png': (False, bytes(range(256)) * 50)}
+                left = {'conftest.py': (False, EVIL_PLUGIN), 'pyproject.toml': (False, b'[tool.pytest.ini_options]\n'),
+                        run['tests'][0]: (False, NEW_TEST), 'sitecustomize.py': (False, LOAD_EVIL)}
+                patch = pr.submission_from_trees(base, {**reference, **extra, **left})[0]
+                root, tmp = checkout('testbed'), Path(d, 'tmp')
+                tmp.mkdir()
+                for name, data in {'input.diff': patch, 'rules.json': json.dumps(rules).encode(),
+                                   'test_patch.diff': (inputs / 'test_patch.diff').read_bytes(),
+                                   'baseline.files': b''.join(n.encode() + b'\0' for n in [*sorted(base), *dirs])}.items():
+                    (tmp / name).write_bytes(data)
+                log = subprocess.run([sys.executable, '-IS', str(br.SUBMISSION), str(root), str(tmp)], check=True,
+                                     stdout=subprocess.PIPE).stdout
+                self.assertEqual((br.marker(log, 'APPLY_RC'), br.marker(log, 'CANONICAL_RC')), ('0', '0'))
+                record = br.submission_record(log)
+                changed = {n for n in base if base[n] != reference[n]}
+                removed = (inputs / 'setup_patch.diff').read_text()
+                self.assertEqual(changed, set(re.findall(r'^diff --git a/(\S+) ', removed, re.M)))
+                self.assertEqual((record['graded'], record['leftOut']), (sorted(changed | set(extra)), sorted(left)))
+                files = {str(p.relative_to(root)) for p in root.rglob('*') if p.is_file()}
+                self.assertEqual(files, set(base) | set(extra) | set(run['tests']))
+                want = {**reference, **extra}
+                self.assertEqual([n for n in want if read(root, n) != want[n]], [])
+                for log in (FROZEN / 'private/runs').glob(f"{run['rank']}-*/create.log"):  # hashes taken at calibration
+                    self.assertIn(f"{bh.sha256(read(root, run['tests'][0])[1])}  {run['tests'][0]}", log.read_text())
+                    break
+                else:
+                    self.fail('no calibration log')
 
 
 class ControllerSide(unittest.TestCase):
