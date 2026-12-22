@@ -543,7 +543,7 @@ describe("reflect-metadata polyfill ordering (mt#3735, reshaped mt#3812 R1)", ()
    * import) and will catch a refactor that drops the line or reorders it.
    * It cannot catch a runtime regression where the import is present and no
    * longer sufficient. The behavioral gate for that is the
-   * `Boot via the installed-CLI shim` step in
+   * `bundle-boot-smoke (installed-CLI shim)` step in
    * `.github/workflows/bundle-boot-smoke.yml`, which actually runs the shim
    * against a freshly built bundle.
    *

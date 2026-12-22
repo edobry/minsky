@@ -2,15 +2,32 @@
 
 Reference for the repository's GitHub Actions gates.
 
-| Workflow             | Trigger              | Purpose                                                                                                                                                                                  |
-| -------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bundle-boot-smoke`  | every PR / main push | Builds the bundle and asserts `GET /health` returns 200                                                                                                                                  |
-| `cold-start-migrate` | every PR / main push | Builds the bundle, runs `minsky persistence migrate --execute` from a temp dir outside the repo, then asserts the `tasks` table was created and `--dry-run` reports 0 pending migrations |
+## Bundle checks
 
-The `cold-start-migrate` workflow is the regression gate for the bundle-aware migration
-resolver (see [persistence-configuration.md](./persistence-configuration.md) §Schema
-migrations). It proves that the production binary can find and apply its bundled
-migrations from an arbitrary working directory.
+`.github/workflows/bundle-boot-smoke.yml` runs on every PR and every push to `main`. One job,
+`bundle-boot-smoke`, installs dependencies and builds the bundle once, then runs each check as a step
+with its own name:
 
-Related: the merge gate additionally requires the bundle-boot smoke check to have
-concluded successfully — see CLAUDE.md §Build & Test for the local reproduction recipe.
+| Step                     | What it checks                                                                                                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bundle-boot-smoke`      | The bundle starts and `GET /health` returns 200. A second step starts it through the installed-CLI entry point.                                                   |
+| `cold-start-hooks`       | A copy of `dist/`, away from the source, can run `minsky init` and install working hooks.                                                                         |
+| `cold-start-cockpit-web` | The same kind of copy can serve the cockpit web app.                                                                                                              |
+| `cold-start-migrate`     | `minsky persistence migrate --execute` works from a temp folder outside the repo: the `tasks` table is created and a second dry run reports 0 pending migrations. |
+| `npm-pack-install-smoke` | The package that would be published installs locally and globally, runs, and can migrate an empty database.                                                       |
+
+A failing check does not stop the ones after it. The job fails if any check failed or did not run, and
+the job summary lists every result by name. To see which check failed, open the job and look at its
+summary or step list.
+
+Two of these names are also job names, and other things depend on them:
+
+- **`bundle-boot-smoke`** — the merge gate refuses a merge unless this job concluded successfully.
+  Because the job covers all five checks, a failure in any of them blocks the merge. See CLAUDE.md
+  §Build & Test for how to reproduce the boot check locally.
+- **`cold-start-migrate`** — a required check on `main`. A small second job reports the result of that
+  step under this name.
+
+The `cold-start-migrate` check is the regression gate for the bundle-aware migration resolver (see
+[persistence-configuration.md](./persistence-configuration.md) §Schema migrations). It proves that the
+production binary can find and apply its bundled migrations from an arbitrary working directory.

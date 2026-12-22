@@ -568,7 +568,7 @@ export function parseBundleBootSmokeResponse(
 //      analogous to mt#1309).
 //   3. Latest run still in progress / queued — wait for completion.
 //   4. Latest run completed but conclusion !== "success" — the bundle
-//      didn't boot cleanly. Even if an earlier run succeeded, a later
+//      didn't boot cleanly, or a check sharing its build failed. Even if an earlier run succeeded, a later
 //      re-run failure overrides — the gate must reflect current state.
 //
 // Pass: the LATEST run (sorted by completedAt then startedAt descending in
@@ -632,7 +632,8 @@ export function evaluateBundleBootSmokePresence(
     deny: true,
     reason:
       `Latest bundle-boot-smoke check_run for PR #${prNumber} HEAD ${headSha.slice(0, 7)} concluded ${latest.conclusion ?? "(no conclusion)"} (mt#1787). ` +
-      `The deployed bundle did not boot cleanly — fix before merging.${urlSuffix} ` +
+      `Either the deployed bundle did not boot cleanly, or one of the install and migration checks ` +
+      `that share its build failed; the job summary names it. Fix before merging.${urlSuffix} ` +
       `Override after manual verification: set ${BUNDLE_BOOT_SMOKE_OVERRIDE_ENV}=1.`,
   };
 }

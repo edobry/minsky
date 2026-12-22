@@ -133,7 +133,7 @@ export const REACHABILITY_ALLOWLIST: readonly AllowlistEntry[] = [
   {
     prefix: "tests/integration/postgres-pool-saturation.supabase.integration.test.ts",
     reason:
-      "PERMANENT BY DESIGN. Runs only when `needs.check-secrets.outputs.has_supabase_url == " +
+      "PERMANENT BY DESIGN. Runs only when `needs.integration.outputs.has_supabase_url == " +
       "'true'` — it needs a real Supabase branch database, so it cannot be PR-gated.",
   },
 ];

@@ -22,8 +22,8 @@
  * paid, hosted, secrets-gated dependency it never needed (and which, per
  * mt#3356, is currently unconfigured, so the job never runs at all).
  *
- * It now runs against a GitHub Actions Postgres service container — free, no
- * secret, on every PR — mirroring `.github/workflows/cold-start-migrate.yml`.
+ * It now runs against a throwaway Postgres container in GitHub Actions — free, no
+ * secret, on every matching PR (`.github/workflows/integration-tests.yml`).
  *
  * ## Why it imports the production fragment
  *
