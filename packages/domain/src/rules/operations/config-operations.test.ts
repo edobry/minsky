@@ -36,6 +36,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { enableRule, disableRule, readRulesSelectionConfig } from "./config-operations";
 import { ValidationError } from "../../errors/index";
+import { RULE_CORPUS_DIR_ENV } from "../corpus";
 
 const REAL_RULE_ID = "a-real-local-rule";
 // mt#4974 SC6 re-pointed id validation from the retired template registry to the
@@ -83,6 +84,46 @@ async function makeWorkspace(): Promise<string> {
 async function readConfigYaml(dir: string): Promise<string> {
   return String(await readFile(join(dir, ".minsky", "config.yaml"), "utf8"));
 }
+
+/**
+ * Run `disableRule` with an unknown id against a project that knows exactly
+ * `knownCount` ids: the one local rule plus a corpus of `knownCount - 1`. The
+ * shipped corpus is larger than the preview, so only the documented corpus
+ * override can reach these sizes.
+ */
+async function unknownIdMessage(knownCount: number): Promise<string> {
+  const dir = await makeWorkspace();
+  const corpusDir = await mkdtemp(join(tmpdir(), "mt5757-corpus-"));
+  scratchDirs.push(corpusDir);
+  for (let i = 1; i < knownCount; i++) {
+    const body = `---\nname: corpus-${i}\ndescription: Corpus rule.\n---\n\nBody.\n`;
+    await writeFile(join(corpusDir, `corpus-${i}.mdc`), body, "utf8");
+  }
+
+  const previous = process.env[RULE_CORPUS_DIR_ENV];
+  process.env[RULE_CORPUS_DIR_ENV] = corpusDir;
+  try {
+    await disableRule(dir, UNKNOWN_ID);
+  } catch (error) {
+    if (error instanceof ValidationError) return error.message;
+    throw error;
+  } finally {
+    if (previous === undefined) delete process.env[RULE_CORPUS_DIR_ENV];
+    else process.env[RULE_CORPUS_DIR_ENV] = previous;
+  }
+  throw new Error("disableRule accepted an unknown id");
+}
+
+describe("unknown rule id preview", () => {
+  it("adds a total only when the preview leaves ids out", async () => {
+    const all = await unknownIdMessage(8);
+    const cut = await unknownIdMessage(9);
+
+    expect(all).toContain("corpus-7");
+    expect(all).not.toContain("total)");
+    expect(cut).toContain("(9 total)");
+  });
+});
 
 describe("rules selection id validation (mt#4866 SC1)", () => {
   it("disableRule rejects an unknown id and names it", async () => {

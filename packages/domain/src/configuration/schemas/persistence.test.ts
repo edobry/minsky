@@ -56,6 +56,16 @@ describe("persistenceConfigSchema — connectTimeout ms-scale migration error", 
     }
   });
 
+  // 1000 is the first value read as a leftover millisecond setting.
+  it("connectTimeout: 1000 gets the migration message and 999 the range error", () => {
+    const at = parseTimeout("connectTimeout", 1000);
+    const below = parseTimeout("connectTimeout", 999);
+
+    expect(at.error?.issues.at(0)?.message).toContain("try connectTimeout: 1");
+    expect(below.success).toBe(false);
+    expect(below.error?.issues.at(0)?.message).not.toContain("try connectTimeout");
+  });
+
   it("connectTimeout: 30 passes validation", () => {
     const result = parseTimeout("connectTimeout", 30);
     expect(result.success).toBe(true);

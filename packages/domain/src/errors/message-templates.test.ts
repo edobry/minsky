@@ -185,6 +185,17 @@ describe("Error Message Templates", () => {
       expect(result).toContain("Test Error");
       expect(result).toContain("Session: test-session");
     });
+
+    test("adds nothing for an empty context list", () => {
+      const template: ErrorTemplate = {
+        title: "Test Error",
+        sections: [{ content: "Error details" }],
+      };
+
+      expect(buildErrorMessage(template, createErrorContext().build())).toBe(
+        buildErrorMessage(template)
+      );
+    });
   });
 
   describe("createResourceNotFoundMessage", () => {

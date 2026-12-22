@@ -62,6 +62,12 @@ describe("claude-rules target (new pipeline): isEligibleForClaudeRules()", () =>
     expect(isEligibleForClaudeRules(rule)).toBe(false);
   });
 
+  // An emitted `paths: []` would be a path-scoped rule that matches nothing.
+  it("excludes a rule whose globs list is empty", () => {
+    const rule = makeRule("empty-globs", SOME_RULE_CONTENT, { globs: [], alwaysApply: false });
+    expect(isEligibleForClaudeRules(rule)).toBe(false);
+  });
+
   it("includes a rule with non-empty globs and alwaysApply: false", () => {
     const rule = makeRule("eligible-rule", SOME_RULE_CONTENT, {
       globs: ["**/*.test.ts"],
