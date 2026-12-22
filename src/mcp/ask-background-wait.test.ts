@@ -33,6 +33,17 @@ afterEach(() => {
   }
 });
 
+/** The ask commands without the check for a set-up project, which a fresh checkout fails. */
+function registerAsks(workflow: Parameters<typeof registerAsksCommands>[1]) {
+  registerAsksCommands(undefined, workflow);
+  const create = sharedCommandRegistry.getCommand("asks.create");
+  if (!create) throw new Error("asks.create is not registered");
+  sharedCommandRegistry.registerCommand(
+    { ...create, requiresSetup: false },
+    { allowOverwrite: true }
+  );
+}
+
 /** A Minsky server with one client. The caller names the chat each call comes from. */
 async function startServer() {
   const server = createTestServer({
@@ -111,7 +122,7 @@ describe("a chat that stops while it waits for an answer", () => {
   test("is told after a restart of the server, and only it takes the answer, once", async () => {
     const repo = new FakeAskRepository();
     let naps = 0;
-    registerAsksCommands(undefined, {
+    registerAsks({
       repo,
       sleep: async () => {
         naps += 1;
@@ -148,7 +159,7 @@ describe("a chat that stops while it waits for an answer", () => {
 
 describe("the wait without a time limit", () => {
   test("is not offered over MCP and refused there, because it would hold the turn", async () => {
-    registerAsksCommands(undefined, { repo: new FakeAskRepository() });
+    registerAsks({ repo: new FakeAskRepository() });
     const server = await startServer();
     const { id, waiterId } = await fileAsk(server);
 
@@ -170,7 +181,7 @@ describe("the wait without a time limit", () => {
       /claim in a separate call/i,
     ],
   ])("is refused %s", async (_, options, reason) => {
-    registerAsksCommands(undefined, { repo: new FakeAskRepository() });
+    registerAsks({ repo: new FakeAskRepository() });
 
     await expect(
       runOnCommandLine(`minsky tools asks wait-for-response fake-ask-1 ${options}--until-answered`)
