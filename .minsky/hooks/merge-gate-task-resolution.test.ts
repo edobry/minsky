@@ -61,6 +61,7 @@ const SESSION_PR_MERGE_TOOL = "mcp__minsky__session_pr_merge";
 const REVIEW_GATE = "require-review-before-merge";
 const EVIDENCE_GATE = "require-execution-evidence-before-merge";
 const OOB_GATE = "block-out-of-band-merge";
+const GROWTH_GATE = "require-growth-justification-before-merge";
 const LOG_PATH = "/fake/state/fire-log.jsonl";
 
 /** The load-bearing phrase in `unresolvedTaskWarning` — a non-evaluation must not read as a pass. */
@@ -528,7 +529,7 @@ const PRE_REPO_GATES = [
   EVIDENCE_GATE,
   REVIEW_GATE,
   "require-deploy-verification-before-merge",
-  "require-growth-justification-before-merge",
+  GROWTH_GATE,
 ] as const;
 
 interface GateRun {
@@ -595,7 +596,7 @@ describe("gate subprocess behavior (AT1 / AT2 / AT5)", () => {
       expect(entries[0]).toMatchObject({
         taskResolutionSource: WORKSPACE_SOURCE,
         guardOutcome: "decided",
-        decision: gate === "require-growth-justification-before-merge" ? "allow" : "deny",
+        decision: gate === GROWTH_GATE ? "allow" : "deny",
       });
       const unknown = runGate(gate, input, "codex/mt-5717oops");
       expect(unknown.stdout).toContain("unrecognized branch");
@@ -694,7 +695,11 @@ describe("what the call names decides which pull request is judged", () => {
     const input = hookInput({ ...byWorkspace, task: CODEX_TASK_ID }, shellRepo);
     const { entries, heads } = runGate(gate, input, CODEX_BRANCH);
     expect(heads).toEqual([CODEX_BRANCH]);
-    expect(entries[0]).toMatchObject({ guardOutcome: "decided" });
+    // This fixture touches no rules file, so the growth gate has nothing to refuse.
+    expect(entries[0]).toMatchObject({
+      guardOutcome: "decided",
+      decision: gate === GROWTH_GATE ? "allow" : "deny",
+    });
   });
 
   test.each(ALL_GATES)("%s: refuses when task and sessionId disagree", (gate) => {
