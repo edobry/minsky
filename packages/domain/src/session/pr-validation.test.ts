@@ -128,9 +128,9 @@ describe("PR Validation Utilities", () => {
 
       const result = sanitizePrBody(title, body);
 
-      // Empty lines remain where duplicate titles were removed
+      // Only the first line goes; the later copy stays
       expect(result).toBe(
-        "## Summary\n\nThis PR fixes the issue.\n\n\n## Changes\n\n- Fixed parsing"
+        "## Summary\n\nThis PR fixes the issue.\n\nfeat(#285): Fix session PR title duplication bug\n\n## Changes\n\n- Fixed parsing"
       );
     });
 
@@ -268,28 +268,27 @@ This PR implements the complete minsky backend with database storage functionali
     });
 
     test.each([
-      ["a backtick fence", `\`\`\`\n${TITLE}\n\`\`\``],
-      ["a tilde fence", `~~~text\n${TITLE}\n~~~`],
-      ["a longer fence holding a shorter one", `\`\`\`\`\n\`\`\`\n${TITLE}\n\`\`\`\n\`\`\`\``],
-      ["a fence indented in a list", `- item\n\n  \`\`\`\n  ${TITLE}\n  \`\`\``],
-      ["an unclosed fence", `\`\`\`\n${TITLE}`],
-      ["an indented code block", `Log:\n\n    ${TITLE}`],
-    ])("keeps a copy of the title inside %s", (_name, body) => {
+      ["inside a backtick fence", `\`\`\`\n${TITLE}\n\`\`\``],
+      ["inside a tilde fence", `~~~text\n${TITLE}\n~~~`],
+      ["inside a pre element", `<pre>\n${TITLE}\n</pre>`],
+      ["in an indented code block", `Log:\n\n    ${TITLE}`],
+      ["after other text", `Text\n\n# ${TITLE}`],
+    ])("never touches a later copy of the title %s", (_name, body) => {
       expect(sanitizePrBody(TITLE, body)).toBe(body);
     });
 
     test.each([
-      ["a marker indented by four spaces", `\`\`\`\n    \`\`\`\n${TITLE}\n\`\`\``],
-      ["a closed code block", `\`\`\`\ncode\n\`\`\`\n# ${TITLE}\nText`],
-      ["a pre element", `<PRE>\n${TITLE}\n</PRE>`],
-    ])("keeps a copy of the title that follows %s", (_name, body) => {
+      ["four spaces", `    ${TITLE}\nText`],
+      ["one space and a tab", ` \t${TITLE}\nText`],
+      ["one space", ` ${TITLE}\nText`],
+    ])("keeps a first-line copy that starts with %s", (_name, body) => {
       expect(sanitizePrBody(TITLE, body)).toBe(body);
     });
 
-    test("removes a copy of the title that precedes a code block", () => {
-      const body = `# ${TITLE}\n\`\`\`\ncode\n\`\`\``;
+    test("leaves every character after the removed line and its blank lines as it was", () => {
+      const rest = "    on:\n    jobs:  \n\nText\n\n";
 
-      expect(sanitizePrBody(TITLE, body)).toBe("```\ncode\n```");
+      expect(sanitizePrBody(TITLE, `\n  \n# ${TITLE}\n\n \n${rest}`)).toBe(rest);
     });
 
     test("returns the body as given when it removes nothing", () => {
@@ -305,20 +304,13 @@ This PR implements the complete minsky backend with database storage functionali
       expect(sanitizePrBody(TITLE, `${copy}\nText`)).toBe("Text");
     });
 
-    test("names each removed line in the warnings", () => {
-      const body = `# ${TITLE}\nText\nKeep label lines in PR text`;
-
-      const { warnings } = preparePrContent(TITLE, body);
+    test("names the removed line in the warnings", () => {
+      const { warnings } = preparePrContent(TITLE, `\n# ${TITLE}\nText`);
 
       expect(warnings).toEqual([
         "Removed duplicate title content from PR body",
-        `Removed body line 1: "# ${TITLE}"`,
-        'Removed body line 3: "Keep label lines in PR text"',
+        `Removed body line 2: "# ${TITLE}"`,
       ]);
-    });
-
-    test("does not warn when only surrounding whitespace is trimmed", () => {
-      expect(preparePrContent(TITLE, "Text\n").warnings).toEqual([]);
     });
   });
 });
