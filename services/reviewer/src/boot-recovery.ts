@@ -78,7 +78,7 @@
  * event's review vanishes on redeploy," which is the primary/automatic path.
  */
 
-import { and, eq, gt, inArray } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import type { ReviewerConfig } from "./config";
 import { parsePositiveIntEnv } from "./config";
 import type { ReviewerDb } from "./db/client";
@@ -318,38 +318,48 @@ export function createGithubPullRequestLookup(config: ReviewerConfig): PullReque
   let shared: Promise<{ octokit: Awaited<ReturnType<typeof createOctokit>>; login: string }>;
   const client = () => {
     shared ??= Promise.all([createOctokit(config), getAppIdentity(config)]).then(
-      ([octokit, identity]) => ({ octokit, login: identity.login.toLowerCase() })
+      ([octokit, identity]) => ({ octokit, login: identity.login })
     );
     return shared;
   };
 
   return async (pullRequest, signal) => {
     const { octokit, login } = await client();
-    const coordinates = {
-      owner: pullRequest.owner,
-      repo: pullRequest.repo,
-      pull_number: pullRequest.prNumber,
-    };
-    const pr = await readPullRequestState(octokit, coordinates, signal);
-    if (pr.state !== "open" || pr.draft) {
-      return { ...pr, lastOwnReviewAtHead: null };
-    }
-
-    const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
-      ...coordinates,
-      per_page: 100,
-      request: { signal },
-    });
-    let last: Date | null = null;
-    for (const review of reviews) {
-      if ((review.user?.login?.toLowerCase() ?? "") !== login) continue;
-      if (review.state === "DISMISSED" || review.commit_id !== pr.headSha) continue;
-      if (!review.submitted_at) continue;
-      const submitted = new Date(review.submitted_at);
-      if (last === null || submitted > last) last = submitted;
-    }
-    return { ...pr, lastOwnReviewAtHead: last };
+    return readPullRequestSnapshot(octokit, login, pullRequest, signal);
   };
+}
+
+/** One pull request as GitHub has it now, with the last review that `login` submitted on its head. */
+export async function readPullRequestSnapshot(
+  octokit: Awaited<ReturnType<typeof createOctokit>>,
+  login: string,
+  pullRequest: { owner: string; repo: string; prNumber: number },
+  signal?: AbortSignal
+): Promise<PullRequestSnapshot> {
+  const coordinates = {
+    owner: pullRequest.owner,
+    repo: pullRequest.repo,
+    pull_number: pullRequest.prNumber,
+  };
+  const pr = await readPullRequestState(octokit, coordinates, signal);
+  if (pr.state !== "open" || pr.draft) {
+    return { ...pr, lastOwnReviewAtHead: null };
+  }
+
+  const reviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
+    ...coordinates,
+    per_page: 100,
+    request: { signal },
+  });
+  let last: Date | null = null;
+  for (const review of reviews) {
+    if ((review.user?.login?.toLowerCase() ?? "") !== login.toLowerCase()) continue;
+    if (review.state === "DISMISSED" || review.commit_id !== pr.headSha) continue;
+    if (!review.submitted_at) continue;
+    const submitted = new Date(review.submitted_at);
+    if (last === null || submitted > last) last = submitted;
+  }
+  return { ...pr, lastOwnReviewAtHead: last };
 }
 
 export interface RecoveryCandidate {
@@ -473,6 +483,15 @@ export async function recoverPendingReviews(
           eq(webhookEventsTable.eventType, "pull_request"),
           gt(webhookEventsTable.receivedAt, cutoff)
         )
+      )
+      // Interrupted reviews before every other delivery, so that the limit never cuts one off for
+      // a label or an edit. The newest first: older ones are the likeliest to be superseded, and
+      // the sweeper finds a pull request whose event is cut off all the same.
+      .orderBy(
+        desc(
+          inArray(sql`coalesce(${webhookEventsTable.body}->>'action', '')`, REVIEW_TRIGGER_ACTIONS)
+        ),
+        desc(webhookEventsTable.receivedAt)
       )
       .limit(recoveryCfg.maxRows);
   } catch (err: unknown) {
