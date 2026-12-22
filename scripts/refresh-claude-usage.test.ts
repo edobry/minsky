@@ -144,7 +144,14 @@ interface RunOptions {
 // The child that runs the imported entry point with an isolated HOME and an
 // injected login lookup and deadline. CAPACITY_OPS is set only for ticks.
 function checker(args: string[], opts: RunOptions) {
-  const entry = opts.productionLimits ? TOOL : join(dirname(root), BUILT_FILE);
+  // The built checker is imported as bytes. For a file, Bun lists every parent directory,
+  // and TMPDIR can hold tens of thousands of entries.
+  const load = opts.productionLimits
+    ? `import { runRefresh } from ${JSON.stringify(TOOL)};`
+    : `const built = readFileSync(${JSON.stringify(join(dirname(root), BUILT_FILE))});
+const { runRefresh } = await import(
+  URL.createObjectURL(new Blob([built], { type: "text/javascript" }))
+);`;
   const limits = opts.productionLimits
     ? ""
     : `, {
@@ -155,8 +162,8 @@ function checker(args: string[], opts: RunOptions) {
   // the client deadlines are the only timers it sets, so this observes the deadline
   // the command boundary actually used.
   const snippet = `
-import { appendFileSync } from "node:fs";
-import { runRefresh } from ${JSON.stringify(entry)};
+import { appendFileSync, readFileSync } from "node:fs";
+${load}
 const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = ((fn, ms, ...rest) => {
   appendFileSync(process.env.HOME + "/timers", String(ms) + "\\n");
