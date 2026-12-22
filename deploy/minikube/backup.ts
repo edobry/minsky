@@ -144,6 +144,8 @@ const LOOKS = {
 type Problem = keyof typeof LOOKS;
 export type Status = {
   at: number;
+  /** What is wrong, and the same in words. */
+  problems: Problem[];
   warnings: string[];
   /** Changes that a restore would miss right now. */
   unprotected: { bytes: number; since: number | null } | null;
@@ -223,10 +225,11 @@ export function assess(before: Status | undefined, sample: Sample): Status {
     old: `The last full backup is from ${newest ? clock(newest.start) : "never"}.`,
     untested: `The last backup that passed a restore test is from ${passed ? clock(passed.start) : "never"}.`,
   };
-  const raised = (Object.keys(LOOKS) as Problem[]).filter((p) => (counts[p] ?? 0) >= LOOKS[p]);
-  const warnings = raised.map((problem, i) => (i ? texts[problem] : texts[problem] + missing));
+  const problems = (Object.keys(LOOKS) as Problem[]).filter((p) => (counts[p] ?? 0) >= LOOKS[p]);
+  const warnings = problems.map((problem, i) => (i ? texts[problem] : texts[problem] + missing));
   return {
     at,
+    problems,
     warnings,
     unprotected,
     system: database?.system ?? last?.system,
@@ -429,6 +432,7 @@ async function recover(
   await exec(["wal-g", "backup-fetch", directory, name], 2 * HOUR, env);
   await chmod(directory, 0o700);
   // Nothing of the source's own settings may act here. They return at the end.
+  await writeFile(auto, "", { flag: "a" });
   await rename(auto, `${setup}/auto.conf`);
   await writeFile(`${setup}/pg_hba.conf`, "local all postgres trust\n");
   await writeFile(
@@ -543,7 +547,7 @@ async function cycle(system: string, env: Env): Promise<never> {
         await save(REPORT, report);
         await exec(["wal-g", "backup-push"], 2 * HOUR, env, hasRoom);
       }
-      if (step.kind === "test" && newest && slot?.kept) {
+      if (step.kind === "test" && newest && typeof slot?.kept === "number") {
         const reason = await testRestore(env, newest, slot.kept).then(
           () => undefined,
           (error: Error) => error.message
@@ -578,7 +582,7 @@ async function watch() {
     const database = await look().catch(() => null);
     const report = (await load<Report>(REPORT)) ?? null;
     const next = assess(status, { at: Date.now(), database, disk: await disk(), report });
-    if (next.warnings.length !== (status?.warnings.length ?? -1))
+    if (next.problems.join() !== status?.problems?.join())
       say(next.warnings.length ? `WARNING ${next.warnings.join(" ")}` : "Backup OK");
     status = next;
     await save(STATUS, status);
@@ -590,6 +594,7 @@ async function watch() {
 async function restore(moment?: string) {
   const systems = (await readdir(ARCHIVE)).filter((name) => /^\d+$/.test(name));
   const system = process.env.BACKUP_SYSTEM ?? systems[0];
+  if (!systems.length) throw Error("There is no backup in this archive");
   if (systems.length > 1 && !process.env.BACKUP_SYSTEM)
     throw Error(`Set BACKUP_SYSTEM to one of ${systems.join(", ")}`);
   const env = walg(system);

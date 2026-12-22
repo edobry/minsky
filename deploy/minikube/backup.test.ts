@@ -350,6 +350,17 @@ describe("when Eugene is warned", () => {
     expect(observe(times(60, old)).warnings[0]).toContain("last full backup");
   });
 
+  test("one problem that replaces another is news, a growing amount is not", () => {
+    const first = observe(times(4, stopped));
+    const second = observe([database(90 * SEGMENT, null, false)], first);
+    const more = observe([database(30 * SEGMENT, 20 * SEGMENT, false)], first);
+
+    expect(first.problems).toEqual(["stopped"]);
+    expect(second.problems).toEqual(["gap"]);
+    expect(more.problems).toEqual(first.problems);
+    expect(more.warnings).not.toEqual(first.warnings);
+  });
+
   test("several problems name the unprotected amount once", () => {
     const both = { ...stopped, disk: { used: 91 * GIB, free: 200 * GIB } };
     const { warnings } = observe(times(4, both));
