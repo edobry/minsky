@@ -68,7 +68,7 @@ function writeMigrations(...tags: string[]): void {
   );
 }
 
-/** A full-schema snapshot of exactly these migrations. A branch may commit one with its own. */
+/** A full-schema snapshot of exactly these migrations. */
 function writeSnapshot(...tags: string[]): void {
   mkdirSync(join(folder, "bootstrap"));
   writeFileSync(
@@ -80,6 +80,9 @@ function writeSnapshot(...tags: string[]): void {
     JSON.stringify({ throughTag: tags.at(-1), when: when(tags.length - 1) })
   );
 }
+
+/** A full-schema snapshot that already includes the unmerged migration, as a branch may commit. */
+const writeSnapshotWithUnmerged = () => writeSnapshot(MERGED, UNMERGED);
 
 const migrate = (url: string) =>
   runPostgresSchemaMigrations(url, { dryRun: false, migrationsFolder: folder });
@@ -180,7 +183,7 @@ describe.skipIf(!GATED)("migrating from a branch whose migration is not on origi
     test("refuses before creating anything in an empty database", async () => {
       const { url, tables } = await newDatabase();
       writeMigrations(MERGED, UNMERGED);
-      writeSnapshot(MERGED, UNMERGED);
+      writeSnapshotWithUnmerged();
       await expect(migrate(url)).rejects.toThrow(UNMERGED);
       expect(await tables()).toEqual([]);
     });
@@ -188,13 +191,6 @@ describe.skipIf(!GATED)("migrating from a branch whose migration is not on origi
 
   describe("a throwaway database", () => {
     const newDatabase = useServer({});
-
-    test("takes the unmerged migration without an override", async () => {
-      const { url, tables } = await newDatabase();
-      writeMigrations(MERGED, UNMERGED);
-      await migrate(url);
-      expect(await tables()).toEqual([MERGED, UNMERGED]);
-    });
 
     test("changes nothing when a listed migration has no file (mt#5890)", async () => {
       const { url, tables } = await newDatabase();
@@ -211,6 +207,13 @@ describe.skipIf(!GATED)("migrating from a branch whose migration is not on origi
       rmSync(join(folder, `${UNMERGED}.sql`));
       await expect(migrate(migrated.url)).rejects.toThrow(`${UNMERGED}.sql is listed`);
       expect(await migrated.tables()).toEqual([MERGED]);
+    });
+
+    test("takes the unmerged migration without an override", async () => {
+      const { url, tables } = await newDatabase();
+      writeMigrations(MERGED, UNMERGED);
+      await migrate(url);
+      expect(await tables()).toEqual([MERGED, UNMERGED]);
     });
   });
 });
