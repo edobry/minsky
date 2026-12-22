@@ -2,9 +2,11 @@
  * Token use read from Claude Code transcript lines (mt#5839): parse, count each
  * message once, bucket and weigh. Pure: no file, clock or network access.
  *
- * Privacy: transcripts hold private text. Only token counts, timestamps, stop
- * reasons, message ids (used to deduplicate, never returned), and pattern-checked
- * model, agent type and record ids leave this module.
+ * Privacy: transcripts hold private text. Sources keep token counts, timestamps,
+ * stop reasons, message ids, and the model and agent type names as written.
+ * Only `buildUsageReport` output is safe to print: it drops message ids, shows a
+ * model only when it is in the price table and an agent type only when it is
+ * built in or the caller trusts it, and labels every other name `other-<n>`.
  */
 import { createHash } from "node:crypto";
 import {
@@ -35,10 +37,14 @@ export interface RawUsage extends Tokens {
 
 export interface FileUsage {
   usages: RawUsage[];
+  /** Every assistant line that names a message, with or without usage. */
+  snapshots: { messageId: string; timeMs: number }[];
+  /** The timestamp of every line that has one. */
+  activityMs: number[];
   startMs: number | null;
   lastMs: number | null;
   unreadableLines: number;
-  /** The final line was still being written, or was cut off. */
+  /** The final line is not whole: still being written, or cut off. */
   cutOff: boolean;
   /** The last turn ended and nothing was said after it. */
   turnEnded: boolean;
@@ -50,6 +56,7 @@ export interface SourceUsage extends FileUsage {
   /** Lower wins when two files of the same kind hold the same message. */
   order: number;
   agentType: string | null;
+  metaModel: string | null;
   metaFinished: boolean;
 }
 
@@ -71,24 +78,54 @@ export interface Totals {
   unweightedMessages: number;
 }
 
-const MODEL_PATTERN = /^claude-[a-z0-9.-]{1,40}(\[1m\])?$/;
-const AGENT_TYPE_PATTERN = /^[A-Za-z][A-Za-z0-9_:.-]{0,39}$/;
 const RECORD_ID_PATTERN =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|a[0-9a-f]{8,40})$/;
 
-export const safeModel = (value: unknown): string =>
-  typeof value === "string" && MODEL_PATTERN.test(value) ? value : "other";
+/** Agent types the harness ships with. */
+export const BUILT_IN_AGENT_TYPES: readonly string[] = [
+  "claude",
+  "claude-code-guide",
+  "Explore",
+  "fork",
+  "general-purpose",
+  "output-style-setup",
+  "Plan",
+  "statusline-setup",
+  "web-fetch",
+  "workflow-subagent",
+];
 
-export const safeAgentType = (value: unknown): string | null => {
-  if (typeof value !== "string") return null;
-  return AGENT_TYPE_PATTERN.test(value) ? value : "other";
-};
+/** Passes trusted names through; gives each other name one `other-<n>` label. */
+function labeler(trusted: (name: string) => boolean) {
+  const labels = new Map<string, string>();
+  return (name: string): string => {
+    if (trusted(name)) return name;
+    let label = labels.get(name);
+    if (label === undefined) labels.set(name, (label = `other-${labels.size + 1}`));
+    return label;
+  };
+}
 
 /** Harness ids pass through; anything else (it can carry a chosen name) is hashed. */
 export const safeRecordId = (value: string): string =>
   RECORD_ID_PATTERN.test(value)
     ? value
     : `h-${createHash("sha256").update(value).digest("hex").slice(0, 16)}`;
+
+/** Replaces every untrusted name, in a fixed order so labels are repeatable. */
+function relabel(sources: readonly SourceUsage[], agentTypes: ReadonlySet<string>): SourceUsage[] {
+  const model = labeler((name) => priceFor(name) !== undefined);
+  const trustedAgents = new Set([...BUILT_IN_AGENT_TYPES, ...agentTypes]);
+  const agent = labeler((name) => trustedAgents.has(name));
+  return [...sources]
+    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+    .map((s) => ({
+      ...s,
+      agentType: s.agentType === null ? null : agent(s.agentType),
+      metaModel: s.metaModel === null ? null : model(s.metaModel),
+      usages: s.usages.map((u) => ({ ...u, model: model(u.model) })),
+    }));
+}
 
 type Json = Record<string, unknown>;
 
@@ -97,8 +134,6 @@ const isObject = (value: unknown): value is Json =>
 
 const count = (value: unknown): number =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
-
-const TIMESTAMP = /"timestamp":"(\d{4}-\d\d-\d\dT[\d:.]+Z)"/;
 
 function countsOf(usage: Json): Tokens {
   return {
@@ -126,7 +161,7 @@ const addTokens = (into: Tokens, from: Tokens): void => {
 const zeroTokens = (): Tokens => ({ input: 0, output: 0, cacheWrite: 0, cacheRead: 0 });
 
 /** Usage carried by one parsed assistant line, or null. */
-function usageOf(entry: Json): RawUsage | null {
+function usageOf(entry: Json, timeMs: number): RawUsage | null {
   const message = entry.message;
   if (entry.type !== "assistant" || !isObject(message) || !isObject(message.usage)) return null;
   if (typeof message.id !== "string") return null;
@@ -142,8 +177,6 @@ function usageOf(entry: Json): RawUsage | null {
   const fiveMinute = count(split?.ephemeral_5m_input_tokens);
   const cacheWrite = Math.max(tokens.cacheWrite, oneHour + fiveMinute);
   if (tokens.input + tokens.output + cacheWrite + tokens.cacheRead === 0) return null;
-  const timeMs = Date.parse(String(entry.timestamp));
-  if (!Number.isFinite(timeMs)) return null;
   return {
     ...tokens,
     cacheWrite,
@@ -151,64 +184,68 @@ function usageOf(entry: Json): RawUsage | null {
     cacheWriteUnsplit: cacheWrite - oneHour - fiveMinute,
     fast: usage.speed === "fast",
     messageId: message.id,
-    model: safeModel(message.model),
+    model: typeof message.model === "string" ? message.model : "",
     timeMs,
   };
 }
 
-/**
- * Consumes one file line by line. Only lines that can carry usage are parsed;
- * the rest are checked for shape and scanned for a timestamp.
- */
+function parseLine(line: string): Json | null {
+  try {
+    const parsed: unknown = JSON.parse(line);
+    return isObject(parsed) ? parsed : null;
+  } catch {
+    // intentional-swallow: counted and reported as an unreadable line
+    return null;
+  }
+}
+
+/** Consumes one file line by line. Every line is checked to be a JSON record. */
 export function createFileAccumulator() {
   const usages: RawUsage[] = [];
-  let firstMs: number | null = null;
-  let lastLine = "";
+  const snapshots: FileUsage["snapshots"] = [];
+  const activityMs: number[] = [];
+  let startMs: number | null = null;
+  let lastMs: number | null = null;
   let unreadableLines = 0;
   let cutOff = false;
   let turnEnded = false;
 
-  const timeIn = (line: string): number | null => {
-    const found = TIMESTAMP.exec(line)?.[1];
-    return found === undefined ? null : Date.parse(found);
-  };
-
   return {
-    /** `terminated` is false only for a final line with no newline after it. */
-    push(line: string, terminated: boolean): void {
-      if (line.length === 0) return;
-      let parsed: unknown;
-      const whole = line.startsWith("{") && line.endsWith("}");
-      const candidate = whole && line.includes('"usage"');
-      if (candidate || (!terminated && whole)) {
-        try {
-          parsed = JSON.parse(line);
-        } catch {
-          // intentional-swallow: counted and reported as an unreadable line
-          parsed = undefined;
-        }
-      }
-      if (!whole || (candidate && parsed === undefined)) {
+    push(line: string): void {
+      if (line.trim().length === 0) return;
+      const entry = parseLine(line);
+      // Only the final line decides whether the file is cut off.
+      cutOff = entry === null;
+      if (entry === null) {
         unreadableLines += 1;
-        if (!terminated) cutOff = true;
         return;
       }
-      firstMs ??= timeIn(line);
-      lastLine = line;
-      const usage = isObject(parsed) ? usageOf(parsed) : null;
-      if (usage !== null) usages.push(usage);
-      if (isObject(parsed) && parsed.type === "assistant" && isObject(parsed.message)) {
-        const stop = parsed.message.stop_reason;
+      const timeMs = Date.parse(String(entry.timestamp));
+      const timed = Number.isFinite(timeMs);
+      if (timed) {
+        activityMs.push(timeMs);
+        startMs = startMs === null ? timeMs : Math.min(startMs, timeMs);
+        lastMs = lastMs === null ? timeMs : Math.max(lastMs, timeMs);
+      }
+      const message = entry.message;
+      if (entry.type === "assistant" && isObject(message)) {
+        const stop = message.stop_reason;
         turnEnded = stop === "end_turn" || stop === "stop_sequence";
-      } else if (line.includes('"type":"user"')) {
+        if (!timed) return;
+        if (typeof message.id === "string") snapshots.push({ messageId: message.id, timeMs });
+        const usage = usageOf(entry, timeMs);
+        if (usage !== null) usages.push(usage);
+      } else if (entry.type === "user") {
         turnEnded = false;
       }
     },
     finish(): FileUsage {
       return {
         usages,
-        startMs: firstMs,
-        lastMs: timeIn(lastLine) ?? usages.at(-1)?.timeMs ?? null,
+        snapshots,
+        activityMs,
+        startMs,
+        lastMs,
         unreadableLines,
         cutOff,
         turnEnded,
@@ -219,8 +256,10 @@ export function createFileAccumulator() {
 
 /**
  * One entry per message id across all lines and files. Repeated lines differ
- * while a reply streams, so each class takes its largest value. A main chat owns
- * a message ahead of a worker that copied it, then the older file.
+ * while a reply streams, so each class takes its largest value. Its time is that
+ * of the earliest snapshot in any file, whether or not that snapshot had usage.
+ * A main chat owns a message ahead of a worker that copied it, then the older
+ * file.
  */
 export function dedupeMessages(sources: readonly SourceUsage[]): CountedMessage[] {
   const rank = (index: number): [number, number, string] => {
@@ -246,7 +285,12 @@ export function dedupeMessages(sources: readonly SourceUsage[]): CountedMessage[
       seen.cacheWrite1h = Math.max(seen.cacheWrite1h, usage.cacheWrite1h);
       seen.cacheWriteUnsplit = Math.min(seen.cacheWriteUnsplit, usage.cacheWriteUnsplit);
       seen.fast ||= usage.fast;
-      seen.timeMs = Math.min(seen.timeMs, usage.timeMs);
+    }
+  }
+  for (const source of sources) {
+    for (const snapshot of source.snapshots) {
+      const seen = byId.get(snapshot.messageId);
+      if (seen !== undefined) seen.timeMs = Math.min(seen.timeMs, snapshot.timeMs);
     }
   }
   return [...byId.values()];
@@ -324,6 +368,8 @@ export function bucketUsage(messages: readonly RawUsage[], range: Range, widthMs
 
 export interface ReportOptions {
   range: Range;
+  /** Agent types to show by name, beyond the built-in ones. */
+  agentTypes: ReadonlySet<string>;
   unreadableFiles: number;
   skippedOldFiles: number;
   bucketMs?: number;
@@ -332,8 +378,9 @@ export interface ReportOptions {
 const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
 
 /** The whole answer, totals first. */
-export function buildUsageReport(sources: readonly SourceUsage[], options: ReportOptions) {
+export function buildUsageReport(raw: readonly SourceUsage[], options: ReportOptions) {
   const { range } = options;
+  const sources = relabel(raw, options.agentTypes);
   const counted = dedupeMessages(sources).filter((m) => inRange(m, range));
   const owned = sources.map((): CountedMessage[] => []);
   const totals = emptyTotals();
@@ -343,8 +390,8 @@ export function buildUsageReport(sources: readonly SourceUsage[], options: Repor
   }
 
   const records = sources.flatMap((s, index) => {
-    // A file whose only in-range messages belong to another file still ran.
-    if (!s.usages.some((u) => inRange(u, range))) return [];
+    // Active means any line in the range, with or without usage of its own.
+    if (!s.activityMs.some((ms) => ms >= range.sinceMs && ms < range.untilMs)) return [];
     const mine = owned[index] ?? [];
     const sum = emptyTotals();
     for (const m of mine) addMessage(sum, m);
@@ -353,8 +400,8 @@ export function buildUsageReport(sources: readonly SourceUsage[], options: Repor
       {
         id: safeRecordId(s.id),
         kind: s.kind,
-        agentType: s.kind === "worker" ? safeAgentType(s.agentType) : null,
-        model: models[0]?.model ?? safeModel(s.usages.at(-1)?.model),
+        agentType: s.kind === "worker" ? s.agentType : null,
+        model: models[0]?.model ?? s.metaModel,
         start: iso(s.startMs),
         lastActivity: iso(s.lastMs),
         looksFinished: !s.cutOff && (s.metaFinished || s.turnEnded),
@@ -368,12 +415,12 @@ export function buildUsageReport(sources: readonly SourceUsage[], options: Repor
 
   const byModel = modelTotals(counted);
   return {
-    range: { since: iso(range.sinceMs), until: iso(range.untilMs) },
     totals: {
       ...totals,
       mainChats: records.filter((r) => r.kind === "main").length,
       workers: records.filter((r) => r.kind === "worker").length,
     },
+    range: { since: iso(range.sinceMs), until: iso(range.untilMs) },
     byModel,
     weighting: {
       note:
@@ -400,4 +447,13 @@ export function buildUsageReport(sources: readonly SourceUsage[], options: Repor
       : { buckets: bucketUsage(counted, range, options.bucketMs) }),
     records,
   };
+}
+
+/** The printed document. `summary` leaves out the per-chat and per-worker records. */
+export function renderUsageReport(
+  report: ReturnType<typeof buildUsageReport>,
+  { summary }: { summary: boolean }
+): string {
+  const { records, ...rest } = report;
+  return JSON.stringify(summary ? rest : { ...rest, records }, null, 2);
 }

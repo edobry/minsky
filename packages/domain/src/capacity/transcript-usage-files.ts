@@ -9,7 +9,7 @@
  */
 import { createReadStream } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
-import { createFileAccumulator, safeAgentType, type SourceUsage } from "./transcript-usage";
+import { createFileAccumulator, type SourceUsage } from "./transcript-usage";
 
 export interface TranscriptFs {
   list(dir: string): Promise<{ name: string; isDirectory: boolean }[]>;
@@ -80,26 +80,34 @@ async function accumulate(fs: TranscriptFs, path: string) {
     const text = rest + decoder.decode(chunk, { stream: true });
     let from = 0;
     for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", from)) {
-      file.push(text.slice(from, end), true);
+      file.push(text.slice(from, end));
       from = end + 1;
     }
     rest = text.slice(from);
   }
-  file.push(rest + decoder.decode(), false);
+  file.push(rest + decoder.decode());
   return file.finish();
 }
 
-/** The two fields read from a worker's side file; its description never is kept. */
+const noMeta = { agentType: null, metaModel: null, metaFinished: false };
+
+/** The three fields read from a worker's side file; its description never is kept. */
 async function workerMeta(fs: TranscriptFs, transcript: string) {
   try {
     const meta = JSON.parse(await fs.readText(`${transcript.slice(0, -6)}.meta.json`)) as {
       agentType?: unknown;
+      model?: unknown;
       finished?: unknown;
     } | null;
-    return { agentType: safeAgentType(meta?.agentType), metaFinished: meta?.finished === true };
+    const text = (value: unknown) => (typeof value === "string" ? value : null);
+    return {
+      agentType: text(meta?.agentType),
+      metaModel: text(meta?.model),
+      metaFinished: meta?.finished === true,
+    };
   } catch {
     // intentional-swallow: a missing or half-written side file leaves the type unknown
-    return { agentType: null, metaFinished: false };
+    return noMeta;
   }
 }
 
@@ -120,8 +128,7 @@ export async function readTranscriptUsage(
         continue;
       }
       const usage = await accumulate(fs, path);
-      const meta =
-        kind === "worker" ? await workerMeta(fs, path) : { agentType: null, metaFinished: false };
+      const meta = kind === "worker" ? await workerMeta(fs, path) : noMeta;
       sources.push({ id, kind, order: info.birthtimeMs, ...meta, ...usage });
     } catch {
       // intentional-swallow: counted and reported; the message would carry a path

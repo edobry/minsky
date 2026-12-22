@@ -5,14 +5,19 @@
  * carrying counts, timestamps, model ids, agent types and chat or worker ids.
  *
  *   bun --no-env-file scripts/report-transcript-usage.ts                 last 7 days
- *     --since <ISO> --until <ISO>   an explicit range
- *     --days <n>                    the last n days
+ *     --since <ISO>                 start of the range, included; overrides --days
+ *     --until <ISO>                 end of the range, excluded (default: now)
+ *     --days <n>                    start n days before --until (default: 7)
  *     --bucket <minutes>            also split usage into time buckets
  *     --summary                     omit the per-chat and per-worker records
  */
+import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { buildUsageReport } from "../packages/domain/src/capacity/transcript-usage";
+import {
+  buildUsageReport,
+  renderUsageReport,
+} from "../packages/domain/src/capacity/transcript-usage";
 import {
   nodeTranscriptFs,
   readTranscriptUsage,
@@ -58,15 +63,17 @@ const bucketMinutes = positive("--bucket");
 const root = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
 
 try {
+  // This repository's own agent definitions: their names are safe to print.
+  const agentFiles = await readdir(join(import.meta.dir, "..", ".claude", "agents"));
   const read = await readTranscriptUsage(nodeTranscriptFs, root, sinceMs);
   const report = buildUsageReport(read.sources, {
     range: { sinceMs, untilMs },
+    agentTypes: new Set(agentFiles.filter((f) => f.endsWith(".md")).map((f) => f.slice(0, -3))),
     unreadableFiles: read.unreadableFiles,
     skippedOldFiles: read.skippedOldFiles,
     ...(bucketMinutes === undefined ? {} : { bucketMs: bucketMinutes * 60_000 }),
   });
-  const { records, ...totalsFirst } = report;
-  console.log(JSON.stringify(summary ? totalsFirst : { ...totalsFirst, records }, null, 2));
+  console.log(renderUsageReport(report, { summary }));
 } catch (error) {
   // Only the error's class: its message can carry a path or transcript text.
   console.error(`usage report failed: ${error instanceof Error ? error.name : "unknown error"}`);

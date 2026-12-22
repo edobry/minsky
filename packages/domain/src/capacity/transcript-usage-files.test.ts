@@ -62,7 +62,11 @@ describe("readTranscriptUsage", () => {
       [`/root/one/${CHAT}.jsonl`]: { body: `${line("m1")}\n` },
       [`/root/two/${CHAT}/subagents/agent-a0123456789.jsonl`]: { body: `${line("m2")}\n` },
       [`/root/two/${CHAT}/subagents/agent-a0123456789.meta.json`]: {
-        body: JSON.stringify({ agentType: "implementer", description: "private words" }),
+        body: JSON.stringify({
+          agentType: "implementer",
+          model: "claude-opus-5-6",
+          description: "private words",
+        }),
       },
       [`/root/two/${CHAT}/subagents/workflows/w/agent-a9999999999.jsonl`]: {
         body: `${line("m3")}\n`,
@@ -74,6 +78,7 @@ describe("readTranscriptUsage", () => {
       ["worker", "a0123456789", "implementer"],
       ["worker", "a9999999999", null],
     ]);
+    expect(result.sources.find((s) => s.id === "a0123456789")?.metaModel).toBe("claude-opus-5-6");
     expect(result.sources.flatMap((s) => s.usages.map((u) => u.messageId)).sort()).toEqual([
       "m1",
       "m2",

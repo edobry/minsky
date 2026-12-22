@@ -4,6 +4,7 @@ import {
   bucketUsage,
   createFileAccumulator,
   dedupeMessages,
+  renderUsageReport,
   weighMessage,
   type SourceUsage,
 } from "./transcript-usage";
@@ -50,21 +51,34 @@ function line(opts: LineOpts = {}): string {
 
 function source(lines: string[], over: Partial<SourceUsage> = {}, tail = ""): SourceUsage {
   const acc = createFileAccumulator();
-  for (const l of lines) acc.push(l, true);
-  if (tail) acc.push(tail, false);
+  for (const l of lines) acc.push(l);
+  if (tail) acc.push(tail);
   return {
     id: "chat-a",
     kind: "main",
     order: 0,
     agentType: null,
+    metaModel: null,
     metaFinished: false,
     ...acc.finish(),
     ...over,
   };
 }
 
-const report = (sources: SourceUsage[]) =>
-  buildUsageReport(sources, { range: RANGE, unreadableFiles: 0, skippedOldFiles: 0 });
+const report = (sources: SourceUsage[], bucketMs?: number) =>
+  buildUsageReport(sources, {
+    range: RANGE,
+    agentTypes: new Set(["implementer"]),
+    unreadableFiles: 0,
+    skippedOldFiles: 0,
+    ...(bucketMs === undefined ? {} : { bucketMs }),
+  });
+
+const userLine = (seconds: number) =>
+  JSON.stringify({ type: "user", timestamp: at(seconds), message: { content: "x" } });
+
+/** Ends in a nested closing brace but lacks the outer one, so it is not JSON. */
+const MALFORMED = `{"type":"user","timestamp":"${at(9)}","message":{"content":"partial"}`;
 
 describe("counting each message once", () => {
   test("one message on three lines counts once", () => {
@@ -112,6 +126,22 @@ describe("counting each message once", () => {
     });
   });
 
+  test("a message whose first, usage-free snapshot precedes the range is left out", () => {
+    const beforeStart = -3_601;
+    const early = line({ input: 0, output: 0, write: 0, read: 0, seconds: beforeStart });
+    const final = line({ seconds: -3_599 });
+    expect(report([source([early, final])]).totals.messages).toBe(0);
+    // Also when the early snapshot lives only in another file.
+    const split = report([source([final]), source([early], { id: "a00000000c", order: 1 })]);
+    expect(split.totals.messages).toBe(0);
+    expect(report([source([final])]).totals.messages).toBe(1);
+  });
+
+  test("the start of the range is included and the end is not", () => {
+    const r = report([source([line({ seconds: -3_600 }), line({ id: "msg_2", seconds: 3_600 })])]);
+    expect(r.totals.messages).toBe(1);
+  });
+
   test("messages outside the range are left out", () => {
     const r = report([source([line(), line({ id: "old", seconds: -7200 })])]);
     expect(r.totals.messages).toBe(1);
@@ -137,11 +167,55 @@ describe("records", () => {
 
   test("an ended turn looks finished, and a later user line reopens it", () => {
     expect(report([source([line()])]).records[0]?.looksFinished).toBe(true);
-    const user = JSON.stringify({ type: "user", timestamp: at(9), message: { content: "x" } });
-    const reopened = report([source([line(), user])]).records[0];
+    const reopened = report([source([line(), userLine(9)])]).records[0];
     expect(reopened?.looksFinished).toBe(false);
     expect(reopened?.lastActivity).toBe(at(9));
     expect(reopened?.start).toBe(at(0));
+  });
+
+  test("a malformed line without usage is counted, at the end or in the middle", () => {
+    const tail = report([source([line()], {}, MALFORMED)]);
+    expect(tail.scan.unreadableLines).toBe(1);
+    expect(tail.records[0]?.cutOff).toBe(true);
+    expect(tail.records[0]?.looksFinished).toBe(false);
+
+    const ended = report([source([line(), MALFORMED])]);
+    expect(ended.scan.unreadableLines).toBe(1);
+    expect(ended.records[0]?.cutOff).toBe(true);
+
+    const middle = report([source([line(), MALFORMED, line({ id: "msg_2" })])]);
+    expect(middle.scan.unreadableLines).toBe(1);
+    expect(middle.records[0]?.cutOff).toBe(false);
+    expect(middle.totals.messages).toBe(2);
+  });
+
+  test("a last line without a timestamp keeps the latest activity", () => {
+    const bookkeeping = JSON.stringify({ type: "last-prompt" });
+    const [record] = report([source([line(), userLine(9), bookkeeping])]).records;
+    expect(record?.lastActivity).toBe(at(9));
+    expect(record?.start).toBe(at(0));
+  });
+
+  test("a worker active in the range with no usage yet appears with zero tokens", () => {
+    const cut = line().slice(0, 80);
+    const worker = source(
+      [userLine(1)],
+      { kind: "worker", agentType: "implementer", metaModel: OPUS },
+      cut
+    );
+    const r = report([worker]);
+    expect(r.totals.workers).toBe(1);
+    expect(r.records[0]).toMatchObject({
+      model: OPUS,
+      messages: 0,
+      tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 },
+      looksFinished: false,
+      lastActivity: at(1),
+    });
+  });
+
+  test("a chat with no activity in the range is left out", () => {
+    expect(report([source([userLine(-7200), userLine(7200)])]).records).toEqual([]);
   });
 
   test("a turn waiting on a tool is not finished, unless the harness says so", () => {
@@ -171,7 +245,7 @@ describe("weights", () => {
     expect(r.totals.weighted).toBe(0);
     expect(r.totals.unweightedMessages).toBe(1);
     expect(r.byModel[0]?.weighted).toBeNull();
-    expect(r.weighting.unlistedModels).toEqual(["claude-unreleased-9"]);
+    expect(r.weighting.unlistedModels).toEqual(["other-1"]);
     expect(r.weighting.note).toContain("assumption");
     expect(r.weighting.note).toContain("not a cost in allowance points");
   });
@@ -203,6 +277,53 @@ describe("privacy", () => {
     for (const needle of ["example.com", "secret-project", "TOP SECRET", "/home/"]) {
       expect(out).not.toContain(needle);
     }
-    expect(r.records[0]?.agentType).toBe("other");
+    expect(r.records[0]?.agentType).toBe("other-1");
+  });
+
+  test("identifier-shaped private names become stable labels", () => {
+    const agent = "alice.private-project";
+    const model = "claude-alice-private-project";
+    const r = report(
+      [
+        source([line({ model })], { kind: "worker", agentType: agent, id: "a00000000a" }),
+        source([line({ id: "msg_2", model }), line({ id: "msg_3", model: "claude-bob-9" })], {
+          kind: "worker",
+          agentType: agent,
+          id: "a00000000b",
+          metaModel: "bob-private-project",
+        }),
+        source([userLine(1)], {
+          kind: "worker",
+          agentType: "Explore",
+          id: "a00000000c",
+          metaModel: "carol-private-project",
+        }),
+        source([line({ id: "msg_4" })], { kind: "worker", agentType: "implementer" }),
+      ],
+      60_000
+    );
+    const out = JSON.stringify(r);
+    for (const needle of ["alice", "bob", "carol", "private"]) expect(out).not.toContain(needle);
+    expect(r.records.map((x) => x.agentType).sort()).toEqual([
+      "Explore",
+      "implementer",
+      "other-1",
+      "other-1",
+    ]);
+    const labels = r.byModel.map((m) => m.model).filter((m) => m.startsWith("other-"));
+    // One label per name, numbered apart from the agent types.
+    expect(new Set(labels).size).toBe(2);
+    expect(r.weighting.unlistedModels.sort()).toEqual(labels.sort());
+  });
+});
+
+describe("output order", () => {
+  test("totals come first, with and without the records", () => {
+    const r = report([source([line()])], 60_000);
+    for (const summary of [false, true]) {
+      const parsed = JSON.parse(renderUsageReport(r, { summary })) as Record<string, unknown>;
+      expect(Object.keys(parsed)[0]).toBe("totals");
+      expect("records" in parsed).toBe(!summary);
+    }
   });
 });

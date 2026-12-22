@@ -356,7 +356,13 @@ transcripts, writes nothing and calls no provider.
 bun --no-env-file scripts/report-transcript-usage.ts                      # last 7 days
 bun --no-env-file scripts/report-transcript-usage.ts --days 1 --summary   # totals only
 bun --no-env-file scripts/report-transcript-usage.ts --since 2026-12-21T23:57:00-05:00 --bucket 60
+bun --no-env-file scripts/report-transcript-usage.ts --since 2026-12-20T00:00:00Z --until 2026-12-21T00:00:00Z
 ```
+
+The range includes its start and excludes its end. `--until` sets the end (default: now). `--days`
+counts back from that end, so `--until` with `--days 1` is the day before it; the default is 7
+days. `--since` sets the start and overrides `--days`. A fixed `--since` and `--until` in the past
+reproduces the same totals while the transcripts are kept.
 
 Code, under `packages/domain/src/capacity/`: `transcript-usage.ts` (pure: parse, count once,
 bucket, weigh), `transcript-usage-files.ts` (finds and streams the files) and
@@ -373,25 +379,36 @@ holds no message text, prompt, worker description, path, project name or account
   resumed or copied chat repeats old messages; the main chat, then the older file, owns them.
 - Lines for one message can differ while the reply streams, so each token class takes its largest
   value. Some lines report zeros at the top and the real counts under `iterations`; both are read.
-- A message belongs to the range and the time bucket of its earliest line.
+- A message belongs to the range and the time bucket of its earliest line in any file, including a
+  line written before any usage was known.
+- A record appears for every chat or worker with any line in the range. One with no usage there
+  has zero tokens, and takes its model from the worker's metadata file if there is one.
 - A record's `start` and `lastActivity` cover its whole file; its tokens cover the range only.
+- Every line is checked to be a JSON record. Lines that are not are counted under
+  `scan.unreadableLines`.
 
 `looksFinished` is a guess: the harness marked the worker finished, or the last reply ended its
-turn and nothing followed. A file whose last line is cut off is never reported as finished.
+turn and nothing followed. A file whose last line is cut off or damaged is never reported as
+finished.
+
+### Names
+
+A model is shown only when it is in the price table. An agent type is shown only when it is built
+into the harness or defined in this repository's `.claude/agents/`. Every other name is replaced by
+`other-1`, `other-2` and so on, the same label for the same name within one run. Models and agent
+types are numbered separately.
 
 ### The weighted total is an assumption
 
 Token classes and models are weighed by their published list prices, expressed in units of one
 Sonnet 5.6 input token. It is **not** a cost in allowance points. A model that the table does not
-list is left unweighted and named under `weighting.unlistedModels`.
+list is left unweighted, and its label is listed under `weighting.unlistedModels`.
 
 ### Not handled
 
 - The one-hour and five-minute cache writes are priced separately in the weighted total but
   reported as one `cacheWrite` count.
 - The US-only inference surcharge is ignored.
-- A damaged line that still starts and ends like a whole record, and carries no usage, is not
-  counted as unreadable.
-- An agent type is shown as the harness wrote it when it looks like a short identifier, so a custom
-  agent's own name appears in the output.
+- A worker's metadata file often names a model tier such as `sonnet`, not a model id. It is not
+  in the price table, so a record with no usage shows an `other-<n>` label for it.
 - Codex transcripts are not read.
