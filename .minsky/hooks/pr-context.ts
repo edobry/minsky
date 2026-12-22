@@ -34,7 +34,7 @@
 //      deploy-verification each used to do `resolvePrNumber` (1-2 calls) +
 //      a SEPARATE `fetchPrMeta` (1 call) = up to 3 calls. `fetchPrContext`
 //      collapses PR-number resolution and metadata fetch into ONE `gh`
-//      call per attempt (see `resolvePrMetaForTask`).
+//      call (see `resolvePrMetaForTask`).
 //
 // ## Design notes
 //
@@ -131,7 +131,7 @@ export type { ExecResult };
 export type ExecFn = (cmd: string[], opts?: { cwd?: string; timeout?: number }) => ExecResult;
 
 export interface FetchOpts {
-  /** Exact workspace head for task lookups where cwd and task/<id> both differ. */
+  /** Head branch of the pull request, where it is not the task's own `task/<id>`. */
   headBranch?: string;
   cwd?: string;
   exec?: ExecFn;
@@ -494,9 +494,11 @@ function parsePrMeta(raw: string): PrMeta | null {
  * Resolve PR metadata for the CURRENT checked-out branch — ONE `gh` call
  * (`gh pr view`) returning number/title/body/headSha/baseBranch together.
  * Returns null on any failure (no PR for this branch, transport error,
- * parse error) — callers that need a fallback should try
- * `fetchPrMetaByBranch` next (mirrors the pre-mt#2617 `resolvePrNumber`
- * primary/fallback strategy).
+ * parse error).
+ *
+ * With the installed gh (2.108.0) that is EVERY call: `gh pr view` refuses
+ * `--repo` without a number ("argument required when using the --repo flag"),
+ * so this never found a pull request (mt#5999). Look one up by branch instead.
  */
 export function fetchPrMetaByCurrentBranch(repo: string, opts: FetchOpts = {}): PrMeta | null {
   const { cwd, exec = execWithPath, timeout = DEFAULT_GH_TIMEOUT_MS } = opts;
@@ -571,31 +573,26 @@ export function fetchPrMetaByNumber(
 }
 
 /**
- * Resolve PR number + full metadata for a task, trying the current
- * checked-out branch first (works for forks / non-standard branch names)
- * and falling back to `task/<id>` head-branch lookup. Mirrors the
- * pre-mt#2617 `resolvePrNumber` primary/fallback STRATEGY exactly, but
- * returns full metadata from the SAME calls instead of requiring a second,
- * separate `fetchPrMeta` round-trip — collapses `resolvePrNumber` (1-2
- * calls) + `fetchPrMeta` (1 call) into 1-2 calls total.
+ * Resolve PR number + full metadata for a task in ONE call, by head branch:
+ * `opts.headBranch` when the caller knows it, else the task's own `task/<id>`.
+ *
+ * It never asks which pull request belongs to the folder in `cwd` (mt#5999).
+ * That folder can be another task's workspace, and a caller that names a task
+ * wants that task's pull request or none.
  */
 export function resolvePrMetaForTask(
   repo: string,
   task: string,
   opts: FetchOpts = {}
 ): { meta: PrMeta | null; warning?: string } {
-  const viaCurrent = opts.headBranch ? null : fetchPrMetaByCurrentBranch(repo, opts);
-  if (viaCurrent) return { meta: viaCurrent };
-
   const branch = opts.headBranch ?? `task/${task.replace("#", "-")}`;
-  const viaBranch = fetchPrMetaByBranch(repo, branch, opts);
-  if (viaBranch) return { meta: viaBranch };
-  const primary = opts.headBranch ? "" : "`gh pr view` or ";
+  const meta = fetchPrMetaByBranch(repo, branch, opts);
+  if (meta) return { meta };
 
   return {
     meta: null,
     warning:
-      `Could not resolve PR via ${primary}\`gh pr list --head ${branch}\` — ` +
+      `Could not resolve PR via \`gh pr list --head ${branch}\` — ` +
       `check skipped. Ensure the branch has an open PR and gh is authenticated.`,
   };
 }
@@ -999,7 +996,7 @@ export function resolvePrBodyFromTask(
 // ---------------------------------------------------------------------------
 
 export interface FetchPrContextOptions extends FetchOpts {
-  /** Resolve by task ID (tries current branch, falls back to task/<id>). */
+  /** Resolve by task ID, by head branch `headBranch` or else `task/<id>`. */
   task?: string;
   /** Resolve by known PR number (e.g. extracted from a merge URL). */
   prNumber?: number;
@@ -1045,9 +1042,8 @@ export type PrContextResult = PrContextSuccess | PrContextFailure;
  * Fetch everything a merge gate typically needs about a PR — title, body,
  * files, head SHA, and base branch — in as few `gh` calls as possible.
  *
- * Resolution: pass `prNumber` when already known (one call); otherwise pass
- * `task` (tries current branch first, falls back to `task/<id>` — one or two
- * calls, mirroring the pre-mt#2617 `resolvePrNumber` strategy).
+ * Resolution: pass `prNumber` when already known, otherwise `task` and, where
+ * it is known, `headBranch` — one call either way.
  *
  * `include.files` additionally fetches the PR's changed-file list (one more
  * call — the file-status data isn't available from `gh pr view`, only from

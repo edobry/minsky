@@ -28,36 +28,64 @@ resolved the task, it passes.
 
 ## Resolution order
 
-1. **`tool_input.task`** — the common form; source `tool_input`.
-2. **The `task/mt-<id>` branch checked out in `cwd`** — source `branch-fallback`. At merge time
-   `cwd` is typically the session workspace, whose branch follows that convention.
-3. **Neither** — source `unresolved`. The gate emits an operator-visible warning and records
-   `decision: "warn"`. It must never exit `allow` here: that is precisely the defect above.
+What the call names decides. The shell's folder (`cwd`) counts only when the call names nothing.
 
-The fallback is deliberately **DB-free** — not the DB-backed session lookup
-`record-subagent-invocation.ts` uses — to preserve the hooks' self-containment invariant
-(`.minsky/hooks/SPEC.md`). That constraint was recorded by the resolver's original home,
-`block-subagent-merge-without-grant.ts`; that guard delegates to the shared module and keeps its
-`string | null` signature, since it treats an unresolvable id as default-deny and has no use for
-the source.
+| The call names        | Task and pull request that are judged                 | Source                     |
+| --------------------- | ----------------------------------------------------- | -------------------------- |
+| `task`                | that task, on its own branch `task/mt-<id>`           | `tool_input`               |
+| `sessionId`           | the task and the branch checked out in that workspace | `session-workspace-branch` |
+| both, same task       | that task, on the workspace's real branch             | `tool_input`               |
+| both, different tasks | none, the merge is **refused** with both names        | `unresolved`               |
+| nothing               | the `task/mt-<id>` branch checked out in `cwd`        | `branch-fallback`          |
 
-## What the fallback does NOT recover
+A shell can stand in the workspace of another task: the desktop app leaves it in the workspace it
+last worked in. If its folder counted before the call, the checks would judge that other task's pull
+request, or skip themselves because that task has none.
 
-A `session_pr_merge` invoked from the **main workspace** with a `sessionId` selector — the
-`/merge-coordination` main-agent pattern — sits on branch `main`, fails the branch regex, and
-resolves to `unresolved`. Those merges are correctly _warned about_ rather than silently
-allowed, but they are **not** recovered into a full check.
+Two different tasks are refused because the merge follows `sessionId` and ignores `task`. Judging
+`task` would check one pull request and merge another.
 
-The fire log records neither `cwd` nor `tool_input`, so the split between recovered and
-merely-warned merges cannot be measured from it directly. That is what
-`FireLogEntry.taskResolutionSource` exists for: it makes the recovery rate observable instead of
-assumed. A calibration task depends on that signal to know whether its own sample is complete.
+A workspace's branch counts when it is `task/mt-<id>` or `codex/mt-<id>` with an optional
+hyphenated ending. With both selectors the real branch is used, so a pull request from a Codex branch
+is found.
+
+The answer is one whole target: `taskId`, `headBranch` (whose open pull request is judged) and
+`repoDir` (the folder whose `origin` names the GitHub repository). A gate uses all three and works
+out none of them itself.
+
+### When nothing resolves
+
+The source is `unresolved`. The gate emits an operator-visible warning and records
+`decision: "warn"`. It must never exit `allow` here: that is precisely the defect above.
+
+- **`sessionId` alone, and no workspace can be read.** The workspace is gone, its branch has another
+  name, or the id is a form only the database can map (`ws#12`, a hex prefix). There is no fallback to
+  the shell's folder: a confidently wrong task is worse than none. Merge with `task` instead.
+- **`task` beside such a `sessionId`.** The task is judged on its own. Whether the workspace is on
+  the same task stays unchecked.
+- **Nothing named, and `cwd` is not on a `task/mt-<id>` branch.**
+
+`unresolvedMergeOutcome` turns an unresolved target into the warning or the refusal for every gate.
+
+Resolution is deliberately **DB-free**, not the DB-backed session lookup
+`record-subagent-invocation.ts` uses. A database read from a hook process takes seconds on every
+merge, and when it fails, it fails open without a trace.
+
+## Known limits
+
+- With `task` alone, a pull request from a branch other than `task/mt-<id>` is not found. Name the
+  workspace as well.
+- With `task` alone, the repository still comes from `cwd`, because no folder is known for a task.
+- A resolved target whose branch has no open pull request is a different case. Three gates warn, the
+  review gate and the out-of-band gate let the merge pass.
 
 ## Fire-log field
 
-`taskResolutionSource: "tool_input" | "branch-fallback" | "unresolved"` — written by
-`merge-gate-fire-log.ts`'s `makeRecordAndExit` via a mutable `MergeGateFireLogContext` the gate
-fills in immediately after resolving.
+`taskResolutionSource: "tool_input" | "session-workspace-branch" | "branch-fallback" | "unresolved"`,
+written by `merge-gate-fire-log.ts`'s `makeRecordAndExit` via a mutable `MergeGateFireLogContext` the
+gate fills in immediately after resolving. The fire log records neither `cwd` nor `tool_input`, so
+this field is what makes the recovery rate observable instead of assumed. `unresolved` with `deny` is
+the refusal of two different tasks.
 
 The holder is mutable by design. A gate has many exit points downstream of task resolution;
 threading the source through each one as an argument would make "forgot to pass it at exit
@@ -70,19 +98,23 @@ holder, every exit point after the assignment carries the source by construction
 - `require-execution-evidence-before-merge.ts`
 - `require-deploy-verification-before-merge.ts`
 - `require-growth-justification-before-merge.ts`
-- `block-out-of-band-merge.ts` — resolves inside its `session_pr_merge` branch, _after_ repo
-  derivation. Without resolution its defect was subtler: it passed `""` to
+- `block-out-of-band-merge.ts` — resolves only for `session_pr_merge`, not for its shell-command
+  surface. Without resolution its defect was subtler: it passed `""` to
   `resolvePrBodyFromTask`, which returns `null` on an empty task, and `null` was treated as "no PR
   exists for this branch — legitimate, allow silently". The non-evaluation was indistinguishable
   from a genuine no-PR result.
-- `block-subagent-merge-without-grant.ts` — delegates via `resolveTaskIdFromInput`.
+- `block-subagent-merge-without-grant.ts` — delegates via `resolveTaskIdFromInput` and keeps its
+  `string | null` signature: it treats an unresolvable id as default-deny and has no use for the
+  source.
+- `gate-walk-provenance.ts`, `warn-stale-forward-reference.ts`, `inject-success-criteria.ts` — read
+  only the task id, and do nothing when there is none.
 
 ## Tests
 
 `.minsky/hooks/merge-gate-task-resolution.test.ts`. The subprocess layer spawns each gate as a
-real process against a throwaway git repo with no `origin` remote (same trick, and same
-rationale, as `merge-gates-git-path-regression.test.ts`), with `MINSKY_STATE_DIR` pointed at a
-temp directory so the real fire log stays clean.
+real process against throwaway git repos, with `MINSKY_STATE_DIR` pointed at a temp directory so the
+real fire log stays clean. `tests/fixtures/merge-gate-forge.ts` stands in for GitHub. It answers per
+head branch and reports each lookup, so a test sees whose pull request a gate judged.
 
 Payload shapes come from `.minsky/hooks/fixtures/session-pr-merge-payloads.json` rather than
 being hand-authored — a hand-written fixture tests the reader against itself, which is how a

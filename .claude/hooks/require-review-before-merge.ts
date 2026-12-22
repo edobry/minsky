@@ -20,7 +20,7 @@ import {
   type MergeGateOverrideFields,
   type RecordAndExit,
 } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 import {
   deriveRepoFromGit,
@@ -1401,18 +1401,13 @@ async function main(): Promise<void> {
   // which source produced the id, and WARN rather than allow when neither does.
   const resolution = resolveMergeGateTaskId(input);
   fireLogContext.taskResolutionSource = resolution.source;
-  const task = resolution.taskId;
-  if (!task) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME, resolution.reason)}`,
-      },
-    });
-    // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
+  if (resolution.taskId === null) {
+    const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, resolution);
+    writeOutput(output);
+    // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
     // check. Neither a clean decision nor a crash: nothing broke, there was simply
     // nothing to check against.
-    return recordAndExit("warn");
+    return recordAndExit(decision);
   }
 
   // mt#2617 absorbed scope (mt#2653 item 5): derive owner/repo from the git
@@ -1427,7 +1422,7 @@ async function main(): Promise<void> {
   // (execution-evidence, deploy-verification, out-of-band): a loud,
   // structured warning naming which check was skipped, instead of a silent
   // allow.
-  const repo = deriveRepoFromGit(input.cwd);
+  const repo = deriveRepoFromGit(resolution.repoDir);
   if (!repo) {
     writeOutput({
       hookSpecificOutput: {
@@ -1441,13 +1436,11 @@ async function main(): Promise<void> {
     return recordAndExit("warn", undefined, "crashed");
   }
 
-  const branch = resolution.headBranch ?? `task/${task.replace("#", "-")}`;
-
   // mt#2617: ONE call resolves pr/headSha/baseBranch together (was a
   // number+headRefOid-only TSV query). baseBranch resolves the PR's actual
   // base branch dynamically instead of the prior hardcoded "main" (mt#2653
   // item 5), used below by the branch-protection fetch.
-  const ref = resolvePrRefByBranch(repo, branch, { cwd: input.cwd });
+  const ref = resolvePrRefByBranch(repo, resolution.headBranch, { cwd: input.cwd });
   // mt#3920: UNSET — no PR on the branch, so the review check never ran. Not clean-run
   // evidence, and not a crash either.
   if (!ref) return recordAndExit("allow");

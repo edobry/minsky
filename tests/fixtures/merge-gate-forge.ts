@@ -2,34 +2,113 @@
 // execWithPath's Homebrew prefix. Keep real git and intercept all forge/CLI calls.
 import * as hooks from "../../.minsky/hooks/types";
 
-const pr = {
-  number: 1234,
-  title: "Fixture",
-  body: "post-merge config",
-  headSha: "abc1234",
-  baseBranch: "main",
+const REPO = "example/fixture";
+
+interface FixturePullRequest {
+  number: number;
+  title: string;
+  body: string;
+  headSha: string;
+  baseBranch: string;
+  files: Array<{ filename: string; status: string }>;
+  reviews: Array<{ body: string; commit_id: string; submitted_at: string; user: object }>;
+}
+
+const CLEAN_HEAD = "aaaa1111";
+
+/** Open pull requests by head branch. `task/mt-1` passes every check, the others do not. */
+const OPEN_PULL_REQUESTS: Record<string, FixturePullRequest> = {
+  "task/mt-1": {
+    number: 1,
+    title: "Clean fixture",
+    body: "## Summary\n\nWording only.",
+    headSha: CLEAN_HEAD,
+    baseBranch: "main",
+    files: [{ filename: "notes/fixture.md", status: "modified" }],
+    reviews: [
+      {
+        body: "## Spec verification\n\nMet.\n\n## Documentation impact\n\nNone.",
+        commit_id: CLEAN_HEAD,
+        submitted_at: "2026-01-01T00:00:00Z",
+        user: { login: "minsky-reviewer[bot]" },
+      },
+    ],
+  },
+  "task/mt-2": {
+    number: 2,
+    title: "Blocking fixture",
+    body: "post-merge config",
+    headSha: "bbbb2222",
+    baseBranch: "main",
+    files: [
+      { filename: "src/fixture.test.ts", status: "added" },
+      { filename: "src/fixture.ts", status: "modified" },
+      { filename: ".minsky/rules/fixture.mdc", status: "modified" },
+    ],
+    reviews: [],
+  },
+  "codex/mt-5717-reviewer-polling": {
+    number: 1234,
+    title: "Fixture",
+    body: "post-merge config",
+    headSha: "abc1234",
+    baseBranch: "main",
+    files: [
+      { filename: "src/fixture.test.ts", status: "added" },
+      { filename: "src/fixture.ts", status: "modified" },
+    ],
+    reviews: [],
+  },
 };
+
+const CHECK_RUNS = {
+  total_count: 1,
+  check_runs: [{ name: "bundle-boot-smoke", status: "completed", conclusion: "success" }],
+};
+
+const success = (value: unknown) => ({ exitCode: 0, stdout: JSON.stringify(value), stderr: "" });
+const failure = (stderr: string) => ({ exitCode: 1, stdout: "", stderr });
+const UNEXPECTED_REQUEST = failure("Unexpected fixture request");
+
+function answerPrCommand(cmd: string[]) {
+  if (cmd[2] === "view" && !/^\d+$/.test(cmd[3] ?? "")) {
+    // What gh 2.108.0 answers, whatever branch the folder is on: `--repo` needs a number.
+    return failure("argument required when using the --repo flag");
+  }
+  const head = cmd.indexOf("--head");
+  if (cmd[2] === "list" && head >= 0) {
+    const branch = cmd[head + 1] ?? "";
+    process.stderr.write(`[fixture-forge] head=${branch}\n`);
+    const known = cmd.includes(REPO) ? OPEN_PULL_REQUESTS[branch] : undefined;
+    if (!known) return success(null);
+    const { files: _files, reviews: _reviews, ...meta } = known;
+    return success(meta);
+  }
+  return UNEXPECTED_REQUEST;
+}
+
+function answerApiCall(cmd: string[]) {
+  const path = cmd[2] ?? "";
+  for (const pr of Object.values(OPEN_PULL_REQUESTS)) {
+    if (path === `repos/${REPO}/pulls/${pr.number}/reviews`) return success(pr.reviews);
+    if (path === `repos/${REPO}/pulls/${pr.number}/files`) return success(pr.files);
+    if (path.startsWith(`repos/${REPO}/commits/${pr.headSha}/check-runs`))
+      return success(CHECK_RUNS);
+    if (path === `repos/${REPO}/compare/main...${pr.headSha}`)
+      return { exitCode: 0, stdout: "base0000", stderr: "" };
+    if (path === `repos/${REPO}/contents/CLAUDE.md?ref=${pr.headSha}`) return success(9000);
+  }
+  if (path === `repos/${REPO}/contents/CLAUDE.md?ref=base0000`) return success(1000);
+  if (path === `repos/${REPO}/branches/main/protection`)
+    return success({ required_status_checks: { contexts: [] } });
+  return UNEXPECTED_REQUEST;
+}
 
 const execWithPath: typeof hooks.execWithPath = (cmd, options) => {
   if (cmd[0] === "git") return hooks.execWithPath(cmd, options);
-  const success = (value: unknown) => ({ exitCode: 0, stdout: JSON.stringify(value), stderr: "" });
-  const head = cmd.indexOf("--head");
-  if (
-    cmd[0] === "gh" &&
-    cmd[1] === "pr" &&
-    cmd[2] === "list" &&
-    head >= 0 &&
-    cmd[head + 1] === "codex/mt-5717-reviewer-polling"
-  )
-    return success(pr);
-  const endpoint = `repos/example/fixture/pulls/${pr.number}`;
-  if (cmd.includes(`${endpoint}/reviews`)) return success([]);
-  if (cmd.includes(`${endpoint}/files`))
-    return success([
-      { filename: "src/fixture.test.ts", status: "added" },
-      { filename: "src/fixture.ts", status: "modified" },
-    ]);
-  return { exitCode: 1, stdout: "", stderr: "Unexpected fixture request" };
+  if (cmd[0] === "gh" && cmd[1] === "pr") return answerPrCommand(cmd);
+  if (cmd[0] === "gh" && cmd[1] === "api") return answerApiCall(cmd);
+  return UNEXPECTED_REQUEST;
 };
 
 Bun.plugin({

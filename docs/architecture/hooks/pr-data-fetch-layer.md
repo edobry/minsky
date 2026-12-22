@@ -31,10 +31,12 @@ does that cost" concern. Two consolidation levels:
    execution-evidence and deploy-verification would otherwise each do
    `resolvePrNumber` (1-2 calls) + a SEPARATE `fetchPrMeta` (1 call) = up to
    3 calls. `fetchPrContext` collapses PR-number resolution and metadata
-   fetch into ONE `gh` call per attempt (`resolvePrMetaForTask`).
+   fetch into ONE `gh` call by head branch (`resolvePrMetaForTask`). It never
+   asks for the pull request of the folder in `cwd`.
 
 **Repo and base-branch derivation:** review-gate derives the repo via
-`deriveRepoFromGit(cwd)` (same git-remote-derivation helper the other three gates use), and
+`deriveRepoFromGit(repoDir)` (same git-remote-derivation helper the other gates use, with the folder
+that `merge-gate-task-resolution.md` describes), and
 uses the PR's actual base branch (for the branch-protection fetch), resolved dynamically as
 part of the same `resolvePrRefByBranch` call that resolves the PR number and head SHA, rather
 than a hardcoded `main`. `block-out-of-band-merge.ts` also uses dynamic repo derivation via the

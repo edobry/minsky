@@ -55,7 +55,7 @@ import type { ToolHookInput } from "./types";
 import { deriveRepoFromGit, resolvePrBodyFromTask, fetchPrBody } from "./pr-context";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import type { MergeGateFireLogContext } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 
 /** This guard's fire-log identifier (mt#3084, evaluation-loop Phase 3). */
@@ -452,14 +452,23 @@ if (import.meta.main) {
   const toolName = input.tool_name;
   const ghTimeoutMs = deriveGhTimeoutMs();
 
+  // mt#3355: this gate used to read `tool_input.task` alone and pass `""` downstream.
+  // `resolvePrBodyFromTask` returns `null` on an empty task, and the `null` case below is
+  // treated as "no PR exists for this branch — legitimate, allow silently" — so a
+  // `sessionId`-invoked merge bypassed this gate through a path indistinguishable from a
+  // genuine no-PR result. Resolve first, and WARN when nothing resolves.
+  const target =
+    toolName === "mcp__minsky__session_pr_merge" ? resolveMergeGateTaskId(input) : null;
+  const repoDir = target?.taskId ? target.repoDir : input.cwd;
+
   // mt#2617: derive owner/repo from the git remote instead of hardcoding
   // "edobry/minsky" (consistent with the other three merge gates — no gh
   // call was ever attempted before repo resolution, so this adds no calls).
-  const repo = deriveRepoFromGit(input.cwd);
+  const repo = deriveRepoFromGit(repoDir);
   if (!repo) {
     // mt#2617 R1 BLOCKING #1: fail-open WITH an audit signal, matching the
     // transport-error fail-open paths below, instead of a silent exit.
-    console.error(buildRepoDerivationFailureWarning(input.cwd));
+    console.error(buildRepoDerivationFailureWarning(repoDir));
     // mt#3920: `crashed`, not `decided` — the gate did not run. An `allow` here is a
     // fail-open, and counting it as clean-run evidence would let guard-health report a
     // guard that cannot resolve its own repo as recovered.
@@ -474,29 +483,18 @@ if (import.meta.main) {
   let prNumber: number | null = null;
   let body: string | null = null;
 
-  if (toolName === "mcp__minsky__session_pr_merge") {
-    // mt#3355: this branch used to read `tool_input.task` alone and pass `""` downstream.
-    // `resolvePrBodyFromTask` returns `null` on an empty task, and the `null` case below is
-    // treated as "no PR exists for this branch — legitimate, allow silently" — so a
-    // `sessionId`-invoked merge bypassed this gate through a path indistinguishable from a
-    // genuine no-PR result. Resolve first, and WARN when nothing resolves.
-    const resolution = resolveMergeGateTaskId(input);
-    fireLogContext.taskResolutionSource = resolution.source;
-    const task = resolution.taskId;
-    if (!task) {
-      writeOutput({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME, resolution.reason)}`,
-        },
-      });
-      // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
+  if (target) {
+    fireLogContext.taskResolutionSource = target.source;
+    if (target.taskId === null) {
+      const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, target);
+      writeOutput(output);
+      // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
       // check. Neither a clean decision nor a crash: nothing broke, there was simply
       // nothing to check against.
-      recordAndExit("warn");
+      recordAndExit(decision);
     }
-    const resolved = resolvePrBodyFromTask(repo, task, {
-      headBranch: resolution.headBranch,
+    const resolved = resolvePrBodyFromTask(repo, target.taskId, {
+      headBranch: target.headBranch,
       cwd: input.cwd,
       timeout: ghTimeoutMs,
     });

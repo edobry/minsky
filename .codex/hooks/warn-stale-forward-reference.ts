@@ -554,8 +554,8 @@ if (import.meta.main) {
   const startMs = Date.now();
   const input = await readInput<ToolHookInput>();
 
-  // Resolved for the merge surface only — three channels (tool_input.task, the
-  // cwd branch, a sessionId workspace), reusing the merge-gate resolver rather
+  // Resolved for the merge surface only — three channels (tool_input.task, a
+  // sessionId workspace, the cwd branch), reusing the merge-gate resolver rather
   // than re-deriving them.
   const mergeTaskId =
     input.tool_name === MERGE_TOOL

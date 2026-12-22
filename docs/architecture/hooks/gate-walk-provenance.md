@@ -112,8 +112,8 @@ dispatcher to enforce it):
 3. the earliest row where `related_task_id = <task>` and `payload->>'newStatus' = 'READY'`.
 
 The task id comes from `resolveMergeGateTaskId` — the shared resolver the other merge gates already
-use, which tries `tool_input.task`, then the `cwd` branch's `task/mt-N`, then the workspace named by
-`sessionId`. Its `tool_input` channel passes caller text through verbatim, so the guard normalizes
+use, which goes by what the call names (`task`, the workspace in `sessionId`) and by the `cwd`
+branch's `task/mt-N` only when it names nothing. Its `tool_input` channel passes caller text through verbatim, so the guard normalizes
 `mtNNNN` to `mt#NNNN` before querying: an unqualified id would match no row and read as `ungated`,
 which is the false-positive direction.
 

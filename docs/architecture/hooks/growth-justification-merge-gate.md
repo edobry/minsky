@@ -87,11 +87,11 @@ transport error and treated as "absent, size 0."
 
 Registered at `timeout: 90` in `.claude/settings.json` (the sibling
 Execution-Evidence/Deploy-Verification gates use 60s). This gate makes
-MORE sequential `gh` calls than those two siblings: `fetchPrContext` (up to 2 meta-resolution
-attempts + a files fetch, ~35s worst-case sum) PLUS `fetchMergeBaseSha` (10s) PLUS TWO
-`fetchFileSizeAtRef` calls (10s each) = ~65s theoretical worst-case sum of per-call
-timeouts. The siblings run at 60s against their own ~35s worst case (25s of slack); 90s
-gives this gate the same 25s of absolute slack over its own 65s worst case.
+MORE sequential `gh` calls than those two siblings: `fetchPrContext` (one meta lookup + a files
+fetch, ~25s worst-case sum) PLUS `fetchMergeBaseSha` (10s) PLUS TWO `fetchFileSizeAtRef` calls
+(10s each) = ~55s theoretical worst-case sum of per-call timeouts. The siblings run at 60s against
+their own ~25s worst case (35s of slack); 90s gives this gate the same 35s of absolute slack over
+its own 55s worst case.
 
 ## Marker acceptance
 
