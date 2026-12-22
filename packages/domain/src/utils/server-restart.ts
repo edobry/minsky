@@ -15,10 +15,12 @@ export interface EndedForRestart {
   notFinished: string;
 }
 
+export const SERVER_RESTARTS =
+  "NOT FINISHED. The Minsky server restarts for new code, so this wait ended early.";
+
 export const ENDED_FOR_RESTART: EndedForRestart = {
   notFinished:
-    "NOT FINISHED. The Minsky server restarts for new code, so this wait ended early. " +
-    "The rest of this result is the last known state, not the outcome. " +
+    `${SERVER_RESTARTS} The rest of this result is the last known state, not the outcome. ` +
     "Make the same call again in about a minute.",
 };
 

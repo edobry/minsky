@@ -48,6 +48,7 @@
     "./env-flag": "./src/env-flag.ts",
     "./process-tree": "./src/process-tree.ts",
     "./sync-file-lock": "./src/sync-file-lock.ts",
+    "./last-build": "./src/last-build.ts",
     "./is-object": "./src/is-object.ts",
     "./truncate-with-marker": "./src/truncate-with-marker.ts",
     "./error-status": "./src/error-status.ts",

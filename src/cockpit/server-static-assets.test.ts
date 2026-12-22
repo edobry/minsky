@@ -102,6 +102,23 @@ describe("static asset serving (mt#2674)", () => {
     expect(res.headers.get("content-type") ?? "").toContain("javascript");
   });
 
+  test("a page that a build brings in after the start is served with its scripts", async () => {
+    const lateDist = path.join(emptyDistDir, "late");
+    const { url, close } = await startTestServer(lateDist);
+    closeServer = close;
+    const page = async () => {
+      const health = (await (await fetch(`${url}/api/health`)).json()) as {
+        page: { present: boolean };
+      };
+      return { status: (await fetch(`${url}/`)).status, present: health.page.present };
+    };
+    expect(await page()).toEqual({ status: 404, present: false });
+
+    fs.cpSync(distDir, lateDist, { recursive: true });
+    expect(await page()).toEqual({ status: 200, present: true });
+    expect((await fetch(`${url}/assets/chunk-abc123.js`)).status).toBe(200);
+  });
+
   test("missing asset returns 404 — never the text/html SPA fallback", async () => {
     const { url, close } = await startTestServer(distDir);
     closeServer = close;

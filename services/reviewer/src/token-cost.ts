@@ -16,10 +16,12 @@
  * across every current OpenAI model (gpt-5.6-luna $1.00/$0.10, gpt-5.4
  * $2.50/$0.25) and Anthropic cache-read. See CACHED_INPUT_DISCOUNT.
  *
- * Only the models the reviewer actually configures (`REVIEWER_MODEL` defaults in
- * `config.ts`) plus their near siblings are priced. An UNKNOWN model yields a
- * null cost — tokens still persist and the cockpit shows tokens even when cost
- * is unknown.
+ * Only models the reviewer has been configured with, plus their near siblings, are
+ * priced. An UNKNOWN model yields a null cost — tokens still persist and the cockpit
+ * shows tokens even when cost is unknown.
+ *
+ * The Anthropic default (`DEFAULT_PROVIDER_MODELS.anthropic` in `config.ts`) has no price
+ * here yet, so a metered review on it stores tokens and no cost.
  */
 
 interface ModelPrice {
@@ -42,7 +44,7 @@ const CACHED_INPUT_DISCOUNT = 0.1;
  */
 const USD_PER_MTOK: Record<string, ModelPrice> = {
   // Anthropic — https://platform.claude.com/docs/en/docs/about-claude/pricing
-  "claude-sonnet-4-6": { inputPerMTok: 3, outputPerMTok: 15 }, // reviewer default
+  "claude-sonnet-4-6": { inputPerMTok: 3, outputPerMTok: 15 },
   "claude-sonnet-4-5": { inputPerMTok: 3, outputPerMTok: 15 },
   "claude-opus-4-5": { inputPerMTok: 5, outputPerMTok: 25 },
   "claude-opus-4-6": { inputPerMTok: 5, outputPerMTok: 25 },

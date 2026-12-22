@@ -31,8 +31,7 @@ import {
   type ScaffoldFsDeps,
 } from "../init/rule-corpus-scaffold";
 import { HISTORICAL_SCAFFOLD_HASHES } from "../init/scaffold-history";
-import { CORPUS_RULE_VERSIONS } from "../init/rule-version-history.generated";
-import { findUnrecordedRules, hashRuleVersion } from "../init/shipped-rule-versions";
+import { hashRuleVersion } from "../init/shipped-rule-versions";
 import { validateStatusTransition } from "../tasks/status-transitions";
 import { WORKFLOWS } from "../tasks/workflows";
 
@@ -664,19 +663,21 @@ describe("shipped versions of the corpus rules (mt#5874)", () => {
     return found.raw;
   }
 
-  // Needs no git history, so it holds in a shallow CI checkout: each version is
-  // recorded while it is current, and therefore is still listed once replaced.
-  it("every current corpus rule is recorded in the version list", async () => {
-    const corpus = await loadRuleCorpus();
-    expect(findUnrecordedRules(corpus, CORPUS_RULE_VERSIONS)).toBeUndefined();
+  // The list never holds the text a branch is adding (mt#6011).
+  it("takes the current text as ours when it is not listed", async () => {
+    const current = await currentContent();
+    const { action, content, result } = await overwrite(current);
+    expect(action).toBe("kept-existing");
+    expect(content).toBe(current);
+    expect(result.diverged).toEqual([]);
   });
 
-  it("a changed rule that is not recorded is reported, with the script to run", () => {
-    const message = findUnrecordedRules([{ id: ID, raw: "changed" }], {
-      [ID]: [hashRuleVersion("before")],
-    });
-    expect(message).toContain(ID);
-    expect(message).toContain("bun scripts/generate-rule-version-history.ts");
+  it("keeps an older version that is not listed yet, as it would an edit", async () => {
+    const unlisted = "a version that was on main between two merges\n";
+    const { action, content, result } = await overwrite(unlisted);
+    expect(action).toBe("diverged");
+    expect(content).toBe(unlisted);
+    expect(result.diverged).toEqual([ID]);
   });
 
   it("replaces an older shipped version", async () => {

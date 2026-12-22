@@ -293,7 +293,8 @@ moved and a server source file changed. From then on:
   text that asks to make the same call again: `session_pr_checks` with `wait`,
   `session_pr_wait-for-review`, `session_pr_drive` (state `NOT_FINISHED`) and
   `asks_wait-for-response`. New ones take one look and return. Without this, waits of many clients
-  overlap and the daemon is never free.
+  overlap and the daemon is never free. A blocking `asks_create`, or a wait with a `waiterId`, returns
+  `pending`: `notFinished` says why, `next` says what to do, and the receipt stays valid.
 - **The daemon exits** at the first moment no call is running, and the tray starts it again on the
   new code. With one call after another there may be no such moment, so it exits after 31 minutes at
   the latest. That is the longest wait a tool accepts, plus a minute. If a call that was running at

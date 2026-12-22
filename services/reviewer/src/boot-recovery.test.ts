@@ -27,12 +27,19 @@ import {
   recoverPendingReviews,
   loadBootRecoveryConfig,
   extractRecoveryTarget,
+  eventAction,
   type BootRecoveryConfig,
   type RunReviewFn,
 } from "./boot-recovery";
 import type { ReviewResult } from "./review-worker";
 import type { ReviewerConfig } from "./config";
-import type { WebhookEventRecord } from "./db/schemas/webhook-events-schema";
+import { webhookEventsTable, type WebhookEventRecord } from "./db/schemas/webhook-events-schema";
+import { randomUUID } from "node:crypto";
+// eslint-disable-next-line custom/no-real-fs-in-tests -- see the gated real-Postgres test below
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import postgres from "postgres";
+import { drizzle } from "drizzle-orm/postgres-js";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -101,6 +108,15 @@ function buildStubDb(rows: WebhookEventRecord[], opts: { selectThrows?: boolean 
   const setCalls: SetCall[] = [];
   let capturedLimit: number | undefined;
 
+  // As a database would: a query with a limit loses its end. One without a limit is the query for
+  // the held requests, and after it the limited query is for the other rows.
+  let heldAsked = false;
+  const isHeld = (row: WebhookEventRecord) => eventAction(row) === HELD_REQUEST_ACTION;
+  const answer = (result: () => WebhookEventRecord[]) =>
+    opts.selectThrows
+      ? Promise.reject(new Error("select failed (injected)"))
+      : Promise.resolve(result());
+
   const db = {
     select: () => ({
       from: () => ({
@@ -108,10 +124,11 @@ function buildStubDb(rows: WebhookEventRecord[], opts: { selectThrows?: boolean 
           orderBy: () => ({
             limit: (n: number) => {
               capturedLimit = n;
-              if (opts.selectThrows) {
-                return Promise.reject(new Error("select failed (injected)"));
-              }
-              return Promise.resolve(rows);
+              return answer(() => rows.filter((row) => !heldAsked || !isHeld(row)).slice(0, n));
+            },
+            then: (resolve: (value: unknown) => void, reject: (reason: unknown) => void) => {
+              heldAsked = true;
+              return answer(() => rows.filter(isHeld)).then(resolve, reject);
             },
           }),
         }),
@@ -547,6 +564,79 @@ async function recover(
     reviewed: run.reviewed,
     outcomes: setCalls.map((c) => c.payload["outcome"]),
   };
+}
+
+// A held request that is older than 25 pushes to other pull requests (mt#6029).
+const HELD_PR = 900;
+
+function heldBehindPushes(): WebhookEventRecord[] {
+  const pushes = Array.from({ length: 25 }, (_, i) =>
+    prRow(i + 1, "synchronize", { receivedAt: new Date(new Date().getTime() - i * 1000) })
+  );
+  const held = prRow(HELD_PR, HELD_REQUEST_ACTION, {
+    receivedAt: new Date(new Date().getTime() - 60_000),
+  });
+  return [...pushes, held];
+}
+
+describe("recoverPendingReviews: the row limit", () => {
+  test("never cuts off a held request", async () => {
+    const { reviewed } = await recover(heldBehindPushes());
+    expect(reviewed).toContain(HELD_PR);
+    // The other rows are still limited.
+    expect(reviewed).toHaveLength(ENABLED_CFG.maxRows + 1);
+  });
+});
+
+// The same against a real Postgres, which alone says what the query selects. Gated like
+// inflight-marker-conflict.testcontainer.integration.test.ts:
+//   RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1
+if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
+  const script = join(import.meta.dir, "../../../scripts/lib/throwaway-postgres.ts");
+  const throwawayPostgres = (...args: string[]): string => {
+    const run = Bun.spawnSync([process.execPath, script, ...args], {
+      stdout: "pipe",
+      stderr: "inherit",
+      timeout: 120_000,
+    });
+    if (!run.success) throw new Error(`throwaway-postgres ${args[0]} exited ${run.exitCode}`);
+    return run.stdout.toString().trim();
+  };
+
+  describe("recoverPendingReviews against real Postgres", () => {
+    test("never cuts off a held request", async () => {
+      const handleFile = join(tmpdir(), `boot-recovery-${randomUUID()}.json`);
+      const port = throwawayPostgres("start", handleFile, "boot-recovery", "postgres");
+      const client = postgres(`postgresql://postgres@127.0.0.1:${port}/postgres`, {
+        max: 4,
+        onnotice: () => {},
+      });
+      try {
+        // The shipped table.
+        const ddl = await Bun.file(
+          join(import.meta.dir, "../migrations/pg/0001_webhook_events.sql")
+        ).text();
+        for (const statement of ddl.split("--> statement-breakpoint")) {
+          if (statement.trim()) await client.unsafe(statement);
+        }
+        const db = drizzle(client);
+        for (const { id: _id, ...row } of heldBehindPushes()) {
+          await db.insert(webhookEventsTable).values(row);
+        }
+        const run = recordingRunReview();
+        const result = await recoverPendingReviews(db as never, BASE_CONFIG, ENABLED_CFG, run.fn);
+        await flush();
+
+        expect(run.reviewed).toContain(HELD_PR);
+        expect(run.reviewed).toHaveLength(ENABLED_CFG.maxRows + 1);
+        expect(result.candidates).toBe(ENABLED_CFG.maxRows + 1);
+      } finally {
+        await client.end({ timeout: 5 });
+        throwawayPostgres("stop", handleFile);
+        await Bun.file(handleFile).delete();
+      }
+    }, 180_000);
+  });
 }
 
 describe("isReviewTriggerEvent", () => {
