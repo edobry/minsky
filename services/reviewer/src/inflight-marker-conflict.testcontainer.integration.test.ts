@@ -444,6 +444,16 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       expect((await acquire("del-next")).acquired).toBe(true);
     });
 
+    test("a review that is about to be refused does not make another process's marker ours", async () => {
+      // At a start, recovery asks for every head at once while the sweep reads the markers.
+      await withRunningProcess(async (holder) => {
+        await markerOf(holder, 170);
+        const giveBack = claimHere(markerKey(OWNER, REPO, PR_NUMBER, HEAD_SHA));
+        expect(await listed()).toMatchObject({ deliveryId: "del-other", heldHere: false });
+        giveBack?.();
+      });
+    });
+
     test("a marker from another place lives by its lease alone", async () => {
       const elsewhere = { ...(await endedProcess()), place: "another container" };
       await markerOf(elsewhere, 60);

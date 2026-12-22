@@ -1019,7 +1019,7 @@ describe("verify-before-persist ordering (mt#2799 PR #1990 R1)", () => {
       select: () => ({
         from: () => ({
           where: () => ({
-            limit: () => Promise.resolve(rows),
+            orderBy: () => ({ limit: () => Promise.resolve(rows) }),
           }),
         }),
       }),

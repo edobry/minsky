@@ -35,8 +35,8 @@ const PS_TIMEOUT_MS = 2_000;
 /** When `pid` started. In UTC, because a local time changes its meaning with the time zone. */
 function processStartedAt(pid: number): number | null {
   try {
-    const ps = Bun.spawnSync(["ps", "-o", "lstart=", "-p", String(pid)], {
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" },
+    const ps = Bun.spawnSync(["/bin/ps", "-o", "lstart=", "-p", String(pid)], {
+      env: { LC_ALL: "C", TZ: "UTC" },
       stdout: "pipe",
       stderr: "ignore",
       timeout: PS_TIMEOUT_MS,
