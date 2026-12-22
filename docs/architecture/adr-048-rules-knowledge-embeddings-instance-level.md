@@ -28,9 +28,9 @@ similar` query the entire shared table with no workspace restriction today.
 > **Note, 2026-12-22:** `rules search`, the workspace-rules context component and rule
 > suggestions no longer read `rules_embeddings`; they search the rule files of the workspace
 > directly, so they cannot return another project's rules. Consequence 2 above and the first
-> finding under §Rules describe the read path as it was. The slug-collision finding still applies
-> to anything that writes or reads the table itself. That search also never reached the table: it
-> was built on a stand-in persistence provider that gave it an empty in-memory store.
+> finding under §Rules describe the read path as it was. `rules index-embeddings` and `indexRule`
+> are removed, so nothing writes or reads the table now. That search also never reached the table:
+> it was built on a stand-in persistence provider that gave it an empty in-memory store.
 
 ## Context: what the Phase 1.4 classification left open
 

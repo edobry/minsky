@@ -124,6 +124,8 @@ export const RULE_FORMAT_OUTPUT_DIR: Record<RuleFormat, string> = {
 export const RULE_SOURCE_DIR = ".minsky/rules";
 
 export interface RuleOptions {
+  /** Called for each rule file or directory that a listing had to leave out. */
+  onUnreadable?: (path: string, reason: string) => void;
   format?: RuleFormat;
   tag?: string;
   debug?: boolean;

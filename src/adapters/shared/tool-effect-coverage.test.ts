@@ -170,7 +170,6 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "rules.disable",
   "rules.enable",
   "rules.get",
-  "rules.index-embeddings",
   "rules.list",
   "rules.migrate",
   "rules.presets",

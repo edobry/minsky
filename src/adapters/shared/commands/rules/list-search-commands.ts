@@ -1,7 +1,7 @@
 /**
- * Rules list, search, and index-embeddings commands
+ * Rules list and search commands
  */
-import { getErrorMessage, getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
   CommandCategory,
   type CommandDefinition,
@@ -12,15 +12,10 @@ import { type RuleFormat } from "@minsky/domain/rules";
 import { log } from "@minsky/shared/logger";
 import { resolveWorkspacePath as defaultResolveWorkspacePath } from "@minsky/domain/workspace";
 import {
-  indexRuleEmbeddings,
   searchRulesEnhanced,
   listRulesFiltered,
 } from "@minsky/domain/rules/rules-command-operations";
-import {
-  rulesListCommandParams,
-  rulesIndexEmbeddingsParams,
-  rulesSearchCommandParams,
-} from "./rules-parameters";
+import { rulesListCommandParams, rulesSearchCommandParams } from "./rules-parameters";
 
 /**
  * Dependencies for rules list/search commands (injectable for testing)
@@ -36,53 +31,6 @@ export function registerListSearchCommands(
   deps?: RulesListSearchCommandsDeps
 ): void {
   const resolveWorkspacePath = deps?.resolveWorkspacePath ?? defaultResolveWorkspacePath;
-  targetRegistry.registerCommand({
-    id: "rules.index-embeddings",
-    category: CommandCategory.RULES,
-    name: "index-embeddings",
-    description: "Generate and store embeddings for rules (rules_embeddings)",
-    parameters: rulesIndexEmbeddingsParams,
-    execute: async (params, ctx?: CommandExecutionContext) => {
-      try {
-        const workspacePath = await resolveWorkspacePath({});
-        const json = Boolean(params.json) || ctx?.format === "json";
-
-        const result = await indexRuleEmbeddings({
-          workspacePath,
-          limit: params.limit,
-          force: params.force,
-          json,
-          debug: params.debug,
-        });
-
-        if (json) {
-          return result;
-        }
-
-        if (result.indexed === 0 && result.skipped === 0 && result.total === 0) {
-          log.cli("No rules found to index.");
-          // This line is the whole report; `printed` stops the CLI formatter
-          // appending a bare "✅ Success" under it (mt#3961).
-          return { success: true, printed: true };
-        }
-
-        log.cli(
-          `\u2705 Indexed ${result.indexed}/${result.total} rule(s) ` +
-            `in ${result.ms}ms (skipped errors: ${result.skipped})`
-        );
-        // Same as the empty-set branch above: the printed line is the report.
-        return { success: true, printed: true };
-      } catch (error) {
-        const message = getErrorMessage(error);
-        if (Boolean(params.json) || ctx?.format === "json") {
-          return { success: false, error: message };
-        }
-        log.cliError(`Failed to index rule embeddings: ${message}`);
-        throw error;
-      }
-    },
-  });
-
   targetRegistry.registerCommand({
     id: "rules.list",
     category: CommandCategory.RULES,

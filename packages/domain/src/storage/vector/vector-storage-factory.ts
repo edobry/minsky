@@ -6,7 +6,7 @@
  *
  * The only API is createVectorStorageForDomain(domain, dimension, provider), which
  * routes each domain to its correct embeddings table (EMBEDDINGS_CONFIGS). Typed
- * per-domain helpers (createRulesVectorStorageFromConfig, createToolsVectorStorageFromConfig,
+ * per-domain helpers (createToolsVectorStorageFromConfig,
  * createMemoryVectorStorageFromConfig) hard-code the domain at definition time and
  * are equivalent to calling createVectorStorageForDomain directly.
  */
@@ -50,16 +50,6 @@ export async function createVectorStorageForDomain(
 
   log.warn(`[vector-storage] Provider has no vector storage methods, using memory backend`);
   return new MemoryVectorStorage(dimension);
-}
-
-/**
- * Create a VectorStorage configured for rules embeddings.
- */
-export async function createRulesVectorStorageFromConfig(
-  dimension: number,
-  persistenceProvider: PersistenceProvider
-): Promise<VectorStorage> {
-  return createVectorStorageForDomain("rules", dimension, persistenceProvider);
 }
 
 /**

@@ -26,19 +26,38 @@ interface SuggestRulesOptions {
 }
 
 /**
+ * A text-search hit in the shape of a suggestion. The confidence follows the score.
+ */
+export function toTextSuggestion(hit: {
+  id: string;
+  score: number;
+}): RuleSuggestionResponse["suggestions"][number] {
+  return {
+    ruleId: hit.id,
+    relevanceScore: hit.score,
+    reasoning: "Rule text match",
+    confidenceLevel: hit.score >= 0.7 ? "high" : hit.score >= 0.3 ? "medium" : "low",
+  };
+}
+
+/**
  * Create the suggest-rules command
  */
 export function createSuggestRulesCommand(): Command {
   const command = new Command("suggest-rules");
 
   command
-    .description("Get AI-powered rule suggestions for your current task")
+    .description("Suggest rules for your current task")
     .argument("<query>", "Natural language description of what you want to accomplish")
     .option("--json", "Output results in JSON format", false)
     .option("--limit <number>", "Maximum number of suggestions to return", "5")
-    .option("--threshold <number>", "Maximum vector distance threshold (optional)")
-    .option("--no-embeddings", "Disable embeddings search and use keyword fallback only", false)
-    .option("--details", "Show diagnostic details (top results, raw distances)", false)
+    .option("--threshold <number>", "Minimum match score from 0 to 1 (higher is closer)")
+    .option(
+      "--no-embeddings",
+      "Ask the AI suggestion service instead of searching the rule files",
+      false
+    )
+    .option("--details", "Show diagnostic details", false)
     .option("--workspace-path <path>", "Workspace path for context")
     .addHelpText(
       "after",
@@ -100,9 +119,10 @@ async function executeSuggestRules(query: string, options: SuggestRulesOptions):
   if (useEmbeddings) {
     const sim = RuleSimilarityService.createWithWorkspacePath(workspacePath, {});
     const limit = parseInt(String(options.limit || 5), 10);
-    const results = await sim.searchByText(query, limit);
+    const threshold = options.threshold === undefined ? undefined : Number(options.threshold);
+    const results = await sim.searchByText(query, limit, threshold);
 
-    // Human-readable: mirror tasks.search format (no extra analysis); show raw distance as Score
+    // Human-readable: mirror tasks.search format (no extra analysis); show the match score
     if (!options.json) {
       const byId = new Map(workspaceRules.map((r) => [r.id, r] as const));
       const top = results.slice(0, limit);
@@ -123,12 +143,7 @@ async function executeSuggestRules(query: string, options: SuggestRulesOptions):
 
     // JSON path: return structured results similar to prior response shape
     const response: RuleSuggestionResponse = {
-      suggestions: results.slice(0, limit).map((r) => ({
-        ruleId: r.id,
-        relevanceScore: 1,
-        reasoning: "Rule text match",
-        confidenceLevel: "high" as const,
-      })),
+      suggestions: results.slice(0, limit).map(toTextSuggestion),
       queryAnalysis: {
         intent: `Rule search for: ${query}`,
         keywords: query

@@ -4670,30 +4670,6 @@
       "description": "RULES commands",
       "subcommands": [
         {
-          "name": "index-embeddings",
-          "description": "Generate and store embeddings for rules (rules_embeddings)",
-          "options": [
-            {
-              "flags": ["--limit"],
-              "description": "Limit number of rules to index (for debugging)",
-              "takesValue": true
-            },
-            {
-              "flags": ["--force"],
-              "description": "Force reindex even if content hash matches"
-            },
-            {
-              "flags": ["--json"],
-              "description": "Output in JSON format"
-            },
-            {
-              "flags": ["--debug"],
-              "description": "Enable debug output"
-            }
-          ],
-          "commandId": "rules.index-embeddings"
-        },
-        {
           "name": "list",
           "description": "List all rules in the workspace",
           "options": [
@@ -8474,7 +8450,7 @@
       "subcommands": [
         {
           "name": "suggest-rules",
-          "description": "Get AI-powered rule suggestions for your current task",
+          "description": "Suggest rules for your current task",
           "options": [
             {
               "flags": ["--json"],
@@ -8487,16 +8463,16 @@
             },
             {
               "flags": ["--threshold"],
-              "description": "Maximum vector distance threshold (optional)",
+              "description": "Minimum match score from 0 to 1 (higher is closer)",
               "takesValue": true
             },
             {
               "flags": ["--no-embeddings"],
-              "description": "Disable embeddings search and use keyword fallback only"
+              "description": "Ask the AI suggestion service instead of searching the rule files"
             },
             {
               "flags": ["--details"],
-              "description": "Show diagnostic details (top results, raw distances)"
+              "description": "Show diagnostic details"
             },
             {
               "flags": ["--workspace-path"],

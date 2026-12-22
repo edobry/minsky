@@ -35,26 +35,6 @@ export const rulesListCommandParams = composeParams(
   }
 ) satisfies CommandParameterMap;
 
-export const rulesIndexEmbeddingsParams = composeParams(
-  {
-    limit: {
-      schema: z.number().int().positive().optional(),
-      description: "Limit number of rules to index (for debugging)",
-      required: false,
-    },
-    force: {
-      schema: z.boolean(),
-      description: "Force reindex even if content hash matches",
-      required: false,
-      defaultValue: false,
-    },
-  },
-  {
-    json: CommonParameters.json,
-    debug: CommonParameters.debug,
-  }
-) satisfies CommandParameterMap;
-
 export const rulesGetCommandParams = composeParams(
   {
     id: RulesParameters.id,

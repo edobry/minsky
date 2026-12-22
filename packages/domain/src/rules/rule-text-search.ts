@@ -44,6 +44,50 @@ function phrase(text: string): string {
 }
 
 /**
+ * How many of the query's words count towards a score. A long prompt is then
+ * measured by the words a rule does match, not by how long the prompt is.
+ */
+const SCORED_WORDS = 5;
+
+/** The largest few, added up. */
+function sumOfLargest(values: number[]): number {
+  return [...values]
+    .sort((a, b) => b - a)
+    .slice(0, SCORED_WORDS)
+    .reduce((sum, v) => sum + v, 0);
+}
+
+/**
+ * Make a rule's matched fields the types the search expects. Frontmatter is not
+ * validated on read, so `tags: git` or `name: 2024` reach here as they are.
+ */
+export function normalizeRuleText(rule: Rule): { rule: Rule; odd: string[] } {
+  const raw: { name?: unknown; description?: unknown; tags?: unknown } = rule;
+  const odd: string[] = [];
+  const text = (field: "name" | "description"): string | undefined => {
+    const value = raw[field];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value === "string") return value;
+    odd.push(field);
+    return String(value);
+  };
+
+  const name = text("name");
+  const description = text("description");
+  let tags: string[] | undefined;
+  if (raw.tags !== undefined && raw.tags !== null) {
+    if (Array.isArray(raw.tags) && raw.tags.every((t) => typeof t === "string")) {
+      tags = raw.tags;
+    } else {
+      odd.push("tags");
+      tags = [raw.tags].flat().map(String);
+    }
+  }
+
+  return { rule: { ...rule, name, description, tags }, odd };
+}
+
+/**
  * Score every rule against the query and return the ones that share at least one
  * word with it, best first. A rule whose id or name IS the query comes first.
  */
@@ -68,27 +112,30 @@ export function searchRuleTexts(rules: Rule[], query: string): RuleTextMatch[] {
     };
   });
 
-  // A word that few rules contain says more about which rule is wanted.
-  const weights = terms.map((term) => {
+  // A word that few rules contain says more about which rule is wanted. A word
+  // that no rule contains says nothing about any of them, so it does not count.
+  const weighted = terms.flatMap((term) => {
     const found = docs.filter(
       (d) => d.name.has(term) || d.summary.has(term) || d.body.has(term)
     ).length;
-    return Math.log(1 + docs.length / (1 + found));
+    return found === 0 ? [] : [{ term, weight: Math.log(1 + docs.length / (1 + found)) }];
   });
-  const total = weights.reduce((sum, w) => sum + w, 0);
+  const total = sumOfLargest(weighted.map((w) => w.weight));
 
   const matches: RuleTextMatch[] = [];
   for (const doc of docs) {
-    const covered = terms.reduce((sum, term, i) => {
-      const field = doc.name.has(term)
-        ? NAME_WEIGHT
-        : doc.summary.has(term)
-          ? SUMMARY_WEIGHT
-          : doc.body.has(term)
-            ? BODY_WEIGHT
-            : 0;
-      return sum + field * (weights[i] ?? 0);
-    }, 0);
+    const covered = sumOfLargest(
+      weighted.map(({ term, weight }) => {
+        const field = doc.name.has(term)
+          ? NAME_WEIGHT
+          : doc.summary.has(term)
+            ? SUMMARY_WEIGHT
+            : doc.body.has(term)
+              ? BODY_WEIGHT
+              : 0;
+        return field * weight;
+      })
+    );
     if (doc.exact) {
       matches.push({ rule: doc.rule, score: 1 });
       continue;

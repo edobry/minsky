@@ -6,7 +6,7 @@
  */
 
 import type { RuleFormat } from "../../rules";
-import type { Rule } from "../types";
+import type { Rule, RuleOptions } from "../types";
 import type { MemoryLoadingMode } from "../../configuration/schemas/memory";
 import type { SizeBudget, SizeBudgetStatus, RuleContribution } from "../../compile/size-budget";
 
@@ -50,25 +50,6 @@ export interface MigrateRulesResult {
   nextSteps?: string[];
 }
 
-// ─── Index Embeddings ────────────────────────────────────────────────────────
-
-export interface IndexEmbeddingsOptions {
-  workspacePath: string;
-  limit?: number;
-  force?: boolean;
-  json?: boolean;
-  debug?: boolean;
-}
-
-export interface IndexEmbeddingsResult {
-  success: boolean;
-  indexed?: number;
-  skipped?: number;
-  total?: number;
-  ms?: number;
-  error?: string;
-}
-
 // ─── Enhanced Search ─────────────────────────────────────────────────────────
 
 export interface EnhancedRuleSearchResult {
@@ -85,7 +66,7 @@ export interface SearchRulesEnhancedOptions {
   limit?: number;
   threshold?: number;
   /** Where the search reads rules from. Defaults to the workspace's rule files. */
-  listRules?: () => Promise<Rule[]>;
+  listRules?: (options: RuleOptions) => Promise<Rule[]>;
 }
 
 export interface SearchRulesEnhancedResult {

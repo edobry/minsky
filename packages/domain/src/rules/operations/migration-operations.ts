@@ -7,15 +7,10 @@
 
 import realFs from "fs/promises";
 import { join } from "path";
-import { getErrorMessage } from "../../errors/index";
-import { log } from "@minsky/shared/logger";
-import { RuleService } from "../../rules";
 import type {
   MigrateRulesOptions,
   MigrateRulesResult,
   MigrateFsDeps,
-  IndexEmbeddingsOptions,
-  IndexEmbeddingsResult,
   SearchRulesEnhancedOptions,
   SearchRulesEnhancedResult,
 } from "./types";
@@ -97,59 +92,6 @@ export async function migrateRules(options: MigrateRulesOptions): Promise<Migrat
       "Run `git rm -r --cached .cursor/rules/` to untrack the old files",
     ],
   };
-}
-
-// ─── Index Embeddings ────────────────────────────────────────────────────────
-
-/**
- * Index embeddings for rules using the similarity service.
- */
-export async function indexRuleEmbeddings(
-  options: IndexEmbeddingsOptions
-): Promise<IndexEmbeddingsResult> {
-  const { RuleSimilarityService } = await import("../rule-similarity-service");
-  const service = RuleSimilarityService.createWithWorkspacePath(options.workspacePath);
-
-  const ruleService = new RuleService(options.workspacePath);
-  const rules = await ruleService.listRules({});
-
-  // Apply limit for debugging
-  const slice = options.limit ? rules.slice(0, options.limit) : rules;
-
-  if (slice.length === 0) {
-    return { success: true, indexed: 0, skipped: 0, total: 0 };
-  }
-
-  let indexed = 0;
-  let skipped = 0;
-  const start = Date.now();
-
-  if (!options.json) {
-    log.cli(`Indexing embeddings for ${slice.length} rule(s)...`);
-  }
-
-  for (const rule of slice) {
-    if (!options.json) {
-      log.cli(`- ${rule.id}`);
-    }
-
-    try {
-      const changed = await service.indexRule(rule.id);
-      if (changed) {
-        indexed++;
-      } else {
-        skipped++;
-      }
-    } catch (error) {
-      skipped++;
-      if (options.debug) {
-        log.cliError(`Error indexing rule ${rule.id}: ${getErrorMessage(error)}`);
-      }
-    }
-  }
-
-  const elapsed = Date.now() - start;
-  return { success: true, indexed, skipped, total: slice.length, ms: elapsed };
 }
 
 // ─── Enhanced Search ─────────────────────────────────────────────────────────

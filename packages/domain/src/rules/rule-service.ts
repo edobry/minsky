@@ -26,6 +26,15 @@ import type {
 const matter = grayMatterNamespace.default || grayMatterNamespace;
 
 /**
+ * Parse one rule file. The empty options object turns off gray-matter's cache:
+ * with the cache, a file whose YAML failed to parse once comes back the next
+ * time with empty frontmatter and no error.
+ */
+function parseRuleFile(content: string) {
+  return matter(content, {});
+}
+
+/**
  * Carry `plane` / `tier` / `minimumRung` out of parsed frontmatter (mt#573 SC2).
  *
  * A helper rather than three inline spreads because `getRule` builds a `Rule`
@@ -186,6 +195,7 @@ export class RuleService {
               originalError: getLoggableErrorSummary(error),
               stack: error instanceof Error ? error.stack : undefined,
             });
+            options.onUnreadable?.(join(dirPath, file), getErrorMessage(error));
           }
         }
       } catch (error) {
@@ -196,6 +206,8 @@ export class RuleService {
             originalError: getLoggableErrorSummary(error),
             stack: error instanceof Error ? error.stack : undefined,
           });
+          options.onUnreadable?.(dirPath, getErrorMessage(error));
+          options.onUnreadable?.(dirPath, getErrorMessage(error));
         }
       }
 
@@ -256,6 +268,7 @@ export class RuleService {
               originalError: getLoggableErrorSummary(error),
               stack: error instanceof Error ? error.stack : undefined,
             });
+            options.onUnreadable?.(join(dirPath, file), getErrorMessage(error));
           }
         }
       } catch (error) {
@@ -306,7 +319,7 @@ export class RuleService {
         const content = String(await this.fs.readFile(filePath, "utf-8")) as string;
 
         try {
-          const { data, content: ruleContent } = matter(content);
+          const { data, content: ruleContent } = parseRuleFile(content);
 
           if (options.debug) {
             log.debug("Successfully parsed frontmatter", {
@@ -381,7 +394,7 @@ export class RuleService {
         const content = String(await this.fs.readFile(filePath, "utf-8")) as string;
 
         try {
-          const { data, content: ruleContent } = matter(content);
+          const { data, content: ruleContent } = parseRuleFile(content);
 
           if (options.debug) {
             log.debug("Successfully parsed frontmatter in alternative format", {
