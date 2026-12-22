@@ -197,6 +197,12 @@ let _lastProbeFinishedAtMs: number | null = null;
 let _outstandingProbe: Promise<unknown> | null = null;
 
 /**
+ * Raised by the test reset only (mt#5746). A probe issued before a reset belongs
+ * to the earlier lifetime, and publishes nothing when it settles afterwards.
+ */
+let _probeGeneration = 0;
+
+/**
  * Last-known reachability detail. Read-only; pairs with {@link getDbStatus}.
  */
 export function getDbCheck(): DbCheck {
@@ -455,6 +461,7 @@ export async function refreshDbReachability(
   }
 
   const startedAt = Date.now();
+  const generation = _probeGeneration;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let issued: Promise<unknown>;
   try {
@@ -492,7 +499,7 @@ export async function refreshDbReachability(
     // about WHY the pool stopped answering, which is the open question mt#3092
     // carries. Logged only in the post-deadline case; a pre-deadline rejection
     // is already reported by the catch block, and logging both would double up.
-    if (!raceSettled) return;
+    if (!raceSettled || generation !== _probeGeneration) return;
     // mt#3826: this late error is the ONLY place the driver's real code is
     // visible on a blocked port — our 5s probe deadline fires before
     // postgres-js's 10s connect_timeout, so the race below only ever sees our
@@ -517,10 +524,12 @@ export async function refreshDbReachability(
         );
       }),
     ]);
+    if (generation !== _probeGeneration) return _dbStatus;
     _dbStatus = "ok";
     _dbCheck = { checkedAt: new Date().toISOString(), latencyMs: Date.now() - startedAt };
     noteProbeSuccess();
   } catch (err) {
+    if (generation !== _probeGeneration) return _dbStatus;
     _dbStatus = _instance ? "degraded" : "unreachable";
     _dbCheck = { ..._dbCheck, checkedAt: new Date().toISOString() };
     noteFailure(err);
@@ -535,7 +544,7 @@ export async function refreshDbReachability(
     // This poll DID finish a probe (resolved, rejected, or hit the deadline), so
     // it is the reference point for both `checkedAt` and the healthy-state floor.
     raceSettled = true;
-    _lastProbeFinishedAtMs = Date.now();
+    if (generation === _probeGeneration) _lastProbeFinishedAtMs = Date.now();
   }
   return _dbStatus;
 }
@@ -1218,6 +1227,7 @@ export function __resetSharedPersistenceForTests(): void {
   // left a probe outstanding would otherwise make the next test report degraded.
   _dbCheck = { checkedAt: null, latencyMs: null };
   _outstandingProbe = null;
+  _probeGeneration++;
   _lastProbeFinishedAtMs = null;
   // mt#3638: recycle state is module-level too — a test that triggered a
   // recycle would otherwise leave the next test rate-limited or a bumped epoch.

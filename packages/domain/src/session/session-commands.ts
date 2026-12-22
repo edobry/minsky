@@ -301,7 +301,12 @@ export function isPermissionDeniedPushError(message: string | undefined): boolea
 export async function pushSessionCommitWithFallback(
   tokenProvider: Pick<TokenProvider, "isServiceAccountConfigured" | "getToken"> | undefined,
   pushParams: { repo: string; branch?: string },
-  config: { pushTimeoutMs: number; session?: string; callSignal?: AbortSignal },
+  config: {
+    pushTimeoutMs: number;
+    session?: string;
+    callSignal?: AbortSignal;
+    startPushLimit?: PushWithConfirmationConfig["startPushLimit"];
+  },
   deps: {
     pushFromParamsWithConfirmation: (
       params: {
@@ -324,6 +329,7 @@ export async function pushSessionCommitWithFallback(
     pushTimeoutMs: config.pushTimeoutMs,
     branch: pushParams.branch,
     ...(config.callSignal ? { callSignal: config.callSignal } : {}),
+    ...(config.startPushLimit ? { startPushLimit: config.startPushLimit } : {}),
   };
 
   const pushOutcome = await deps.pushFromParamsWithConfirmation(
@@ -603,6 +609,8 @@ export async function sessionCommit(
     commitTimeoutMs?: number;
     /** mt#3049: internal override for tests — see DEFAULT_PUSH_PHASE_TIMEOUT_MS. */
     pushTimeoutMs?: number;
+    /** mt#5956: internal override for tests — says when `pushTimeoutMs` has passed. */
+    startPushLimit?: PushWithConfirmationConfig["startPushLimit"];
     /** mt#3881: fires when the caller gives up. A running push is stopped, a later one not started. */
     callSignal?: AbortSignal;
     /**
@@ -1047,7 +1055,12 @@ export async function sessionCommit(
       const pushOutcome = await pushSessionCommitWithFallback(
         tokenProvider,
         { repo: workdir, branch: metadata.branch },
-        { pushTimeoutMs, session: params.session, callSignal: params.callSignal },
+        {
+          pushTimeoutMs,
+          session: params.session,
+          callSignal: params.callSignal,
+          startPushLimit: params.startPushLimit,
+        },
         { pushFromParamsWithConfirmation }
       );
 
