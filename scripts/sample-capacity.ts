@@ -5,6 +5,8 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, promises as fs } 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
+import { readMarker } from "../src/commands/ops/conductor-marker";
+import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity/claude-plan";
 import {
   MAX_META_LINE_CHARS,
   type CodexSessionReader,
@@ -49,6 +51,9 @@ const sources = {
   },
   claude: createClaudeConfigReader({ configPath: resolveClaudeJsonPath(), fs: nodeLocalFs }),
   codex: noopReader,
+  // Plan noted by the refresh helper's sign-in check; absent or unsafe reads as unknown.
+  claudePlan: (account: string, observedAt: number) =>
+    claudePlanFor(readMarker(CLAUDE_PLAN_FILE), account, observedAt),
 };
 
 // A directory cursor stays in memory only when a scan needs another tick.

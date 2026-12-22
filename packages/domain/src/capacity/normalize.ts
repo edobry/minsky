@@ -87,7 +87,7 @@ function toObservation(account: AccountRef, reading: RawReading, receivedAt: num
     resetAt,
     receivedAt,
     share,
-    planType: parsePlanType(reading.planType),
+    planType: parsePlanType(reading.planType, account.provider),
   };
 }
 
