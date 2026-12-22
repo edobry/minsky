@@ -87,7 +87,7 @@ const PIPELINE_MAPPINGS: EnforcementMapping[] = [
         type: "git-hook",
         name: "pre-push: change-scoped tests",
         description:
-          "Pre-push hook runs scripts/run-tests-gated.ts: main-suite tests affected by the branch's changes, plus src/mcp when it changed; the whole of both if no merge base resolves or MINSKY_PREPUSH_FULL_SUITE=1. MINSKY_SKIP_PREPUSH_TESTS=1 skips it",
+          "Pre-push hook runs scripts/run-tests-gated.ts: main-suite tests affected by the branch's changes; the whole suite if no merge base resolves or MINSKY_PREPUSH_FULL_SUITE=1. MINSKY_SKIP_PREPUSH_TESTS=1 skips it",
         configPath: ".husky/pre-push",
         portability: "portable",
       },
@@ -95,7 +95,7 @@ const PIPELINE_MAPPINGS: EnforcementMapping[] = [
         type: "ci-check",
         name: "CI: test",
         description:
-          "CI runs the sharded main suite (`bun run test:sharded`) and separate steps for src/mcp, the reviewer service, hooks, Cockpit components and ESLint rules",
+          "CI runs the sharded main suite (`bun run test:sharded`) and separate steps for the reviewer service, hooks, Cockpit components and ESLint rules",
         configPath: ".github/workflows/ci.yml",
         portability: "portable",
       },

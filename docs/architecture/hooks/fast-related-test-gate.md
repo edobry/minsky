@@ -59,14 +59,10 @@ lint-staged) — `bun test` has no native equivalent, so this gate builds one.
      than a smaller one.
    - **A TIMEOUT is reported and does NOT block the commit.** The run
      is deferred to the authoritative pre-push/CI full-suite gate. This is
-     distinct from a truncation: fail-closed exists for the SILENT
-     truncation defect, where completeness is unknowable, whereas a watchdog
-     kill names its budget, elapsed time, and partition. A missing completion
+     distinct from a truncation: fail-closed exists for a run that ends early
+     by itself, with exit 0, so that its completeness is unknowable, whereas a
+     watchdog kill names its budget, elapsed time, and partition. A missing completion
      summary WITHOUT a timeout still fails closed.
-   - Any related test under `src/mcp/**` runs in its own isolated `bun test`
-     process, mirroring `scripts/run-tests-mcp-isolated.ts` — `src/mcp`
-     test files are known to silently truncate when run in combination with
-     other files.
    - **Fail-closed gating REUSES** `evaluateBunTestSummary` from
      `scripts/run-tests-gated.ts` — not a reimplementation. A silently
      truncated related-test run (exit 0, no "Ran N tests across M files"
@@ -156,18 +152,11 @@ env-var-to-config dot-path parser skips it at boot (per the
   **Keep `GRAPH_ONLY_ROOTS` minimal.** Every entry is walked on every invocation,
   including changes with nothing to do with it, and the budget above is the ceiling.
 
-- **`src/mcp/**`exclusion from the reverse-dependency-graph scope** mirrors`scripts/run-tests-main.ts`'s own exclusion (truncation risk). A
-directly-changed `src/mcp/\*.ts` file's sibling test is still found (the
-  sibling heuristic operates on the changed-file path directly, independent
-  of the graph scope) and runs isolated.
-
 ## Cross-references
 
 - `scripts/run-tests-gated.ts` and its `evaluateBunTestSummary` fail-closed
   gate, reused here rather than reimplemented
-- `scripts/run-tests-main.ts` exclusion list and `scripts/run-tests-mcp-isolated.ts`
-  per-file isolation (the `src/mcp` truncation mitigation) — this gate's scope and
-  mcp-isolation split both mirror them
+- `scripts/run-tests-main.ts` — the root and exclusion lists behind this gate's scope
 - The ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var registration)
 - `docs/testing-patterns.md` — broader testing-tier documentation this gate
   is a tier of

@@ -11,12 +11,9 @@
  *      exists) is related. A changed `*.test.ts` file is trivially related to
  *      itself.
  *   2. Reverse-dependency-graph walk — build an import graph over the
- *      SELECTOR's file scope: `GRAPH_ROOTS`, minus EXCLUDE_DIR_PREFIXES
- *      (notably src/mcp, whose tests must run in per-file isolation per
- *      mt#2665; see scripts/run-related-tests.ts for how a directly-changed
- *      src/mcp sibling test is still handled safely). `GRAPH_ROOTS` is
- *      `scripts/run-tests-main.ts`'s `ROOTS` plus the selector-only roots it
- *      does NOT execute — `./.minsky/hooks` today (mt#4521). The two scopes
+ *      SELECTOR's file scope: `GRAPH_ROOTS`, minus EXCLUDE_DIR_PREFIXES.
+ *      `GRAPH_ROOTS` is `scripts/run-tests-main.ts`'s `ROOTS` plus the
+ *      selector-only roots it does NOT execute — `./.minsky/hooks` today (mt#4521). The two scopes
  *      were identical until then; see that constant's doc comment for why
  *      they had to diverge,
  *      then breadth-first-walk the REVERSE edges (importers, not imports)
@@ -965,7 +962,7 @@ export function findRelatedTestFiles(
   }
 
   // 1. Self / sibling-test heuristic -- no graph required. Applies even to
-  //    files under an EXCLUDE_DIR_PREFIXES-excluded dir (e.g. src/mcp) since
+  //    files under an EXCLUDE_DIR_PREFIXES-excluded dir (e.g. services) since
   //    it operates directly on the changed-file path, not the graph scope.
   for (const file of normalizedChanged) {
     if (TEST_SUFFIX_RE.test(file)) {

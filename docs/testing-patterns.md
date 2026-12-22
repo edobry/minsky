@@ -194,17 +194,9 @@ when `process.exit` is called inside that timer. `tests/setup.ts` now does this 
 - The runners fail every run that ends without a complete report, whatever ended it (see
   [A printed summary is not a result](#a-printed-summary-is-not-a-result)).
 
-**`src/mcp` still has its own runner.** `scripts/run-tests-mcp-isolated.ts` runs each file in its
-own process. It was the workaround for this problem, and `scripts/run-tests-main.ts` leaves
-`src/mcp` out for the same reason. Neither is needed for a complete run any more: all `src/mcp`
-files also pass in one process. Not handled yet: moving them into the main run.
-
-Run `bun run test:mcp-isolated` to start one process per file, with up to four
-processes running at once by default (fewer on machines with fewer available
-cores). Use `bun run test:mcp-isolated --serial` to reproduce a failure one
-file at a time. Use `bun run test:mcp-isolated --concurrency=2` to set the
-limit explicitly. The runner accepts integers from 1 through 4. Each file
-has its own timeout and must exit successfully with a test summary in every mode.
+The workaround was a separate runner that gave each `src/mcp` file a process of its own. It is gone:
+these files are part of the main list, like the rest of `src`. To reproduce a failure in one of them,
+run that file alone first, then together with the files before it in the shard's log.
 
 ### Practical takeaway
 
@@ -224,19 +216,16 @@ original incident.
   failed to catch.
 - `forge_ci_run_view_log`'s DEFLATE decode failure (the same tooling gap noted above under
   "Note on tooling") is unrelated to this bug but surfaced via the same CI-log-fetching path.
-- `.github/workflows/ci.yml` — the `Test` step (hardened) and the
-  `Test (src/mcp, isolated per file)` step. Both are in the `test-unit` and `test-suites`
-  jobs, and `build` is the gate that requires every leg to have succeeded.
+- `.github/workflows/ci.yml` — the `Test` step (hardened) of the `test-unit` job. `build` is the
+  gate that requires every leg to have succeeded.
 - The full-suite gate runs in `.husky/pre-push` + CI (`scripts/run-tests-gated.ts`), which
   fails closed on the run's own JUnit report (`evaluateReportedRun`).
 - The fast changed-file-scoped pre-commit gate (`scripts/run-related-tests.ts`) reuses
   `evaluateBunTestSummary` for its own fail-closed gating, per
   `docs/architecture/hooks/fast-related-test-gate.md`.
-- `package.json` — the `"test"` script runs `scripts/run-tests-main.ts`; the
-  `"test:mcp-isolated"` script runs `scripts/run-tests-mcp-isolated.ts`.
+- `package.json` — the `"test"` script runs `scripts/run-tests-main.ts`.
 - `bunfig.toml` — `[test]` defaults (`preload`, `randomize`, `pathIgnorePatterns`) used by
-  bare `bun test`; see the note in the file itself on why `src/mcp` is excluded via the
-  wrapper scripts rather than `pathIgnorePatterns`
+  bare `bun test`
 
 ## Test order is NOT randomized right now (temporary)
 
@@ -347,9 +336,9 @@ runner logs the shard count and per-shard timing on every invocation.
 - **`TEST_SHARD_COUNT`** — overrides the auto-detected shard count (default:
   `os.cpus().length`, capped to the file count). Must be a positive integer.
 - **`TEST_SHARD_TIMEOUT_MS`** — overrides the per-shard timeout (default: 5 minutes,
-  grounded in the ~130s sequential baseline). A shard exceeding this is killed and treated
-  as FAILED; every other still-running shard is aborted too, since the overall run has
-  already failed at that point.
+  grounded in the ~130s sequential baseline). A shard exceeding this is killed, together with
+  the processes its tests started, and treated as FAILED; every other still-running shard is
+  killed too, since the overall run has already failed at that point.
 
 ### How it works (brief)
 
@@ -382,8 +371,7 @@ Some tests start a nested `bun test`, whose own `0 fail` and `Ran 1 test across 
 in the same output as the run that contains them. Text therefore cannot show that the outer
 run finished: when a run stops early with exit 0, a nested summary is the only one left.
 
-`run-tests-main-sharded.ts`, `run-tests-mcp-isolated.ts` and `run-tests-gated.ts` pass each
-`bun test` process a private `--reporter-outfile` path and read the result from there
+`run-tests-main-sharded.ts` and `run-tests-gated.ts` pass each `bun test` process a private `--reporter-outfile` path and read the result from there
 (`evaluateReportedRun` in `scripts/run-tests-gated.ts`). Bun writes that JUnit report after
 its last test file, and a process that stops early leaves none. A run passes only when:
 
@@ -391,7 +379,9 @@ its last test file, and a process that stops early leaves none. A run passes onl
 - the output contains a completion summary whose test, file and failure counts all match the
   report (with a `-t` filter bun prints only the matching tests, so that count may be lower);
 - the process exits 0; and
-- for a shard, the report lists every file the shard was given and no others.
+- the report lists every file the run was given, and for a shard no others. (Bun leaves out a file
+  that it cannot match or that `bunfig.toml` ignores, and still exits 0. A change-scoped gated run
+  has no such list, because bun picks its files.)
 
 The report lists every file bun loaded, including files with no tests or only skipped tests.
 Because each process needs its own report, `test:sharded` refuses `--reporter` and
@@ -422,9 +412,9 @@ Every `bun test` child spawned by the runner chain now runs under a wall-clock b
 expiry the runner sends `SIGTERM`, waits a grace period, then escalates to `SIGKILL`, and the
 run **fails closed** — a timed-out run always exits non-zero and can never be counted as a pass.
 
-Implementation: `scripts/spawn-with-watchdog.ts`. Wired into `run-tests-gated.ts`,
-`run-tests-main.ts`, and `run-tests-mcp-isolated.ts`. `run-tests-main-sharded.ts` already spawns
-with `killSignal: "SIGKILL"` and needs nothing.
+Implementation: `scripts/spawn-with-watchdog.ts`. Wired into `run-tests-gated.ts` and
+`run-tests-main.ts`. `run-tests-main-sharded.ts` has its own limit (`TEST_SHARD_TIMEOUT_MS`) and
+sends `SIGKILL` at once. All of them also end the processes that the tests started.
 
 ### Why it exists
 
@@ -455,7 +445,6 @@ two-stage kill.
 | ----------------------------------------- | ------ | ----------------------- |
 | `run-tests-gated.ts` -> one runner script | 20 min | — (outermost)           |
 | `run-tests-main.ts` -> `bun test`         | 15 min | ~103s                   |
-| `run-tests-mcp-isolated.ts` -> one file   | 5 min  | seconds                 |
 
 Budgets are ordered **outer > inner** deliberately. The inner watchdog must fire first so the
 actual `bun test` leaf is killed by its own runner; if the outer fired first it would kill the

@@ -28,10 +28,6 @@
  *     overruns its budget is reported as a TIMEOUT and deferred to the
  *     pre-push/CI full-suite gate; it does not block the commit, and it is
  *     never rendered as a truncation (a different, silent failure).
- *   - Any related test under `src/mcp/**` runs in its own isolated `bun
- *     test` process, mirroring scripts/run-tests-mcp-isolated.ts -- per
- *     mt#2665, src/mcp test files are known to silently truncate when run
- *     in combination with other files.
  *   - Any related test under `src/cockpit/web/**` runs with the
  *     `tests/dom-setup.ts` preload instead of `tests/setup.ts` -- mirrors
  *     bunfig.toml's `pathIgnorePatterns` exclusion of that directory from
@@ -241,10 +237,9 @@ export async function runBunTest(
  *
  * Space-separated rather than comma-separated (the pass path's form) so the
  * tail can be pasted after a `bun test` invocation directly. Note the gate may
- * PARTITION the set — `src/mcp` files run isolated, `src/cockpit/web` gets the
- * dom-setup preload, `services/*` runs from the service directory — so a single
- * pasted command reproduces the selection, not necessarily every partition's
- * exact flags.
+ * PARTITION the set — `src/cockpit/web` gets the dom-setup preload, `services/*`
+ * runs from the service directory — so a single pasted command reproduces the
+ * selection, not necessarily every partition's exact flags.
  *
  * Rendered through `toBunTestPath`, the same anchoring the runner itself uses
  * (PR #3150 R1). Space-separation alone does NOT make the list pasteable: bun
@@ -293,8 +288,8 @@ export async function runFastRelatedTestGate(
    * Terminal decision for one partition, or null to continue to the next.
    *
    * The TIMEOUT branch is the one deliberate policy change in mt#3765, and it
-   * is deliberately NOT fail-closed. Fail-closed exists for the mt#2632 Bun
-   * defect, where a run truncates SILENTLY and its completeness is unknowable.
+   * is deliberately NOT fail-closed. Fail-closed exists for a run that ends
+   * early SILENTLY, with exit 0, so that its completeness is unknowable.
    * A watchdog kill is not silent: we know the budget, the elapsed time, and
    * which partition stopped. Treating a known, reported timeout as a commit
    * blocker made this gate unpassable for any change whose related set
@@ -373,7 +368,6 @@ export async function runFastRelatedTestGate(
     return terminalFor(result, failLabel);
   };
 
-  const mcpFiles = related.filter((f) => f.startsWith("src/mcp/"));
   const cockpitDomFiles = related.filter((f) => f.startsWith("src/cockpit/web/"));
   // mt#3776: services/<svc>/** tests must NOT go through the root-cwd
   // invocation -- bunfig's pathIgnorePatterns prunes them even when named
@@ -395,7 +389,7 @@ export async function runFastRelatedTestGate(
   }
   const serviceFileSet = new Set(serviceFiles);
   const regularFiles = related.filter(
-    (f) => !f.startsWith("src/mcp/") && !f.startsWith("src/cockpit/web/") && !serviceFileSet.has(f)
+    (f) => !f.startsWith("src/cockpit/web/") && !serviceFileSet.has(f)
   );
 
   if (regularFiles.length > 0) {
@@ -433,15 +427,6 @@ export async function runFastRelatedTestGate(
       "../../tests/setup.ts",
       undefined,
       serviceDir
-    );
-    if (terminal) return terminal;
-  }
-
-  // mt#2665: any related src/mcp test runs isolated, one file per process.
-  for (const file of mcpFiles) {
-    const terminal = await runPartition(
-      [toBunTestPath(file)],
-      `related test '${file}' FAILED (fail-closed, isolated run)`
     );
     if (terminal) return terminal;
   }

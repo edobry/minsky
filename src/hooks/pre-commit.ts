@@ -624,8 +624,8 @@ export class PreCommitHook {
       // ~8300 tests (~4.3 min) on every commit is the documented "slow hook →
       // developers --no-verify it → worse than no hook" anti-pattern; it also
       // never actually worked here (the old 120s execAsync timeout was shorter
-      // than the honest suite, and `bun test` 1.2.21 silently truncated it —
-      // mt#2665). The truncation-safe, fail-closed full-suite gate now lives in
+      // than the honest suite, and a test in src/mcp ended the run early with
+      // exit 0 — mt#5856). The fail-closed full-suite gate now lives in
       // .husky/pre-push (scripts/run-tests-gated.ts, "before you share") + CI
       // (authoritative). See docs/testing-patterns.md + mt#2716.
       //
