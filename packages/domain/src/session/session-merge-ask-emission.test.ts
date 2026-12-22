@@ -11,7 +11,8 @@
  * Uses FakeAskRepository for assertions.
  */
 
-import { describe, it, expect, beforeEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { SessionStatus } from "./types";
 import type { AskRepository, CreateAskInput } from "../ask/repository";
 import { FakeAskRepository } from "../ask/repository";
 
@@ -462,7 +463,7 @@ describe("mergeSessionPr preserves the workspace across a concurrent webhook (mt
     expect(r.webhookResult?.cleanupDecision?.action).toBe("preserved");
     expect(await r.sessionDB.getSession(WS_ID)).not.toBeNull();
     expect(await r.taskService.getTaskStatus(TASK_ID)).toBe("DONE");
-    expect((await r.sessionDB.getSession(WS_ID))?.status).toBe("MERGED");
+    expect((await r.sessionDB.getSession(WS_ID))?.status).toBe(SessionStatus.MERGED);
   });
 
   it("ordinary merge (cleanup authorized) still cleans up via the in-band explicit request", async () => {
