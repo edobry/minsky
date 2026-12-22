@@ -221,7 +221,10 @@ function RequestorCell({
 // pathological label can't reintroduce the overflow.
 // ---------------------------------------------------------------------------
 
-const ACTION_LABEL_MAX_W = "max-w-[22rem]";
+// Narrow lists wrap the whole label: an option cut off with no hover to
+// recover it is not one a phone user can choose between (mt#5659).
+const ACTION_LABEL_CLASSES =
+  "h-auto min-h-6 max-w-full whitespace-normal py-1 text-left [@container_(min-width:56rem)]:h-6 [@container_(min-width:56rem)]:max-w-[22rem] [@container_(min-width:56rem)]:whitespace-nowrap [@container_(min-width:56rem)]:py-0";
 
 function InlineActionBar({
   ask,
@@ -249,7 +252,7 @@ function InlineActionBar({
               key={a.label}
               size="sm"
               variant={a.optionLetter === "A" ? "default" : "outline"}
-              className={cn("h-6 min-w-0 px-2 text-xs", ACTION_LABEL_MAX_W)}
+              className={cn("min-w-0 px-2 text-xs", ACTION_LABEL_CLASSES)}
               pending={acting?.optionLetter === (a.optionLetter ?? "A")}
               disabled={pending}
               title={optionTitle(ask, a)}
@@ -257,7 +260,9 @@ function InlineActionBar({
                 actions.resolveMutation.mutate({ ask, optionLetter: a.optionLetter ?? "A" })
               }
             >
-              <span className="truncate">{stripOptionLetterPrefix(a.label)}</span>
+              <span className="min-w-0 [overflow-wrap:anywhere] [@container_(min-width:56rem)]:truncate">
+                {stripOptionLetterPrefix(a.label)}
+              </span>
             </PendingButton>
           ) : (
             <PendingButton
@@ -409,102 +414,121 @@ function AskRow({
         pending && "opacity-50 pointer-events-none"
       )}
     >
-      <div className="flex items-center gap-2 px-3 py-2">
+      {/* Narrow lists (mt#5659): the title takes its own wrapping line and
+          everything else sits below it. Wide lists keep one line. The switch
+          is on the LIST's width, not the viewport's, because the side rail
+          takes its room from the list. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 [@container_(min-width:56rem)]:flex-nowrap">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
-          aria-label={expanded ? "Collapse question" : "Expand question"}
-          className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+          aria-label={`${expanded ? "Collapse" : "Expand"} question: ${ask.title}`}
+          className="grid min-w-0 basis-full grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1 overflow-hidden rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@container_(min-width:56rem)]:flex [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:basis-0 [@container_(min-width:56rem)]:items-center"
         >
           {expanded ? (
-            <ChevronDown aria-hidden className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+            <ChevronDown
+              aria-hidden
+              className="col-start-1 row-start-1 mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-muted-foreground [@container_(min-width:56rem)]:mt-0"
+            />
           ) : (
-            <ChevronRight aria-hidden className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+            <ChevronRight
+              aria-hidden
+              className="col-start-1 row-start-1 mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-muted-foreground [@container_(min-width:56rem)]:mt-0"
+            />
           )}
-          {!inGroup && (
-            <span
-              className={`text-xs px-1.5 py-0.5 rounded-full font-medium flex-shrink-0 ${ks.badge}`}
-            >
-              {ks.priority}
-            </span>
-          )}
-          {/* ask#N short id (mt#2965) — absent for legacy pre-backfill asks. */}
-          {ask.shortId && (
-            <span className="font-mono text-xs text-muted-foreground flex-shrink-0">
-              {ask.shortId}
-            </span>
-          )}
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+          <span className="col-start-2 row-start-2 flex items-center gap-2 empty:hidden [@container_(min-width:56rem)]:contents">
+            {!inGroup && (
+              <span
+                className={`text-xs px-1.5 py-0.5 rounded-full font-medium flex-shrink-0 ${ks.badge}`}
+              >
+                {ks.priority}
+              </span>
+            )}
+            {/* ask#N short id (mt#2965) — absent for legacy pre-backfill asks. */}
+            {ask.shortId && (
+              <span className="font-mono text-xs text-muted-foreground flex-shrink-0">
+                {ask.shortId}
+              </span>
+            )}
+          </span>
+          <span className="col-start-2 row-start-1 min-w-0 text-sm font-medium text-foreground [overflow-wrap:anywhere] [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:truncate">
             {ask.title}
           </span>
         </button>
 
-        {/* Project identity (mt#4773) — all-projects view only. */}
-        {projectLabel && <ProjectBadge label={projectLabel} className="flex-shrink-0" />}
+        {/* Line two on a narrow list; part of the single line on a wide one. */}
+        <div className="flex min-w-0 basis-full flex-wrap items-center gap-2 pl-[1.375rem] [@container_(min-width:56rem)]:contents">
+          {/* Project identity (mt#4773) — all-projects view only. */}
+          {projectLabel && <ProjectBadge label={projectLabel} className="flex-shrink-0" />}
 
-        <RequestorCell requestor={ask.requestor} parentTaskId={ask.parentTaskId ?? null} />
+          <RequestorCell requestor={ask.requestor} parentTaskId={ask.parentTaskId ?? null} />
 
-        {/* Per-row standing marker (mt#2917): de-emphasized to a plain dot +
+          {/* Per-row standing marker (mt#2917): de-emphasized to a plain dot +
             label rather than a filled pill — a queue can carry a dozen
             standing rows at once, and a repeated loud chip on every one of
             them drowns the exceptional signal. The queue-level "N standing"
             chip (header, GroupCard) stays a filled pill — that's the ONE
             aggregate worth calling out loudly. */}
-        {standing && (
-          <span
-            className="flex flex-shrink-0 items-center gap-1 text-xs text-warn-amber tabular-nums"
-            title={`Open since ${ask.createdAt} — standing (>24h)`}
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-warn-amber" aria-hidden />
-            standing
-          </span>
-        )}
-        {deadlineStr && (
-          <span
-            className={`text-xs flex-shrink-0 tabular-nums ${
-              isOverdue ? "text-destructive font-medium" : "text-muted-foreground"
-            }`}
-          >
-            {deadlineStr}
-          </span>
-        )}
-        {/* Which terminal state, named (mt#4092). `closed` is the ordinary
+          {standing && (
+            <span
+              className="flex flex-shrink-0 items-center gap-1 text-xs text-warn-amber tabular-nums"
+              title={`Open since ${ask.createdAt} — standing (>24h)`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-warn-amber" aria-hidden />
+              standing
+            </span>
+          )}
+          {deadlineStr && (
+            <span
+              className={`text-xs flex-shrink-0 tabular-nums ${
+                isOverdue ? "text-destructive font-medium" : "text-muted-foreground"
+              }`}
+            >
+              {deadlineStr}
+            </span>
+          )}
+          {/* Which terminal state, named (mt#4092). `closed` is the ordinary
             answered case and reads as noise on every row, so it stays implicit;
             `cancelled` and `expired` mean the ask went away WITHOUT the
             operator answering it, which is exactly what someone hunting for a
             lost decision needs to see. */}
-        {resolved && ask.state !== "closed" && (
-          <span className="flex-shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-            {ask.state}
-          </span>
-        )}
-        {resolved && ask.response?.responder && (
-          <span
-            className="hidden flex-shrink-0 max-w-[140px] truncate text-xs italic text-muted-foreground sm:block"
-            title={`Concluded by ${ask.response.responder}`}
-          >
-            {ask.response.responder}
-          </span>
-        )}
-        <span
-          className="w-14 flex-shrink-0 text-right text-xs tabular-nums text-muted-foreground"
-          title={resolved ? `Concluded ${concludedAt}` : `Opened ${ask.createdAt}`}
-        >
-          {formatRelative(resolved ? concludedAt : ask.createdAt)}
-        </span>
+          {resolved && ask.state !== "closed" && (
+            <span className="flex-shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+              {ask.state}
+            </span>
+          )}
+          {resolved && ask.response?.responder && (
+            <span
+              className="hidden flex-shrink-0 max-w-[140px] truncate text-xs italic text-muted-foreground sm:block"
+              title={`Concluded by ${ask.response.responder}`}
+            >
+              {ask.response.responder}
+            </span>
+          )}
+          {/* Age and the open button travel together, so the button cannot
+            wrap onto a line by itself. */}
+          <div className="ml-auto flex items-center gap-2 [@container_(min-width:56rem)]:contents">
+            <span
+              className="w-14 flex-shrink-0 text-right text-xs tabular-nums text-muted-foreground"
+              title={resolved ? `Concluded ${concludedAt}` : `Opened ${ask.createdAt}`}
+            >
+              {formatRelative(resolved ? concludedAt : ask.createdAt)}
+            </span>
 
-        {/* Navigation, not a decision — anchored at the row's right edge so
+            {/* Navigation, not a decision — anchored at the row's right edge so
             full detail is reachable from a fixed position on every row. */}
-        <button
-          type="button"
-          aria-label={`Open ask ${ask.shortId ?? ask.id}`}
-          title="Full detail (context, escalate)"
-          onClick={() => navigate(`/ask/${encodeURIComponent(ask.id)}`)}
-          className="flex-shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <ExternalLink aria-hidden className="h-3.5 w-3.5" />
-        </button>
+            <button
+              type="button"
+              aria-label={`Open ask ${ask.shortId ?? ask.id}`}
+              title="Full detail (context, escalate)"
+              onClick={() => navigate(`/ask/${encodeURIComponent(ask.id)}`)}
+              className="flex-shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ExternalLink aria-hidden className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Consequence + actions share one band, consequence FIRST: what the
@@ -736,7 +760,7 @@ export function AsksPage() {
           {standingTotal > 0 && (
             <span
               className={cn(
-                "ml-2 rounded px-1.5 py-0.5 text-xs tabular-nums",
+                "ml-2 inline-block whitespace-nowrap rounded px-1.5 py-0.5 text-xs tabular-nums",
                 overBudget ? "bg-warn-amber/40 text-foreground" : "bg-muted text-muted-foreground"
               )}
               title={`Asks open >24h. Standing budget: ${STANDING_ASK_BUDGET} (ISA-18.2 standing-alarm ceiling) — above it the QUEUE is unhealthy, independent of any single ask.`}
@@ -856,7 +880,7 @@ export function AsksPage() {
              exist so N look-alike approvals become one decision; there is no
              decision left to make here, and grouping a record only hides rows
              behind a header. */
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 [container-type:inline-size]">
             {filteredAsks.map((ask) => (
               <AskRow key={ask.id} ask={ask} actions={actions} inGroup={false} resolved />
             ))}
@@ -872,7 +896,7 @@ export function AsksPage() {
           </p>
         </div>
       ) : (
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 [container-type:inline-size]">
           {groups.map((group) => (
             <GroupCard key={group.key} group={group} actions={actions} />
           ))}

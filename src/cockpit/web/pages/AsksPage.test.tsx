@@ -30,7 +30,7 @@ const originalFetch = global.fetch;
  * EARLIER in the DOM — so the broad selector silently matches a filter
  * control instead of the row under test.
  */
-const ROW_EXPAND_SELECTOR = 'button[aria-label="Expand question"]';
+const ROW_EXPAND_SELECTOR = 'button[aria-label^="Expand question"]';
 
 afterEach(() => {
   cleanup();
@@ -339,17 +339,22 @@ describe("AsksPage row layout — long option labels stay in-bounds (mt#3246)", 
     expect(titleLine?.contains(bar)).toBe(false);
   });
 
-  test("a long option label is width-capped and truncates, with the full text on hover", async () => {
+  test("a long option label wraps on a narrow list and is capped on a wide one", async () => {
     const label = LONG_OPTION_LABELS[1] as string;
     renderAsksPage([askWithLongOptions()]);
     const optionButton = await waitFor(() => screen.getByRole("button", { name: label }));
 
-    expect(optionButton.className).toContain("max-w-[22rem]");
-    expect(optionButton.querySelector(".truncate")?.textContent).toBe(label);
+    // Narrow: the whole label wraps, since there is no hover to recover a cut one.
+    const classes = optionButton.className.split(" ");
+    expect(classes).toContain("whitespace-normal");
+    expect(optionButton.querySelector("span.truncate")).toBeNull();
+    // Wide: capped and truncated, as before.
+    expect(classes).toContain("[@container_(min-width:56rem)]:max-w-[22rem]");
+    expect(optionButton.textContent).toBe(label);
     expect(optionButton.getAttribute("title")).toBe(`${label} — description for option B`);
   });
 
-  test("the title truncates inside an overflow-clipped button so it cannot paint over the metadata cells", async () => {
+  test("the title wraps on a narrow list and truncates inside a clipped button on a wide one", async () => {
     const ask = askWithLongOptions();
     const { container } = renderAsksPage([ask]);
     const titleButton = await waitFor(() => {
@@ -363,7 +368,9 @@ describe("AsksPage row layout — long option labels stay in-bounds (mt#3246)", 
     const title = [...titleButton.querySelectorAll("span")].find(
       (s) => s.textContent === ask.title
     );
-    expect(title?.className).toContain("truncate");
+    const classes = title?.className.split(" ") ?? [];
+    expect(classes).not.toContain("truncate");
+    expect(classes).toContain("[@container_(min-width:56rem)]:truncate");
   });
 
   test("the consequence line declares wanted width so the actions wrap beneath it", async () => {
@@ -638,7 +645,7 @@ describe("AsksPage expanded row renders the question as Markdown (mt#3639)", () 
     );
 
     await waitFor(() =>
-      expect(screen.getAllByRole("button", { name: "Expand question" }).length).toBe(3)
+      expect(screen.getAllByRole("button", { name: /^Expand question:/ }).length).toBe(3)
     );
     expect(urls.some((u) => u.startsWith("/api/tasks/ids"))).toBe(false);
   });
@@ -773,5 +780,71 @@ describe("AsksPage rows label their project once the list actually loads (mt#484
     // empty.
     await waitFor(() => expect(screen.getByText("Minsky")).toBeDefined());
     expect(screen.getByText(PEEZOMBIE_PROJECT.slug)).toBeDefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Narrow lists (mt#5659)
+//
+// Widths are measured in a real browser by
+// scripts/measure-cockpit-narrow-titles.ts. What is assertable here is which
+// question each control belongs to and the order the row is read in.
+// ---------------------------------------------------------------------------
+
+describe("AsksPage rows on narrow lists (mt#5659)", () => {
+  const twoAsks = (): AskItem[] => [
+    askWithLongOptions(),
+    {
+      ...askWithLongOptions(),
+      id: "1f0a5cfe-0000-4000-8000-000000000002",
+      shortId: "ask#3347",
+      parentTaskId: "mt#2506",
+      title: "Which region should the nightly export run in?",
+    },
+  ];
+
+  test("each expand control is named by its own question and toggles only that row", async () => {
+    const asks = twoAsks();
+    const { container } = renderAsksPage(asks);
+    for (const ask of asks) {
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: `Expand question: ${ask.title}` })).toBeDefined()
+      );
+    }
+
+    const second = screen.getByRole("button", {
+      name: `Expand question: ${asks[1]?.title as string}`,
+    });
+    second.focus();
+    expect(document.activeElement).toBe(second);
+    fireEvent.click(second);
+
+    expect(second.getAttribute("aria-expanded")).toBe("true");
+    expect(second.getAttribute("aria-label")).toBe(`Collapse question: ${asks[1]?.title}`);
+    expect(container.querySelectorAll('button[aria-expanded="true"]').length).toBe(1);
+  });
+
+  test("the question title comes before every answer button, and reading it sends nothing", async () => {
+    const ask = askWithLongOptions();
+    renderAsksPage([ask]);
+    const methods: string[] = [];
+    const inner = global.fetch;
+    global.fetch = ((url: string, init?: RequestInit) => {
+      methods.push(init?.method ?? "GET");
+      return inner(url, init);
+    }) as unknown as typeof fetch;
+    const expand = await waitFor(() =>
+      screen.getByRole("button", { name: `Expand question: ${ask.title}` })
+    );
+
+    for (const name of [...LONG_OPTION_LABELS, "Defer"]) {
+      const answer = screen.getByRole("button", { name });
+      expect(expand.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    }
+
+    fireEvent.click(expand);
+    fireEvent.click(screen.getByRole("button", { name: "Open ask ask#3346" }));
+
+    expect(methods.filter((m) => m !== "GET")).toEqual([]);
   });
 });
