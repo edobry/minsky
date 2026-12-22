@@ -210,12 +210,20 @@ export function resolveTargetTaskId(toolName: string, toolInput: Record<string, 
 
 // Match only direct, literal reads. Strings in messages, computed scripts and unrelated
 // commands are not evidence. The first result after the runtime header belongs to this read.
+// The WHOLE script must be the read: only an optional terminal semicolon and whitespace may
+// follow, and the id's opening and closing quote must be the same character (group 2 is the id).
 const DIRECT_READ =
-  /^\s*text\(\s*\(\s*await\s+tools\.mcp__minsky__tasks_spec_get\(\s*\{\s*taskId\s*:\s*["']((?:mt|md)#\d+)["']\s*\}\s*\)\s*\)\.content\[0\]\.text\s*\)\s*(?:;|$)/;
+  /^\s*text\(\s*\(\s*await\s+tools\.mcp__minsky__tasks_spec_get\(\s*\{\s*taskId\s*:\s*(["'])((?:mt|md)#\d+)\1\s*\}\s*\)\s*\)\.content\[0\]\.text\s*\)\s*;?\s*$/;
 const CLI_READ =
   /^\s*text\(\s*await\s+tools\.exec_command\(\s*\{\s*cmd\s*:\s*"minsky tasks spec get '((?:mt|md)#\d+)' --json"\s*\}\s*\)\s*\)\s*;?\s*$/;
 
-function codexSpecRead(lines: TranscriptLine[], target: string): boolean {
+/**
+ * Validated Codex spec reads in a transcript: each a literal, standalone read whose paired output
+ * is a complete, successful result. `id` is normalised; `content` is the spec body the read
+ * returned, so both advisory legs (unread, falsified banner) judge the same evidence.
+ */
+export function codexSpecReads(lines: TranscriptLine[]): Array<{ id: string; content: string }> {
+  const reads: Array<{ id: string; content: string }> = [];
   const pending = new Map<string, { id: string; cli: boolean }>();
   for (const line of lines) {
     if (line.type !== "response_item") continue;
@@ -229,8 +237,8 @@ function codexSpecRead(lines: TranscriptLine[], target: string): boolean {
       )
         continue;
       const direct = DIRECT_READ.exec(payload.input);
-      const id = (direct ?? CLI_READ.exec(payload.input))?.[1];
-      if (id && normalizeTaskId(id) === target) pending.set(payload.call_id, { id, cli: !direct });
+      const id = direct ? direct[2] : CLI_READ.exec(payload.input)?.[1];
+      if (id) pending.set(payload.call_id, { id, cli: !direct });
       continue;
     }
     if (payload.type !== "custom_tool_call_output") continue;
@@ -257,12 +265,16 @@ function codexSpecRead(lines: TranscriptLine[], target: string): boolean {
         typeof spec.content === "string" &&
         spec.content.trim()
       )
-        return true;
+        reads.push({ id: normalizeTaskId(read.id), content: spec.content });
     } catch {
       // intentional-swallow: malformed or truncated output cannot prove a read.
     }
   }
-  return false;
+  return reads;
+}
+
+function codexSpecRead(lines: TranscriptLine[], target: string): boolean {
+  return codexSpecReads(lines).some((read) => read.id === target);
 }
 
 /**
@@ -814,6 +826,16 @@ export function falsifiedAskTaskIds(
   for (const candidate of resolveTranscriptCandidates(transcriptPath, agentId)) {
     if (pending.size === 0) break;
     const lines = parseTranscript(candidate);
+    // The Codex surface: same validated reads `specWasSurfaced` credits, so the two advisory
+    // legs cannot disagree about whether the spec was read.
+    for (const read of codexSpecReads(lines)) {
+      const raw = pending.get(read.id);
+      if (raw === undefined) continue;
+      if (specCarriesFalsifiedBanner(read.content)) {
+        flagged.push(raw);
+        pending.delete(read.id);
+      }
+    }
     for (const call of findToolCallsWithResults(lines)) {
       if (pending.size === 0) break;
       // A call with no correlated result carries no body to read. NOT the same

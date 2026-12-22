@@ -1677,4 +1677,42 @@ describe("Codex spec evidence", () => {
     expect(specWasSurfaced([cli, output({ exit_code: 0, output: body })], target)).toBe(true);
     expect(specWasSurfaced([cli, output({ exit_code: 1, output: body })], target)).toBe(false);
   });
+
+  test("the whole script must be the literal read: extra statements, mismatched quotes", () => {
+    const response = output(result);
+    const read =
+      'text((await tools.mcp__minsky__tasks_spec_get({taskId:"mt#2515"})).content[0].text)';
+    // Accepted: optional terminal semicolon and trailing whitespace, either quote style.
+    for (const accepted of [read, `${read};`, `${read};  \n`, read.replace(/"/g, "'")]) {
+      expect(specWasSurfaced([item({ ...call.payload, input: accepted }), response], target)).toBe(
+        true
+      );
+    }
+    // Rejected: the paired output cannot say which statement produced the JSON.
+    for (const rejected of [
+      `${read}; await tools.exec_command({cmd:"true"});`,
+      `${read}; text("x")`,
+      `await tools.exec_command({cmd:"true"}); ${read};`,
+      read.replace('"mt#2515"', `"mt#2515'`),
+    ]) {
+      expect(specWasSurfaced([item({ ...call.payload, input: rejected }), response], target)).toBe(
+        false
+      );
+    }
+  });
+
+  test("falsified-banner advisory consumes the same Codex evidence as the unread advisory", () => {
+    const banner = { ...result, content: `${BANNER_LINE}\n## Summary\n\nThe killed pilot.\n` };
+    const flagged = buildTranscriptTree([call, output(banner)], {});
+    expect(falsifiedAskTaskIds(flagged, undefined, [taskId])).toEqual([taskId]);
+    expect(unreadAskTaskIds(flagged, undefined, [taskId])).toEqual([]);
+
+    const clean = buildTranscriptTree([call, output(result)], {});
+    expect(falsifiedAskTaskIds(clean, undefined, [taskId])).toEqual([]);
+
+    // Incomplete evidence (failed result) yields neither a credit nor a banner finding.
+    const failed = buildTranscriptTree([call, output({ ...banner, success: false })], {});
+    expect(falsifiedAskTaskIds(failed, undefined, [taskId])).toEqual([]);
+    expect(unreadAskTaskIds(failed, undefined, [taskId])).toEqual([taskId]);
+  });
 });
