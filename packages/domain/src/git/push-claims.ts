@@ -7,10 +7,12 @@
  * second push is told who holds it.
  *
  * The marker counts only while its owner or its push still runs. The owner removes it. An owner
- * that was killed leaves it behind, and then:
+ * that ended first leaves it behind. The local MCP server does that whenever it restarts for new
+ * source. Then:
  *
- * - its push may still be running, and the marker keeps naming it until it ends;
- * - otherwise the next push removes the marker and takes the branch.
+ * - its push goes on, and can land. The marker keeps naming it until it ends;
+ * - nobody enforces its limit any more, so the next push stops one that is past it;
+ * - when nothing runs any more, the next push replaces the marker.
  *
  * Reading and replacing the marker happens under the repo's short file lock, so of two pushes that
  * start at the same instant, or that find the same left-over marker, one gets the branch.
@@ -27,6 +29,7 @@ import {
   readProcesses,
   selectCommandProcesses,
   sendSignal,
+  stopCommand,
   type ProcessRow,
   type StartedCommand,
 } from "@minsky/shared/process-tree";
@@ -49,6 +52,8 @@ export interface RunningPush {
   /** The commit it pushes. */
   commit: string;
   startedAt: string;
+  /** When it is stopped for having run too long. */
+  limitAt: string;
   /** The process that started it, or `null` when that one no longer looks after it. */
   ownerPid: number | null;
   /** The push itself; missing while it is still being prepared. */
@@ -77,6 +82,8 @@ export interface PushClaimRequest {
   remote: string;
   branch: string;
   commit: string;
+  /** How long the push may run. */
+  limitMs: number;
 }
 
 export type ClaimPush = (request: PushClaimRequest) => Promise<PushClaimResult>;
@@ -86,6 +93,8 @@ export interface PushClaimDeps {
   readProcesses: () => ProcessRow[] | null;
   /** Signal 0, which only asks whether the process, or with a negative id the group, exists. */
   exists: (id: number) => boolean;
+  /** Returns the pids that could not be stopped. */
+  stopCommand: (command: StartedCommand) => Promise<number[]>;
   pid: number;
   now: () => number;
 }
@@ -93,27 +102,31 @@ export interface PushClaimDeps {
 /** Tokens of the claims this process holds. Its own pid in a marker proves nothing else. */
 const ownTokens = new Set<string>();
 
-/** Whether the marker still stands for a running push. */
-export function isPushRunning(
+/**
+ * What the marker stands for: a push that somebody looks after, one that goes on by itself, or none.
+ */
+export function readPushStatus(
   marker: PushMarker,
   deps: Pick<PushClaimDeps, "readProcesses" | "exists" | "pid">,
   heldHere: (token: string) => boolean
-): boolean {
+): "owned" | "alone" | "ended" {
   const { ownerPid, command, startedAt } = marker;
-  if (ownerPid === deps.pid && heldHere(marker.token)) return true;
+  if (ownerPid === deps.pid && heldHere(marker.token)) return "owned";
 
   const ownerExists = ownerPid !== null && ownerPid !== deps.pid && deps.exists(ownerPid);
   const commandExists =
     command !== undefined && deps.exists(command.ownGroup ? -command.pid : command.pid);
-  if (!ownerExists && !commandExists) return false;
+  if (!ownerExists && !commandExists) return "ended";
 
   // An id in use may belong to a later program. Without a list, believe the marker: a push that is
   // refused once too often is repeated, one that runs twice costs everybody minutes.
   const rows = deps.readProcesses();
-  if (rows === null) return true;
+  if (rows === null) return "owned";
   const owner = ownerExists ? rows.find((row) => row.pid === ownerPid) : undefined;
-  if (owner && owner.startedAtMs <= Date.parse(startedAt) + START_TOLERANCE_MS) return true;
-  return command !== undefined && selectCommandProcesses(rows, command).length > 0;
+  if (owner && owner.startedAtMs <= Date.parse(startedAt) + START_TOLERANCE_MS) return "owned";
+  return command !== undefined && selectCommandProcesses(rows, command).length > 0
+    ? "alone"
+    : "ended";
 }
 
 function readMarker(path: string): PushMarker | null {
@@ -191,7 +204,7 @@ export async function claimPush(
   request: PushClaimRequest,
   deps: PushClaimDeps
 ): Promise<PushClaimResult> {
-  const { workdir, remote, branch, commit } = request;
+  const { workdir, remote, branch, commit, limitMs } = request;
   try {
     const { stdout } = await deps.execAsync(
       `git -C ${safeShellQuote(workdir)} rev-parse --path-format=absolute --git-common-dir`
@@ -203,28 +216,35 @@ export async function claimPush(
     const path = join(directory, `${name}.json`);
     mkdirSync(directory, { recursive: true });
 
-    return await underLock(
-      path,
-      (): PushClaimResult => {
-        const held = readMarker(path);
-        if (held && isPushRunning(held, deps, (token) => ownTokens.has(token))) {
-          const { token: _token, ...running } = held;
-          return { claimed: false, running };
-        }
-        const marker: PushMarker = {
-          branch,
-          remote,
-          commit,
-          startedAt: new Date(deps.now()).toISOString(),
-          ownerPid: deps.pid,
-          token: randomUUID(),
-        };
-        writeMarker(path, marker);
-        ownTokens.add(marker.token);
-        return { claimed: true, claim: makeClaim(path, marker) };
-      },
-      deps.now
-    );
+    const take = (): PushClaimResult => {
+      const held = readMarker(path);
+      const status = held ? readPushStatus(held, deps, (token) => ownTokens.has(token)) : "ended";
+      if (held && status !== "ended") {
+        const { token: _token, ...running } = held;
+        const ownerPid = status === "owned" ? running.ownerPid : null;
+        return { claimed: false, running: { ...running, ownerPid } };
+      }
+      const marker: PushMarker = {
+        branch,
+        remote,
+        commit,
+        startedAt: new Date(deps.now()).toISOString(),
+        limitAt: new Date(deps.now() + limitMs).toISOString(),
+        ownerPid: deps.pid,
+        token: randomUUID(),
+      };
+      writeMarker(path, marker);
+      ownTokens.add(marker.token);
+      return { claimed: true, claim: makeClaim(path, marker) };
+    };
+
+    const first = await underLock(path, take, deps.now);
+    if (first.claimed || first.running.ownerPid !== null || first.running.command === undefined) {
+      return first;
+    }
+    if (deps.now() <= Date.parse(first.running.limitAt)) return first;
+    await deps.stopCommand(first.running.command);
+    return await underLock(path, take, deps.now);
   } catch (error) {
     log.warn(
       "[git.push] pushing without a claim on the branch; a second push would not be noticed",
@@ -245,6 +265,7 @@ export function createPushClaimer(execAsync: PushClaimDeps["execAsync"]): ClaimP
       execAsync,
       readProcesses: () => readProcesses(),
       exists: (id) => sendSignal(id, 0),
+      stopCommand: (command) => stopCommand(command),
       pid: process.pid,
       now: Date.now,
     });

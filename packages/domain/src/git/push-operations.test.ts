@@ -932,6 +932,7 @@ describe("pushWithConfirmation", () => {
       remote: "origin",
       commit,
       startedAt: "2026-12-22T12:00:00.000Z",
+      limitAt: "2026-12-22T12:10:00.000Z",
       ownerPid: 77,
       command: STARTED,
     };

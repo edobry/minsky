@@ -643,7 +643,9 @@ export function describeRunningPush(running: RunningPush, ownCommit: string): st
   const { branch, commit, startedAt, ownerPid, command } = running;
   const processes = [
     ...(command ? [`process ${command.pid}`] : []),
-    ...(ownerPid === null ? [] : [`started by process ${ownerPid}`]),
+    ownerPid === null
+      ? "whose starter has ended, so it finishes by itself"
+      : `started by process ${ownerPid}`,
   ].join(", ");
   const next =
     commit === ownCommit
@@ -651,7 +653,7 @@ export function describeRunningPush(running: RunningPush, ownCommit: string): st
       : `Your commit ${shortSha(ownCommit)} is not part of it. Wait until it has ended, then push again.`;
   return (
     `Not started: a push of ${branch} is already running (commit ${shortSha(commit)}, ` +
-    `since ${startedAt}${processes ? `, ${processes}` : ""}). ${next}`
+    `since ${startedAt}, ${processes}). ${next}`
   );
 }
 
@@ -693,7 +695,8 @@ export async function pushWithConfirmation(
   if (target) {
     const { branch, expectedSha: commit } = target;
     const remote = options.remote ?? "origin";
-    const claimed = await deps.claimPush({ workdir, remote, branch, commit });
+    const limitMs = pushTimeoutMs;
+    const claimed = await deps.claimPush({ workdir, remote, branch, commit, limitMs });
     if (!claimed.claimed) {
       return {
         workdir,

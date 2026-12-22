@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ProcessRow, StartedCommand } from "@minsky/shared/process-tree";
-import { claimPush, isPushRunning } from "./push-claims";
+import { claimPush, readPushStatus } from "./push-claims";
 
 const OWN_PID = 10;
 const OWNER_PID = 500;
@@ -23,59 +23,61 @@ const marker = (overrides: Record<string, unknown> = {}) => ({
   remote: "origin",
   commit: "abc",
   startedAt: STARTED_AT,
+  limitAt: STARTED_AT,
   ownerPid: OWNER_PID,
   command: COMMAND,
   token: "t",
   ...overrides,
 });
 
-/** Whether the marker counts while exactly `rows` are running. */
-function isRunning(
+/** What the marker stands for while exactly `rows` are running. */
+function statusWith(
   rows: ProcessRow[],
   overrides: Record<string, unknown> = {},
   { held = false, listable = true } = {}
-): boolean {
+): string {
   const deps = {
     pid: OWN_PID,
     readProcesses: () => (listable ? rows : null),
     exists: (id: number) => rows.some((entry) => (id < 0 ? entry.pgid === -id : entry.pid === id)),
   };
-  return isPushRunning(marker(overrides), deps, () => held);
+  return readPushStatus(marker(overrides), deps, () => held);
 }
 
-describe("whether a marker stands for a running push", () => {
-  test("while its owner runs, also before the push has a process", () => {
-    expect(isRunning([OWNER, PUSH])).toBe(true);
-    expect(isRunning([OWNER], { command: undefined })).toBe(true);
+describe("what a marker stands for", () => {
+  test("an owned push while its owner runs, also before the push has a process", () => {
+    expect(statusWith([OWNER, PUSH])).toBe("owned");
+    expect(statusWith([OWNER], { command: undefined })).toBe("owned");
   });
 
-  test("while its push runs, after the owner was killed", () => {
-    expect(isRunning([PUSH])).toBe(true);
+  test("a push on its own while only that runs", () => {
+    expect(statusWith([PUSH])).toBe("alone");
     // Its first process has ended, one that it started has not.
-    expect(isRunning([row(601, COMMAND.startedAtMs + 5_000, COMMAND.pid)])).toBe(true);
-    expect(isRunning([PUSH], { ownerPid: null })).toBe(true);
+    expect(statusWith([row(601, COMMAND.startedAtMs + 5_000, COMMAND.pid)])).toBe("alone");
+    expect(statusWith([PUSH], { ownerPid: null })).toBe("alone");
+    expect(statusWith([row(OWNER_PID, STARTED_AT_MS + 10 * MINUTE), PUSH])).toBe("alone");
   });
 
-  test("not when both are gone", () => {
-    expect(isRunning([])).toBe(false);
-    expect(isRunning([], { ownerPid: null, command: undefined })).toBe(false);
+  test("nothing when both are gone", () => {
+    expect(statusWith([])).toBe("ended");
+    expect(statusWith([], { ownerPid: null, command: undefined })).toBe("ended");
   });
 
-  test("not when their ids belong to later programs", () => {
+  test("nothing when their ids belong to later programs", () => {
     const later = STARTED_AT_MS + 10 * MINUTE;
-    expect(isRunning([row(OWNER_PID, later), row(COMMAND.pid, later)])).toBe(false);
+    expect(statusWith([row(OWNER_PID, later), row(COMMAND.pid, later)])).toBe("ended");
   });
 
-  test("for this process, only while it holds the claim", () => {
+  test("for this process, an owned push only while it holds the claim", () => {
     const own = [row(OWN_PID, STARTED_AT_MS - MINUTE)];
     const overrides = { ownerPid: OWN_PID, command: undefined };
-    expect(isRunning(own, overrides, { held: true })).toBe(true);
-    expect(isRunning(own, overrides, { held: false })).toBe(false);
+    expect(statusWith(own, overrides, { held: true })).toBe("owned");
+    expect(statusWith(own, overrides, { held: false })).toBe("ended");
   });
 
-  test("when processes cannot be listed but the ids are in use", () => {
-    expect(isRunning([OWNER], {}, { listable: false })).toBe(true);
-    expect(isRunning([], {}, { listable: false })).toBe(false);
+  test("an owned push when the ids are in use but processes cannot be listed", () => {
+    expect(statusWith([OWNER], {}, { listable: false })).toBe("owned");
+    expect(statusWith([], {}, { listable: false })).toBe("ended");
   });
 });
 
@@ -83,7 +85,13 @@ describe("a clone that names no git directory", () => {
   test.each(["", ".git\n", new Error("not a git repository")])(
     "is pushed without a claim (%p)",
     async (answer) => {
-      const request = { workdir: "/nowhere", remote: "origin", branch: "task/x", commit: "abc" };
+      const request = {
+        workdir: "/nowhere",
+        remote: "origin",
+        branch: "task/x",
+        commit: "abc",
+        limitMs: MINUTE,
+      };
       const result = await claimPush(request, {
         execAsync: async () => {
           if (answer instanceof Error) throw answer;
@@ -91,6 +99,7 @@ describe("a clone that names no git directory", () => {
         },
         readProcesses: () => [],
         exists: () => false,
+        stopCommand: async () => [],
         pid: OWN_PID,
         now: () => STARTED_AT_MS,
       });

@@ -103,8 +103,7 @@ export interface CommandExecutionContext {
   callerCapabilities?: ClientCapabilityRegistry;
   /**
    * Fires when the caller gives up on this call (mt#3881). Present only on the MCP interface, where
-   * the client can cancel a call, and the server can close the connection of a client that is gone,
-   * while the command runs on. A command that
+   * the client can cancel a call while the command runs on. A command that
    * starts long work, like a push, stops it then; one that ignores this simply finishes.
    */
   callSignal?: AbortSignal;

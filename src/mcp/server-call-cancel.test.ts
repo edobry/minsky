@@ -1,5 +1,5 @@
 /**
- * What a client's cancel does to the push it asked for (mt#3881).
+ * What becomes of a push when its caller cancels the call, or loses the connection (mt#3881).
  *
  * The whole local path is real: the shim's own code, a server behind a loopback HTTP listener, the
  * command mapper, the shared `git.push` command, and git with a `pre-push` hook. Only the
@@ -9,10 +9,12 @@ import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import express from "express";
 import type { AddressInfo } from "net";
 import {
+  git,
   hookRunning,
   letHooksGo,
   makePushFixture,
   markers,
+  remoteHead,
   removePushFixtures,
   survivors,
   until,
@@ -118,17 +120,23 @@ describe("a push whose call is cancelled", () => {
     letHooksGo(fixture);
     expect(await push(3, fixture.work)).toMatchObject({ success: true, pushState: "landed" });
   }, 40_000);
+});
 
-  test("ends with everything it started when the server closes the connection", async () => {
+describe("a push whose connection the server closes", () => {
+  test("goes on and lands", async () => {
     const fixture = await makePushFixture();
     const { server, push } = await connect();
-    const abandoned = push(1, fixture.work);
+    const cutOff = push(1, fixture.work);
     await hookRunning(fixture);
 
-    // The same close that the server gives a client that has been gone for the idle limit.
+    // What a shutdown does, and what a client gets that has been gone for the idle limit.
     await server.close();
+    expect(await cutOff).toBeUndefined();
+    await Bun.sleep(500);
+    expect(survivors(fixture)).toHaveLength(2);
 
-    await until("the push has ended", () => survivors(fixture).length === 0);
-    expect(await abandoned).toBeUndefined();
+    letHooksGo(fixture);
+    await until("the push has ended", () => markers(fixture).length === 0);
+    expect(remoteHead(fixture)).toBe(git(fixture.work, "rev-parse", "HEAD"));
   }, 40_000);
 });

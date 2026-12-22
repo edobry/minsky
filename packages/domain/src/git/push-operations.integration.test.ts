@@ -187,8 +187,8 @@ describe("a second push of the same branch", () => {
   }, 40_000);
 });
 
-describe("the marker of a process that was killed", () => {
-  test("still names its push while that runs, and is gone with it", async () => {
+describe("a push whose process has ended before it", () => {
+  test("goes on and lands, and the next push is told about it", async () => {
     const fixture = await makePushFixture();
     const other = pushInOtherProcess(fixture);
     await hookRunning(fixture);
@@ -197,8 +197,8 @@ describe("the marker of a process that was killed", () => {
     expect(await other.result).toBeNull();
     const refused = await push(fixture);
 
-    expect(refused).toMatchObject({ pushState: "in-flight" });
-    expect(refused.runningPush?.ownerPid).toBe(other.child.pid ?? 0);
+    expect(refused).toMatchObject({ pushState: "in-flight", runningPush: { ownerPid: null } });
+    expect(refused.pushDetail).toContain("whose starter has ended, so it finishes by itself");
     expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
 
     letHooksGo(fixture);
@@ -206,11 +206,33 @@ describe("the marker of a process that was killed", () => {
       const pid = refused.runningPush?.command?.pid;
       return pid !== undefined && !isAlive(pid);
     });
+    expect(remoteHead(fixture)).toBe(git(fixture.work, "rev-parse", "HEAD"));
     expect(await push(fixture)).toMatchObject({ pushed: true, pushState: "landed" });
     expect(markers(fixture)).toEqual([]);
   }, 40_000);
 
-  test("is replaced by exactly one of several pushes when nothing runs any more", async () => {
+  test("is stopped by the next push when it is past its limit", async () => {
+    const fixture = await makePushFixture();
+    const other = pushInOtherProcess(fixture);
+    await hookRunning(fixture);
+    other.child.kill("SIGKILL");
+    await other.result;
+    const [marker] = markers(fixture);
+    if (!marker) throw new Error("the running push left no marker");
+    const content = JSON.parse(readFileSync(marker, "utf8")) as Record<string, unknown>;
+    writeFileSync(marker, JSON.stringify({ ...content, limitAt: new Date(0).toISOString() }));
+    const orphans = survivors(fixture);
+
+    const next = push(fixture);
+    await hookRunning(fixture, 2);
+
+    expect(orphans).toHaveLength(2);
+    expect(orphans.filter(isAlive)).toEqual([]);
+    letHooksGo(fixture);
+    expect(await next).toMatchObject({ pushed: true, pushState: "landed" });
+  }, 40_000);
+
+  test("leaves a marker that exactly one of several pushes replaces", async () => {
     const fixture = await makePushFixture();
     const first = push(fixture);
     await hookRunning(fixture);

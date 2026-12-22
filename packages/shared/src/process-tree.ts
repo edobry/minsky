@@ -16,6 +16,10 @@
  *   alone because `Bun.spawn` cannot start a process group
  */
 import { spawn, spawnSync } from "child_process";
+import { randomUUID } from "crypto";
+import { closeSync, fstatSync, openSync, readSync, unlinkSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { sleep } from "./sleep";
 
 export interface ProcessRow {
@@ -38,7 +42,7 @@ const START_TIME_TOLERANCE_MS = 5_000;
 const STOP_GRACE_MS = 5_000;
 const KILL_WAIT_MS = 2_000;
 const POLL_MS = 50;
-/** How long an exiting process waits for its commands before it uses SIGKILL. */
+/** How long a process that a signal ends waits for its commands before it uses SIGKILL. */
 const EXIT_GRACE_MS = 500;
 const MAX_OUTPUT_BYTES = 10 * 1024 * 1024;
 
@@ -236,19 +240,18 @@ export class CommandStoppedError extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// Commands of a process that ends
+// Commands of a process that a signal ends
 // ---------------------------------------------------------------------------
 
 const runningCommands = new Map<number, StartedCommand>();
 const ENDING_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 type EndingSignal = (typeof ENDING_SIGNALS)[number];
 
+/** Without `await`: a signal handler that ends the process cannot wait for a promise. */
 function stopRunningCommandsNow(): void {
-  const commands = [...runningCommands.values()];
-  runningCommands.clear();
-  if (commands.length === 0) return;
   const rows = readProcesses();
-  const targets = commands.map((command) => findTargets(command, rows));
+  const targets = [...runningCommands.values()].map((command) => findTargets(command, rows));
+  runningCommands.clear();
   for (const target of targets) signalTargets(target, "SIGTERM", sendSignal);
 
   const pause = new Int32Array(new SharedArrayBuffer(4));
@@ -266,31 +269,27 @@ const onEndingSignal: Record<EndingSignal, () => void> = {
 };
 
 /**
- * A process without a handler of its own dies from these signals and runs no exit handler. One that
- * has its own, like the MCP server that lets open requests finish, decides itself when to end.
+ * Somebody ends a command line tool, for example with Ctrl-C, and means what it was doing too. A
+ * process with a handler of its own, like the MCP server, decides itself what the signal means.
  */
 function endBySignal(signal: EndingSignal): void {
   if (process.listenerCount(signal) > 1) return;
   stopRunningCommandsNow();
-  forgetExitHandlers();
+  forgetSignalHandlers();
   process.kill(process.pid, signal);
 }
 
-function installExitHandlers(): void {
-  process.on("exit", stopRunningCommandsNow);
-  for (const signal of ENDING_SIGNALS) process.on(signal, onEndingSignal[signal]);
-}
-
-function forgetExitHandlers(): void {
-  process.removeListener("exit", stopRunningCommandsNow);
+function forgetSignalHandlers(): void {
   for (const signal of ENDING_SIGNALS) process.removeListener(signal, onEndingSignal[signal]);
 }
 
 function trackCommand(command: StartedCommand): () => void {
-  if (runningCommands.size === 0) installExitHandlers();
+  if (runningCommands.size === 0) {
+    for (const signal of ENDING_SIGNALS) process.on(signal, onEndingSignal[signal]);
+  }
   runningCommands.set(command.pid, command);
   return () => {
-    if (runningCommands.delete(command.pid) && runningCommands.size === 0) forgetExitHandlers();
+    if (runningCommands.delete(command.pid) && runningCommands.size === 0) forgetSignalHandlers();
   };
 }
 
@@ -310,24 +309,33 @@ export interface StoppableCommandOptions {
   graceMs?: number;
 }
 
-/** Keeps the end of a stream, which is where a failing command says why. */
-function keepTail(stream: NodeJS.ReadableStream): () => string {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  stream.on("data", (chunk: Buffer) => {
-    chunks.push(chunk);
-    size += chunk.length;
-    while (chunks.length > 1 && size - (chunks[0]?.length ?? 0) >= MAX_OUTPUT_BYTES) {
-      size -= chunks.shift()?.length ?? 0;
-    }
-  });
-  return () => Buffer.concat(chunks).toString("utf8");
+/**
+ * A file without a name for one output stream. A pipe would lose its reader when this process ends,
+ * and then every later `echo` of the command fails, and a hook with it.
+ */
+function openOutput(): { fd: number; finish: () => string } {
+  const path = join(tmpdir(), `minsky-command-${randomUUID()}`);
+  const fd = openSync(path, "wx+", 0o600);
+  unlinkSync(path);
+  return {
+    fd,
+    /** Its end, which is where a failing command says why. */
+    finish: () => {
+      const size = fstatSync(fd).size;
+      const tail = Buffer.alloc(Math.min(size, MAX_OUTPUT_BYTES));
+      readSync(fd, tail, 0, tail.length, size - tail.length);
+      closeSync(fd);
+      return tail.toString("utf8");
+    },
+  };
 }
 
 /**
  * Runs `command` in a shell. Resolves and rejects like `exec`, and rejects with
  * {@link CommandStoppedError} when `stopSignal` fired first. A signal that has fired already starts
  * nothing.
+ *
+ * When this process exits while the command runs, the command goes on and can finish.
  */
 export function runStoppableCommand(
   command: string,
@@ -341,15 +349,16 @@ export function runStoppableCommand(
 
   return new Promise((resolve, reject) => {
     const startedAtMs = Date.now();
+    const stdout = openOutput();
+    const stderr = openOutput();
+    const finishOutput = () => ({ stdout: stdout.finish(), stderr: stderr.finish() });
     const child = spawn(command, {
       shell: true,
       detached: ownGroup,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", stdout.fd, stderr.fd],
       ...(options.cwd ? { cwd: options.cwd } : {}),
       ...(options.env ? { env: options.env } : {}),
     });
-    const stdout = keepTail(child.stdout);
-    const stderr = keepTail(child.stderr);
     let untrack = () => {};
     let stopping = false;
 
@@ -361,7 +370,8 @@ export function runStoppableCommand(
         { graceMs: options.graceMs }
       ).then((survivors) => {
         untrack();
-        reject(new CommandStoppedError(survivors, stdout(), stderr()));
+        const output = finishOutput();
+        reject(new CommandStoppedError(survivors, output.stdout, output.stderr));
       }, reject);
     };
     const settle = (finish: () => void): void => {
@@ -372,10 +382,15 @@ export function runStoppableCommand(
       finish();
     };
 
-    child.on("error", (error) => settle(() => reject(error)));
+    child.on("error", (error) =>
+      settle(() => {
+        finishOutput();
+        reject(error);
+      })
+    );
     child.on("close", (code, signal) =>
       settle(() => {
-        const output = { stdout: stdout(), stderr: stderr() };
+        const output = finishOutput();
         if (code === 0) return resolve(output);
         const failure = new Error(`Command failed: ${command}\n${output.stderr}`);
         reject(Object.assign(failure, { code, signal, killed: false, cmd: command, ...output }));

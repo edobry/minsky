@@ -52,12 +52,13 @@ export async function makePushFixture(): Promise<PushFixture> {
   await writeFile(
     hook,
     [
-      "#!/bin/sh",
+      "#!/bin/sh -e",
       `(while [ ! -e '${fixture.letGo}' ]; do sleep 0.1; done) &`,
       `echo $! >> '${fixture.hookChildren}'`,
       `echo $$ >> '${fixture.hookRuns}'`,
       "wait",
-      "exit 0",
+      // Under `-e` a push without anybody to read this would fail here, after all its work.
+      "echo 'Tests passed'",
       "",
     ].join("\n")
   );

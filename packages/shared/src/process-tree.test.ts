@@ -236,12 +236,18 @@ describe("a real command", () => {
 });
 
 describe("a process that ends while its command runs", () => {
+  const left: StartedCommand[] = [];
+  afterEach(async () => {
+    for (const command of left.splice(0)) await stopCommand(command);
+  });
+
   /** Runs a command in another process and returns once that command is running. */
-  async function startOwner(extra: string) {
+  async function startOwner(extra = "") {
+    // The command prints at its end, as our pre-push hook does, under `-e` like that one.
     const script = `
       import { runStoppableCommand } from "${import.meta.dir}/process-tree";
       ${extra}
-      runStoppableCommand("sleep 30 & wait", {
+      runStoppableCommand("set -e; sleep 3; echo done; echo done >&2; sleep 30", {
         stopSignal: new AbortController().signal,
         ownGroup: true,
         onStart: (command) => console.log(JSON.stringify(command)),
@@ -252,45 +258,42 @@ describe("a process that ends while its command runs", () => {
     const command = await new Promise<StartedCommand>((resolve) =>
       owner.stdout.once("data", (line: Buffer) => resolve(JSON.parse(line.toString())))
     );
+    left.push(command);
     const ended = new Promise<string | number | null>((resolve) =>
       owner.once("exit", (code, signal) => resolve(signal ?? code))
     );
     const isRunning = () => selectCommandProcesses(readProcesses() ?? [], command).length > 0;
     expect(isRunning()).toBe(true);
-    return { owner, ended, isRunning, command };
+    return { owner, ended, isRunning };
   }
 
-  test("stops the command when it exits by itself", async () => {
-    const { owner, ended, isRunning } = await startOwner("");
-    owner.stdin.write("exit\n");
-    expect(await ended).toBe(0);
-    expect(isRunning()).toBe(false);
-  }, 20_000);
-
-  test("stops the command when a signal ends it, and still dies from that signal", async () => {
-    const { owner, ended, isRunning } = await startOwner("");
+  test("a signal that ends it stops the command, and it still dies from that signal", async () => {
+    const { owner, ended, isRunning } = await startOwner();
     owner.kill("SIGTERM");
     expect(await ended).toBe("SIGTERM");
     expect(isRunning()).toBe(false);
   }, 20_000);
 
-  test("leaves the command alone while its own signal handler lets work finish", async () => {
+  test("its own signal handler decides what happens to the command", async () => {
     const { owner, ended, isRunning } = await startOwner(
-      'process.on("SIGTERM", () => setTimeout(() => process.exit(7), 1_000));'
+      'process.on("SIGTERM", () => setTimeout(() => process.exit(7), 200));'
     );
     owner.kill("SIGTERM");
-    await Bun.sleep(300);
-    expect(isRunning()).toBe(true);
     expect(await ended).toBe(7);
-    expect(isRunning()).toBe(false);
+    expect(isRunning()).toBe(true);
   }, 20_000);
 
-  test("cannot stop the command when it is killed", async () => {
-    const { owner, ended, isRunning, command } = await startOwner("");
-    owner.kill("SIGKILL");
-    expect(await ended).toBe("SIGKILL");
-    expect(isRunning()).toBe(true);
-    expect(await stopCommand(command)).toEqual([]);
-    expect(isRunning()).toBe(false);
-  }, 20_000);
+  test.each(["exits by itself", "is killed"])(
+    "when it %s, the command goes on and can still print",
+    async (how) => {
+      const { owner, ended, isRunning } = await startOwner();
+      if (how === "is killed") owner.kill("SIGKILL");
+      else owner.stdin.write("exit\n");
+      expect(await ended).toBe(how === "is killed" ? "SIGKILL" : 0);
+      // Past the two lines that it prints three seconds after its start.
+      await Bun.sleep(4_000);
+      expect(isRunning()).toBe(true);
+    },
+    20_000
+  );
 });

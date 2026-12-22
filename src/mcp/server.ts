@@ -1,6 +1,7 @@
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { Server, isInitializeRequest, ProtocolError } from "@modelcontextprotocol/server";
+import { clientCancelSignal } from "./call-signal";
 import { CLOSED_DURING_CALL_MESSAGE, OpenCalls } from "./open-calls";
 import type { ServerNotification } from "@modelcontextprotocol/server";
 import { log } from "@minsky/shared/logger";
@@ -410,8 +411,8 @@ export interface ToolDefinition {
    * connections that were still correctly polling within their own
    * server-side timeout).
    *
-   * `callSignal` (mt#3881) fires when the client cancels the call or its
-   * connection closes, so that a tool can stop what it started.
+   * `callSignal` (mt#3881) fires when the client cancels the call, so that a
+   * tool can stop what it started. See `call-signal.ts`.
    */
   handler?: ToolHandler;
   /**
@@ -1695,7 +1696,7 @@ export class MinskyMCPServer {
             request.params.arguments || {},
             progress,
             callerCapabilities,
-            ctx.mcpReq.signal
+            clientCancelSignal(ctx.mcpReq.signal)
           );
 
           // Write agentId to any touched session record (fire-and-forget, non-blocking)
