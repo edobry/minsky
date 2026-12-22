@@ -10,7 +10,6 @@ import { readFileSync } from "node:fs";
 import net from "node:net";
 import {
   checkBearerAuth,
-  composeRequestBaseUrl,
   composeWwwAuthenticate,
   normalizeEndpointPath,
   extractBearer,
@@ -18,6 +17,7 @@ import {
   injectAgentIdMeta,
   buildSubagentDispatchTracker,
   createHttpApp,
+  createMcpAuthGate,
   registerOAuthRoutes,
   wireSubagentDispatchTrackerWithRetry,
 } from "./start-command";
@@ -101,24 +101,6 @@ async function isPortFree(port: number): Promise<boolean> {
     const probe = net.createServer();
     probe.once("error", () => resolve(false));
     probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
-  });
-}
-
-/**
- * Bind an in-process HTTP app on a SPECIFIC, already-known port and resolve
- * once listening. Used by the audience-bound OAuth tests below, where the
- * port must be minted with `findFreePort()` BEFORE the app starts listening
- * (the port is baked into the JWT audience claim and the app's configured
- * `endpointUrl` ahead of the listen call), so `listenOnEphemeralPort`'s
- * bind-0-then-read pattern doesn't apply.
- */
-async function listenOnKnownPort(
-  app: { listen: (port: number, host: string, cb: () => void) => import("http").Server },
-  port: number
-): Promise<import("http").Server> {
-  return new Promise<import("http").Server>((resolve, reject) => {
-    const s = app.listen(port, "127.0.0.1", () => resolve(s));
-    s.once("error", reject);
   });
 }
 
@@ -517,18 +499,6 @@ describe("OAuth Discovery URL composition (mt#1655)", () => {
       expect(normalizeEndpointPath("api/v1/mcp")).toBe("/api/v1/mcp");
     });
   });
-
-  describe("composeRequestBaseUrl", () => {
-    test("composes from req.protocol + req.hostname", () => {
-      const req = { protocol: "https", hostname: "example.com" } as import("express").Request;
-      expect(composeRequestBaseUrl(req)).toBe("https://example.com");
-    });
-
-    test("falls back to localhost when hostname is missing or empty", () => {
-      const reqEmpty = { protocol: "http", hostname: "" } as import("express").Request;
-      expect(composeRequestBaseUrl(reqEmpty)).toBe("http://localhost");
-    });
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -610,14 +580,7 @@ describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
 
   test("protectedResourceMetadata — RFC 9728 real fields delivered to route", async () => {
     const mockProvider: OAuthIdentityProvider = {
-      async discoveryMetadata(_req) {
-        return {
-          issuer: "https://example.com",
-          authorization_endpoint: "https://example.com/oauth/authorize",
-          token_endpoint: "https://example.com/oauth/token",
-          response_types_supported: ["code"],
-        };
-      },
+      ...buildMockProvider({ valid: false, reason: "not_found" }),
       async protectedResourceMetadata(_req) {
         return {
           resource: "https://example.com/mcp",
@@ -625,20 +588,6 @@ describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
           scopes_supported: ["mcp"],
           bearer_methods_supported: ["header"],
         };
-      },
-      async registerClient(_body) {
-        return {
-          client_id: "c",
-          redirect_uris: [],
-          grant_types: [],
-          token_endpoint_auth_method: "none",
-        };
-      },
-      async authorize(_req, _res) {},
-      async token(_req, _res) {},
-      async forwardInteraction(_req, _res) {},
-      async validateToken(_bearer) {
-        return { valid: false, reason: "not_found" as const };
       },
     };
 
@@ -659,20 +608,7 @@ describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
 
   test("POST /register — valid body returns 201 + client credentials (RFC 7591)", async () => {
     const mockProvider: OAuthIdentityProvider = {
-      async discoveryMetadata(_req) {
-        return {
-          issuer: "https://example.com",
-          authorization_endpoint: "https://example.com/oauth/authorize",
-          token_endpoint: "https://example.com/oauth/token",
-          response_types_supported: ["code"],
-        };
-      },
-      async protectedResourceMetadata(_req) {
-        return {
-          resource: "https://example.com/mcp",
-          authorization_servers: ["https://example.com"],
-        };
-      },
+      ...buildMockProvider({ valid: false, reason: "not_found" }),
       async registerClient(body) {
         return {
           client_id: "new-client-id",
@@ -683,12 +619,6 @@ describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
           token_endpoint_auth_method: "client_secret_basic",
           registration_access_token: "reg-access-token",
         };
-      },
-      async authorize(_req, _res) {},
-      async token(_req, _res) {},
-      async forwardInteraction(_req, _res) {},
-      async validateToken(_bearer) {
-        return { valid: false, reason: "not_found" as const };
       },
     };
 
@@ -750,8 +680,7 @@ describe("OAuth routes with the in-process provider and no database (mt#5857)", 
 
   /**
    * The provider that a server with a database uses. Nothing below gets as far
-   * as the database. Each test needs a new one, because a provider takes its
-   * issuer from its first request and keeps it.
+   * as the database.
    */
   const newProvider = () => new InProcessOAuthProvider({ db: {} as PostgresJsDatabase });
 
@@ -1300,90 +1229,17 @@ describe("validateOAuthBearer (mt#1666)", () => {
 // ---------------------------------------------------------------------------
 
 describe("OAuth /mcp auth middleware (mt#1666 unit)", () => {
-  // Build a minimal express app that mimics the /mcp auth gating from startHttpServer.
-  // We test the auth logic only (replacing the real MCP handler with a simple 200).
+  // The server's own app and auth gate, in front of a handler that echoes what
+  // got through instead of the real MCP handler.
   const buildMcpAuthApp = async (opts: {
     staticToken?: string;
     provider?: OAuthIdentityProvider;
-    endpointUrl?: string;
   }) => {
-    const expressModule = await import("express");
-    const expressApp = expressModule.default();
-    // mt#2493: mirror production's trust-proxy so X-Forwarded-Proto/Host drive
-    // the request base URL (and thus the WWW-Authenticate resource_metadata URL).
-    expressApp.set("trust proxy", 1);
-    expressApp.use(expressModule.default.json());
+    const { default: express } = await import("express");
+    const expressApp = createHttpApp(express);
+    const gate = createMcpAuthGate(opts.staticToken, { current: opts.provider });
 
-    const { checkBearerAuth: chkAuth, extractBearer: exBearer } = await import("./start-command");
-    const { validateOAuthBearer: validateOAuth } = await import("./start-command");
-    const metaKey = AGENT_ID_META_KEY;
-
-    const staticToken = opts.staticToken;
-    const oauthProvider = opts.provider;
-    const endpointUrl = opts.endpointUrl ?? "http://127.0.0.1:0/mcp";
-
-    expressApp.all("/mcp", async (req, res) => {
-      // Mirror production gating logic: enforce auth when EITHER static-bearer OR
-      // OAuth provider is configured (mt#1666 fix for the auto-reviewer-bot
-      // BLOCKING #1 — previously this gated only on staticToken, leaving /mcp
-      // unauthenticated in OAuth-only deployments).
-      const authRequired = !!staticToken || !!oauthProvider;
-      if (authRequired) {
-        const header = req.header("authorization") ?? req.header("Authorization");
-        const staticOk = !!staticToken && chkAuth(header, staticToken);
-
-        if (staticOk) {
-          // Pass through
-        } else if (oauthProvider) {
-          const bearer = exBearer(header);
-          if (!bearer) {
-            res.set(WWW_AUTHENTICATE, composeWwwAuthenticate(req));
-            res.status(401).json({ error: "unauthorized", message: "valid bearer token required" });
-            return;
-          }
-
-          const oauthResult = await validateOAuth(bearer, oauthProvider, endpointUrl);
-          if (!oauthResult.ok) {
-            const errorCode =
-              oauthResult.reason === AUDIENCE_MISMATCH ? ERR_INVALID_TOKEN : "unauthorized";
-            const description =
-              oauthResult.reason === AUDIENCE_MISMATCH
-                ? "audience mismatch"
-                : oauthResult.reason === "expired"
-                  ? "token expired"
-                  : "invalid token";
-            res.set(
-              WWW_AUTHENTICATE,
-              composeWwwAuthenticate(req, { error: errorCode, errorDescription: description })
-            );
-            res.status(401).json({ error: errorCode, error_description: description });
-            return;
-          }
-
-          // Inject agentId into body (mt#1765: into params._meta, NOT top-level _meta).
-          // Uses the real production helper so the test exercises the same code path the
-          // middleware uses (no hand-mirrored copy that could drift — PR #1064 R1 NON-BLOCKING).
-          if (req.method === "POST" && req.body && typeof req.body === "object") {
-            if (Array.isArray(req.body)) {
-              req.body = req.body.map((item: unknown) =>
-                item && typeof item === "object" && !Array.isArray(item)
-                  ? injectAgentIdMeta(item as Record<string, unknown>, oauthResult.agentId)
-                  : item
-              );
-            } else {
-              req.body = injectAgentIdMeta(
-                req.body as Record<string, unknown>,
-                oauthResult.agentId
-              );
-            }
-          }
-        } else {
-          res.set(WWW_AUTHENTICATE, "Bearer");
-          res.status(401).json({ error: "unauthorized", message: "valid bearer token required" });
-          return;
-        }
-      }
-
+    expressApp.all("/mcp", gate, (req, res) => {
       // Echo back the processed body and agentId for verification.
       // mt#1765: agentId now lives in params._meta, not top-level _meta.
       const body = req.body as Record<string, unknown>;
@@ -1395,7 +1251,7 @@ describe("OAuth /mcp auth middleware (mt#1666 unit)", () => {
         params?._meta && typeof params._meta === "object" && !Array.isArray(params._meta)
           ? (params._meta as Record<string, unknown>)
           : undefined;
-      const injectedAgentId = paramsMeta?.[metaKey] as string | undefined;
+      const injectedAgentId = paramsMeta?.[AGENT_ID_META_KEY] as string | undefined;
       res.json({ ok: true, agentId: injectedAgentId ?? null });
     });
 
@@ -1429,22 +1285,16 @@ describe("OAuth /mcp auth middleware (mt#1666 unit)", () => {
   });
 
   test("OAuth-issued token authenticates and agentId is set correctly", async () => {
-    const port = await findFreePort();
-    const endpointUrl = `http://127.0.0.1:${port}/mcp`;
     const provider = buildMockProvider({
       valid: true,
       principal: { sub: VALID_SUB, clientId: "c1", agentId: VALID_AGENT_ID },
       scopes: ["mcp"],
-      audience: endpointUrl,
+      audience: ENDPOINT_URL,
     });
-    const app = await buildMcpAuthApp({
-      staticToken: "static-token",
-      provider,
-      endpointUrl,
-    });
-    const server = await listenOnKnownPort(app, port);
+    const app = await buildMcpAuthApp({ staticToken: "static-token", provider });
+    const { server, port } = await listenOnEphemeralPort(app);
     try {
-      const response = await fetch(endpointUrl, {
+      const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
         method: "POST",
         headers: {
           "Content-Type": APPLICATION_JSON,
@@ -1505,22 +1355,16 @@ describe("OAuth /mcp auth middleware (mt#1666 unit)", () => {
   });
 
   test("wrong-audience OAuth token returns 401 with invalid_token", async () => {
-    const port = await findFreePort();
-    const endpointUrl = `http://127.0.0.1:${port}/mcp`;
     const provider = buildMockProvider({
       valid: true,
       principal: { sub: VALID_SUB, clientId: "c1", agentId: VALID_AGENT_ID },
       scopes: ["mcp"],
       audience: "https://other-server.com/mcp",
     });
-    const app = await buildMcpAuthApp({
-      staticToken: "static-token",
-      provider,
-      endpointUrl,
-    });
-    const server = await listenOnKnownPort(app, port);
+    const app = await buildMcpAuthApp({ staticToken: "static-token", provider });
+    const { server, port } = await listenOnEphemeralPort(app);
     try {
-      const response = await fetch(endpointUrl, {
+      const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
         method: "POST",
         headers: {
           "Content-Type": APPLICATION_JSON,
@@ -1566,18 +1410,16 @@ describe("OAuth /mcp auth middleware (mt#1666 unit)", () => {
   // static token is set, AND that missing/invalid bearers return 401.
   test("OAuth-only mode (no staticToken): valid OAuth token authenticates and injects agentId", async () => {
     const sub = "oauth-only-user";
-    const port = await findFreePort();
-    const endpointUrl = `http://127.0.0.1:${port}/mcp`;
     const provider = buildMockProvider({
       valid: true,
       principal: { sub, clientId: "c", agentId: `oauth:claude-ai:user-${sub}` },
       scopes: ["mcp"],
-      audience: endpointUrl,
+      audience: ENDPOINT_URL,
     });
-    const app = await buildMcpAuthApp({ provider, endpointUrl }); // NB: no staticToken
-    const server = await listenOnKnownPort(app, port);
+    const app = await buildMcpAuthApp({ provider }); // NB: no staticToken
+    const { server, port } = await listenOnEphemeralPort(app);
     try {
-      const response = await fetch(endpointUrl, {
+      const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
         method: "POST",
         headers: { "Content-Type": APPLICATION_JSON, Authorization: "Bearer oauth-jwt-token" },
         body: JSON.stringify({ method: "tools/list" }),
@@ -1613,9 +1455,20 @@ describe("OAuth /mcp auth middleware (mt#1666 unit)", () => {
   // ---- mt#2493: WWW-Authenticate header on the OAuth 401 (RFC 9728 §5.1) ----
 
   const FORWARDED_HOST = "minsky-mcp-production.up.railway.app";
+  const FORWARDED_METADATA = { resource: `https://${FORWARDED_HOST}/mcp` };
+
+  /** A mock whose resource document names the address of the request, as the real one does. */
+  const buildMockProviderAtRequestAddress = (result: OAuthValidationResult) => {
+    const real = new InProcessOAuthProvider({ db: {} as PostgresJsDatabase });
+    return {
+      ...buildMockProvider(result),
+      protectedResourceMetadata: (req: import("express").Request) =>
+        real.protectedResourceMetadata(req),
+    };
+  };
 
   test("401 (missing bearer) carries WWW-Authenticate with the https resource_metadata URL (mt#2493)", async () => {
-    const provider = buildMockProvider({ valid: false, reason: "not_found" });
+    const provider = buildMockProviderAtRequestAddress({ valid: false, reason: "not_found" });
     const app = await buildMcpAuthApp({ provider });
     const { server, port } = await listenOnEphemeralPort(app);
     try {
@@ -1640,7 +1493,7 @@ describe("OAuth /mcp auth middleware (mt#1666 unit)", () => {
   });
 
   test("401 (invalid token) carries WWW-Authenticate with the RFC 6750 error + resource_metadata (mt#2493)", async () => {
-    const provider = buildMockProvider({ valid: false, reason: "expired" });
+    const provider = buildMockProviderAtRequestAddress({ valid: false, reason: "expired" });
     const app = await buildMcpAuthApp({ provider });
     const { server, port } = await listenOnEphemeralPort(app);
     try {
@@ -1666,20 +1519,15 @@ describe("OAuth /mcp auth middleware (mt#1666 unit)", () => {
     }
   });
 
-  test("composeWwwAuthenticate builds the RFC 9728 challenge from the request (mt#2493)", () => {
-    const req = {
-      protocol: "https",
-      hostname: FORWARDED_HOST,
-    } as unknown as import("express").Request;
-
+  test("composeWwwAuthenticate builds the RFC 9728 challenge from the resource document (mt#2493)", () => {
     // Bare discovery hint (no token error).
-    expect(composeWwwAuthenticate(req)).toBe(
+    expect(composeWwwAuthenticate(FORWARDED_METADATA)).toBe(
       'Bearer resource_metadata="https://minsky-mcp-production.up.railway.app/.well-known/oauth-protected-resource"'
     );
 
     // With RFC 6750 error params (invalid/expired/revoked token case).
     expect(
-      composeWwwAuthenticate(req, {
+      composeWwwAuthenticate(FORWARDED_METADATA, {
         error: "invalid_token",
         errorDescription: AUDIENCE_MISMATCH_DESC,
       })
@@ -1690,15 +1538,10 @@ describe("OAuth /mcp auth middleware (mt#1666 unit)", () => {
   });
 
   test("composeWwwAuthenticate escapes quotes/backslashes in quoted-string values (mt#2493)", () => {
-    const req = {
-      protocol: "https",
-      hostname: FORWARDED_HOST,
-    } as unknown as import("express").Request;
-
     // A description carrying a raw double-quote and a backslash must be escaped
     // per RFC 7230 quoted-string rules so it stays one well-formed parameter and
     // cannot inject a sibling auth-param.
-    const header = composeWwwAuthenticate(req, {
+    const header = composeWwwAuthenticate(FORWARDED_METADATA, {
       error: "invalid_token",
       errorDescription: 'a " quote and a \\ slash',
     });
@@ -1708,6 +1551,132 @@ describe("OAuth /mcp auth middleware (mt#1666 unit)", () => {
     expect(header).toContain(
       'resource_metadata="https://minsky-mcp-production.up.railway.app/.well-known/oauth-protected-resource"'
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// One request address, one answer everywhere (mt#5866)
+// ---------------------------------------------------------------------------
+
+describe("OAuth addresses across requests (mt#5866)", () => {
+  const LOOPBACK = { base: "http://127.0.0.1", headers: {} };
+  const forwardedFrom = (host: string) => ({
+    base: `https://${host}`,
+    headers: { [HDR_X_FORWARDED_PROTO]: "https", [HDR_X_FORWARDED_HOST]: host },
+  });
+  const PUBLIC = forwardedFrom("public.example");
+  const MADE_UP = forwardedFrom("made-up.example");
+  type Address = typeof PUBLIC | typeof LOOPBACK;
+
+  /** The real provider behind the real routes and gate. Its one stored token has `audience`. */
+  async function serve(issuer?: string) {
+    const token = { audience: "" };
+    const findToken = async () => [
+      {
+        clientId: "client",
+        scopes: '["mcp"]',
+        audience: token.audience,
+        expiresAt: new Date("9999-01-01T00:00:00Z"),
+        revokedAt: null,
+      },
+    ];
+    const db = { select: () => ({ from: () => ({ where: () => ({ limit: findToken }) }) }) };
+    const ref = {
+      current: new InProcessOAuthProvider({ db: db as unknown as PostgresJsDatabase, issuer }),
+    };
+    const app = await buildOAuthApp(ref);
+    app.all("/mcp", createMcpAuthGate(undefined, ref), (_req, res) => {
+      res.json({ ok: true });
+    });
+    const { server, port } = await listenOnEphemeralPort(app);
+
+    const get = (path: string, from: Address, headers = {}) =>
+      fetch(`http://127.0.0.1:${port}${path}`, { headers: { ...from.headers, ...headers } });
+    const callWithToken = async (from: Address, audience: string) => {
+      token.audience = audience;
+      return (await get("/mcp", from, { Authorization: "Bearer stored-token" })).status;
+    };
+    /** Every place that names the server's address, as one client sees them. */
+    const observe = async (from: Address) => {
+      const discovery = await get("/.well-known/oauth-authorization-server", from);
+      const resource = await get("/.well-known/oauth-protected-resource", from);
+      const challenge = await get("/mcp", from);
+      return {
+        discovery: (await discovery.json()) as Record<string, unknown>,
+        resource: (await resource.json()) as Record<string, unknown>,
+        challenge: challenge.headers.get(WWW_AUTHENTICATE),
+      };
+    };
+    const close = () => new Promise<void>((resolve) => server.close(() => resolve()));
+    return { observe, callWithToken, close };
+  }
+
+  const everythingNames = (base: string) => ({
+    discovery: expect.objectContaining({
+      issuer: base,
+      authorization_endpoint: `${base}/oauth/authorize`,
+      token_endpoint: `${base}/oauth/token`,
+      registration_endpoint: `${base}/register`,
+    }),
+    resource: expect.objectContaining({
+      resource: `${base}/mcp`,
+      authorization_servers: [base],
+    }),
+    challenge: `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"`,
+  });
+
+  test.each([
+    ["a loopback address", LOOPBACK],
+    ["a made-up host", MADE_UP],
+  ])("a first request on %s does not change the public address", async (_name, first) => {
+    const { observe, callWithToken, close } = await serve();
+    try {
+      expect(await observe(first)).toEqual(everythingNames(first.base));
+
+      expect(await observe(PUBLIC)).toEqual(everythingNames(PUBLIC.base));
+      expect(await callWithToken(PUBLIC, `${PUBLIC.base}/mcp`)).toBe(200);
+      expect(await callWithToken(PUBLIC, `${first.base}/mcp`)).toBe(401);
+    } finally {
+      await close();
+    }
+  });
+
+  test.each([
+    ["the public address", PUBLIC],
+    ["a loopback address", LOOPBACK],
+    ["a made-up host", MADE_UP],
+  ])("a configured issuer is used for a request on %s", async (_name, from) => {
+    const issuer = "https://configured.example";
+    const { observe, callWithToken, close } = await serve(issuer);
+    try {
+      expect(await observe(from)).toEqual(everythingNames(issuer));
+      expect(await callWithToken(from, `${issuer}/mcp`)).toBe(200);
+      expect(await callWithToken(from, `${from.base}/mcp`)).toBe(401);
+    } finally {
+      await close();
+    }
+  });
+
+  test("the auth gate reports a provider that throws in JSON", async () => {
+    const provider: OAuthIdentityProvider = {
+      ...buildMockProvider({ valid: false, reason: "not_found" }),
+      async protectedResourceMetadata() {
+        throw new Error("synthetic provider failure");
+      },
+    };
+    const { default: express } = await import("express");
+    const app = createHttpApp(express);
+    app.all("/mcp", createMcpAuthGate(undefined, { current: provider }));
+    const { server, port } = await listenOnEphemeralPort(app);
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/mcp`);
+      expect(response.status).toBe(500);
+      expect((await response.json()) as Record<string, unknown>).toMatchObject({
+        error: ERR_SERVER_ERROR,
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 

@@ -38,8 +38,9 @@ export const oauthConfigSchema = z
     /**
      * Issuer URL advertised in OAuth metadata and token `iss` claims.
      * Must be an absolute URL (e.g. `https://minsky-mcp-production.up.railway.app`).
-     * If absent, the provider derives the issuer from the incoming request's
-     * `Host` / `X-Forwarded-Host` headers at startup time.
+     * If absent, each request gets the address it came in on as its issuer
+     * (`Host` / `X-Forwarded-Host`), so set this when clients on every address
+     * must see the same one.
      */
     issuer: z.string().url().optional(),
 
