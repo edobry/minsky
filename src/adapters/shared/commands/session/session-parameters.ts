@@ -588,9 +588,18 @@ export const sessionPrCreateCommandParams = {
   },
   draft: {
     schema: z.boolean(),
-    description: "Create draft PR (GitHub only, skips session update)",
+    description:
+      "Create a draft PR (GitHub only). Refused without draftReason: the reviewer skips drafts, " +
+      "so open a normal PR unless Eugene asked for a draft.",
     required: false,
     defaultValue: false,
+  },
+  draftReason: {
+    schema: z.string(),
+    description:
+      "Why Eugene asked for a draft. Required with draft, refused without it, and written into " +
+      "the PR body.",
+    required: false,
   },
   // mt#3480: this command performs a session update (and therefore a PUSH)
   // before opening the PR, but exposed no way to bound it — so a slow push made

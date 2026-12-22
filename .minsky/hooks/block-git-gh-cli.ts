@@ -634,8 +634,42 @@ export const gitDenials: DenialRule[] = [
 
 export const ghDenials: DenialRule[] = [
   {
-    match: (args) => args[0] === "pr" && args[1] === "create",
+    // `gh pr new` is gh's own alias for `gh pr create` (mt#5793).
+    match: (args) => args[0] === "pr" && (args[1] === "create" || args[1] === "new"),
     reason: "Use `mcp__minsky__session_pr_create` instead of `gh pr create`.",
+  },
+  {
+    // Plain `gh pr ready` marks a draft ready and stays allowed (mt#5793).
+    match: (args) =>
+      args[0] === "pr" &&
+      args[1] === "ready" &&
+      args.some((a) => /^--undo(=true)?$/.test(stripSurroundingQuotes(a))),
+    reason:
+      "Do not turn a PR back into a draft: the reviewer skips drafts. Leave it ready; to stop " +
+      "work on it, use `mcp__minsky__session_pr_close`. If Eugene asked for a draft, ask him to " +
+      "convert it.",
+  },
+  {
+    // GraphQL forms of the same two actions (mt#5793).
+    match: (args) =>
+      args[0] === "api" &&
+      args.some((a) => /\b(convertPullRequestToDraft|createPullRequest)\b/.test(a)),
+    reason:
+      "Use `mcp__minsky__session_pr_create` to create a PR. Do not convert a PR to a draft " +
+      "through `gh api`: the reviewer skips drafts.",
+  },
+  {
+    // REST creation: `gh api` sends a POST when a field or input flag is given
+    // without an explicit method (mt#5793).
+    match: (args) => {
+      if (args[0] !== "api") return false;
+      const endpoint = /^\/?repos\/[^/]+\/[^/]+\/pulls\/?$/;
+      if (!args.some((a) => endpoint.test(stripSurroundingQuotes(a)))) return false;
+      const hasMethod = args.some((a) => a.startsWith("-X") || a.startsWith("--method"));
+      if (hasMethod) return findGhApiMethod(args) === "POST";
+      return args.some((a) => /^(-f|-F|--field|--raw-field|--input)/.test(a));
+    },
+    reason: "Use `mcp__minsky__session_pr_create` instead of POSTing to `.../pulls` with `gh api`.",
   },
   {
     match: (args) => args[0] === "pr" && args[1] === "list",

@@ -211,7 +211,8 @@ Use `mcp__minsky__session_pr_create` with:
 - `type`: one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`, `revert`, `merge`
 - `body`: the PR description (starts with `## Summary`, never duplicates the title)
 - `task`: the task ID
-- `draft: false` unless the user explicitly requests a draft. The reviewer skips drafts.
+- `draft: false` unless Eugene asked for a draft. The reviewer skips drafts. `draft: true` is
+  refused without `draftReason`, which says why and is written into the PR body.
 
 The tool automatically:
 
@@ -219,8 +220,8 @@ The tool automatically:
 - Sets task status to IN-REVIEW
 - Pushes the branch
 
-Check GitHub's draft flag before waiting for review. For a normal PR, verify
-`test "$(gh pr view "$PR_URL" --json isDraft --jq .isDraft)" = false`.
+Check GitHub's draft flag before waiting for review. For a normal PR, read it with
+`mcp__github__pull_request_read` (method `get`) and verify `draft` is `false`.
 If you accidentally created a draft, mark it ready and confirm that
 `minsky-reviewer[bot]` starts on the current head. For an explicitly requested
 draft, leave it in draft and skip the review wait.

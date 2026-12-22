@@ -301,14 +301,38 @@ export function handlePrError(error: unknown, params: SessionPrCreateParams): Er
 }
 
 /**
+ * Refuse a draft nobody gave a reason for (mt#5793). The reviewer skips drafts,
+ * so a draft sits unreviewed. Runs before anything is pushed or sent to GitHub.
+ */
+function assertDraftRequestAllowed(params: SessionPrCreateParams): void {
+  if (params.draft && !params.draftReason?.trim()) {
+    throw new ValidationError(
+      "Draft pull request refused: the reviewer skips drafts, so a draft sits unreviewed.\n" +
+        "Open a normal PR, which is the default: leave out `draft` (CLI: --draft).\n" +
+        "Only if Eugene asked for a draft, also pass `draftReason` (CLI: --draft-reason) " +
+        "saying so. It is written into the PR body."
+    );
+  }
+  if (!params.draft && params.draftReason !== undefined) {
+    throw new ValidationError(
+      "`draftReason` was passed without `draft: true`. Leave it out to open a normal PR, or " +
+        "add `draft: true` if Eugene asked for a draft."
+    );
+  }
+}
+
+/**
  * Core execute logic for session.pr.create. Exported for tests that want to
  * exercise the command body with a mocked composition root.
  */
 export async function executeSessionPrCreate(
   deps: SessionCommandDependencies,
   params: SessionPrCreateParams,
-  context: CommandExecutionContext
+  context: CommandExecutionContext,
+  createPr: typeof sessionPrCreate = sessionPrCreate
 ): Promise<Record<string, unknown>> {
+  assertDraftRequestAllowed(params);
+
   if (!params.title) {
     throw new ValidationError(
       'Title is required for pull request creation.\nPlease provide:\n  --title <text>       PR title (description only; do not include "feat:")\n\nExample:\n  minsky session pr create --type feat --title "Add new feature"'
@@ -377,7 +401,7 @@ export async function executeSessionPrCreate(
       }
     }
 
-    const result = await sessionPrCreate(
+    const result = await createPr(
       {
         title: finalTitle,
         body: params.body,
@@ -390,6 +414,7 @@ export async function executeSessionPrCreate(
         autoResolveDeleteConflicts: params.autoResolveDeleteConflicts,
         skipConflictCheck: params.skipConflictCheck,
         draft: params.draft,
+        draftReason: params.draftReason,
         // mt#3480: this object is built field-by-field, so a parameter absent
         // HERE is accepted by the command and silently dropped before the
         // domain ever sees it. Forwarded to the pre-PR session update's push.
