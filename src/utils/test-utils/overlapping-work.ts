@@ -2,7 +2,7 @@
  * Lets the slow work of one test file overlap, when that work is waiting or runs in processes that
  * the file starts:
  *
- *   const overlap = overlappingWork();
+ *   const overlap = overlappingWork(2);
  *   const listing = overlap(() => runCli(["list"]));
  *   test("lists nothing", async () => expect((await listing()).status).toBe(0));
  *
@@ -19,9 +19,11 @@ interface Work {
 
 /**
  * Call this once, at the top level of a test file. `limit` is how many processes the file may have
- * running at once. CI runs eight test processes on four cores, so more would only slow the others.
+ * running at once: up to four when they mostly wait, and two when they mostly compute. CI runs
+ * eight test processes on four cores and starts the slowest files together, so more computing
+ * processes per file only slow the server starts in the other files (mt#5846).
  */
-export function overlappingWork(limit = 4) {
+export function overlappingWork(limit: number) {
   const waiting: Work[] = [];
   const running = new Set<Promise<void>>();
   let used = 0;

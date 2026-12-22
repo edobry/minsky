@@ -55,7 +55,7 @@ const POLL_MS = "250";
 const KILL_BOUND_MS = 8_000;
 
 const minsky = isolatedMinsky();
-const overlap = overlappingWork();
+const overlap = overlappingWork(4);
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

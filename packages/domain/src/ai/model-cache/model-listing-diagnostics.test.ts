@@ -11,7 +11,8 @@ import { overlappingWork } from "../../../../../src/utils/test-utils/overlapping
 import { MARKERS, RESULT_PREFIX, type ProbeScenario } from "./__fixtures__/model-listing-probe";
 
 const PROBE = join(import.meta.dir, "__fixtures__", "model-listing-probe.ts");
-const overlap = overlappingWork();
+// Two, because a probe computes all the time: it mostly loads modules.
+const overlap = overlappingWork(2);
 const NONE = { key: 0, query: 0, status: 0, body: 0 };
 
 interface ProbeResult {

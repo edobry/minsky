@@ -23,8 +23,8 @@ import { isolatedMinsky } from "../../../utils/test-utils/isolated-environment";
 import { overlappingWork } from "../../../utils/test-utils/overlapping-work";
 
 const minsky = isolatedMinsky();
-// Each run is a new CLI process, and nearly all of its time goes into loading the CLI.
-const overlap = overlappingWork();
+// Two, because a run computes all the time: it is a new process that mostly loads the CLI.
+const overlap = overlappingWork(2);
 
 const RUN_TIMEOUT_MS = 15_000;
 const MISSING_FILE = "/nonexistent/path/does-not-exist.txt";
