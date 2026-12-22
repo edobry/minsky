@@ -47,7 +47,7 @@ async function run(failOn = "", failTimes = 0) {
   const output = await new Response(child.stdout).text();
   const code = await child.exited;
   const calls = (await Bun.file(join(folder, "calls")).text()).trim().split("\n");
-  return { code, output, tagged: calls.filter((call) => call.includes(" create ")) };
+  return { code, output, calls, tagged: calls.filter((call) => call.includes(" create ")) };
 }
 
 test("both images are there: both get the common tag", async () => {
@@ -66,17 +66,22 @@ test.each([REVIEWER, OPS])(
     const { code, output, tagged } = await run(`${name}:half-1`, 99);
     expect(code).toBe(1);
     expect(tagged).toEqual([]);
-    expect(output).toContain(`this image is missing: ${name}.`);
+    expect(output).toContain(`does not show this image: ${name}.`);
+    // Docker's own answer, because a refused login looks the same from here.
+    expect(output).toContain("not found");
   }
 );
 
-test("a registry that needs a moment is asked again", async () => {
-  for (const reference of [`inspect ${OPS}:half-1`, `--tag ${OPS}:main-1`]) {
-    const { code, output } = await run(reference, 1);
+test.each([`inspect ${OPS}:half-1`, `--tag ${OPS}:main-1`])(
+  "a registry that needs a moment is asked again: %s",
+  async (question) => {
+    const { code, output, calls } = await run(question, 2);
     expect(code).toBe(0);
     expect(output).toContain(`${OPS}:main-1`);
+    // Two failures and the one that worked.
+    expect(calls.filter((call) => call.includes(question))).toHaveLength(3);
   }
-});
+);
 
 test("a tag that cannot be written is an error that names the image", async () => {
   const { code, output } = await run(`--tag ${OPS}:main-1`, 99);

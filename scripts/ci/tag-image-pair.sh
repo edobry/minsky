@@ -3,9 +3,12 @@
 #
 #   scripts/ci/tag-image-pair.sh <tag of a single image> <common tag> <image>...
 #
-# If an image is missing, none gets the common tag, and the output names the missing one. So
-# whoever sees the common tag on one image can rely on the others. The new tag points to the same
-# image; nothing is uploaded again.
+# If an image is missing, none gets the common tag, and the output names the missing one. So a
+# common tag says that every image of the commit has arrived. The new tag points to the same image;
+# nothing is uploaded again.
+#
+# The tags are written one after the other. If a later one fails for good, the earlier ones stay,
+# and the run is red. The images are there then, and running the job again writes the rest.
 #
 # GitHub's registry sometimes does not know at once what it has just accepted, so every question
 # is repeated. The two variables are for the tests.
@@ -27,7 +30,7 @@ repeat() {
   for ((attempt = 1; ; attempt++)); do
     output=$("$DOCKER_BIN" buildx imagetools "$@" 2>&1) && return 0
     if [ "$attempt" -ge "$ATTEMPTS" ]; then
-      echo "$output" >&2
+      echo "$output"
       return 1
     fi
     sleep $((BASE_DELAY * 2 ** (attempt - 1)))
@@ -39,7 +42,7 @@ for image in "$@"; do
   repeat inspect "$image:$single" || missing+=("$image")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
-  echo "::error::Not published as a pair, because this image is missing: ${missing[*]}. No image got the tag $common."
+  echo "::error::Not published as a pair, because the registry does not show this image: ${missing[*]}. No image got the tag $common. Docker's answer is above."
   exit 1
 fi
 

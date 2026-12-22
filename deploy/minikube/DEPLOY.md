@@ -11,11 +11,13 @@ the Reviewer and Minsky for ARM64, starts each once against an empty database, a
 - `ghcr.io/edobry/minsky-reviewer:main-<date>-<time>-<commit>`
 - `ghcr.io/edobry/minsky:main-<date>-<time>-<commit>`, used for Ops
 
-A `main-` tag exists only when both images of that commit have arrived. One that is alone is called
-`half-...`; do not deploy it. The tags sort by time. Both packages are public, so the cluster needs no login for them, and the
+A `main-` tag exists only when both images of that commit have arrived. Before that each is pushed
+as `half-...`, and that tag stays. So never deploy from a `half-` tag: it does not say whether the
+other image is there. The summary of each run names both images, or the one that is missing.
+
+The tags sort by time. Both packages are public, so the cluster needs no login for them, and the
 workflow refuses an image with a file in `/app` that is not in the public repository at that
 commit.
-The summary of each run names the image it published.
 
 ## Deploy
 
