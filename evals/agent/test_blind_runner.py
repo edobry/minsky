@@ -1,5 +1,5 @@
 """mt#5653: runner/collector tests with a fake container (no Docker, no network, no model, no keys)."""
-import json, os, tempfile, unittest
+import hashlib, json, os, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 from agent import blind_grader as bg, blind_handoff as bh, blind_runner as br, blind_replay as rp
@@ -9,9 +9,10 @@ SPEC = dict(id='t', source=['pkg/a.py', 'tests/test_a.py'], tests=['tests/test_a
             files={'setup_patch.diff': b'', 'test_patch.diff': b''})
 DESC = dict(task='F2', commandsForReview=['pytest -rA --tb=short --color=no tests/test_a.py',
                                           'pytest -rA --tb=short --color=no tests/test_b.py'],
-            graderImage='reg/img@sha256:' + 'a' * 64, baseArchiveSha256='1' * 64, baseRevision='b' * 40, phases=dict(f2p=['t::a'], p2p=['t::b']),
+            graderImage='reg/img@sha256:' + 'a' * 64, baseArchiveSha256=hashlib.sha256(b'frozen public workspace bytes').hexdigest(), baseRevision='b' * 40, phases=dict(f2p=['t::a'], p2p=['t::b']),
             required=dict(f2p=dict(passed=1), p2p=dict(passed=1, skipped=1)), missingPassIds=dict(f2p=0, p2p=0))
 DESC_BYTES = json.dumps(DESC).encode()
+ATT = dict(id=IMG, repo=DESC['graderImage'], manifest='a' * 64)
 TREE = '4' * 40
 
 
@@ -38,7 +39,7 @@ EXP = dict(hold=[], expected=dict(f2p={'t::a': 'passed'}, p2p={'t::b': 'passed',
 
 
 def job(patch=b'diff', **over):
-    h = dict(version=1, blindId='ab' * 16, task='F2', baseSha256='1' * 64, graderSha256=bh.sha256(DESC_BYTES),
+    h = dict(version=1, blindId='ab' * 16, task='F2', baseSha256=DESC['baseArchiveSha256'], graderSha256=bh.sha256(DESC_BYTES),
              patchSha256=bh.sha256(patch), treeOid=TREE)
     return dict(handoff={**h, **over}, candidate=patch, retirement=dict(blindId='ab' * 16, workerRetired=True))
 
@@ -47,7 +48,7 @@ def grade(result, j=None, **kw):
     j = j or job()
     with mock.patch.object(br, 'run_container', return_value=result):
         return br.grade_job(j, image=IMG, spec=SPEC, descriptor=DESC, descriptor_bytes=DESC_BYTES, expectations=EXP,
-                            secret=SECRET, base_sha256='1' * 64, tree=TREE, retirement=j['retirement'],
+                            secret=SECRET, base_sha256=DESC['baseArchiveSha256'], tree=TREE, retirement=j['retirement'],
                             storage=kw.get('storage', dict(grader=['/nx-g'], worker=['/nx-w'])))
 
 
@@ -140,7 +141,7 @@ class GradeJobTests(unittest.TestCase):
             with mock.patch.object(br, 'run_container') as run:
                 with mock.patch.object(br, 'run_container', side_effect=AssertionError('must not run')):
                     s = br.grade_job(j, image=IMG, spec=SPEC, descriptor=DESC, descriptor_bytes=DESC_BYTES,
-                                     expectations=EXP, secret=SECRET, base_sha256='1' * 64, tree=TREE,
+                                     expectations=EXP, secret=SECRET, base_sha256=DESC['baseArchiveSha256'], tree=TREE,
                                      retirement=j['retirement'], storage=dict(grader=['/nx-g'], worker=['/nx-w']))
             self.assertEqual(s['verdict']['verdict'], 'fail')
             self.assertTrue(s['verdict']['reasons'][0].startswith('path-outside-source-set:'))
@@ -167,15 +168,71 @@ class GradeJobTests(unittest.TestCase):
             br.run_container('latest', {}, 'true', [])
 
 
+ARCHIVE = b'frozen public workspace bytes'
+REAL = Path('/Users/edobry/.local/share/minsky-eval-runs')
+
+
+class BaseArchiveProvenanceTests(unittest.TestCase):
+    def test_wrong_bytes_are_refused_and_exact_bytes_return_the_digest(self):
+        d = dict(baseArchiveSha256=bh.sha256(ARCHIVE))
+        self.assertEqual(br.verify_base_archive(ARCHIVE, d), bh.sha256(ARCHIVE))
+        for bad in (ARCHIVE + b'x', ARCHIVE[:-1], b''):
+            with self.assertRaises(bh.HandoffError):
+                br.verify_base_archive(bad, d)
+
+    def test_the_grader_refuses_wrong_archive_bytes_at_construction(self):
+        with self.assertRaises(bh.HandoffError):
+            br.Grader(task='F2', image=IMG, image_attestation=ATT, inspect=lambda i: IMG, spec=SPEC,
+                      descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE, secret=SECRET, base_archive=b'other')
+
+    def test_a_handoff_digest_that_is_not_the_verified_archive_is_refused(self):
+        g = GraderContractTests().make()
+        j = job(baseSha256='2' * 64)
+        with mock.patch.object(br, 'run_container') as run:
+            with self.assertRaises(bh.HandoffError):
+                g.grade_candidate(j['handoff'], j['candidate'], retirement=j['retirement'],
+                                  grader_writable=['/nx-g'], worker_writable=['/nx-w'])
+            run.assert_not_called()
+
+    def test_all_six_real_frozen_archives_match_their_reviewed_descriptors(self):
+        pub, desc = REAL / 'mt5652-replay/public', REAL / 'featurebench-v2.M2b3YSj4/offline-prep/grader'
+        if not pub.is_dir() or not desc.is_dir():
+            self.skipTest('frozen archives are not on this machine')
+        for task, rank in (('F1', 1), ('F2', 2), ('F3', 3), ('F4', 4), ('F6', 6), ('F8', 8)):
+            d = json.loads((desc / f'{task}.json').read_bytes())
+            data = (pub / str(rank) / 'workspace.tar.gz').read_bytes()
+            self.assertEqual(br.verify_base_archive(data, d), d['baseArchiveSha256'], task)
+            with self.assertRaises(bh.HandoffError, msg=task):
+                br.verify_base_archive(data[:-1] + bytes([data[-1] ^ 1]), d)
+
+
 class GraderContractTests(unittest.TestCase):
     def make(self):
-        return br.Grader(task='F2', image=IMG, image_source=DESC['graderImage'], spec=SPEC, descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE,
-                         secret=SECRET)
+        return br.Grader(task='F2', image=IMG, image_attestation=ATT, inspect=lambda i: IMG, spec=SPEC, descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE,
+                         secret=SECRET, base_archive=ARCHIVE)
 
-    def test_unbound_image_refused(self):
+    def test_attestation_must_match_the_reviewed_descriptor_and_the_loaded_id(self):
+        bad = [dict(ATT, repo='other/img@sha256:' + 'b' * 64), dict(ATT, id='sha256:' + 'f' * 64),
+               dict(ATT, manifest='b' * 64), dict(ATT, manifest='sha256:nothex')]
+        for att in bad:
+            with self.assertRaises(bh.HandoffError, msg=att):
+                br.Grader(task='F2', image=IMG, image_attestation=att, inspect=lambda i: IMG, spec=SPEC,
+                          descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE, secret=SECRET, base_archive=ARCHIVE)
+
+    def test_live_image_id_must_equal_the_loaded_id_at_construction_and_before_every_job(self):
         with self.assertRaises(bh.HandoffError):
-            br.Grader(task='F2', image=IMG, image_source='other/img@sha256:' + 'b' * 64, spec=SPEC,
-                      descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE, secret=SECRET)
+            br.Grader(task='F2', image=IMG, image_attestation=ATT, inspect=lambda i: 'sha256:' + 'd' * 64, spec=SPEC,
+                      descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE, secret=SECRET, base_archive=ARCHIVE)
+        seen = {'id': IMG}
+        g = br.Grader(task='F2', image=IMG, image_attestation=ATT, inspect=lambda i: seen['id'], spec=SPEC,
+                      descriptor_bytes=DESC_BYTES, expectations=EXP, tree=TREE, secret=SECRET, base_archive=ARCHIVE)
+        seen['id'] = 'sha256:' + 'd' * 64  # image replaced after the trusted load
+        with mock.patch.object(br, 'run_container') as run:
+            with self.assertRaises(bh.HandoffError):
+                j = job()
+                g.grade_candidate(j['handoff'], j['candidate'], retirement=j['retirement'],
+                                  grader_writable=['/nx-g'], worker_writable=['/nx-w'])
+            run.assert_not_called()
 
     def call(self, g, j, result):
         with mock.patch.object(br, 'run_container', return_value=result):

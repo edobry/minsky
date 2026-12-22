@@ -28,14 +28,20 @@ providers, models, timing, history, the allocation key, supervisor data or crede
   test process. Candidate-authored bytes are never parsed as a verdict except through those two channels.
 - Executed-base identity: the baseline revision (`git rev-parse HEAD`) must equal the reviewed descriptor's
   `baseRevision` and the replayed baseline tree must equal the handoff `treeOid`; the replay also checks the loaded
-  image's manifest digest against the descriptor's `graderImage`. The descriptor's `baseArchiveSha256` is not
-  re-derivable from the image and remains a controller-supplied claim compared with reviewed descriptor text.
+  image's manifest digest against the descriptor's `graderImage`.
+- Image identity: `Grader(image_attestation=dict(id, repo, manifest))` takes the attestation from the trusted loader
+  (which verified manifest, config and rootfs); `repo` must equal the descriptor `graderImage`, and the live Docker
+  id must equal the attested id at construction and before every job.
+- Base archive identity: `Grader(base_archive=<bytes>)` receives the frozen PUBLIC `workspace.tar.gz` as trusted
+  preparation input, apart from any blind job. Its raw sha256 must equal the descriptor `baseArchiveSha256` or
+  construction is refused, and the handoff `baseSha256` must equal that verified digest. The archive is not re-derived
+  in the container (tar/gzip output depends on file mtimes); the executed revision and tree checks still apply.
 - Missing or inconsistent evidence is a `hold`, never a pass. A phase whose pytest never finished after the run
   started is a candidate-caused `fail`.
 
 ## Running the control replays (operator)
     cd evals && python3 -m agent.blind_replay --evidence <private copy of mt5546 evidence> \
-        --descriptors <offline-prep/grader dir> --out <private output dir> F6 F1 F2 F3 F4 F8
+        --descriptors <offline-prep/grader dir> --archives <dir with <rank>/workspace.tar.gz> --out <private output dir> F6 F1 F2 F3 F4 F8
 
 Every Docker operation holds `architecture-probes.lock` then `hard51-tools.lock` (waits indefinitely), loads one
 image at a time from the pinned mt5546 caches (anonymous public registry reads only), removes only its own tags and

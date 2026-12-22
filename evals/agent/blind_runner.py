@@ -289,18 +289,46 @@ def grade_job(job: dict, *, image: str, spec: dict, descriptor: dict, descriptor
     return bg.seal(blind_id, verdict)
 
 
+def verify_base_archive(archive: bytes, descriptor: dict) -> str:
+    """Raw bytes of the frozen public base archive, checked against the reviewed case's baseArchiveSha256. Returns
+    the verified digest; any other bytes are refused. (The archive is not re-derived from the image: tar/gzip output
+    depends on file mtimes, so only the original frozen bytes are evidence.)"""
+    digest = bh.sha256(archive)
+    if digest != descriptor.get('baseArchiveSha256'):
+        raise bh.HandoffError('base archive bytes do not match the reviewed descriptor baseArchiveSha256')
+    return digest
+
+
+def inspect_image_id(image: str) -> str:
+    """The local image's content id as Docker reports it now."""
+    return docker_bytes('image', 'inspect', '--format', '{{.Id}}', image).decode().strip()
+
+
+def verify_image_binding(image: str, attestation: dict, descriptor: dict, inspect) -> None:
+    """The executed image must be the one a TRUSTED loader verified against the reviewed manifest digest: the
+    attestation (id, repo, manifest) comes from that loader, never from the descriptor or the candidate, and the
+    live Docker id must equal the attested id. The descriptor only names which reviewed reference is expected."""
+    manifest = attestation.get('manifest', '')
+    if (attestation.get('id') != image or not re.fullmatch(r'[0-9a-f]{64}', manifest)
+            or attestation.get('repo') != descriptor.get('graderImage')
+            or not attestation['repo'].endswith('@sha256:' + manifest)):
+        raise bh.HandoffError('image attestation does not match the loaded image and the reviewed graderImage')
+    if inspect(image) != image:
+        raise bh.HandoffError('live image id differs from the trusted loader attestation')
+
+
 class Grader:
     """Per-task grader the controller holds: one prepared task (image, reviewed descriptor, expectations, baseline
     tree) plus the host-only MAC secret. `grade_candidate` is the controller's callable contract."""
 
-    def __init__(self, *, task: str, image: str, image_source: str, spec: dict, descriptor_bytes: bytes,
-                 expectations: dict, tree: str, secret: bytes):
+    def __init__(self, *, task: str, image: str, image_attestation: dict, spec: dict, descriptor_bytes: bytes,
+                 expectations: dict, tree: str, secret: bytes, base_archive: bytes, inspect=None):
         self.task, self.image, self.spec, self.tree, self._secret = task, image, spec, tree, secret
         self.descriptor_bytes, self.descriptor = descriptor_bytes, json.loads(descriptor_bytes)
-        # image_source is the reviewed repo@sha256 reference the executed image was loaded from; the executed image
-        # is only acceptable when that reference is exactly the reviewed descriptor's graderImage.
-        if image_source != self.descriptor.get('graderImage') or '@sha256:' not in image_source:
-            raise bh.HandoffError('image is not bound to the reviewed descriptor graderImage')
+        # trusted preparation input, supplied apart from any blind job: the frozen PUBLIC workspace.tar.gz bytes
+        self.base_sha256 = verify_base_archive(base_archive, self.descriptor)
+        self._inspect = inspect or inspect_image_id
+        verify_image_binding(image, image_attestation, self.descriptor, self._inspect)
         self.expectations = expectations
         self.ledger, self.closed = [], False
 
@@ -313,10 +341,13 @@ class Grader:
             raise bh.HandoffError('ledger is closed: the pre-label commitment was already taken')
         if handoff['task'] != self.task:
             raise bh.HandoffError('handoff task does not match this grader')
+        live = self._inspect(self.image)  # the image must still be the one the trusted loader verified
+        if live != self.image:
+            raise bh.HandoffError('image id changed since the trusted load')
         job = dict(handoff=handoff, candidate=candidate, retirement=retirement)
         sealed = grade_job(job, image=self.image, spec=self.spec, descriptor=self.descriptor,
                            descriptor_bytes=self.descriptor_bytes, expectations=self.expectations, secret=self._secret,
-                           base_sha256=self.descriptor['baseArchiveSha256'], tree=self.tree, retirement=retirement,
+                           base_sha256=self.base_sha256, tree=self.tree, retirement=retirement,
                            storage=dict(grader=grader_writable, worker=worker_writable))
         self.ledger.append(sealed)
         return dict(blindId=handoff['blindId'], sealed=sealed)

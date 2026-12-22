@@ -128,8 +128,10 @@ def replay_task(task: str, args, mt, secret: bytes) -> dict:
         evidence['expectationHold'] = exp['hold']
         if exp['hold']:
             return evidence
-        grader = br.Grader(task=task, image=image['id'], image_source=image['repo'], spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
-                           tree=prepared['tree'], secret=secret)
+        grader = br.Grader(task=task, image=image['id'], image_attestation=dict(id=image['id'], repo=image['repo'], manifest=image['manifest']),
+                           spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
+                           tree=prepared['tree'], secret=secret,
+                           base_archive=(Path(args.archives) / str(rank) / 'workspace.tar.gz').read_bytes())
         patches = dict(reference=prepared['reference'], unchanged=b'', defective=prepared['defective'])
         jobs = bh.shuffled_jobs(list(patches))
         sealed, labels = [], {}
@@ -212,11 +214,13 @@ def main(argv=None):
     ap.add_argument('--evidence', required=True)
     ap.add_argument('--descriptors', required=True)
     ap.add_argument('--out', required=True)
+    ap.add_argument('--archives', required=True, help='dir holding the frozen PUBLIC <rank>/workspace.tar.gz files')
     ap.add_argument('--lock-root', default=None)
     ap.add_argument('tasks', nargs='+', choices=sorted(RANKS))
     args = ap.parse_args(argv)
     args.out = str(Path(args.out).resolve())
     args.descriptors = str(Path(args.descriptors).resolve())
+    args.archives = str(Path(args.archives).resolve())
     root = args.lock_root or str(Path(args.evidence).resolve().parent)
     secret = secrets.token_bytes(32)  # lives only in this host process
     mt = mt5546(args.evidence)
