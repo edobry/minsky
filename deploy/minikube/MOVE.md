@@ -176,7 +176,7 @@ bun install.ts database --from "$OLD" --execute
 Check: the last line is "Give 9 logins their rights and passwords". If it fails, repeat it once.
 After that take [the short way back](#the-way-back).
 
-**11. Start Ops and the Reviewer in the cluster.** Rehearsed 12 seconds, expected 30 seconds, at
+**11. Start Ops and the Reviewer in the cluster.** Rehearsed 14 seconds, expected 30 seconds, at
 most 10 minutes. From here on the menu bar app no longer runs this Ops job.
 
 ```bash
@@ -277,14 +277,27 @@ bun ../../scripts/select-local-database.ts restore --execute
 open -a "Minsky Cockpit"
 ```
 
+Then have the webhooks sent again that were missed since step 8. The address itself still leads to
+this Mac. The same command without `--cluster-off` does it when you give up in step 8.
+
+```bash
+bun address.ts switch-back --since "$SINCE" --cluster-off --execute
+```
+
 **Long, from step 11 on.** Something may have written to the database in the cluster, and nothing
 of it is lost. The supervisor does all of it. Rehearsed 15 seconds, expected 5 to 10 minutes, up
 to 35 more if a long review still runs. Every command can be repeated.
 
-1. Note the time, and keep hand-started programs off:
+1. Note the time. **If step 12 did not finish, leave this out:** the webhooks missed since step 8
+   are still open, and step 6 needs the time from there.
 
    ```bash
    SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+   ```
+
+   Keep hand-started programs off:
+
+   ```bash
    bun ../../scripts/select-local-database.ts hold --execute
    ```
 

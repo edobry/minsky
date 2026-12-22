@@ -286,6 +286,40 @@ describe("files for the programs on this Mac", () => {
   });
 });
 
+describe("the Claude program", () => {
+  function fetching(said: string) {
+    const { mac, acts } = fakeMac([
+      [IMAGE_INSPECT, IMAGE_ID],
+      ["logs claude-program", said],
+    ]);
+    const step = installSteps(mac, parse(["install", ...options]).settings).at(-1);
+    return { step, acts };
+  }
+
+  test("is fetched by the Reviewer's own first container, without any secret", () => {
+    const { step, acts } = fetching('{"event":"claude_program.installed"}');
+    expect(step?.name).toContain("Claude program");
+    step?.run();
+    const pod = JSON.parse(acts.find(({ command }) => command.includes("create"))?.input ?? "");
+    // The network rules choose pods by this label.
+    expect(pod.metadata.labels).toEqual({ app: "reviewer" });
+    expect(pod.spec.initContainers).toBeUndefined();
+    expect(pod.spec.containers.map(({ name }: { name: string }) => name)).toEqual(["prepare"]);
+    expect(pod.spec.restartPolicy).toBe("Never");
+    const volumes = pod.spec.volumes.map(({ name }: { name: string }) => name).sort();
+    expect(volumes).toEqual(["claude", "tmp"]);
+    expect(JSON.stringify(pod)).not.toMatch(/secret/i);
+    // Its label is the Reviewer's, so it must not stay.
+    expect(acts.at(-1)?.command).toContain("delete pod/claude-program");
+  });
+
+  test("says when the download failed, and leaves no pod", () => {
+    const { step, acts } = fetching('{"event":"claude_program.failed"}');
+    expect(() => step?.run()).toThrow("Repeat this command");
+    expect(acts.at(-1)?.command).toContain("delete pod/claude-program");
+  });
+});
+
 describe("options of a rehearsal", () => {
   const start = (...more: string[]) => parse(["start", "reviewer", "--home", HOME, ...more]);
   const other = ["--profile", PROFILE, "--state", "/private/state"];

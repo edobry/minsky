@@ -39,7 +39,8 @@ const HEALTH = {
 } as const;
 /** A Reviewer finishes its running reviews first. The chart gives it up to 35 minutes. */
 const STOP_SECONDS = { ops: 180, reviewer: 2400 } as const;
-const START_SECONDS = 300;
+/** A Reviewer without the Claude program downloads it first, for up to 5 minutes. */
+const START_SECONDS = { ops: 300, reviewer: 600 } as const;
 
 interface Job {
   lastStartedAt: string;
@@ -222,7 +223,12 @@ export function startPlan(
         run: () => {
           mac.act(inside("scale", `deployment/${service}`, "--replicas=1"));
           mac.act(
-            inside("rollout", "status", `deployment/${service}`, `--timeout=${START_SECONDS}s`)
+            inside(
+              "rollout",
+              "status",
+              `deployment/${service}`,
+              `--timeout=${START_SECONDS[service]}s`
+            )
           );
         },
       },

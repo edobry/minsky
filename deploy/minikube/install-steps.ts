@@ -406,6 +406,57 @@ export function backupKey(mac: Mac, { home }: Settings): Step {
   };
 }
 
+interface PodTemplate {
+  metadata: { labels: Record<string, string> };
+  spec: {
+    initContainers: { name: string; volumeMounts: { name: string }[] }[];
+    volumes: { name: string }[];
+  };
+}
+const FETCH = "claude-program";
+/** The download may take 5 minutes, and waiting for the network half a minute. */
+const FETCH_SECONDS = 420;
+
+/**
+ * The Reviewer's pod fetches the program before its first start, 350 MB. Done here, that does
+ * not happen in the middle of the move. The pod runs the same container under the same network
+ * rules, and it gets no secret. Last, so that a failed download holds nothing else up.
+ */
+function claudeProgram(mac: Mac, settings: Settings, rendered: () => Manifest[]): Step {
+  const { inside } = toolbox(mac, settings);
+  const program = `/var/hostpath-provisioner/${NAMESPACE}/reviewer-claude/claude`;
+  const clear = () =>
+    mac.act(inside("delete", `pod/${FETCH}`, "--ignore-not-found", "--grace-period=1"));
+  return {
+    name: "The Claude program for the Reviewer, 350 MB, so that the evening of the move does not wait for it",
+    done: () => mac.read(["docker", "exec", settings.profile, "test", "-f", program]) !== undefined,
+    run: () => {
+      const reviewer = rendered().find(
+        ({ kind, metadata }) => kind === "Deployment" && metadata.name === "reviewer"
+      );
+      const { metadata, spec } = (reviewer?.spec as { template: PodTemplate }).template;
+      const containers = spec.initContainers.filter(({ name }) => name === "prepare");
+      const used = new Set(containers.flatMap((one) => one.volumeMounts.map(({ name }) => name)));
+      const pod = {
+        ...{ apiVersion: "v1", kind: "Pod", metadata: { name: FETCH, labels: metadata.labels } },
+        spec: {
+          ...{ ...spec, initContainers: undefined, containers, restartPolicy: "Never" },
+          volumes: spec.volumes.filter(({ name }) => used.has(name)),
+        },
+      };
+      clear();
+      mac.act(inside("create", "--filename=-"), JSON.stringify(pod));
+      const ended = "--for=jsonpath={.status.phase}=Succeeded";
+      mac.act(inside("wait", ended, `pod/${FETCH}`, `--timeout=${FETCH_SECONDS}s`));
+      const said = mac.read(inside("logs", FETCH, "--tail=1"));
+      clear();
+      // The container always ends well, because the Reviewer also starts without the program.
+      if (!said?.includes("claude_program.installed"))
+        throw Error(`The download failed. Repeat this command. The pod said: ${said}`);
+    },
+  };
+}
+
 export function installSteps(mac: Mac, settings: Settings): Step[] {
   const { profile, port, images, reviewerSecrets } = settings;
   const { place, inside, kubectl } = toolbox(mac, settings);
@@ -539,6 +590,7 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
         create([secret(REVIEWER_ENV, values)]);
       },
     });
+  steps.push(claudeProgram(mac, settings, rendered));
   return steps;
 }
 
