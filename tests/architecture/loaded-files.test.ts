@@ -32,12 +32,19 @@ const loadedBy = new Map(
 /** npm packages the build leaves out of the bundle as well (`build` in package.json). */
 const NOT_BUNDLED = ["tiktoken", "@pnpm/tabtab", "typescript", "vite"];
 
+const DECLARATIONS = "packages/domain/src/deployment/service-loads.ts";
+/** Shown beside each finding when a test here fails: what the next person has to add. */
+const DECLARE_THE_MODULE =
+  `Look at what the module loads there and enter it in COMPUTED_LOADS (${DECLARATIONS}): ` +
+  "`places` is the number reported here, `data` the files it reads or `modules` the code it " +
+  "loads, if any, and `why` one clause that says why that is all.";
+const DECLARE_THE_FILE = `Add the file to \`alsoLoads\` of the service in ${DECLARATIONS}.`;
+
 describe("what each service loads is known completely", () => {
   for (const [service, loaded] of loadedBy) {
     test(`${service}: every import leads to a file and every computed load is declared`, () => {
-      // A gap: declare in COMPUTED_LOADS (packages/domain/src/deployment/service-loads.ts) what the
-      // named module loads. Until then the service restarts for every source file.
-      expect(loaded.gaps).toEqual([]);
+      // Until a gap is closed, the service restarts for every source file.
+      expect(loaded.gaps.map((gap) => ({ gap, whatToDo: DECLARE_THE_MODULE }))).toEqual([]);
     });
   }
 
@@ -130,7 +137,8 @@ describe("a real start opens no file of the repository that the rule does not kn
           const recorder = "tests/architecture/record-opened-files.ts";
           const known = (path: string) =>
             files?.has(path) || alsoLoads.includes(path) || ignores.includes(path);
-          expect([...opened].filter((path) => path !== recorder && !known(path))).toEqual([]);
+          const unknown = [...opened].filter((path) => path !== recorder && !known(path));
+          expect(unknown.map((file) => ({ file, whatToDo: DECLARE_THE_FILE }))).toEqual([]);
         } finally {
           rmSync(scratch, { recursive: true, force: true });
         }

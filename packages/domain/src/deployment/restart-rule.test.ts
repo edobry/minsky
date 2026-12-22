@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { FakeCheckout } from "./fake-checkout";
 import { filesThatRestart, filesThatRestartInSlices, servicesToVerify } from "./restart-rule";
+import { COMPUTED_LOADS } from "./service-loads";
 
 const SERVER = "services/reviewer/src/server.ts";
 const LAUNCHER = "services/reviewer/scripts/local-start.ts";
@@ -10,11 +11,24 @@ const TIMEOUT = "packages/domain/src/util/timeout.ts";
 const UNUSED = "packages/domain/src/unused.ts";
 const CORPUS = "packages/domain/src/rules/corpus.ts";
 
+/**
+ * Gives each module as many computed loads as the real one declares, so that a declaration added
+ * for the real module does not make these samples incomplete.
+ */
+function withDeclaredPlaces(files: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(files).map(([path, code]) => {
+      const places = COMPUTED_LOADS[path]?.places ?? 0;
+      return [path, `${code}\n${"use(import.meta.dir);\n".repeat(places)}`];
+    })
+  );
+}
+
 /** A reviewer with one indirect import, its migrations, and a package it uses only in part. */
-const REVIEWER: Readonly<Record<string, string>> = {
+const REVIEWER: Readonly<Record<string, string>> = withDeclaredPlaces({
   [SERVER]: `import { run } from "@minsky/domain/run"; import "./db/migrate";`,
-  [LAUNCHER]: "const serviceDir = dirname(fileURLToPath(import.meta.url));",
-  [MIGRATE]: `const folder = join(import.meta.dir, "..", "..", "migrations", "pg");`,
+  [LAUNCHER]: "",
+  [MIGRATE]: "",
   "services/reviewer/migrations/pg/0001_init.sql": "",
   "services/reviewer/package.json": `{"name":"@minsky/reviewer"}`,
   "services/reviewer/tsconfig.json": "{}",
@@ -24,7 +38,7 @@ const REVIEWER: Readonly<Record<string, string>> = {
   [UNUSED]: "",
   [CORPUS]: "",
   "package.json": "{}",
-};
+});
 
 function reviewerRestartsFor(
   changed: string | string[],
@@ -72,7 +86,9 @@ describe("filesThatRestart", () => {
     // The checkout is the one after the change, in which the server imports something else.
     const after = {
       ...REVIEWER,
-      [SERVER]: `import "@minsky/domain/unused"; import "./db/migrate";`,
+      ...withDeclaredPlaces({
+        [SERVER]: `import "@minsky/domain/unused"; import "./db/migrate";`,
+      }),
     };
     expect(reviewerRestartsFor([TIMEOUT], after)).toBe(false);
     expect(reviewerRestartsFor([SERVER, TIMEOUT], after)).toBe(true);

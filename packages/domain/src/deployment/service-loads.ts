@@ -148,6 +148,7 @@ export const COMPUTED_LOADS: Readonly<Record<string, ComputedLoad>> = {
     why: "the reviewer applies its migrations when it starts",
   },
   "services/reviewer/src/runtime-identity.ts": { places: 1, why: OWN_PLACE_FOR_GIT },
+  "services/reviewer/src/server.ts": { places: 1, why: OWN_PLACE_FOR_GIT },
   "services/reviewer/src/staleness-exit.ts": { places: 1, why: OWN_PLACE_FOR_GIT },
   "src/commands/mcp/start-command.ts": { places: 1, why: OWN_PLACE_FOR_GIT },
   "src/commands/ops/conductor.ts": {
