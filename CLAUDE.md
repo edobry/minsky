@@ -648,7 +648,7 @@ choice to surface.
 
 An escalation must be **self-contained**: the principal should be able to decide from the message alone, without round-tripping for context. Identifying a decision as principal-level is necessary but not sufficient — completeness and *form* are both required, and a message can be complete and still unusable.
 
-The two checklists that enforce this — content (does it carry what a decision needs?) and form (can it be read and acted on?) — live in the **`/escalation-packaging`** skill. Invoke it before `asks_create`, before `AskUserQuestion`, and before any turn-ending question that hands the principal a choice.
+The two checklists that enforce this — content (does it carry what a decision needs?) and form (can it be read and acted on?) — live in the **`/escalation-packaging`** skill.
 
 # Key Architecture
 

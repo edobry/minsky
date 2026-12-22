@@ -161,7 +161,7 @@ describe("both edit guards run adjacent to the write (PR #2779 R1)", () => {
   const APPROVE_OPTIONS_GUARD = "validateEditOptionsAgainstExistingAsk";
   const source = readFileSync(join(import.meta.dir, "asks.ts")).toString();
   const executeBody = source.slice(
-    source.indexOf("execute: async (params): Promise<{ ask: Ask }>")
+    source.indexOf("execute: async (params): Promise<{ ask: Ask; packagingReminder: string }>")
   );
 
   test("the form-lint guard is re-run in execute, not only in validate", () => {

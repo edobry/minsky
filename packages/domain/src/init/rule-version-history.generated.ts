@@ -22,7 +22,10 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   ],
   "constants-management": ["572eb00ee23150c8221b08dc061daee88eb55cfdb13d3b7af0648e16dc417940"],
   "dont-ignore-errors": ["952c33df3064901df90a175a825bf32b0310f5ae58b053b5810ce4b61d47c5aa"],
-  "ensure-ascii-code-symbols": ["41c9e56b340a21d53a3b36dd2122bac416c721551658e4b361de7d43e6ed4ed2"],
+  "ensure-ascii-code-symbols": [
+    "41c9e56b340a21d53a3b36dd2122bac416c721551658e4b361de7d43e6ed4ed2",
+    "628ca58466c5bf8ece95e8981db8f61951521fcaa42c44279887e0adce7ed46a",
+  ],
   "git-safety": ["dcb1c7d0304d23ee111fc85c9802b6c36859ea6b5a5570aeeb1bae7da11acb76"],
   "json-parsing": [
     "3751357cf703f58f3698d6e7b39b752dff3c043d0bc20d4fe3f4806100205520",

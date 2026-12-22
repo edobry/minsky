@@ -2005,9 +2005,19 @@ export async function validateEditFormLintAgainstExistingAsk(
  */
 export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk) & {
   formWarnings: string[];
+  packagingReminder: string;
   wait?: BlockingWait;
   waiterId?: string;
 };
+
+/**
+ * Returned with every filed or edited ask (mt#5923). It stands where a standing
+ * order to run `/escalation-packaging` before each question used to: said at the
+ * moment it applies, and it never blocks.
+ */
+export const PACKAGING_REMINDER =
+  "Can this ask be decided from its own text: what is asked, each option and what it costs?\n" +
+  "If not, fix it with asks_edit. For a hard case, use /escalation-packaging.";
 
 // ---------------------------------------------------------------------------
 // Registration
@@ -2472,6 +2482,7 @@ export function registerAsksCommands(
         return {
           ...result,
           formWarnings,
+          packagingReminder: PACKAGING_REMINDER,
           ...(waiterId ? { waiterId } : {}),
           ...(wait ? { wait } : {}),
         };
@@ -2592,8 +2603,8 @@ export function registerAsksCommands(
           });
         }
       },
-      execute: async (params): Promise<{ ask: Ask }> => {
-        const repo = await requireAskRepository(container, "asks.edit");
+      execute: async (params): Promise<{ ask: Ask; packagingReminder: string }> => {
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.edit"));
 
         // mt#2696: resolve a short-prefix citation before it ever reaches a
         // Postgres `uuid` column comparison.
@@ -2631,7 +2642,7 @@ export function registerAsksCommands(
           );
         }
 
-        return editAskContent(repo, {
+        const edited = await editAskContent(repo, {
           id,
           title: params.title as string | undefined,
           question: params.question as string | undefined,
@@ -2640,6 +2651,7 @@ export function registerAsksCommands(
           metadata: params.metadata as Record<string, unknown> | undefined,
           editor: params.editor as string | undefined,
         });
+        return { ...edited, packagingReminder: PACKAGING_REMINDER };
       },
     })
   );

@@ -134,3 +134,5 @@ target/
 # The Harbor benchmark harness (Python, run through uv). Its JSON, CSV and
 # Markdown reports are written by the harness itself; Prettier would fight it.
 evals/
+# Skill reference files are copied verbatim into .claude/skills/ (mt#5923).
+.minsky/skills/**/references/*.md

@@ -17,7 +17,7 @@
 //
 // - **Default (no grant): deny.** A subagent (`agent_id` present) calling
 //   `session_pr_merge` with no matching, unexpired capability grant is
-//   denied. This makes the already-documented policy (`/implement-task` §9
+//   denied. This makes the already-documented policy (`/implement-task` §8
 //   "Subagent carve-out": subagents stop at PR creation; the main agent
 //   drives convergence) a STRUCTURAL guarantee instead of an instruction
 //   the subagent has to remember to honor.
@@ -122,7 +122,7 @@ export function buildDenialMessage(taskId: string | null): string {
   return (
     `Subagent merge denied (ADR-028 D5): no valid capability grant for ${taskRef}. ` +
     "Subagents stop at PR creation and report the PR URL + reviewer-bot status to the " +
-    'parent (per /implement-task §9 "Subagent carve-out"); the main agent (or an ' +
+    'parent (per /implement-task §8 "Subagent carve-out"); the main agent (or an ' +
     "orchestrating parent) drives the PR to convergence and merges. If this dispatch was " +
     "explicitly authorized to merge, the orchestrator must issue a capability grant BEFORE " +
     "this call: `bun scripts/grant-subagent-merge.ts --task <id> --ttl-minutes <n>` " +
