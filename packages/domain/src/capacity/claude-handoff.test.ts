@@ -564,3 +564,11 @@ describe("prepareClaudeHandoff — partial success and clean machine output", ()
     expect(result.prompt).not.toContain("Installing dependencies");
   });
 });
+
+test("an active workspace can be reused after exactly fifteen minutes of inactivity", async () => {
+  const h = harness({
+    sessions: [{ sessionId: SESSION_ID, taskId: TASK, status: SessionStatus.ACTIVE }],
+    lastActivityMs: NOW - 15 * 60_000,
+  });
+  expect((await prepareClaudeHandoff(input(), h.deps)).status).toBe("prepared");
+});
