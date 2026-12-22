@@ -2,11 +2,13 @@ import { describe, test, expect } from "bun:test";
 import {
   buildEntityLink,
   changesetLinkId,
+  findEntityWebLinks,
   normalizeLinkBase,
+  parseEntityLink,
   withEntityLink,
   type EntityLinkBases,
 } from "./entity-links";
-import { entityToPath } from "../../cockpit/web/lib/entity-codec";
+import { entityToPath, type RoutableEntityType } from "../../cockpit/web/lib/entity-codec";
 import { resolveDeeplinkBridge } from "../../mcp/deeplink-bridge";
 
 const COCKPIT = "http://my-node.tail1234.ts.net:3737";
@@ -225,5 +227,47 @@ describe("withEntityLink", () => {
     const row = { id: TASK_ID };
     withEntityLink(row, "task", row.id, cockpitOnly);
     expect("link" in row).toBe(false);
+  });
+});
+
+describe("parseEntityLink (mt#5919)", () => {
+  const both: EntityLinkBases = { cockpitUrl: COCKPIT, bridgeUrl: BRIDGE };
+
+  test("reads back every link the builder makes, in both forms", () => {
+    const cases: Array<[RoutableEntityType, string]> = [
+      ["task", TASK_ID],
+      ["ask", ASK_UUID],
+      ["memory", MEMORY_UUID],
+      ["session", WORKSPACE_UUID],
+      ["changeset", "12"],
+    ];
+    for (const bases of [cockpitOnly, bridgeOnly]) {
+      for (const [type, id] of cases) {
+        const link = buildEntityLink(type, id, bases) ?? "";
+        expect(parseEntityLink(link, both)).toEqual({ type, rawId: encodeURIComponent(id) });
+        expect(parseEntityLink(link)).toEqual({ type, rawId: encodeURIComponent(id) });
+      }
+    }
+  });
+
+  test("returns a wrong id as written only when the origin is known", () => {
+    const url = `${COCKPIT}/ask/15026`;
+    expect(parseEntityLink(url, cockpitOnly)).toEqual({ type: "ask", rawId: "15026" });
+    expect(parseEntityLink(url)).toBeNull();
+  });
+
+  test("refuses another origin when one is configured, and non-entity pages", () => {
+    expect(parseEntityLink(`https://other.example.com/ask/${ASK_UUID}`, both)).toBeNull();
+    expect(parseEntityLink(`${COCKPIT}/digest`, both)).toBeNull();
+    expect(parseEntityLink(`${COCKPIT}/ask/`, both)).toBeNull();
+    expect(parseEntityLink("not a url")).toBeNull();
+  });
+
+  test("finds links in prose, without the trailing punctuation", () => {
+    const url = `${COCKPIT}/ask/${ASK_UUID}`;
+    expect(findEntityWebLinks(`Filed ([the ask](${url})) and ${url}.`)).toEqual([
+      { type: "ask", rawId: ASK_UUID, url, index: 17 },
+      { type: "ask", rawId: ASK_UUID, url, index: 24 + url.length },
+    ]);
   });
 });

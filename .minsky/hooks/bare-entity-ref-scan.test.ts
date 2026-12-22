@@ -7,12 +7,15 @@ import { describe, test, expect } from "bun:test";
 import {
   partitionAuthorLinkedShortIds,
   scanMessage,
+  type ScanFinding,
   shortIdsNeedingResolution,
 } from "./bare-entity-ref-scan";
 import { linkifyLine, type ShortIdMap } from "./entity-linkify";
 
 const kinds = (r: ReturnType<typeof scanMessage>) => r.flagged.map((f) => f.kind);
 const refs = (r: ReturnType<typeof scanMessage>) => r.flagged.map((f) => f.ref);
+
+const MALFORMED: ScanFinding["kind"] = "malformed-target";
 
 describe("bare-entity-ref scanner — flagged classes", () => {
   // Updated expectation (mt#3897): bare `mt#N` / `PR #N` are RECORDED, not
@@ -34,7 +37,7 @@ describe("bare-entity-ref scanner — flagged classes", () => {
 
   test("malformed ask target (8-hex prefix) fires — ADR-029", () => {
     const r = scanMessage("See [ask#6930](minsky://ask/fa4b942e) for the decision.");
-    expect(kinds(r)).toContain("malformed-target");
+    expect(kinds(r)).toContain(MALFORMED);
   });
 
   test("raw-UUID-fragment label fires even when the target is a valid UUID", () => {
@@ -44,7 +47,7 @@ describe("bare-entity-ref scanner — flagged classes", () => {
     expect(kinds(r)).toContain("raw-uuid-label");
     // The target itself is well-formed, so the malformed-target class must NOT
     // also fire — these are distinct defects and must stay distinguishable.
-    expect(kinds(r)).not.toContain("malformed-target");
+    expect(kinds(r)).not.toContain(MALFORMED);
   });
 });
 
@@ -464,5 +467,60 @@ describe("bare-entity-ref scanner — author-linked short ids (mt#4160)", () => 
     expect(shortIdsNeedingResolution(scan.flagged, scan.linkTargets)).toEqual([
       { ref: "mem#1045", kind: "memory", num: "1045" },
     ]);
+  });
+});
+
+// mt#5919: a Claude app chat links entities to the web address a tool returned
+// (cockpit-deeplinks, "Claude app chats"), so that form counts as linked.
+describe("web entity links (mt#5919)", () => {
+  const ORIGIN = "https://node.tail0000.ts.net:9443";
+  const BASES = { cockpitUrl: ORIGIN, bridgeUrl: "https://bridge.example.test" };
+  const UUID = "91f94362-ec2b-431d-a922-be63cd778343";
+  const flaggedRefs = (text: string) =>
+    scanMessage(text, { linkBases: BASES }).flagged.map((f) => f.ref);
+
+  it("accepts the quoted case: ask#15026 linked to its web address", () => {
+    expect(flaggedRefs(`Waiting on [ask#15026](${ORIGIN}/ask/${UUID}).`)).toEqual([]);
+  });
+
+  it("accepts memory and workspace links, in cockpit and bridge form", () => {
+    const text =
+      `[mem#12](${ORIGIN}/memory/${UUID}) [ws#3](${ORIGIN}/agents/${UUID}) ` +
+      `[ask#7](https://bridge.example.test/r/ask/${UUID})`;
+    expect(flaggedRefs(text)).toEqual([]);
+  });
+
+  it("counts task and pull request web links as linked", () => {
+    const result = scanMessage(
+      `[mt#5919](${ORIGIN}/tasks/mt%235919) and [PR #12](${ORIGIN}/changeset/12)`,
+      { linkBases: BASES }
+    );
+    expect(result.logged).toEqual([]);
+    expect(result.flagged).toEqual([]);
+  });
+
+  it.each([
+    ["short id", `${ORIGIN}/ask/15026`],
+    ["shortened uuid", `${ORIGIN}/ask/91f94362`],
+    ["shortened uuid, bridge form", "https://bridge.example.test/r/ask/91f94362"],
+  ])("still reports a web link with a %s", (_name, url) => {
+    const result = scanMessage(`See [the approval](${url}).`, { linkBases: BASES });
+    expect(result.flagged.map((f) => [f.kind, f.ref])).toEqual([[MALFORMED, url]]);
+  });
+
+  it("does not count a link on another origin or another entity's page", () => {
+    expect(flaggedRefs(`[ask#1](https://elsewhere.example.test/ask/${UUID})`)).toEqual(["ask#1"]);
+    expect(flaggedRefs(`[ask#1](${ORIGIN}/memory/${UUID})`)).toEqual(["ask#1"]);
+  });
+
+  it("goes by the path shape when no origin is configured", () => {
+    const text = `[ask#1](http://old-host.example.test:3737/ask/${UUID})`;
+    expect(scanMessage(text).flagged).toEqual([]);
+    expect(scanMessage("[notes](https://docs.example.test/memory/overview)").flagged).toEqual([]);
+  });
+
+  it("does not report a session link between chats", () => {
+    const text = "See [the other chat](session://local_abc123) and [this one](#local_def456).";
+    expect(scanMessage(text, { linkBases: BASES })).toMatchObject({ flagged: [], logged: [] });
   });
 });
