@@ -797,3 +797,75 @@ describe("runChunkedReview — usage aggregation (mt#3665)", () => {
     expect(fields.costUsd).toBe(0.21125);
   });
 });
+
+// ---------------------------------------------------------------------------
+// runChunkedReview — plan billing across chunks (mt#5904)
+//
+// The aggregator built a fresh ReviewOutput and left `subscriptionBilled` out, so
+// every chunked review that ran on a subscription plan was priced from its tokens
+// and recorded as money spent. These tests drive the aggregate into
+// `timingTokenFields`, the function that decides what `review_timing` records.
+// ---------------------------------------------------------------------------
+describe("runChunkedReview — plan billing (mt#5904)", () => {
+  const PLAN_MODEL = "claude-sonnet-4-6";
+
+  async function recordedCost(billedPerChunk: boolean[]) {
+    let call = 0;
+    const reviewer: CallReviewerFn = async () => {
+      const billed = billedPerChunk[call++] === true;
+      return {
+        text: "",
+        provider: "anthropic",
+        model: PLAN_MODEL,
+        toolCalls: [],
+        usage: { promptTokens: 100_000, completionTokens: 1_000, cachedTokens: 0 },
+        ...(billed ? { subscriptionBilled: true } : {}),
+      };
+    };
+    const files = Array.from({ length: FILES_PER_CHUNK + 1 }, (_, i) => makeFile(`f-${i}.ts`, 100));
+    expect(chunkFiles(files).length).toBe(billedPerChunk.length);
+
+    const { output } = await runChunkedReview({
+      config: {
+        provider: "anthropic",
+        providerApiKey: "",
+        providerModel: PLAN_MODEL,
+      } as unknown as ReviewerConfig,
+      systemPrompt: "sys",
+      userPrompt: "user",
+      basePromptInput: {
+        prNumber: 5904,
+        prTitle: "Plan billing test",
+        prBody: "",
+        taskSpec: null,
+        authorshipTier: 3,
+        branchName: "task/mt-5904",
+        baseBranch: "main",
+      },
+      tools: undefined,
+      outputToolsActive: false,
+      fileEntries: files,
+      diff: "",
+      owner: "edobry",
+      repo: "minsky",
+      prNumber: 5904,
+      totalDiffLines: 42,
+      callReviewerFn: reviewer,
+    });
+    return timingTokenFields(output);
+  }
+
+  test("records no cost when every chunk ran on a plan, and keeps the tokens", async () => {
+    const fields = await recordedCost([true, true]);
+
+    expect(fields.costUsd).toBeNull();
+    expect(fields.inputTokens).toBe(200_000);
+    expect(fields.outputTokens).toBe(2_000);
+  });
+
+  test("still records a cost when the chunks were metered", async () => {
+    const fields = await recordedCost([false, false]);
+
+    expect(fields.costUsd).toBeGreaterThan(0);
+  });
+});
