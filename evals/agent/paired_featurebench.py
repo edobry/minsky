@@ -37,7 +37,8 @@ def read_file(fd, name, limit):
         return bool(info.st_mode & 0o111), data
 
 
-def snapshot(workspace, *, public=False):
+def snapshot(workspace, *, public=False, ignored=lambda name: False):
+    """Every file of the workspace. Files and folders for which `ignored` is true are skipped without being read."""
     def failed(error):
         raise error
 
@@ -55,6 +56,8 @@ def snapshot(workspace, *, public=False):
                 # The client may have installed temporary treatment overlays.
                 dirs[:] = [d for d in dirs if d not in {".git", ".claude", ".codex", ".minsky"}]
                 files[:] = [f for f in files if f != ".mcp.json"]
+        dirs[:] = [d for d in dirs if not ignored(str(relative / d))]
+        files[:] = [f for f in files if not ignored(str(relative / f))]
         for name in dirs:
             check_name(str(relative / name))
             require(stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode),
