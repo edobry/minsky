@@ -409,7 +409,7 @@ describe("runProjectDoctorChecks — checks behind the installed rules", () => {
 
   test("reports lint checks as not inspected", async () => {
     const found = await ruleCheck({}, [LINT_ONLY]);
-    expect(found.message).toContain(`Not inspected (lint, git or CI checks): ${LINT_ONLY}`);
+    expect(found.message).toContain("Lint, git or CI checks behind 1 rule was not inspected");
   });
 
   test("leaves out a rule the project has turned off", async () => {

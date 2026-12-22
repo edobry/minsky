@@ -94,8 +94,8 @@ export async function ruleChecksCheck(
   const harness = input.config.workspace?.harness;
   const client = !harness || harness === "claude-code" ? "claude" : "other";
   const missing: string[] = [];
-  const partial: string[] = [];
-  const unchecked: string[] = [];
+  const partial = new Map<string, string[]>();
+  let unchecked = 0;
   for (const rule of rules) {
     const results = getChecksForRule(rule).map((check) => ({
       check,
@@ -106,11 +106,10 @@ export async function ruleChecksCheck(
       const what = [...new Set(absent.map((r) => r.check.enforces ?? r.check.description))];
       missing.push(`${rule} (no check that ${what.join(", or that ")})`);
     }
-    const gaps = [
-      ...new Set(results.filter((r) => r.state === "partial").flatMap((r) => r.misses)),
-    ];
-    if (gaps.length > 0) partial.push(`${rule} (${gaps.join("; ")})`);
-    if (results.some((r) => r.state === "not checked")) unchecked.push(rule);
+    for (const gap of new Set(results.flatMap((r) => (r.state === "partial" ? r.misses : [])))) {
+      partial.set(gap, [...(partial.get(gap) ?? []), rule]);
+    }
+    if (results.some((r) => r.state === "not checked")) unchecked += 1;
   }
 
   const parts: string[] = [];
@@ -123,9 +122,13 @@ export async function ruleChecksCheck(
   } else {
     parts.push("No missing Claude Code hook for the installed rules.");
   }
-  if (partial.length > 0) parts.push(`Only partly checked: ${partial.join("; ")}.`);
-  if (unchecked.length > 0) {
-    parts.push(`Not inspected (lint, git or CI checks): ${unchecked.join(", ")}.`);
+  if (partial.size > 0) {
+    const gaps = [...partial].map(([gap, affected]) => `${gap} (${affected.join(", ")})`);
+    parts.push(`Only partly checked: ${gaps.join("; ")}.`);
+  }
+  if (unchecked > 0) {
+    const noun = unchecked === 1 ? "rule was" : "rules were";
+    parts.push(`Lint, git or CI checks behind ${unchecked} ${noun} not inspected.`);
   }
   parts.push(
     "A registered hook was matched by event only, not which tools it matches or whether it has run."
