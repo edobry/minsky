@@ -570,6 +570,22 @@ export function assertMigrationCountMatch(dbCount: number, journalCount: number)
   }
 }
 
+/**
+ * The closing line of an executed migration. A fresh database records the
+ * migrations that the bootstrap snapshot covers without running them, so those
+ * are counted apart from the ones that ran (mt#3509).
+ */
+export function formatMigrationSummary(counts: {
+  fromSnapshot: number;
+  ran: number;
+  ms: number;
+}): string {
+  const ran = `Applied ${counts.ran} migration(s) in ${counts.ms}ms`;
+  return counts.fromSnapshot > 0
+    ? `${ran}. ${counts.fromSnapshot} more came from the bootstrap snapshot and were not run.`
+    : ran;
+}
+
 /** Typed result shape for dry-run migration plan */
 export interface PostgresMigrationPlan {
   success: boolean;
@@ -963,11 +979,13 @@ export async function runPostgresSchemaMigrations(
     // committed full-schema snapshot and stamp the covered journal entries as
     // applied; migrate() below then applies only entries NEWER than the
     // snapshot. Non-empty (already-migrated) databases never enter this branch.
+    let fromSnapshot = 0;
     if (!metaExists || appliedCount === 0) {
       const { bootstrapFreshPostgres } = await import("./postgres-bootstrap");
       const bootstrap = await bootstrapFreshPostgres(sql, migrationsFolder, journal);
       if (bootstrap) {
         appliedCount = bootstrap.stampedCount;
+        fromSnapshot = bootstrap.stampedCount;
         log.cli(
           `Bootstrapped fresh database through ${bootstrap.throughTag} ` +
             `(${bootstrap.statementCount} statement(s), ${bootstrap.stampedCount} journal ` +
@@ -1001,7 +1019,9 @@ export async function runPostgresSchemaMigrations(
       `;
       const applied2 = parseInt(cnt2?.[0]?.count || "0", 10);
       assertMigrationCountMatch(applied2, journal.entries.length);
-      log.cli(`Applied ${Math.max(applied2 - appliedCount, 0)} migration(s) in ${ms}ms`);
+      log.cli(
+        formatMigrationSummary({ fromSnapshot, ran: Math.max(applied2 - appliedCount, 0), ms })
+      );
     }
   } finally {
     // Bounded (mt#4515, PR #3308 R1) — see CLOSE_TIMEOUT_SECONDS.
