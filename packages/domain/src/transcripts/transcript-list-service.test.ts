@@ -105,6 +105,22 @@ describe("TranscriptListService", () => {
       expect(truncation).toEqual({ returned: 1, total: 1, truncated: false });
     });
 
+    test("does not query workspace tasks when no conversation has a link", async () => {
+      let taskReads = 0;
+      const db = makeFakeDb({
+        baseRows: [makeBaseRow()],
+        get sessionTaskRows() {
+          taskReads++;
+          return [];
+        },
+      });
+
+      const { conversations } = await new TranscriptListService(db).listConversations();
+
+      expect(conversations[0]?.linkedTaskId).toBeNull();
+      expect(taskReads).toBe(0);
+    });
+
     test("returns empty conversations + zero truncation when the store is empty", async () => {
       const db = makeFakeDb({ baseRows: [] });
       const svc = new TranscriptListService(db);

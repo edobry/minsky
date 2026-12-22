@@ -612,6 +612,14 @@ describe("fetchFileSizeAtRef", () => {
 // ---------------------------------------------------------------------------
 
 describe("fetchPrContext", () => {
+  it("targets the workspace head even if cwd has its own PR", () => {
+    const headBranch = "codex/mt-5717-reviewer-polling";
+    const exec = makeExecFn([{ match: `--head ${headBranch}`, exitCode: 0, stdout: PR_META_JSON }]);
+    const options = { task: "mt#5717", headBranch, exec };
+    expect(fetchPrContext(REPO, options)).toMatchObject({ ok: true, ghCallCount: 1 });
+    expect(resolvePrBodyFromTask(REPO, options.task, options)).toMatchObject({ ok: true });
+  });
+
   it("resolves by prNumber in ONE call when files are not requested", () => {
     const exec = makeExecFn([{ match: "pr view 1234", exitCode: 0, stdout: PR_META_JSON }]);
     const result = fetchPrContext(REPO, { prNumber: 1234, cwd: CWD, exec });

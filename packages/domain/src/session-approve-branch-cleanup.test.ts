@@ -1,198 +1,106 @@
-import { describe, test, expect } from "bun:test";
-import { approveSessionPr } from "./session/session-pr-approval-operations";
+import { describe, expect, test } from "bun:test";
+import { createPartialMock } from "../../../src/utils/test-utils/mocking";
 import { FakeGitService } from "./git/fake-git-service";
+import type { RepositoryBackend } from "./repository/index";
 import { FakeSessionProvider } from "./session/fake-session-provider";
+import { mergeSessionPr } from "./session/session-merge-operations";
+import { approveSessionPr } from "./session/session-pr-approval-operations";
 import { FakeTaskService } from "./tasks/fake-task-service";
-import { FakeWorkspaceUtils } from "./workspace/fake-workspace-utils";
 
-// Remove global module mock - use dependency injection instead
+const session = "test-session";
+const taskId = "265";
+const prBranch = `pr/${session}`;
+const deletePr = `git branch -d ${prBranch}`;
+const deleteTask = `git branch -d ${taskId}`;
+const timestamp = "2026-01-01T00:00:00Z";
+const mergeInfo = { commitHash: "abcdef123456", mergedBy: "test-user", mergeDate: timestamp };
+const mergeParams = { session, json: true, cleanupSession: false };
 
-// Test constants to avoid magic strings
-const TEST_SESSION_NAME = "test-session";
-const TEST_TASK_ID = "265";
-const TEST_REPO_NAME = "test-repo";
-const TEST_REPO_PATH = "/test/repo/path";
-const TEST_WORKDIR = "/test/workdir";
-const TEST_BACKEND_TYPE = "test-backend";
-const TEST_USER_NAME = "test-user";
-const TEST_COMMIT_HASH = "abcdef123456";
-const TEST_TASK_TITLE = "Test";
-const TEST_TASK_STATUS = "TODO";
+function fixture(prApproved: boolean) {
+  const gitService = new FakeGitService();
+  gitService.setCommandResponse("git branch --format", [prBranch, taskId, "main"].join("\n"));
+  const sessionDB = new FakeSessionProvider({
+    initialSessions: [
+      {
+        sessionId: session,
+        repoName: "test-repo",
+        repoUrl: "https://gitlab.com/example/test-repo.git",
+        taskId,
+        prBranch,
+        prApproved,
+        createdAt: timestamp,
+      },
+    ],
+  });
+  const taskService = new FakeTaskService({
+    initialTasks: [{ id: taskId, title: "Test", status: "IN-REVIEW" }],
+  });
+  const approvals: (string | number)[] = [];
+  const callsBeforeMerge: string[] = [];
+  const commands = () => gitService.recordedCommands.map(({ command }) => command);
+  const backend = createPartialMock<RepositoryBackend>({
+    pr: createPartialMock<RepositoryBackend["pr"]>({
+      merge: async () => {
+        callsBeforeMerge.push(...commands());
+        return mergeInfo;
+      },
+    }),
+    review: createPartialMock<RepositoryBackend["review"]>({
+      approve: async (prNumber) => {
+        approvals.push(prNumber);
+        return { reviewId: "review", approvedBy: "reviewer", approvedAt: timestamp, prNumber };
+      },
+    }),
+  });
+  // Return a plain object so Promise resolution cannot synthesize a mock then() method.
+  const createRepositoryBackend = async () => ({ ...backend });
+  return {
+    deps: {
+      gitService,
+      sessionDB,
+      taskService,
+      createRepositoryBackend,
+      createRepositoryBackendForSession: createRepositoryBackend,
+    },
+    approvals,
+    commands,
+    callsBeforeMerge,
+  };
+}
 
-// Derived constants to eliminate duplication
-const TEST_PR_BRANCH = `pr/${TEST_SESSION_NAME}`;
-const TEST_REVIEW_ID = `test-review-${TEST_TASK_ID}`;
-const TEST_PR_NUMBER = TEST_TASK_ID;
+describe("Local branch cleanup", () => {
+  test("a successful merge deletes the PR branch and the existing task branch afterwards", async () => {
+    const { deps, commands, callsBeforeMerge } = fixture(true);
+    const result = await mergeSessionPr(mergeParams, deps);
 
-describe("Session Approve Branch Cleanup", () => {
-  test("should delete local PR branch and task branch after successful merge", async () => {
-    // Test-scoped constants removed - using module level TEST_PR_NUMBER
-
-    // Clean DI approach for branch cleanup
-    const mockSessionDB = new FakeSessionProvider({
-      initialSessions: [
-        {
-          sessionId: TEST_SESSION_NAME,
-          repoName: TEST_REPO_NAME,
-          repoUrl: TEST_REPO_PATH,
-          taskId: TEST_TASK_ID,
-          prBranch: TEST_PR_BRANCH, // Added required prBranch
-          createdAt: new Date().toISOString(),
-        },
-      ],
-    });
-
-    const testDeps = {
-      sessionDB: mockSessionDB,
-      gitService: (() => {
-        const g = new FakeGitService();
-        g.execInRepository = () => Promise.resolve(TEST_COMMIT_HASH);
-        return g;
-      })(),
-      taskService: (() => {
-        const svc = new FakeTaskService({
-          initialTasks: [{ id: TEST_TASK_ID, title: TEST_TASK_TITLE, status: TEST_TASK_STATUS }],
-        });
-        svc.getBackendForTask = (() =>
-          Promise.resolve({ setTaskMetadata: () => Promise.resolve() })) as any;
-        return svc;
-      })(),
-      workspaceUtils: Object.assign(new FakeWorkspaceUtils(), {
-        getRepoWorkspace: () => TEST_WORKDIR,
-        getCurrentWorkingDirectory: () => TEST_WORKDIR,
-      }),
-      resolveRepoPath: () => Promise.resolve(TEST_REPO_PATH),
-      createRepositoryBackendForSession: () =>
-        Promise.resolve({
-          getType: () => TEST_BACKEND_TYPE,
-          review: {
-            approve: () =>
-              Promise.resolve({
-                reviewId: TEST_REVIEW_ID,
-                approvedBy: TEST_USER_NAME,
-                approvedAt: new Date().toISOString(),
-                prNumber: TEST_PR_NUMBER,
-              }),
-          },
-        }),
-    };
-
-    // Test branch cleanup approval
-    const result = await approveSessionPr({ session: TEST_SESSION_NAME }, testDeps as any);
-    expect(result.session).toBe(TEST_SESSION_NAME);
-    expect(result.taskId).toBe(TEST_TASK_ID);
+    expect(result).toMatchObject({ session, taskId, mergeInfo });
+    expect(callsBeforeMerge).toEqual([]);
+    expect(commands().filter((command) => command.startsWith("git branch -d "))).toEqual([
+      deletePr,
+      deleteTask,
+    ]);
   });
 
-  test("should handle branch cleanup failures gracefully without failing the operation", async () => {
-    // Clean DI approach
-    const mockSessionDB = new FakeSessionProvider({
-      initialSessions: [
-        {
-          sessionId: TEST_SESSION_NAME,
-          repoName: TEST_REPO_NAME,
-          repoUrl: TEST_REPO_PATH,
-          taskId: TEST_TASK_ID,
-          prBranch: TEST_PR_BRANCH, // Added required prBranch
-          createdAt: new Date().toISOString(),
-        },
-      ],
-    });
+  test("a PR deletion error leaves the merge successful and still attempts the task branch", async () => {
+    const { deps, commands } = fixture(true);
+    deps.gitService.setCommandError(deletePr, new Error("Cannot delete checked out branch"));
 
-    const testDeps = {
-      sessionDB: mockSessionDB,
-      gitService: (() => {
-        const g = new FakeGitService();
-        g.execInRepository = () => Promise.resolve(TEST_COMMIT_HASH);
-        return g;
-      })(),
-      taskService: (() => {
-        const svc = new FakeTaskService({
-          initialTasks: [{ id: TEST_TASK_ID, title: TEST_TASK_TITLE, status: TEST_TASK_STATUS }],
-        });
-        svc.getBackendForTask = (() =>
-          Promise.resolve({ setTaskMetadata: () => Promise.resolve() })) as any;
-        return svc;
-      })(),
-      workspaceUtils: Object.assign(new FakeWorkspaceUtils(), {
-        getRepoWorkspace: () => TEST_WORKDIR,
-        getCurrentWorkingDirectory: () => TEST_WORKDIR,
-      }),
-      resolveRepoPath: () => Promise.resolve(TEST_REPO_PATH),
-      createRepositoryBackendForSession: () =>
-        Promise.resolve({
-          getType: () => TEST_BACKEND_TYPE,
-          review: {
-            approve: () =>
-              Promise.resolve({
-                reviewId: TEST_REVIEW_ID,
-                approvedBy: TEST_USER_NAME,
-                approvedAt: new Date().toISOString(),
-                prNumber: TEST_PR_NUMBER,
-              }),
-          },
-        }),
-    };
+    const result = await mergeSessionPr(mergeParams, deps);
 
-    // Test graceful handling of cleanup failures
-    const result = await approveSessionPr({ session: TEST_SESSION_NAME }, testDeps as any);
-    expect(result.session).toBe(TEST_SESSION_NAME);
-    expect(result.taskId).toBe(TEST_TASK_ID);
+    expect(result).toMatchObject({ session, taskId, mergeInfo });
+    expect(commands()).toContain(deletePr);
+    expect(commands()).toContain(deleteTask);
+    expect(commands()).not.toContain(`git branch -D ${prBranch}`);
   });
 
-  test("should not attempt branch cleanup for already approved sessions", async () => {
-    // Clean DI approach
-    const mockSessionDB = new FakeSessionProvider({
-      initialSessions: [
-        {
-          sessionId: TEST_SESSION_NAME,
-          repoName: TEST_REPO_NAME,
-          repoUrl: TEST_REPO_PATH,
-          taskId: TEST_TASK_ID,
-          prBranch: TEST_PR_BRANCH, // Added required prBranch
-          prApproved: true, // Already approved session
-          createdAt: new Date().toISOString(),
-        },
-      ],
+  for (const approved of [false, true]) {
+    test(`approval preserves branches when already approved is ${approved}`, async () => {
+      const { deps, commands, approvals } = fixture(approved);
+      const result = await approveSessionPr({ session, json: true }, deps);
+
+      expect(result).toMatchObject({ session, taskId, prBranch, wasAlreadyApproved: approved });
+      expect(approvals).toEqual(approved ? [] : [prBranch]);
+      expect(commands()).toEqual([]);
     });
-
-    const testDeps = {
-      sessionDB: mockSessionDB,
-      gitService: (() => {
-        const g = new FakeGitService();
-        g.execInRepository = () => Promise.resolve(TEST_COMMIT_HASH);
-        return g;
-      })(),
-      taskService: (() => {
-        const svc = new FakeTaskService({
-          initialTasks: [{ id: TEST_TASK_ID, title: TEST_TASK_TITLE, status: TEST_TASK_STATUS }],
-        });
-        svc.getBackendForTask = (() =>
-          Promise.resolve({ setTaskMetadata: () => Promise.resolve() })) as any;
-        return svc;
-      })(),
-      workspaceUtils: Object.assign(new FakeWorkspaceUtils(), {
-        getRepoWorkspace: () => TEST_WORKDIR,
-        getCurrentWorkingDirectory: () => TEST_WORKDIR,
-      }),
-      resolveRepoPath: () => Promise.resolve(TEST_REPO_PATH),
-      createRepositoryBackendForSession: () =>
-        Promise.resolve({
-          getType: () => TEST_BACKEND_TYPE,
-          review: {
-            approve: () =>
-              Promise.resolve({
-                reviewId: TEST_REVIEW_ID,
-                approvedBy: TEST_USER_NAME,
-                approvedAt: new Date().toISOString(),
-                prNumber: TEST_PR_NUMBER,
-              }),
-          },
-        }),
-    };
-
-    // Test already approved session
-    const result = await approveSessionPr({ session: TEST_SESSION_NAME }, testDeps as any);
-    expect(result.session).toBe(TEST_SESSION_NAME);
-    expect(result.taskId).toBe(TEST_TASK_ID);
-  });
+  }
 });

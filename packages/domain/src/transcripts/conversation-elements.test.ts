@@ -391,6 +391,11 @@ describe("spawnAgentKindFromInput", () => {
   test("subagent_type wins", () => {
     expect(spawnAgentKindFromInput({ subagent_type: "Plan", description: "x" })).toBe("Plan");
   });
+  test("omits a blank spawn kind but preserves a single visible character", () => {
+    expect(spawnAgentKindFromInput({ subagent_type: " \t " })).toBeUndefined();
+    expect(spawnAgentKindFromInput({ agentType: " a " })).toBe("a");
+  });
+
   test("agentType fallback", () => {
     expect(spawnAgentKindFromInput({ agentType: "reviewer" })).toBe("reviewer");
   });
