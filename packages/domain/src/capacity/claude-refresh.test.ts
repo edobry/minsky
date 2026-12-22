@@ -103,6 +103,9 @@ describe("Claude usage demand wait classification", () => {
     expect(demandWaitReason(now - horizon, now, horizon)).toBe("interval");
     expect(demandWaitReason(now - demandInterval + 1, now, horizon)).toBe("interval");
   });
+  test("calls evidence fetched at this very instant current", () => {
+    expect(demandWaitReason(now, now, horizon)).toBe("fresh-evidence");
+  });
   test("never calls absent or future evidence current", () => {
     expect(demandWaitReason(0, now, horizon)).toBe("interval");
     expect(demandWaitReason(now + 1, now, horizon)).toBe("interval");
