@@ -2166,8 +2166,8 @@ fn run_supervisor(
         //
         // Both watchers are COCKPIT policy and stay wired to the cockpit entry:
         // the MCP daemon has no bundle and no watched tree.
-        let _backend_watcher = cockpit_backend_root(&path)
-            .and_then(|root| start_backend_watcher(&app, &cockpit_backend_roots(&root)));
+        let _backend_watcher =
+            cockpit_backend_root(&path).and_then(|root| start_backend_watcher(&app, &root));
         // pool_max_idle_per_host(0) disables keep-alive reuse: each poll opens a
         // fresh connection. Without this a pooled connection can go stale
         // (daemon idle-close / half-open socket) and every poll fails its 2s
