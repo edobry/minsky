@@ -52,7 +52,14 @@ export const INCOMPLETE_ADDRESS =
  * of the password for the rest. The real `@` then stands behind it, so nothing matches here.
  */
 const ADDRESS =
-  /^postgres(?:ql)?:\/\/(?:[^\s@/?#]*@)?([\w.-]+|\[[\da-f:.]+\])(?::(\d+))?\/([\w.-]+)(?:\?[^\s@#]*)?$/i;
+  /^postgres(?:ql)?:\/\/(?:[^\s@/?#]*@)?([\w.-]+|\[[\da-f:.]+\])(?::(\d+))?\/([\w.-]+)(?:\?([^\s@#]*))?$/i;
+
+/**
+ * Query parameters that name another place than the rest of the address. The driver sends
+ * `database` to the server after the one from the path, so it wins. The others move programs
+ * such as `pg_dump`, and the server refuses them from the driver.
+ */
+const ELSEWHERE = new Set(["database", "dbname", "host", "hostaddr", "port", "service"]);
 
 /**
  * `host:port/database` of a PostgreSQL address, or null when it is not clear from the text.
@@ -62,16 +69,20 @@ const ADDRESS =
  * without a port is unclear while PGPORT names another one than the default.
  */
 export function databaseTarget(address: string, env: Environment): string | null {
-  const [, name, port, database] = ADDRESS.exec(address.trim()) ?? [];
+  const [, name, port, database, query] = ADDRESS.exec(address.trim()) ?? [];
   if (!name) return null;
+  if ([...new URLSearchParams(query).keys()].some((key) => ELSEWHERE.has(key))) return null;
   if (!port && (env.PGPORT?.trim() || DEFAULT_PORT) !== DEFAULT_PORT) return null;
   const host = name.toLowerCase() === "localhost" ? LOOPBACK_HOST : name.toLowerCase();
   return `${host}:${Number(port ?? DEFAULT_PORT)}/${database}`;
 }
 
+/** `postgres:17-alpine`, with or without a digest. `postgres:5432` is a host with its port. */
+const IMAGE = /^\s*postgres:(latest|\d{1,2}(\.\d+)?(-[\w.-]+)?)(@sha256:[\da-f]{64})?\s*$/;
+
 /** True for a value that somebody meant as a PostgreSQL address, complete or not. */
 export function looksLikeDatabaseAddress(value: string): boolean {
-  return /^\s*postgres(ql)?:|postgres(ql)?:\/\/|\bdbname\s*=/i.test(value);
+  return /^\s*postgres(ql)?:|postgres(ql)?:\/\/|\bdbname\s*=/i.test(value) && !IMAGE.test(value);
 }
 
 export interface NamedDatabase {
