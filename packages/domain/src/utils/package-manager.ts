@@ -7,11 +7,18 @@ import { spawn } from "child_process";
 import type { Readable } from "stream";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "../errors/index";
+import { runInDirectoryOrder } from "./directory-jobs";
 
 /**
  * Supported package manager types
  */
 export type PackageManager = "bun" | "npm" | "yarn" | "pnpm" | undefined;
+
+export interface RunCommandOptions {
+  cwd: string;
+  captureOutput: boolean;
+  timeoutMs: number;
+}
 
 /**
  * Dependencies interface for package manager operations.
@@ -31,19 +38,23 @@ export interface PackageManagerDependencies {
   process: {
     /**
      * Run a shell command to its end and resolve with its standard output (empty when
-     * `captureOutput` is false). Rejects when the command cannot be started or fails; the error
-     * then carries the captured `stdout` and `stderr`.
+     * `captureOutput` is false). Rejects when the command cannot be started, fails, or runs longer
+     * than `timeoutMs`; the error then carries the captured `stdout` and `stderr`.
      */
-    runCommand: (
-      command: string,
-      options: { cwd: string; captureOutput: boolean }
-    ) => Promise<string>;
+    runCommand: (command: string, options: RunCommandOptions) => Promise<string>;
   };
   logger?: {
     debug: (message: string) => void;
     error: (message: string) => void;
   };
 }
+
+/**
+ * Longest an install may take. The longest one measured took 35 seconds, on a machine with more
+ * than three runnable threads per core; this leaves room for an empty package cache on a slow
+ * network. It only has to end a command that hangs, so that its caller hears about it.
+ */
+const INSTALL_TIMEOUT_MS = 10 * 60 * 1_000;
 
 /**
  * Most output kept per stream, in characters. Real installs print far less; this only bounds
@@ -74,7 +85,7 @@ function collectText(stream: Readable | null): () => string {
  */
 function runShellCommand(
   command: string,
-  { cwd, captureOutput }: { cwd: string; captureOutput: boolean }
+  { cwd, captureOutput, timeoutMs }: RunCommandOptions
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, {
@@ -84,20 +95,27 @@ function runShellCommand(
     });
     const stdout = collectText(child.stdout);
     const stderr = collectText(child.stderr);
-    child.on("error", reject);
-    // "close", not "exit": by then both streams have delivered everything.
-    child.on("close", (code, signal) => {
-      if (code === 0) {
-        resolve(stdout());
-        return;
-      }
-      const reason = signal ? `signal ${signal}` : `exit code ${code}`;
+    const fail = (reason: string) =>
       reject(
         Object.assign(new Error(`Command failed (${reason}): ${command}`), {
           stdout: stdout(),
           stderr: stderr(),
         })
       );
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      // Not left to "close": a process the command started may still hold its output open.
+      fail(`stopped after ${timeoutMs / 1_000} s`);
+    }, timeoutMs);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    // "close", not "exit": by then both streams have delivered everything.
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(stdout());
+      else fail(signal ? `signal ${signal}` : `exit code ${code}`);
     });
   });
 }
@@ -248,10 +266,13 @@ export async function installDependencies(
     // install's package list and progress bars don't pollute every `session start`
     // (mt#2209). It is discarded on success and surfaced only on failure (see the
     // catch block via formatInstallError). Quiet mode discards everything.
-    const output = await deps.process.runCommand(installCmd, {
-      cwd: repoPath,
-      captureOutput: !options.quiet,
-    });
+    const output = await runInDirectoryOrder(repoPath, () =>
+      deps.process.runCommand(installCmd, {
+        cwd: repoPath,
+        captureOutput: !options.quiet,
+        timeoutMs: INSTALL_TIMEOUT_MS,
+      })
+    );
 
     return { success: true, output };
   } catch (error) {

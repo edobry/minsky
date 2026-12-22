@@ -16,9 +16,7 @@ import { deriveSessionLiveness, SessionStatus } from "./types";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "../errors";
 import { existsSync } from "node:fs";
-// Never `rmSync`: a workspace holds tens of thousands of files, and deleting them synchronously
-// stops the MCP server for every other caller (mt#5905).
-import { rm } from "node:fs/promises";
+import { directoryRemains, removeDirectory } from "../utils/directory-jobs";
 import { getSessionsDir } from "@minsky/shared/paths";
 import type { GitServiceInterface } from "../git/types";
 import { taskIdToBranchName } from "../tasks/task-id";
@@ -133,7 +131,7 @@ export async function deleteSessionImpl(
   deps: {
     sessionDB: SessionProviderInterface;
     gitService?: GitServiceInterface;
-    fs?: { existsSync: typeof existsSync; rm: typeof rm };
+    fs?: { existsSync: typeof existsSync; removeDirectory: typeof removeDirectory };
     /** mt#3021 SC2: best-effort audit-event sink for a used override. */
     persistenceProvider?: PersistenceProvider;
     /**
@@ -144,7 +142,7 @@ export async function deleteSessionImpl(
   }
 ): Promise<DeleteSessionResult> {
   const { sessionId, task, repo } = params;
-  const fsOps = deps.fs ?? { existsSync, rm };
+  const fsOps = deps.fs ?? { existsSync, removeDirectory };
 
   // Delete is destructive — require explicit identification, never auto-detect
   if (!sessionId && !task && !repo) {
@@ -341,9 +339,9 @@ export async function deleteSessionImpl(
 
   // Remove workspace directory from filesystem (if it exists)
   try {
-    if (fsOps.existsSync(sessionWorkspaceDir)) {
+    if (directoryRemains(sessionWorkspaceDir, fsOps.existsSync)) {
       log.debug(`Removing session workspace directory: ${sessionWorkspaceDir}`);
-      await fsOps.rm(sessionWorkspaceDir, { recursive: true, force: true });
+      await fsOps.removeDirectory(sessionWorkspaceDir);
       log.debug(`Successfully removed session workspace directory: ${sessionWorkspaceDir}`);
     } else {
       log.debug(`Session workspace directory does not exist, skipping: ${sessionWorkspaceDir}`);
@@ -621,9 +619,9 @@ export async function cleanupSessionImpl(
     // 3. Remove session directories
     for (const directory of sessionDirectories) {
       try {
-        if (existsSync(directory)) {
+        if (directoryRemains(directory)) {
           log.debug(`Removing session directory: ${directory}`);
-          await rm(directory, { recursive: true, force: true });
+          await removeDirectory(directory);
           directoriesRemoved.push(directory);
           log.debug(`Successfully removed directory: ${directory}`);
         } else {
@@ -702,7 +700,7 @@ async function getSessionDirectoriesToCleanup(
   const uniqueDirs = [...new Set(possibleDirs)];
 
   for (const dir of uniqueDirs) {
-    if (existsSync(dir)) {
+    if (directoryRemains(dir)) {
       directories.push(dir);
     }
   }

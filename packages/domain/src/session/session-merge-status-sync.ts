@@ -17,9 +17,9 @@ import { getErrorMessage, getLoggableErrorSummary } from "../errors";
 import { SessionStatus } from "./types";
 import { cleanupSessionImpl } from "./session-lifecycle-operations";
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { getSessionsDir } from "@minsky/shared/paths";
+import { removeDirectory } from "../utils/directory-jobs";
 
 // ---------------------------------------------------------------------------
 // Post-merge state sync (extracted for reuse across all merge paths)
@@ -204,7 +204,7 @@ export async function applyPostMergeStateSync(
     let cleanupError: string | undefined;
     if (cleanupSession && cleanupPerformed) {
       try {
-        await rm(workspaceDir, { recursive: true, force: true });
+        await removeDirectory(workspaceDir);
         log.info(
           `applyPostMergeStateSync: session "${sessionId}" not in DB — cleaned up orphaned workspace dir`,
           { workspaceDir, trigger }

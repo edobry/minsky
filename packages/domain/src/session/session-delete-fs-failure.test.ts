@@ -9,6 +9,7 @@ import { describe, it, expect, mock, beforeEach } from "bun:test";
 import { deleteSessionImpl } from "./session-lifecycle-operations";
 import type { SessionRecord } from "./types";
 import { getSessionsDir } from "@minsky/shared/paths";
+import { deletingPath } from "../utils/directory-jobs";
 
 // mt#3105: this file tests fs-failure handling, not the live-actor gate —
 // stub the gate as not-live so deletes proceed to the code under test.
@@ -70,7 +71,7 @@ describe("deleteSessionImpl — filesystem failure preserves DB record (mt#789)"
           // workspace dir) reads "absent," not "present" — this test is
           // about a failed removal, not the git-state guard.
           existsSync: (p) => p === workspaceDirFor(SESSION_ID),
-          rm: async () => {
+          removeDirectory: async () => {
             throw new Error("EPERM: operation not permitted");
           },
         },
@@ -100,7 +101,7 @@ describe("deleteSessionImpl — filesystem failure preserves DB record (mt#789)"
         resolveActor: notLiveActor,
         fs: {
           existsSync: () => false,
-          rm: async () => {
+          removeDirectory: async () => {
             throw new Error("should not be called");
           },
         },
@@ -117,7 +118,7 @@ describe("deleteSessionImpl — filesystem failure preserves DB record (mt#789)"
 
   it("deletes both directory and DB record on success", async () => {
     const sessionDB = makeSessionDB([sessionRecord]);
-    const rm = mock(async () => {});
+    const removeDirectory = mock(async () => {});
 
     const result = await deleteSessionImpl(
       { sessionId: SESSION_ID },
@@ -126,13 +127,13 @@ describe("deleteSessionImpl — filesystem failure preserves DB record (mt#789)"
         resolveActor: notLiveActor,
         fs: {
           existsSync: (p) => p === workspaceDirFor(SESSION_ID),
-          rm,
+          removeDirectory,
         },
       }
     );
 
     expect(result.deleted).toBe(true);
-    expect(rm).toHaveBeenCalled();
+    expect(removeDirectory).toHaveBeenCalled();
 
     // DB record should be gone
     const record = await sessionDB.getSession(SESSION_ID);
@@ -153,7 +154,7 @@ describe("deleteSessionImpl — filesystem failure preserves DB record (mt#789)"
         resolveActor: notLiveActor,
         fs: {
           existsSync: (p) => p === workspaceDirFor(SESSION_ID),
-          rm: () => {
+          removeDirectory: () => {
             started.resolve();
             return removal.promise;
           },
@@ -166,5 +167,25 @@ describe("deleteSessionImpl — filesystem failure preserves DB record (mt#789)"
     removal.resolve();
     expect((await deletion).deleted).toBe(true);
     expect(await sessionDB.getSession(SESSION_ID)).toBeNull();
+  });
+
+  it("finishes a delete that was interrupted after the directory was moved (mt#5905)", async () => {
+    const sessionDB = makeSessionDB([sessionRecord]);
+    const removeDirectory = mock(async (_directory: string) => {});
+
+    const result = await deleteSessionImpl(
+      { sessionId: SESSION_ID },
+      {
+        sessionDB,
+        resolveActor: notLiveActor,
+        fs: {
+          existsSync: (p) => p === deletingPath(workspaceDirFor(SESSION_ID)),
+          removeDirectory,
+        },
+      }
+    );
+
+    expect(result.deleted).toBe(true);
+    expect(removeDirectory.mock.calls).toEqual([[workspaceDirFor(SESSION_ID)]]);
   });
 });

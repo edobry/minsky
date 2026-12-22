@@ -63,7 +63,7 @@ function makeFs(rmSpy = mock(async () => {})) {
   return {
     fs: {
       existsSync: (p: unknown) => p === workspaceDirFor(SESSION_ID),
-      rm: rmSpy,
+      removeDirectory: rmSpy,
     },
     rmSpy,
   };
