@@ -277,3 +277,22 @@ describe("git readers", () => {
     expect(gitChangedFiles("/repo", START, NEXT, () => null)).toBeNull();
   });
 });
+
+describe("OpsStalenessExit: what /health says while a loop holds the restart", () => {
+  test("reports the held time and the limit, and nothing once idle", () => {
+    const { staleness, world } = watcher();
+    world.head = NEXT;
+    world.changed = [LOOP_FILE];
+    world.inflight = 1;
+    staleness.tick();
+    world.nowMs += 90_000;
+
+    expect(staleness.restartWait()).toEqual({
+      waitsFor: "running-work",
+      waitedSeconds: 90,
+      maxWaitSeconds: BUSY_CAP_MS / 1000,
+    });
+    world.inflight = 0;
+    expect(staleness.restartWait()).toBeNull();
+  });
+});

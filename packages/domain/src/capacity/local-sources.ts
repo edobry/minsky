@@ -15,10 +15,18 @@
  *   corrupt newest rate-limit event is a failure, never replaced by an older one.
  * - **Claude**: the config file is read up to a size cap and scanned once; only
  *   `oauthAccount.accountUuid` and `cachedUsageUtilization` are decoded, and
- *   every other value (credentials included) is skipped undecoded.
+ *   every other value (credentials included) is skipped undecoded. A second, separate scan of
+ *   the same file takes the cached promotion notice (mt#5799) and nothing else.
  */
 import { CapacitySourceError, MAX_META_LINE_CHARS } from "./collector";
 import type { ClaudeConfigReader, ClaudeConfigSubset, CodexSessionReader } from "./collector";
+import {
+  DATED_BOOST_FIELDS,
+  matchDatedBoost,
+  noticeTexts,
+  type DatedBoost,
+  type PromotionNoticeSource,
+} from "./promotion-notice";
 
 export const MAX_TAIL_BYTES = 2 * 1024 * 1024;
 const MAX_EVENT_LINE_CHARS = 256 * 1024;
@@ -508,6 +516,24 @@ class ConfigScanner {
     }
   }
 
+  /** Skips one value; returns its undecoded source text when that is at most `maxChars` long. */
+  shortValue(maxChars: number): string | undefined {
+    const start = this.peek() === "" ? this.fail() : this.i;
+    this.skipValue();
+    return this.i - start <= maxChars ? this.text.slice(start, this.i) : undefined;
+  }
+
+  /** Decodes one value; undefined when its source text is longer than `maxChars`. */
+  shortParsedValue(maxChars: number): unknown {
+    const raw = this.shortValue(maxChars);
+    if (raw === undefined) return undefined;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return this.fail();
+    }
+  }
+
   end(): void {
     if (this.peek() !== "") this.fail();
   }
@@ -540,4 +566,125 @@ export function scanClaudeConfig(text: string, invalidIdentity?: () => void): Cl
   });
   scan.end();
   return { accountUuid, usageCache };
+}
+
+/** Claude Code's cached feature values, the preferred name first. */
+const FEATURE_CACHE_KEYS = ["cachedGrowthBookFeatures", "cachedFeatureFlags"] as const;
+const NOTICE_LIST_KEY = "tengu_rate_limit_promo_notices";
+/** Five times the roughly 2,000 entries seen; a cache beyond it is not looked at. */
+const MAX_FEATURE_ENTRIES = 10_000;
+const MAX_TIMESTAMP_CHARS = 32;
+/** A short list of one-line notices, of which at most 200 characters are ever shown. */
+const MAX_NOTICE_LIST_CHARS = 4 * 1024;
+/**
+ * The limit on a dated entry's source text, decoration included. The entry seen was 2,368
+ * characters as compact JSON, and longer in the file, which is indented. 16 KB leaves room for a
+ * promotion with several times that decoration, and still rules out a value of another kind.
+ * Only the four short members that `matchDatedBoost` needs are decoded, never the decoration.
+ */
+const MAX_DATED_ENTRY_CHARS = 16 * 1024;
+const MAX_DATED_FIELD_CHARS = 1024;
+
+const malformed = () => new CapacitySourceError("malformed");
+
+/** Decodes the named members of a possible dated entry; anything unreadable is no match. */
+function datedBoostIn(raw: string): DatedBoost | null {
+  const fields = new Map<string, unknown>();
+  try {
+    const scan = new ConfigScanner(raw);
+    scan.members((key) => {
+      if (!DATED_BOOST_FIELDS.some((field) => field === key)) return scan.skipValue();
+      if (fields.has(key)) throw malformed();
+      fields.set(key, scan.shortParsedValue(MAX_DATED_FIELD_CHARS));
+    });
+  } catch {
+    // intentional-swallow: one unreadable entry is not a dated boost and says nothing else
+    return null;
+  }
+  return matchDatedBoost(Object.fromEntries(fields));
+}
+
+interface FeatureScan {
+  readonly texts: readonly string[] | null;
+  readonly dated: readonly DatedBoost[];
+}
+
+function scanFeatures(scan: ConfigScanner): FeatureScan {
+  const nothing: FeatureScan = { texts: null, dated: [] };
+  if (!scan.peekObject()) {
+    scan.skipValue();
+    return nothing;
+  }
+  let entries = 0;
+  let list: unknown;
+  let listed = false;
+  // Kept undecoded: the list may follow them, and without a notice they are never read.
+  const possible: string[] = [];
+  scan.members((key) => {
+    if (++entries > MAX_FEATURE_ENTRIES) return scan.skipValue();
+    if (key === NOTICE_LIST_KEY) {
+      if (listed) throw malformed();
+      listed = true;
+      list = scan.shortParsedValue(MAX_NOTICE_LIST_CHARS);
+    } else if (scan.peekObject()) {
+      const raw = scan.shortValue(MAX_DATED_ENTRY_CHARS);
+      if (raw !== undefined && DATED_BOOST_FIELDS.every((field) => raw.includes(`"${field}"`))) {
+        possible.push(raw);
+      }
+    } else scan.skipValue();
+  });
+  const texts = entries > MAX_FEATURE_ENTRIES ? null : noticeTexts(list);
+  if (texts === null) return nothing;
+  return { texts, dated: possible.flatMap((raw) => datedBoostIn(raw) ?? []) };
+}
+
+/**
+ * The promotion notice Claude Code cached (mt#5799), or null when it caches none. Separate from
+ * `scanClaudeConfig`, so nothing about a notice can change an identity or a usage reading.
+ *
+ * Returns only the notices' texts, the entries shaped like a dated boost (reduced to window and
+ * factor) and the cache's own timestamp. Other entries are discarded undecoded.
+ */
+export function scanClaudePromotionNotice(text: string): PromotionNoticeSource | null {
+  const scan = new ConfigScanner(text);
+  const caches = new Map<string, FeatureScan>();
+  const stamps = new Map<string, unknown>();
+  scan.members((key) => {
+    const cache = FEATURE_CACHE_KEYS.find((name) => key === name || key === `${name}At`);
+    if (cache === undefined) return scan.skipValue();
+    if (caches.has(key) || stamps.has(key)) throw malformed();
+    if (key === cache) caches.set(key, scanFeatures(scan));
+    else stamps.set(key, scan.shortParsedValue(MAX_TIMESTAMP_CHARS));
+  });
+  scan.end();
+  const name = FEATURE_CACHE_KEYS.find((key) => caches.has(key));
+  const found = name === undefined ? undefined : caches.get(name);
+  if (!found?.texts) return null;
+  const stamp = stamps.get(`${name}At`);
+  return {
+    cachedAt: typeof stamp === "number" ? stamp : null,
+    texts: found.texts,
+    dated: found.dated,
+  };
+}
+
+export interface ClaudeNoticeReader {
+  read(signal: AbortSignal): Promise<PromotionNoticeSource | null>;
+}
+
+/** Reads the same file as `createClaudeConfigReader`, under the same size cap. */
+export function createClaudeNoticeReader(options: {
+  readonly configPath: string;
+  readonly fs: LocalFs;
+  readonly maxBytes?: number;
+}): ClaudeNoticeReader {
+  const { configPath, fs, maxBytes = MAX_CLAUDE_CONFIG_BYTES } = options;
+  return {
+    async read(signal) {
+      const { text, coversFile } = await fs.read(configPath, { from: "start", maxBytes });
+      if (!coversFile) throw new CapacitySourceError("too-large");
+      checkAborted(signal);
+      return scanClaudePromotionNotice(text);
+    },
+  };
 }

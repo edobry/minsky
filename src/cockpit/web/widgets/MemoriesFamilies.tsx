@@ -84,61 +84,84 @@ function FamiliesTable({ families }: { families: FamilyRow[] }) {
   }
 
   return (
-    <div className="overflow-x-auto -mx-6 px-6">
-      <div className="flex items-center gap-3 py-1.5 mb-0.5 border-b border-border text-eyebrow font-mono uppercase text-muted-foreground">
-        <span className="flex-1 min-w-0">Family</span>
+    <div className="overflow-x-auto -mx-6 px-6 [container-type:inline-size]">
+      {/* Below 56rem of list width rows stack, so the header keeps only the
+          two sort controls and each number carries its own label. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 mb-0.5 border-b border-border text-eyebrow font-mono uppercase text-muted-foreground [@container_(min-width:56rem)]:flex-nowrap">
+        <span className="hidden [@container_(min-width:56rem)]:block [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:min-w-0">
+          Family
+        </span>
         <button
           onClick={() => onSort("memberCount")}
-          className="w-20 flex-shrink-0 text-right hover:text-foreground transition-colors"
+          className="py-1 hover:text-foreground transition-colors [@container_(min-width:56rem)]:w-20 [@container_(min-width:56rem)]:flex-shrink-0 [@container_(min-width:56rem)]:py-0 [@container_(min-width:56rem)]:text-right"
         >
           Members
           <SortIndicator active={sortKey === "memberCount"} dir={sortDir} />
         </button>
-        <span className="w-24 flex-shrink-0 text-right hidden md:block">First</span>
+        <span className="hidden [@container_(min-width:56rem)]:block [@container_(min-width:56rem)]:w-24 [@container_(min-width:56rem)]:flex-shrink-0 [@container_(min-width:56rem)]:text-right">
+          First
+        </span>
         <button
           onClick={() => onSort("recency")}
-          className="w-24 flex-shrink-0 text-right hover:text-foreground transition-colors"
+          className="py-1 hover:text-foreground transition-colors [@container_(min-width:56rem)]:w-24 [@container_(min-width:56rem)]:flex-shrink-0 [@container_(min-width:56rem)]:py-0 [@container_(min-width:56rem)]:text-right"
         >
           Recent
           <SortIndicator active={sortKey === "recency"} dir={sortDir} />
         </button>
-        <span className="w-40 flex-shrink-0 text-right">Structural fix</span>
+        <span className="hidden [@container_(min-width:56rem)]:block [@container_(min-width:56rem)]:w-40 [@container_(min-width:56rem)]:flex-shrink-0 [@container_(min-width:56rem)]:text-right">
+          Structural fix
+        </span>
       </div>
       {sorted.map((f) => (
         <div
           key={f.tag}
           data-testid="family-row"
-          className="flex items-center gap-3 py-1.5 border-b border-border/50 last:border-0"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 border-b border-border/50 last:border-0 [@container_(min-width:56rem)]:flex-nowrap"
         >
           <a
             href={`/memories?mem_f_tags=${encodeURIComponent(f.tag)}`}
             title={f.tag}
-            className="flex-1 min-w-0 truncate text-body text-primary hover:underline"
+            className="min-w-0 basis-full text-body text-primary hover:underline [overflow-wrap:anywhere] [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:truncate"
           >
             {f.slug}
           </a>
-          <span className="w-20 flex-shrink-0 text-right tabular-nums text-small">
+          <span className="flex-shrink-0 tabular-nums text-small [@container_(min-width:56rem)]:w-20 [@container_(min-width:56rem)]:text-right">
             {f.memberCount}
+            <span className="text-muted-foreground [@container_(min-width:56rem)]:hidden">
+              {f.memberCount === 1 ? " member" : " members"}
+            </span>
           </span>
           <span
-            className="w-24 flex-shrink-0 text-right tabular-nums text-small text-muted-foreground hidden md:block"
+            className="flex-shrink-0 tabular-nums text-small text-muted-foreground [@container_(min-width:56rem)]:w-24 [@container_(min-width:56rem)]:text-right"
             title={f.firstMemberAt}
           >
+            <span className="[@container_(min-width:56rem)]:hidden">first </span>
             {relativeTime(f.firstMemberAt)}
           </span>
           <span
-            className="w-24 flex-shrink-0 text-right tabular-nums text-small text-muted-foreground"
+            className="flex-shrink-0 tabular-nums text-small text-muted-foreground [@container_(min-width:56rem)]:w-24 [@container_(min-width:56rem)]:text-right"
             title={f.mostRecentMemberAt}
           >
+            <span className="[@container_(min-width:56rem)]:hidden">recent </span>
             {relativeTime(f.mostRecentMemberAt)}
           </span>
-          <div className="w-40 flex-shrink-0 flex flex-wrap justify-end gap-1">
+          <div
+            className={cn(
+              "flex flex-wrap items-center gap-1 [@container_(min-width:56rem)]:flex [@container_(min-width:56rem)]:w-40 [@container_(min-width:56rem)]:flex-shrink-0 [@container_(min-width:56rem)]:justify-end",
+              f.structuralFixTasks.length === 0 && "hidden"
+            )}
+          >
             {f.structuralFixTasks.length === 0 ? (
               <span className="text-small text-muted-foreground">—</span>
             ) : (
-              f.structuralFixTasks.map((taskId) => (
-                <EntityRef key={taskId} type="task" id={taskId} className="text-[10px]" />
-              ))
+              <>
+                <span className="text-small text-muted-foreground [@container_(min-width:56rem)]:hidden">
+                  fix
+                </span>
+                {f.structuralFixTasks.map((taskId) => (
+                  <EntityRef key={taskId} type="task" id={taskId} className="text-[10px]" />
+                ))}
+              </>
             )}
           </div>
         </div>
