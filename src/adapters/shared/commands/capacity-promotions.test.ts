@@ -8,7 +8,8 @@
 import { describe, expect, test } from "bun:test";
 import { classifyTool } from "@minsky/shared/tool-effect";
 import type { PromotionStore } from "@minsky/domain/capacity/promotion-store";
-import type { PromotionEvent } from "@minsky/domain/capacity/promotions";
+import type { PromotionNoticeSource } from "@minsky/domain/capacity/promotion-notice";
+import { promotionRecordSchema, type PromotionEvent } from "@minsky/domain/capacity/promotions";
 import { CommandCategory, createSharedCommandRegistry } from "../command-registry";
 import {
   CAPACITY_PROMOTION_COMMAND_ID,
@@ -91,7 +92,13 @@ function memoryStore(fail = false) {
   return { store, byBinding, reads: () => reads };
 }
 
-function setup(opts: { transports?: McpServerTransport[]; fail?: boolean } = {}) {
+function setup(
+  opts: {
+    transports?: McpServerTransport[];
+    fail?: boolean;
+    claudeNotice?: PromotionCommandDeps["claudeNotice"];
+  } = {}
+) {
   const mem = memoryStore(opts.fail);
   let now = Date.parse(SEEN) + 60_000;
   const deps: PromotionCommandDeps = {
@@ -99,6 +106,7 @@ function setup(opts: { transports?: McpServerTransport[]; fail?: boolean } = {})
     transports: () => new Set(opts.transports ?? []),
     now: () => now,
     store: () => mem.store,
+    ...(opts.claudeNotice === undefined ? {} : { claudeNotice: opts.claudeNotice }),
   };
   const registry = createSharedCommandRegistry();
   registerCapacityPromotionCommands(registry, () => deps);
@@ -203,6 +211,184 @@ describe("capacity.promotion", () => {
     });
     expect(result).toMatchObject({ kind: "unknown", reason: "store-unavailable" });
     expect(JSON.stringify(result)).not.toContain("/private");
+  });
+});
+
+describe("a boost Claude Code announces (mt#5799)", () => {
+  const WORDING = "Up to 2x usage until Jan 3, 4pm PT";
+  const DATED: PromotionNoticeSource = {
+    cachedAt: Date.parse(SEEN),
+    texts: [WORDING],
+    dated: [
+      {
+        from: Date.parse("2026-12-21T19:00:00Z"),
+        to: Date.parse("2027-01-04T00:00:00Z"),
+        maxFactor: 2,
+      },
+    ],
+  };
+
+  /** A machine signed in as `signedIn`, counting how often its cached notice is read. */
+  function announcing(
+    source: PromotionNoticeSource | null | "throws",
+    signedIn: string | null = A
+  ) {
+    let looked = 0;
+    const t = setup({
+      claudeNotice: {
+        signedInBinding: async () => signedIn,
+        read: async () => {
+          looked++;
+          if (source === "throws") throw new Error("malformed");
+          return source;
+        },
+      },
+    });
+    const read = (params: Record<string, unknown> = {}) =>
+      t.run(CAPACITY_PROMOTIONS_COMMAND_ID, { accountBinding: A, ...params });
+    return { ...t, read, looked: () => looked };
+  }
+
+  /** What the shell and the CLI make of a pasted command, for the quoting these commands use. */
+  function paste(command: string): Record<string, unknown> {
+    const words = [...command.matchAll(/'([^']*)'|([^\s']+)/g)].map((m) => m[1] ?? m[2] ?? "");
+    const [program, category, group, name, action, ...flags] = words;
+    expect([program, category, group, name]).toEqual([
+      "minsky",
+      "observability",
+      "capacity",
+      "promotion",
+    ]);
+    const params: Record<string, unknown> = { action };
+    for (let i = 0; i < flags.length; i += 2) {
+      const key = (flags[i] ?? "").replace(/^--/, "").replace(/-(\w)/g, (_, c) => c.toUpperCase());
+      params[key] = key === "record" ? JSON.parse(flags[i + 1] ?? "") : flags[i + 1];
+    }
+    return params;
+  }
+
+  test("comes with a complete record and with commands that only preview", async () => {
+    const t = announcing(DATED);
+    const result = await t.read();
+    expect(result.notice).toMatchObject({
+      kind: "dated",
+      extension: false,
+      record: {
+        id: "claude-boost-2026-12-21",
+        source: "operator-observed",
+        start: { exact: "2026-12-21T19:00:00.000Z" },
+        endsAt: "2027-01-04T00:00:00.000Z",
+        terms: { maxFactor: 2, provenFactor: null, pools: null, meterBasis: "unknown" },
+      },
+    });
+    expect(result.noticeOmitted).toBeUndefined();
+    expect(promotionRecordSchema.safeParse(result.notice.record).success).toBe(true);
+    expect(result.notice.next).toContain("--execute");
+    const commands = [...result.notice.ifYes, ...result.notice.ifNo];
+    expect(commands).toHaveLength(4);
+    for (const command of commands) {
+      expect(command).not.toContain("--execute");
+      expect(paste(command).accountBinding).toBe(A);
+    }
+    expect(paste(commands[0]).record).toEqual(result.notice.record);
+    expect(t.byBinding.size).toBe(0);
+  });
+
+  test.each([
+    ["ifYes", "confirm", "shown"],
+    ["ifNo", "withdraw", "unconfirmed"],
+  ])("%s works as pasted: record, then %s", async (answer, effect, availability) => {
+    const t = announcing(DATED);
+    const [record, decide] = (await t.read()).notice[answer].map(paste);
+    // A minute passes before anyone pastes.
+    t.setNow(Date.parse(SEEN) + 120_000);
+    const preview = await t.run(CAPACITY_PROMOTION_COMMAND_ID, record);
+    expect(preview).toMatchObject({ kind: "preview", plan: { kind: "apply", effect: "create" } });
+    expect(t.byBinding.size).toBe(0);
+    await t.run(CAPACITY_PROMOTION_COMMAND_ID, { ...record, execute: true });
+    // Recorded alone is no answer yet.
+    expect((await t.read()).notice.kind).toBe("dated");
+
+    expect(await t.run(CAPACITY_PROMOTION_COMMAND_ID, decide)).toMatchObject({
+      kind: "preview",
+      plan: { kind: "apply", effect },
+      after: { boosts: [{ availability }] },
+    });
+    await t.run(CAPACITY_PROMOTION_COMMAND_ID, { ...decide, execute: true });
+    expect(await t.read()).toMatchObject({ noticeOmitted: "nothing-new" });
+  });
+
+  test("a decided boost that now ends later is an extension of the same record", async () => {
+    const later = DATED.dated.map((entry) => ({ ...entry, to: Date.UTC(2027, 0, 11) }));
+    const t = announcing({ ...DATED, dated: later });
+    for (const params of [
+      { action: "record", record: boost },
+      { action: "withdraw", id: BOOST_ID },
+    ]) {
+      await t.run(CAPACITY_PROMOTION_COMMAND_ID, { accountBinding: A, ...params, execute: true });
+    }
+    expect((await t.read()).notice).toMatchObject({ kind: "dated", extension: true });
+  });
+
+  test("wording alone is quoted, with no record and no commands", async () => {
+    const { notice } = await announcing({ ...DATED, dated: [] }).read();
+    expect(Object.keys(notice).sort()).toEqual(["kind", "next", "text"]);
+    expect(notice).toMatchObject({ kind: "wording", text: WORDING });
+  });
+
+  test("is left out for any other account, without reading the notice", async () => {
+    for (const signedIn of [B, null]) {
+      const t = announcing(DATED, signedIn);
+      const result = await t.read();
+      expect(result.kind).toBe("promotions");
+      expect(result.notice).toBeUndefined();
+      expect(result.noticeOmitted).toBe("account-not-verified");
+      expect(t.looked()).toBe(0);
+    }
+    const unreadable = setup({
+      claudeNotice: {
+        signedInBinding: async () => {
+          throw new Error("/private/.claude.json: EACCES");
+        },
+        read: async () => DATED,
+      },
+    });
+    const result = await unreadable.run(CAPACITY_PROMOTIONS_COMMAND_ID, { accountBinding: A });
+    expect(result.noticeOmitted).toBe("account-not-verified");
+    expect(JSON.stringify(result)).not.toContain("/private");
+  });
+
+  test("no notice, or one that cannot be read, is nothing new", async () => {
+    for (const source of [null, "throws"] as const) {
+      const result = await announcing(source).read();
+      expect(result).toMatchObject({ kind: "promotions", noticeOmitted: "nothing-new" });
+      expect(result.notice).toBeUndefined();
+    }
+  });
+
+  test("a replay of another instant leaves out what is announced now", async () => {
+    const t = announcing(DATED);
+    expect((await t.read({ at: Date.parse(SEEN) })).noticeOmitted).toBe("replay");
+    expect(t.looked()).toBe(0);
+  });
+
+  test("an unreadable history keeps its answer, and a refused caller reads nothing", async () => {
+    let looked = 0;
+    const look = async () => {
+      looked++;
+      return null;
+    };
+    const claudeNotice = { signedInBinding: look, read: look };
+    const failed = setup({ fail: true, claudeNotice });
+    expect(await failed.run(CAPACITY_PROMOTIONS_COMMAND_ID, { accountBinding: A })).toMatchObject({
+      kind: "unknown",
+      reason: "store-unavailable",
+    });
+    const remote = setup({ transports: ["http"], claudeNotice });
+    expect(
+      await remote.run(CAPACITY_PROMOTIONS_COMMAND_ID, { accountBinding: A }, "mcp")
+    ).toMatchObject({ kind: "unknown", reason: "untrusted-caller" });
+    expect(looked).toBe(0);
   });
 });
 
