@@ -71,6 +71,8 @@ interface FakeRow {
   parentSessionId: string | null;
   parentTaskId: string | null;
   subagentSessionId: string | null;
+  parentAgentSessionId: string | null;
+  parentToolUseId: string | null;
   agentType: string;
   suggestedModel: string | null;
   actualModel: string | null;
@@ -100,6 +102,8 @@ function inputToRow(input: SubagentInvocationInput): FakeRow {
     parentSessionId: input.parentSessionId ?? null,
     parentTaskId: input.parentTaskId ?? null,
     subagentSessionId: input.subagentSessionId ?? null,
+    parentAgentSessionId: input.parentAgentSessionId ?? null,
+    parentToolUseId: input.parentToolUseId ?? null,
     agentType: input.agentType,
     suggestedModel: input.suggestedModel ?? null,
     actualModel: input.actualModel ?? null,
@@ -145,6 +149,8 @@ const COLUMN_TO_FIELD: Record<string, keyof FakeRow> = {
   task_id: "taskId",
   session_id: "sessionId",
   actual_model: "actualModel",
+  parent_agent_session_id: "parentAgentSessionId",
+  parent_tool_use_id: "parentToolUseId",
 };
 
 const pgDialect = new PgDialect();
@@ -213,6 +219,17 @@ function parseWhere(clause: string, params: unknown[]): (row: FakeRow) => boolea
     const leftPred = parseWhere(left, params);
     const rightPred = parseWhere(right, params);
     return (row) => leftPred(row) && rightPred(row);
+  }
+
+  // IN: `"table"."col" in ($1, $2)` (mt#5610 — closeInvocations)
+  const inMatch = clause.match(/"[^"]+"\."([^"]+)" in \(([^)]*)\)/i);
+  if (inMatch) {
+    const field = COLUMN_TO_FIELD[inMatch[1] ?? ""];
+    if (!field) throw new Error(`parseWhere: unknown column in IN clause: ${clause}`);
+    const values = [...(inMatch[2] ?? "").matchAll(/\$(\d+)/g)].map(
+      (match) => params[Number(match[1]) - 1]
+    );
+    return (row) => values.includes(row[field]);
   }
 
   // IS NOT NULL: `"table"."col" is not null`
@@ -510,18 +527,24 @@ function makeFakeDb(store: Map<string, FakeRow>): PostgresJsDatabase {
       return {
         set(updates: Partial<SubagentInvocationInput>) {
           return {
-            where(condition: unknown): Promise<void> {
+            where(
+              condition: unknown
+            ): Promise<void> & { returning(_fields?: unknown): Promise<Array<{ id: string }>> } {
               // Parse the WHERE condition and update only matching rows.
               // PR #1046 R1 BLOCKING #3 fix: tracker now UPDATEs by primary
               // key (id) instead of subagentSessionId, so the fake must honor
               // the actual condition rather than the prior session-id hack.
               const pred = buildPredicate(condition);
+              const updated: Array<{ id: string }> = [];
               for (const [id, row] of store) {
                 if (pred(row)) {
                   store.set(id, { ...row, ...(updates as Partial<FakeRow>) } as FakeRow);
+                  updated.push({ id });
                 }
               }
-              return Promise.resolve();
+              return Object.assign(Promise.resolve(), {
+                returning: (_fields?: unknown) => Promise.resolve(updated),
+              });
             },
           };
         },
@@ -1618,6 +1641,87 @@ describe("SubagentDispatchTracker", () => {
 // emits neither. Emission is best-effort — a missing emitter must not break
 // the row write.
 // ---------------------------------------------------------------------------
+
+describe("SubagentDispatchTracker — owner and close (mt#5610)", () => {
+  const SESSION = "owner-session";
+  const PREPARED_BY = "11111111-aaaa-4aaa-8aaa-111111111111";
+  const DISPATCHED_BY = "22222222-bbbb-4bbb-8bbb-222222222222";
+  let store: Map<string, FakeRow>;
+  let tracker: SubagentDispatchTracker;
+
+  beforeEach(() => {
+    store = new Map<string, FakeRow>();
+    tracker = new SubagentDispatchTracker(makeFakeDb(store));
+  });
+
+  const record = (overrides: Partial<SubagentInvocationInput>) =>
+    tracker.recordSubagentInvocation(makeInput({ subagentSessionId: SESSION, ...overrides }));
+  const onlyRow = (): FakeRow => {
+    expect(store.size).toBe(1);
+    return [...store.values()][0] as FakeRow;
+  };
+
+  test("the Agent call replaces the conversation that only prepared the dispatch", async () => {
+    await record({ parentAgentSessionId: PREPARED_BY });
+    expect(onlyRow().parentAgentSessionId).toBe(PREPARED_BY);
+
+    await record({ parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_1" });
+    expect(onlyRow()).toMatchObject({
+      parentAgentSessionId: DISPATCHED_BY,
+      parentToolUseId: "toolu_1",
+    });
+  });
+
+  test("neither a later prompt nor a Stop event without a stamp changes the owner", async () => {
+    await record({ parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_1" });
+    await record({ parentAgentSessionId: PREPARED_BY });
+    await record({ parentAgentSessionId: null, parentToolUseId: null });
+    expect(onlyRow()).toMatchObject({
+      parentAgentSessionId: DISPATCHED_BY,
+      parentToolUseId: "toolu_1",
+    });
+  });
+
+  test("a prompt fills in the owner of a row that has none", async () => {
+    await record({});
+    await record({ parentAgentSessionId: PREPARED_BY });
+    expect(onlyRow().parentAgentSessionId).toBe(PREPARED_BY);
+  });
+
+  test("closeInvocations ends only rows that are open and keeps their outcome", async () => {
+    const openId = await record({ outcome: "pending" });
+    const endedAt = hoursAgo(3);
+    const endedId = await record({ subagentSessionId: "ended-session", endedAt });
+
+    const closed = await tracker.closeInvocations({
+      ids: [openId as string, endedId as string],
+      endedAt: BASE_DATE,
+      note: "Closed by its owner.",
+    });
+
+    expect(closed).toEqual([openId as string]);
+    expect(store.get(openId as string)).toMatchObject({ endedAt: BASE_DATE, outcome: "pending" });
+    expect(store.get(endedId as string)?.endedAt).toEqual(endedAt);
+    // The note goes in front of the summary. Postgres cannot infer the type of a bare
+    // parameter of concat_ws, so the cast has to be there.
+    const summary = renderCondition(store.get(openId as string)?.summary);
+    expect(summary.sqlStr).toContain(
+      `concat_ws(' | ', $1::text, "subagent_invocations"."summary")`
+    );
+    expect(summary.params).toEqual(["Closed by its owner."]);
+  });
+
+  test("closeInvocations reports a failed write as null", async () => {
+    const failing = new SubagentDispatchTracker({
+      update() {
+        throw new Error("connection lost");
+      },
+    } as unknown as PostgresJsDatabase);
+    expect(
+      await failing.closeInvocations({ ids: ["x"], endedAt: BASE_DATE, note: "n" })
+    ).toBeNull();
+  });
+});
 
 describe("SubagentDispatchTracker — system event emission (mt#2487)", () => {
   let store: Map<string, FakeRow>;

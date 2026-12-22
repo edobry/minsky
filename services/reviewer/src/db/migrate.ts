@@ -42,6 +42,10 @@ import { join } from "node:path";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { sql, type SQL } from "drizzle-orm";
+import {
+  refuseUnmergedMigrationsAtStart,
+  type MigrationTree,
+} from "@minsky/domain/persistence/unmerged-migration-guard";
 import type { ReviewerDb } from "./client";
 
 /** Dedicated migrations table for the reviewer service (mt#1967). */
@@ -63,6 +67,12 @@ export const REVIEWER_TABLES_SCHEMA = "public";
 // Resolved relative to this file so it holds regardless of the working
 // directory: services/reviewer/src/db -> services/reviewer/migrations/pg.
 const MIGRATIONS_FOLDER = join(import.meta.dir, "..", "..", "migrations", "pg");
+
+const REVIEWER_MIGRATIONS: MigrationTree = {
+  sourceDir: "services/reviewer/migrations/pg",
+  ledgerTable: REVIEWER_MIGRATIONS_TABLE,
+  applyCommand: "bun services/reviewer/scripts/migrate.ts",
+};
 
 /**
  * Tables the reviewer service expects to exist after applyMigrations() succeeds.
@@ -110,13 +120,19 @@ export function buildExpectedTablesQuery(
  * Apply all pending reviewer migrations and verify the resulting schema.
  *
  * Throws on any migration error — callers should catch, log, and exit
- * non-zero (fail-fast semantics).
+ * non-zero (fail-fast semantics). An unmerged migration on a live database is
+ * such an error, and nothing has been changed when it is thrown (mt#5911).
  *
  * @param db - Drizzle DB instance to run migrations against
+ * @param migrationsFolder - Where the migrations are; injected by tests
  */
-export async function applyMigrations(db: ReviewerDb): Promise<void> {
+export async function applyMigrations(
+  db: ReviewerDb,
+  migrationsFolder: string = MIGRATIONS_FOLDER
+): Promise<void> {
+  await refuseUnmergedMigrationsAtStart(db.$client, migrationsFolder, REVIEWER_MIGRATIONS);
   await migrate(db, {
-    migrationsFolder: MIGRATIONS_FOLDER,
+    migrationsFolder,
     migrationsTable: REVIEWER_MIGRATIONS_TABLE,
     migrationsSchema: REVIEWER_MIGRATIONS_SCHEMA,
   });

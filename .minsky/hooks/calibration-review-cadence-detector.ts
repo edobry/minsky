@@ -76,6 +76,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getMinskyStateDir, getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { isClaudeAppChat } from "./bare-entity-ref-scan";
 import {
   calibrationReviewStorePath,
   projectStateKey,
@@ -583,9 +584,14 @@ export function resolveAskStates(
   return out;
 }
 
-/** `[label](minsky://ask/<uuid>)` per cockpit-deeplinks.mdc, so the id is openable from the line. */
-function askDeeplink(askId: string, shortId?: string): string {
-  return `[${shortId ?? askId.slice(0, 8)}](minsky://ask/${askId})`;
+/**
+ * `[label](minsky://ask/<uuid>)` per cockpit-deeplinks.mdc, so the id is openable from the
+ * line. A Claude app chat refuses that scheme (mt#5919), so there the full id is given
+ * bare, for the agent to look up the web link.
+ */
+function askDeeplink(askId: string, shortId: string | undefined, claudeApp: boolean): string {
+  const label = shortId ?? askId.slice(0, 8);
+  return claudeApp ? `${label} (ask id ${askId})` : `[${label}](minsky://ask/${askId})`;
 }
 
 /**
@@ -603,8 +609,11 @@ function askDeeplink(askId: string, shortId?: string): string {
  */
 export function formatPendingAskLines(
   pending: ReviewDueLog[],
-  lookups: Map<string, AskLookup>
+  lookups: Map<string, AskLookup>,
+  claudeApp = false
 ): string {
+  const askRef = (askId: string, shortId?: string): string =>
+    askDeeplink(askId, shortId, claudeApp);
   const lookupFor = (d: ReviewDueLog): AskLookup =>
     lookups.get(d.openAskId as string) ?? { kind: "unavailable", reason: "no lookup performed" };
 
@@ -624,45 +633,45 @@ export function formatPendingAskLines(
     switch (lookup.kind) {
       case "open":
         lines.push(
-          `  - ${d.name}: disposition pending on ask ${askDeeplink(askId, lookup.shortId)} ` +
+          `  - ${d.name}: disposition pending on ask ${askRef(askId, lookup.shortId)} ` +
             `${fires} — awaiting operator response.`
         );
         break;
       case "settled":
         lines.push(
-          `  - ${d.name}: prior ask ${askDeeplink(askId, lookup.shortId)} is ${lookup.state} ` +
+          `  - ${d.name}: prior ask ${askRef(askId, lookup.shortId)} is ${lookup.state} ` +
             `${fires} — this log still needs a disposition; the ask is spent.`
         );
         break;
       case "not-found":
         lines.push(
-          `  - ${d.name}: referenced ask ${askDeeplink(askId)} could not be found ` +
+          `  - ${d.name}: referenced ask ${askRef(askId)} could not be found ` +
             `${fires} — disposition state unknown.`
         );
         break;
       case "stale":
         lines.push(
-          `  - ${d.name}: ask ${askDeeplink(askId)} ${fires} — the ask-state snapshot is ` +
+          `  - ${d.name}: ask ${askRef(askId)} ${fires} — the ask-state snapshot is ` +
             `${formatAge(lookup.ageMs)} old (last refreshed ${lookup.checkedAt}); the cockpit ` +
             "refresh may be stopped, so no disposition state is asserted."
         );
         break;
       case "not-in-snapshot":
         lines.push(
-          `  - ${d.name}: ask ${askDeeplink(askId)} ${fires} — not covered by the current ` +
+          `  - ${d.name}: ask ${askRef(askId)} ${fires} — not covered by the current ` +
             `ask-state snapshot (${formatAge(lookup.ageMs)} old); the refresh did not ask ` +
             "about this id, so its disposition state is unknown."
         );
         break;
       case "absent":
         lines.push(
-          `  - ${d.name}: ask ${askDeeplink(askId)} ${fires} — no ask-state snapshot exists ` +
+          `  - ${d.name}: ask ${askRef(askId)} ${fires} — no ask-state snapshot exists ` +
             "yet (the cockpit refresh has not run here); disposition state unknown."
         );
         break;
       case "unavailable":
         lines.push(
-          `  - ${d.name}: ask ${askDeeplink(askId)} ${fires} — the ask-state snapshot could ` +
+          `  - ${d.name}: ask ${askRef(askId)} ${fires} — the ask-state snapshot could ` +
             `not be read (${lookup.reason}); disposition state unknown.`
         );
         break;
@@ -790,7 +799,7 @@ export async function run(
         [...new Set(pendingToShow.map((d) => d.openAskId as string))],
         now
       );
-      parts.push(formatPendingAskLines(pendingToShow, askStates));
+      parts.push(formatPendingAskLines(pendingToShow, askStates, isClaudeAppChat()));
     }
 
     return { additionalContext: parts.join("\n\n") };
@@ -891,7 +900,7 @@ export async function main(): Promise<void> {
         [...new Set(pendingToShow.map((d) => d.openAskId as string))],
         now
       );
-      parts.push(formatPendingAskLines(pendingToShow, askStates));
+      parts.push(formatPendingAskLines(pendingToShow, askStates, isClaudeAppChat()));
     }
 
     const output: HookOutput = {

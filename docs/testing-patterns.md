@@ -220,9 +220,8 @@ original incident.
   gate that requires every leg to have succeeded.
 - The full-suite gate runs in `.husky/pre-push` + CI (`scripts/run-tests-gated.ts`), which
   fails closed on the run's own JUnit report (`evaluateReportedRun`).
-- The fast changed-file-scoped pre-commit gate (`scripts/run-related-tests.ts`) reuses
-  `evaluateBunTestSummary` for its own fail-closed gating, per
-  `docs/architecture/hooks/fast-related-test-gate.md`.
+- The fast changed-file-scoped pre-commit gate (`scripts/run-related-tests.ts`) judges each of its
+  partitions by the same check, per `docs/architecture/hooks/fast-related-test-gate.md`.
 - `package.json` — the `"test"` script runs `scripts/run-tests-main.ts`.
 - `bunfig.toml` — `[test]` defaults (`preload`, `randomize`, `pathIgnorePatterns`) used by
   bare `bun test`
@@ -270,16 +269,19 @@ one `bun test` process (~130s wall-clock for ~655 files, as measured).
 `bun run test:sharded`. `bun run test`, `.husky/pre-push` and
 `src/hooks/pre-commit.ts` are unchanged and still use the sequential path.
 
-**CI splits each run over two machines.** `--part=1/2` runs the first of two parts. The files
+**CI can split each run over several machines.** `--part=1/2` runs the first of two parts, and
+`--part=1/1` the whole suite as one part, which is what CI does now: a second part ends a run sooner
+only while GitHub has machines free. The files
 are divided over the parts first, then over the worker processes of each machine. The hook suite
 of the second time zone is divided the same way, in the same jobs. The checks `test-unit` and
 `test-forced-tz` are small jobs that wait for the parts. They are red when a part failed, was
 cancelled or skipped, and also when green parts do not add up to the whole suite. For that, every
 part reports the split it worked out and the files it ran, and all reports must agree (`describePart`
 in `scripts/run-tests-main-sharded.ts`, compared in `ci.yml`). `build` checks the same for the
-parts of `test-unit`. To change the number of parts, change the `part` list of the job's matrix and
-its `outputs`. `tests/architecture/ci-gates.test.ts` runs the comparison with missing, repeated and
-wrongly numbered parts.
+parts of `test-unit`. To change the number of parts, change the `part` list in the matrix of
+`test-unit-part`, which both jobs use: `["1/1"]` or `["1/2", "2/2"]`. More than two parts also need
+more `outputs` in both jobs. `tests/architecture/ci-gates.test.ts` runs the comparison for one and two
+parts, with missing, repeated and wrongly numbered ones.
 
 **CI assigns files deterministically.** Both jobs use eight workers on four cores to
 overlap waits for timers and subprocesses. The `--ci-shards` flag uses a fixed table in
@@ -306,10 +308,10 @@ time from the "slowest files" tables of both jobs (see Slow cases below). A file
 shard's ten does not show there.
 
 To reproduce the grouping of a CI job, run
-`TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards --part=1/2` with the part from the job's name.
+`TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards --part=1/1` with the part from the job's name.
 Without `--part`, the command runs the whole suite. For the second time zone, also set
 `TZ=Pacific/Kiritimati`. That job runs the same part of the hook suite
-(`bun run test:hooks --part=1/2 --shards=2`) alongside the main suite. The `test-suites` job runs
+(`bun run test:hooks --part=1/1 --shards=2`) alongside the main suite. The `test-suites` job runs
 all of it (also `--shards=2`) alongside `bun run test:components --shards=2`. Only the component
 suite's processes load the DOM preload. Both jobs wait for both suites and fail if either exits
 unsuccessfully.
@@ -385,8 +387,9 @@ Some tests start a nested `bun test`, whose own `0 fail` and `Ran 1 test across 
 in the same output as the run that contains them. Text therefore cannot show that the outer
 run finished: when a run stops early with exit 0, a nested summary is the only one left.
 
-`run-tests-main-sharded.ts` and `run-tests-gated.ts` pass each `bun test` process a private `--reporter-outfile` path and read the result from there
-(`evaluateReportedRun` in `scripts/run-tests-gated.ts`). Bun writes that JUnit report after
+`run-tests-main-sharded.ts`, `run-tests-gated.ts`, `run-related-tests.ts` and
+`run-tests-clock-shifted.ts` pass each `bun test` process a private `--reporter-outfile` path and
+read the result from there (`evaluateReportedRun` in `scripts/run-tests-gated.ts`). Bun writes that JUnit report after
 its last test file, and a process that stops early leaves none. A run passes only when:
 
 - the report exists, is complete and counts 0 failures;
@@ -405,9 +408,6 @@ Because each process needs its own report, `test:sharded` refuses `--reporter` a
 `run-tests-gated.ts` reads one case from output: `--changed` selecting no test file, for which
 bun writes no report. It accepts that only when the whole output is bun's "nothing to run"
 message, which cannot happen once any test file has loaded and run the preload.
-
-Not handled yet: `scripts/run-related-tests.ts` (the pre-commit gate) and
-`scripts/run-tests-clock-shifted.ts` still use `evaluateBunTestSummary`, which reads only text.
 
 ### Cross-references
 

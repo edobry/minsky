@@ -1091,3 +1091,18 @@ describe("mt#5008 — segment-named refs bound the attribution", () => {
     expect(idsFrom(out.claims)).toEqual(["mt#4993"]);
   });
 });
+
+describe("collectEntityRefs with web links (mt#5919)", () => {
+  const ORIGIN = "https://node.tail0000.ts.net:9443";
+  const UUID = "5b0c9a2e-1d34-4f6a-8b7c-90e1f2a3b4c5";
+
+  test("collects ask and task web link targets, as for minsky:// ones", () => {
+    const refs = collectEntityRefs(
+      `[the approval](${ORIGIN}/ask/${UUID}) for [this](${ORIGIN}/tasks/mt%232430).`
+    );
+    expect(refs.map((r) => `${r.kind}:${r.idForm}:${r.id}`)).toEqual([
+      `ask:uuid:${UUID}`,
+      "task:short:mt#2430",
+    ]);
+  });
+});

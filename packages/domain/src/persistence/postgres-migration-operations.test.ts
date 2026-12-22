@@ -16,17 +16,19 @@ import { join } from "path";
 // eslint-disable-next-line custom/no-real-fs-in-tests
 import { readFileSync } from "fs";
 import {
-  checkUnmergedMigrations,
-  formatUnmergedMigrationBlockMessage,
   computeMigrationHash,
   resolvePendingMigrations,
   formatPendingMigrationsListing,
   resolvePgMigrationsFolder,
-  UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV,
-  type ExecFileAsync,
   type JournalEntry,
   type Journal,
 } from "./postgres-migration-operations";
+import {
+  checkUnmergedMigrations,
+  formatUnmergedMigrationBlockMessage,
+  UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV,
+  type ExecFileAsync,
+} from "./unmerged-migration-guard";
 
 // ---------------------------------------------------------------------------
 // Shared fixtures for the mt#2936 / PR #2088 hash-based pending-migration
