@@ -290,18 +290,22 @@ defense-in-depth and is the primary guard when running against the **session-mod
 
 ### Conditions that trigger a retry
 
-A connection failure is retried if any of the following match:
+The pool exhaustion check recognizes these connection failures.
 
 | Condition                                                            | Detail                                              |
 | -------------------------------------------------------------------- | --------------------------------------------------- |
 | SQLSTATE `53300`                                                     | Standard Postgres "too many connections" error code |
 | Message matches `max clients reached` (case-insensitive)             | Supavisor session-mode pooler rejection             |
+| SQLSTATE `XX000` and exactly `Max client connections reached`        | Requires an own `query` property set to `undefined` |
 | Message matches `sorry, too many clients already` (case-insensitive) | PgBouncer rejection                                 |
 | Message matches `too_many_connections` (case-insensitive)            | Postgres error name variant                         |
 
-Retries are only triggered for **connection-acquisition** failures (before any query reaches the
-server). Errors that arrive after a query has been transmitted are not retried, ensuring no
-operation is executed more than once.
+The retry guard rejects an error whose own `query` property contains SQL, `null`, an empty string
+or any other defined value. Replaying a statement that reached Postgres could repeat a write.
+
+For the exact `XX000` match above, postgres-js must have attached `query` directly to the error
+with value `undefined`. A missing or inherited property gives insufficient evidence that the
+connection failed before the statement was sent. A statement can raise the same code and message.
 
 ### Retry schedule
 
@@ -564,9 +568,9 @@ until Postgres times them out.
 
 The files `tests/integration/postgres-pool-saturation.shared.ts` and
 `tests/integration/postgres-pool-saturation.supabase.integration.test.ts` provide an end-to-end
-harness that exercises `withPgPoolRetry` against a **real** Supavisor pool, validating the retry
-path encounters genuine `XX000 "max clients reached"` errors (not synthetic ones produced by unit
-tests).
+harness that exercises `withPgPoolRetry` against a real Supavisor pool. Supavisor 1.1.56 in
+session mode returned `XX000` with `Max client connections reached` at the per-user client limit
+in a local test.
 
 Four acceptance tests are covered:
 
@@ -582,8 +586,10 @@ held connections are their entire saturation mechanism.
    saturated clients produces exactly one row.
 3. **Provider recovery** — `PostgresPersistenceProvider.initialize()` succeeds after pool
    saturation resolves; `getConnectionInfo()` shows `"connected"`.
-4. **Vector search backoff** — `PostgresVectorStorage.search()` returns results under saturation
-   (skipped gracefully when `pgvector` is not installed on the branch).
+4. **Vector search backoff** — `PostgresVectorStorage.search()` returns results under saturation.
+   Once the suite is enabled, the server must offer `pgvector`. If `pg_available_extensions`
+   reports it missing, the case fails with a prerequisite error. If the query itself fails, the
+   case propagates the database error and its SQLSTATE.
 
 Tests 3 and 4 open a SINGLE consumer rather than racing many, so they are the two that depend on
 the ceiling being fully consumed. Both call `assertSaturated()` first — one more connection must
@@ -662,13 +668,13 @@ superusers, and the harness connects as `postgres`.
 
 ### Why this exists alongside the Supabase harness
 
-`isPgPoolExhaustionError` matches three pooler error shapes:
+The two harnesses exercise different branches of `isPgPoolExhaustionError`.
 
-| Shape                               | Source                                         | End-to-end coverage                       |
-| ----------------------------------- | ---------------------------------------------- | ----------------------------------------- |
-| `SQLSTATE 53300`                    | Raw Postgres (any deployment)                  | **THIS file** (durable)                   |
-| `XX000 "max clients reached"`       | Supavisor (currently fronts our prod Postgres) | Supabase branch harness (vendor-specific) |
-| `"sorry, too many clients already"` | PgBouncer                                      | Unit tests only (not in our prod path)    |
+| Shape                               | Source                                     | End-to-end coverage                    |
+| ----------------------------------- | ------------------------------------------ | -------------------------------------- |
+| `SQLSTATE 53300`                    | Raw Postgres (any deployment)              | **THIS file** (durable)                |
+| Session login limit                 | Supavisor (see the retry conditions above) | Supabase harness (version-dependent)   |
+| `"sorry, too many clients already"` | PgBouncer                                  | Unit tests only (not in our prod path) |
 
 The Supabase harness always has Supavisor in front, so it never produces the bare `53300` shape.
 This harness is the only place we exercise that path against a real driver. It also stays valid
