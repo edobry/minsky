@@ -51,6 +51,8 @@
  * production call sites that construct this service need to change.
  */
 
+import { isDeepStrictEqual } from "node:util";
+
 import { and, eq, sql } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -58,7 +60,13 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { agentTranscriptAttachmentsTable } from "../storage/schemas/agent-transcript-attachments-schema";
 import { type NewTranscriptLineRecord } from "../storage/schemas/transcript-lines-schema";
-import { readCapturedOrdinalHighWater, writeCapturedLines } from "./transcript-line-capture";
+import {
+  endsWith,
+  loadCapturedEnds,
+  readCapturedOrdinalHighWater,
+  writeCapturedLines,
+  type CapturedEnd,
+} from "./transcript-line-capture";
 import { log } from "@minsky/shared/logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { getLoggableErrorSummary } from "../errors/index";
@@ -73,11 +81,14 @@ import { type AttachmentRow, buildAttachmentRow } from "./attachment-row-builder
 import { classifyWriteOutcome, writeStoredTurns, writeTailTurns } from "./turn-writer";
 import {
   appendAllWaitingLines,
+  appendWaitingLines,
   appendWaitingLinesLocked,
   lockChat,
   timesWithoutAppend,
 } from "./stored-transcript";
-import { extractTailTurns, type ChatTails } from "./turn-tail";
+import type { ChatTails, FileReading, KeptChat } from "./chat-tails";
+import { FilePositionLostError, type FilePosition } from "./jsonl-lines";
+import { extractTailTurns } from "./turn-tail";
 import { findWorkerLaunch } from "./worker-launch";
 import { writeCwdMatchLink } from "./session-link-writer";
 import { WriterDivergenceScanner } from "./writer-divergence";
@@ -285,6 +296,28 @@ export async function resolveIngestProjectId(
   }
 }
 
+/**
+ * Stands in `ingest_last_error` from the moment on at which lines are stored until the turns,
+ * spawns and tool calls that belong to them are too (mt#6018). A later ingest that finds an
+ * error there writes those of the whole chat again, also when no line is new. So neither a
+ * lost connection nor a stopped process leaves a chat without them.
+ */
+const UNFINISHED = "the turns of this chat are not written yet";
+
+/** The stored transcript with those inserted lines whose `uuid` it does not hold yet. */
+const appendNewByUuid = sql`COALESCE(${agentTranscriptsTable.transcript}, '[]'::jsonb) || (
+  SELECT COALESCE(jsonb_agg(new_elem ORDER BY ord), '[]'::jsonb)
+  FROM jsonb_array_elements(EXCLUDED.transcript) WITH ORDINALITY AS t(new_elem, ord)
+  WHERE (new_elem->>'uuid') IS NULL
+    OR NOT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(COALESCE(${agentTranscriptsTable.transcript}, '[]'::jsonb)) AS existing_elem
+      WHERE existing_elem->>'uuid' = new_elem->>'uuid'
+    )
+)`;
+
+const NEEDS_WHOLE_CHAT: IngestSessionResult = { ingested: 0, needsWholeChat: true };
+
 /** What one ingest found new in a chat's file. */
 interface NewLines {
   row: typeof agentTranscriptsTable.$inferInsert;
@@ -296,6 +329,7 @@ interface NewLines {
   captured: NewTranscriptLineRecord[];
   attachments: AttachmentRow[];
   latest: Date | null;
+  reading: FileReading | undefined;
 }
 
 async function writeAttachments(tx: PostgresJsDatabase, rows: AttachmentRow[]): Promise<void> {
@@ -328,8 +362,8 @@ export class AgentTranscriptIngestService {
     /**
      * The ends of the chats that this process has stored (mt#5974). With them, a new line
      * is stored without touching the whole chat, and it waits to be appended to the stored
-     * transcript: the caller then has to call `appendWaitingLines`. Without them, every
-     * ingest goes through the whole chat.
+     * transcript: the caller of `ingestSession` then has to call `appendWaitingLines`.
+     * Without them, every ingest goes through the whole chat.
      */
     private readonly tails?: ChatTails
   ) {}
@@ -354,13 +388,16 @@ export class AgentTranscriptIngestService {
    *   poll/sweep. Every other caller (the boot sweep, the filesystem watcher,
    *   the cadence sweep, a manual `--all`/`--conversationId` ingest) MUST omit
    *   this or pass `false`. See `endedAt` derivation below for why.
+   * @param opts.onlyNewLines - Write nothing when this takes going through the whole chat, and
+   *   say so with `needsWholeChat` (mt#6018). A caller that bounds how many whole chats are in
+   *   memory then calls again without it.
    * @returns `{ ingested: number; error?: Error }` — `ingested` is the number of new
    *   lines written (0 on idempotent re-run or on an abort path); `error` is set
    *   when any of the five internal paths above hit a failure.
    */
   async ingestSession(
     session: DiscoveredSession,
-    opts?: { sessionEnded?: boolean }
+    opts?: { sessionEnded?: boolean; onlyNewLines?: boolean }
   ): Promise<IngestSessionResult> {
     const sessionEnded = opts?.sessionEnded ?? false;
     const { agentSessionId, harness, jsonlPath, mtime } = session;
@@ -368,11 +405,14 @@ export class AgentTranscriptIngestService {
     // ── 1. Read the current high-water-mark (and quarantine state) ───────────
     let highWaterMark: Date | null = null;
     let capturedOrdinalHighWater: number;
+    // The lines are stored, but their turns may not be. See `UNFINISHED`.
+    let isUnfinished = false;
     try {
       const rows = await this.db
         .select({
           lastIngestedJsonlTimestamp: agentTranscriptsTable.lastIngestedJsonlTimestamp,
           ingestQuarantinedAt: agentTranscriptsTable.ingestQuarantinedAt,
+          ingestLastError: agentTranscriptsTable.ingestLastError,
         })
         .from(agentTranscriptsTable)
         .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId))
@@ -395,6 +435,7 @@ export class AgentTranscriptIngestService {
       }
 
       highWaterMark = rows[0]?.lastIngestedJsonlTimestamp ?? null;
+      isUnfinished = typeof rows[0]?.ingestLastError === "string";
       capturedOrdinalHighWater = await readCapturedOrdinalHighWater(this.db, agentSessionId);
     } catch (err) {
       const hwmReadError = err instanceof Error ? err : new Error(String(err));
@@ -434,10 +475,13 @@ export class AgentTranscriptIngestService {
     // mt#3656: accumulates the `last-prompt` leaves and `parentUuid` edges from
     // the raw pass below, so a two-writer fork is detected where the raw bytes
     // are read — the only place the signal exists.
-    const divergenceScanner = new WriterDivergenceScanner();
+    const kept = this.tails?.take(agentSessionId, capturedOrdinalHighWater) ?? null;
+    if (opts?.onlyNewLines && (!kept || isUnfinished)) return NEEDS_WHOLE_CHAT;
+    const reading = kept?.reading;
+    const divergenceScanner = reading ? reading.scanner : new WriterDivergenceScanner();
     const newAttachmentRows: AttachmentRow[] = [];
     let latestTs: Date | null = null;
-    let lineIndex = -1;
+    let lineIndex = reading?.lineIndex ?? -1;
     // mt#2763: credential-shaped strings redacted out of raw lines this
     // call, aggregated across the whole stream and logged once below (the
     // counted signal — see credential-scrub-log.ts).
@@ -454,14 +498,19 @@ export class AgentTranscriptIngestService {
     // non-sidecar lines and must keep its exact meaning — it is half of the
     // attachments primary key).
     const newCaptureRows: NewTranscriptLineRecord[] = [];
-    let rawOrdinal = -1;
+    let rawOrdinal = reading?.rawOrdinal ?? -1;
     let fileWasCut = false;
+    let end: FilePosition | undefined;
 
     try {
       // mt#3288: pass the path this session was discovered at. Without it a
       // discovery-backed source re-scans every transcript in the corpus to
       // resolve the id, which made `ingestAll` quadratic.
-      for await (const line of this.source.readSessionRaw(agentSessionId, jsonlPath)) {
+      const { source } = this;
+      const lines = (async function* () {
+        end = yield* source.readSessionRaw(agentSessionId, jsonlPath, reading?.position);
+      })();
+      for await (const line of lines) {
         rawOrdinal++;
 
         // mt#4573: every destination below takes the line from `storable()`, never
@@ -566,6 +615,10 @@ export class AgentTranscriptIngestService {
         }
       }
     } catch (err) {
+      // Nothing is kept of the chat now, so this reads the whole file.
+      if (err instanceof FilePositionLostError) {
+        return opts?.onlyNewLines ? NEEDS_WHOLE_CHAT : this.ingestSession(session, opts);
+      }
       log.warn(`Failed to stream lines for session ${agentSessionId}`, {
         error: getLoggableErrorSummary(err),
       });
@@ -635,6 +688,8 @@ export class AgentTranscriptIngestService {
       );
     }
 
+    const nextReading = end && { position: end, rawOrdinal, lineIndex, scanner: divergenceScanner };
+
     // mt#4573 (PR #3346 R1, BLOCKING): capture rows join the early-return
     // condition, so a batch carrying ONLY un-timestamped lines falls through to
     // the main path instead of returning here.
@@ -652,7 +707,8 @@ export class AgentTranscriptIngestService {
     // Falling through fixes it: the upsert creates the parent row. Steady state
     // is unaffected — a fully-captured session has no new capture rows, so it
     // still returns here and writes nothing.
-    if (newLines.length === 0 && newAttachmentRows.length === 0 && newCaptureRows.length === 0) {
+    const hasNewLines = newLines.length + newAttachmentRows.length + newCaptureRows.length > 0;
+    if (!hasNewLines && !isUnfinished) {
       // The transcript upsert below is skipped, so the verdict has to be
       // written on its own here or it is lost for every already-ingested
       // conversation. Conditional in SQL rather than unconditional: the WHERE
@@ -667,6 +723,7 @@ export class AgentTranscriptIngestService {
       // re-derived rather than lost. This path is the only one where "the next
       // pass" never comes.
       await this.persistDivergenceVerdict(agentSessionId, divergenceVerdict.divergentTips);
+      if (kept) this.tails?.put(agentSessionId, { ...kept, reading: nextReading });
 
       log.debug(
         `No new lines for session ${agentSessionId} (high-water-mark: ${highWaterMark?.toISOString() ?? "none"})`
@@ -780,9 +837,9 @@ export class AgentTranscriptIngestService {
       // Those are fill-if-null because an incremental batch may simply
       // lack the data (a later batch without the model-bearing turn must
       // not regress a resolved model). The divergence verdict is the
-      // opposite: it is recomputed from the ENTIRE file on every pass —
-      // `last-prompt` rows are never high-water-mark filtered — so the
-      // newest computation always saw at least as much as the stored one.
+      // opposite: it always covers the file from its beginning, because the
+      // scanner is kept together with the reading place — so the newest
+      // computation always saw at least as much as the stored one.
       // Overwriting is also what lets a fork that is later resolved stop
       // being reported.
       divergentTipLeaves: sql`EXCLUDED.divergent_tip_leaves`,
@@ -818,11 +875,18 @@ export class AgentTranscriptIngestService {
       captured: newCaptureRows,
       attachments: newAttachmentRows,
       latest: latestTs,
+      reading: nextReading,
     };
-    const tail = fileWasCut ? null : this.tails?.get(agentSessionId, capturedOrdinalHighWater);
+    const tail = fileWasCut || isUnfinished ? null : kept;
     let changedFromTurn: number | null = null;
+    // Whether the row says `UNFINISHED` now, so that it has to be taken back at the end.
+    let hasNote = true;
     try {
-      if (tail) changedFromTurn = await this.storeAtTail(tail, batch);
+      if (tail) {
+        const stored = await this.storeAtTail(tail, batch);
+        if (stored) ({ changedFromTurn, hasNote } = stored);
+      }
+      if (changedFromTurn === null && opts?.onlyNewLines) return NEEDS_WHOLE_CHAT;
       if (changedFromTurn === null) await this.storeInWholeChat(batch);
     } catch (err) {
       const upsertError = err instanceof Error ? err : new Error(String(err));
@@ -846,9 +910,9 @@ export class AgentTranscriptIngestService {
     // After `storeAtTail` the turns are stored already.
     let turnExtractError: Error | undefined;
     let persistedCwd: string | null = null;
+    let unfinished: Error | undefined;
     if (changedFromTurn === null) {
       try {
-        this.tails?.forget(agentSessionId);
         const stored = await writeStoredTurns(this.db, agentSessionId);
         const writeResult = stored.result;
         persistedCwd = stored.cwd;
@@ -881,12 +945,21 @@ export class AgentTranscriptIngestService {
           if (writeResult.orphanDeleteFailed) {
             causes.push("orphaned-turn-row cleanup failed");
           }
-          turnExtractError = new Error(`${causes.join("; ")} for session ${agentSessionId}`);
+          turnExtractError = new Error(`${causes.join("; ")} for session ${agentSessionId}`, {
+            cause: writeResult.firstError,
+          });
+          unfinished = turnExtractError;
         } else {
-          this.tails?.keep(agentSessionId, stored, stored.lines, writeResult.extracted);
+          this.tails?.keep(
+            agentSessionId,
+            { ...stored, reading: nextReading },
+            stored.lines,
+            writeResult.extracted
+          );
         }
       } catch (err) {
         turnExtractError = err instanceof Error ? err : new Error(String(err));
+        unfinished = turnExtractError;
         log.warn(`Failed to materialize turn rows for session ${agentSessionId}`, {
           error: getLoggableErrorSummary(err),
         });
@@ -943,10 +1016,10 @@ export class AgentTranscriptIngestService {
       );
       // Only the whole chat covers a turn that failed here.
       if (spawned.spawnsErrored > 0 || spawned.spawnLinksErrored > 0) {
-        this.tails?.forget(agentSessionId);
+        unfinished ??= new Error("some spawns could not be stored", { cause: spawned.firstError });
       }
     } catch (err) {
-      this.tails?.forget(agentSessionId);
+      unfinished ??= err instanceof Error ? err : new Error(String(err));
       log.warn(`Failed to extract agent spawns for session ${agentSessionId}`, {
         error: getLoggableErrorSummary(err),
       });
@@ -970,13 +1043,21 @@ export class AgentTranscriptIngestService {
         agentSessionId,
         changedFromTurn ?? 0
       );
-      if (projected.turnsErrored > 0) this.tails?.forget(agentSessionId);
+      if (projected.turnsErrored > 0 || projected.orphanDeleteFailed) {
+        unfinished ??= new Error("some tool calls could not be stored", {
+          cause: projected.firstError,
+        });
+      }
     } catch (err) {
-      this.tails?.forget(agentSessionId);
+      unfinished ??= err instanceof Error ? err : new Error(String(err));
       log.warn(`Failed to project tool calls for session ${agentSessionId}`, {
         error: getLoggableErrorSummary(err),
       });
     }
+
+    if (unfinished) this.tails?.forget(agentSessionId);
+    let noteError: Error | undefined;
+    if (unfinished || hasNote) noteError = await this.setUnfinished(agentSessionId, unfinished);
 
     log.debug(
       `Ingested ${newLines.length} turn lines + ${newAttachmentRows.length} attachment rows for session ${agentSessionId}`,
@@ -994,7 +1075,7 @@ export class AgentTranscriptIngestService {
     // their own table and don't roll into this number.
     return {
       ingested: newLines.length,
-      error: turnExtractError,
+      error: turnExtractError ?? unfinished ?? noteError,
     };
   }
 
@@ -1002,14 +1083,15 @@ export class AgentTranscriptIngestService {
    * Stores new lines whose turns are all at the end of the chat, without reading or writing
    * the rest of it. The stored transcript gets the lines later, see `stored-transcript.ts`.
    *
-   * @returns the first turn that may have changed. Null, with nothing written, when only a
+   * @returns the first turn that may have changed, and whether the row says `UNFINISHED` until
+   *   its spawns and tool calls are written. Null, with nothing written, when only a
    *   pass over the whole chat is safe. That is also so when another process stored lines in
    *   the meantime: the stored turns are not the expected ones then.
    */
   private async storeAtTail(
-    tail: NonNullable<ReturnType<ChatTails["get"]>>,
-    { row, rowUpdate, turnLines, captured, attachments, latest }: NewLines
-  ): Promise<number | null> {
+    tail: KeptChat,
+    { row, rowUpdate, turnLines, captured, attachments, latest, reading }: NewLines
+  ): Promise<{ changedFromTurn: number; hasNote: boolean } | null> {
     const { agentSessionId } = row;
     // Lines without an id could not be told apart when they are appended later.
     if (turnLines.some((line) => typeof line.uuid !== "string")) return null;
@@ -1017,6 +1099,10 @@ export class AgentTranscriptIngestService {
     if (turns === null) return null;
     // Now the first turn can be told from operator speech, so all turns are written again.
     if (!tail.launchKnown && (await findWorkerLaunch(this.db, agentSessionId))) return null;
+    // Only then something is written after this transaction.
+    const hasNewCalls = turns.after.some(
+      ({ toolCalls }, i) => toolCalls && !isDeepStrictEqual(toolCalls, turns.before[i]?.toolCalls)
+    );
 
     const stored = await this.db.transaction(async (tx) => {
       await lockChat(tx, agentSessionId);
@@ -1026,7 +1112,11 @@ export class AgentTranscriptIngestService {
         .values(row)
         .onConflictDoUpdate({
           target: agentTranscriptsTable.agentSessionId,
-          set: { ...rowUpdate, ...timesWithoutAppend(latest, turnLines.length > 0) },
+          set: {
+            ...rowUpdate,
+            ...timesWithoutAppend(latest, turnLines.length > 0),
+            ...(hasNewCalls ? { ingestLastError: UNFINISHED } : {}),
+          },
         });
       await writeAttachments(tx, attachments);
       await writeCapturedLines(tx, captured);
@@ -1036,11 +1126,11 @@ export class AgentTranscriptIngestService {
 
     this.tails?.keep(
       agentSessionId,
-      { launchKnown: tail.launchKnown, lastOrdinal: tail.lastOrdinal + captured.length },
+      { launchKnown: tail.launchKnown, lastOrdinal: tail.lastOrdinal + captured.length, reading },
       [...tail.lines, ...turnLines],
       tail.firstTurnIndex + turns.after.length
     );
-    return tail.firstTurnIndex;
+    return { changedFromTurn: tail.firstTurnIndex, hasNote: hasNewCalls };
   }
 
   /**
@@ -1068,21 +1158,14 @@ export class AgentTranscriptIngestService {
           transcript: turnLines,
           lastIngestedJsonlTimestamp: latest ?? undefined,
           ingestedAt: new Date(),
+          ingestLastError: UNFINISHED,
         })
         .onConflictDoUpdate({
           target: agentTranscriptsTable.agentSessionId,
           set: {
             ...rowUpdate,
-            transcript: sql`COALESCE(${agentTranscriptsTable.transcript}, '[]'::jsonb) || (
-              SELECT COALESCE(jsonb_agg(new_elem ORDER BY ord), '[]'::jsonb)
-              FROM jsonb_array_elements(EXCLUDED.transcript) WITH ORDINALITY AS t(new_elem, ord)
-              WHERE (new_elem->>'uuid') IS NULL
-                OR NOT EXISTS (
-                  SELECT 1
-                  FROM jsonb_array_elements(COALESCE(${agentTranscriptsTable.transcript}, '[]'::jsonb)) AS existing_elem
-                  WHERE existing_elem->>'uuid' = new_elem->>'uuid'
-                )
-            )`,
+            // Without new lines the column stays as it is: writing it stores all of it again.
+            ...(turnLines.length > 0 ? { transcript: appendNewByUuid } : {}),
             // NULL-safety: Postgres GREATEST *ignores* NULL arguments (result
             // is NULL only when ALL args are NULL) — unlike MySQL, where any
             // NULL poisons the result. GREATEST(NULL, ts) = ts here, so a
@@ -1090,11 +1173,55 @@ export class AgentTranscriptIngestService {
             // regress a stored value. Verified empirically on PG17.
             lastIngestedJsonlTimestamp: sql`GREATEST(${agentTranscriptsTable.lastIngestedJsonlTimestamp}, EXCLUDED.last_ingested_jsonl_timestamp)`,
             ingestedAt: sql`EXCLUDED.ingested_at`,
+            ingestLastError: sql`EXCLUDED.ingest_last_error`,
           },
         });
       await writeAttachments(tx, attachments);
       await writeCapturedLines(tx, captured);
     });
+  }
+
+  /**
+   * Notes what an ingest could not write besides the lines, or that nothing is missing.
+   * Returns the error when the database does not take the note.
+   */
+  private async setUnfinished(
+    agentSessionId: ConversationId,
+    reason?: Error
+  ): Promise<Error | undefined> {
+    const summary = reason && getLoggableErrorSummary(reason);
+    const text = safeTruncate(sanitizeForPostgres(String(summary ?? "")), INGEST_ERROR_TEXT_LIMIT);
+    const note = reason ? text || UNFINISHED : null;
+    try {
+      await this.db
+        .update(agentTranscriptsTable)
+        .set({ ingestLastError: note })
+        .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId));
+      return undefined;
+    } catch (err) {
+      log.warn(`Could not note whether session ${agentSessionId} is stored completely`, {
+        error: getLoggableErrorSummary(err),
+      });
+      return err instanceof Error ? err : new Error(String(err));
+    }
+  }
+
+  /**
+   * Whether the end of a chat's file is captured already (mt#6018). Then the rest is too, and
+   * the sweep need not read it: 7 GB of files at every start (2026-12-22).
+   */
+  private async isStoredCompletely(
+    { agentSessionId, jsonlPath }: DiscoveredSession,
+    capturedEnds: Map<string, CapturedEnd>
+  ): Promise<boolean> {
+    const end = capturedEnds.get(agentSessionId);
+    if (!end || !this.source.readLastLines) return false;
+    try {
+      return endsWith(await this.source.readLastLines(jsonlPath), end);
+    } catch {
+      // intentional-swallow: the ingest reads the file again and reports what is wrong
+      return false;
+    }
   }
 
   /**
@@ -1118,10 +1245,9 @@ export class AgentTranscriptIngestService {
    * Write the writer-divergence verdict on the no-new-lines path, where the
    * transcript upsert never runs (mt#3656, PR #2656 R1).
    *
-   * The WHERE clause is what makes this affordable. A sweep re-reads every
-   * quiet conversation on every tick, so an unconditional UPDATE here would
-   * add a write per conversation per tick — exactly the cost the early return
-   * exists to avoid. Writing only when the verdict is new (`divergence_checked_at
+   * The WHERE clause is what makes this affordable. An ingest that finds
+   * nothing new is common, so an unconditional UPDATE here would add a write
+   * to each of them — exactly the cost the early return exists to avoid. Writing only when the verdict is new (`divergence_checked_at
    * IS NULL`) or has actually CHANGED means a steady state writes nothing, and
    * it needs no extra SELECT to decide.
    *
@@ -1301,11 +1427,13 @@ export class AgentTranscriptIngestService {
     let lastInfraKind: ConnectionFailureKind | null = null;
     let aborted: IngestAllResult["aborted"];
 
-    // Lines that a stopped process left waiting (mt#5974).
+    let capturedEnds = new Map<string, CapturedEnd>();
     try {
+      // Lines that a stopped process left waiting (mt#5974).
       await appendAllWaitingLines(this.db);
+      if (this.source.readLastLines) capturedEnds = await loadCapturedEnds(this.db);
     } catch (err) {
-      log.warn("Could not look for lines that wait to be appended", {
+      log.warn("Could not read what is stored of all chats; every file is read whole", {
         error: getLoggableErrorSummary(err),
       });
     }
@@ -1314,8 +1442,11 @@ export class AgentTranscriptIngestService {
     for await (const session of this.source.discoverSessions()) {
       sessionsProcessed++;
       try {
+        if (await this.isStoredCompletely(session, capturedEnds)) continue;
         const result = await this.ingestSession(session);
         totalIngested += result.ingested;
+        // Nobody else appends the lines that this pass may have left waiting.
+        if (result.ingested > 0) await appendWaitingLines(this.db, session.agentSessionId);
 
         // mt#4480: track connection-level failures separately from
         // session-level ones. Any outcome that is not an infrastructure
@@ -1407,6 +1538,8 @@ export class AgentTranscriptIngestService {
 }
 
 export interface IngestSessionResult {
+  /** Set when `onlyNewLines` was asked for and is not enough. Nothing was written then. */
+  needsWholeChat?: true;
   /** Number of new lines written to agent_transcripts for this session. */
   ingested: number;
   /**

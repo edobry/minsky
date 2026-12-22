@@ -352,6 +352,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `typecheck-on-edit.ts`                    | standalone-hook     | host-lifecycle entity — RFC §What never migrates: these keep the relay forever. It IS the harness binding, so there is no decision to relocate.                                                                                                                                                    | side-effecting (derived: writes fs / spawns)  | plant   |
 | `typecheck-on-stop.ts`                    | standalone-hook     | host-lifecycle entity — RFC §What never migrates: these keep the relay forever. It IS the harness binding, so there is no decision to relocate.                                                                                                                                                    | side-effecting (derived: writes fs / spawns)  | plant   |
 | `types.ts`                                | library             | product-baseline closure — SPEC.md's observability-baseline rule: transitive imports must stay node-stdlib + same-directory, because the baseline runs from an arbitrary install path.                                                                                                             | side-effecting (derived: writes fs / spawns)  | product |
+| `unchecked-unknown.ts`                    | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 | `unrendered-result-fields.ts`             | library             | no decision to lift — shared library consumed by guards.                                                                                                                                                                                                                                           | decides-only (derived: no fs write, no spawn) | plant   |
 
 ## Divergence: matched by the pinned grep, no import
@@ -451,6 +452,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `tasks-status-set-guard.ts`                   | already-domain | —           |
 | `turn-end-stale-state-assertion-scan.ts`      | movable        | yes         |
 | `two-strikes-record.ts`                       | movable        | no          |
+| `unchecked-unknown.ts`                        | immovable      | —           |
 | `warn-bare-prohibition-dispatch.ts`           | already-domain | —           |
 
 ## Cross-checks against the two required sources

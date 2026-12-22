@@ -83,15 +83,32 @@ export interface CredentialShape {
 /** Where another postgres address begins. */
 const PG_NEXT = String.raw`postgres(?:ql)?:\/\/`;
 /**
- * The password, up to the first `@`. It may hold quotes and commas, but does not
- * run over the start of another address (the same scheme after a non-alphanumeric),
- * so an address WITHOUT userinfo does not reach into the following one.
+ * Another address with a password of its own. It is redacted by itself, so whatever stands
+ * before it can end here without leaving a password behind, however the two are separated.
  */
-const PG_PASSWORD = String.raw`(?:(?!(?<![A-Za-z0-9])${PG_NEXT})[^@\s])*@`;
+const PG_NEXT_WITH_PASSWORD = String.raw`${PG_NEXT}[^:\s\/@]*:[^@\s]{0,500}@`;
+/** Behind a line break or tab that is written as two characters, as in JSON inside JSON. */
+const AFTER_ESCAPED_BREAK = String.raw`(?<=\\[nrt])`;
 /**
- * More of a password that holds a literal `@`. It stops at `",` `"}` `"]` `":`
- * (and the single-quoted forms), where a JSON value ends and a later `@` belongs
- * to something else.
+ * The username, which may be empty. It ends before another address, so an address with neither
+ * password nor port keeps its text and the text after it. Names such as `postgres` and
+ * `my-postgres`, with a password that starts with two slashes, look like another address too.
+ * So one without a password of its own counts only behind a character that no name holds.
+ */
+const PG_USERNAME =
+  String.raw`(?:(?!${PG_NEXT_WITH_PASSWORD})` +
+  String.raw`(?!(?:(?<![\w\/.~%+-])|${AFTER_ESCAPED_BREAK})${PG_NEXT})[^:\s\/@])*:`;
+/**
+ * The password, up to the first `@`. It may hold quotes and commas, but ends before another
+ * address, so an address WITHOUT userinfo does not reach into the following one.
+ */
+const PG_PASSWORD =
+  String.raw`(?:(?!${PG_NEXT_WITH_PASSWORD})` +
+  String.raw`(?!(?:(?<![A-Za-z0-9])|${AFTER_ESCAPED_BREAK})${PG_NEXT})[^@\s])*@`;
+/**
+ * More of a password that holds a literal `@`. It stops at a slash, at a space, and at `",`
+ * `"}` `"]` `":` (and the single-quoted forms), where a JSON value ends and a later `@`
+ * belongs to something else.
  */
 const PG_PASSWORD_REST = String.raw`(?:(?:(?!["'][,}\]:])[^\s\/@])*@)*`;
 /**
@@ -187,7 +204,8 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
     // 2026-07-18 scrub cutoff carried an empty-half URL this shape did not see,
     // against 0 unredacted both-halves-non-empty URLs in the same window.
     regex: new RegExp(
-      String.raw`postgres(?:ql)?:\/\/[^:\s\/@]*:` +
+      String.raw`postgres(?:ql)?:\/\/` +
+        PG_USERNAME +
         PG_PASSWORD +
         PG_PASSWORD_REST +
         PG_HOSTS +
@@ -205,8 +223,9 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
       "(mem#808 scheme spelling, mem#972 masked-form collision) and neither pass touched the " +
       "quantifiers — 'already-vetted' names the axes actually checked, not the whole regex. " +
       "mt#5981 ends the host where a host can end, so that two neighbouring addresses are two " +
-      'matches; a password holding a literal `@` followed by `",` or `"}` is redacted only up ' +
-      "to the first `@`, so that the surrounding JSON stays valid.",
+      "matches. A password that holds a literal `@` is redacted only up to the last `@` before the " +
+      "first of these: a slash, a space, or a quote (double or single) followed by `,` `}` `]` or " +
+      "`:`. The rest of it stays, so that a path and the surrounding JSON stay as they are.",
   },
   {
     // LAST deliberately: every shape above is anchored on a vendor sigil that identifies the

@@ -5,6 +5,8 @@ import {
   LocalCliSelectionError,
   applyLocalCliSelection,
   applyLocalCliSelectionForHook,
+  applyLocalCliSelectionForProgram,
+  declareDatabaseService,
   isNativeServiceInvocation,
   resetLocalCliSelectionStateForTests,
   resolveLocalMigrationLogin,
@@ -502,6 +504,8 @@ describe("an address given in the environment (mt#6014)", () => {
       expect(applyLocalCliSelection(deps)).toEqual({ status: "environment" });
       const { postgres } = loadEnvironmentConfiguration(deps.env).persistence ?? {};
       expect(postgres?.connectionString).toBe(TEST_URL);
+      // Set here, so that a LISTEN address in the config file cannot point elsewhere.
+      expect(postgres?.sessionConnectionString).toBe(TEST_URL);
       // Nothing that was inherited for the selected database may be left beside it.
       expect(JSON.stringify(deps.env)).not.toContain(":5433");
       expect(deps.env.MINSKY_PERSISTENCE_POSTGRES_TLS_DIR).toBeUndefined();
@@ -509,10 +513,27 @@ describe("an address given in the environment (mt#6014)", () => {
   }
 
   test("only the address counts: nothing else in the environment changes", () => {
-    const env = { HOME, MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL, OTHER: "kept" };
+    const env: Record<string, string> = {
+      HOME,
+      MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL,
+      OTHER: "kept",
+    };
     const deps = { ...fixture(goodSelection), env: { ...env } };
     expect(applyLocalCliSelection(deps)).toEqual({ status: "environment" });
-    expect(deps.env).toEqual(env);
+    expect(deps.env).toEqual({ ...env, MINSKY_POSTGRES_SESSION_URL: TEST_URL });
+  });
+
+  test("its own LISTEN address is kept, and a transaction pooler gets none", () => {
+    const session = TEST_URL.replace(":60000", ":60001");
+    const both = { MINSKY_POSTGRES_URL: TEST_URL, MINSKY_POSTGRES_SESSION_URL: session };
+    const own = { ...fixture(goodSelection), env: { HOME, ...both } };
+    applyLocalCliSelection(own);
+    expect(own.env).toEqual({ HOME, ...both });
+
+    const pooler = { HOME, MINSKY_POSTGRES_URL: TEST_URL.replace(":60000", ":6543") };
+    const pooled = { ...fixture(goodSelection), env: { ...pooler } };
+    applyLocalCliSelection(pooled);
+    expect(pooled.env).toEqual(pooler);
   });
 
   test("its own certificate directory stays with a verify-full address", () => {
@@ -583,10 +604,69 @@ describe("an address given in the environment (mt#6014)", () => {
     expect(JSON.stringify(deps.env)).not.toContain(":60000");
   });
 
-  test("a loaded configuration does not block it, because it came from the same address", () => {
-    const env = { MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL };
-    const deps = fixture(goodSelection, { env, initialized: true });
+  test("a loaded configuration is accepted only when it can hold no other address", () => {
+    const only = { HOME, MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL };
+    const deps = { ...fixture(goodSelection, { initialized: true }), env: { ...only } };
     expect(applyLocalCliSelection(deps)).toEqual({ status: "environment" });
+
+    // MINSKY_POSTGRES_URL wins over MINSKY_PERSISTENCE_POSTGRES_URL, so the loaded
+    // configuration is on the selected database although a test address was given.
+    const mixed = fixture(goodSelection, {
+      initialized: true,
+      env: { MINSKY_PERSISTENCE_POSTGRES_URL: TEST_URL },
+    });
+    expect(() => applyLocalCliSelection(mixed)).toThrow(LocalCliSelectionError);
+  });
+});
+
+describe("workspace scripts and other programs (mt#6014)", () => {
+  const plain = (selection: unknown, env: Record<string, string> = {}): LocalCliSelectionDeps => ({
+    ...fixture(selection),
+    argv: ["--execute"],
+    env: { HOME, ...env },
+  });
+
+  test("a script uses the selected database", () => {
+    const deps = plain(goodSelection);
+    expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "applied" });
+    const { postgres } = loadEnvironmentConfiguration(deps.env).persistence ?? {};
+    expect(postgres?.connectionString).toContain("minsky_cli@127.0.0.1:5433/");
+  });
+
+  test("a hold refuses a script, also one that inherited a service's login", () => {
+    const hold = { version: 1, mode: "hold" };
+    expect(() => applyLocalCliSelectionForProgram(plain(hold))).toThrow(
+      LocalCliMaintenanceHoldError
+    );
+    const child = fixture(hold);
+    expect(() => applyLocalCliSelectionForProgram(child)).toThrow(LocalCliMaintenanceHoldError);
+  });
+
+  test("a complete login that came from a service stays as it is", () => {
+    const deps = fixture(goodSelection);
+    const before = { ...deps.env };
+    expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "bypassed" });
+    expect(deps.env).toEqual(before);
+  });
+
+  test("a test address is used", () => {
+    const deps = plain(goodSelection, { MINSKY_POSTGRES_URL: TEST_URL });
+    expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "environment" });
+    expect(deps.env.MINSKY_POSTGRES_URL).toBe(TEST_URL);
+  });
+
+  test("a declared service and a native service start are never held", () => {
+    const hold = { version: 1, mode: "hold" };
+    const native = { ...plain(hold), argv: ["mcp", "start"] };
+    expect(applyLocalCliSelectionForProgram(native)).toEqual({ status: "bypassed" });
+    declareDatabaseService();
+    expect(applyLocalCliSelectionForProgram(plain(hold))).toEqual({ status: "bypassed" });
+  });
+
+  test("no selection file changes nothing", () => {
+    const deps = plain(undefined);
+    expect(applyLocalCliSelectionForProgram(deps)).toEqual({ status: "absent" });
+    expect(deps.env).toEqual({ HOME });
   });
 });
 

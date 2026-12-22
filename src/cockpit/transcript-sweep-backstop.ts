@@ -49,6 +49,7 @@ import { isSqlCapable } from "@minsky/domain/persistence/types";
 import { getSharedPersistenceService } from "./shared-persistence";
 import { ClaudeCodeTranscriptSource } from "@minsky/domain/transcripts/claude-code-transcript-source";
 import { AgentTranscriptIngestService } from "@minsky/domain/transcripts/agent-transcript-ingest-service";
+import type { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { createEmbeddingServiceFromConfig } from "@minsky/domain/ai/embedding-service-factory";
 import { PerTurnEmbeddingPipeline } from "@minsky/domain/transcripts/per-turn-embedding-pipeline";
 
@@ -153,6 +154,11 @@ export interface TranscriptSweepBackstopOptions {
    * would make every such test depend on live persistence.
    */
   schemaReadiness?: boolean;
+  /**
+   * What the watcher keeps of the chats (mt#6018). With it, a chat that both of them see new
+   * lines of is gone through as a whole only once after a start.
+   */
+  tails?: ChatTails;
 }
 
 /**
@@ -164,7 +170,7 @@ export interface TranscriptSweepBackstopOptions {
  * consumers, rather than a second copy of the persistence wiring that could
  * drift from this one.
  */
-export async function buildRealSweepDeps(): Promise<TranscriptSweepDeps | null> {
+export async function buildRealSweepDeps(tails?: ChatTails): Promise<TranscriptSweepDeps | null> {
   const svc = await getSharedPersistenceService();
   const provider = svc.getProvider();
 
@@ -187,7 +193,11 @@ export async function buildRealSweepDeps(): Promise<TranscriptSweepDeps | null> 
     const source = new ClaudeCodeTranscriptSource();
     const svcIngest = new AgentTranscriptIngestService(
       db as import("drizzle-orm/postgres-js").PostgresJsDatabase,
-      source
+      source,
+      undefined,
+      undefined,
+      undefined,
+      tails
     );
     const result = await svcIngest.ingestAll();
     return {
@@ -288,7 +298,7 @@ export function startTranscriptSweepBackstop(
         if (opts?.deps) {
           sweepDeps = opts.deps;
         } else {
-          sweepDeps = await buildRealSweepDeps();
+          sweepDeps = await buildRealSweepDeps(opts?.tails);
         }
 
         if (!sweepDeps) {

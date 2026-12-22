@@ -161,8 +161,9 @@ signal if the agent chooses to act on it.
 
 This is the one non-obvious registration choice, and it answers a self-referential problem: the
 merged context block drops its **lowest-priority** fragments when over `MERGED_CONTEXT_BUDGET_CHARS`,
-so a saturation reading registered at a lower tier would be dropped exactly when it became worth
-reading. Its steady-state cost is zero — below threshold it emits nothing at all.
+so a saturation reading registered below the state notes would be dropped exactly when it became
+worth reading. It only informs, so it stays below the notes that ask for an action. Its
+steady-state cost is zero — below threshold it emits nothing at all.
 
 `UserPromptSubmit` per ADR-031 ("anchor at `Stop`; detect and inject at `UserPromptSubmit`") and
 `transcript.ts`'s own note that this event is where the transcript file has had the MOST time to

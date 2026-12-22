@@ -35,6 +35,7 @@ import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import * as fs from "fs";
 import * as path from "path";
 import { readInput, writeOutput, formatAge } from "./types";
+import { ACTION_REQUEST_PRIORITY } from "./registry-effects";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
@@ -134,8 +135,7 @@ export function formatProdState(record: ProdStateCacheRecord | null, nowMs: numb
     );
   }
 
-  const checkedMs = Date.parse(record.checkedAt);
-  const ageMs = Number.isNaN(checkedMs) ? Number.POSITIVE_INFINITY : nowMs - checkedMs;
+  const ageMs = checkAgeMs(record, nowMs);
   const ageStr = formatAge(ageMs);
 
   if (ageMs > PROD_STATE_ESCALATION_MS) {
@@ -209,7 +209,24 @@ export function run(input: ClaudeHookInput, _ctx: DispatchContext): GuardOutcome
     return null;
   }
 
-  return { additionalContext: formatProdState(record, Date.now()) };
+  return prodStateOutcome(record, Date.now());
+}
+
+/**
+ * The note and its place. The severely-stale note asks for an action (file an
+ * ask), so it ranks with the other asks; the other three only inform (mt#6046).
+ */
+export function prodStateOutcome(record: ProdStateCacheRecord | null, nowMs: number): GuardOutcome {
+  const additionalContext = formatProdState(record, nowMs);
+  return record !== null && checkAgeMs(record, nowMs) > PROD_STATE_ESCALATION_MS
+    ? { additionalContext, contextPriority: ACTION_REQUEST_PRIORITY }
+    : { additionalContext };
+}
+
+/** Age of the snapshot; an unreadable `checkedAt` counts as infinitely old. */
+function checkAgeMs(record: ProdStateCacheRecord, nowMs: number): number {
+  const checkedMs = Date.parse(record.checkedAt);
+  return Number.isNaN(checkedMs) ? Number.POSITIVE_INFINITY : nowMs - checkedMs;
 }
 
 async function main(): Promise<void> {

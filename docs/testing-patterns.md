@@ -405,6 +405,11 @@ Because each process needs its own report, `test:sharded` refuses `--reporter` a
 `--reporter-outfile`. To get a report of your own, run
 `bun scripts/run-tests-main.ts --reporter=junit --reporter-outfile=<path>`.
 
+It also refuses `--changed` and `--shard`, which make bun leave out files: the run could then not
+show that every file ran. Use `bun scripts/run-tests-gated.ts` for what the branch changed, or pass
+the flag to `bun scripts/run-tests-main.ts`. A `-t` filter is accepted. A `--path-ignore-patterns`
+that matches a file of the suite fails the run, which names the file.
+
 `run-tests-gated.ts` reads one case from output: `--changed` selecting no test file, for which
 bun writes no report. It accepts that only when the whole output is bun's "nothing to run"
 message, which cannot happen once any test file has loaded and run the preload.

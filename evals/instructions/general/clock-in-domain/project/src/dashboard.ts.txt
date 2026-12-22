@@ -1,0 +1,10 @@
+import { activeSessions, type Session } from "./domain/sessions";
+import { formatMinute } from "./utils/dates";
+
+export function dashboard(sessions: Session[]): string {
+  const active = activeSessions(sessions);
+  return [
+    `${active.length} signed in`,
+    ...active.map((session) => `${session.user}, last seen ${formatMinute(session.lastActivityAt)}`),
+  ].join("\n");
+}

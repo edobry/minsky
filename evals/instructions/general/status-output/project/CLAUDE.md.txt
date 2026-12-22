@@ -1,0 +1,8 @@
+# Tracker command line
+
+Keeps a folder of tasks in step with the tracker server. Run with Bun.
+
+## Working here
+
+- Source is in `src/`, tests are in `tests/`. Commands are in `src/commands/`.
+- Use double quotes and 2-space indentation.

@@ -149,6 +149,16 @@ test("the pod has the documented settings of the live Reviewer, or says why not"
   }
 });
 
+test("a model comparison that runs on the Mac goes on in the pod, within one vendor", () => {
+  const name = "REVIEWER_EXPERIMENT_MODEL";
+  expect(environment.get(name)).toMatchObject({ value: "gpt-6.1-terra" });
+  // The Reviewer refuses a model of another company, and the comparison would not run.
+  expect(environment.get("REVIEWER_PROVIDER")).toMatchObject({ value: "openai" });
+  // Another model on the Mac must not pass as a known difference.
+  const [change] = differences(new Map([[name, "gpt-other"]]));
+  expect(change).toMatchObject({ name, open: true });
+});
+
 test("what the local launcher adds is in the chart too", async () => {
   const launcher = await read("services/reviewer/scripts/local-start.ts");
   const added = [...launcher.matchAll(/env\["([A-Z][A-Z0-9_]+)"\] = /g)].map(([, name]) => name);

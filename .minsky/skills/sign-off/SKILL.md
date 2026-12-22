@@ -25,33 +25,31 @@ the list.
 
 ## Steps
 
-1. **List the open asks for him** with `asks_list`: state `suspended`, `summary: true`, and a
-   `limit` high enough that nothing is cut off. Keep the rows whose `routingTarget` is `operator`.
-   If the list cannot be read, tell him that. Never present it as no questions.
-2. **Leave out** machine-made records (commit authorizations, review requests, automatic failure
-   notices) and asks already answered in a chat. Record such an answer on its ask with
-   `asks_respond`.
-3. **Ask each running chat once** for the question it is most likely to need him for next. Ask it
-   to reply with the ask it has or files for that question, or with "none". One message per chat,
-   no follow-up. Wait up to ten minutes, then name the chats that did not reply.
-4. **Rank.** Read the likely candidates in full with `asks_get`, and check that what they describe
-   is still true. An old ask may have been overtaken.
+1. **List the open asks for him:** `asks_list` with `state: "suspended"`, `summary: true`,
+   `allProjects: true`, `limit: 1000`. Keep `routingTarget` `operator`. An unread or `truncated`
+   list is not "no questions": tell him. Rows carry no deadline; use (no output: failed)
+   `minsky tools asks list --state suspended --all-projects --limit 1000 | jq '.truncated, .returned, (.asks[]|select(.deadline)|{id,deadline})'`
+2. **Leave out** machine-made records (commit authorizations and the like) and asks
+   answered in a chat, once recorded as "His answers" says.
+   Approvals stay.
+3. **Ask each running chat once** (`list_sessions`, `limit: 100`: `working`, `needs_input` or
+   `isRunning`; in a terminal, `ListAgents`) for the question it most likely needs him for next:
+   the ask it has or files, or "none". No follow-up. After ten minutes, name the silent chats.
+4. **Rank.** Read likely candidates with `asks_get` and check they still hold.
 5. **Give Eugene one list.**
 
 ## Ranking
 
-1. Questions that stop work now, or have a deadline before he is back.
-2. Among the rest of those, what blocks the most work goes first.
-3. Everything else is only counted: "30 more are open." If any of those also stops work and did not
-   fit, say how many.
+1. Questions that stop work now or are due before he is back (a deadline alone is enough),
+   the most blocking first.
+2. Only count the rest: "30 more are open." Say how many of those also stop work.
 
-"Stops" needs something you can name: a task, a pull request or a chat that cannot continue, taken
-from the ask or the task record. A question that is merely old or important does not qualify. Five
-is a ceiling. Two is a good list, and so is none.
+"Stops" needs a named task, pull request or chat that cannot continue, from the ask or task record.
+Old or important is not enough. Five is a ceiling; two is a good list, and so is none.
 
 ## The list
 
-At most five questions, numbered, most urgent first. Each is complete in itself:
+At most five questions, numbered, most urgent first. Each is complete:
 
 - what is wanted
 - why now
@@ -60,18 +58,27 @@ At most five questions, numbered, most urgent first. Each is complete in itself:
 - what stops without an answer, and by when
 - the web link to its ask
 
-No question appears twice: when two asks or a chat's reply put the same question, keep one and link
-the ask. Write it as `communication-contract.mdc` says for questions to him, and link as
-`cockpit-deeplinks.mdc` says for the surface you are on. In a Claude app chat that means the `link`
-field of the ask.
+Never list one question twice (two asks, or a chat's repeat). Write and link as
+`communication-contract.mdc` and `cockpit-deeplinks.mdc` say.
 
 ## His answers
 
-Record each answer on its ask with `asks_respond`, in his words, and tell the chat that filed it.
-No chat asks him for a second yes. An answer covers only what its ask names. If he answered part of
-a question, the rest stays open.
+- **`authorization.approve`, a yes or part of one:** give him the web link to answer there. Record
+  and edit nothing: your record uses the ask up, unapproved. Tell the filing chat only that
+  he was sent the link; it waits for the ask itself.
+- **Else in full (a no to an approval too):** `asks_respond`, in his words.
+- **A partial answer:** not `asks_respond`, which closes it. `asks_edit` the `question` (his
+  answer, then what is still open) and `options`; if rejected on form, add
+  `acknowledgeFormWarnings: true`.
+
+Otherwise message the filing chat his exact words, time and chat to read there: its wait misses a
+chat's record. After an edit its wait is over: it works on and rereads the ask when he is back or it
+is told. Except for approvals, no chat asks him for a second yes. An answer covers only what its ask
+names.
 
 ## Questions that come up later
 
-A question that first comes up after the list becomes an ask and waits. The chat carries on with
-work that does not need the answer. It does not message him about it or guess the answer.
+A later question becomes an ask, filed by the chat that has it, and waits. Carry on with work that
+does not need the answer; do not message him or guess. Except an incident only he can fix:
+`asks_create` with `severity: "incident"` pages his phone; send nothing else. While he is still
+replying, leave out the severity and say it in chat.

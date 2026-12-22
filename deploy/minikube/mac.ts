@@ -2,7 +2,15 @@
  * How the install command reaches this Mac. Reading and changing are apart, so that a
  * preview can be given a Mac on which nothing can be changed.
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname } from "node:path";
 
 const READ_TIMEOUT_MS = 60_000;
@@ -56,8 +64,11 @@ export function thisMac(execute: boolean): Mac {
     },
     write: (path, text) => {
       mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_FOLDER });
-      writeFileSync(path, text, { mode: PRIVATE_FILE });
-      chmodSync(path, PRIVATE_FILE);
+      // A reader sees the old file or the whole new one.
+      const next = `${path}.${process.pid}`;
+      writeFileSync(next, text, { mode: PRIVATE_FILE });
+      chmodSync(next, PRIVATE_FILE);
+      renameSync(next, path);
     },
     erase: (path) => rmSync(path, { recursive: true, force: true }),
   };
