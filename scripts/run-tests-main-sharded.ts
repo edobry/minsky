@@ -13,10 +13,8 @@
  * (.github/workflows/ci.yml, mt#5296) invoke this script as
  * `bun run test:sharded`. It is NOT wired into `bun run test`,
  * `.husky/pre-push`, or `src/hooks/pre-commit.ts`; those still use the serial
- * scripts/run-tests-main.ts. CI restores no duration cache, so there every
- * file is "no history" and assignment is the round-robin fallback over the
- * sorted file list -- a grouping that depends only on the file list. Keep it
- * that way unless run-to-run regrouping in CI is a deliberate choice.
+ * scripts/run-tests-main.ts. CI uses --ci-shards to pin a sparse snapshot
+ * of slow-file weights. Grouping then depends only on checked-in inputs.
  *
  * Native alternative, not adopted: when this file was written the pinned bun
  * (1.2.21) had no `--shard`/`--parallel` flag. The bun pinned now (1.5.0)
@@ -91,8 +89,8 @@
  * integer). Shard timeout: TEST_SHARD_TIMEOUT_MS (default below, grounded in
  * the ~130s measured sequential baseline -- mt#2933/mt#2981).
  *
- * Duration cache: scripts/test-duration-cache.json (gitignored, mt#2990), a
- * flat `{ [filePath]: durationMs }` map self-updated after every run from
+ * Local duration cache: scripts/test-duration-cache.json (gitignored, mt#2990), a
+ * flat `{ [filePath]: durationMs }` map updated after local, non-CI runs from
  * each shard's own `--reporter=junit` output (reusing, not re-deriving,
  * scripts/analyze-test-timing.ts's `parseTestcases`) -- NOT via that script's
  * own `--run` single-XML-per-invocation assumption, since a sharded run
@@ -102,7 +100,7 @@
  * with no history yet (new file, or the very first run) round-robins per
  * `binPackFiles`'s documented cold-start fallback.
  *
- * Any extra CLI args are forwarded to every shard's `bun test` invocation,
+ * Apart from --ci-shards, extra CLI args are forwarded to every shard's `bun test` invocation,
  * mirroring run-tests-main.ts -- EXCEPT `--reporter`/`--reporter-outfile`,
  * which this script reserves for its own per-shard JUnit capture; passing
  * either disables this run's duration-cache update (logged, non-fatal) so as
@@ -113,6 +111,7 @@ import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { parseTestcases, type TestCase } from "./analyze-test-timing";
+import ciWeights from "./ci/test-shard-weights.json";
 import { discoverTestFiles } from "./run-tests-main";
 import { FULL_SUITE_PER_TEST_TIMEOUT_MS } from "./spawn-with-watchdog";
 import { binPackFiles as binPackFilesCore } from "./run-tests-sharded-prototype";
@@ -561,6 +560,32 @@ export function aggregateShardResults(outcomes: ShardOutcome[]): AggregateResult
 
 export type DurationCache = Record<string, number>;
 
+const CI_SHARDS = "--ci-shards";
+
+/** A CI reproduction never depends on, or changes, this machine's timing history. */
+export function resolveShardProfile(args: string[], readLocal = readDurationCache) {
+  const fixed = args.includes(CI_SHARDS);
+  const durations: DurationCache = fixed ? ciWeights : readLocal();
+  return {
+    durations,
+    updateLocal: !fixed,
+    testArgs: args.filter((arg) => arg !== CI_SHARDS),
+  };
+}
+
+/** Only the discovered paths can become test inputs. History supplies costs, never membership. */
+export function planShards(
+  files: readonly string[],
+  shardCount: number,
+  args: string[],
+  readLocal = readDurationCache
+) {
+  const profile = resolveShardProfile(args, readLocal);
+  const weighted = files.map((path) => ({ path, durationMs: profile.durations[path] ?? 0 }));
+  const shards = binPackFiles(weighted, shardCount).filter((shard) => shard.length > 0);
+  return { ...profile, shards };
+}
+
 export function readDurationCache(path: string = DURATION_CACHE_PATH): DurationCache {
   if (!existsSync(path)) return {};
   try {
@@ -650,6 +675,16 @@ export function mergeDurationsIntoCache(
   return next;
 }
 
+/** CI still inspects JUnit for file leakage, but never touches local timing history. */
+export function saveShardTimings(
+  profile: ReturnType<typeof resolveShardProfile>,
+  collect: () => Map<string, number>,
+  write: (cache: DurationCache) => void = writeDurationCache
+): void {
+  if (!profile.updateLocal) return;
+  write(mergeDurationsIntoCache(profile.durations, collect()));
+}
+
 // ---------------------------------------------------------------------------
 // Orchestration (import.meta.main-guarded, mirrors run-tests-main.ts's own
 // guard so this file can also be imported for its exports without triggering
@@ -670,9 +705,8 @@ if (import.meta.main) {
 
   const shardCount = resolveShardCount(files.length);
   const shardTimeoutMs = resolveShardTimeoutMs();
-  const cache = readDurationCache();
-  const fileDurations: FileDuration[] = files.map((f) => ({ path: f, durationMs: cache[f] ?? 0 }));
-  const shards = binPackFiles(fileDurations, shardCount).filter((s) => s.length > 0);
+  const profile = planShards(files, shardCount, process.argv.slice(2));
+  const { shards, testArgs: rawExtraArgs } = profile;
 
   if (shards.length === 0) {
     // Unreachable given the files.length === 0 check above, but fail loud
@@ -681,7 +715,6 @@ if (import.meta.main) {
     process.exit(1);
   }
 
-  const rawExtraArgs = process.argv.slice(2);
   const callerSuppliesReporter = rawExtraArgs.some(
     (a) =>
       a === "--reporter" ||
@@ -788,10 +821,9 @@ if (import.meta.main) {
   const result = aggregateShardResults(outcomes);
 
   if (shardTmpDir) {
-    const durationsSec = collectShardDurationsSec(
-      shardCommands.map((_, i) => join(shardTmpDir, `shard-${i}.xml`))
+    saveShardTimings(profile, () =>
+      collectShardDurationsSec(shardCommands.map((_, i) => join(shardTmpDir, `shard-${i}.xml`)))
     );
-    writeDurationCache(mergeDurationsIntoCache(cache, durationsSec));
     try {
       rmSync(shardTmpDir, { recursive: true, force: true });
     } catch {
