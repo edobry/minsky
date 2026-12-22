@@ -109,6 +109,9 @@
  * with no history yet (new file, or the very first run) round-robins per
  * `binPackFiles`'s documented cold-start fallback.
  *
+ * Each shard's slowest cases and files are printed from that same report,
+ * passing or failing (mt#5788). The printing never changes a shard's result.
+ *
  * Apart from --ci-shards, extra CLI args are forwarded to every shard's `bun test` invocation,
  * mirroring run-tests-main.ts -- EXCEPT `--reporter`/`--reporter-outfile`.
  * Either one would replace the per-shard JUnit report this script judges each
@@ -117,12 +120,14 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
+import ts from "typescript";
 import { readTextFileSync } from "@minsky/shared/fs";
 import { parseTestcases, type TestCase } from "./analyze-test-timing";
 import ciWeights from "./ci/test-shard-weights.json";
 import {
   bunReportArgs,
   evaluateReportedRun,
+  parseBunRunReport,
   readBunRunReport,
   type BunRunReport,
 } from "./run-tests-gated";
@@ -657,6 +662,201 @@ export function saveShardTimings(
 }
 
 // ---------------------------------------------------------------------------
+// Slow cases and files. Printing only: nothing here is read to judge a shard.
+// ---------------------------------------------------------------------------
+
+export const SLOWEST_SHOWN = 10;
+
+/** The per-case limit this run passes to `bun test`. A forwarded `--timeout` is last, so it wins. */
+export function resolveCaseTimeoutMs(testArgs: readonly string[]): number {
+  let limit = FULL_SUITE_PER_TEST_TIMEOUT_MS;
+  testArgs.forEach((arg, i) => {
+    const value = /^--timeout(?:=(.*))?$/.exec(arg);
+    if (!value) return;
+    const parsed = Number(value[1] ?? testArgs[i + 1]);
+    if (parsed > 0) limit = parsed;
+  });
+  return limit;
+}
+
+/** A name written as one string, or as strings joined with `+` to fit the line width. */
+function stringOf(node: ts.Expression): string | undefined {
+  if (ts.isStringLiteralLike(node)) return node.text;
+  if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.PlusToken) {
+    return undefined;
+  }
+  const left = stringOf(node.left);
+  const right = stringOf(node.right);
+  return left === undefined || right === undefined ? undefined : left + right;
+}
+
+/** A number written out, as a sum or product, or named by one of `constants`. */
+function numberOf(node: ts.Expression, constants: Map<string, ts.Expression>): number | undefined {
+  if (ts.isNumericLiteral(node)) return Number(node.text.replaceAll("_", ""));
+  if (ts.isBinaryExpression(node)) {
+    const left = numberOf(node.left, constants);
+    const right = numberOf(node.right, constants);
+    if (left === undefined || right === undefined) return undefined;
+    if (node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) return left * right;
+    return node.operatorToken.kind === ts.SyntaxKind.PlusToken ? left + right : undefined;
+  }
+  if (!ts.isIdentifier(node)) return undefined;
+  const value = constants.get(node.text);
+  if (!value) return undefined;
+  constants.delete(node.text); // a constant defined by way of itself must not recurse forever
+  const result = numberOf(value, constants);
+  constants.set(node.text, value);
+  return result;
+}
+
+/**
+ * Reads the limits a test file's cases set for themselves, which the JUnit report does not
+ * record. The lookup returns a number when the declaration of a case sets one, null when it
+ * sets none, and undefined when that cannot be told: a computed name, disagreeing namesakes,
+ * or a limit that is not a number or a `const` whose name is bound only once in the file.
+ */
+export function ownTimeoutsOf(source: string): (caseName: string) => number | null | undefined {
+  const file = ts.createSourceFile("case.test.tsx", source, ts.ScriptTarget.Latest, true);
+  const bindings = new Map<string, number>();
+  const constants = new Map<string, ts.Expression>();
+  const declarations = new Map<string, ts.CallExpression[]>();
+  const visit = (node: ts.Node): void => {
+    if (
+      (ts.isVariableDeclaration(node) ||
+        ts.isParameter(node) ||
+        ts.isBindingElement(node) ||
+        ts.isImportSpecifier(node) ||
+        ts.isImportClause(node)) &&
+      node.name &&
+      ts.isIdentifier(node.name)
+    ) {
+      bindings.set(node.name.text, (bindings.get(node.name.text) ?? 0) + 1);
+      if (
+        ts.isVariableDeclaration(node) &&
+        node.initializer &&
+        ts.getCombinedNodeFlags(node) & ts.NodeFlags.Const
+      ) {
+        constants.set(node.name.text, node.initializer);
+      }
+    }
+    if (ts.isCallExpression(node) && /^(?:test|it)\b/.test(node.expression.getText(file))) {
+      const [title] = node.arguments;
+      const name = title && stringOf(title);
+      if (name !== undefined) declarations.set(name, [...(declarations.get(name) ?? []), node]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  // Which binding a repeated name refers to depends on scope, which this does not work out.
+  for (const [name, count] of bindings) if (count > 1) constants.delete(name);
+
+  const limitOf = (call: ts.CallExpression) => {
+    const option = call.arguments[2];
+    if (!option) return null;
+    if (!ts.isObjectLiteralExpression(option)) return numberOf(option, constants);
+    // A spread or shorthand may carry a timeout that cannot be read here.
+    if (!option.properties.every(ts.isPropertyAssignment)) return undefined;
+    const timeout = option.properties.find((p) => p.name?.getText(file) === "timeout");
+    return timeout && ts.isPropertyAssignment(timeout)
+      ? numberOf(timeout.initializer, constants)
+      : null;
+  };
+  return (caseName) => {
+    const limits = new Set(declarations.get(caseName)?.map(limitOf));
+    return limits.size === 1 ? [...limits][0] : undefined;
+  };
+}
+
+const seconds = (sec: number): string => `${sec.toFixed(2)}s`;
+
+/**
+ * One shard's table: its slowest cases, any other case over half of its own limit, and its
+ * slowest files. A leading "!" marks a case over half of its limit.
+ */
+export function formatSlowReport(
+  label: string,
+  cases: readonly TestCase[],
+  defaultLimitMs: number,
+  readSource: (file: string) => string = readTextFileSync
+): string {
+  // Every case is looked up, however quick: a case may set a limit far below the default.
+  const lookups = new Map<string, ReturnType<typeof ownTimeoutsOf> | undefined>();
+  const ownLimit = (tc: TestCase) => {
+    if (!lookups.has(tc.file)) {
+      let lookup: ReturnType<typeof ownTimeoutsOf> | undefined;
+      try {
+        lookup = ownTimeoutsOf(readSource(tc.file));
+      } catch {
+        // intentional-swallow: the row then says this case's declaration was not read
+      }
+      lookups.set(tc.file, lookup);
+    }
+    return lookups.get(tc.file)?.(tc.name);
+  };
+
+  const rows = [...cases]
+    .sort((a, b) => b.timeSec - a.timeSec)
+    .flatMap((tc, rank) => {
+      const shown = rank < SLOWEST_SHOWN;
+      const own = ownLimit(tc);
+      const limitMs = own ?? defaultLimitMs;
+      const overHalf = tc.timeSec * 1000 > limitMs / 2;
+      if (!shown && !overHalf) return [];
+      const source =
+        own === undefined ? "default; own limit not read" : own === null ? "default" : "own";
+      return [
+        `${overHalf ? "!" : " "} ${seconds(tc.timeSec).padStart(8)} of ${limitMs / 1000}s ` +
+          `(${source})  ${tc.file} > ${tc.name.replace(/\s+/g, " ")}`,
+      ];
+    });
+
+  const files = new Map<string, number>();
+  for (const tc of cases) files.set(tc.file, (files.get(tc.file) ?? 0) + tc.timeSec);
+  const fileRows = [...files]
+    .sort(([, a], [, b]) => b - a)
+    .slice(0, SLOWEST_SHOWN)
+    .map(([file, sec]) => `  ${seconds(sec).padStart(8)}  ${file}`);
+
+  return [
+    `--- ${label}: slowest cases ("!" = over half of its limit) ---`,
+    ...rows,
+    `--- ${label}: slowest files (summed case time) ---`,
+    ...fileRows,
+  ].join("\n");
+}
+
+/**
+ * The cases of a complete report, or undefined when it is incomplete or any case lacks a
+ * readable time. `parseTestcases` alone would show an unreadable time as zero.
+ */
+function readTimedCases(xml: string): TestCase[] | undefined {
+  if (!parseBunRunReport(xml)) return undefined;
+  const tags = xml.match(/<testcase\b[^>]*>/g) ?? [];
+  const timed = tags.every((tag) => /\stime="\d+(?:\.\d+)?(?:e-?\d+)?"/.test(tag));
+  return timed ? parseTestcases(xml) : undefined;
+}
+
+/** A shard with no readable timings says so. No failure here reaches the caller. */
+export function printSlowReports(
+  shards: readonly { label: string; reportPath: string }[],
+  defaultLimitMs: number,
+  print: (text: string) => void = console.log
+): void {
+  for (const { label, reportPath } of shards) {
+    try {
+      const cases = readTimedCases(readTextFileSync(reportPath));
+      print(
+        cases?.length
+          ? `\n${formatSlowReport(label, cases, defaultLimitMs)}`
+          : `\n--- ${label}: no case timings (its JUnit report is incomplete or has none) ---`
+      );
+    } catch (err) {
+      print(`\n--- ${label}: no case timings (${getLoggableErrorSummary(err)}) ---`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Orchestration (import.meta.main-guarded, mirrors run-tests-main.ts's own
 // guard so this file can also be imported for its exports without triggering
 // a real test run as a side effect).
@@ -778,6 +978,11 @@ if (import.meta.main) {
   });
 
   const result = aggregateShardResults(outcomes);
+
+  printSlowReports(
+    shardCommands.map(({ label }, i) => ({ label, reportPath: reportPathOf(i) })),
+    resolveCaseTimeoutMs(rawExtraArgs)
+  );
 
   saveShardTimings(profile, () =>
     collectShardDurationsSec(shardCommands.map((_, i) => reportPathOf(i)))
