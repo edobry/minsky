@@ -157,11 +157,14 @@ const toReading = (r: Row): CachedReading => ({
   share: r.share,
   epoch: r.epoch,
   // Re-validated on read; unknown is the absence of the key.
-  ...planField(r.plan_type),
+  ...planField(r.plan_type, r.provider),
 });
 
-function planField(value: string | null): { planType?: PlanType } {
-  const planType = parsePlanType(value);
+function planField(
+  value: string | null,
+  provider: Parameters<typeof parsePlanType>[1]
+): { planType?: PlanType } {
+  const planType = parsePlanType(value, provider);
   return planType === null ? {} : { planType };
 }
 
