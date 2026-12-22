@@ -15,7 +15,6 @@ import {
   previewClaudeCost,
   readBoundedText,
   splitLines,
-  summarizeEvents,
   type ClaudeCostRejection,
   type CodexOrigin,
   type EntryKind,
@@ -555,30 +554,38 @@ describe("Codex history preview", () => {
       };
     }
   }
-  const summarizeSeries = (count: number) =>
-    summarizeEvents(heldSeries(count), new Map(), [ACCOUNT_A]);
+  /** The real `report()` over `count` generated events, after ingesting only their file's identity. */
+  async function reportOnSeries(count: number) {
+    const history = createCodexHistoryPreview(undefined, {
+      size: count,
+      values: () => heldSeries(count),
+    });
+    await history.addFile("active", splitLines(chunksOf(`${meta(ACCOUNT_A)}\n`), 4096));
+    return history.report();
+  }
 
-  test("summarizes generated events as it does the same events ingested from a log", async () => {
+  test("reports generated events as it does the same events ingested from a log", async () => {
     const readings = [0, 1, 2].map((i) =>
       tokenCount(new Date(SERIES_START + i * SECOND).toISOString(), 5)
     );
     const ingested = await preview([["active", [meta(ACCOUNT_A), ...readings]]]);
-    expect(ingested.series).toHaveLength(1);
-    expect(ingested).toMatchObject(summarizeSeries(readings.length));
+    expect(ingested.acceptedEvents).toBe(readings.length);
+    // Only the count of log lines read can differ.
+    const { records } = ingested;
+    expect({ ...(await reportOnSeries(readings.length)), records }).toEqual(ingested);
   });
 
-  // Parsing and holding 2M events took over a minute on a busy CI runner (mt#5775), so
-  // this drives the event half of report() directly; the test above ties the two together.
+  // Parsing and holding 2M events took over a minute on a busy CI runner (mt#5775), so they
+  // are generated as report() reads them; the test above ties them to ingested events.
   // 2M observations: 300k did not overflow `Math.min(...values)` in Bun, 2M did.
   const LARGE_SERIES_TIMEOUT_MS = 60_000;
   test(
     "reports a very large series without overflowing the call stack",
-    () => {
+    async () => {
       const count = 2_000_000;
-      const { acceptedEvents, series } = summarizeSeries(count);
-      expect(acceptedEvents).toBe(count);
-      expect(series.map((s) => [s.observations, s.firstObservedAt])).toEqual([[count, T1]]);
-      expect(series[0]?.lastObservedAt).toBe(
+      const report = await reportOnSeries(count);
+      expect(report.series.map((s) => [s.observations, s.firstObservedAt])).toEqual([[count, T1]]);
+      expect(report.series[0]?.lastObservedAt).toBe(
         new Date(SERIES_START + (count - 1) * SECOND).toISOString()
       );
     },

@@ -500,55 +500,18 @@ function coverageOf(
     }));
 }
 
-/** Each session's one account, or null once verified files attribute it to several. */
-type SessionOwners = ReadonlyMap<string, string | null>;
-
-const isAccepted = (unit: EventUnit, owners: SessionOwners): boolean =>
-  unit.session === null || owners.get(unit.session) === unit.account;
+/** The held events as `report()` and `quotaRows()` read them; a `Map` of units is one. */
+export type HeldEvents = Pick<ReadonlyMap<string, EventUnit>, "size" | "values">;
 
 /**
- * Everything `report()` derives from the held events, in one pass that keeps no
- * copy of them. All per-event report work belongs here rather than in `report()`:
- * this is exported so a test can send millions of observations through it without
- * paying to parse and hold them first.
+ * `heldEvents` replaces the events ingested by `addFile` as what `report()` and
+ * `quotaRows()` read. It exists so a test can put a series of millions through
+ * the real `report()` without paying to parse and hold it; production callers
+ * leave it out.
  */
-export function summarizeEvents(
-  units: Iterable<EventUnit>,
-  owners: SessionOwners,
-  accounts: Iterable<string>
-): Pick<
-  CodexHistoryReport,
-  "duplicates" | "conflictingAccountEvents" | "acceptedEvents" | "series"
-> {
-  const labels = new Map([...accounts].sort().map((a, i) => [a, `account-${i + 1}`]));
-  let acceptedEvents = 0;
-  let conflictingAccountEvents = 0;
-  let total = 0;
-  let acrossActiveAndArchived = 0;
-  function* accepted(): Generator<EventUnit> {
-    for (const unit of units) {
-      if (!isAccepted(unit, owners)) {
-        conflictingAccountEvents += 1;
-        continue;
-      }
-      acceptedEvents += 1;
-      total += unit.occurrences - 1;
-      if (unit.origins === BOTH_ORIGINS) acrossActiveAndArchived += 1;
-      yield unit;
-    }
-  }
-  // Drains the pass, so the counts above are final only after this line.
-  const series = coverageOf(accepted(), labels);
-  return {
-    duplicates: { total, acrossActiveAndArchived },
-    conflictingAccountEvents,
-    acceptedEvents,
-    series,
-  };
-}
-
 export function createCodexHistoryPreview(
-  maxDistinctEvents: number = MAX_DISTINCT_EVENTS
+  maxDistinctEvents: number = MAX_DISTINCT_EVENTS,
+  heldEvents?: HeldEvents
 ): CodexHistoryPreview {
   const files = {
     active: 0,
@@ -699,29 +662,46 @@ export function createCodexHistoryPreview(
     for (const unit of local.held.values()) events.add(unit);
   }
 
+  // Read on each call: `addFile` can replace `events`.
+  const held = (): HeldEvents => heldEvents ?? events.held;
+
   // All file identities have been checked before import can commit its first batch.
   function* acceptedUnits() {
-    for (const unit of events.held.values()) {
-      if (isAccepted(unit, owners)) yield unit;
+    for (const unit of held().values()) {
+      if (unit.session === null || owners.get(unit.session) === unit.account) yield unit;
     }
   }
 
   function report(): CodexHistoryReport {
-    const summary = summarizeEvents(events.held.values(), owners, accounts);
+    const labels = new Map([...accounts].sort().map((a, i) => [a, `account-${i + 1}`]));
+    let accepted = 0;
+    let duplicates = 0;
+    let acrossOrigins = 0;
+    function* counted() {
+      for (const unit of acceptedUnits()) {
+        accepted += 1;
+        duplicates += unit.occurrences - 1;
+        if (unit.origins === BOTH_ORIGINS) acrossOrigins += 1;
+        yield unit;
+      }
+    }
+    // One pass that keeps no copy of the events; it is drained here, so the counts are final.
+    const series = coverageOf(counted(), labels);
+
     return {
       files: { ...files },
       records: { ...records },
       refused: { ...refused },
       rejected: { ...rejected },
       quarantined: { ...quarantined },
-      duplicates: summary.duplicates,
-      conflictingAccountEvents: summary.conflictingAccountEvents,
+      duplicates: { total: duplicates, acrossActiveAndArchived: acrossOrigins },
+      conflictingAccountEvents: held().size - accepted,
       excludedOverLimit: events.excluded,
       unknownLimitIds,
-      acceptedEvents: summary.acceptedEvents,
+      acceptedEvents: accepted,
       distinctAccounts: accounts.size,
       receiptTime: UNAVAILABLE,
-      series: summary.series,
+      series,
     };
   }
 
