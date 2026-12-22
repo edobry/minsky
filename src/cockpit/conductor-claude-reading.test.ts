@@ -617,6 +617,7 @@ describe("the promotion notice beside the reading (mt#5799)", () => {
         asked.push(binding);
         return claudePromotionNotice(binding, deps);
       },
+      noticeDeadlineMs: 50,
     });
     const { res, out } = fakeRes();
     await handler(localReq() as never, res);
@@ -665,6 +666,16 @@ describe("the promotion notice beside the reading (mt#5799)", () => {
     expect(expected).not.toHaveProperty("notice");
     for (const read of [fail, async () => null]) {
       const { status, body } = await answer({ read });
+      expect(status).toBe(200);
+      expect(body).toEqual(expected);
+    }
+  });
+
+  test("a notice read or a history that never settles cannot hold up the reading", async () => {
+    const never = () => new Promise<never>(() => {});
+    const expected = await withoutNotice();
+    for (const over of [{ read: never }, { history: never }]) {
+      const { status, body } = await answer(over);
       expect(status).toBe(200);
       expect(body).toEqual(expected);
     }

@@ -351,7 +351,11 @@ export async function claudePromotionNotice(
   return detectPromotionNotice(source, entries, deps.now());
 }
 
-/** The reading waits no longer than this for the notice beside it. */
+/**
+ * The reading waits no longer than this for the notice beside it: the state file and the
+ * promotion history together. One wait cannot be cut short: SQLite blocks on a locked history
+ * file by itself, for at most the two seconds that `promotion-store.ts` allows.
+ */
 const NOTICE_DEADLINE_MS = 1_000;
 
 const livePromotionNotice = (accountBinding: string): Promise<PromotionNotice | null> =>
@@ -369,21 +373,32 @@ function projectNotice(notice: PromotionNotice): ConductorPromotionNotice {
   return { kind: "dated", endsAt, maxFactor: terms.maxFactor };
 }
 
-/** Adds the notice to an `ok` result. Nothing that goes wrong here changes the reading. */
+/** Adds the notice to an `ok` result. Nothing that goes wrong or takes long changes the reading. */
 async function withNotice(
   result: ClaudeReadingResult,
   assessment: ProviderAssessment,
-  promotionNotice: ConductorClaudeReadingDeps["promotionNotice"]
+  {
+    promotionNotice,
+    noticeDeadlineMs = NOTICE_DEADLINE_MS,
+  }: Pick<ConductorClaudeReadingDeps, "promotionNotice" | "noticeDeadlineMs">
 ): Promise<ClaudeReadingResult> {
   if (result.status !== "ok" || assessment.kind !== "assessment") return result;
+  // Always present here: this route asks about Fable, and that assessment carries `resets`
+  // whether or not the account ever used one.
   const accountBinding = assessment.resets?.accountBinding;
   if (promotionNotice === undefined || accountBinding === undefined) return result;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), noticeDeadlineMs);
+  });
   try {
-    const notice = await promotionNotice(accountBinding);
+    const notice = await Promise.race([promotionNotice(accountBinding), expired]);
     return notice === null ? result : { ...result, notice: projectNotice(notice) };
   } catch {
     // intentional-swallow: file errors can carry paths, and no notice only means none was seen
     return result;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -391,6 +406,8 @@ export interface ConductorClaudeReadingDeps extends ConductorAccessContext {
   readonly assess: () => Promise<ProviderAssessment>;
   /** What to raise for the assessed account. Absent = no notice is looked for. */
   readonly promotionNotice?: (accountBinding: string) => Promise<PromotionNotice | null>;
+  /** How long the reading waits for `promotionNotice`; shorter in tests. */
+  readonly noticeDeadlineMs?: number;
 }
 
 const cachedClaudeVersion = createCachedVersionReader({
@@ -429,11 +446,7 @@ export function createConductorClaudeReadingHandler(deps: ConductorClaudeReading
     }
     try {
       const assessment = await deps.assess();
-      const result = await withNotice(
-        projectClaudeReading(assessment),
-        assessment,
-        deps.promotionNotice
-      );
+      const result = await withNotice(projectClaudeReading(assessment), assessment, deps);
       res.status(result.status === "ok" ? 200 : 503);
       res.json(result);
     } catch (err) {
