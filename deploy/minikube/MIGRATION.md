@@ -1,5 +1,7 @@
 # Local Minikube migration
 
+**[INSTALL.md](INSTALL.md) has one command for these steps.** This page explains the parts.
+
 This renderer prepares a separate target. It does not migrate data, issue credentials,
 install clients, start a receiver or change service owners. Use only from a clean
 tracked export with an independently verified profile, cluster CA and operator.
