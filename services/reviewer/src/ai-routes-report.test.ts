@@ -7,7 +7,7 @@
 
 import { describe, test, expect } from "bun:test";
 import { describeAiRoutes, reportAiRoutes, type AiRoutesReportDeps } from "./ai-routes-report";
-import type { ReviewerConfig } from "./config";
+import { REVIEWER_CALLTIME_ENV_VAR_NAMES, type ReviewerConfig } from "./config";
 
 const PRIVATE_VALUES = {
   oauthToken: "made-up-oauth-token",
@@ -29,7 +29,7 @@ const BOTH_PLANS = {
   webhookSecret: PRIVATE_VALUES.webhookSecret,
 } as unknown as ReviewerConfig;
 
-const ROUTING = { REVIEWER_ROUTE_BY_AUTHOR: "true" };
+const ROUTING = { [REVIEWER_CALLTIME_ENV_VAR_NAMES.ROUTE_BY_AUTHOR]: "true" };
 const CHATGPT = { provider: "openai", paidBy: "plan", signIn: "reviewer-chatgpt" } as const;
 const CLAUDE = { provider: "anthropic", paidBy: "plan", signIn: "claude-code" } as const;
 

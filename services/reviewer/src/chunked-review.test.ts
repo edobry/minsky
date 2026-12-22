@@ -863,6 +863,15 @@ describe("runChunkedReview — plan billing (mt#5904)", () => {
     expect(fields.outputTokens).toBe(2_000);
   });
 
+  test.each([[[true, false]], [[false, true]]])(
+    "still records a cost when only some chunks ran on a plan: %j",
+    async (billedPerChunk) => {
+      const fields = await recordedCost(billedPerChunk);
+
+      expect(fields.costUsd).toBeGreaterThan(0);
+    }
+  );
+
   test("still records a cost when the chunks were metered", async () => {
     const fields = await recordedCost([false, false]);
 
