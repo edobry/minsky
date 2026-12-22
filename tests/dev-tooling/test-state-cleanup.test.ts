@@ -1,0 +1,159 @@
+/**
+ * The `tests/setup.ts` preload removes the state folder it creates (mt#5853).
+ *
+ * The cleanup runs when a `bun test` process ends, so each case starts a real `bun test` on a
+ * small generated test file, in a private temp folder and with a built environment, and looks at
+ * what that process leaves behind.
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- the subject is which real folders a finished
+   `bun test` process leaves on disk; a fake fs cannot show that */
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const SETUP = join(import.meta.dir, "..", "setup.ts");
+const STATE_PREFIX = "minsky-test-state-";
+
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function makeRoot(): { root: string; tmp: string } {
+  const root = mkdtempSync(join(tmpdir(), "setup-cleanup-"));
+  roots.push(root);
+  const tmp = join(root, "tmp");
+  mkdirSync(tmp);
+  return { root, tmp };
+}
+
+/** Run `source` as a test file under the preload. The file reports what it saw in `seen.json`. */
+async function runTestFile(
+  { root, tmp }: { root: string; tmp: string },
+  source: string,
+  options: { args?: string[]; env?: Record<string, string> } = {}
+): Promise<{ exitCode: number; output: string; seen: Record<string, unknown>; left: string[] }> {
+  writeFileSync(join(root, "case.test.ts"), source);
+  const seenPath = join(root, "seen.json");
+  const proc = Bun.spawn(
+    ["bun", "test", "--preload", SETUP, ...(options.args ?? []), "./case.test.ts"],
+    {
+      cwd: root,
+      env: {
+        PATH: process.env.PATH,
+        HOME: join(root, "home"),
+        TMPDIR: tmp,
+        SEEN: seenPath,
+        ...options.env,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  return {
+    exitCode,
+    output: `${stdout}\n${stderr}`,
+    seen: existsSync(seenPath) ? await Bun.file(seenPath).json() : {},
+    left: readdirSync(tmp).filter((name) => name.startsWith(STATE_PREFIX)),
+  };
+}
+
+/** Writes into the state folder, so the cleanup has a non-empty folder to remove. */
+const USE_STATE_DIR = `
+  const state = process.env.MINSKY_STATE_DIR ?? "";
+  writeFileSync(join(state, "written-by-the-test.json"), "{}");
+  writeFileSync(process.env.SEEN ?? "", JSON.stringify({ state, xdg: process.env.XDG_STATE_HOME }));
+`;
+
+const testFile = (body: string): string => `
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "bun:test";
+test("case", async () => {
+  ${USE_STATE_DIR}
+  ${body}
+});
+`;
+
+describe("tests/setup.ts removes the state folder it created", () => {
+  const endings = [
+    { ending: "passes", body: "expect(1).toBe(1);", exitCode: 0 },
+    { ending: "fails", body: "expect(1).toBe(2);", exitCode: 1 },
+    {
+      ending: "is stopped by --timeout",
+      body: "await Bun.sleep(60_000);",
+      exitCode: 1,
+      args: ["--timeout=200"],
+    },
+    { ending: "calls process.exit", body: "process.exit(3);", exitCode: 3 },
+  ];
+
+  test.each(endings)("when the test $ending", async ({ body, exitCode, args }) => {
+    const where = makeRoot();
+    const run = await runTestFile(where, testFile(body), { args });
+
+    expect(run.exitCode).toBe(exitCode);
+    // The folder was there and in use, so an empty result below means it was removed.
+    expect(String(run.seen.state)).toStartWith(join(where.tmp, STATE_PREFIX));
+    expect(run.left).toEqual([]);
+  });
+
+  test("only after a child process that the test file waits for has written to it", async () => {
+    const where = makeRoot();
+    writeFileSync(
+      join(where.root, "late-child.ts"),
+      `import { appendFileSync } from "node:fs";
+       await Bun.sleep(300);
+       appendFileSync(\`\${process.env.MINSKY_STATE_DIR}/late.jsonl\`, "{}\\n");`
+    );
+    const run = await runTestFile(
+      where,
+      `import { writeFileSync } from "node:fs";
+       import { afterAll, expect, test } from "bun:test";
+       let child: ReturnType<typeof Bun.spawn> | undefined;
+       afterAll(async () => {
+         const childExit = await child?.exited;
+         writeFileSync(process.env.SEEN ?? "", JSON.stringify({ childExit }));
+       });
+       test("starts a child", () => {
+         child = Bun.spawn(["bun", "./late-child.ts"], { env: process.env });
+         expect(child.pid).toBeGreaterThan(0);
+       });`
+    );
+
+    expect(run.exitCode).toBe(0);
+    // The child does not create the folder, so it exits 0 only if the folder was still there.
+    expect(run.seen.childExit).toBe(0);
+    expect(run.left).toEqual([]);
+  });
+});
+
+describe("tests/setup.ts leaves an inherited state folder alone", () => {
+  const INHERITED = `${STATE_PREFIX}parent`;
+
+  const callers = [
+    { set: "MINSKY_STATE_DIR only", names: ["MINSKY_STATE_DIR"] },
+    { set: "both variables", names: ["MINSKY_STATE_DIR", "XDG_STATE_HOME"] },
+  ];
+
+  test.each(callers)("when the caller set $set", async ({ names }) => {
+    const where = makeRoot();
+    const inherited = join(where.tmp, INHERITED);
+    mkdirSync(inherited);
+    const env = Object.fromEntries(names.map((name) => [name, inherited]));
+    const run = await runTestFile(where, testFile("expect(1).toBe(1);"), { env });
+
+    expect(run.exitCode).toBe(0);
+    expect(run.seen.state).toBe(inherited);
+    // Its own folder, made for a variable the caller left out, is gone; the caller's is not.
+    expect(run.left).toEqual([INHERITED]);
+    expect(existsSync(join(inherited, "written-by-the-test.json"))).toBe(true);
+  });
+});

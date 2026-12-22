@@ -556,11 +556,22 @@ export interface GuardCanary {
    * onto `canary.input` after `setup` completes, so the checked call sees
    * whatever state `setup` just primed. Most guards don't need this — omit
    * for anything whose outcome is determined by a single `run()` call.
+   *
+   * Make every temporary folder inside `tempDir`, never under `os.tmpdir()`:
+   * the runner creates it for this one invocation and removes it afterwards.
    */
   setup?: (
     mod: GuardModule,
-    ctx: DispatchContext
+    ctx: DispatchContext,
+    tempDir: string
   ) => Record<string, unknown> | void | Promise<Record<string, unknown> | void>;
+  /**
+   * Removes what the guard wrote OUTSIDE the runner's sandbox (mt#5853). Runs
+   * after the checked invocation, with the input it was given, also when the
+   * guard threw. Only needed for a guard that writes to a fixed place such as
+   * `~/.claude`: `tempDir` and the state dir are in the sandbox and go with it.
+   */
+  cleanup?: (input: ClaudeHookInput) => void | Promise<void>;
 }
 
 // ---------------------------------------------------------------------------
@@ -827,11 +838,10 @@ export const GUARD_REGISTRY: GuardRegistration[] = [
       // (10) fires and >= DIVERSITY_THRESHOLD (3) distinct phrases, no watermark
       // present -> pastThreshold fires review-due. Resolved relative to
       // input.cwd (this guard resolves every path via `resolve(input.cwd)`).
-      setup: async () => {
+      setup: async (_mod, _ctx, tempDir) => {
         const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
-        const { tmpdir } = await import("node:os");
         const { join } = await import("node:path");
-        const cwd = mkdtempSync(join(tmpdir(), "mt2889-cadence-canary-"));
+        const cwd = mkdtempSync(join(tempDir, "mt2889-cadence-canary-"));
         mkdirSync(join(cwd, ".minsky"), { recursive: true });
         const lines = Array.from({ length: 10 }, (_, i) =>
           JSON.stringify({
