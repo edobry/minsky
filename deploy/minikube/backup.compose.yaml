@@ -27,6 +27,7 @@ x-common: &common
     BACKUP_EVERY_HOURS: "24"
     BACKUP_LIMIT_GIB: "100"
     BACKUP_FLOOR_GIB: "42"
+    BACKUP_RETRY_MINUTES: "10"
   extra_hosts: ["postgres.local-minsky.svc.cluster.local:host-gateway"]
   logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
 

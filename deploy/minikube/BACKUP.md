@@ -6,15 +6,32 @@ backup raises a warning and nothing else. No write waits for it.
 [WAL-G](https://github.com/wal-g/wal-g) does the work, in two containers beside Minikube.
 `backup` copies every change to a folder on the Mac within about five minutes, takes a full
 backup every day, restores that backup once to prove it, and only then removes older ones.
-`watch` looks every 30 seconds and writes down any warning. Everything is encrypted before it
-is written. Nothing is installed on the Mac.
+`watch` looks every 30 seconds and writes down any warning. Everything in that folder is
+encrypted before it is written. Nothing is installed on the Mac.
 
 **This is not running yet.** Starting it for the live database is part of the move to
 Minikube, and so is sending the warnings to a phone.
 
 ## What to expect
 
-NUMBERS
+| For a database of 16 GiB                       |                                                                            | Where it comes from |
+| ---------------------------------------------- | -------------------------------------------------------------------------- | ------------------- |
+| History kept                                   | 24 to 48 hours                                                             | Setting             |
+| Most that can be lost                          | About 5 minutes of writes, or 16 MiB if that fills up sooner               | Setting             |
+| Restore                                        | About 2 minutes, plus 1 minute for every 4 GiB of changes since the backup | Calculated          |
+| Full backup                                    | About 2 minutes, 7.5 GiB on disk                                           | Calculated          |
+| Written to the SSD per day                     | About 28 GiB, plus the changes themselves in compressed form               | Calculated          |
+| Most kept in the database for a stopped backup | 8 GB, on top of the usual 1 GB                                             | Setting             |
+
+The calculated values scale up a rehearsal with a 2 GiB database on this Mac. Its full backup
+took 13.5 seconds and 958 MiB, and a restore by hand took 7.7 seconds. Changes were replayed at
+75 to 190 MiB a second. Real data may compress differently, and 16 GiB has not been tried.
+
+The 28 GiB are one full backup (7.5), one restore test on Docker's disk (16) and change files
+closed before they are full (at most 4.5, IDLE).
+
+In random stops under constant writing, a restore missed the last 3 to 35 seconds. A quiet
+database fills its files more slowly, so there it can be the full five minutes.
 
 ## Set it up
 
@@ -81,8 +98,8 @@ backup gets the same time to catch up as after a start.
   stops and warns. No finished backup is removed to make room. Free some space or raise
   `BACKUP_LIMIT_GIB` in `backup.compose.yaml`.
 - What an interrupted upload left behind is cleared. WAL-G never does that itself.
-- A failed full backup is tried again after 10 minutes, then after twice as long each time, up
-  to eight hours. Every attempt can write a whole copy.
+- If a full backup does not succeed, the next attempt follows after 10 minutes, then after twice
+  as long each time, up to eight hours. Every attempt can write a whole copy.
 - A backup stopped for so long that PostgreSQL passes its 8 GB drops out. PostgreSQL then
   deletes the changes it kept, the database carries on, and changes from then on are not
   protected until the backup runs again. It then replaces its slot and takes a full backup

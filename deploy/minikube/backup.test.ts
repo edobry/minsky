@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   assess,
   backupFor,
-  isBroken,
+  follow,
   leftovers,
+  openTries,
   recoveryTarget,
   healthy,
   nextStep,
@@ -37,7 +38,6 @@ const view: View = {
   slot,
   backups: [backup("one", 26), backup("two", 2)],
   tests: { one: passed(25), two: passed(1) },
-  broken: false,
   used: 20 * GIB,
   free: 200 * GIB,
 };
@@ -57,7 +57,7 @@ describe("what the backup does next", () => {
 
     expect(step({ backups: [], tests: {} })).toEqual(due);
     expect(step({ backups: [backup("one", 25)], tests: { one: passed(24) } })).toEqual(due);
-    expect(step({ broken: true })).toEqual(due);
+    expect(step({ bad: "two" })).toEqual(due);
   });
 
   test("waits for the change stream first, so a backup never starts with a gap", () => {
@@ -65,10 +65,21 @@ describe("what the backup does next", () => {
     expect(step({ backups: [], slot: { ...slot, active: false } })).toEqual({ kind: "wait" });
   });
 
-  test("retries a failed attempt after ten minutes, then waits twice as long each time", () => {
+  test("does not repeat a backup while its last changes are on their way", () => {
+    // Each repetition would write another whole copy.
+    const tries = { at: NOW - MINUTE, times: 1 };
+
+    expect(step({ bad: "one" })).toEqual({ kind: "wait" });
+    expect(step({ bad: "two", tries })).toEqual({ kind: "wait" });
+    expect(step({ bad: "one", tries, tests: {}, slot: { active: true, kept: 0 } })).toEqual({
+      kind: "wait",
+    });
+  });
+
+  test("tries again after ten minutes, then waits twice as long each time", () => {
     const failed = (minutes: number, times: number) => ({
-      broken: true,
-      failed: { at: NOW - minutes * MINUTE, times },
+      bad: "two",
+      tries: { at: NOW - minutes * MINUTE, times },
     });
 
     expect(step(failed(9, 1))).toEqual({ kind: "wait" });
@@ -80,8 +91,8 @@ describe("what the backup does next", () => {
   });
 
   test("does not start a backup that would pass the disk limit or the free-space floor", () => {
-    expect(step({ broken: true, used: 96 * GIB })).toEqual({ kind: "wait" });
-    expect(step({ broken: true, free: 45 * GIB })).toEqual({ kind: "wait" });
+    expect(step({ bad: "two", used: 96 * GIB })).toEqual({ kind: "wait" });
+    expect(step({ bad: "two", free: 45 * GIB })).toEqual({ kind: "wait" });
   });
 
   test("tests a new backup once the changes it needs are archived", () => {
@@ -158,35 +169,51 @@ test("only the remains of interrupted uploads are cleared away", () => {
 describe("whether the newest backup can be followed by everything since", () => {
   const newest = backup("two", 2);
   const now = { system: "1", timeline: 1, end: 20 * SEGMENT + 5, slot };
+  const good = { broken: false };
+  const bad = { broken: true, bad: "two" };
+  const early = { ...now, slot: { active: true, kept: newest.end - 1 } };
 
   test("yes while the archive has no gap", () => {
-    expect(isBroken(false, newest, now, false)).toBe(false);
+    expect(follow(good, newest, now, false)).toEqual({ broken: false, whole: true });
   });
 
   test("no once PostgreSQL gave up on the slot or the archive has a gap", () => {
-    expect(isBroken(false, newest, { ...now, slot: { active: false, kept: null } })).toBe(true);
-    expect(isBroken(false, newest, now, true)).toBe(true);
+    expect(follow(good, newest, { ...now, slot: { active: false, kept: null } })).toMatchObject(
+      bad
+    );
+    expect(follow(good, newest, now, true)).toMatchObject(bad);
   });
 
   test("no after a restore, even if the archive looks complete", () => {
     // The restored database starts its new history in the middle of a change file.
-    expect(isBroken(false, newest, { ...now, timeline: 2 }, false)).toBe(true);
+    expect(follow(good, newest, { ...now, timeline: 2 }, false)).toMatchObject(bad);
     // An older copy of the disk was put back.
-    expect(isBroken(false, newest, { ...now, end: newest.end - 1 }, false)).toBe(true);
+    expect(follow(good, newest, { ...now, end: newest.end - 1 }, false)).toMatchObject(bad);
   });
 
-  test("a gap stays until the changes that a new backup needs are archived", () => {
-    const early = { ...now, slot: { active: true, kept: newest.end - 1 } };
-
-    expect(isBroken(true, newest, early, false)).toBe(true);
-    expect(isBroken(false, newest, early, false)).toBe(false);
-    expect(isBroken(true, newest, now, false)).toBe(false);
+  test("a backup with a gap stays bad, whatever the archive looks like later", () => {
+    // WAL-G cannot see the gap until the first file after it has arrived.
+    expect(follow(bad, newest, now, false)).toEqual({ ...bad, whole: false });
+    expect(follow(bad, newest, now)).toEqual({ ...bad, whole: false });
   });
 
-  test("an answer that could not be checked again stays as it was", () => {
-    expect(isBroken(true, newest, now)).toBe(true);
-    expect(isBroken(false, newest, now)).toBe(false);
+  test("a new backup ends the gap once its own last changes are archived", () => {
+    const before = { broken: true, bad: "one" };
+
+    expect(follow(before, newest, early)).toEqual({ broken: true, whole: false });
+    expect(follow(before, newest, now, false)).toEqual({ broken: false, whole: true });
+    // Nothing was wrong before a daily backup, so nothing is reported meanwhile.
+    expect(follow(good, newest, early, false)).toEqual({ broken: false, whole: false });
   });
+});
+
+test("only a complete backup from after the last attempt ends the waiting between attempts", () => {
+  const tries = { at: NOW - 3 * HOUR, times: 2 };
+
+  expect(openTries(tries, backup("two", 2), true)).toBeUndefined();
+  expect(openTries(tries, backup("two", 2), false)).toEqual(tries);
+  // The attempt failed. Yesterday's backup is still fine, and that says nothing about it.
+  expect(openTries(tries, backup("one", 26), true)).toEqual(tries);
 });
 
 const TICK = 30_000;

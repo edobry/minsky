@@ -199,7 +199,7 @@ function createDatabase(gib: number) {
   const limits = ["--label=minsky.task=mt5790", "--cpus=2", "--memory=2g", "--shm-size=256m"];
   const setup = `set -eu
 initdb --no-locale --encoding=UTF8 --username=postgres --auth-local=trust -D ${DATA}/pgdata >/dev/null
-pg_ctl -D ${DATA}/pgdata -o "-c listen_addresses=" -w start >/dev/null
+pg_ctl -D ${DATA}/pgdata -o "-c listen_addresses= -c max_wal_size=${MAX_WAL_MIB}MB" -w start >/dev/null
 psql -XwAtq -v ON_ERROR_STOP=1 -U postgres <<'SQL'
 CREATE DATABASE minsky;
 \\c minsky
@@ -240,7 +240,7 @@ function configure(project: string, change: { hours?: number; floor?: number; ar
   const service = `
     networks: [lab]
     extra_hosts: !reset []
-    environment: { PGPORT: "5432", BACKUP_EVERY_HOURS: "${hours}", BACKUP_FLOOR_GIB: "${floor}" }`;
+    environment: { PGPORT: "5432", BACKUP_EVERY_HOURS: "${hours}", BACKUP_FLOOR_GIB: "${floor}", BACKUP_RETRY_MINUTES: "0.2" }`;
   const volumes = archive ? `\n    volumes: ["${archive}:/archive"]` : "";
   writeFileSync(
     `${root}/${project}.yaml`,
@@ -263,6 +263,11 @@ const tested = (project = LAB) => {
 const quiet = (project = LAB) => status(project)?.warnings.length === 0;
 const warned = (text: string, project = LAB) =>
   status(project)?.warnings.find((warning) => warning.includes(text));
+/** Every full backup writes a whole copy, so one that is not needed is a fault. */
+function onlyOneBackup(from: number) {
+  const log = docker("logs", "--since", new Date(from).toISOString(), `${LAB}-backup-1`);
+  need(log.split("Next: backup").length === 2, "exactly one new full backup was taken");
+}
 const walMib = () =>
   Number(docker("exec", DB, "du", "-sm", `${DATA}/pgdata/pg_wal`).split("\t")[0]);
 
@@ -384,14 +389,16 @@ const phases: Record<Phase, () => Promise<void>> = {
     await Bun.sleep(150_000);
     const log = docker("logs", "--since", new Date(from).toISOString(), `${LAB}-watch-1`);
     need(!log.includes("WARNING"), "the pause itself raised no warning");
-    writesWereFine("pause and resume", Date.now() - 150_000);
+    // The one write that was under way during the pause took as long as the pause.
+    writesWereFine("pause and resume", from);
   },
 
   async limit() {
     const from = Date.now();
     const before = report()?.backups.at(-1)?.name;
     compose(LAB, "stop", "backup");
-    let most = 0;
+    let most = walMib();
+    results["changes kept before, MiB"] = most;
     for (let i = 0; i < 40; i++) {
       sql(`CREATE TABLE burst AS SELECT x, repeat(md5(x::text), 30) FROM generate_series(1, 30000) x;
 DROP TABLE burst;`);
@@ -409,6 +416,7 @@ DROP TABLE burst;`);
       return now && now.newest.name !== before && now;
     });
     results["gap closed by a new tested backup, seconds"] = renewed.took;
+    onlyOneBackup(from);
     await until("the warning clears", 90, () => quiet());
     writesWereFine("past the limit", from);
   },
@@ -558,12 +566,14 @@ DROP TABLE burst;`);
     sh(restoreCommand(DB));
     sh(["mv", `${root}/writes/log`, `${root}/writes/before-the-loss`]);
     bootDatabase(settings);
+    const back = Date.now();
     docker("start", `${LAB}-backup-1`);
     const carried = await until("the restored database has a tested backup of its own", 400, () => {
       const now = tested();
       return now && now.newest.name.startsWith("base_00000002") && quiet() && now;
     });
     results["restored database protected again, seconds"] = carried.took;
+    onlyOneBackup(back);
     await until("archiving goes on", 90, () => (status()?.safe?.since ?? 0) > Date.now() - 60_000);
     stillRestores("restored database");
   },

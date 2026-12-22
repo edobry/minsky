@@ -28,6 +28,7 @@ const LIMITS = {
   every: Number(process.env.BACKUP_EVERY_HOURS ?? 24) * HOUR,
   archive: Number(process.env.BACKUP_LIMIT_GIB ?? 100) * GIB,
   floor: Number(process.env.BACKUP_FLOOR_GIB ?? 42) * GIB,
+  retry: Number(process.env.BACKUP_RETRY_MINUTES ?? 10) * MINUTE,
 };
 
 /** `kept` is the first byte of changes not yet archived. Null once PostgreSQL gave up on it. */
@@ -47,10 +48,10 @@ export type View = {
   slot: Slot | null;
   backups: Backup[];
   tests: Record<string, Test>;
-  /** The newest backup cannot be followed by all changes since. */
-  broken: boolean;
-  /** The last failed attempt at a backup, and how many failed in a row. */
-  failed?: { at: number; times: number };
+  /** The backup that cannot be followed by all changes since. Only a new one helps. */
+  bad?: string;
+  /** The last attempt at a backup, and how many it took so far. Gone once one is complete. */
+  tries?: { at: number; times: number };
   used: number;
   free: number;
 };
@@ -58,7 +59,11 @@ export type Step =
   | { kind: "wait" | "slot" | "backup" }
   | { kind: "test"; name: string }
   | { kind: "remove"; before: string };
-export type Report = Pick<View, "backups" | "tests" | "broken" | "failed"> & { at: number };
+export type Report = Pick<View, "backups" | "tests" | "bad" | "tries"> & {
+  at: number;
+  /** A restore would miss recent changes for good. */
+  broken: boolean;
+};
 
 export function nextStep(view: View, nowMs = Date.now()): Step {
   const { slot, backups, tests } = view;
@@ -66,12 +71,12 @@ export function nextStep(view: View, nowMs = Date.now()): Step {
   const newest = backups.at(-1);
   // A backup is worth nothing without the changes made during and after it.
   if (!slot?.active || slot.kept === null) return { kind: "wait" };
-  if (!newest || view.broken || nowMs - newest.start >= LIMITS.every) {
+  if (!newest || view.bad === newest.name || nowMs - newest.start >= LIMITS.every) {
     const size = 1.1 * (newest?.stored ?? 0);
     const room = view.used + size <= LIMITS.archive && view.free - size >= LIMITS.floor;
-    // Every attempt can write a whole copy, so a hopeless one must not run all day.
-    const { at, times } = view.failed ?? { at: -Infinity, times: 1 };
-    const retry = nowMs - at >= Math.min(10 * MINUTE * 2 ** (times - 1), 8 * HOUR);
+    // Every attempt can write a whole copy, so hopeless ones must not follow each other.
+    const { at, times } = view.tries ?? { at: -Infinity, times: 1 };
+    const retry = nowMs - at >= Math.min(LIMITS.retry * 2 ** (times - 1), 8 * HOUR);
     return { kind: room && retry ? "backup" : "wait" };
   }
   const last = tests[newest.name];
@@ -89,23 +94,34 @@ export function nextStep(view: View, nowMs = Date.now()): Step {
 type Database = { system: string; timeline: number; end: number; slot: Slot | null };
 
 /**
- * Whether the newest backup can no longer be followed by every change since. `gap` is what
- * WAL-G finds in the archive, or undefined if it could not be asked just now.
+ * Whether the newest backup can be followed by every change since. `gap` is what WAL-G finds
+ * in the archive, or undefined if it could not be asked just now.
  */
-export function isBroken(
-  before: boolean,
+export function follow(
+  before: Pick<Report, "bad" | "broken">,
   newest: Backup | undefined,
   { timeline, end, slot }: Database,
   gap?: boolean
-): boolean {
-  if (slot?.kept === null) return true;
-  if (!newest) return before;
-  // A restored database starts a new history in the middle of a change file. That file is
-  // never archived, and WAL-G does not notice. An older copy of the disk is as bad.
-  if (newest.timeline !== timeline || newest.end > end) return true;
-  if (gap === undefined) return before;
-  return gap || (before && (slot === null || slot.kept < newest.end));
+) {
+  if (!newest) return { broken: false, whole: false };
+  if (
+    gap ||
+    slot?.kept === null ||
+    // A restored database starts a new history in the middle of a change file. That file is
+    // never archived, and WAL-G does not notice. An older copy of the disk is as bad.
+    newest.timeline !== timeline ||
+    newest.end > end ||
+    // WAL-G only sees a gap once something after it has arrived. So once bad, always bad.
+    before.bad === newest.name
+  )
+    return { broken: true, bad: newest.name, whole: false };
+  const closed = slot !== null && slot.kept >= newest.end;
+  return { broken: before.broken && !closed, whole: closed && gap === false };
 }
+
+/** The attempts stay on record until a backup that began after the last one is complete. */
+export const openTries = (tries: View["tries"], newest: Backup | undefined, whole: boolean) =>
+  whole && tries && newest && newest.start >= tries.at ? undefined : tries;
 
 export type Sample = {
   at: number;
@@ -503,11 +519,12 @@ async function cycle(system: string, env: Env): Promise<never> {
       const newest = backups.at(-1);
       const near = slot?.active && slot.kept !== null && database.end - slot.kept < 4 * SEGMENT;
       const gap = newest && near ? await hasGap(env, newest.name) : undefined;
-      const broken = isBroken(report.broken, newest, database, gap);
+      const { whole, ...chain } = follow(report, newest, database, gap);
       const tests = Object.fromEntries(
         backups.flatMap(({ name }) => (report.tests[name] ? [[name, report.tests[name]]] : []))
       );
-      report = { ...report, at: Date.now(), backups, tests, broken };
+      const tries = openTries(report.tries, newest, whole);
+      report = { at: Date.now(), backups, tests, tries, ...chain };
       await save(REPORT, report);
 
       const step = nextStep({ slot, ...report, ...(await disk()) });
@@ -521,9 +538,10 @@ async function cycle(system: string, env: Env): Promise<never> {
       if (step.kind === "remove")
         await exec(["wal-g", "delete", "before", step.before, "--confirm"], HOUR, env);
       if (step.kind === "backup") {
-        report.failed = { at: Date.now(), times: (report.failed?.times ?? 0) + 1 };
+        // Saved first, so that a backup that takes this container down is not repeated at once.
+        report.tries = { at: Date.now(), times: (tries?.times ?? 0) + 1 };
+        await save(REPORT, report);
         await exec(["wal-g", "backup-push"], 2 * HOUR, env, hasRoom);
-        delete report.failed;
       }
       if (step.kind === "test" && newest && slot?.kept) {
         const reason = await testRestore(env, newest, slot.kept).then(
