@@ -1,22 +1,28 @@
 /* eslint-disable custom/no-real-fs-in-tests -- test infrastructure: the readCache tests
    exercise the REAL fs.existsSync/readFileSync pair readCache() calls, specifically to pin
    the missing-vs-malformed distinction (R1 non-blocking #1); mocking fs would defeat the
-   point of testing that distinction against real filesystem semantics */
-import { describe, test, expect, afterEach } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+   point of testing that distinction against real filesystem semantics. The mt#5610 tests
+   run the hook against a real state dir, because the record that several conversations
+   share, and its lock, are files. */
+import { describe, test, expect, afterEach, beforeEach } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
   parseDispatchWatchdogCache,
   formatDispatchWatchdogState,
+  formatUnattendedDispatches,
   readCache,
+  run,
   RECOGNIZED_ACTIVITY_SOURCES,
+  UNATTENDED_NOTICE_INTERVAL_MS,
   type DispatchWatchdogCacheRecord,
 } from "./inject-dispatch-watchdog";
 import { DISPATCH_WATCHDOG_ACTIVITY_SOURCES } from "../../src/cockpit/dispatch-watchdog";
 import { GUARD_REGISTRY } from "./registry";
 
 const NOW = "2026-07-07T12:00:00.000Z";
+const OWNER = "2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
 
 function cacheAt(
   flags: DispatchWatchdogCacheRecord["flags"] = [],
@@ -40,6 +46,9 @@ function flag(over: Partial<DispatchWatchdogCacheRecord["flags"][number]> = {}) 
     lastActivityAt: "2026-07-07T11:00:00.000Z",
     staleForMs: 60 * 60 * 1000,
     activitySource: "dispatch-start" as const,
+    invocationId: "row-1",
+    ownerConversationId: OWNER,
+    ownerGone: false,
     ...over,
   };
 }
@@ -134,6 +143,127 @@ describe("parseDispatchWatchdogCache", () => {
   });
 });
 
+describe("parseDispatchWatchdogCache: the owner (mt#5610)", () => {
+  test("a cache from a producer without the owner fields names no owner", () => {
+    const raw: Record<string, unknown> = { ...flag() };
+    delete raw.invocationId;
+    delete raw.ownerConversationId;
+    delete raw.ownerGone;
+    const rec = parseDispatchWatchdogCache(JSON.stringify(cacheAt([raw as never])));
+    expect(rec?.flags[0]).toMatchObject({
+      invocationId: null,
+      ownerConversationId: null,
+      ownerGone: true,
+    });
+  });
+});
+
+describe("who is told about a silent dispatch (mt#5610)", () => {
+  const STATE_DIR_VAR = "MINSKY_STATE_DIR";
+  const NOW_MS = Date.parse(NOW);
+  const OTHERS = ["chat-b", "chat-c", "chat-d"];
+  const OWNER_NOTE = "DISPATCH WATCHDOG";
+  const OTHERS_NOTE = "UNATTENDED DISPATCH";
+  let savedStateDir: string | undefined;
+  let stateDir: string;
+
+  beforeEach(() => {
+    savedStateDir = process.env[STATE_DIR_VAR];
+    stateDir = mkdtempSync(join(tmpdir(), "mt5610-watchdog-"));
+    process.env[STATE_DIR_VAR] = stateDir;
+  });
+
+  afterEach(() => {
+    if (savedStateDir === undefined) delete process.env[STATE_DIR_VAR];
+    else process.env[STATE_DIR_VAR] = savedStateDir;
+    rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  const noticesPath = () => join(stateDir, "dispatch-watchdog-notices.json");
+  const writeFlags = (...flags: DispatchWatchdogCacheRecord["flags"]) =>
+    writeFileSync(join(stateDir, "dispatch-watchdog-cache.json"), JSON.stringify(cacheAt(flags)));
+  /** What one conversation gets with a prompt sent at `atMs`. */
+  const prompt = (conversationId: string, atMs: number = NOW_MS) =>
+    run(
+      { session_id: conversationId, cwd: "/work", hook_event_name: "UserPromptSubmit" },
+      undefined,
+      atMs
+    );
+
+  test("the owner is told with every prompt, and no other conversation is", () => {
+    writeFlags(flag());
+    for (const atMs of [NOW_MS, NOW_MS + 1000]) {
+      expect(prompt(OWNER, atMs)?.additionalContext).toContain(OWNER_NOTE);
+      for (const other of OTHERS) expect(prompt(other, atMs)).toBeNull();
+    }
+  });
+
+  test("the owner is recognised whatever the case of the recorded id", () => {
+    writeFlags(flag({ ownerConversationId: OWNER.toUpperCase() }));
+    expect(prompt(OWNER)?.additionalContext).toContain(OWNER_NOTE);
+  });
+
+  test("without a reachable owner one conversation is told, then one more after the interval", () => {
+    for (const orphan of [
+      flag({ invocationId: "unknown-owner", ownerConversationId: null, ownerGone: true }),
+      flag({ invocationId: "gone-owner", ownerGone: true }),
+    ]) {
+      writeFlags(orphan);
+      const told = (atMs: number) =>
+        OTHERS.filter((other) => prompt(other, atMs)?.additionalContext?.includes(OTHERS_NOTE));
+
+      expect(told(NOW_MS)).toEqual(["chat-b"]);
+      expect(told(NOW_MS + UNATTENDED_NOTICE_INTERVAL_MS - 1)).toEqual([]);
+      expect(told(NOW_MS + UNATTENDED_NOTICE_INTERVAL_MS)).toEqual(["chat-b"]);
+    }
+  });
+
+  test("an owner thought to be gone still gets its own note when it returns", () => {
+    writeFlags(flag({ ownerGone: true }));
+    expect(prompt("chat-b")?.additionalContext).toContain(OTHERS_NOTE);
+    expect(prompt(OWNER)?.additionalContext).toContain(OWNER_NOTE);
+  });
+
+  test("a conversation with its own flag leaves the unattended one to the next conversation", () => {
+    writeFlags(
+      flag(),
+      flag({ invocationId: "row-2", taskId: "mt#2647", ownerConversationId: null, ownerGone: true })
+    );
+    const own = prompt(OWNER)?.additionalContext;
+    expect(own).toContain("mt#2646");
+    expect(own).not.toContain("mt#2647");
+    const other = prompt("chat-b")?.additionalContext;
+    expect(other).toContain("mt#2647");
+    expect(other).not.toContain("mt#2646");
+  });
+
+  test("the shared record drops dispatches that are no longer flagged", () => {
+    writeFlags(flag({ invocationId: "old", ownerGone: true }));
+    prompt("chat-b");
+    writeFlags(flag({ invocationId: "new", ownerGone: true }));
+    prompt("chat-b");
+    expect(JSON.parse(readFileSync(noticesPath(), "utf8"))).toEqual({ new: NOW });
+  });
+
+  test("when the record cannot be written, nothing is shown and the reason is audited", () => {
+    writeFlags(flag({ ownerGone: true }));
+    mkdirSync(noticesPath());
+    const outcome = prompt("chat-b");
+    expect(outcome?.additionalContext).toBeUndefined();
+    expect(outcome?.auditLines?.join("")).toContain("unattended note held back");
+  });
+});
+
+describe("formatUnattendedDispatches (mt#5610)", () => {
+  test("tells the reader to inform the user, not to recover it", () => {
+    const out = formatUnattendedDispatches(cacheAt([flag({ ownerGone: true })]));
+    expect(out).toContain("They are not yours");
+    expect(out).toContain("Tell the user");
+    expect(out).toContain("--close-reason");
+    expect(formatUnattendedDispatches(cacheAt([]))).toBeNull();
+  });
+});
+
 describe("formatDispatchWatchdogState", () => {
   test("null cache -> silent (no known-flaggable state yet)", () => {
     expect(formatDispatchWatchdogState(null)).toBeNull();
@@ -158,6 +288,9 @@ describe("formatDispatchWatchdogState", () => {
     expect(out).toMatch(/continuationPrompt/);
     expect(out).toMatch(/orchestrate/);
     expect(out).toMatch(/escalate/);
+    // mt#5610: the way to end the note, and the two results that are not a recovery.
+    expect(out).toMatch(/closeReason/);
+    expect(out).toMatch(/`finished` \/ `indeterminate`/);
   });
 
   test("a missing subagentSessionId renders a readable placeholder, not 'null'", () => {
@@ -257,6 +390,12 @@ describe("formatDispatchWatchdogState", () => {
       // Only the "+N more" count digits differ between the two.
       expect((atThousand as string).length - (atSix as string).length).toBeLessThan(20);
       expect((atThousand as string).length).toBeLessThanOrEqual(declared as number);
+
+      // mt#5610: the note to other conversations stays under the same ceiling.
+      const unattended = formatUnattendedDispatches(
+        cacheAt(Array.from({ length: 1000 }, (_, i) => widest(i)))
+      );
+      expect((unattended as string).length).toBeLessThanOrEqual(declared as number);
     });
   });
 });

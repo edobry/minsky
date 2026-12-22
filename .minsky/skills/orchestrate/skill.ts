@@ -378,10 +378,14 @@ checks every 5 minutes for \`subagent_invocations\` rows that are still in fligh
 yet Stop-classified) whose task is IN-PROGRESS or IN-REVIEW, and flags any with no activity
 (no commit on the session branch, no related \`system_events\` row — e.g. a PR event, no fresher
 dispatch signal) for **30 minutes** (\`DISPATCH_WATCHDOG_STALE_MS\`, tunable). The flagged set is
-written to a local cache and injected into every turn via the \`inject-dispatch-watchdog.ts\`
-UserPromptSubmit hook — you do not need to poll for this; a stalled dispatch surfaces as
-\`additionalContext\` automatically. Treat a "DISPATCH WATCHDOG" warning as the trigger to run the
-probe below before assuming the dispatch is dead.
+written to a local cache, and the \`inject-dispatch-watchdog.ts\` UserPromptSubmit hook injects it
+into every turn of the conversation that dispatched the subagent — you do not need to poll for this;
+a stalled dispatch surfaces as \`additionalContext\` automatically. Treat a "DISPATCH WATCHDOG"
+warning as the trigger to run the probe below before assuming the dispatch is dead.
+
+An "UNATTENDED DISPATCH" note is different (mt#5610): that dispatch is not yours, and the
+conversation that made it is gone or unknown. Tell the user in one line. Do not call
+\`tasks.dispatch-recover\` on it unless the user asks, because that can use up a recovery attempt.
 
 ### Auto-recovery: call tasks.dispatch-recover, then act on its status (mt#2831)
 
@@ -422,6 +426,21 @@ Branch on the returned \`status\`:
    mt#3086/mt#3718 double-dispatch collision. No attempt was consumed. Surface the peer
    (\`peerActorId\`, \`peerLastRefreshedAt\`) to the operator, and confirm the peer is genuinely done
    (message it via SendMessage, or check its session) before any manual recovery.
+6. **\`"finished"\`** / **\`"indeterminate"\`** (mt#5610) — the workspace cannot tell how the dispatch
+   ended, and nothing was recorded. \`"finished"\`: the handoff note the task spec names outside the
+   workspace was written since the dispatch started; read it (\`handoff.path\`). \`"indeterminate"\`:
+   the agent type never changes files (\`auditor\`, \`reviewer\`, \`Explore\`, \`Plan\`); look for its
+   report in your own conversation. Then close the dispatch as below, and dispatch again only what is
+   missing.
+
+**Closing a dispatch you have settled (mt#5610).** Call \`mcp__minsky__tasks_dispatch-recover\` with
+\`taskId\`, \`closeReason\` (how it was settled, in one sentence) and, when the task has open dispatches
+in several sessions, \`sessionId\`. It records who closed it, when and why, uses up no attempt, and the
+watchdog stops at its next check. Only the conversation that dispatched it may do this, or a person in
+a terminal with \`minsky tasks dispatch-recover "mt#X" --close-reason "..."\`. Close every dispatch you
+settle by hand. Close also a worker you started without the Agent tool (a Codex or command-line run
+of a generated prompt) once it ends: only the SubagentStop hook ends a row by itself, and such a
+worker never fires it.
 
 This replaces the prior ad hoc probe-then-decide sequence (a separate \`session.status
 probe:true\` read, then a manual SendMessage-vs-fresh-dispatch judgment call) — the

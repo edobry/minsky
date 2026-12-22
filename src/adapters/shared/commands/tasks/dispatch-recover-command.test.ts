@@ -28,6 +28,7 @@ import {
 import type {
   DispatchRecoveryGitOps,
   DispatchRecoveryActivityOps,
+  FindDeclaredHandoff,
 } from "./dispatch-recover-command";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import { SessionStatus } from "@minsky/domain/session/types";
@@ -75,6 +76,8 @@ class FakeTracker {
   public recordedAttempts: Array<SubagentInvocationInsert & { attemptNumber: number }> = [];
   /** Every `recordSubagentInvocation` call this fake received (mt#2831 R1 — the original-row closeout). */
   public recordedInvocationCalls: SubagentInvocationInsert[] = [];
+  /** Every `closeInvocations` call (mt#5610). */
+  public closeCalls: Array<{ ids: string[]; endedAt: Date; note: string }> = [];
 
   seed(row: Partial<SubagentInvocationRecord> & { taskId: string }): SubagentInvocationRecord {
     const full: SubagentInvocationRecord = {
@@ -119,6 +122,23 @@ class FakeTracker {
     return Array.from(this.rows.values())
       .filter((r) => r.taskId === taskId)
       .sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
+  }
+
+  /** mt#5610: mirrors the real UPDATE, which only touches rows that are still open. */
+  async closeInvocations(input: {
+    ids: string[];
+    endedAt: Date;
+    note: string;
+  }): Promise<string[] | null> {
+    this.closeCalls.push(input);
+    const closed: string[] = [];
+    for (const id of input.ids) {
+      const existing = this.rows.get(id);
+      if (!existing || existing.endedAt) continue;
+      this.rows.set(id, { ...existing, endedAt: input.endedAt, summary: input.note });
+      closed.push(id);
+    }
+    return closed;
   }
 
   async recordDispatchRecoveryAttempt(
@@ -241,6 +261,10 @@ function makeCommand(opts: {
   /** mt#3952: override the progress-starvation bound (default DISPATCH_PROGRESS_STALE_MS). */
   progressStaleMs?: number;
   taskService?: TaskServiceInterface;
+  /** mt#5610: the handoff note found outside the workspace. Default: none. */
+  findDeclaredHandoff?: FindDeclaredHandoff;
+  /** mt#5610: whether a command-line caller sits at a terminal. Default: no. */
+  isInteractiveTerminal?: () => boolean;
 }) {
   return createTasksDispatchRecoverCommand(
     async () => opts.sessionProvider,
@@ -250,6 +274,8 @@ function makeCommand(opts: {
     {
       gitOps: opts.gitOps ?? makeGitOps(),
       activityOps: opts.activityOps ?? makeActivityOps(),
+      findDeclaredHandoff: opts.findDeclaredHandoff ?? (async () => null),
+      isInteractiveTerminal: opts.isInteractiveTerminal ?? (() => false),
       now: () => NOW,
       staleMs: opts.staleMs,
       progressStaleMs: opts.progressStaleMs,
@@ -1683,5 +1709,225 @@ describe("tasks.dispatch-recover prompt shape follows the MCP caller (mt#5413)",
     const prompt = result.continuationPrompt as string;
     expect(prompt).not.toContain(EMBEDDED_SKILLS_HEADER);
     expect(prompt).not.toContain(RECOMMENDED_SKILLS_HEADER);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#5610: work that does not show in the workspace, and closing by hand
+// ---------------------------------------------------------------------------
+
+const OWNER_CONVERSATION = "2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
+const OTHER_CONVERSATION = "7a7a7a7a-1111-4111-8111-7a7a7a7a7a7a";
+const agentIdOf = (conversationId: string) => `com.anthropic.claude-code:conv:${conversationId}`;
+
+/** A silent dispatch whose session workspace shows nothing. */
+function silentDispatch(row: Partial<SubagentInvocationRecord> = {}) {
+  const tracker = new FakeTracker();
+  const seeded = tracker.seed({
+    taskId: "mt#2831",
+    subagentSessionId: "sess-1",
+    startedAt: new Date(NOW.getTime() - 6 * 60 * 60 * 1000),
+    parentAgentSessionId: OWNER_CONVERSATION,
+    ...row,
+  });
+  const sessionProvider = new FakeSessionProvider({ initialSessions: [makeSessionRecord()] });
+  return { tracker, sessionProvider, row: seeded };
+}
+
+type RecoverResult = Record<string, unknown> & { message?: string; error?: string };
+
+describe("tasks.dispatch-recover: work outside the workspace (mt#5610)", () => {
+  test("a handoff note written since the dispatch started -> finished, no attempt, no prompt", async () => {
+    const { tracker, sessionProvider, row } = silentDispatch();
+    const writtenAtMs = NOW.getTime() - 4 * 60 * 60 * 1000;
+    const lookups: Array<[string, number]> = [];
+    const cmd = makeCommand({
+      tracker,
+      sessionProvider,
+      findDeclaredHandoff: async (taskId, startedAtMs) => {
+        lookups.push([taskId, startedAtMs]);
+        return { path: "/srv/runs/mt2831/handoff.md", writtenAtMs };
+      },
+    });
+
+    const result = (await cmd.execute({ taskId: "mt#2831" } as never)) as RecoverResult;
+
+    expect(result.status).toBe("finished");
+    expect(result.handoff).toEqual({
+      path: "/srv/runs/mt2831/handoff.md",
+      writtenAt: new Date(writtenAtMs).toISOString(),
+    });
+    expect(result.continuationPrompt).toBeUndefined();
+    expect(result.message).toContain("closeReason");
+    expect(lookups).toEqual([["mt#2831", row.startedAt.getTime()]]);
+    expect(tracker.recordedAttempts).toEqual([]);
+    expect(tracker.recordedInvocationCalls).toEqual([]);
+  });
+
+  test("a second attempt looks for a note from the start of the first one", async () => {
+    const { tracker, sessionProvider, row } = silentDispatch({ endedAt: NOW });
+    tracker.seed({
+      taskId: "mt#2831",
+      subagentSessionId: "sess-1",
+      startedAt: new Date(NOW.getTime() - 2 * 60 * 60 * 1000),
+      resumedFromInvocationId: row.id,
+      attemptNumber: 2,
+    });
+    const lookups: number[] = [];
+    const cmd = makeCommand({
+      tracker,
+      sessionProvider,
+      findDeclaredHandoff: async (_taskId, startedAtMs) => {
+        lookups.push(startedAtMs);
+        return null;
+      },
+    });
+
+    await cmd.execute({ taskId: "mt#2831" } as never);
+
+    expect(lookups).toEqual([row.startedAt.getTime()]);
+  });
+
+  test("a silent auditor -> indeterminate in plain words, on either attempt", async () => {
+    for (const attemptNumber of [1, 2]) {
+      const { tracker, sessionProvider } = silentDispatch({ agentType: "auditor", attemptNumber });
+      const cmd = makeCommand({ tracker, sessionProvider });
+
+      const result = (await cmd.execute({ taskId: "mt#2831" } as never)) as RecoverResult;
+
+      expect(result.status).toBe("indeterminate");
+      expect(result.continuationPrompt).toBeUndefined();
+      expect(result.message).toContain("whether it finished or stopped early");
+      const everything = JSON.stringify(result);
+      expect(everything).not.toContain("nothing was produced");
+      expect(everything).not.toContain("fully dead");
+      expect(tracker.recordedAttempts).toEqual([]);
+      expect(tracker.recordedInvocationCalls).toEqual([]);
+    }
+  });
+
+  test("an implementer with an empty workspace and no evidence is still recovered (mt#3149 AT4)", async () => {
+    const { tracker, sessionProvider } = silentDispatch();
+    const cmd = makeCommand({ tracker, sessionProvider });
+
+    const result = (await cmd.execute({ taskId: "mt#2831" } as never)) as RecoverResult;
+
+    expect(result.status).toBe("recover");
+    expect(result.classification).toBe(CRASHED_NO_OUTPUT);
+    // The resumed attempt keeps its owner.
+    expect(tracker.recordedAttempts[0]?.parentAgentSessionId).toBe(OWNER_CONVERSATION);
+  });
+});
+
+describe("tasks.dispatch-recover closeReason (mt#5610)", () => {
+  const CLOSE_REASON = "Confirmed dead: two attempts, no output.";
+
+  test("the owner closes it: who, when and why are recorded, and no attempt is used", async () => {
+    const { tracker, sessionProvider, row } = silentDispatch({
+      agentType: "auditor",
+      outcome: PENDING,
+    });
+    const cmd = makeCommand({ tracker, sessionProvider });
+
+    const result = (await cmd.execute(
+      {
+        taskId: "mt#2831",
+        closeReason: `${CLOSE_REASON}\n`,
+        callerActorId: agentIdOf(OWNER_CONVERSATION),
+      } as never,
+      { interface: "mcp" }
+    )) as RecoverResult;
+
+    expect(result).toMatchObject({
+      success: true,
+      status: "closed",
+      sessionId: "sess-1",
+      invocationIds: [row.id],
+      closedAt: NOW.toISOString(),
+      reason: CLOSE_REASON,
+    });
+    expect(tracker.closeCalls).toEqual([
+      {
+        ids: [row.id],
+        endedAt: NOW,
+        note: `Closed by ${agentIdOf(OWNER_CONVERSATION)} at ${NOW.toISOString()}: ${CLOSE_REASON}`,
+      },
+    ]);
+    const closed = await tracker.getLatestInvocationForTask("mt#2831");
+    // Ended, which is what the watchdog's query and this command both read.
+    expect(closed?.endedAt).toEqual(NOW);
+    expect(closed?.outcome).toBe(PENDING);
+    expect(tracker.recordedAttempts).toEqual([]);
+    const after = (await cmd.execute({ taskId: "mt#2831" } as never)) as RecoverResult;
+    expect(after.status).toBe("not-in-flight");
+  });
+
+  test("another conversation is refused, told who owns it, and closes nothing", async () => {
+    const { tracker, sessionProvider } = silentDispatch();
+    const cmd = makeCommand({ tracker, sessionProvider });
+
+    const result = (await cmd.execute(
+      {
+        taskId: "mt#2831",
+        closeReason: CLOSE_REASON,
+        callerActorId: agentIdOf(OTHER_CONVERSATION),
+      } as never,
+      { interface: "mcp" }
+    )) as RecoverResult;
+
+    expect(result).toMatchObject({ success: false, status: "not-closed", cause: "not-owner" });
+    expect(result.error).toContain(OWNER_CONVERSATION);
+    expect(tracker.closeCalls).toEqual([]);
+  });
+
+  test("a failed write is reported as not closed", async () => {
+    const { tracker, sessionProvider } = silentDispatch();
+    tracker.closeInvocations = async () => null;
+    const cmd = makeCommand({ tracker, sessionProvider });
+
+    const result = (await cmd.execute(
+      {
+        taskId: "mt#2831",
+        closeReason: CLOSE_REASON,
+        callerActorId: agentIdOf(OWNER_CONVERSATION),
+      } as never,
+      { interface: "mcp" }
+    )) as RecoverResult;
+
+    expect(result).toMatchObject({ success: false, cause: "records-unavailable" });
+  });
+
+  describe("from the command line, without an agent identity", () => {
+    const IDENTITY_VARS = ["CLAUDE_AGENT_ID", "CLAUDE_CODE_SESSION_ID"];
+    let saved: Record<string, string | undefined>;
+    beforeEach(() => {
+      saved = Object.fromEntries(IDENTITY_VARS.map((name) => [name, process.env[name]]));
+      for (const name of IDENTITY_VARS) delete process.env[name];
+    });
+    afterEach(() => {
+      for (const name of IDENTITY_VARS) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    });
+
+    test("a person at a terminal may close a dispatch without a known owner; a script may not", async () => {
+      for (const atTerminal of [true, false]) {
+        const { tracker, sessionProvider } = silentDispatch({ parentAgentSessionId: null });
+        const cmd = makeCommand({
+          tracker,
+          sessionProvider,
+          isInteractiveTerminal: () => atTerminal,
+        });
+
+        const result = (await cmd.execute(
+          { taskId: "mt#2831", closeReason: CLOSE_REASON } as never,
+          { interface: "cli" }
+        )) as RecoverResult;
+
+        expect(result.status).toBe(atTerminal ? "closed" : "not-closed");
+        expect(tracker.closeCalls).toHaveLength(atTerminal ? 1 : 0);
+      }
+    });
   });
 });
