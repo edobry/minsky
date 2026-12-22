@@ -135,6 +135,13 @@ describe("buildLiteralSnippet", () => {
     expect(snippet.endsWith("…")).toBe(false);
   });
 
+  test("marks an unmatched preview only when it omits text", () => {
+    const full = "x".repeat(240);
+    const absent = "missing";
+    expect(buildLiteralSnippet(full, absent)).toBe(full);
+    expect(buildLiteralSnippet(`${full}y`, absent)).toBe(`${full} …`);
+  });
+
   test("returns the head of the text when the literal is absent", () => {
     // A preview is more useful than an empty string when the match was on the
     // other half of the turn.

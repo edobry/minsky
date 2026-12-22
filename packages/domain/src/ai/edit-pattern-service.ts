@@ -21,7 +21,7 @@ import {
 import { getConfiguration } from "../configuration";
 import type { Configuration } from "../configuration/schemas/index";
 import { log } from "@minsky/shared/logger";
-import { getLoggableErrorSummary } from "../errors/index";
+import { getAIErrorLogContext, getLoggableProvider } from "./completion-transforms";
 
 /**
  * Apply an edit pattern using fast-apply providers with fallback support.
@@ -71,7 +71,7 @@ export async function applyEditPattern(
     provider = first(fastApplyProviders, "fast-apply providers");
     model = provider === "morph" ? "morph-v3-large" : undefined;
     isFastApply = true;
-    log.debug(`Using fast-apply provider: ${provider}`);
+    log.debug("Using fast-apply provider", { provider: getLoggableProvider(provider) });
   } else {
     // Fallback to default provider
     provider = aiConfig.defaultProvider || "anthropic";
@@ -83,7 +83,7 @@ export async function applyEditPattern(
       provider = "anthropic";
     }
 
-    log.debug(`Fast-apply providers unavailable, using fallback provider: ${provider}`);
+    log.debug("Using fallback provider", { provider: getLoggableProvider(provider) });
   }
 
   // Create enhanced AI completion service with retry logic and circuit breaker
@@ -149,7 +149,10 @@ Instructions:
           "You are a precise code editor. Apply the edit pattern exactly as specified and return only the final updated content.",
       };
 
-      log.debug("Using generic edit format", { provider, hasMarkers: analysis.hasMarkers });
+      log.debug("Using generic edit format", {
+        provider: getLoggableProvider(provider),
+        hasMarkers: analysis.hasMarkers,
+      });
     }
 
     // Generate the edited content using the enhanced completion service
@@ -157,52 +160,31 @@ Instructions:
     const result = preserveTrailingNewline(response.content, originalContent);
 
     // Log usage for monitoring
-    log.debug(
-      `Edit completed using ${isFastApply ? "fast-apply" : "fallback"} provider: ${provider}`,
-      {
-        provider,
-        model,
-        originalLength: originalContent.length,
-        editLength: editContent.length,
-        resultLength: result.length,
-        hasMarkers: analysis.hasMarkers,
-        markerCount: analysis.markerCount,
-      }
-    );
+    log.debug(`Edit completed using ${isFastApply ? "fast-apply" : "fallback"} provider`, {
+      provider: getLoggableProvider(provider),
+      model,
+      originalLength: originalContent.length,
+      editLength: editContent.length,
+      resultLength: result.length,
+      hasMarkers: analysis.hasMarkers,
+      markerCount: analysis.markerCount,
+    });
 
     return result;
   } catch (error) {
-    // Enhanced error handling and reporting
+    const context = getAIErrorLogContext(error, provider);
     if (error instanceof RateLimitError) {
-      log.warn(`Rate limit encountered for ${provider}`, {
-        provider,
-        retryAfter: error.retryAfter,
-        remaining: error.remaining,
-        limit: error.limit,
-        resetTime: error.resetTime,
-      });
+      log.warn("Rate limit encountered", context);
       // Use the enhanced user-friendly message
       throw new Error(error.getUserFriendlyMessage());
     } else if (error instanceof AuthenticationError) {
-      log.error(`Authentication failed for ${provider}`, {
-        provider,
-        code: error.code,
-        type: error.type,
-      });
+      log.error("Authentication failed", context);
       throw new Error(error.getUserFriendlyMessage());
     } else if (error instanceof ServerError) {
-      log.error(`Server error from ${provider}`, {
-        provider,
-        statusCode: error.statusCode,
-        isTransient: error.isTransient,
-      });
+      log.error("AI provider server error", context);
       throw new Error(`Server error from ${provider} (${error.statusCode}): ${error.message}`);
     } else {
-      log.error(`Unexpected error during AI completion`, {
-        provider,
-        errorType: error instanceof Error ? error.constructor.name : "unknown",
-        errorMessage: getLoggableErrorSummary(error),
-      });
+      log.error("Unexpected error during AI completion", context);
       throw error;
     }
   }

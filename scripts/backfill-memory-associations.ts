@@ -149,7 +149,7 @@ async function main() {
   }
 }
 
-function extractAssociations(
+export function extractAssociations(
   content: string,
   description: string | null,
   _tags: string[]
@@ -183,7 +183,7 @@ function extractAssociations(
   return refs.length > 0 ? { tracksTask: [...refs].sort() } : {};
 }
 
-function mergeAssociations(
+export function mergeAssociations(
   existing: Record<string, string[]>,
   extracted: Record<string, string[]>
 ): Record<string, string[]> {

@@ -148,6 +148,17 @@ async function capturePrompt(messages: TranscriptMessage[]): Promise<string> {
 }
 
 describe("AuthorshipJudge reads the stored transcript shape (mt#4225)", () => {
+  test("marks only messages longer than the 300-character prompt budget", async () => {
+    const full = "a".repeat(300);
+    const prompt = await capturePrompt([
+      storedMessage("assistant", full),
+      storedMessage("assistant", `${full}b`),
+    ]);
+    expect(prompt).not.toContain(`[1] Agent: ${full}…`);
+    expect(prompt).toContain(`[1] Agent: ${full}`);
+    expect(prompt).toContain(`[2] Agent: ${full}…`);
+  });
+
   test("renders the text of a stored-shape string message", async () => {
     const prompt = await capturePrompt([storedMessage("user", "please add caching")]);
     expect(prompt).toContain("please add caching");
