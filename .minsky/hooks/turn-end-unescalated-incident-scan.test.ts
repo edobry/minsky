@@ -12,6 +12,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   ASK_TOOL,
+  buildReminder,
   detectUnescalatedIncident,
   turnFiledSeverityAsk,
 } from "./turn-end-unescalated-incident-scan";
@@ -92,10 +93,9 @@ describe("detectUnescalatedIncident", () => {
   });
 
   it("is satisfied by severity ALONE — forceImmediate is not a prerequisite", () => {
-    // Pins the guard's contract against the amended rule: `severity` controls
-    // the NOTIFICATION, `forceImmediate` only controls whether the ask waits for
-    // a service window. Neither gates the other, so an ask carrying severity and
-    // nothing else fully discharges the obligation this guard checks.
+    // Pins the guard's contract against the rule: `severity` sends the
+    // notification and `forceImmediate` has no effect, so an ask carrying
+    // severity and nothing else fully discharges the obligation.
     const lines = [userLine("x"), askCall({ severity: "incident", title: "prod down" })];
     expect(turnFiledSeverityAsk(lines as never[])).toBe(true);
     expect(detectUnescalatedIncident(R2_MESSAGE, lines as never[])).toBeNull();
@@ -148,5 +148,17 @@ describe("detectUnescalatedIncident", () => {
   it("ignores an incident stated far above the scanned tail", () => {
     const msg = `${"Production is down and I can't push the fix. "}${"filler. ".repeat(400)}`;
     expect(detectUnescalatedIncident(msg, NO_CALLS)).toBeNull();
+  });
+});
+
+describe("buildReminder", () => {
+  const text = buildReminder({
+    incident: [{ family: "prod-down", phrase: "production is down" }],
+    operatorOnly: [{ family: "i-cannot", phrase: "I can't push" }],
+  });
+
+  it('asks for severity: "incident" and not for the no-op forceImmediate', () => {
+    expect(text).toContain('severity: "incident"');
+    expect(text).not.toContain("forceImmediate");
   });
 });

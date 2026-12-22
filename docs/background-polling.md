@@ -151,8 +151,8 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
 - **Fit:** Claude Code-specific bridge; the enrichment middleware (§2.5) is the harness-agnostic
   successor. Not a general wake-signal transport.
 - **Latency:** ≤ 1 user-prompt round-trip.
-- **Production status:** **wired (Claude Code only)**, retiring when the enrichment middleware covers all
-  MCP tool calls.
+- **Production status:** **wired (Claude Code only)**. It stays: retiring it is undecided, and waits for a
+  measurement that the enrichment middleware carries its load.
 
 ### 2.7 `ScheduleWakeup` — in-conversation self-pacing
 

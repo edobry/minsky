@@ -15,6 +15,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   "cockpit-deeplinks": [
     "7e8fc77dc6ba0484e257d6210c4a9a6d92cf5cbfe1ce6490519cc8bf246e5824",
     "9c0d3a2f92070cd7293d7b10e294aa51bbbfe556b5a55c4a5b2378a53ffae0ef",
+    "eb3cc06f5a5737be33478d439bc8198254dae390b51f0708dace2648b7391d6d",
     "f82c14d3784b39aea47f3ef335345ce29b45f4a71a9b6a3e186a3b4f661cdebb",
   ],
   "constants-management": ["572eb00ee23150c8221b08dc061daee88eb55cfdb13d3b7af0648e16dc417940"],
