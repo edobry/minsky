@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { readTranscriptUsage, type TranscriptFs } from "./transcript-usage-files";
+import { summarizeRunningWork } from "./running-workers";
+import {
+  readRecentTranscripts,
+  readTranscriptUsage,
+  type TranscriptFs,
+} from "./transcript-usage-files";
 
 const SINCE = Date.parse("2026-01-10T00:00:00.000Z");
 const CHAT = "11111111-1111-4111-8111-111111111111";
@@ -114,5 +119,80 @@ describe("readTranscriptUsage", () => {
     });
     expect(cut.sources[0]?.usages).toHaveLength(1);
     expect(cut.sources[0]?.cutOff).toBe(true);
+  });
+});
+
+describe("readRecentTranscripts", () => {
+  const MINUTE = 60_000;
+  const LIMIT_MS = 1_000;
+  const worker = (name: string) => `/root/p/${CHAT}/subagents/agent-${name}`;
+  const running = line("m1").replace("end_turn", "tool_use");
+
+  test("only a worker that wrote recently and has not finished counts as running", async () => {
+    const opened: string[] = [];
+    const now = SINCE + 15 * MINUTE;
+    const fs = fakeFs({
+      [`${worker("a1111111111")}.jsonl`]: { body: `${line("m1")}\n`, mtimeMs: now },
+      [`${worker("a2222222222")}.jsonl`]: { body: `${running}\n`, mtimeMs: now },
+      [`${worker("a2222222222")}.meta.json`]: { body: '{"finished":true}' },
+      [`${worker("a3333333333")}.jsonl`]: { body: `${running}\n`, mtimeMs: now - 20 * MINUTE },
+      [`${worker("a4444444444")}.jsonl`]: { body: `${line("m4")}\n{"type":"as`, mtimeMs: now },
+    });
+    const read = await readRecentTranscripts(
+      { ...fs, chunks: (path) => (opened.push(path), fs.chunks(path)) },
+      "/root",
+      SINCE,
+      LIMIT_MS
+    );
+    if (read.kind !== "read") throw new Error("expected a read");
+    expect(read.sources.map((s) => s.id).sort()).toEqual([
+      "a1111111111",
+      "a2222222222",
+      "a4444444444",
+    ]);
+    // The silent one was ruled out by its file time alone.
+    expect(opened).toHaveLength(3);
+    expect(summarizeRunningWork(read)).toMatchObject({ status: "known", workers: 1 });
+  });
+
+  test("an unreadable folder or recent file makes the whole read unknown", async () => {
+    const files = { [`/root/p/${CHAT}.jsonl`]: { body: `${line("m1")}\n` } };
+    const fs = fakeFs(files);
+    const denied = {
+      ...fs,
+      list: async (dir: string) => {
+        if (dir === "/root") throw new Error("EACCES: /root");
+        return fs.list(dir);
+      },
+    };
+    const unknown = { kind: "unknown" as const, reason: "unreadable" as const };
+    expect(await readRecentTranscripts(denied, "/root", SINCE, LIMIT_MS)).toEqual(unknown);
+    const locked = fakeFs({ ...files, "/root/p/b.jsonl": { body: "", unreadable: true } });
+    expect(await readRecentTranscripts(locked, "/root", SINCE, LIMIT_MS)).toEqual(unknown);
+  });
+
+  test("a read that passes its limit is unknown and opens nothing more", async () => {
+    let opened = 0;
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const files = Object.fromEntries(
+      ["a", "b", "c"].map((name) => [`/root/p/${name}.jsonl`, { body: `${line(name)}\n` }])
+    );
+    const fs = fakeFs(files);
+    const slow: TranscriptFs = {
+      ...fs,
+      async *chunks(path) {
+        opened += 1;
+        await held;
+        yield* fs.chunks(path);
+      },
+    };
+    expect(await readRecentTranscripts(slow, "/root", SINCE, 5)).toEqual({
+      kind: "unknown",
+      reason: "time-limit",
+    });
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(opened).toBe(1);
   });
 });

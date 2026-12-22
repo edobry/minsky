@@ -5,6 +5,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 const deadline = new AsyncLocalStorage<AbortSignal>();
 export const providerDeadline = (): AbortSignal | undefined => deadline.getStore();
 
+// Names the review a provider call belongs to, for logs written far below it.
+export const providerReview = new AsyncLocalStorage<string>();
+
 type Outcome = "timed_out" | "drained";
 
 /**
