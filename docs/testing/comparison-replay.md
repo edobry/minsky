@@ -43,8 +43,14 @@ reap the child and record timeout even if partial output contains a failure.
 
 Apply these checks in order. Preserve raw evidence locally.
 
-- Launch errors, missing executables, external signals and resource failures are infrastructure
-  errors. A deadline triggered by the parent is a timeout.
+- A deadline triggered by the parent is a process timeout. Check for this before
+  interpreting the resulting kill signal.
+- A Bun timeout diagnostic attached to a failed case (for example,
+  `^ this test timed out after 50ms.`) is a **per-test timeout**, even with a complete
+  summary, identical cases or other assertion failures. Ignore timeout words in test
+  titles. Exclude either timeout type from detections.
+- Launch errors, missing executables, other external signals and resource failures
+  are infrastructure errors.
 - Parse, import and preload failures are load errors, even if Bun prints a summary.
 - Missing or inconsistent `Ran N tests across M files` output is incomplete, including exit zero.
   Count case lines only before the repeated failure recap. Compare sorted multisets of file
@@ -73,5 +79,12 @@ in finally and verify it is absent each time. Finish with the clean case again.
 | Append `test("hang", () => { while (true) {} })` with a one-second parent deadline for this control | Timeout, group killed and child reaped                |
 | Launch a nonexistent executable                                                                     | Infrastructure error                                  |
 | Append `const = ;`                                                                                  | Load error                                            |
+
+To exercise the per-test timer, keep the passing case and add
+`test("slow", async () => { await Bun.sleep(500); expect(1).toBe(1) })`.
+Keep the parent deadline at 60 seconds. Run with Bun's `--timeout=15000`, then
+`--timeout=50`, then `--timeout=15000`. Require two passes on both outer runs.
+On Bun 1.5.0 the middle run exited 1 with the diagnostic above and a complete
+two-case summary after 62 ms. Classify it as a per-test timeout.
 
 None of these controls counts as a detected comparison.
