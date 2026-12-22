@@ -12,6 +12,7 @@ tags:
 PreToolUse/merge/pre-commit gate index + guard-dispatcher. **Observers (non-blocking
 detectors/injectors/trackers) are NOT in this file and are not always-loaded:
 `hook-observers` auto-attaches when you edit a hook, or read it with `rules_get hook-observers`.**
+`CLAUDE.md`, `AGENTS.md`, `.claude/{rules,agents,hooks}/`, skill files marked Generated, and `.cursor/rules/*.mdc` are generated: edit the source under `.minsky/` and compile, never the output.
 Source `.minsky/hooks/`; `.claude/hooks/*` GENERATED — pre-commit auto-regens+restages when hooks
 sources staged. Execute permission required. `.codex/hooks/*` is a second copy, built only if
 `.codex/` exists; scripts only, Codex enforces none: `docs/architecture/hooks/codex-hook-copy.md`.
