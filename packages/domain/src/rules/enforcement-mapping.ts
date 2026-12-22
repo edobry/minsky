@@ -1,9 +1,9 @@
 /**
- * Maps rule IDs to their programmatic enforcement mechanisms.
+ * Which automatic checks exist, and which agent rules each one backs.
  * Used for defense-in-depth: agent instructions (prevention) + linting (detection).
  *
- * Rule IDs correspond to filenames in .cursor/rules/ (without the .mdc extension).
- * Enforcement mechanisms are sourced from:
+ * Rule names in `backs` are file names in .minsky/rules/ (without .mdc). The lint
+ * checks live in ./enforcement-lint-mappings.ts. Checks are sourced from:
  *   - eslint.config.js (custom/* and standard ESLint rules)
  *   - eslint-rules/ (custom ESLint rule implementations)
  *   - .husky/pre-commit → src/hooks/pre-commit.ts
@@ -24,280 +24,128 @@
  *   - Conclusion: git hooks fire correctly in session clones via `session_commit`
  */
 
-export interface EnforcementMechanism {
-  type:
-    | "eslint"
-    | "git-hook"
-    | "ci-check"
-    | "test"
-    | "script"
-    | "claude-code-hook"
-    | "mcp-tool-logic";
-  name: string;
-  description: string;
-  configPath?: string;
-  /**
-   * "portable"        — fires regardless of agent harness (git hooks, ESLint, CI, MCP tool logic)
-   * "harness-trapped" — only fires when running inside the Claude Code harness
-   */
-  portability: "portable" | "harness-trapped";
-}
+import { LINT_MAPPINGS } from "./enforcement-lint-mappings";
+import type {
+  EnforcementMapping,
+  EnforcementMechanism,
+  NonEnforcementHook,
+} from "./enforcement-types";
 
-export interface EnforcementMapping {
-  ruleId: string;
-  mechanisms: EnforcementMechanism[];
-}
+export type {
+  EnforcementMapping,
+  EnforcementMechanism,
+  LintMechanism,
+  LintSeverity,
+  NonEnforcementHook,
+  RuleBacking,
+  SetAsideLintRule,
+} from "./enforcement-types";
+export { LINT_MAPPINGS, SET_ASIDE_LINT_RULES } from "./enforcement-lint-mappings";
 
-// Note: some rules have been deleted from .minsky/rules/ (e.g. file-size,
-// template-literals, variable-naming-protocol, commit-all-changes-rule). Their
-// programmatic enforcement (ESLint rules, git hooks) continues to function
-// without explicit mapping here — this list only covers rules that still exist
-// as agent-facing .mdc files in .cursor/rules/.
-export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
-  // ── Naming conventions (process-thinking names) ───────────────────────────
+/** Git hooks and CI jobs that are not single lint rules. */
+const PIPELINE_MAPPINGS: EnforcementMapping[] = [
   {
-    ruleId: "meta-cognitive-boundary-protocol",
+    id: "staged-formatting",
+    backs: { rules: ["code-style"] },
     mechanisms: [
-      {
-        type: "eslint",
-        name: "custom/no-underscore-prefix-mismatch",
-        description:
-          "Partial enforcement: prevents declaration/usage mismatches caused by incorrect underscore prefixing",
-        configPath: "eslint-rules/no-underscore-prefix-mismatch.js",
-        portability: "portable",
-      },
-    ],
-  },
-
-  // ── Test patterns: no Jest ────────────────────────────────────────────────
-  {
-    ruleId: "bun-test-patterns",
-    mechanisms: [
-      {
-        type: "eslint",
-        name: "custom/no-jest-patterns",
-        description:
-          "Errors on Jest imports and API usage (jest.fn, jest.mock, jest.spyOn, .mockReturnValue, etc.) in test files; provides auto-fixes to Bun equivalents",
-        configPath: "eslint-rules/no-jest-patterns.js",
-        portability: "portable",
-      },
-    ],
-  },
-
-  // ── Test patterns: no real filesystem in tests ────────────────────────────
-  {
-    ruleId: "testing-boundaries",
-    mechanisms: [
-      {
-        type: "eslint",
-        name: "custom/no-real-fs-in-tests",
-        description:
-          "Warns on real filesystem imports and operations (fs, tmpdir, Date.now for paths, dynamic imports) inside test files; strict mode catches all problematic patterns",
-        configPath: "eslint-rules/no-real-fs-in-tests.js",
-        portability: "portable",
-      },
-    ],
-  },
-
-  // ── Test patterns: no global module mocks ────────────────────────────────
-  {
-    ruleId: "test-infrastructure",
-    mechanisms: [
-      {
-        type: "eslint",
-        name: "custom/no-global-module-mocks",
-        description:
-          "Warns on mock.module() calls placed at module-level (outside test blocks) to prevent cross-test interference; only tests/setup.ts is exempt",
-        configPath: "eslint-rules/no-global-module-mocks.js",
-        portability: "portable",
-      },
-      {
-        type: "eslint",
-        name: "custom/no-unreliable-factory-mocks",
-        description:
-          "Warns on async factory mock patterns that can introduce race conditions in tests",
-        configPath: "eslint-rules/no-unreliable-factory-mocks.js",
-        portability: "portable",
-      },
-      {
-        type: "eslint",
-        name: "custom/no-cli-execution-in-tests",
-        description:
-          "Warns when test files execute the CLI instead of calling domain functions directly",
-        configPath: "eslint-rules/no-cli-execution-in-tests.js",
-        portability: "portable",
-      },
-      {
-        type: "eslint",
-        name: "custom/no-unwaited-async-factory",
-        description:
-          "Errors when known async factory functions (e.g. createSessionProvider) are called without await, preventing Promise-instead-of-value bugs",
-        configPath: "eslint-rules/no-unwaited-async-factory.js",
-        portability: "portable",
-      },
-    ],
-  },
-
-  // ── Constants / magic string duplication ─────────────────────────────────
-  {
-    ruleId: "constants-management",
-    mechanisms: [
-      {
-        type: "eslint",
-        name: "custom/no-magic-string-duplication",
-        description:
-          "Warns when string literals of 15+ characters appear 3+ times in the same file, encouraging extraction to named constants",
-        configPath: "eslint-rules/no-magic-string-duplication.js",
-        portability: "portable",
-      },
-    ],
-  },
-
-  // ── Import style: no file extensions ─────────────────────────────────────
-  {
-    ruleId: "bun_over_node",
-    mechanisms: [
-      {
-        type: "eslint",
-        name: "no-restricted-imports (extensionless)",
-        description:
-          "Errors on local imports with explicit .ts/.js/.tsx/.jsx/.mjs/.cjs extensions; enforces Bun-native extensionless import style",
-        configPath: "eslint.config.js",
-        portability: "portable",
-      },
-    ],
-  },
-
-  // ── Code formatting ───────────────────────────────────────────────────────
-  {
-    ruleId: "user-preferences",
-    mechanisms: [
-      {
-        type: "eslint",
-        name: "prettier/prettier",
-        description:
-          "Errors on any formatting that diverges from the project Prettier config (double quotes, 2-space indent, 100-char line width, ES5 trailing commas, LF endings)",
-        configPath: "eslint.config.js",
-        portability: "portable",
-      },
       {
         type: "git-hook",
         name: "pre-commit: format",
         description:
-          "Pre-commit hook runs `bun run format` (Prettier) over all staged files before committing",
+          "Pre-commit hook runs lint-staged over staged files: Prettier, plus `eslint --fix` on .ts and .js",
         configPath: "src/hooks/pre-commit.ts",
         portability: "portable",
       },
       {
         type: "ci-check",
         name: "CI: format:check",
-        description: "GitHub Actions CI runs `bun run format:check` on every push/PR to main",
+        description: "CI runs `bun run format:check` on pushes and PRs to main",
         configPath: ".github/workflows/ci.yml",
         portability: "portable",
       },
     ],
   },
-
-  // ── Secret scanning ───────────────────────────────────────────────────────
   {
-    ruleId: "operational-safety-dry-run-first",
+    id: "secret-scanning",
+    backs: { none: "no rule file states that secrets must not be committed" },
     mechanisms: [
       {
         type: "git-hook",
         name: "pre-commit: gitleaks",
-        description:
-          "Pre-commit hook runs gitleaks to scan staged changes for secrets before every commit",
+        description: "Pre-commit hook runs gitleaks over staged changes and blocks on a finding",
         configPath: "src/hooks/pre-commit.ts",
         portability: "portable",
       },
     ],
   },
-
-  // ── Testing standards: co-location, suite must pass ──────────────────────
   {
-    ruleId: "testing-standards",
+    id: "testing-standards",
+    backs: { rules: ["testing-standards", "tests"] },
     mechanisms: [
       {
-        type: "eslint",
-        name: "custom/no-tests-directories",
-        description:
-          "Warns when test files are placed inside __tests__ directories; encourages co-located *.test.ts files",
-        configPath: "eslint-rules/no-tests-directories.js",
-        portability: "portable",
-      },
-      {
         type: "git-hook",
-        name: "pre-commit: unit tests",
+        name: "pre-commit: related tests",
         description:
-          "Pre-commit hook runs the full unit-test suite (bun test --bail) and blocks the commit on any failure",
+          "Pre-commit hook runs only the tests related to the staged files (scripts/run-related-tests.ts), not the full suite",
         configPath: "src/hooks/pre-commit.ts",
         portability: "portable",
       },
       {
         type: "git-hook",
-        name: "pre-push: tests",
-        description: "Pre-push hook runs the full test suite and blocks the push if any tests fail",
+        name: "pre-push: change-scoped tests",
+        description:
+          "Pre-push hook runs scripts/run-tests-gated.ts: main-suite tests affected by the branch's changes, plus src/mcp when it changed; the whole of both if no merge base resolves or MINSKY_PREPUSH_FULL_SUITE=1. MINSKY_SKIP_PREPUSH_TESTS=1 skips it",
         configPath: ".husky/pre-push",
         portability: "portable",
       },
       {
         type: "ci-check",
         name: "CI: test",
-        description: "GitHub Actions CI runs `bun run test` on every push/PR to main",
+        description:
+          "CI runs the sharded main suite (`bun run test:sharded`) and separate steps for src/mcp, the reviewer service, hooks, Cockpit components and ESLint rules",
         configPath: ".github/workflows/ci.yml",
         portability: "portable",
       },
     ],
   },
-
-  // ── ESLint (full) ─────────────────────────────────────────────────────────
   {
-    ruleId: "dont-ignore-errors",
+    id: "dont-ignore-errors",
+    backs: { rules: ["dont-ignore-errors", "code-style"] },
     mechanisms: [
       {
         type: "git-hook",
         name: "pre-commit: ESLint validation",
         description:
-          "Pre-commit hook runs ESLint in JSON mode; blocks commit on any error and on warning counts above 100",
+          "Pre-commit hook runs ESLint over the staged files and blocks on any error or warning",
         configPath: "src/hooks/pre-commit.ts",
         portability: "portable",
       },
       {
         type: "ci-check",
         name: "CI: lint",
-        description: "GitHub Actions CI runs `bun run lint` on every push/PR to main",
+        description:
+          "CI runs `bun run lint:strict` over the whole repo, with prettier/prettier turned off",
         configPath: ".github/workflows/ci.yml",
         portability: "portable",
       },
     ],
   },
+];
 
-  // ── Git safety (destructive operation guard) ──────────────────────────────
-  {
-    ruleId: "git-safety",
-    mechanisms: [
-      {
-        type: "eslint",
-        name: "custom/no-unsafe-git-exec",
-        description:
-          "Errors on direct shell execution of git commands without the structured git-safety skill protocol; prevents untimed destructive git operations",
-        configPath: "eslint-rules/no-unsafe-git-exec.js",
-        portability: "portable",
-      },
-    ],
-  },
-
+/** Claude Code hooks and MCP command logic. */
+const GUARD_MAPPINGS: EnforcementMapping[] = [
   // ── Claude Code hooks ──────────────────────────────────────────────────────
 
   // PreToolUse: prompt watermark gate
   {
-    ruleId: "prompt-watermark-enforcement",
+    id: "prompt-watermark-enforcement",
+    backs: { rules: ["subagent-routing"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[Agent]: check-prompt-watermark.ts",
         description:
-          "Blocks subagent dispatch (Agent tool calls) that lack the minsky:prompt:v1 watermark, ensuring all subagent prompts are generated via session.generate_prompt",
+          "Denies an Agent dispatch that does session work (names a session directory or session write tools) without the minsky:prompt:v1 watermark from session_generate_prompt; read-only subagent types are exempt",
         configPath: ".claude/hooks/check-prompt-watermark.ts",
         portability: "harness-trapped",
       },
@@ -306,13 +154,14 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
 
   // PreToolUse: block raw git/gh CLI
   {
-    ruleId: "mcp-tool-preference",
+    id: "mcp-tool-preference",
+    backs: { none: "no rule file requires MCP tools over the git and gh CLIs" },
     mechanisms: [
       {
         type: "claude-code-hook",
-        name: "PreToolUse[Bash]: block-git-gh-cli.ts",
+        name: "PreToolUse[Bash|session_exec]: block-git-gh-cli.ts",
         description:
-          "Blocks raw git and gh CLI invocations in Bash tool calls when MCP equivalents exist; enforces use of mcp__minsky__* and mcp__github__* tools",
+          "Denies git and gh CLI invocations in Bash and session_exec when a purpose-built MCP tool exists",
         configPath: ".claude/hooks/block-git-gh-cli.ts",
         portability: "harness-trapped",
       },
@@ -321,13 +170,14 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
 
   // PreToolUse: require review before merge
   {
-    ruleId: "review-before-merge",
+    id: "review-before-merge",
+    backs: { rules: ["task-lifecycle-verification", "hook-files", "build-and-test"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[session_pr_merge]: require-review-before-merge.ts",
         description:
-          "Blocks session_pr_merge unless the PR has a posted GitHub review containing a Spec verification section; prevents merging without human review",
+          "Denies session_pr_merge unless the PR has a review on its current head with spec verification and documentation impact sections, CI ran, bundle-boot smoke did not fail and required checks passed",
         configPath: ".claude/hooks/require-review-before-merge.ts",
         portability: "harness-trapped",
       },
@@ -336,7 +186,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
 
   // PreToolUse: block GitHub MCP PR writes
   {
-    ruleId: "pr-identity-provenance",
+    id: "pr-identity-provenance",
+    backs: { none: "no rule file states that PR writes must not use the GitHub MCP tools" },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -351,7 +202,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
 
   // PostToolUse: incremental typecheck on file edits
   {
-    ruleId: "incremental-typecheck",
+    id: "incremental-typecheck",
+    backs: { rules: ["build-and-test"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -366,13 +218,14 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
 
   // PostToolUse: validate task spec structure
   {
-    ruleId: "task-spec-validation",
+    id: "task-spec-validation",
+    backs: { rules: ["key-workflows"] },
     mechanisms: [
       {
         type: "claude-code-hook",
-        name: "PostToolUse[tasks_create]: validate-task-spec.ts",
+        name: "PreToolUse[tasks_create]: validate-task-spec.ts",
         description:
-          "Warns after tasks_create if the spec body lacks required sections (Summary, Success Criteria, Acceptance Tests); blocks creation of under-specified tasks",
+          "Denies tasks_create when a spec of 100 characters or more lacks a '## Success Criteria' or '## Acceptance Tests' section",
         configPath: ".claude/hooks/validate-task-spec.ts",
         portability: "harness-trapped",
       },
@@ -381,7 +234,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
 
   // PostToolUse: pull main after merge
   {
-    ruleId: "post-merge-sync",
+    id: "post-merge-sync",
+    backs: { none: "no rule file asks for main to be pulled after a merge" },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -396,7 +250,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
 
   // Stop/SubagentStop: typecheck gate before completion
   {
-    ruleId: "typecheck-gate",
+    id: "typecheck-gate",
+    backs: { rules: ["build-and-test", "dont-ignore-errors"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -417,7 +272,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   // unregistered and undetected until this task deleted it.
 
   {
-    ruleId: "subagent-merge-capability",
+    id: "subagent-merge-capability",
+    backs: { rules: ["hook-files"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -431,16 +287,24 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "execution-evidence-gate",
+    id: "execution-evidence-gate",
+    backs: { rules: ["hook-files"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[session_pr_merge]: require-execution-evidence-before-merge.ts",
         description:
-          "Blocks session_pr_merge when new test files lack an 'Execution evidence:' cross-reference to each executable acceptance test. Successor to the deleted require-acceptance-tests-before-done.ts (mt#975): gates at merge time instead of the DONE transition, and is satisfiable (the earlier hook was not). MINSKY_SKIP_AT_COVERAGE is the documented, audit-logged override.",
+          "Denies session_pr_merge when a PR adds test files or operational scripts and its body has no 'Execution evidence:' block. The per-acceptance-test and per-criterion cross-references only warn",
         configPath: ".claude/hooks/require-execution-evidence-before-merge.ts",
         portability: "harness-trapped",
       },
+    ],
+  },
+
+  {
+    id: "success-criteria-injection",
+    backs: { rules: ["work-completion"] },
+    mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[session_pr_create]: inject-success-criteria.ts",
@@ -453,7 +317,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "deploy-verification-gate",
+    id: "deploy-verification-gate",
+    backs: { rules: ["hook-files"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -467,13 +332,14 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "growth-justification-gate",
+    id: "growth-justification-gate",
+    backs: { rules: ["hook-files", "key-architecture"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[session_pr_merge]: require-growth-justification-before-merge.ts",
         description:
-          "Blocks session_pr_merge on rules-touching PRs that grow CLAUDE.md past its size budget without an explicit justification. MINSKY_SKIP_SIZE_JUSTIFICATION is the documented override.",
+          "Denies session_pr_merge when a PR touching .minsky/rules/ grows CLAUDE.md by more than 2000 bytes, or pushes a rule past the per-rule size ceiling, without a 'Size-budget justification:' marker. MINSKY_SKIP_SIZE_JUSTIFICATION is the documented override",
         configPath: ".claude/hooks/require-growth-justification-before-merge.ts",
         portability: "harness-trapped",
       },
@@ -481,13 +347,14 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "out-of-band-merge-guard",
+    id: "out-of-band-merge-guard",
+    backs: { rules: ["hook-files"] },
     mechanisms: [
       {
         type: "claude-code-hook",
-        name: "PreToolUse[session_pr_merge|Bash]: block-out-of-band-merge.ts",
+        name: "PreToolUse[session_pr_merge|Bash|session_exec]: block-out-of-band-merge.ts",
         description:
-          "Blocks merge attempts whose PR body couples unconfirmed out-of-band steps. MINSKY_ACK_OOB_MERGE is the documented override.",
+          "Denies a merge whose PR body describes an unconfirmed out-of-band step. MINSKY_ACK_OOB_MERGE is the documented override",
         configPath: ".claude/hooks/block-out-of-band-merge.ts",
         portability: "harness-trapped",
       },
@@ -497,7 +364,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   // ── Claude Code dispatch/session gates ──────────────────────────────────────
 
   {
-    ruleId: "nested-fork-dispatch-guard",
+    id: "nested-fork-dispatch-guard",
+    backs: { rules: ["subagent-routing", "hook-files"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -511,13 +379,14 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "bypass-merge-guard",
+    id: "bypass-merge-guard",
+    backs: { rules: ["hook-files"] },
     mechanisms: [
       {
         type: "claude-code-hook",
-        name: "PreToolUse[Bash]: block-subagent-bypass-merge.ts",
+        name: "PreToolUse[Bash|session_exec]: block-subagent-bypass-merge.ts",
         description:
-          "Blocks a subagent from bypass-merging via `gh api PUT .../merge`. MINSKY_FORCE_BYPASS is the documented override.",
+          "Denies `gh api PUT .../merge` from any agent, main or subagent. MINSKY_FORCE_BYPASS is the documented override",
         configPath: ".claude/hooks/block-subagent-bypass-merge.ts",
         portability: "harness-trapped",
       },
@@ -525,13 +394,14 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "required-checks-guard",
+    id: "required-checks-guard",
+    backs: { rules: ["hook-files", "task-lifecycle-verification"] },
     mechanisms: [
       {
         type: "claude-code-hook",
-        name: "PreToolUse[Bash]: require-checks-on-bypass-merge.ts",
+        name: "PreToolUse[Bash|session_exec]: require-checks-on-bypass-merge.ts",
         description:
-          "Blocks a bypass-merge unless required CI status checks have passed. MINSKY_SKIP_REQUIRED_CHECKS is the documented override.",
+          "Denies a bypass-merge unless the base branch's required status checks have succeeded. MINSKY_SKIP_REQUIRED_CHECKS is the documented override",
         configPath: ".claude/hooks/require-checks-on-bypass-merge.ts",
         portability: "harness-trapped",
       },
@@ -539,7 +409,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "parallel-work-guard",
+    id: "parallel-work-guard",
+    backs: { rules: ["user-preferences", "hook-files"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -553,7 +424,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "spec-read-gate",
+    id: "spec-read-gate",
+    backs: { rules: ["hook-files"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -567,13 +439,14 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "branch-freshness-gate",
+    id: "branch-freshness-gate",
+    backs: { rules: ["hook-files"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[session_commit|session_pr_create|session_pr_edit]: check-branch-fresh.ts",
         description:
-          "Blocks a commit/PR operation when the session branch is behind main. MINSKY_SKIP_FRESHNESS is the documented override.",
+          "Denies a commit or PR operation when new commits on main overlap the branch's diff, or the overlap check cannot decide. MINSKY_SKIP_FRESHNESS is the documented override",
         configPath: ".claude/hooks/check-branch-fresh.ts",
         portability: "harness-trapped",
       },
@@ -581,7 +454,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "generated-file-edit-guard",
+    id: "generated-file-edit-guard",
+    backs: { rules: ["hook-files", "skill-authoring"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -595,7 +469,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "dispatch-intent-write-gate",
+    id: "dispatch-intent-write-gate",
+    backs: { rules: ["subagent-routing", "hook-files"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -609,13 +484,14 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "task-status-workflow-protocol",
+    id: "task-status-workflow-protocol",
+    backs: { rules: ["task-status-workflow-protocol", "task-lifecycle"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[tasks_status_set]: tasks-status-set-guard.ts",
         description:
-          "Validates task status state-machine transitions on tasks_status_set (e.g. denies setting DONE directly from a session). Occupies the matcher slot the deleted require-acceptance-tests-before-done.ts never actually held (mt#975) — this is the real gate on that tool call.",
+          "Denies a tasks_status_set transition that the status state machine does not allow for the task's kind",
         configPath: ".claude/hooks/tasks-status-set-guard.ts",
         portability: "harness-trapped",
       },
@@ -623,13 +499,14 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "ask-permission-bridge",
+    id: "ask-permission-bridge",
+    backs: { rules: ["hook-files"] },
     mechanisms: [
       {
         type: "claude-code-hook",
-        name: "PreToolUse[Bash]: ask-permission-bridge.ts",
+        name: "PreToolUse[Bash|session_exec]: ask-permission-bridge.ts",
         description:
-          "Grants ALLOW for actions covered by an approved Ask (mt#2823). A sibling hook's deny decision still outranks this allow — harness deny-precedence.",
+          "Allows a command covered by a live grant tied to an operator-approved Ask. Another hook's deny still outranks the allow",
         configPath: ".claude/hooks/ask-permission-bridge.ts",
         portability: "harness-trapped",
       },
@@ -637,7 +514,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "main-workspace-edit-guard",
+    id: "main-workspace-edit-guard",
+    backs: { rules: ["user-preferences"] },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -651,7 +529,8 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
   },
 
   {
-    ruleId: "loop-preflight-check",
+    id: "loop-preflight-check",
+    backs: { none: "no rule file states anything about /loop on a closed PR or task" },
     mechanisms: [
       {
         type: "claude-code-hook",
@@ -673,14 +552,15 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
 
   // guardProjectSetup(): config presence gate
   {
-    ruleId: "project-setup-guard",
+    id: "project-setup-guard",
+    backs: { none: "no rule file states that commands need an initialized project" },
     mechanisms: [
       {
         type: "mcp-tool-logic",
         name: "guardProjectSetup()",
         description:
-          "Blocks non-exempt MCP tool commands when the project configuration file (.minsky/config.yaml) is absent; prevents silent failures from unconfigured repositories",
-        configPath: "src/domain/configuration/guard.ts",
+          "Rejects non-exempt MCP and CLI commands when the project configuration is absent. In hosted mode it instead rejects commands that need local git or a workspace",
+        configPath: "packages/domain/src/configuration/guard.ts",
         portability: "portable",
       },
     ],
@@ -688,13 +568,14 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
 
   // validateNoPrExists(): duplicate PR prevention
   {
-    ruleId: "duplicate-pr-prevention",
+    id: "duplicate-pr-prevention",
+    backs: { none: "no rule file states anything about creating a second PR" },
     mechanisms: [
       {
         type: "mcp-tool-logic",
         name: "validateNoPrExists()",
         description:
-          "Checks for an existing open PR on the session branch before creating a new one; blocks duplicate PR creation and surfaces the existing PR URL",
+          "Refuses session_pr_create when the session record already carries a PR, and names the edit command",
         configPath: "src/adapters/shared/commands/session/pr-create-command.ts",
         portability: "portable",
       },
@@ -703,26 +584,20 @@ export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
 
   // command.validate() pipeline
   {
-    ruleId: "command-validation",
+    id: "command-validation",
+    backs: { none: "no rule file states anything about command input validation" },
     mechanisms: [
       {
         type: "mcp-tool-logic",
         name: "command.validate() pipeline",
         description:
-          "Per-command input validation run before handler execution in the shared command registry; validates required fields, enum values, and cross-field constraints for every MCP tool invocation",
+          "Runs a command's optional validate() step before its execute() on the MCP path",
         configPath: "src/adapters/mcp/shared-command-integration.ts",
         portability: "portable",
       },
     ],
   },
 ];
-
-export interface NonEnforcementHook {
-  /** Path as it appears in a settings.json "command" value, e.g. ".claude/hooks/foo.ts". */
-  configPath: string;
-  /** Why this hook is deliberately excluded from ENFORCEMENT_MAPPINGS. */
-  reason: string;
-}
 
 /**
  * Claude Code hooks registered in .claude/settings.json that are deliberately NOT
@@ -893,22 +768,31 @@ export const NON_ENFORCEMENT_CLAUDE_HOOKS: NonEnforcementHook[] = [
   },
 ];
 
-/**
- * Get enforcement mechanisms for a single rule by its ID.
- */
-export function getEnforcement(ruleId: string): EnforcementMapping | undefined {
-  return ENFORCEMENT_MAPPINGS.find((m) => m.ruleId === ruleId);
+export const ENFORCEMENT_MAPPINGS: EnforcementMapping[] = [
+  ...LINT_MAPPINGS,
+  ...PIPELINE_MAPPINGS,
+  ...GUARD_MAPPINGS,
+];
+
+/** One entry by its id. */
+export function getEnforcement(id: string): EnforcementMapping | undefined {
+  return ENFORCEMENT_MAPPINGS.find((m) => m.id === id);
 }
 
-/**
- * Get all rule IDs that have at least one programmatic enforcement mechanism.
- */
+/** Every check that backs the named rule, across all entries. */
+export function getChecksForRule(rule: string): EnforcementMechanism[] {
+  return ENFORCEMENT_MAPPINGS.filter((m) => m.backs.rules?.includes(rule)).flatMap(
+    (m) => m.mechanisms
+  );
+}
+
+/** Names of the rules that at least one check backs. */
 export function getEnforcedRules(): string[] {
-  return ENFORCEMENT_MAPPINGS.map((m) => m.ruleId);
+  return [...new Set(ENFORCEMENT_MAPPINGS.flatMap((m) => m.backs.rules ?? []))];
 }
 
 /**
- * Return the subset of allRuleIds that have NO programmatic enforcement.
+ * Return the subset of allRuleIds that no check backs.
  * These are candidates for adding lint rules or hooks.
  */
 export function getUnenforced(allRuleIds: string[]): string[] {
