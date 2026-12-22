@@ -142,215 +142,62 @@ invocation. This was verified as a live phenomenon, not conjecture: two independ
 files, both provably broken by direct local reproduction, both present in the exact CI
 run whose `build` job nonetheless reported `success`.
 
-### Root cause, pinned: full-suite `bun test` silently truncates with exit 0 when an MCP-server-lifecycle test file is in the file set
+### Root cause, pinned: a test reached the MCP server's own exit
 
-The indirect signal above (an annotated failure coexisting with a `success` conclusion)
-motivated a direct, fresh, at-scale local reproduction of CI's _exact_ invocation —
-`bun run test`, i.e. `bun test --preload ./tests/setup.ts --timeout=15000 ./src
-./tests/adapters ./tests/domain ./tests/scripts ./tests/unit ./tests/mcp
-./tests/dev-tooling ./tests/architecture ./packages/domain ./packages/shared/src` (the
-literal `package.json` `"test"` script, run via `bun run test` exactly as CI's `Test`
-step does — not a narrower `bun test <file>` invocation). Two consecutive runs, same
-machine, same bun `1.2.21`:
+`bun test ./src` used to stop after about a tenth of its files, with exit code 0 and no summary.
+This section blamed Bun for months. The cause was our own code.
 
-```bash
-bun run test > /tmp/full-run.log 2>&1; echo "EXIT_CODE=$?" >> /tmp/full-run.log
-wc -l /tmp/full-run.log        # 659 lines, both runs, byte-identical structure
-grep "Ran .* tests" /tmp/full-run.log   # <no match> — no completion summary, either run
-tail -3 /tmp/full-run.log
-# ...(JSON test-fixture noise from src/mcp/disconnect-tracker.test.ts)...
-# EXIT_CODE=0
-```
+When the MCP server notices that its code is out of date, it waits until no request is open and
+calls `process.exit(0)` 200 ms later. One test in `src/mcp/drift-gate.test.ts` makes a server
+notice this, and it did not replace the exit. So the whole `bun test` process ended a moment after
+that test, normally and with exit code 0, while a later file was running.
 
-Both runs: **no `(fail)` lines, no `X pass / Y fail` summary, no `Ran N tests across M
-files` line — nothing past a burst of JSON fixture output from one early test file —
-yet exit code 0.** `time` on the second run: `2.750s total`. A 147-file, 9-directory
-suite cannot have genuinely executed in 2.75 seconds; this is a truncated run reporting
-false success, not a fast comprehensive one.
+This fits everything the first investigation saw:
 
-**Isolating the trigger.** The JSON noise (`"message":"mcp_disconnect"` /
-`"mcp_process_start"` / `"mcp_reconnect"`, `"serverName":"srv"`) is
-`src/mcp/disconnect-tracker.test.ts`'s own intentional test fixture output (it validates the
-MCP-disconnect-cadence JSONL log shape documented in this repo's `CLAUDE.md`). Run
-**alone**, that file is completely healthy:
+- The last file in the log was not the one at fault. It was the file that happened to be running
+  when the timer fired, often `server.test.ts`.
+- Each `src/mcp` file passed alone, because `drift-gate.test.ts` finishes before the timer fires.
+- A group of files stopped only when it contained `drift-gate.test.ts` and ran long enough after it.
+- No stack showed a caller. A timer starts a new stack and the engine drops the frames of tail
+  calls, so a stack taken inside `process.exit` was empty.
 
-```bash
-bun test --preload ./tests/setup.ts --timeout=15000 src/mcp/disconnect-tracker.test.ts
-# 57 pass, 0 fail, 163 expect() calls
-# Ran 57 tests across 1 file. [545.00ms]
-# exit code 0
-```
+It also explains the green `build` above: the run ended early with exit code 0, and nothing checked
+for the missing summary.
 
-Excluding it from the full-suite run (temporarily moved out of the tree, full `bun run
-test` re-run, then restored) did **not** fix the truncation — it recurred, at the same
-~2.4s / 54-line shape, this time on a **different** MCP-server-lifecycle file
-(`"serverName":"Test Server"`, matching `src/mcp/presence-write-path.test.ts` and
-`src/mcp/server.test.ts`). Both of those, run together in isolation, are also
-completely healthy (39 pass, 0 fail, `Ran 39 tests across 2 files. [1345.00ms]`, exit
-0).
+What found it was a preload that keeps a stack from the moment each timer is created and prints it
+when `process.exit` is called inside that timer. `tests/setup.ts` now does this in every test run.
 
-**Conclusion.** This is not one broken file — it is a **class**: any test file in
-`src/mcp/` that spawns/tracks real MCP server subprocess lifecycle events (real PIDs,
-disconnect/reconnect JSONL fixtures) is healthy in isolation but, when it is part of
-`bun run test`'s full ~147-file / 9-directory invocation, the entire `bun test` process
-silently stops after that file's output — before printing that file's own summary, let
-alone the aggregate one — while still exiting 0. This satisfies the "genuinely
-Bun-internal" bar: the failure is not in this repo's test _logic_ (every implicated file
-passes cleanly alone and in small combinations up to at least 2 files); it is in how
-`bun test` 1.2.21 handles a large multi-directory file set that includes a real-subprocess-
-spawning MCP test file. The exact internal fault (worker-thread crash on child-process
-teardown, an fd/pipe interaction with Bun's own test reporter, or something else
-Bun-side) was not isolated at this stage, but the _trigger class_
-and the _externally observable shape_ (silent truncation, exit 0, no summary) are
-pinned with a twice-independently-reproduced local repro, not just the
-indirect CI-annotation signal above.
+**What prevents it now:**
 
-This fully explains both original observations:
-`src/cockpit/cockpit-credential-integration.test.ts` sorts alphabetically before
-`src/mcp/` (`c` < `m`), so it ran and its failure was captured as a check-run annotation
-before the truncation point; `src/mcp/subagent-dispatch-tracker.test.ts` sorts after
-`src/mcp/disconnect-tracker.test.ts` (`d` < `s`) within the same directory, so on the CI
-run in question it most likely never ran at all — its 6 failures were never reached,
-never annotated, and never affected the exit code.
+- Tests build a server with `createTestServer` (`src/mcp/test-support/create-test-server.ts`), whose
+  exit does nothing. A test about the exit passes its own `exit`. Without that option the server
+  still ends its process, as it does in production.
+- A `process.exit` inside a test process fails the run: exit code 0 becomes 1, and other codes stay
+  as they are. Processes that a test starts are not affected. The message says where the call came
+  from:
 
-**Disposition:** root cause pinned as genuinely Bun-internal
-at the observable-behavior level; deep internal fault isolation narrowed to a minimal repro (reproduce with a minimal 2-file repro — one MCP-lifecycle file +
-enough padding files to cross whatever file-count/worker threshold triggers it — instead
-of the full 147-file suite, then either file an upstream Bun issue or land the
-`bun test`-summary-line CI hardening described below).
+  ```
+  ::error::process.exit(0) was called inside the test process while src/mcp/server.test.ts ran.
+  It ends the run without a summary, so the run fails with exit code 1.
+  Called in a timer created while src/mcp/disconnect-log-segments.test.ts ran:
+      at scheduleExit (src/mcp/server.ts:2715:7)
+      at poll (src/mcp/server.ts:2721:9)
+  The first timer in that chain was a timer created while src/mcp/drift-gate.test.ts ran:
+      ...
+      at <anonymous> (src/mcp/drift-gate.test.ts:370:13)
+  ```
 
-### Minimal 4-file repro, refined trigger condition, CI hardening landed
+  The first line names only the file that was running. The last block leads to the file at fault.
+  If a promise or event callback made the call, the message may not know the caller and says so. An
+  earlier file can then be at fault: run each of them together with the file that was running.
 
-The deep-fault-isolation follow-through had a narrowed goal: shrink the 147+/552-file full-suite repro to something small enough to
-iterate on in seconds instead of minutes, then either isolate the internal Bun fault or
-land the CI-hardening step regardless.
+- The runners fail every run that ends without a complete report, whatever ended it (see
+  [A printed summary is not a result](#a-printed-summary-is-not-a-result)).
 
-**A single MCP-lifecycle file is not sufficient to trigger truncation, even at
-near-full scale.** This refines the "trigger class" framing above. Explicitly tested:
-
-- `./src/mcp` alone (11 files, either as a directory arg or as an explicit
-  shell-glob-expanded file list — both forms reproduce identically, so directory-arg
-  vs. explicit-file-list is NOT the differentiator it initially looked like) —
-  **truncates**.
-- All 152 `src/*.test.ts` files, all other 8 test-script directories (338 more files,
-  552 total), or any combination up to 537 files that excludes `src/mcp` entirely, or
-  includes exactly ONE `src/mcp` file mixed into a large unrelated set — **all healthy**,
-  full `Ran N tests across M files` summaries every time (verified at 90, 490, and 537
-  files).
-- The literal, unmodified `bun run test` (the full `package.json` `"test"` script, all 9
-  directories, ~552 files) — **truncates**, reproduced 2/2, matching the original
-  finding above.
-
-**Minimal repro, bisected down from the 11-file `src/mcp` directory:**
-
-```bash
-bun test --preload ./tests/setup.ts --timeout=15000 \
-  src/mcp/disconnect-tracker.test.ts \
-  src/mcp/drift-gate.test.ts \
-  src/mcp/presence-write-path.test.ts \
-  src/mcp/server.test.ts
-# exit 0, no "Ran N tests across M files" line — truncates mid-fixture-output,
-# same shape as the full-suite run (JSON fixture burst from disconnect-tracker.test.ts
-# cuts off abruptly, no per-file or aggregate summary after it)
-```
-
-Reproduced repeatedly (this exact 4-file set, and the 11-file `src/mcp` superset).
-Bisection notes:
-
-- Any 3 of these 4 files, in any combination tried (`disconnect-tracker` +
-  `presence-write-path` + `server`; `agent-identity-integration` +
-  `client-capabilities` + `command-mapper` + `disconnect-event-sweep` + `server`, i.e.
-  the first 4 files + `server` with `disconnect-tracker` excluded), are healthy.
-  `disconnect-tracker.test.ts` + `server.test.ts` alone (2 files) is healthy (93 tests,
-  proper summary). So the fault needs at least this specific 4-file combination, not
-  just "any 2 real-subprocess files" or "any file count `>= N`" — reinforcing that the
-  earlier "one MCP-lifecycle file in a large file set" framing was too broad;
-  `subagent-dispatch-tracker.test.ts` alone (the file that motivated the investigation) was never
-  actually confirmed as a required OR sufficient trigger — it just happened to sort
-  after `disconnect-tracker.test.ts` in the one real CI run that was directly
-  investigated.
-- Swapping `server.test.ts` for `source-freshness.test.ts` in an equivalent 9-file
-  `src/mcp` subset (`agent-identity-integration` .. `presence-write-path` +
-  `source-freshness`, i.e. skipping `server.test.ts`) is healthy — `server.test.ts`'s
-  presence specifically matters, not just reaching 9 files.
-- No further isolation of the exact internal mechanism was completed so far
-  (see below for what was ruled out and what remains open).
-
-**What this rules out about the mechanism:**
-
-- **Not a native crash / segfault.** `~/Library/Logs/DiagnosticReports/` has no `bun`
-  crash report timestamped during any of the truncating runs (newest entry pre-dates
-  this investigation). Bun's own process is exiting via a normal `exit(0)` path, not
-  being killed by a signal.
-- **Not reporter-specific.** `--reporter=junit --reporter-outfile=...` truncates
-  identically (no output file even gets written), so the fault is upstream of the
-  configurable-reporter layer, in the core test-runner/worker path itself.
-- **Not fixable by an exposed CLI flag.** `bun test --help` (1.2.21) exposes no
-  worker-count / concurrency flag and no verbose/debug flag to probe further from the
-  CLI surface alone; isolating the exact fault would need Bun's own source (worker-pool
-  / child-process-teardown / stdout-pipe handling) or a native debugger, which was out of
-  reach for this investigation.
-- **Consistent with (not proof of) an stdout-pipe race.** Every truncating run stops
-  mid-write, inside a rapid loop of synchronous `console.log` calls from
-  `disconnect-tracker.test.ts`'s own fixture generation (real PIDs, JSONL disconnect
-  events per this repo's `CLAUDE.md` §MCP disconnect cadence) — never at a clean
-  test-file or test-case boundary. That shape (abrupt mid-line-burst stop, not
-  "next file's summary line never appeared") is consistent with a lost/errored `write()`
-  on a shared stdout fd racing against Bun's own internal test-file-transition or
-  worker-teardown logic when multiple files are independently spawning and reaping real
-  child processes concurrently — but this was not confirmed against Bun's source, so it
-  remains a hypothesis, not a pinned mechanism.
-
-**Disposition:** the CI hardening is independent of upstream disposition — see `.github/workflows/ci.yml`'s `Test` step,
-which now fails the step whenever `bun run test`'s own completion summary
-(`Ran N tests across M files`) is absent, or its own `N fail` summary line reports
-`N > 0`, regardless of the process exit code. Filing an upstream Bun issue with the
-4-file minimal repro above is not done yet; the repro is self-contained to this repo's `src/mcp/*.test.ts` files and does
-not require the full checkout to reproduce once those 4 files are extracted, but was not
-independently verified against a minimal _non-Minsky_ Bun reproduction (e.g. synthetic
-files using only `Bun.spawn` without this repo's disconnect-tracker logic) yet.
-
-**Detection alone was not sufficient — the full suite truncates near-deterministically,
-so a fix (not just a gate) was required.** Repeated local runs (3/3) and the first live
-CI run (1/1, see below) of the literal, unmodified `bun run test` ALL truncated — no
-observed passing run of the full ~552-file invocation as originally composed. Landing
-detection-only hardening on top of a near-100%-failure-rate step would have made the
-`build` check permanently red, blocking every future merge to `main` regardless of code
-correctness — an unacceptable regression discovered mid-implementation. `git status`
-being clean was necessary but not sufficient here; the actual fix required avoiding the
-trigger condition, not just detecting it.
-
-**The fix: explicit file enumeration instead of directory-arg scanning, plus per-file
-isolation for `src/mcp`.** Two more findings, on top of the pinned trigger
-class above:
-
-- **`bunfig.toml`'s `pathIgnorePatterns` does not reliably exclude a subdirectory once a
-  CLI arg explicitly targets its parent.** `bun test ./src` still recurses into
-  `src/mcp` even with `"src/mcp/**"` (and several other pattern variants —
-  `"src/mcp/*"`, `"src/mcp"`, `"**/src/mcp/**"` — all tried) listed in
-  `pathIgnorePatterns`. This contradicts the working `src/cockpit/web/**` exclusion,
-  which turned out to hold only because nothing explicitly targets `src/cockpit/web` or
-  `src/cockpit` as a bare directory arg elsewhere in this repo's scripts — passing
-  `src/cockpit` explicitly (as tried during this investigation) also leaked `web/**`
-  through, recursing past the ignore pattern the same way `src/mcp` did. Directory-arg
-  scanning's interaction with `pathIgnorePatterns` should be treated as unreliable
-  in general, not just for this one case.
-- **An EXPLICIT FILE LIST does reliably respect an exclusion**, in every combination
-  tried (verified up to 537 files). This is the mechanism `scripts/run-tests-main.ts`
-  uses instead of bun's own directory/glob exclusion: it walks the same 9
-  target directories itself, in-process, and excludes `src/mcp/**` (plus
-  `src/cockpit/web/**` and `services/**`, mirroring `bunfig.toml`) before handing bun an
-  explicit file list. `package.json`'s `"test"` script now runs this wrapper
-  (`bun scripts/run-tests-main.ts`) instead of `bun test <9 directory args>` directly.
-- **`src/mcp/**.test.ts`truncates even entirely on its own** (all 11 files, nothing
-else) — so simply moving it into its own CI step (mirroring the existing`test:hooks`/`test:components`/`test:eslint-rules`pattern) would not have avoided
-the bug, only relocated it.`scripts/run-tests-mcp-isolated.ts`(`bun run test:mcp-isolated`) instead runs each `src/mcp/\*.test.ts`file in its own
-separate`bun test`process — every single-file combination tried during this
-investigation was healthy — and applies the same completion-summary hardening
-per-file internally (a single-file run always prints singular`"1 file"`, not
-`"1 files"`— the regex needs`files?`, a bug this script's own first run caught).
-`.github/workflows/ci.yml`gained a new`Test (src/mcp, isolated per file)` step
-(`if: ${{ always() }}`, matching the existing sibling steps) that runs it.
+**`src/mcp` still has its own runner.** `scripts/run-tests-mcp-isolated.ts` runs each file in its
+own process. It was the workaround for this problem, and `scripts/run-tests-main.ts` leaves
+`src/mcp` out for the same reason. Neither is needed for a complete run any more: all `src/mcp`
+files also pass in one process. Not handled yet: moving them into the main run.
 
 Run `bun run test:mcp-isolated` to start one process per file, with up to four
 processes running at once by default (fewer on machines with fewer available
@@ -358,33 +205,6 @@ cores). Use `bun run test:mcp-isolated --serial` to reproduce a failure one
 file at a time. Use `bun run test:mcp-isolated --concurrency=2` to set the
 limit explicitly. The runner accepts integers from 1 through 4. Each file
 has its own timeout and must exit successfully with a test summary in every mode.
-
-**This surfaced genuine, previously-hidden test failures.** Once the full suite
-actually ran to completion for probably the first time in a while, several tests outside
-`src/mcp` and outside the already-tracked `cockpit-credential-integration.test.ts`
-failed for real — `createDomainContainer`'s architectural-boundary check,
-`detectAgentHarness`/`hasNativeSubagentSupport` (two divergent copies of this test exist,
-one under `tests/domain/runtime/` and one under `packages/domain/src/runtime/` — likely a
-residual duplicate from an earlier extraction), `generateSubagentPrompt`'s operating-
-envelope checkpoint-cadence assertions, and an `Asks — FakeAskRepository` projectScope
-case. These were never actually passing; the truncation bug just prevented CI from ever
-reporting them. Not handled yet: fixing or triaging these pre-existing test failures is a
-separate, non-trivial body of work from the CI-infrastructure fix.
-
-**Live confirmation on GitHub's hosted `ubuntu-latest` runner (not just local macOS).**
-The acceptance-test demonstration run for the hardening ([run
-28975783280](https://github.com/edobry/minsky/actions/runs/28975783280), job
-[85982472493](https://github.com/edobry/minsky/actions/runs/28975783280/job/85982472493),
-commit `c61c8b035` — a scratch commit carrying one deliberately-failing test, reverted
-immediately after in the next commit, never merged) failed with exactly the
-"no completion summary" branch of the new hardening — `bun run test` truncated silently
-on the hosted runner itself, before ever reaching the deliberately-broken test file. This
-is stronger evidence than originally planned: it confirms the truncation bug is not
-macOS-local-machine-specific, it reproduces on Linux `ubuntu-latest` too, and it shows
-the hardening catching the REAL bug live, not just a synthetic broken-assertion case
-(the `FAIL_COUNT > 0` branch was never exercised in this run because the "no summary"
-branch fired first). Pre-hardening, this exact run would have reported `success` — the
-`bun run test` step's own exit code was 0.
 
 ### Practical takeaway
 
@@ -399,14 +219,6 @@ original incident.
 
 ### Cross-references
 
-- Original investigation: pinned the trigger class and the indirect CI-annotation evidence.
-- Follow-up: minimal 4-file repro, refined trigger condition (multiple specific `src/mcp`
-  files required, not "any one"), CI hardening, and (once detection alone proved
-  insufficient — the full suite truncates near-deterministically) an actual fix via
-  explicit-file-enumeration + per-file `src/mcp` isolation.
-- Not handled yet: fixing or triaging the genuine pre-existing test failures the fix
-  unmasked (`createDomainContainer`, `detectAgentHarness`/`hasNativeSubagentSupport`,
-  `generateSubagentPrompt` operating-envelope checks, `Asks — FakeAskRepository`).
 - The `subagent-dispatch-tracker.test.ts` date-drift fix uses an injected-clock seam.
 - `cockpit-credential-integration.test.ts` is the concrete broken test this same CI run
   failed to catch.
@@ -422,8 +234,6 @@ original incident.
   `docs/architecture/hooks/fast-related-test-gate.md`.
 - `package.json` — the `"test"` script runs `scripts/run-tests-main.ts`; the
   `"test:mcp-isolated"` script runs `scripts/run-tests-mcp-isolated.ts`.
-- `scripts/run-tests-main.ts` / `scripts/run-tests-mcp-isolated.ts` — the
-  explicit-file-enumeration mitigation (see above).
 - `bunfig.toml` — `[test]` defaults (`preload`, `randomize`, `pathIgnorePatterns`) used by
   bare `bun test`; see the note in the file itself on why `src/mcp` is excluded via the
   wrapper scripts rather than `pathIgnorePatterns`

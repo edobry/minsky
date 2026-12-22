@@ -2,31 +2,24 @@
 /**
  * Runs every src/mcp/**.test.ts file in its own separate `bun test` process.
  *
- * Why this exists (mt#2665): `bun test` 1.2.21 silently truncates when
- * several real-MCP-server-subprocess test files under src/mcp run together
- * in the same invocation -- confirmed down to a minimal 4-file combination
- * (disconnect-tracker, drift-gate, presence-write-path, server), and even
- * running ALL 11 files under src/mcp together (with nothing else) truncates.
- * A single file per invocation was, in every case tried during the mt#2665
- * investigation, reliably healthy (proper summary, correct exit code). This
- * script is the mitigation: isolate each file so no unsafe combination of
- * these files ever shares a Bun process. See docs/testing-patterns.md "Root
- * cause, pinned" for the full investigation.
+ * Why this exists (mt#2665): a run of several src/mcp files used to stop early
+ * with exit 0 and no summary. One process per file was the workaround. The cause
+ * was our own MCP server, not Bun: a test in drift-gate.test.ts reached the
+ * server's real `process.exit`. That is fixed (mt#5856), and the same files also
+ * pass in one process. See docs/testing-patterns.md "Root cause, pinned".
  *
  * Applies the same mt#2665 CI-hardening discipline per sub-invocation: a
  * file's run only counts as passing if it exits 0, writes its own complete
  * JUnit report with 0 failures, AND prints a completion summary that agrees
  * with that report. A missing report is treated as a failure regardless of
- * exit code (the exact silent-truncation signature this script exists to
- * route around). See `evaluateReportedRun` in scripts/run-tests-gated.ts for
- * why printed text alone is not enough.
+ * exit code, because a process that stops early leaves none. See
+ * `evaluateReportedRun` in scripts/run-tests-gated.ts for why printed text alone
+ * is not enough.
  *
  * Cross-file substring-collision hardening (mt#3014): `bun test <path>` does
  * NOT treat a positional argument as an exact single-file target. It performs
- * its own default repo-wide file discovery (subject only to bun's HARD-CODED
- * node_modules/.git exclusion -- confirmed empirically that bunfig.toml's
- * `pathIgnorePatterns` has NO effect at all once ANY positional arg is
- * supplied to `bun test`), then matches each discovered candidate file
+ * its own default repo-wide file discovery (without the files that bunfig.toml's
+ * `pathIgnorePatterns` excludes), then matches each discovered candidate file
  * against the given arg via literal SUBSTRING containment (not a
  * path-segment-aware or anchored match -- confirmed via
  * `bun test sub/foo.test.ts` also running an unrelated
