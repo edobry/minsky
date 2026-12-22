@@ -9,8 +9,8 @@
  *   bun scripts/verify-reviewer-restart.ts [--check <name>] [--server <path to server.ts>] [--keep-logs]
  *
  * Four checks:
- *   crash    A Reviewer is killed during six reviews. The next one reviews all six heads,
- *            once each, together.
+ *   crash    A Reviewer is killed during six reviews. Its `claude` runs end with it. The next
+ *            one reviews all six heads, once each, together.
  *   records  Twenty webhook records that are not reviews and three that are: all three are
  *            recovered. The sweeper is off, so only the recovery can find them.
  *   overlap  A second Reviewer starts while the first still runs three reviews. It leaves them
@@ -178,7 +178,7 @@ mkdirSync(binDir);
 const CLAUDE = `#!${process.execPath}
 import { appendFileSync, existsSync } from "node:fs";
 const pr = (await Bun.stdin.text()).match(/FIXTURE-PR-(\\d+)-END/)?.[1];
-appendFileSync(${JSON.stringify(startsFile)}, JSON.stringify({ pr: Number(pr), at: Date.now(), parent: process.ppid }) + "\\n");
+appendFileSync(${JSON.stringify(startsFile)}, JSON.stringify({ pr: Number(pr), at: Date.now(), pid: process.pid }) + "\\n");
 for (let waited = 0; waited < 180_000 && !existsSync(${JSON.stringify(releaseFile)}); waited += 100) await Bun.sleep(100);
 console.log(JSON.stringify({ subtype: "success", is_error: false, usage: { input_tokens: 1, output_tokens: 1 },
   structured_output: { findings: [], spec_verifications: [],
@@ -342,6 +342,17 @@ async function sendWebhook(
 interface ClaudeStart {
   pr: number;
   at: number;
+  pid: number;
+}
+
+function isRunning({ pid }: ClaudeStart): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    // intentional-swallow: no such process is the answer "no"
+    return false;
+  }
 }
 
 const claudeStarts = (): ClaudeStart[] =>
@@ -393,8 +404,15 @@ async function crash(dbUrl: string): Promise<Check> {
   );
   if (!running)
     throw new Error(`the first Reviewer did not start six reviews\n${logTail("crash-1")}`);
+  const runsOfTheFirst = claudeStarts();
   await first.kill();
   const killedAt = Date.now();
+  await until(
+    "the killed Reviewer's claude runs to end",
+    5_000,
+    () => !runsOfTheFirst.some(isRunning)
+  );
+  const leftoverRuns = runsOfTheFirst.filter(isRunning).length;
 
   const second = await startReviewer("crash-2", dbUrl);
   const again = () => claudeStarts().filter((s) => s.at > killedAt);
@@ -410,7 +428,9 @@ async function crash(dbUrl: string): Promise<Check> {
         prs
       ) &&
       spread(restarted) <= TOGETHER_MS &&
-      same(reviewed, prs),
+      same(reviewed, prs) &&
+      leftoverRuns === 0,
+    leftoverRuns,
     restarted: numbers(restarted.map((s) => s.pr)),
     startedWithinMs: restarted.length > 0 ? spread(restarted) : null,
     lastStartAfterKillMs: Math.max(0, ...restarted.map((s) => s.at - killedAt)),

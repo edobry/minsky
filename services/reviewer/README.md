@@ -398,6 +398,8 @@ What differs from API-key mode:
   detection has not yet been observed against a real limit.
 - A run is stopped after 30 minutes. That is a backstop against a hung process, not a measured
   bound; a stopped run posts nothing.
+- A run ends together with the Reviewer, also when the Reviewer is killed. It would otherwise use the
+  plan for a review that nobody receives.
 - Failed runs are not retried on the Claude plan. With per-pull-request routing on, a run that failed because the plan has no usage left is tried on the OpenAI provider (see below).
 
 ### Choosing the reviewer per pull request
