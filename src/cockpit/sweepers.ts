@@ -395,6 +395,11 @@ const SYSTEM_SWEEPER_TIMERS: SweeperTimers = {
 export interface IntervalSweeperOptions {
   /** Clock for measuring how long the current tick has held the overlap guard. */
   guardNowMs?: () => number;
+  /**
+   * Clock for the `lastAttemptAt` stamp, which {@link startSweepMetaWatchdog}
+   * compares with its own clock. Defaults to the system clock (mt#5763).
+   */
+  attemptNowMs?: () => number;
   /** Timer primitives for the cadence and per-tick timeout. Defaults to the global timers. */
   timers?: SweeperTimers;
   /** Human-readable name used in log messages (e.g. "ask advancement"). */
@@ -510,6 +515,7 @@ export interface IntervalSweeperOptions {
  */
 export function createIntervalSweeper(options: IntervalSweeperOptions): () => void {
   const { name, intervalMs, tick, guardNowMs = Date.now, timers = SYSTEM_SWEEPER_TIMERS } = options;
+  const attemptNowMs = options.attemptNowMs ?? Date.now;
   const tickTimeoutMs = options.tickTimeoutMs ?? DEFAULT_TICK_TIMEOUT_MS;
   const domainFailureBackoff = options.domainFailureBackoff ?? null;
 
@@ -596,7 +602,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     // the meta-watchdog distinguish "timer still alive, tick logic stuck" (an
     // existing case per-tick isolation already handles) from "timer itself
     // stopped firing" (the class this task's meta-watchdog adds recovery for).
-    entry.lastAttemptAtMs = Date.now();
+    entry.lastAttemptAtMs = attemptNowMs();
 
     // An overdue interval can run before the timeout callback after an
     // event-loop stall. Only the hard ceiling permits overlapping bodies,
@@ -1061,6 +1067,18 @@ export function registerSelfSchedulingSweep(
 // ---------------------------------------------------------------------------
 
 /**
+ * Optional clock and timers for {@link startSweepMetaWatchdog}, so a test can
+ * place each scan relative to a sweep's ticks instead of depending on how the
+ * event loop orders real timers under load (mt#5763). Production passes neither.
+ */
+export interface SweepMetaWatchdogOptions {
+  /** Clock compared with each sweep's `lastAttemptAt`. Defaults to the system clock. */
+  nowMs?: () => number;
+  /** Timer primitives for the scan chain. Defaults to the global timers. */
+  timers?: Pick<SweeperTimers, "setTimeout" | "clearTimeout">;
+}
+
+/**
  * Start the meta-watchdog: a periodic scan of the sweep-liveness registry
  * that force-restarts any registered sweep whose interval has stopped
  * ATTEMPTING ticks (`lastAttemptAt` stale by more than
@@ -1087,20 +1105,22 @@ export function registerSelfSchedulingSweep(
  * @returns stop function (clears the pending timeout, if any).
  */
 export function startSweepMetaWatchdog(
-  intervalMs: number = DEFAULT_META_WATCHDOG_INTERVAL_MS
+  intervalMs: number = DEFAULT_META_WATCHDOG_INTERVAL_MS,
+  options: SweepMetaWatchdogOptions = {}
 ): () => void {
+  const { nowMs = Date.now, timers = SYSTEM_SWEEPER_TIMERS } = options;
   let stopped = false;
   let handle: ReturnType<typeof setTimeout> | undefined;
 
   const scheduleNext = (): void => {
     if (stopped) return;
-    handle = setTimeout(runCheck, intervalMs);
+    handle = timers.setTimeout(runCheck, intervalMs);
     unrefSweeperTimer(handle);
   };
 
   const runCheck = (): void => {
     if (stopped) return;
-    const now = Date.now();
+    const now = nowMs();
     for (const entry of sweepLivenessRegistry.values()) {
       // mt#2894 R1 BLOCKING #1: never restart a sweep that was cleanly
       // stopped — its entry stays in the registry (see SweepLivenessEntry's
@@ -1148,7 +1168,7 @@ export function startSweepMetaWatchdog(
 
   return () => {
     stopped = true;
-    if (handle) clearTimeout(handle);
+    if (handle !== undefined) timers.clearTimeout(handle);
   };
 }
 
