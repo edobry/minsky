@@ -4,7 +4,7 @@
  *
  * mt#3892 gave guard-health a clean-run signal: `GuardHealthEntry.liveness` reads
  * `recovered` when a guard has decided cleanly since its last failure, joined from
- * fire-log records carrying `guardOutcome: "decided"`. Absence of the marker is
+ * fire-log records carrying `guardOutcome: "decided"` (`readCleanGuardInvocations`). Absence of the marker is
  * deliberately read as NO evidence, so a guard that never sets it can never leave
  * `dormant` once it records a failure.
  *
