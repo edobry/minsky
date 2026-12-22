@@ -1,7 +1,7 @@
 /**
  * Step 4 of /plan-task: act on gate results, plus the key constraints.
  *
- * The pass/fail branches and the three-bucket gap classification.
+ * The pass/fail branches, the three-bucket gap classification, and the key constraints.
  * tests/domain/plan-task-halt-citation.test.ts asserts against the halt-condition list this
  * fragment carries.
  *
@@ -138,7 +138,7 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
 
 **One or more gate criteria fail:**
 
-1. The task remains in PLANNING. Do **not** call \`tasks_status_set\` → READY.
+1. Task remains in PLANNING. Do **not** call \`tasks_status_set\` → READY.
 2. **Classify every blocking gap before filing or reporting.** Identify independent work and
    schedule any external watchers first. Respect an explicit request to defer a step. Each gap is one
    of THREE kinds, and the gap report records which:
