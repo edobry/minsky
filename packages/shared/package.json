@@ -22,6 +22,7 @@
     "./logger": "./src/logger.ts",
     "./exec": "./src/exec.ts",
     "./process-memory": "./src/process-memory.ts",
+    "./process-priority": "./src/process-priority.ts",
     "./timeout": "./src/timeout.ts",
     "./paths": "./src/paths.ts",
     "./native-distribution": "./src/native-distribution.ts",
