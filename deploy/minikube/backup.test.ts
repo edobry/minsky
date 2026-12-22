@@ -10,6 +10,7 @@ import {
   nextStep,
   ownCluster,
   reportOf,
+  backupsOf,
   settle,
   type Backup,
   type Report,
@@ -144,6 +145,16 @@ describe("what the backup does next", () => {
     };
 
     expect(step(full)).toEqual({ kind: "remove", before: "one" });
+  });
+
+  test("removes what has expired when there is no room for the backup that is due", () => {
+    const due = {
+      backups: [backup("zero", 74), backup("one", 50), backup("two", 25)],
+      tests: { zero: passed(73), one: passed(49), two: passed(24) },
+      used: 96 * GIB,
+    };
+
+    expect(step(due)).toEqual({ kind: "remove", before: "one" });
   });
 
   test("removes nothing while only one backup has passed its test", () => {
@@ -460,14 +471,27 @@ describe("another cluster at the same address", () => {
 
     expect(await look()).toEqual({ system: SYSTEM });
     system = "8";
-    expect(look()).rejects.toBe(ended);
+    await expect(look()).rejects.toBe(ended);
   });
 
   test("an unreachable database is not another one", async () => {
     const unreachable = new Error("unreachable");
     const look = ownCluster(SYSTEM, () => Promise.reject(unreachable), end);
 
-    expect(look()).rejects.toBe(unreachable);
+    await expect(look()).rejects.toBe(unreachable);
+  });
+
+  test("a backup made of the other cluster does not count, whenever it was made", () => {
+    // Identifiers are too long for a number: 7722243212422299663 would be read as ...300000.
+    const row = (name: string, system: string) =>
+      `{"backup_name":"${name}","system_identifier":${system},"start_time":"2026-01-10T11:00:00Z",` +
+      `"finish_time":"2026-01-10T11:01:00Z","finish_lsn":1,"compressed_size":2,"uncompressed_size":3}`;
+    const listed = `[${row("base_000000010000000000000002", "7722243212422299663")},
+      ${row("base_000000010000000000000004", "7722243212422299664")}]`;
+
+    expect(backupsOf(listed, "7722243212422299663").map((b) => b.name)).toEqual([
+      "base_000000010000000000000002",
+    ]);
   });
 
   test("takes over no tests or attempts of the one before", () => {

@@ -111,7 +111,8 @@ backup gets the same time to catch up as after a start.
 - If another cluster answers at the same address, such as one made with `initdb` and filled from
   a dump, the backup starts itself again and takes a full backup into that cluster's folder. Until
   it has one, the warning says that there is no full backup.
-- At the disk limit, what has expired is still removed. That needs no connection to the database.
+- At the disk limit, or without room for the next backup, what has expired is still removed. The
+  change stream does not have to run for that, but the database has to answer.
 - A restore test that was running when the backup stopped, for any reason, counts as failed. It
   is repeated six hours later.
 

@@ -116,7 +116,9 @@ export function nextStep(view: View, nowMs = Date.now()): Step {
     // Every attempt can write a whole copy, so hopeless ones must not follow each other.
     const { at, times } = view.tries ?? { at: -Infinity, times: 1 };
     const retry = nowMs - at >= Math.min(LIMITS.retry * 2 ** (times - 1), 8 * HOUR);
-    return { kind: room && retry ? "backup" : "wait" };
+    if (room && retry) return { kind: "backup" };
+    // Without room for the new copy, removing what has expired is what makes some.
+    return expired ?? { kind: "wait" };
   }
   const last = tests[newest.name];
   if (!last?.ok) {
@@ -411,12 +413,13 @@ const walg = (system: string): Env => ({
 /** Keeps `wal-g wal-receive` running. It exits on any error and continues from the slot. */
 async function receive(env: Env, own: () => Promise<Database>): Promise<never> {
   for (;;) {
-    // Looked at before each start, so that another cluster never writes into this folder.
+    // Looked at last before each start, so that another cluster does not write into this folder.
+    const room = await hasRoom();
     const there = await own().then(
       () => true,
       () => false
     );
-    if (there && (await hasRoom())) {
+    if (room && there) {
       const child = Bun.spawn(["wal-g", "wal-receive"], {
         env,
         stdin: "ignore",
@@ -439,11 +442,19 @@ async function receive(env: Env, own: () => Promise<Database>): Promise<never> {
 }
 
 type Listed = Record<"backup_name" | "start_time" | "finish_time", string> &
-  Record<"finish_lsn" | "compressed_size" | "uncompressed_size", number>;
+  Record<"finish_lsn" | "compressed_size" | "uncompressed_size", number> & {
+    system_identifier?: string;
+  };
 
-async function list(env: Env): Promise<Backup[]> {
-  const rows = JSON.parse(await exec(["wal-g", "backup-list", "--detail", "--json"], MINUTE, env));
+/**
+ * The backups in `wal-g backup-list --detail --json` that are of this cluster, oldest first.
+ * One made of another cluster, in the moment before the process noticed it, never counts.
+ */
+export function backupsOf(listed: string, system: string): Backup[] {
+  // Identifiers are too long for a number, so they are read as text.
+  const rows = JSON.parse(listed.replace(/("system_identifier":\s*)(\d+)/g, '$1"$2"')) as Listed[];
   return rows
+    .filter((row) => (row.system_identifier ?? system) === system)
     .map((row: Listed) => ({
       name: row.backup_name,
       // base_ and then the name of a change file, which starts with the timeline.
@@ -456,6 +467,9 @@ async function list(env: Env): Promise<Backup[]> {
     }))
     .sort((a: Backup, b: Backup) => a.start - b.start);
 }
+
+const list = async (env: Env, system: string) =>
+  backupsOf(await exec(["wal-g", "backup-list", "--detail", "--json"], MINUTE, env), system);
 
 async function hasGap(env: Env, name: string) {
   const checked = ["wal-g", "wal-verify", "integrity", "--json", "--backup-name", name];
@@ -573,7 +587,7 @@ async function cycle(system: string, env: Env, own: () => Promise<Database>): Pr
         say(`Clearing what an interrupted upload left: ${name}`);
         await rm(`${home}/${name}`, { recursive: true, force: true });
       }
-      const backups = await list(env);
+      const backups = await list(env, system);
       const newest = backups.at(-1);
       const near = slot?.active && slot.kept !== null && database.end - slot.kept < 4 * SEGMENT;
       const gap = newest && near ? await hasGap(env, newest.name) : undefined;
@@ -592,6 +606,8 @@ async function cycle(system: string, env: Env, own: () => Promise<Database>): Pr
       }
       say(`Next: ${Object.values(step).join(" ")}`);
       const began = performance.now();
+      // Both act on whichever cluster answers now, so look again right before them.
+      if (step.kind === "slot") await own();
       if (step.kind === "slot") await sql(`SELECT pg_drop_replication_slot('${SLOT}')`);
       if (step.kind === "remove")
         await exec(["wal-g", "delete", "before", step.before, "--confirm"], HOUR, env);
@@ -599,6 +615,7 @@ async function cycle(system: string, env: Env, own: () => Promise<Database>): Pr
         // Saved first, so that a backup that takes this container down is not repeated at once.
         report.tries = { at: Date.now(), times: (tries?.times ?? 0) + 1 };
         await save(REPORT, report);
+        await own();
         await exec(["wal-g", "backup-push"], 2 * HOUR, env, async () => {
           await own().catch(() => undefined);
           return hasRoom();
@@ -664,7 +681,7 @@ async function restore(moment?: string) {
     throw Error(`Set BACKUP_SYSTEM to one of ${systems.join(", ")}`);
   const env = walg(system);
   const until = moment === undefined ? undefined : new Date(moment);
-  const backup = backupFor(await list(env), until?.getTime());
+  const backup = backupFor(await list(env, system), until?.getTime());
   if (!backup) throw Error("No backup had finished by then");
   say(`Restoring ${backup.name}, started ${clock(backup.start)}`);
   const end = await recover(env, backup.name, "/restore/pgdata", { until });
