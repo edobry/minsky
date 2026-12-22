@@ -33,6 +33,15 @@ function row(
   };
 }
 
+/** `original` with every read of a field reported: what a pass over the rows does. */
+function counted(original: QuotaObservation, onRead: () => void): QuotaObservation {
+  const fields = Object.entries(original).map(([key, value]) => [
+    key,
+    { enumerable: true, get: () => (onRead(), value) },
+  ]);
+  return Object.defineProperties({}, Object.fromEntries(fields)) as QuotaObservation;
+}
+
 function group(
   rows: QuotaObservation[],
   options: { basis?: "receipt" | "observed"; cutoff?: number } = {}
@@ -277,14 +286,35 @@ describe("burst calibration", () => {
       }
   });
 
-  test("a large single-series trace stays bounded in output and fast", () => {
-    const rows = Array.from({ length: 200_000 }, (_, i) =>
-      row(i * 5, 20 + (i % 50), { resetAt: (1_000_000 + Math.floor(i / 500)) * minute })
-    );
-    const started = performance.now();
-    const report = evaluateBursts(rows, 10_000_000 * minute);
-    expect(performance.now() - started).toBeLessThan(10_000);
-    expect(JSON.stringify(report).length).toBeLessThan(40_000);
+  test("a large single-series trace stays bounded in output and linear in work", () => {
+    // Work is counted, never timed (mt#6012): a clock measures the machine as well.
+    const evaluate = (count: number) => {
+      let reads = 0;
+      const rows = Array.from({ length: count }, (_, i) =>
+        counted(
+          row(i * 5, 20 + (i % 50), { resetAt: (1_000_000 + Math.floor(i / 500)) * minute }),
+          () => reads++
+        )
+      );
+      const cutoff = 10_000_000 * minute;
+      const bytes = JSON.stringify(evaluateBursts(rows, cutoff)).length;
+      const readsPerRow = reads / count;
+      const mostBaselines = receiptCandidates(rows, cutoff, "receipt", "break")
+        .flatMap((replay) => replay.candidates)
+        .reduce((most, c) => Math.max(most, c.to - c.from), 0);
+      return { bytes, readsPerRow, mostBaselines };
+    };
+
+    const small = evaluate(2_000);
+    const large = evaluate(16_000);
+
+    // Eight times the rows: sorting adds a little per row, a scan of the rows per row eightfold.
+    expect(large.readsPerRow).toBeLessThan(small.readsPerRow * 1.5);
+    // Each reading is compared with at most the 120 s before it, 24 readings at this cadence.
+    expect(large.mostBaselines).toBeLessThanOrEqual(24);
+    // Counts gain digits with the input; the report gains no entries.
+    expect(large.bytes - small.bytes).toBeLessThan(200);
+    expect(large.bytes).toBeLessThan(40_000);
   });
 
   test("order of input rows does not change the report", () => {

@@ -900,6 +900,12 @@ export interface SelfSchedulingSweepOptions {
    * abandoning or interrupting the stuck work — rather than awaiting it.
    */
   restart: () => void;
+  /**
+   * Clock for every stamp this registration records, which
+   * {@link startSweepMetaWatchdog} compares with its own clock. Defaults to the
+   * system clock (mt#5826).
+   */
+  watchdogNowMs?: () => number;
 }
 
 /** Returned by {@link registerSelfSchedulingSweep}. */
@@ -952,7 +958,7 @@ export interface SelfSchedulingSweepHandle {
 export function registerSelfSchedulingSweep(
   options: SelfSchedulingSweepOptions
 ): SelfSchedulingSweepHandle {
-  const { name, progressBudgetMs, restart } = options;
+  const { name, progressBudgetMs, restart, watchdogNowMs = Date.now } = options;
 
   // Same duplicate-registration guard as createIntervalSweeper, and for the
   // same reason: a second ACTIVE entry under one name would overwrite the
@@ -991,7 +997,7 @@ export function registerSelfSchedulingSweep(
     // scheduling-only and deliberately does not satisfy the obligation.
     declaresDomainOutcome: true,
     selfScheduled: true,
-    registeredAtMs: Date.now(),
+    registeredAtMs: watchdogNowMs(),
     stopped: false,
     restart: (reason: SweepRestartReason): void => {
       if (stopped) return;
@@ -1004,7 +1010,7 @@ export function registerSelfSchedulingSweep(
       // a watchdog scanning faster than the budget — the participant would be
       // restarted again on the very next scan, and every scan after it, before
       // its first post-restart progress call had a chance to land.
-      entry.lastAttemptAtMs = Date.now();
+      entry.lastAttemptAtMs = watchdogNowMs();
       restart();
     },
     // Nothing to clear: the participant owns its own scheduling primitive, so
@@ -1017,14 +1023,14 @@ export function registerSelfSchedulingSweep(
 
   const noteProgress = (): void => {
     if (stopped) return;
-    entry.lastAttemptAtMs = Date.now();
+    entry.lastAttemptAtMs = watchdogNowMs();
   };
 
   return {
     noteProgress,
     noteSuccess(): void {
       if (stopped) return;
-      const now = Date.now();
+      const now = watchdogNowMs();
       entry.lastAttemptAtMs = now;
       entry.lastSuccessAtMs = now;
       entry.consecutiveFailures = 0;
@@ -1038,7 +1044,7 @@ export function registerSelfSchedulingSweep(
     },
     noteFailure(error?: unknown): void {
       if (stopped) return;
-      const now = Date.now();
+      const now = watchdogNowMs();
       // A failure is still PROGRESS: the loop ran, failed, and will cycle
       // again. Conflating the two would make an erroring-but-alive loop
       // indistinguishable from a wedged one, which is the distinction the
