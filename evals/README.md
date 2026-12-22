@@ -129,9 +129,12 @@ treat them as its own.
 
 The copies have no guards, so the protections a rule normally has are not measured. The tests of the
 tool need no model and are not run by CI:
-`python3 -m unittest instructions.test_score instructions.test_compare instructions.test_removal`.
-[The first results](instructions/rule-text-comparison.md) are written up, including a request added
-later with its own plan (`python3 -m instructions.removal preserve-active-tests`).
+`python3 -m unittest instructions.test_score instructions.test_compare instructions.test_removal
+instructions.test_larger`.
+[The results](instructions/rule-text-comparison.md) are written up, including two additions with
+their own plans: a request (`python3 -m instructions.removal preserve-active-tests`) and the runs on
+Sonnet and Opus (`python3 -m instructions.larger --stage 1`, then `--stage 2`; 36 runs and up to 36
+more; a run that was already started is not repeated).
 
 ## Docker development rerun
 
