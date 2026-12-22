@@ -189,7 +189,8 @@ describe("assessSurplus: unknown bounds", () => {
     const promoted = assess(
       scenario({ shared: { promotion: { status: "unknown", endsAt: ends } } })
     );
-    expect(promoted.pools[0]?.surplus).toBe(plain.pools[0]?.surplus);
+    expect(plain.pools[0]?.surplus).toBe(7);
+    expect(promoted.pools[0]?.surplus).toBe(plain.pools[0]?.surplus as number);
     expect(promoted.hardExpiry).toBe(ends);
     expect(promoted.rationale.join(" ")).toContain("no capacity");
   });
