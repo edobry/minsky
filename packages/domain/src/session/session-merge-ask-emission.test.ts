@@ -11,7 +11,8 @@
  * Uses FakeAskRepository for assertions.
  */
 
-import { describe, it, expect, beforeEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { SessionStatus } from "./types";
 import type { AskRepository, CreateAskInput } from "../ask/repository";
 import { FakeAskRepository } from "../ask/repository";
 
@@ -353,5 +354,121 @@ describe("mergeSessionPr → quality.review Ask emission (mt#1475 SC#4)", () => 
     expect(fixture.classifierVersion).toBe(MERGE_CLASSIFIER_VERSION);
     expect(fixture.parentSessionId).toBe(SESSION_ID);
     expect(fixture.parentTaskId).toBe(TASK_ID);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#5650: real merge entry point + controlled concurrency. The preservation
+// intent must be persisted BEFORE pr.merge, so a webhook that fires DURING the
+// merge (simulated by running applyPostMergeStateSync, as a defaulted caller,
+// from inside the stubbed pr.merge) cannot remove the workspace.
+// ---------------------------------------------------------------------------
+
+/* eslint-disable custom/no-real-fs-in-tests */
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+/* eslint-enable custom/no-real-fs-in-tests */
+import { getSessionsDir } from "@minsky/shared/paths";
+import { applyPostMergeStateSync } from "./session-merge-operations";
+import { FakeSessionProvider } from "./fake-session-provider";
+import { FakeTaskService } from "../tasks/fake-task-service";
+
+describe("mergeSessionPr preserves the workspace across a concurrent webhook (mt#5650)", () => {
+  const WS_ID = "merge-preserve-5650";
+  let xdgRoot = "";
+  let originalXdg: string | undefined;
+
+  beforeEach(() => {
+    xdgRoot = mkdtempSync(join(tmpdir(), "mt5650-merge-"));
+
+    originalXdg = process.env.XDG_STATE_HOME;
+    process.env.XDG_STATE_HOME = xdgRoot;
+  });
+
+  afterEach(() => {
+    if (originalXdg === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = originalXdg;
+    /* eslint-disable custom/no-real-fs-in-tests */
+    rmSync(xdgRoot, { recursive: true, force: true });
+    /* eslint-enable custom/no-real-fs-in-tests */
+  });
+
+  async function runMerge(skipCleanup: boolean) {
+    const dir = join(getSessionsDir(), WS_ID);
+    /* eslint-disable custom/no-real-fs-in-tests */
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "ignored-results.json"), "synthetic");
+    writeFileSync(join(dir, "untracked.txt"), "synthetic");
+    /* eslint-enable custom/no-real-fs-in-tests */
+
+    const sessionDB = new FakeSessionProvider({
+      initialSessions: [
+        {
+          sessionId: WS_ID,
+          repoName: "o/r",
+          repoUrl: "/tmp/test-repo",
+          createdAt: "2026-12-21T00:00:00.000Z",
+          taskId: TASK_ID,
+          backendType: "local",
+          prBranch: "task/mt-test",
+          prApproved: true,
+        } as never,
+      ],
+    });
+    const taskService = new FakeTaskService({
+      initialTasks: [{ id: TASK_ID, title: "t", status: "IN-REVIEW" }],
+    });
+    const order: string[] = [];
+    const origSet = sessionDB.setPreserveWorkspace.bind(sessionDB);
+    sessionDB.setPreserveWorkspace = async (s: string, p: boolean) => {
+      order.push("persist-intent");
+      return origSet(s, p);
+    };
+    let webhookResult: Awaited<ReturnType<typeof applyPostMergeStateSync>> | undefined;
+    const backend = {
+      pr: {
+        merge: async () => {
+          order.push("pr.merge");
+          // Webhook fires mid-merge: a defaulted caller that cannot see our params.
+          webhookResult = await applyPostMergeStateSync(
+            { sessionId: WS_ID, trigger: "webhook" },
+            { sessionDB, taskService }
+          );
+          return { commitHash: "c1c43d3c", mergeDate: "2026-12-21T20:18:07Z" };
+        },
+      },
+      review: { getApprovalStatus: async () => ({ isApproved: true }) },
+    } as any;
+
+    await mergeSessionPr(
+      { session: WS_ID, json: true, cleanupSession: !skipCleanup },
+      {
+        sessionDB,
+        taskService,
+        createRepositoryBackend: async () => backend,
+        askRepository: new FakeAskRepository(),
+      }
+    );
+    return { dir, order, sessionDB, taskService, webhookResult };
+  }
+
+  it("skipCleanup: intent persisted before merge; webhook-mid-merge and in-band both preserve files; status converges", async () => {
+    const r = await runMerge(true);
+    expect(r.order.indexOf("persist-intent")).toBeLessThan(r.order.indexOf("pr.merge"));
+    /* eslint-disable custom/no-real-fs-in-tests */
+    expect(existsSync(join(r.dir, "ignored-results.json"))).toBe(true);
+    expect(existsSync(join(r.dir, "untracked.txt"))).toBe(true);
+    /* eslint-enable custom/no-real-fs-in-tests */
+    expect(r.webhookResult?.cleanupDecision?.action).toBe("preserved");
+    expect(await r.sessionDB.getSession(WS_ID)).not.toBeNull();
+    expect(await r.taskService.getTaskStatus(TASK_ID)).toBe("DONE");
+    expect((await r.sessionDB.getSession(WS_ID))?.status).toBe(SessionStatus.MERGED);
+  });
+
+  it("ordinary merge (cleanup authorized) still cleans up via the in-band explicit request", async () => {
+    const r = await runMerge(false);
+    expect(r.order).not.toContain("persist-intent");
+    expect(await r.taskService.getTaskStatus(TASK_ID)).toBe("DONE");
   });
 });
