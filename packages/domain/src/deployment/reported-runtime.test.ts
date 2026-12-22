@@ -1,6 +1,11 @@
 /** Tests for reading a service's self-reported runtime facts off a health body (mt#5483). */
 import { describe, expect, test } from "bun:test";
-import { NOTHING_REPORTED, readReportedRuntime, readReportedSchema } from "./reported-runtime";
+import {
+  NOTHING_REPORTED,
+  readReportedRestartWait,
+  readReportedRuntime,
+  readReportedSchema,
+} from "./reported-runtime";
 
 describe("readReportedRuntime", () => {
   test("reads commit, startedAt, schema and pid", () => {
@@ -17,6 +22,7 @@ describe("readReportedRuntime", () => {
       startedAt: "2026-12-19T22:55:47.398Z",
       schema: { state: "current" },
       pid: 4242,
+      restartWait: null,
     });
   });
 
@@ -75,5 +81,23 @@ describe("readReportedSchema", () => {
     });
     expect(readReportedSchema({ state: "migrating" })).toBeNull();
     expect(readReportedSchema(undefined)).toBeNull();
+  });
+});
+
+describe("readReportedRestartWait", () => {
+  test("reads both kinds of wait, and nothing it cannot use", () => {
+    const request = { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: null };
+    const work = { waitsFor: "running-work", waitedSeconds: 3, maxWaitSeconds: 2080 };
+    expect(readReportedRestartWait(request)).toEqual(request);
+    expect(readReportedRestartWait(work)).toEqual(work);
+    for (const bad of [
+      undefined,
+      "request",
+      { waitsFor: "request", secondsSinceCheck: 1 },
+      { waitsFor: "running-work", waitedSeconds: 3 },
+      { waitsFor: "running-work", waitedSeconds: -1, maxWaitSeconds: 2080 },
+    ]) {
+      expect(readReportedRestartWait(bad)).toBeNull();
+    }
   });
 });

@@ -146,6 +146,16 @@ describe("buildOpsDaemonHealthBody", () => {
     // The tray and the deployment check identify the daemon from this body.
     expect(isOpsDaemonHealthBody(body)).toBe(true);
   });
+
+  test("carries what is holding a restart, only while something is", () => {
+    const wait = { waitsFor: "running-work", waitedSeconds: 3, maxWaitSeconds: 2705 } as const;
+    const identity = { commit: HEAD, pid: 4242, processStartedAtMs: START_MS };
+
+    expect(buildOpsDaemonHealthBody([], identity, true, START_MS, wait).restartWait).toEqual(wait);
+    expect(buildOpsDaemonHealthBody([], identity, true, START_MS)).not.toHaveProperty(
+      "restartWait"
+    );
+  });
 });
 
 describe("the ops daemon", () => {
