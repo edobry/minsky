@@ -496,8 +496,9 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         type: "claude-code-hook",
         name: "PreToolUse[session_commit|session_pr_create|session_pr_edit|session_*_file]: dispatch-intent-write-gate.ts",
         description:
-          "Denies session-mutating/PR-mutating tool calls for a session under a declared read-only dispatch intent, regardless of which agent_id makes the call (mt#2865).",
-        enforces: "refuses writes from a subagent declared read-only",
+          "Denies a subagent's session_commit, session_edit_file, session_write_file, session_search_replace, session_pr_create and session_pr_edit calls on a session under a declared read-only dispatch intent, whichever agent_id makes them (mt#2865).",
+        enforces:
+          "refuses commit, file-edit and PR calls (six tools) from a subagent declared read-only",
         configPath: ".claude/hooks/dispatch-intent-write-gate.ts",
         portability: "harness-trapped",
       },

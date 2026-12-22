@@ -30,5 +30,5 @@ for hours in mt#3602's originating incident. Reserve `memory_update` for non-con
 
 `.claude/hooks/memory-search.ts` is a `UserPromptSubmit` hook that auto-injects top-K `mcp__minsky__memory_search` results for non-trivial prompts (length ≥ 50 chars, not a single-word affirmative — `MIN_PROMPT_LENGTH` in `memory-search.ts`). It restores preamble-parity for Claude Code only; other harnesses don't have it, so the memory system isn't yet fully harness-agnostic at the read layer.
 
-- **The hook stays (mt#1588):** searching memory on every tool call proved too slow and a different signal from per-prompt search. Server-side delivery is behind default-off flags: a static bundle (mt#1625) and per-tool-call enrichment (mt#4670 would extend it).
+- **The hook stays (mt#1588):** searching memory on every tool call proved too slow and a different signal from per-prompt search. Server-side delivery is behind default-off flags: a static memory bundle sent when the MCP connection opens, and per-tool-call enrichment (mt#4670 would extend it).
 - **Budget:** escalate if the Claude Code hook fires 3+ times in 24h without the underlying user-quality issue being investigated.

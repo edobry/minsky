@@ -1449,8 +1449,8 @@ One marked terminal section (rule + heading) may close a report, restating — n
 body's own actionable content: never a Tier-0 decision (always `asks_create`). Absent, not empty,
 when nothing is actionable; marked position is not burial (§Anti-patterns).
 
-Interim — `mt#4439` builds the real primitive; 2+ buried-actionables reports in 14 days → record
-on `mt#4439`. `mem#664`'s six prior fixes are engaged, not dismissed:
+Interim — the real primitive is undecided (`mt#5862`); 2+ buried-actionables reports in 14 days →
+record on `mt#5862`. `mem#664`'s six prior fixes are engaged, not dismissed:
 `docs/rules-rationale/communication-contract.md §The terminal actionables block`.
 
 ## Altitude register (RFC Phase 2)
@@ -1983,7 +1983,7 @@ for hours in mt#3602's originating incident. Reserve `memory_update` for non-con
 
 `.claude/hooks/memory-search.ts` is a `UserPromptSubmit` hook that auto-injects top-K `mcp__minsky__memory_search` results for non-trivial prompts (length ≥ 50 chars, not a single-word affirmative — `MIN_PROMPT_LENGTH` in `memory-search.ts`). It restores preamble-parity for Claude Code only; other harnesses don't have it, so the memory system isn't yet fully harness-agnostic at the read layer.
 
-- **The hook stays (mt#1588):** searching memory on every tool call proved too slow and a different signal from per-prompt search. Server-side delivery is behind default-off flags: a static bundle (mt#1625) and per-tool-call enrichment (mt#4670 would extend it).
+- **The hook stays (mt#1588):** searching memory on every tool call proved too slow and a different signal from per-prompt search. Server-side delivery is behind default-off flags: a static memory bundle sent when the MCP connection opens, and per-tool-call enrichment (mt#4670 would extend it).
 - **Budget:** escalate if the Claude Code hook fires 3+ times in 24h without the underlying user-quality issue being investigated.
 
 # Principal Context
@@ -2145,9 +2145,9 @@ dispatched from inside an active implementation session, use a fresh minimal-con
 `Explore` or `general-purpose` (per the Types table above) — NOT a fork. If a fork genuinely is the
 right shape, declare `intent: "read-only"` on `session_generate_prompt`/`tasks_dispatch` before
 dispatching it: the resulting dispatch-intent declaration is enforced structurally by
-`dispatch-intent-write-gate.ts`, which denies any subagent working in the declared session six
-tools: `session_commit`, the three session file edits, PR create and PR edit. Shell commands,
-`session_exec` and task or memory changes are not stopped, and it cannot stop a fork from THINKING like an implementer (a harness
+`dispatch-intent-write-gate.ts`, which denies a subagent in the declared session the commit, three
+file-edit and PR create/edit tools, not shell, `session_exec`, task or memory changes (other file
+tools: mt#5863). Nor can the gate stop a fork from THINKING like an implementer (a harness
 context-scoping capability outside Minsky's control, per mt#2512/mt#2521).
 
 **Undeclared nested fork dispatch is itself blocked (mt#3045).** The write-gate above is opt-in — it only fires once a declaration exists; a nested fork dispatched via the raw Agent tool with no declaration bypasses it entirely (mem#665, R2, 2026-07-21). `.claude/hooks/block-nested-fork-dispatch.ts` closes that gap: a PreToolUse guard on the Agent tool denies a NESTED `fork` dispatch (the calling agent's `agent_id` is itself set) unless a live dispatch-intent declaration already covers the calling subagent's session, or `MINSKY_ALLOW_NESTED_FORK=1` is set (registered, not free-text — `packages/domain/src/configuration/sources/environment.ts` `HOOK_ONLY_ENV_VARS`). A top-level fork dispatch from the main agent is unaffected. Full incident: `docs/rules-rationale/subagent-routing.md §Undeclared nested fork dispatch`.

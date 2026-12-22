@@ -110,8 +110,8 @@ One marked terminal section (rule + heading) may close a report, restating — n
 body's own actionable content: never a Tier-0 decision (always `asks_create`). Absent, not empty,
 when nothing is actionable; marked position is not burial (§Anti-patterns).
 
-Interim — `mt#4439` builds the real primitive; 2+ buried-actionables reports in 14 days → record
-on `mt#4439`. `mem#664`'s six prior fixes are engaged, not dismissed:
+Interim — the real primitive is undecided (`mt#5862`); 2+ buried-actionables reports in 14 days →
+record on `mt#5862`. `mem#664`'s six prior fixes are engaged, not dismissed:
 `docs/rules-rationale/communication-contract.md §The terminal actionables block`.
 
 ## Altitude register (RFC Phase 2)
