@@ -3,14 +3,12 @@ name: testing-guide
 description: >-
   Testing guidance: what to test, where to put tests, how to mock; debugging
   failing tests (bun:test, timeouts, mocks); fixing or removing skipped, todo and
-  placeholder tests. Use when writing tests, when tests fail or are skipped, or
-  when cleaning up the test suite.
+  placeholder tests. Use when writing tests, deciding testing strategy, or asking how to
+  test something, when tests fail or are skipped, or when cleaning up the suite.
 user-invocable: true
 ---
 
 # Testing Guide
-
-Entry point for all testing decisions. Routes to the right approach based on what you're testing.
 
 ## Arguments
 
@@ -23,7 +21,7 @@ Optional: what you need to test (e.g., `/testing-guide how to test a new domain 
 | Where should I put this test? | Co-locate: `packages/domain/src/<module>.test.ts`, `src/adapters/shared/commands/<area>/<command>.test.ts` |
 | What should I test? | Domain logic, error handling, integration points — NOT framework internals, CLI output, filesystem |
 | Should this need a mock at all? | Not by default. If observing the behavior requires patching a collaborator the code reaches itself (`spyOn` on a module/object import), that's design feedback — extract the decision into a function that returns the observable and inject the collaborator instead. See `testing-standards` §Testable Design before reaching for a mock. |
-| How do I mock? | Pass a fake in as a dependency; module mocks are rejected by lint. See `bun-test-patterns`; existing helpers are in `test-infrastructure`. |
+| How do I mock? | Pass a fake in as a dependency; module mocks are rejected by lint (not checked in `.tsx`). See `bun-test-patterns`; existing helpers are in `test-infrastructure`. |
 | Tests failing? | §Debugging failing tests, below |
 | Fixing a bug? | Use `/test-driven-bugfix` skill |
 | Skipped tests? | §Skipped and placeholder tests, below |
@@ -60,21 +58,15 @@ Complex integration tests go in `tests/` directories when co-location doesn't fi
 - Filesystem operations directly (use mocks)
 - Third-party library internals
 
-## How to mock
-
-Pass a fake in as a dependency. `mock.module()` and `mockModule()` are rejected by lint. The `bun-test-patterns` rule has the example and the other bans; `test-infrastructure` lists the helpers that exist.
-
 ## Requirements
 
-1. **Test commands through handlers** — Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers. Test MCP tools through the methods behind them.
+1. **Test commands through handlers** — Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers. The same holds for MCP tools: test the methods behind them by default.
 2. **Inject fakes** — pass them in as dependencies, per `bun-test-patterns`; reuse the helpers in `test-infrastructure`
 3. **Zero placeholder tests** — no `expect(true).toBe(true)`, no `.skip()`, no commented-out tests
 4. **Run tests after every change** — batch verify with lint, type-check, test
 5. **Follow Arrange-Act-Assert** pattern
 
 ## Debugging failing tests
-
-Fix failures category by category; do not jump between unrelated problems.
 
 ### 1. Categorize every failure before fixing any
 
@@ -86,13 +78,14 @@ Fix failures category by category; do not jump between unrelated problems.
 | **Property Naming** | `_status` vs `status`, `_session` vs `session` property mismatches |
 | **Data Structure** | Mock data not matching test expectations, object spread conflicts |
 
-Fix one category completely before moving to the next, in this order: timeouts, variable naming, mocks, data.
+Fix one category completely before moving to the next, in this order: timeouts, variable and property naming, mocks, data.
 
 ### 2. Isolate
 
 - Run the failing file: `bun test --preload ./tests/setup.ts --timeout=15000 <file>`
+- Component test: `bun run test:components <part of path>`
 - Focus one case with `test.only()` and `bun test --only`, or with `-t <name>`
-- Verify a fix in isolation before running the full suite
+- Review cleanup procedures in `afterEach`
 
 ### 3. Variable naming traps
 
@@ -126,7 +119,7 @@ Report progress in numbers, per category and overall ("42/45 passing"), and exec
 
 ## Skipped and placeholder tests
 
-Zero tolerance: every test must pass or be deleted. A skipped test is a broken test we're ignoring. It provides zero value and false confidence.
+Zero tolerance: every test must pass. Fix it, or delete it if what it tests is gone; never delete it because it fails. Never skip or delete tests to get green. A skipped test is a broken test we're ignoring. It provides zero value and false confidence.
 
 ### 1. Identify skipped tests
 
@@ -150,9 +143,9 @@ For each, determine why it was skipped.
 | Obsolete code | Delete the test AND the dead code it tests |
 | "Too complex" (someone gave up) | Break down into manageable steps and fix. Complexity is never a valid reason to skip. |
 
-**Never claim a test is "too complex to fix."** Identify the specific dependency or setup that is difficult, mock one dependency at a time, and run after each change. Command registry issues: mock the command registry. Complex dependencies: dependency injection. Integration complexity: isolated unit tests. Setup complexity: proper fixtures and helpers.
+**Never claim a test is "too complex to fix."** Identify the specific dependency or setup that is difficult, mock one dependency at a time, and run after each change. Command registry issues: mock the command registry. Setup complexity: proper fixtures and helpers.
 
-**Delete is better than skip.** Every test must pass or the code it tests must not exist. No middle ground. If a test is truly obsolete, remove it entirely.
+**Delete is better than skip.** Every test must pass or the code it tests must not exist. No middle ground. Deleting a whole test file needs approval: `testing-boundaries` §7.
 
 ### 4. Verify
 
@@ -160,22 +153,4 @@ For each, determine why it was skipped.
 - Run the full suite to check for regressions (§Debugging failing tests, step 5)
 - Confirm zero skipped tests remain
 
-## Checklist
-
-- [ ] Testing domain logic, not interfaces
-- [ ] Fakes passed in as dependencies, no module mocks
-- [ ] Arrange-Act-Assert pattern
-- [ ] Proper test isolation (no shared mutable state)
-- [ ] No direct filesystem operations (using fakes)
-- [ ] No placeholder or skipped tests
-- [ ] Clear test descriptions
-- [ ] Test file in correct architectural layer
-
-## Related rules and skills
-
-- `testing-standards` — test structure, organization, testable design, CLI output testing
-- `test-infrastructure` — centralized test utilities (`src/utils/test-utils/`)
-- `testing-boundaries` — what to test and what NOT to test
-- `bun-test-patterns` — mocking recipes and framework patterns
-- `test-expectations` — managing assertions
-- `/test-driven-bugfix` — TDD bug fix methodology
+See also `testing-boundaries`, `test-expectations`.

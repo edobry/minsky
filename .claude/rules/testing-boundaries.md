@@ -23,7 +23,7 @@ paths: ['**/*.test.ts', '**/*.test.tsx', 'tests/**']
 
 3. **Command Tests**
    * Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers.
-   * Never test MCP interfaces directly; test the methods behind them
+   * The same holds for MCP tools: test the methods behind them by default.
    * Do not test option parsing, terminal output formatting or styling, interactive prompts, or MCP tool interaction patterns
 
 4. **Split log output into support vs. diagnostic — test only the support half, and never as text**
@@ -64,6 +64,7 @@ paths: ['**/*.test.ts', '**/*.test.tsx', 'tests/**']
    * **The only acceptable cases for test deletion are:**
      * Tests for test utilities themselves (with explicit user approval)
      * Redundant tests that have been properly consolidated elsewhere
+     * Tests whose subject is gone
 
    * **When faced with failing tests, follow this hierarchy:**
      1. Fix the actual code bug causing the test to fail
@@ -156,7 +157,7 @@ test("commander correctly parses command line arguments", () => {
 ```
 
 ### Direct Interface Testing
-❌ **DO NOT TEST:** CLI output text, or MCP interfaces directly
+❌ **DO NOT TEST:** CLI output formatting, or MCP plumbing
 
 ```typescript
 import { expect, test } from "bun:test";
@@ -178,7 +179,7 @@ import { expect, test } from "bun:test";
 import { createTaskFromTitleAndSpec } from "./mutation-commands";
 import { FakeTaskService } from "../fake-task-service";
 
-// ✅ GOOD test example - Testing the handler instead
+// ✅ GOOD test example - Testing the function behind the command
 test("createTaskFromTitleAndSpec returns the created task", async () => {
   const taskService = new FakeTaskService();
 
@@ -299,6 +300,6 @@ test("a configured backend that is unavailable is an error", () => {
 When creating any test, start by asking:
 1. What domain logic am I testing?
 2. Am I accidentally testing framework/library internals?
-3. Am I accidentally testing interface concerns instead of domain logic?
+3. Am I accidentally testing command or MCP plumbing instead of domain logic?
 4. Am I accidentally testing console output directly?
 5. Am I accidentally performing direct filesystem operations?

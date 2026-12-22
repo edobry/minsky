@@ -28,10 +28,10 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 
 2. **Which Tests to Run**
    - Run all tests in the affected package/module. For one file, or a subdirectory other than `./src`: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`
+   - Component test: `bun run test:components <part of path>`; run these separately for Cockpit web changes
    - For changes to shared utilities or core functionality, run all tests
    - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, and runs everything when it cannot read the diff
    - Set `MINSKY_PREPUSH_FULL_SUITE=1` on the gated runner to run the entire main suite
-   - Run `bun run test:components` separately for Cockpit web changes
    - Never hand-type `bun test <directories>` for a broad run: it can stop early and still exit 0
    - Use `bun run lint:tests` for the same placeholder check as CI on `.test.ts`, `.test.tsx` and `.test.js` files
 
@@ -82,7 +82,7 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 
 ## Mocking
 
-Pass fakes in as dependencies; `mock.module()` and `mockModule()` are rejected by lint. See [bun-test-patterns](mdc:.minsky/rules/bun-test-patterns.mdc).
+Pass fakes in as dependencies; `mock.module()` and `mockModule()` are rejected by lint (not in `.tsx`). See [bun-test-patterns](mdc:.minsky/rules/bun-test-patterns.mdc).
 
 ## Code Style
 
@@ -472,7 +472,7 @@ entry point in the same file fails to thread (rule 2 above).
 
 ## CLI Testing
 
-Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers. Handler tests inject dependencies; end-to-end spawns a subprocess.
+Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers. The same holds for MCP tools: test the methods behind them by default. Handler tests inject dependencies; end-to-end spawns a subprocess.
 
 When E2E is warranted:
 
@@ -485,13 +485,10 @@ For the "don't test interactive prompts" rule, see [testing-boundaries](mdc:.cur
 
 ## No Skipped Tests
 
-Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(true).toBe(true)`) are forbidden. Every test must PASS or be DELETED. Enforced by ESLint; remediation is covered by the `testing-guide` skill.
+Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(true).toBe(true)`) are forbidden. Every test must PASS. Fix it, or delete it if what it tests is gone; never delete it because it fails. Enforced by ESLint; remediation is covered by the `testing-guide` skill.
 
 ## See Also
 
-- [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc) — what to test and what NOT to test
-- [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) — centralized test utilities (`src/utils/test-utils/`)
-- [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc) — mocking recipes and patterns
 - `testing-guide` skill — entry point, debugging, skipped tests
 - `test-driven-bugfix` skill — TDD bug-fix methodology
 
@@ -540,7 +537,7 @@ Write a new test double as a `FakeX` class next to its interface. Put a helper t
 
 3. **Command Tests**
    * Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers.
-   * Never test MCP interfaces directly; test the methods behind them
+   * The same holds for MCP tools: test the methods behind them by default.
    * Do not test option parsing, terminal output formatting or styling, interactive prompts, or MCP tool interaction patterns
 
 4. **Split log output into support vs. diagnostic — test only the support half, and never as text**
@@ -581,6 +578,7 @@ Write a new test double as a `FakeX` class next to its interface. Put a helper t
    * **The only acceptable cases for test deletion are:**
      * Tests for test utilities themselves (with explicit user approval)
      * Redundant tests that have been properly consolidated elsewhere
+     * Tests whose subject is gone
 
    * **When faced with failing tests, follow this hierarchy:**
      1. Fix the actual code bug causing the test to fail
@@ -673,7 +671,7 @@ test("commander correctly parses command line arguments", () => {
 ```
 
 ### Direct Interface Testing
-❌ **DO NOT TEST:** CLI output text, or MCP interfaces directly
+❌ **DO NOT TEST:** CLI output formatting, or MCP plumbing
 
 ```typescript
 import { expect, test } from "bun:test";
@@ -695,7 +693,7 @@ import { expect, test } from "bun:test";
 import { createTaskFromTitleAndSpec } from "./mutation-commands";
 import { FakeTaskService } from "../fake-task-service";
 
-// ✅ GOOD test example - Testing the handler instead
+// ✅ GOOD test example - Testing the function behind the command
 test("createTaskFromTitleAndSpec returns the created task", async () => {
   const taskService = new FakeTaskService();
 
@@ -816,7 +814,7 @@ test("a configured backend that is unavailable is an error", () => {
 When creating any test, start by asking:
 1. What domain logic am I testing?
 2. Am I accidentally testing framework/library internals?
-3. Am I accidentally testing interface concerns instead of domain logic?
+3. Am I accidentally testing command or MCP plumbing instead of domain logic?
 4. Am I accidentally testing console output directly?
 5. Am I accidentally performing direct filesystem operations?
 
