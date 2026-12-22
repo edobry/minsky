@@ -2,7 +2,7 @@
  * Draft pull requests need a stated reason (mt#5793).
  *
  * The reviewer skips drafts, so a draft sits unreviewed. `draft: true` is
- * refused unless `draftReason` says why Eugene asked for one, and the reason is
+ * refused unless `draftReason` says why the user asked for one, and the reason is
  * written into the PR body. The CLI and MCP both reach the same check.
  */
 import { describe, expect, test } from "bun:test";
@@ -131,7 +131,7 @@ describe("draft pull requests need a reason (mt#5793)", () => {
   const refusals: Array<[string, Record<string, unknown>, RegExp]> = [
     ["draft with no reason", { draft: true }, /reviewer skips drafts/],
     ["draft with a blank reason", { draft: true, draftReason: "   " }, /reviewer skips drafts/],
-    ["a reason without draft", { draftReason: "Eugene asked" }, /without `draft: true`/],
+    ["a reason without draft", { draftReason: "The user asked" }, /without `draft: true`/],
   ];
 
   for (const [name, extra, message] of refusals) {
@@ -154,10 +154,10 @@ describe("draft pull requests need a reason (mt#5793)", () => {
   test("a draft with a reason is created as a draft and records the reason", async () => {
     const { sent, result } = await createThroughAllLayers({
       draft: true,
-      draftReason: "  Eugene asked for a draft\nto read the diff first ",
+      draftReason: "  The user asked for a draft\nto read the diff first ",
     });
 
-    const expected = `${BODY}\n\nDraft requested: Eugene asked for a draft to read the diff first`;
+    const expected = `${BODY}\n\nDraft requested: The user asked for a draft to read the diff first`;
     expect(sent).toEqual([{ draft: true, body: expected }]);
     expect(result.body).toBe(expected);
   });
@@ -208,7 +208,7 @@ describe("the CLI handler refuses the same way (mt#5793)", () => {
   });
 
   test("--draft-reason without --draft is refused before anything is called", async () => {
-    const { run, touched } = await runCli(["--draft-reason", "Eugene asked"]);
+    const { run, touched } = await runCli(["--draft-reason", "The user asked"]);
 
     await expect(run).rejects.toThrow(/without `draft: true`/);
     expect(touched).toEqual([]);

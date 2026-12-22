@@ -309,14 +309,14 @@ function assertDraftRequestAllowed(params: SessionPrCreateParams): void {
     throw new ValidationError(
       "Draft pull request refused: the reviewer skips drafts, so a draft sits unreviewed.\n" +
         "Open a normal PR, which is the default: leave out `draft` (CLI: --draft).\n" +
-        "Only if Eugene asked for a draft, also pass `draftReason` (CLI: --draft-reason) " +
+        "Only if the user asked for a draft, also pass `draftReason` (CLI: --draft-reason) " +
         "saying so. It is written into the PR body."
     );
   }
   if (!params.draft && params.draftReason !== undefined) {
     throw new ValidationError(
       "`draftReason` was passed without `draft: true`. Leave it out to open a normal PR, or " +
-        "add `draft: true` if Eugene asked for a draft."
+        "add `draft: true` if the user asked for a draft."
     );
   }
 }

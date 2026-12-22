@@ -211,7 +211,7 @@ Use `mcp__minsky__session_pr_create` with:
 - `type`: one of `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`, `revert`, `merge`
 - `body`: the PR description (starts with `## Summary`, never duplicates the title)
 - `task`: the task ID
-- `draft: false` unless Eugene asked for a draft. The reviewer skips drafts. `draft: true` is
+- `draft: false` unless the user asked for a draft. The reviewer skips drafts. `draft: true` is
   refused without `draftReason`, which says why and is written into the PR body.
 
 The tool automatically:

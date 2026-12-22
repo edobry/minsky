@@ -590,14 +590,14 @@ export const sessionPrCreateCommandParams = {
     schema: z.boolean(),
     description:
       "Create a draft PR (GitHub only). Refused without draftReason: the reviewer skips drafts, " +
-      "so open a normal PR unless Eugene asked for a draft.",
+      "so open a normal PR unless the user asked for a draft.",
     required: false,
     defaultValue: false,
   },
   draftReason: {
     schema: z.string(),
     description:
-      "Why Eugene asked for a draft. Required with draft, refused without it, and written into " +
+      "Why the user asked for a draft. Required with draft, refused without it, and written into " +
       "the PR body.",
     required: false,
   },

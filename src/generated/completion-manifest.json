@@ -3676,7 +3676,7 @@
                 },
                 {
                   "flags": ["--draft-reason"],
-                  "description": "Why Eugene asked for a draft. Written into the PR body",
+                  "description": "Why the user asked for a draft. Written into the PR body",
                   "takesValue": true
                 },
                 {

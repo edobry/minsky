@@ -185,7 +185,7 @@ export function getSessionCustomizations(): {
               description: "Create a draft PR (GitHub only). Refused without --draft-reason",
             },
             draftReason: {
-              description: "Why Eugene asked for a draft. Written into the PR body",
+              description: "Why the user asked for a draft. Written into the PR body",
             },
           },
         },
