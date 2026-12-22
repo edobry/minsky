@@ -27,7 +27,8 @@ import { Suspense } from "react";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Routes, useLocation } from "react-router-dom";
-import { PlantFlowPage } from "./PlantFlowPage";
+import { getViewportForBounds } from "@xyflow/react";
+import { FIT_VIEW_OPTIONS, PlantFlowPage } from "./PlantFlowPage";
 import { plantRoutes } from "../App";
 import { ProjectProvider } from "../lib/project-context";
 import { stubProjectsRoute } from "../lib/test-support/projects";
@@ -139,6 +140,8 @@ interface PlantBoardFetchOverrides {
   deployStatus?: string | null;
   embeddingsStatus?: "healthy" | "degraded" | "exhausted";
   dbStatus?: "ok" | "degraded" | "unreachable";
+  /** mt#5823 — the ops-daemon-status widget's response body; omitted = the route 404s. */
+  opsDaemonWidget?: unknown;
   credentials?: Array<{ provider: string; configured: boolean }>;
   /** Rows returned for a REPLAY window fetch (a `/api/activity` request
    *  carrying `since`/`until`) — distinct from the live poll's always-empty
@@ -241,6 +244,10 @@ function mockPlantBoardFetch(overrides: PlantBoardFetchOverrides = {}) {
           entries: overrides.slowTopologyEntries ?? [],
         },
       });
+    }
+
+    if (pathname === "/api/widget/ops-daemon-status/data" && overrides.opsDaemonWidget) {
+      return json(overrides.opsDaemonWidget);
     }
 
     if (pathname === "/api/health") {
@@ -635,6 +642,51 @@ describe("PlantFlowPage", () => {
     });
   });
 
+  // ---- Infra Supply: ops daemon (mt#5823) ----
+
+  const opsWidget = (ok: boolean, anomalies: Record<string, boolean> = {}) => ({
+    state: "ok",
+    payload: { health: { ok }, anomalies },
+  });
+
+  async function expectOpsDot(health: string, title: string) {
+    await waitFor(() => {
+      const dot = screen.getByTestId("infra-dot-status-ops daemon");
+      expect(dot.getAttribute("data-health")).toBe(health);
+      expect(screen.getByTestId("infra-dot-ops daemon").getAttribute("title")).toBe(title);
+    });
+  }
+
+  test("infra supply shows a healthy ops daemon", async () => {
+    mockPlantBoardFetch({ opsDaemonWidget: opsWidget(true) });
+    renderPlantFlow();
+    await expectOpsDot("healthy", "Ops daemon: Healthy");
+  });
+
+  test("infra supply shows a down ops daemon as not healthy", async () => {
+    mockPlantBoardFetch({ opsDaemonWidget: opsWidget(false, { daemonDown: true }) });
+    renderPlantFlow();
+    await expectOpsDot("unhealthy", "Ops daemon: Down");
+  });
+
+  test("infra supply shows an unreadable ops daemon as unknown, never healthy", async () => {
+    for (const opsDaemonWidget of [
+      undefined,
+      { state: "degraded", reason: "ops daemon status unavailable" },
+      { state: "ok", payload: {} },
+    ]) {
+      mockPlantBoardFetch({ opsDaemonWidget });
+      renderPlantFlow();
+      // Wait for a sibling dot to resolve so "unknown" is not just "still loading".
+      await waitFor(() => {
+        const mcp = screen.getByTestId("infra-dot-status-MCP server");
+        expect(mcp.getAttribute("data-health")).toBe("healthy");
+      });
+      await expectOpsDot("unknown", "Ops daemon: Unknown");
+      cleanup();
+    }
+  });
+
   // ---- S4 backlog + deploy chip (mt#2590) ----
 
   test("S4 backlog tank shows real TODO/PLANNING counts", async () => {
@@ -690,6 +742,34 @@ describe("PlantFlowPage", () => {
 // window is committed); this block adds explicit coverage for that
 // invariant plus the replay-specific behavior itself.
 // ---------------------------------------------------------------------------
+
+// happy-dom has no layout, so this runs React Flow's own fit arithmetic over
+// sizes measured in a real browser (mt#5926).
+describe("first fit clears the replay bar (mt#5926)", () => {
+  const BOARD = { x: 30, y: 0, width: 1252, height: 824 };
+  const PANEL_MARGIN = 15;
+
+  test.each([
+    ["1440x900", 1200, 803, 33.5],
+    // The bar wraps onto two lines here.
+    ["1024x768", 784, 651, 47],
+    // Short and wide, so height rather than width limits the zoom.
+    ["1440x700", 1200, 603, 33.5],
+    ["1024x600", 784, 483, 47],
+  ])("no node reaches the bar at %s", (_window, width, height, barHeight) => {
+    const { y, zoom } = getViewportForBounds(
+      BOARD,
+      width,
+      height,
+      0.25,
+      FIT_VIEW_OPTIONS.maxZoom,
+      FIT_VIEW_OPTIONS.padding
+    );
+
+    const boardBottom = (BOARD.y + BOARD.height) * zoom + y;
+    expect(boardBottom).toBeLessThanOrEqual(height - PANEL_MARGIN - barHeight);
+  });
+});
 
 describe("time-scrubber replay (mt#2600)", () => {
   function fillReplayWindow(sinceLocal: string, untilLocal: string) {

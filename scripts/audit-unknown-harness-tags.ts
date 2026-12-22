@@ -267,8 +267,8 @@ function jsonlFiles(root: string): string[] {
   return files;
 }
 
-/** The text of a `user`-role record, or null when the line is not one. */
-function userTurnText(line: string): string | null {
+/** The text of a `user` line, or null when the line is not one. Copies of API requests are not. */
+export function userTurnText(line: string): string | null {
   let record: unknown;
   try {
     record = JSON.parse(line);
@@ -276,9 +276,9 @@ function userTurnText(line: string): string | null {
     return null; // a truncated trailing line is normal in a live-appended file
   }
   if (typeof record !== "object" || record === null) return null;
+  if ((record as { type?: unknown }).type !== "user") return null;
   const message = (record as { message?: unknown }).message;
   if (typeof message !== "object" || message === null) return null;
-  if ((message as { role?: unknown }).role !== "user") return null;
 
   const content = (message as { content?: unknown }).content;
   if (typeof content === "string") return content;

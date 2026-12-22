@@ -57,6 +57,12 @@ describe("local Conductor enrollment", () => {
   });
 
   test("enrolls independent fixed schedules, even when Claude is unavailable", () => {
+    const enrolledOn = {
+      enabled: true,
+      mode: "live" as const,
+      source: "enrollment" as const,
+      sourceDetail: "local enrollment",
+    };
     for (const marker of [enabled, JSON.stringify({ enabled: true, disabled: "client-missing" })]) {
       const loops = conductorLoops(tray, () => marker);
       expect(
@@ -65,8 +71,8 @@ describe("local Conductor enrollment", () => {
           resolveLoopSettings(loop, { [`${loop.envPrefix}_INTERVAL_MS`]: "1" }),
         ])
       ).toEqual([
-        [samplerName, { enabled: true, intervalMs: 60_000 }],
-        [calibrationName, { enabled: true, intervalMs: 3_600_000 }],
+        [samplerName, { ...enrolledOn, intervalMs: 60_000 }],
+        [calibrationName, { ...enrolledOn, intervalMs: 3_600_000 }],
       ]);
     }
   });

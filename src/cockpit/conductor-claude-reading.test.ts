@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { CLAUDE_USAGE_SOURCE } from "@minsky/domain/capacity/claude-source";
 import type { CapacityCollectRequest, CapacitySnapshot } from "@minsky/domain/capacity/collector";
+import { scanClaudePromotionNotice } from "@minsky/domain/capacity/local-sources";
+import { accountBindingFor, type PromotionEvent } from "@minsky/domain/capacity/promotions";
 import {
   assessProviderCapacity,
   type ProviderAssessment,
@@ -9,10 +11,12 @@ import type { RefreshPolicyState } from "@minsky/domain/capacity/refresh-eligibi
 import { answerOf } from "@minsky/domain/capacity/snapshot-cache";
 import {
   CONDUCTOR_CLAUDE_READING_PATH,
+  claudePromotionNotice,
   createConductorClaudeReadingHandler,
   evaluateConductorAccess,
   projectClaudeReading,
   type ConductorAccessRequest,
+  type PromotionNoticeDeps,
 } from "./conductor-claude-reading";
 import {
   markTailscaleIdentityListenerRequest,
@@ -560,6 +564,175 @@ describe("automaticChecks on the Cockpit Claude reading", () => {
     const forged = { ...assessment, automaticChecks: "halted: unexpected-command" };
     const result = projectClaudeReading(forged as unknown as ProviderAssessment);
     expect(result.status === "ok" && result.automaticChecks).toBe("unknown");
+  });
+});
+
+describe("the promotion notice beside the reading (mt#5799)", () => {
+  const WORDING = "Up to 2x usage until Jan 3, 4pm PT";
+  const END = "2027-01-04T00:00:00Z";
+  const BINDING = accountBindingFor("anthropic", OWNER);
+  const PRIVATE = ["private-grant", "private-flag", "decoration", "someone@", "/Users/", OWNER];
+
+  /** A made-up state file with plenty beside the notice that must never leave. */
+  const stateFile = (dated = true) =>
+    JSON.stringify({
+      oauthAccount: { accountUuid: OWNER, emailAddress: "someone@example.com" },
+      projects: { "/Users/someone/private": {} },
+      cachedGrowthBookFeatures: {
+        private_flag: { value: "private-flag" },
+        tengu_rate_limit_promo_notices: [{ bar: "seven_day", text: WORDING, variant: "info" }],
+        ...(dated && {
+          code_name: {
+            from: "2026-12-21T19:00:00Z",
+            to: END,
+            label: "2x",
+            partialLabel: "Up to 2x",
+            notice: "**2x usage** for the holidays",
+            grantId: "private-grant",
+            header: { light: ["decoration"], dark: ["decoration"], motion: [1] },
+          },
+        }),
+      },
+      cachedGrowthBookFeaturesAt: NOW - 60_000,
+    });
+
+  const noHistory = async (): Promise<PromotionEvent[]> => [];
+
+  async function answer(
+    over: Partial<PromotionNoticeDeps> = {},
+    assess: () => Promise<ProviderAssessment> = assessWith(ledger())
+  ) {
+    const asked: string[] = [];
+    const deps: PromotionNoticeDeps = {
+      read: async () => scanClaudePromotionNotice(stateFile()),
+      history: noHistory,
+      now: () => NOW,
+      ...over,
+    };
+    const handler = createConductorClaudeReadingHandler({
+      mainPort: MAIN_PORT,
+      identityPolicy: policy,
+      assess,
+      promotionNotice: (binding) => {
+        asked.push(binding);
+        return claudePromotionNotice(binding, deps);
+      },
+      noticeDeadlineMs: 50,
+    });
+    const { res, out } = fakeRes();
+    await handler(localReq() as never, res);
+    return { status: out.status, body: out.body as Record<string, unknown>, asked };
+  }
+
+  /** The same request with no notice looked for at all. */
+  async function withoutNotice() {
+    const handler = createConductorClaudeReadingHandler({
+      mainPort: MAIN_PORT,
+      identityPolicy: policy,
+      assess: assessWith(ledger()),
+    });
+    const { res, out } = fakeRes();
+    await handler(localReq() as never, res);
+    return out.body as Record<string, unknown>;
+  }
+
+  test("a dated boost leaves as its end and advertised factor, for the assessed account", async () => {
+    const { status, body, asked } = await answer();
+    expect(status).toBe(200);
+    expect(body).toEqual({
+      ...(await withoutNotice()),
+      notice: { kind: "dated", endsAt: Date.parse(END), maxFactor: 2 },
+    });
+    expect(asked).toEqual([BINDING]);
+    const text = JSON.stringify(body);
+    for (const leaked of [...PRIVATE, BINDING, WORDING, "claude-boost", "tengu", "code_name"]) {
+      expect(text).not.toContain(leaked);
+    }
+  });
+
+  test("wording alone leaves as that text and nothing else of the file", async () => {
+    const { body } = await answer({
+      read: async () => scanClaudePromotionNotice(stateFile(false)),
+    });
+    expect(body.notice).toEqual({ kind: "wording", text: WORDING });
+    for (const leaked of PRIVATE) expect(JSON.stringify(body)).not.toContain(leaked);
+  });
+
+  test("a failing notice, or none, leaves the reading exactly as it was", async () => {
+    const fail = async () => {
+      throw new Error("EACCES /Users/someone/.claude.json");
+    };
+    const expected = await withoutNotice();
+    expect(expected).not.toHaveProperty("notice");
+    for (const read of [fail, async () => null]) {
+      const { status, body } = await answer({ read });
+      expect(status).toBe(200);
+      expect(body).toEqual(expected);
+    }
+  });
+
+  test("a notice read or a history that never settles cannot hold up the reading", async () => {
+    const never = () => new Promise<never>(() => {});
+    const expected = await withoutNotice();
+    for (const over of [{ read: never }, { history: never }]) {
+      const { status, body } = await answer(over);
+      expect(status).toBe(200);
+      expect(body).toEqual(expected);
+    }
+  });
+
+  test("an unreadable history raises no request but still quotes plain wording", async () => {
+    const history = async () => {
+      throw new Error("store is not private");
+    };
+    expect((await answer({ history })).body).not.toHaveProperty("notice");
+    const read = async () => scanClaudePromotionNotice(stateFile(false));
+    expect((await answer({ history, read })).body.notice).toEqual({
+      kind: "wording",
+      text: WORDING,
+    });
+  });
+
+  test("a boost this account already declined is not raised", async () => {
+    const found = await claudePromotionNotice(BINDING, {
+      read: async () => scanClaudePromotionNotice(stateFile()),
+      history: noHistory,
+      now: () => NOW,
+    });
+    if (found?.kind !== "dated") throw new Error("expected a dated notice");
+    const { record } = found;
+    const events: PromotionEvent[] = [
+      { seq: 1, appliedAt: NOW, change: { action: "record", record } },
+      { seq: 2, appliedAt: NOW, change: { action: "withdraw", id: record.id } },
+    ];
+    const history = async (binding: string) => (binding === BINDING ? events : []);
+    expect((await answer({ history })).body).not.toHaveProperty("notice");
+  });
+
+  test("nothing is looked for without a reading or without access", async () => {
+    const unknown = await answer(
+      {},
+      async () =>
+        ({ kind: "unknown", provider: "anthropic", assessedAt: 1, reason: "no-reading" }) as never
+    );
+    expect(unknown).toMatchObject({ status: 503, asked: [] });
+    expect(unknown.body).toEqual({ status: "unavailable", reason: "no-reading" });
+
+    let looked = 0;
+    const handler = createConductorClaudeReadingHandler({
+      mainPort: MAIN_PORT,
+      identityPolicy: policy,
+      assess: assessWith(ledger()),
+      promotionNotice: async () => {
+        looked++;
+        return null;
+      },
+    });
+    const base = localReq();
+    const { res, out } = fakeRes();
+    await handler({ ...base, headers: { ...base.headers, host: "evil.example" } } as never, res);
+    expect(out.status).toBe(403);
+    expect(looked).toBe(0);
   });
 });
 

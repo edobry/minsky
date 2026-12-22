@@ -64,6 +64,18 @@ Markdown section. This broadened acceptance exists because a PR with a complete
 `## Execution evidence` section but no trailing colon would otherwise be blocked at merge — a
 diagnose-and-edit round-trip. Denial messages from both hooks name the accepted forms explicitly.
 
+**Put-off wording.** A section that only puts the check off does not count: "will verify later",
+"to be verified", "not yet deployed", "deferred", or a `[<id>-deferred: mt#<number>]` marker. A
+section may use these when a sentence elsewhere in it names a concrete check: what is done (run,
+check, confirm, wait, or "after merge") and to what (`deployment_wait-for-latest`, `/health`, a URL,
+the build identity, the deployment of the merge commit). That sentence may carry the marker, but not
+a put-off word, a negation, or "may", "should" or "later", and fenced lines do not count. A negated
+use ("not a license to defer") is ignored. A section with none of these words needs only content.
+The denial says whether no section was found or one was refused, and quotes the words.
+
+Not handled yet: the check reads words, not meaning. A section that puts the check off in one
+sentence and names an unrelated check in another passes.
+
 **Fail-open posture:** unresolvable repo/PR, fetch failure, or non-deploy-surface PR
 → silent allow (the gate never blocks on inability to check). The PostToolUse hook is
 informational and exits 0 on any failure.
