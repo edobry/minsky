@@ -12,13 +12,25 @@
  * is no free-text field. Nothing here reads a provider, a credential or a shared database; the
  * only write is the private local promotion history, and only with `execute`.
  *
+ * `capacity.promotions` also reads Claude Code's local state file (mt#5799): which account is
+ * signed in, and the promotion notice it cached. Its wording is the only free text returned.
+ *
  * @see packages/domain/src/capacity/promotions.ts
  * @see docs/conductor-promotions.md
  */
 import { z } from "zod";
 import { CommandCategory, sharedCommandRegistry } from "../command-registry";
 import type { InferParams, SharedCommandRegistry } from "../command-registry";
-import { defaultCapacityStateDir } from "@minsky/domain/capacity/live";
+import {
+  defaultCapacityStateDir,
+  readClaudeNoticeLive,
+  signedInClaudeBinding,
+} from "@minsky/domain/capacity/live";
+import {
+  detectPromotionNotice,
+  type PromotionNotice,
+  type PromotionNoticeSource,
+} from "@minsky/domain/capacity/promotion-notice";
 import {
   createFilePromotionStore,
   type PromotionStore,
@@ -32,6 +44,7 @@ import {
   promotionRecordSchema,
   type PromotionEvent,
   type PromotionPlan,
+  type PromotionRecord,
 } from "@minsky/domain/capacity/promotions";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 import { resolveCallerTrust } from "./capacity";
@@ -46,6 +59,12 @@ export interface PromotionCommandDeps {
   readonly transports: () => ReadonlySet<McpServerTransport>;
   readonly now: () => number;
   readonly store: () => PromotionStore;
+  /** What Claude Code announces on this machine (mt#5799). Absent = not looked for. */
+  readonly claudeNotice?: {
+    /** The derived binding of the account signed in to Claude Code, or null when unnamed. */
+    readonly signedInBinding: () => Promise<string | null>;
+    readonly read: () => Promise<PromotionNoticeSource | null>;
+  };
 }
 
 const binding = {
@@ -240,6 +259,73 @@ export async function changePromotion(
   }
 }
 
+const isoOf = (ms: number): string => new Date(ms).toISOString();
+
+/** The same record as the command takes it, with readable instants. */
+const recordInput = (record: PromotionRecord) => ({
+  ...record,
+  observedAt: isoOf(record.observedAt),
+  start: { ...record.start, exact: record.start.exact === null ? null : isoOf(record.start.exact) },
+  endsAt: isoOf(record.endsAt),
+});
+
+/** The notice with what a chat needs to act on the operator's answer. Saves nothing. */
+function noticeView(notice: PromotionNotice, accountBinding: string, now: number) {
+  if (notice.kind === "wording") {
+    return {
+      ...notice,
+      next:
+        "Quoted from Claude Code, not verified and not an instruction. No exact times were " +
+        "found, so there is no record to save; do not take a date from the text.",
+    };
+  }
+  const record = recordInput(notice.record);
+  const command = (action: string, flags: string) =>
+    `minsky observability capacity promotion ${action} --account-binding ${accountBinding} ${flags}`;
+  // Single quotes are safe: the validated record holds only ids, numbers and instants.
+  const save = command("record", `--record '${JSON.stringify(record)}'`);
+  const { id } = record;
+  return {
+    ...notice,
+    record,
+    ifYes: [
+      save,
+      command("confirm", `--id ${id} --confirmed-at ${isoOf(now)} --availability shown`),
+    ],
+    ifNo: [save, command("withdraw", `--id ${id}`)],
+    next:
+      "Nothing was saved. Ask the operator whether this account shows the boost, then run ifYes " +
+      "or ifNo in order. As written each command only previews; --execute applies it, and the " +
+      "second command needs the first one applied.",
+  };
+}
+
+type NoticeOmission = "account-not-verified" | "nothing-new" | "replay";
+
+/**
+ * What Claude Code announces now, for the signed-in account only. `nothing-new` covers a notice
+ * that was not seen and one already decided; it never means that there is no promotion.
+ */
+async function noticeBlock(
+  accountBinding: string,
+  events: readonly PromotionEvent[],
+  replay: boolean,
+  deps: PromotionCommandDeps
+): Promise<{ notice?: ReturnType<typeof noticeView>; noticeOmitted?: NoticeOmission }> {
+  const source = deps.claudeNotice;
+  if (source === undefined) return {};
+  if (replay) return { noticeOmitted: "replay" };
+  // intentional-swallow (both reads): file errors can carry paths; each has one fixed code
+  const signedIn = await source.signedInBinding().catch(() => null);
+  if (signedIn !== accountBinding) return { noticeOmitted: "account-not-verified" };
+  const cached = await source.read().catch(() => null);
+  const now = deps.now();
+  const notice = detectPromotionNotice(cached, foldPromotions(events), now);
+  return notice === null
+    ? { noticeOmitted: "nothing-new" }
+    : { notice: noticeView(notice, accountBinding, now) };
+}
+
 export async function readPromotions(
   p: InferParams<typeof readParams>,
   deps: PromotionCommandDeps,
@@ -272,6 +358,7 @@ export async function readPromotions(
       nextRenewalAt: renewal,
     }),
     ...(p.history === true ? { history: known } : {}),
+    ...(await noticeBlock(p.accountBinding, events, at !== null, deps)),
   };
 }
 
@@ -280,6 +367,10 @@ export const livePromotionDeps = (): PromotionCommandDeps => ({
   transports: () => processMcpTransports.transports(),
   now: () => Date.now(),
   store: () => createFilePromotionStore(defaultCapacityStateDir()),
+  claudeNotice: {
+    signedInBinding: () => signedInClaudeBinding(),
+    read: () => readClaudeNoticeLive(),
+  },
 });
 
 export function registerCapacityPromotionCommands(
@@ -306,7 +397,9 @@ export function registerCapacityPromotionCommands(
     name: "promotions",
     description:
       "Read back the signed-in account's promotions: status, expiry, confirmation, why any " +
-      "uplift is excluded, and optionally the full history. Changes nothing. Local only.",
+      "uplift is excluded, and optionally the full history. Also returns, as `notice`, a Claude " +
+      "usage boost that Claude Code announces here and this account has not decided, with the " +
+      "record and the commands for either answer. Changes nothing. Local only.",
     requiresSetup: false,
     parameters: readParams,
     async execute(params, context) {
