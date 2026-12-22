@@ -1171,7 +1171,7 @@ links it by itself; the terminal does not, so prefer the linked form when the UU
 
 ## Claude app chats: web links only (mt#5901)
 
-The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported link" and opens nothing. Your surface is the Claude app when your system prompt says you run inside the Claude desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`; the principal may read the same chat on a phone. There, link every entity to the `link` a Minsky tool returned (one `refs_status` call covers a whole message), under the same clean label, and never write `minsky://`. Hand-link task and PR refs too: the display hook changes only what is displayed, and writes `minsky://`. Terminal sessions keep `minsky://`.
+The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported link" and opens nothing. Your surface is the Claude app when your system prompt says you run inside the Claude desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`; the principal may read the same chat on a phone. There, link every entity to the `link` a Minsky tool returned (one `refs_status` call covers a whole message), under the same clean label, and never write `minsky://`. Hand-link task and PR refs too: the display hook's links miss some messages. Terminal sessions keep `minsky://`.
 
 ## The https bridge form for https-only surfaces (mt#4604)
 

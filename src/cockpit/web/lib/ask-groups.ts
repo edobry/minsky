@@ -192,6 +192,11 @@ export function defaultOptionLabels(kind: AskItem["kind"]): readonly [string, st
   return ["Approve", kind === "quality.review" ? "Request changes" : "Deny"];
 }
 
+/** How an answer of A or B reads afterwards, in the order of {@link defaultOptionLabels}. */
+export function defaultAnswerLabels(kind: AskItem["kind"]): readonly [string, string] {
+  return ["Approved", kind === "quality.review" ? "Changes requested" : "Denied"];
+}
+
 export function inlineActionsFor(ask: Pick<AskItem, "options" | "kind">): InlineAction[] {
   const actions: InlineAction[] = [];
   if (ask.options && ask.options.length > 0) {

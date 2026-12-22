@@ -3446,7 +3446,7 @@
     },
     {
       "guardName": "record-agent-dispatch",
-      "description": "On a raw `Agent` spawn, writes the pending `subagent_invocations` row and stamps the harness `(session_id, tool_use_id)` into the prompt via `updatedInput` — the join the Stop side needs, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Mutates as well as records; never denies.",
+      "description": "On a raw `Agent` spawn, writes the pending `subagent_invocations` row under the harness `(session_id, tool_use_id)`, before the worker exists. Records only: it never denies and never changes the call, because auto mode voids its review of a call a hook rewrites.",
       "failureClasses": ["blind-enforcement"],
       "provenance": [".minsky/hooks/record-agent-dispatch.ts", ".minsky/hooks/registry.ts"],
       "stratum": "registry",
@@ -3464,9 +3464,6 @@
       "trajectory": null,
       "interventions": [
         {
-          "type": "mutate"
-        },
-        {
           "type": "record",
           "audience": "framework"
         },
@@ -3482,6 +3479,39 @@
       "familyState": "out-of-model",
       "deliberatelyUnauthored": false,
       "sourceFile": "record-agent-dispatch"
+    },
+    {
+      "guardName": "record-agent-launch",
+      "description": "After an `Agent` launch, stores which call launched which worker: the one event that names both, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Closes the dispatch row itself for a foreground launch, which reports only once its worker has stopped.",
+      "failureClasses": ["blind-enforcement"],
+      "provenance": [".minsky/hooks/record-agent-launch.ts"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "PostToolUse",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "record",
+          "audience": "framework"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "infrastructure",
+      "coordinateGaps": [],
+      "families": [],
+      "familyState": "out-of-model",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "record-agent-launch"
     },
     {
       "guardName": "record-conversation-run-state",

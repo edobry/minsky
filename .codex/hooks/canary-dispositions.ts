@@ -233,6 +233,7 @@ export const CANARY_DISPOSITIONS: ReadonlyMap<string, CanaryDispositionRecord> =
     "record-conversation-run-state",
     pending("Fires on PostCompact, which a canary must simulate rather than observe."),
   ],
+  ["record-agent-launch", pending()],
   ["record-subagent-invocation", pending()],
   [
     "record-turn-anchor",

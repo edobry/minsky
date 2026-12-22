@@ -46,7 +46,6 @@ import {
   type AskRepository,
   type CreateAskInput,
 } from "@minsky/domain/ask/repository";
-import { respondAndCloseAsk } from "@minsky/domain/ask/repository";
 import {
   isAutomatedClosureResponder,
   closeAskAsResolved,
@@ -102,6 +101,12 @@ import { resolveCurrentProjectScope, resolveNewAskProjectId } from "./asks-proje
 import type { ClientCapabilityRegistry } from "../../../mcp/client-capabilities";
 import { makeProductionGithubReviewClient } from "./asks-github-client";
 import { emitSystemEventBestEffort } from "./system-event-emit";
+import {
+  describeAgentAnswer,
+  resolveAnswerSource,
+  respondToAsk,
+  type RespondToAskResult,
+} from "./asks-respond";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
 import { createEventEmitter } from "@minsky/domain/events/emitter";
 import {
@@ -503,23 +508,23 @@ const asksRespondParams = {
   },
   responder: {
     schema: z.string().trim().min(1),
-    description: "AgentId or 'operator' identifier; defaults to 'operator'",
+    description:
+      "Name for an answer given in an ordinary terminal, 'operator' if left out. " +
+      "Ignored when an agent answers: Minsky records the agent's own id.",
     required: false,
-    defaultValue: "operator",
   },
+  callerActorId: askCallerActor,
 };
 
 /**
  * Default responder for `asks.cancel` when the caller names none.
  *
- * Deliberately NOT `"operator"`, unlike `asksRespondParams.responder` above
- * (mt#3353). `respondAndCloseAsk` falls back to `"operator"` on an omitted
- * responder (`repository.ts`), so with no cancel verb the live practice became
- * retiring an ask by ANSWERING it as its own author — which records the
- * PRINCIPAL as having decided something they never saw. Withholding the verb did
+ * Deliberately NOT `"operator"` (mt#3353). With no cancel verb the live practice
+ * became retiring an ask by ANSWERING it as its own author, and an omitted
+ * responder was recorded as `"operator"` until mt#2898 — so the PRINCIPAL was
+ * recorded as having decided something they never saw. Withholding the verb did
  * not protect the audit trail; it laundered agent withdrawals into the
- * principal's answered record (mem#1122, mem#1007). A cancel path that inherited
- * that default would reproduce the defect it exists to remove.
+ * principal's answered record (mem#1122, mem#1007).
  */
 const DEFAULT_CANCEL_RESPONDER = "system:agent-cancelled";
 
@@ -590,111 +595,6 @@ export async function cancelAsk(
   });
 
   return { askId: params.id, outcome: outcome.kind, responder, reason };
-}
-
-/**
- * Typed input for `respondToAsk` — the internal helper exposed for testing.
- *
- * NOT a handler annotation type (mt#2779): the `asks.respond` execute handler
- * derives its params from the map by inference; this type only covers direct
- * programmatic callers of the helper.
- */
-// eslint-disable-next-line custom/no-hand-rolled-command-params -- internal-helper input type for direct programmatic callers, not a handler annotation (mt#2779)
-export interface RespondToAskParams {
-  id: string;
-  message: string;
-  responder?: string;
-}
-
-/**
- * Result shape returned by `respondToAsk`. Always reflects the closed Ask
- * (post `responded → closed` walk) so callers see the final state, not the
- * intermediate `responded`.
- */
-export type RespondToAskResult = {
-  ask: Ask;
-};
-
-/**
- * Validate inputs to `respondToAsk`. Mirrors the zod schema on the
- * `asks.respond` shared command. The schema applies trim() at the surface;
- * this helper applies the same enforcement so direct programmatic callers
- * see the same validation behavior.
- */
-function validateRespondParams(params: RespondToAskParams): void {
-  if (!params.id || params.id.trim() === "") {
-    throw new Error("asks.respond: id is required and must not be empty");
-  }
-  if (!params.message || params.message.trim() === "") {
-    throw new Error("asks.respond: message is required and must not be empty");
-  }
-  if (params.responder !== undefined && params.responder.trim() === "") {
-    throw new Error("asks.respond: responder, if provided, must not be empty");
-  }
-}
-
-/**
- * Respond to a suspended Ask via the operator surface.
- *
- * Walks the persisted Ask atomically from `"suspended"` to `"closed"` via
- * `repo.respondAndClose`, recording the operator's message as the response
- * payload and `attentionCost` on the closed row (per the `Ask.response`
- * contract in `types.ts` — "`attentionCost` is filled on close").
- *
- * Atomicity (concurrency safety): the underlying `respondAndClose` uses
- * optimistic-concurrency in the Drizzle backend (`WHERE state = 'suspended'`),
- * so a concurrent cancel/expire/close between read and write surfaces a
- * `ConcurrentTransitionError` rather than leaving the Ask stuck in a
- * partially-updated state. The Fake backend mirrors the same precondition.
- *
- * Pre-conditions (validated up front; throw clear errors on violation):
- *   - `params.id` is a non-empty string.
- *   - `params.message` is a non-empty (post-trim) string.
- *   - Ask exists (`repo.getById` returns non-null).
- *   - Ask is in `"suspended"` state. Earlier states (detected/classified/routed)
- *     mean no transport has dispatched yet; terminal states
- *     (closed/cancelled/expired) cannot be responded to.
- *
- * Note: at v1, `routingTarget === "operator"` is NOT enforced. The router
- * (`policyFirstRoute`) does not persist `routingTarget`, so the persisted
- * row keeps `routingTarget = undefined`. By elimination at v1, every Ask
- * that legitimately reaches `"suspended"` is operator-bound. When a non-
- * operator transport starts using `"suspended"`, re-introduce a gate here.
- *
- * Per mt#454 slim research output (Q3): v1 verb set is `list` + `respond`
- * only. `claim` / `release` / `close` / `reopen` are deferred to mt#454-impl.
- */
-export async function respondToAsk(
-  repo: AskRepository,
-  params: RespondToAskParams
-): Promise<RespondToAskResult> {
-  validateRespondParams(params);
-
-  // Trim before constructing the payload so direct programmatic callers
-  // see the same normalized message that CLI/MCP callers do (the schema
-  // applies trim() at the surface).
-  const message = params.message.trim();
-
-  // Delegates the suspended-state precondition check, responder trimming,
-  // and ConcurrentTransitionError handling to the shared domain function
-  // (mt#2615) — this surface's only job is to shape the plain-message
-  // payload and the fixed inbox/CLI attentionCost.
-  const { ask } = await respondAndCloseAsk(repo, {
-    id: params.id,
-    responder: params.responder,
-    payload: { message },
-    attentionCost: {
-      // The operator responded via the inbox/CLI surface. The original
-      // transport is preserved on the Ask record; the attentionCost.transport
-      // here records the surface that *resolved* it.
-      transport: "inbox",
-      resolvedIn: "inbox",
-      // operatorCost is intentionally absent at v1 — deferred to mt#454-impl
-      // along with claim/release semantics.
-    },
-  });
-
-  return { ask };
 }
 
 // ---------------------------------------------------------------------------
@@ -2235,15 +2135,22 @@ export function registerAsksCommands(
         "Pre-suspended (detected/classified/routed) and terminal " +
         "(closed/cancelled/expired) states are rejected with a clear error. " +
         "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-        "or an `ask#N` short id (mt#2965).",
+        "or an `ask#N` short id (mt#2965). " +
+        "An agent's answer is recorded under the agent's own id, never as the operator's, " +
+        "also when it passes on what the operator said. It opens no guard.",
       // requiresSetup: false — asks.respond depends only on the persistence
       // provider, not on global Minsky configuration. The execute() closure
       // surfaces a clear "AskRepository unavailable" error if persistence
       // is missing (graceful failure mode).
       requiresSetup: false,
       parameters: asksRespondParams,
-      execute: async (params): Promise<RespondToAskResult> => {
-        const repo = await requireAskRepository(container, "asks.respond");
+      execute: async (params, context): Promise<RespondToAskResult> => {
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.respond"));
+        const source = resolveAnswerSource({
+          interface: context?.interface,
+          callerActorId: params.callerActorId,
+          requested: params.responder,
+        });
 
         // mt#2696: resolve a short-prefix citation to the full uuid before it
         // ever reaches a Postgres `uuid` column comparison.
@@ -2252,7 +2159,7 @@ export function registerAsksCommands(
         return respondToAsk(repo, {
           id,
           message: params.message as string,
-          responder: params.responder as string | undefined,
+          ...source,
         }).then(async (result) => {
           // Best-effort system event for the plant-board activity stream (mt#2489).
           // mt#2696 R1 (reviewer finding 3): `askId` is the RESOLVED full uuid
@@ -2278,7 +2185,7 @@ export function registerAsksCommands(
             eventType: "ask.answered",
             payload: {
               askId: id,
-              responder: (params.responder as string | undefined) ?? null,
+              ...source,
             },
           });
           // mt#4476: the same event, addressed to the conversation that filed the ask
@@ -2289,7 +2196,8 @@ export function registerAsksCommands(
             () => buildCompositeWakeSink(container, "asks.reconcile"),
             result.ask
           );
-          return result;
+          const notice = describeAgentAnswer(result.ask, source);
+          return notice ? { ...result, notice } : result;
         });
       },
     })

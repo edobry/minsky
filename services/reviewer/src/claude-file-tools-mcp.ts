@@ -95,7 +95,17 @@ async function main(): Promise<void> {
     process.stderr.write("usage: claude-file-tools-mcp.ts <relay.json>\n");
     process.exit(2);
   }
-  const target = (await Bun.file(targetPath).json()) as RelayTarget;
+  // This script is shipped beside the compiled server with only
+  // `file-tool-definitions.ts`, so it cannot import the shared safe parser.
+  let target: RelayTarget;
+  try {
+    target = (await Bun.file(targetPath).json()) as RelayTarget;
+  } catch {
+    // intentional-swallow: the parser's message can quote the file, which holds
+    // the relay token.
+    process.stderr.write("claude-file-tools-mcp: the relay file could not be read as JSON\n");
+    process.exit(2);
+  }
   const callRelay = relayCaller(target);
   const decoder = new TextDecoder();
   let buffer = "";
