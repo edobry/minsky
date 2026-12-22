@@ -513,6 +513,9 @@ describe("remove", () => {
   test("deletes only what this command wrote, with a record and without one", () => {
     const foreign = [`${HOME}/holiday.jpg`, `${HOME}/Documents/letter.txt`];
     const docker = moved();
+    // What is left of writes that were cut off is ours too.
+    for (const name of ["install.json", "backup.key"])
+      docker.files.set(`${HOME}/${name}.4711`, "x");
     for (const path of foreign) docker.files.set(path, "mine");
     expect(docker.run("remove", "--with-database", "--execute").code).toBe(0);
     const left = () => [...docker.files.keys()].filter((path) => path.startsWith(HOME)).sort();
@@ -525,6 +528,45 @@ describe("remove", () => {
     expect(text).toContain("has no install.json");
     expect(docker.changes).toEqual([]);
     expect(left()).toEqual([...foreign, `${HOME}/keys/house`].sort());
+  });
+
+  /** What is there when `install` stops before it has made the cluster. */
+  function cutOff() {
+    const docker = new PretendDocker();
+    docker.containers.delete(PROFILE);
+    docker.volumes.delete(PROFILE);
+    docker.cluster = undefined;
+    docker.files.delete(`${HOME}/install.json`);
+    docker.files.set(`${HOME}/backup.key`, "k");
+    return docker;
+  }
+
+  test("says what to do after an installation that stopped before its cluster existed", () => {
+    const docker = cutOff();
+    const before = docker.picture();
+    const { code, text } = docker.run("remove", "--execute");
+    expect(code).toBe(1);
+    expect(text).toContain("an installation stopped before its cluster existed. Then repeat");
+    expect(docker.changes).toEqual([]);
+    expect(docker.picture()).toEqual(before);
+  });
+
+  test("leaves a folder named backup alone when there is no record", () => {
+    const docker = cutOff();
+    for (const path of [...docker.files.keys()])
+      if (path.startsWith(`${HOME}/clients`)) docker.files.delete(path);
+    docker.files.set(`${HOME}/backup/photos`, "mine");
+    expect(docker.run("remove", "--execute").code).toBe(0);
+    expect(docker.files.has(`${HOME}/backup/photos`)).toBe(true);
+    expect(docker.files.has(`${HOME}/backup.key`)).toBe(true);
+  });
+
+  test("refuses when the folder cannot be read", () => {
+    const docker = moved();
+    docker.unreadable = HOME;
+    expect(() => docker.run("remove", "--with-database", "--execute")).toThrow("cannot be read");
+    // Before the cluster or anything else was touched.
+    expect(docker.changes).toEqual([]);
   });
 
   test("keeps the backups when their folder cannot be read", () => {

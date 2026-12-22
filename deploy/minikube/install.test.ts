@@ -81,6 +81,8 @@ const EMPTY: [string, Answer][] = [
   ["volume ls", ""],
   ["network ls", ""],
   ["docker ps", ""],
+  // The private folder is not there yet.
+  ["ls -A", ""],
 ];
 const CLUSTER: [string, Answer][] = [
   ["container ls", PROFILE],
@@ -112,7 +114,7 @@ describe("command line", () => {
 describe("preview", () => {
   /** What a preview may call. Anything else has to be looked at before it is added. */
   const LOOKING =
-    /^(docker (info|stats|ps|exec \S+ (crictl inspecti|sh -c if))|docker \w+ (inspect|ls)|lsof|ls|launchctl print|shasum|kubectl \S+ \S+ (\S+ )?(get|exec))/;
+    /^(sh -c if \[ -e "\$0" \]; then ls -A "\$0"; fi|docker (info|stats|ps|exec \S+ (crictl inspecti|sh -c if))|docker \w+ (inspect|ls)|lsof|ls|launchctl print|shasum|kubectl \S+ \S+ (\S+ )?(get|exec))/;
 
   test.each([
     ["install", "Nothing was changed."],
