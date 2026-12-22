@@ -86,5 +86,6 @@ describe("getCheckRunsForRef — fail-closed on total fetch failure (mt#2888 / m
     const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
     expect(result.checks).toHaveLength(0);
     expect(result.summary.total).toBe(0);
+    expect(result.allPassed).toBe(false);
   });
 });
