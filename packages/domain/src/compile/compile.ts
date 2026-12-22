@@ -9,6 +9,7 @@ import realFs from "fs/promises";
 import path from "path";
 import { parse as parseYaml } from "yaml";
 import { resolveWorkspacePath } from "../workspace";
+import { isLocalFileIgnored } from "../configuration/sources/local-files";
 import { createMinskyCompileService, type MinskyCompileService } from "./compile-service";
 import type { MinskyCompileServiceResult, MinskyCompileTargetOutcome } from "./compile-service";
 import type { MinskyCompileFsDeps } from "./types";
@@ -314,6 +315,8 @@ export async function readRecordedHarness(
   fsDeps: MinskyCompileFsDeps
 ): Promise<string | undefined> {
   for (const fileName of ["config.local.yaml", "config.yaml"]) {
+    const isLocal = fileName === "config.local.yaml";
+    if (isLocal && isLocalFileIgnored(workspacePath, `.minsky/${fileName}`)) continue;
     try {
       const raw = await fsDeps.readFile(path.join(workspacePath, ".minsky", fileName), "utf-8");
       const parsed = parseYaml(raw) as { workspace?: { harness?: unknown } } | null;
