@@ -192,7 +192,7 @@ export type PeriodResult =
     }
   | {
       readonly kind: "unknown";
-      readonly reason: "no-plan-evidence" | "ambiguous-plan";
+      readonly reason: "no-plan-evidence" | "ambiguous-plan" | "plan-unrecognized";
     };
 
 /**
@@ -211,12 +211,18 @@ export function currentPlanPeriod(
   const last = timeline.entries.at(-1);
   if (last === undefined) return { kind: "unknown", reason: "no-plan-evidence" };
   if (last.plan === "conflict") return { kind: "unknown", reason: "ambiguous-plan" };
+  // The newest report names a tier we do not map: nothing earlier describes it.
+  if (last.plan === "other") return { kind: "unknown", reason: "plan-unrecognized" };
   const run = timeline.runs.at(-1) as number;
   const since = timeline.entries[timeline.runs.indexOf(run)]?.at ?? last.at;
   return { kind: "known", plan: last.plan, since, epoch: `${last.plan}:${since}` };
 }
 
-type AbstainReason = "subscription-unverified" | "plan-unknown" | "withheld-by-caller";
+type AbstainReason =
+  | "subscription-unverified"
+  | "plan-unknown"
+  | "plan-unrecognized"
+  | "withheld-by-caller";
 export type AllowanceEstimate =
   | DemandEstimate
   | { readonly kind: "abstain"; readonly reason: AbstainReason; readonly support: 0 };
@@ -540,7 +546,9 @@ export function buildProposalReport(
     } else if (subscription === null) {
       estimate = { kind: "abstain", reason: "subscription-unverified", support: 0 };
     } else if (epoch === null) {
-      estimate = { kind: "abstain", reason: "plan-unknown", support: 0 };
+      const unrecognized = period?.kind === "unknown" && period.reason === "plan-unrecognized";
+      const reason = unrecognized ? "plan-unrecognized" : "plan-unknown";
+      estimate = { kind: "abstain", reason, support: 0 };
     } else {
       const query: DemandQuery = {
         subscription: BOUND,

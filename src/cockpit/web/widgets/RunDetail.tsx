@@ -42,6 +42,7 @@ import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { MetaItem } from "../components/MetaItem";
+import { WaitingQuestionNotice } from "../components/WaitingQuestionNotice";
 import { ConversationView } from "./ConversationView";
 import { ContextBlockView } from "./ContextBlockView";
 import { ConversationOverviewPanel } from "./ConversationOverviewPanel";
@@ -627,6 +628,13 @@ export function RunDetail({
     navigate(pathForTab(base, keySpace, value as RunTab));
   }
 
+  // mt#5808 — asks are bound to a WORKSPACE session, so a conversation-keyed
+  // arrival has a waiting question only once it resolves to a workspace.
+  const workspaceSessionId: string | null =
+    keySpace === "workspace"
+      ? id
+      : (conversationOverviewQuery.data?.workspace?.session.sessionId ?? null);
+
   // mt#2752 — an app-started driven session bound to this workspace gets a
   // banner linking to the input-capable drive view (/driven/:id). This is
   // how a workspace deeplink (minsky://session/<id> -> /agents/:id) reaches
@@ -726,6 +734,8 @@ export function RunDetail({
             resolved conversation so an unlinked workspace renders nothing here
             rather than an empty or "unknown" chip. */}
         {activeConversationId && renderActiveConversationChrome?.(activeConversationId)}
+        {/* mt#5808 — above the tabs, so it is on every tab. */}
+        <WaitingQuestionNotice sessionId={workspaceSessionId} />
         <Tabs value={tab} onValueChange={handleTabChange}>
           <TabsList className="h-8 gap-0.5 bg-transparent p-0 border-0">
             {runTabsFor(keySpace).map((t) => (
