@@ -57,6 +57,11 @@ export const TRIAL_SETTINGS: Record<ServiceName, Record<string, string>> = {
 const unguarded = (command: string[]) =>
   command[0] === "/bin/sh" && command[1] === "-ec" ? command.slice(4) : command;
 
+/** An optional secret is a sign-in for one more provider. A trial reviews nothing. */
+const isOptional = (valueFrom: unknown) =>
+  (valueFrom as { secretKeyRef?: { optional?: boolean } } | undefined)?.secretKeyRef?.optional ===
+  true;
+
 export function trialPod(service: ServiceName, manifest: Deployment) {
   // Without the init containers: they apply migrations and prepare the service's own claims.
   const { initContainers, ...spec } = manifest.spec.template.spec;
@@ -66,7 +71,7 @@ export function trialPod(service: ServiceName, manifest: Deployment) {
     ...(rest as Container),
     command: unguarded(rest.command),
     env: [
-      ...rest.env.filter(({ name }) => !(name in settings)),
+      ...rest.env.filter(({ name, valueFrom }) => !(name in settings) && !isOptional(valueFrom)),
       ...Object.entries(settings).map(([name, value]) => ({ name, value })),
     ],
   };
