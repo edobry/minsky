@@ -17,8 +17,12 @@ import {
   validateOAuthBearer,
   injectAgentIdMeta,
   buildSubagentDispatchTracker,
+  createHttpApp,
+  registerOAuthRoutes,
   wireSubagentDispatchTrackerWithRetry,
 } from "./start-command";
+import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { InProcessOAuthProvider } from "@minsky/domain/oauth/providers/in-process";
 import type { OAuthIdentityProvider, OAuthValidationResult } from "@minsky/domain/oauth/types";
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 import { SubagentDispatchTracker } from "../../mcp/subagent-dispatch-tracker";
@@ -529,49 +533,20 @@ describe("OAuth Discovery URL composition (mt#1655)", () => {
 
 // ---------------------------------------------------------------------------
 // Unit tests for OAuth route handlers via express app (mt#1664)
-// These tests wire a mock OAuthIdentityProvider directly into an express app
-// to verify route behavior without spawning a subprocess.
+// These tests serve the server's own app and routes in this process, with an
+// OAuthIdentityProvider that needs no database.
 // ---------------------------------------------------------------------------
 
+/** The app and OAuth routes that `mcp start --http` serves. */
+async function buildOAuthApp(ref: Parameters<typeof registerOAuthRoutes>[1]) {
+  const { default: express } = await import("express");
+  const app = createHttpApp(express);
+  registerOAuthRoutes(app, ref);
+  return app;
+}
+
 describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
-  // Import express inline to build a minimal test app
-  const buildTestApp = async (provider: OAuthIdentityProvider) => {
-    const expressModule = await import("express");
-    const expressApp = expressModule.default();
-    expressApp.use(expressModule.default.json());
-
-    expressApp.get("/.well-known/oauth-authorization-server", async (req, res) => {
-      try {
-        const metadata = await provider.discoveryMetadata(req);
-        res.json(metadata);
-      } catch (err) {
-        res.status(500).json({ error: ERR_SERVER_ERROR, error_description: String(err) });
-      }
-    });
-
-    expressApp.get("/.well-known/oauth-protected-resource", async (req, res) => {
-      try {
-        const metadata = await provider.protectedResourceMetadata(req);
-        res.json(metadata);
-      } catch (err) {
-        res.status(500).json({ error: ERR_SERVER_ERROR, error_description: String(err) });
-      }
-    });
-
-    expressApp.post("/register", async (req, res) => {
-      try {
-        const result = await provider.registerClient(req.body);
-        res.status(201).json(result);
-      } catch (err) {
-        res.status(400).json({
-          error: ERR_INVALID_CLIENT_METADATA,
-          error_description: String(err),
-        });
-      }
-    });
-
-    return expressApp;
-  };
+  const buildTestApp = (provider: OAuthIdentityProvider) => buildOAuthApp({ current: provider });
 
   test("discoveryMetadata — RFC 8414 real fields delivered to route", async () => {
     const mockProvider: OAuthIdentityProvider = {
@@ -741,28 +716,9 @@ describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
 
   test("POST /register — invalid body returns 400 with RFC 7591 error format", async () => {
     const mockProvider: OAuthIdentityProvider = {
-      async discoveryMetadata(_req) {
-        return {
-          issuer: "https://example.com",
-          authorization_endpoint: "https://example.com/oauth/authorize",
-          token_endpoint: "https://example.com/oauth/token",
-          response_types_supported: ["code"],
-        };
-      },
-      async protectedResourceMetadata(_req) {
-        return {
-          resource: "https://example.com/mcp",
-          authorization_servers: ["https://example.com"],
-        };
-      },
+      ...buildMockProvider({ valid: false, reason: "not_found" }),
       async registerClient(_body) {
         throw new Error("redirect_uris is required for client registration");
-      },
-      async authorize(_req, _res) {},
-      async token(_req, _res) {},
-      async forwardInteraction(_req, _res) {},
-      async validateToken(_bearer) {
-        return { valid: false, reason: "not_found" as const };
       },
     };
 
@@ -785,16 +741,122 @@ describe("OAuth route handlers — with provider (mt#1664 unit)", () => {
   });
 });
 
+describe("OAuth routes with the in-process provider and no database (mt#5857)", () => {
+  type Ref = Parameters<typeof registerOAuthRoutes>[1];
+  const PATHS = {
+    server: "/.well-known/oauth-authorization-server",
+    resource: "/.well-known/oauth-protected-resource",
+  };
+
+  /**
+   * The provider that a server with a database uses. Nothing below gets as far
+   * as the database. Each test needs a new one, because a provider takes its
+   * issuer from its first request and keeps it.
+   */
+  const newProvider = () => new InProcessOAuthProvider({ db: {} as PostgresJsDatabase });
+
+  /** Serve the routes for one request, and require an answer in JSON. */
+  async function ask(ref: Ref, target: string, init?: RequestInit) {
+    const { server, port } = await listenOnEphemeralPort(await buildOAuthApp(ref));
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}${target}`, init);
+      expect(response.headers.get("content-type")).toMatch(/application\/json/);
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+
+  const forwarded = {
+    headers: { [HDR_X_FORWARDED_PROTO]: "https", [HDR_X_FORWARDED_HOST]: "public.example" },
+  };
+  const emptyPost = { method: "POST", headers: { "Content-Type": APPLICATION_JSON }, body: "{}" };
+
+  test("authorization-server metadata names the public address (trust proxy)", async () => {
+    const { status, body } = await ask({ current: newProvider() }, PATHS.server, forwarded);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      issuer: "https://public.example",
+      authorization_endpoint: "https://public.example/oauth/authorize",
+      token_endpoint: "https://public.example/oauth/token",
+      registration_endpoint: "https://public.example/register",
+    });
+  });
+
+  test("protected-resource metadata names the public address (trust proxy)", async () => {
+    const { status, body } = await ask({ current: newProvider() }, PATHS.resource, forwarded);
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      resource: "https://public.example/mcp",
+      authorization_servers: ["https://public.example"],
+    });
+  });
+
+  test("POST /register refuses an empty registration as a bad request", async () => {
+    const { status, body } = await ask({ current: newProvider() }, "/register", emptyPost);
+    expect(status).toBe(400);
+    expect(body.error).toBe(ERR_INVALID_CLIENT_METADATA);
+    expect(body.error_description).toContain("redirect_uris");
+  });
+
+  test("GET /oauth/authorize explains a bad request in JSON", async () => {
+    const { status, body } = await ask({ current: newProvider() }, "/oauth/authorize");
+    expect(status).toBe(400);
+    expect(body.error).toBe("invalid_request");
+    expect(body.error_description).toContain("code_challenge");
+  });
+
+  test("POST /oauth/token explains a bad request in JSON", async () => {
+    const { status, body } = await ask({ current: newProvider() }, "/oauth/token", emptyPost);
+    expect(status).toBe(400);
+    expect(body.error).toBe("invalid_request");
+  });
+
+  test.each([
+    [PATHS.server, undefined],
+    [PATHS.resource, undefined],
+    ["/oauth/authorize", undefined],
+    ["/oauth/token", emptyPost],
+  ])("%s reports a provider that throws in JSON", async (target, init) => {
+    const fail = async () => {
+      throw new Error("synthetic provider failure");
+    };
+    const provider: OAuthIdentityProvider = {
+      ...buildMockProvider({ valid: false, reason: "not_found" }),
+      discoveryMetadata: fail,
+      protectedResourceMetadata: fail,
+      authorize: fail,
+      token: fail,
+    };
+    const { status, body } = await ask({ current: provider }, target, init);
+    expect(status).toBe(500);
+    expect(body.error).toBe(ERR_SERVER_ERROR);
+    expect(body.error_description).toBeTypeOf("string");
+  });
+
+  test("a provider that arrives after the routes were registered is used", async () => {
+    const ref: Ref = { current: undefined };
+    const app = await buildOAuthApp(ref);
+    const { server, port } = await listenOnEphemeralPort(app);
+    try {
+      const url = `http://127.0.0.1:${port}${PATHS.server}`;
+      expect((await fetch(url)).status).toBe(503);
+      ref.current = newProvider();
+      expect((await fetch(url)).status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
 describe("OAuth Discovery HTTP routes (mt#1655 / mt#1664 integration)", () => {
   // These tests spawn the server in --http mode on a random port, wait for
   // the ready log, and fetch the OAuth endpoints. `startServer` gives a server
   // no database, so it has no OAuth provider: /register returns 400 and the
   // other endpoints return 503.
   //
-  // The branches below for a 200 answer need a database. CI never reached them.
-  // A local run did while servers still read this machine's configuration, and
-  // no longer does. So nothing here checks the content of a successful answer,
-  // for example that forwarded headers reach the issuer (`trust proxy`).
+  // The branches below for a 200 answer need a database, so no run reaches them.
+  // The describe above checks those answers, without starting a server.
 
   const HTTP_READY_MARKER = "Ready to receive MCP requests via HTTP";
 

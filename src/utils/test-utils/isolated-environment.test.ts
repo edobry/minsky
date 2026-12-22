@@ -133,13 +133,20 @@ function decoysIn(sight: Sight): string[] {
 const PLACES = [TEST_PROCESS, ...Object.keys(STARTS)];
 
 describe("tests/setup.ts keeps this machine's settings out of a test run", () => {
-  test("no process sees one", async () => {
+  test("no process sees one, and each gets the private home of the run", async () => {
     const seen = await look("isolated", ["--preload", join(REPO, "tests", "setup.ts")]);
 
     const found = Object.fromEntries(
       PLACES.map((place) => [place, decoysIn(seen[place] as Sight)])
     );
     expect(found).toEqual(Object.fromEntries(PLACES.map((place) => [place, []])));
+
+    const { home } = seen[TEST_PROCESS] as Sight;
+    expect(home).toStartWith(root);
+    for (const place of PLACES) {
+      const { env } = seen[place] as Sight;
+      expect([place, env.HOME, env.XDG_CONFIG_HOME]).toEqual([place, home, join(home, ".config")]);
+    }
   });
 
   test("each of them would without the preload", async () => {

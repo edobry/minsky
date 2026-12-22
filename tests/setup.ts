@@ -88,10 +88,13 @@ process.env.XDG_CONFIG_HOME = isolatedConfigHome;
 process.env.BUN_OPTIONS = `${process.env.BUN_OPTIONS ?? ""} --no-env-file`.trim();
 
 // Two parts of Bun keep using the environment that this process was STARTED with, whatever happens
-// to `process.env` later (measured on Bun 1.5.0):
+// to `process.env` later:
 // - `os.homedir()`;
 // - `Bun.spawn` and `Bun.spawnSync` without an `env` option. `node:child_process` and `Bun.$` do
 //   follow `process.env`.
+// On Bun 1.5.0 this prints an empty line, and `yes` with `env: process.env`:
+//   process.env.ADDED = "yes";
+//   console.log(Bun.spawnSync(["sh", "-c", "echo $ADDED"]).stdout.toString());
 const isolatedOs = { ...os, homedir: () => isolatedHome };
 mock.module("node:os", () => ({ ...isolatedOs, default: isolatedOs }));
 
