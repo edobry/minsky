@@ -91,7 +91,11 @@ import {
 // Sole call site is inside `if (transportType === "http" && container)`
 // block, so stdio mode never needs it. The type imports below are erased
 // at runtime by TypeScript and stay top-level.
-import type { OAuthIdentityProvider, OAuthValidationResult } from "@minsky/domain/oauth/types";
+import type {
+  OAuthIdentityProvider,
+  OAuthProtectedResourceMetadata,
+  OAuthValidationResult,
+} from "@minsky/domain/oauth/types";
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 // mt#3814: local shared MCP daemon lifecycle. Statically imported despite the
 // cold-start discipline above — the module's whole dependency graph is
@@ -374,23 +378,6 @@ function resolveProjectContext(
 }
 
 /**
- * Compose the externally-observed base URL of an incoming request, honoring
- * Express's `trust proxy` config so the result reflects the public-facing
- * URL (e.g. `https://minsky-mcp-production.up.railway.app`) rather than the
- * internal listener (`http://0.0.0.0:8080`). Used for OAuth Discovery
- * metadata's `issuer` and `resource` fields, which RFC 8414/9728 require to
- * match the URL the client used to fetch the metadata.
- *
- * Falls back to "localhost" only if `req.hostname` is missing entirely
- * (very rare; usually only in malformed requests). The metadata document is
- * served best-effort in that case rather than 500'ing the probe.
- */
-export function composeRequestBaseUrl(req: import("express").Request): string {
-  const host = req.hostname || "localhost";
-  return `${req.protocol}://${host}`;
-}
-
-/**
  * Build the RFC 9728 §5.1 `WWW-Authenticate: Bearer ...` challenge for a 401
  * from the OAuth-protected MCP endpoint. Always includes the `resource_metadata`
  * parameter pointing at this server's protected-resource-metadata document
@@ -398,8 +385,10 @@ export function composeRequestBaseUrl(req: import("express").Request): string {
  * client can discover the authorization server straight from the 401 instead of
  * having to know to probe the well-known path itself. Optional RFC 6750
  * `error` / `error_description` parameters describe an invalid/expired/revoked
- * token. The base URL is derived from the request (honoring `trust proxy`), so
- * it matches the URL the client actually used to reach the resource. mt#2493.
+ * token. mt#2493.
+ *
+ * The address comes from `metadata`, the document the challenge points at, so
+ * the two cannot name different servers (mt#5866).
  */
 /**
  * Escape a value for use inside an RFC 7230 `quoted-string` (the form
@@ -414,10 +403,11 @@ function escapeQuotedString(value: string): string {
 }
 
 export function composeWwwAuthenticate(
-  req: import("express").Request,
+  metadata: Pick<OAuthProtectedResourceMetadata, "resource">,
   opts?: { error?: string; errorDescription?: string }
 ): string {
-  const resourceMetadataUrl = `${composeRequestBaseUrl(req)}/.well-known/oauth-protected-resource`;
+  const resourceMetadataUrl = new URL("/.well-known/oauth-protected-resource", metadata.resource)
+    .href;
   const params: string[] = [];
   if (opts?.error) params.push(`error="${escapeQuotedString(opts.error)}"`);
   if (opts?.errorDescription) {
@@ -450,6 +440,135 @@ export function createHttpApp(express: typeof import("express")): import("expres
   app.set("trust proxy", 1);
   app.use(express.json());
   return app;
+}
+
+/**
+ * The auth gate of the MCP endpoint. It calls `next` for a request that may
+ * pass and answers every other one itself.
+ *
+ * Gating logic: enforce auth when a static bearer token is configured OR an
+ * OAuth provider is wired. If NEITHER is configured, the endpoint is open; the
+ * WARN log on startup surfaces this state.
+ *
+ * Auth precedence within the gate: static-bearer match short-circuits (preserves
+ * the local Claude Code daemon path); else fall through to OAuth validation when
+ * a provider is available. The provider is read on every request, because it can
+ * arrive after the server has started.
+ */
+export function createMcpAuthGate(
+  staticToken: string | undefined,
+  oauthProviderRef: OAuthProviderRef
+): import("express").RequestHandler {
+  return async (req, res, next) => {
+    const oauthProvider = oauthProviderRef.current;
+    const header = req.header("authorization");
+
+    // Static-bearer path: existing agentId logic (Layer 1 / Layer 2 from _meta).
+    // No agentId injection needed — caller may declare their own via _meta.
+    const authRequired = staticToken !== undefined || !!oauthProvider;
+    if (!authRequired || (staticToken !== undefined && checkBearerAuth(header, staticToken))) {
+      next();
+      return;
+    }
+
+    if (!oauthProvider) {
+      // No OAuth provider available; static-bearer check already failed.
+      // mt#2493: emit a bare RFC 6750 Bearer challenge. No `resource_metadata`
+      // here — without an OAuth provider `/.well-known/oauth-protected-resource`
+      // answers 503, so there is nothing to advertise for discovery.
+      res.set("WWW-Authenticate", "Bearer");
+      res.status(401).json({
+        error: "unauthorized",
+        message: "valid bearer token required",
+      });
+      return;
+    }
+
+    // The document a client reads to learn which resource to ask a token for.
+    // Both the challenge and the audience check below take the address from it,
+    // so all of them agree for one request, with or without `oauth.issuer`
+    // (mt#5866).
+    let metadata: OAuthProtectedResourceMetadata;
+    let challenge: string;
+    try {
+      metadata = await oauthProvider.protectedResourceMetadata(req);
+      challenge = composeWwwAuthenticate(metadata);
+    } catch (err) {
+      log.error("OAuth protected-resource metadata error", { error: getLoggableErrorSummary(err) });
+      res.status(500).json({
+        error: "server_error",
+        error_description: "Failed to build OAuth protected resource metadata",
+      });
+      return;
+    }
+
+    // OAuth-token path: try to validate as an OAuth-issued token.
+    const bearer = extractBearer(header);
+    if (!bearer) {
+      // mt#2493: advertise OAuth discovery on the 401 per RFC 9728 §5.1.
+      res.set("WWW-Authenticate", challenge);
+      res.status(401).json({
+        error: "unauthorized",
+        message: "valid bearer token required",
+      });
+      return;
+    }
+
+    // RFC 8707 audience binding: the audience in the token must match the
+    // resource URL the token was issued for.
+    //
+    // Strict equality is intentional per Minsky's hosted MCP convention:
+    // `/.well-known/oauth-protected-resource` advertises the resource as the
+    // FULL endpoint URL (`${issuer}/mcp`), not just the origin. Tokens MUST be
+    // issued with `resource=${issuer}/mcp` (RFC 8707) and matched here against
+    // the same path-inclusive value. If a future operational mode needs
+    // origin-only matching, that's a config flag — not a relaxation of the
+    // default check.
+    const oauthResult = await validateOAuthBearer(bearer, oauthProvider, metadata.resource);
+    if (!oauthResult.ok) {
+      const errorCode =
+        oauthResult.reason === "audience_mismatch" ? "invalid_token" : "unauthorized";
+      const description =
+        oauthResult.reason === "audience_mismatch"
+          ? "audience mismatch"
+          : oauthResult.reason === "expired"
+            ? "token expired"
+            : oauthResult.reason === "revoked"
+              ? "token revoked"
+              : "invalid token";
+      // mt#2493: advertise OAuth discovery + the RFC 6750 token error on the
+      // 401 per RFC 9728 §5.1, so a spec-compliant client can re-discover and
+      // re-authorize.
+      res.set(
+        "WWW-Authenticate",
+        composeWwwAuthenticate(metadata, { error: errorCode, errorDescription: description })
+      );
+      res.status(401).json({
+        error: errorCode,
+        error_description: description,
+      });
+      return;
+    }
+
+    // Inject agentId into the MCP request body's params._meta so Layer 2 picks it up.
+    // mt#1765: see `injectAgentIdMeta` above for rationale (the SDK's JSON-RPC envelope
+    // is strictly typed; _meta must live in params._meta, not at top level).
+    // Only inject for POST requests that carry a body — GET (SSE) connections don't
+    // carry a JSON body and don't have tool-call context.
+    if (req.method === "POST" && req.body && typeof req.body === "object") {
+      if (Array.isArray(req.body)) {
+        // Batch request: inject per-item, preserving any item that isn't a plain object.
+        req.body = req.body.map((item: unknown) =>
+          item && typeof item === "object" && !Array.isArray(item)
+            ? injectAgentIdMeta(item as Record<string, unknown>, oauthResult.agentId)
+            : item
+        );
+      } else {
+        req.body = injectAgentIdMeta(req.body as Record<string, unknown>, oauthResult.agentId);
+      }
+    }
+    next();
+  };
 }
 
 /**
@@ -720,109 +839,9 @@ async function startHttpServer(
     }
   });
 
-  // Set up MCP endpoint (auth-gated when EITHER static-bearer OR OAuth is configured).
-  //
-  // Gating logic: enforce auth when `auth.enabled` (static bearer configured) OR
-  // `oauthProvider` (OAuth provider wired) is present. If NEITHER is configured,
-  // the endpoint is open — same as before this PR; the WARN log on startup
-  // surfaces this state.
-  //
-  // Auth precedence within the gate: static-bearer match short-circuits (preserves
-  // the local Claude Code daemon path); else fall through to OAuth validation when
-  // oauthProvider is available.
-  app.all(options.endpoint, async (req, res) => {
-    const oauthProvider = oauthProviderRef.current;
-    const authRequired = auth.enabled || !!oauthProvider;
-    if (authRequired) {
-      const header = req.header("authorization") ?? req.header("Authorization");
-      const staticOk = auth.enabled && checkBearerAuth(header, auth.token);
-
-      if (staticOk) {
-        // Static-bearer path: existing agentId logic (Layer 1 / Layer 2 from _meta).
-        // No agentId injection needed — caller may declare their own via _meta.
-      } else if (oauthProvider) {
-        // OAuth-token path: try to validate as an OAuth-issued token.
-        const bearer = extractBearer(header);
-        if (!bearer) {
-          // mt#2493: advertise OAuth discovery on the 401 per RFC 9728 §5.1.
-          res.set("WWW-Authenticate", composeWwwAuthenticate(req));
-          res.status(401).json({
-            error: "unauthorized",
-            message: "valid bearer token required",
-          });
-          return;
-        }
-
-        // Compose the endpoint URL for RFC 8707 audience binding.
-        // The audience in the token must match the resource URL the token was issued for.
-        //
-        // Strict equality is intentional per Minsky's hosted MCP convention:
-        // `/.well-known/oauth-protected-resource` advertises the resource as the
-        // FULL endpoint URL (`${issuer}/mcp`), not just the origin. Tokens MUST be
-        // issued with `resource=${issuer}/mcp` (RFC 8707) and matched here against
-        // the same path-inclusive value. If a future operational mode needs
-        // origin-only matching, that's a config flag — not a relaxation of the
-        // default check.
-        const baseUrl = composeRequestBaseUrl(req);
-        const endpointUrl = `${baseUrl}${normalizeEndpointPath(options.endpoint)}`;
-
-        const oauthResult = await validateOAuthBearer(bearer, oauthProvider, endpointUrl);
-        if (!oauthResult.ok) {
-          const errorCode =
-            oauthResult.reason === "audience_mismatch" ? "invalid_token" : "unauthorized";
-          const description =
-            oauthResult.reason === "audience_mismatch"
-              ? "audience mismatch"
-              : oauthResult.reason === "expired"
-                ? "token expired"
-                : oauthResult.reason === "revoked"
-                  ? "token revoked"
-                  : "invalid token";
-          // mt#2493: advertise OAuth discovery + the RFC 6750 token error on the
-          // 401 per RFC 9728 §5.1, so a spec-compliant client can re-discover and
-          // re-authorize.
-          res.set(
-            "WWW-Authenticate",
-            composeWwwAuthenticate(req, { error: errorCode, errorDescription: description })
-          );
-          res.status(401).json({
-            error: errorCode,
-            error_description: description,
-          });
-          return;
-        }
-
-        // Inject agentId into the MCP request body's params._meta so Layer 2 picks it up.
-        // mt#1765: see `injectAgentIdMeta` above for rationale (the SDK's JSON-RPC envelope
-        // is strictly typed; _meta must live in params._meta, not at top level).
-        // Only inject for POST requests that carry a body — GET (SSE) connections don't
-        // carry a JSON body and don't have tool-call context.
-        if (req.method === "POST" && req.body && typeof req.body === "object") {
-          if (Array.isArray(req.body)) {
-            // Batch request: inject per-item, preserving any item that isn't a plain object.
-            req.body = req.body.map((item: unknown) =>
-              item && typeof item === "object" && !Array.isArray(item)
-                ? injectAgentIdMeta(item as Record<string, unknown>, oauthResult.agentId)
-                : item
-            );
-          } else {
-            req.body = injectAgentIdMeta(req.body as Record<string, unknown>, oauthResult.agentId);
-          }
-        }
-      } else {
-        // No OAuth provider available; static-bearer check already failed.
-        // mt#2493: emit a bare RFC 6750 Bearer challenge. No `resource_metadata`
-        // here — without an OAuth provider the
-        // `/.well-known/oauth-protected-resource` route is not registered, so
-        // there is nothing to advertise for discovery.
-        res.set("WWW-Authenticate", "Bearer");
-        res.status(401).json({
-          error: "unauthorized",
-          message: "valid bearer token required",
-        });
-        return;
-      }
-    }
+  // Set up MCP endpoint, behind the auth gate.
+  const authGate = createMcpAuthGate(auth.enabled ? auth.token : undefined, oauthProviderRef);
+  app.all(options.endpoint, authGate, async (req, res) => {
     try {
       await server.handleHttpRequest(req, res);
     } catch (error) {
@@ -1050,9 +1069,9 @@ async function startHttpServer(
   // (i.e., what Express binds to inside the container). In TLS-fronted
   // deployments (e.g., Railway), the externally-observed URL is `https://`
   // and may use a different host. The OAuth Discovery handlers above
-  // derive the public URL from request headers via `composeRequestBaseUrl`
-  // / `trust proxy`, so the metadata they emit reflects the externally-
-  // observed URL even though these log lines do not.
+  // derive the public URL from request headers (`trust proxy`), so the
+  // metadata they emit reflects the externally-observed URL even though
+  // these log lines do not.
   const httpPort = parseInt(options.port, 10);
 
   // PR #2871 R1 BLOCKING: construct the server and attach the bind-error
