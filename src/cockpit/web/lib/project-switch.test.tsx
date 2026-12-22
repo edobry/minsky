@@ -189,3 +189,27 @@ describe("a switch between two projects (mt#5937)", () => {
     expect(view.queryByText(`Memory of ${ALPHA}`)).toBeNull();
   });
 });
+
+describe('work packages never show one project\'s rows under "All projects" (mt#5921)', () => {
+  test("the rows fetched for a project are replaced on switching", async () => {
+    localStorage.setItem(STORAGE_KEY, ALPHA);
+    const view = mount(<WorkPackagesPage />);
+    await view.findByText(`Package of ${ALPHA}`);
+
+    act(() => select(null));
+
+    await view.findByText("Package of everything");
+    expect(view.queryByText(`Package of ${ALPHA}`)).toBeNull();
+  });
+});
+
+describe("a remembered project that no longer exists (mt#5921)", () => {
+  test('the fall back to "All projects" asks for no project', async () => {
+    localStorage.setItem(STORAGE_KEY, "invented/gone");
+    mount(<TaskList />);
+    const path = "/api/widget/task-list/data";
+
+    await waitFor(() => expect(projectsAsked(path)).toContain(null));
+    expect(projectsAsked(path)).toEqual(["invented/gone", null]);
+  });
+});
