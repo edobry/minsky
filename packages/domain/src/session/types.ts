@@ -124,6 +124,14 @@ export interface SessionRecord {
   projectId?: string;
 
   /**
+   * Durable preservation intent (mt#5650). Set before a merge when the caller
+   * asked to keep the workspace (session_pr_merge skipCleanup). Every
+   * post-merge caller (webhook, sweeper, repair pass) reads it, so a caller
+   * that cannot express the intent itself still cannot delete the workspace.
+   */
+  preserveWorkspace?: boolean;
+
+  /**
    * Local-Minsky-only operator-interface binding (mt#1628 — iTerm-tab
    * binding v0). Undefined means "never observed" (hosted Minsky, non-macOS
    * local Minsky, or the correlator hasn't run yet for this session) — the
@@ -268,6 +276,13 @@ export interface SessionProviderInterface {
    * Update an existing session
    */
   updateSession(session: string, updates: Partial<Omit<SessionRecord, "sessionId">>): Promise<void>;
+  /**
+   * Atomically set ONLY the workspace-preservation column (mt#5650). A
+   * single-column write, so a concurrent full-row `updateSession` that read the
+   * row earlier cannot lose it, and this cannot overwrite other columns.
+   * Optional for lightweight test doubles; callers fall back to `updateSession`.
+   */
+  setPreserveWorkspace?(session: string, preserve: boolean): Promise<void>;
 
   /**
    * Delete a session by name

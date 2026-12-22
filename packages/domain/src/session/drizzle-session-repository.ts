@@ -386,9 +386,20 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
         }
         // Merge contract: { ...existing, ...updates } (shallow). undefined clears.
         const merged = { ...existing, ...updates };
+        // mt#5650: the preservation column is owned by setPreserveWorkspace (an
+        // atomic single-column write). A full-row write built from a possibly
+        // stale read must not clobber it, so it is only written when the caller
+        // explicitly supplied it.
+        const { preserveWorkspace: _stalePreserve, ...rowWithoutPreserve } = toPostgresInsert(
+          merged as SessionRecord
+        );
+        const row =
+          "preserveWorkspace" in updates
+            ? { ...rowWithoutPreserve, preserveWorkspace: updates.preserveWorkspace ?? null }
+            : rowWithoutPreserve;
         await this.db
           .update(postgresSessions)
-          .set(toPostgresInsert(merged as SessionRecord))
+          .set(row)
           .where(eq(postgresSessions.sessionId, resolvedId as WorkspaceId));
         return merged;
       }, "drizzle-session-repository.updateSession");
@@ -399,6 +410,22 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
     } catch (error) {
       log.error(`Failed to update session '${sessionId}': ${getLoggableErrorSummary(error)}`);
       throw error;
+    }
+  }
+
+  /** mt#5650: atomic single-column write of the preservation intent. */
+  async setPreserveWorkspace(sessionId: string, preserve: boolean): Promise<void> {
+    const updated = await withPgPoolRetry(async () => {
+      const resolvedId = await this.resolveToCanonicalSessionId(sessionId);
+      const rows = await this.db
+        .update(postgresSessions)
+        .set({ preserveWorkspace: preserve })
+        .where(eq(postgresSessions.sessionId, resolvedId as WorkspaceId))
+        .returning({ sessionId: postgresSessions.sessionId });
+      return rows.length > 0;
+    }, "drizzle-session-repository.setPreserveWorkspace");
+    if (!updated) {
+      throw new Error(`Session '${sessionId}' not found`);
     }
   }
 
