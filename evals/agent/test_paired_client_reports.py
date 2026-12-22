@@ -97,17 +97,18 @@ class CodexAccount(unittest.TestCase):
     def test_a_failed_call_counts_as_a_timeout_unless_it_was_shorter_than_every_limit(self):
         limits = codex_limits([("Stop", 60), ("Stop", 5), ("SessionStart", None), ("SessionEnd", 45)])
         self.assertEqual(limits, dict(Stop=5, SessionStart=600, SessionEnd=3))
-        for event, slowest, suspicious in (("Stop", 400, False), ("Stop", 5000, True), ("Stop", None, True), ("SessionEnd", 3001, True)):
-            m = HookMetrics()
-            m.server.server_close()
-            body = metrics((event, "failed", "project", 1))
-            if slowest:
-                point = body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["sum"]["dataPoints"][0]
-                m.receive(dict(resourceMetrics=[dict(scopeMetrics=[dict(metrics=[
-                    dict(name=DURATION, histogram=dict(dataPoints=[dict(attributes=point["attributes"], count="1", max=slowest)]))])])]))
-            m.receive(body)
-            self.assertEqual(bool(possible_timeouts(m.calls(), m.slowest, limits)), suspicious, (event, slowest))
-        self.assertEqual(possible_timeouts(Counter({("Stop", "completed"): 1}), {}, limits), [])
+        for temporality in (1, 2):
+            for event, slowest, timed, suspicious in (("Stop", 400, 2, False), ("Stop", 5000, 2, True), ("Stop", 400, 1, True),
+                                                      ("Stop", None, 0, True), ("SessionEnd", 3001, 2, True)):
+                m = HookMetrics()
+                m.server.server_close()
+                body = metrics((event, "failed", "project", 2), (event, "completed", "project", 1), temporality=temporality)
+                rows = body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]
+                if slowest:
+                    rows.append(dict(name=DURATION, histogram=dict(aggregationTemporality=temporality, dataPoints=[
+                        dict(attributes=rows[0]["sum"]["dataPoints"][0]["attributes"], count=str(timed), max=slowest)])))
+                m.receive(body)
+                self.assertEqual(bool(possible_timeouts(m, limits)), suspicious, (event, slowest, timed))
 
     def test_a_report_that_could_not_be_read_is_a_problem_even_when_the_numbers_agree(self):
         with HookMetrics() as m:

@@ -130,6 +130,11 @@ class FileRules(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "unsafe tool path"):
             FileService(self.w, swap).call("a.py", search="one", replace="two")
         self.assertEqual(outside.read_text(), "one\n")
+        # Also when the swap comes before the copy, after the path was checked: the opened file is what counts.
+        svc = FileService(self.w)
+        with self.assertRaisesRegex(Invalid, "unsafe tool path"), svc.lend("a.py"):
+            self.fail("copied")
+        self.assertEqual([p for p in svc.private.rglob("*") if p.is_file()], [])
 
 
 if __name__ == "__main__":

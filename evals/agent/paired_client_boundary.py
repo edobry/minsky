@@ -49,16 +49,22 @@ def open_beneath(top, path, flags):
         os.close(fd)
 
 
+def plain(f):
+    """The opened file itself, not its path, is a regular file without a second name elsewhere."""
+    st = os.fstat(f.fileno())
+    require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, "unsafe tool path")
+
+
 def read_beneath(top, path):
     with os.fdopen(open_beneath(top, path, os.O_RDONLY), "rb") as f:
+        plain(f)
         return f.read()
 
 
 def replace_beneath(top, path, before, after):
     """Change the content of top/path in place, only if it is still a plain file with the content `before`."""
     with os.fdopen(open_beneath(top, path, os.O_RDWR), "r+b") as f:
-        st = os.fstat(f.fileno())
-        require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, "unsafe tool path")
+        plain(f)
         require(f.read() == before, "file changed during the edit")
         f.seek(0)
         f.truncate()

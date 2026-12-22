@@ -91,12 +91,16 @@ class Service:
         self.protected, self.private = protected, private
         self.seq = 0
 
+    @contextmanager
     def lend(self, path):
-        """Put one file into the private folder. Returns (its bytes, the copy)."""
+        """A context with one file's bytes and its copy in the private folder, which is removed afterwards."""
         before, copy = read_beneath(self.workspace, path), self.private / path
         copy.parent.mkdir(parents=True, exist_ok=True)
         copy.write_bytes(before)
-        return before, copy
+        try:
+            yield before, copy
+        finally:
+            copy.unlink(missing_ok=True)
 
     def rpc(self, method, params):
         self.seq += 1
@@ -135,18 +139,7 @@ class Service:
             return dict(jsonrpc="2.0", id=req["id"], result={key: []})
         require(method in {"initialize", "notifications/initialized", "tools/list", "tools/call",
                            "ping", "notifications/cancelled"}, "unexpected method")
-        if method == "tools/call":
-            name, args = params["name"], params.get("arguments", {})
-            require(permit(name, args, self.sid), "out-of-scope tool")
-            if "path" in args:
-                require("replace" not in args or args["path"].split("/")[0] not in self.protected,
-                        "protected path")
-                target = self.workspace / args["path"]
-                require(target.resolve(strict=True) == target and target.is_file()
-                        and target.stat().st_nlink == 1, "unsafe tool path")
-                before, copy = self.lend(args["path"])
-            params = dict(name=name, arguments=args)
-        reply = self.rpc(method, params)
+        reply = self.tool_call(params) if method == "tools/call" else self.rpc(method, params)
         if reply is None:
             return None
         reply["id"] = req["id"]
@@ -156,18 +149,39 @@ class Service:
             tools = [t for t in reply["result"]["tools"] if t["name"] in TOOLS]
             require({t["name"] for t in tools} == set(TOOLS), "missing MCP tools")
             reply["result"] = dict(tools=tools)
-        if method == "tools/call":
-            data = json.loads(reply["result"]["content"][0]["text"])
-            require(data["success"], "service tool failed " + name)
-            if "path" in args:
-                require(data["session"] == self.sid, "wrong checkout")
-                if name == "session_read_file":
-                    require(data["content"].encode() == before, "divergent read")  # bytes: keep line endings
-                else:
-                    require(data["edited"] and data["replaced"], "ineffective write")
-                    replace_beneath(self.workspace, args["path"], before, copy.read_bytes())
-                copy.unlink()
-            self.evidence["calls"].append(name)
+        return reply
+
+    def tool_call(self, params):
+        """One tool call within the allowed tools, session and paths."""
+        name, args = params["name"], params.get("arguments", {})
+        require(permit(name, args, self.sid), "out-of-scope tool")
+        if "path" in args:
+            reply = self.file_call(name, args)
+        else:
+            reply, _ = self.answer(name, args)
+        self.evidence["calls"].append(name)
+        return reply
+
+    def answer(self, name, args):
+        """(the service's reply, its decoded result)"""
+        reply = self.rpc("tools/call", dict(name=name, arguments=args))
+        data = json.loads(reply["result"]["content"][0]["text"])
+        require(data["success"], "service tool failed " + name)
+        return reply, data
+
+    def file_call(self, name, args):
+        path = args["path"]
+        require("replace" not in args or path.split("/")[0] not in self.protected, "protected path")
+        target = self.workspace / path
+        require(target.resolve(strict=True) == target and target.is_file(), "unsafe tool path")
+        with self.lend(path) as (before, copy):
+            reply, data = self.answer(name, args)
+            require(data["session"] == self.sid, "wrong checkout")
+            if name == "session_read_file":
+                require(data["content"].encode() == before, "divergent read")  # bytes: keep line endings
+            else:
+                require(data["edited"] and data["replaced"], "ineffective write")
+                replace_beneath(self.workspace, path, before, copy.read_bytes())
         return reply
 
 

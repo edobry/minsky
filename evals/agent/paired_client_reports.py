@@ -38,7 +38,8 @@ class HookMetrics:
     """Receives Codex's metrics (OTLP over HTTP, JSON) on the loopback network. `admit` as in paired_client_hooks."""
 
     def __init__(self, admit=None):
-        self.lock, self.added, self.totals, self.errors = threading.Lock(), Counter(), {}, []
+        self.lock, self.errors = threading.Lock(), []
+        self.added, self.totals = Counter(), {}  # by metric, event and status: additions, and latest running totals
         self.slowest = {}  # (event, status) -> longest call in milliseconds
         reports = self
 
@@ -80,29 +81,33 @@ class HookMetrics:
     def receive(self, body):
         with self.lock:
             for metric in (m for r in body.get("resourceMetrics", []) for s in r.get("scopeMetrics", []) for m in s.get("metrics", [])):
-                if metric.get("name") == DURATION:
-                    for point in metric["histogram"]["dataPoints"]:
-                        labels = {a["key"]: a["value"].get("stringValue") for a in point["attributes"]}
-                        call = labels["hook_name"], labels["status"]
-                        self.slowest[call] = max(self.slowest.get(call, 0), float(point["max"]))
-                if metric.get("name") != METRIC:
+                name = metric.get("name")
+                if name not in (METRIC, DURATION):
                     continue
-                running_total = metric["sum"].get("aggregationTemporality") in (2, "AGGREGATION_TEMPORALITY_CUMULATIVE")
-                for point in metric["sum"]["dataPoints"]:
+                data = metric["sum" if name == METRIC else "histogram"]
+                running_total = data.get("aggregationTemporality") in (2, "AGGREGATION_TEMPORALITY_CUMULATIVE")
+                for point in data["dataPoints"]:
                     labels = {a["key"]: a["value"].get("stringValue") for a in point["attributes"]}
-                    count, call = int(point.get("asInt") or point.get("asDouble") or 0), (labels["hook_name"], labels["status"])
-                    if running_total:
-                        self.totals[tuple(sorted(labels.items()))] = (call, count)
+                    call = labels["hook_name"], labels["status"]
+                    if name == METRIC:
+                        count = int(point.get("asInt") or point.get("asDouble") or 0)
                     else:
-                        self.added[call] += count
+                        count = int(point["count"])
+                        self.slowest[call] = max(self.slowest.get(call, 0), float(point["max"]))
+                    if running_total:
+                        self.totals[name, tuple(sorted(labels.items()))] = (call, count)
+                    else:
+                        self.added[name, call] += count
 
-    def calls(self):
-        """Counter of (event, status)."""
+    def calls(self, metric=METRIC):
+        """Counter of (event, status). With DURATION, of the calls whose duration is known."""
         with self.lock:
-            calls = Counter(self.added)
-            for call, count in self.totals.values():
-                calls[call] += count
-            return calls
+            calls = Counter()
+            for (name, call), count in self.added.items():
+                calls[call] += count * (name == metric)
+            for (name, _), (call, count) in self.totals.items():
+                calls[call] += count * (name == metric)
+            return +calls
 
 
 def per_event(calls):
@@ -121,11 +126,12 @@ def codex_limits(hooks):
     return limits
 
 
-def possible_timeouts(reported, slowest, limits):
-    """Codex calls a hook that exited with an error and one that ran out of time both `failed`. Only a failure that was
-    shorter than every limit of its event is certainly not a timeout. Anything else counts as one."""
-    return [f"{event}: a failed hook call may have been a timeout" for (event, status), n in sorted(reported.items())
-            if n and status == "failed" and not slowest.get((event, status), float("inf")) < limits.get(event, 0) * 1000]
+def possible_timeouts(metrics, limits):
+    """Codex calls a hook that exited with an error and one that ran out of time both `failed`. Only a failure whose
+    duration is known and shorter than every limit of its event is certainly not a timeout."""
+    timed = metrics.calls(DURATION)
+    return [f"{event}: a failed hook call may have been a timeout" for (event, status), n in sorted(metrics.calls().items())
+            if status == "failed" and (timed[event, status] != n or metrics.slowest[event, status] >= limits.get(event, 0) * 1000)]
 
 
 def problems(claude, reported, served, configured, unread=()):
