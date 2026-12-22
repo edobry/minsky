@@ -34,6 +34,8 @@
  */
 
 import { describe, it, expect, mock } from "bun:test";
+import { simulateReadableStream, streamText, type LanguageModelV1StreamPart } from "ai";
+import { MockLanguageModelV1 } from "ai/test";
 import { z } from "zod";
 import { DefaultAICompletionService, type AICompletionServiceDeps } from "./completion-service";
 import type { AnyConfigService } from "./config-service";
@@ -132,7 +134,23 @@ describe("provider failure diagnostics", () => {
 
   it("reports an SDK stream error event without passing its payload to the sink", async () => {
     const events: unknown[] = [];
-    const streamText = fakeStreamText();
+    // The real SDK, so that an error event is followed by a completed step as it is in production.
+    const model = new MockLanguageModelV1({
+      doStream: async () => ({
+        stream: simulateReadableStream<LanguageModelV1StreamPart>({
+          chunks: [
+            { type: "text-delta", textDelta: "ok" },
+            { type: "error", error: { statusCode, request } },
+            {
+              type: "finish",
+              finishReason: "error",
+              usage: { promptTokens: 1, completionTokens: 1 },
+            },
+          ],
+        }),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      }),
+    });
     const service = makeService({
       logger: {
         debug() {},
@@ -140,10 +158,7 @@ describe("provider failure diagnostics", () => {
         systemDebug() {},
         error: (_, fields) => events.push(fields),
       },
-      streamText: (options) => {
-        void options.onError?.({ error: { statusCode, request } });
-        return streamText(options);
-      },
+      streamText: (options) => streamText({ ...options, model }),
     });
     const pieces: string[] = [];
     for await (const item of service.stream(request)) pieces.push(item.content);
