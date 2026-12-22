@@ -43,7 +43,9 @@ done
 scheme=postgres
 export MINSKY_PERSISTENCE_BACKEND=postgres
 export MINSKY_PERSISTENCE_POSTGRES_URL="$scheme://postgres:$POSTGRES_PASSWORD@db:5432/postgres"
-export PORT=$((30000 + RANDOM % 20000))
+# Stay below Linux's outgoing port range (32768-60999). The probe retries while
+# nothing listens yet, and a connect to a port in that range can connect to itself.
+export PORT=$((20000 + RANDOM % 10000))
 db_env=(--env MINSKY_PERSISTENCE_BACKEND --env MINSKY_PERSISTENCE_POSTGRES_URL)
 if [[ "$service" == mcp ]]; then
   MINSKY_MCP_AUTH_TOKEN=$(openssl rand -hex 32)

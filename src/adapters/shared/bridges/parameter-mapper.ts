@@ -252,7 +252,8 @@ function structuredZodType(schema: z.ZodType): "record" | "object" | undefined {
 /**
  * The innermost zod v4 type name, after unwrapping the wrappers a CLI parameter
  * can legitimately carry. Shared by `structuredZodType` and
- * `coerceScalarCliString` so both agree on what a schema actually expects.
+ * `coerceScalarCliString` so both agree on what a schema actually expects, and
+ * used by the MCP bridge to recognise a boolean parameter.
  *
  * `optional` / `nullable` / `default` unwrap to the inner schema. `.refine()`
  * needs no case: checks are added in place, so the underlying `.type` survives.
@@ -265,7 +266,7 @@ function structuredZodType(schema: z.ZodType): "record" | "object" | undefined {
  * option construction and has its own (separately-owned) gap for unions —
  * mt#3731. Merging them would entangle two independent defects.
  */
-function unwrappedZodType(schema: z.ZodType): string | undefined {
+export function unwrappedZodType(schema: z.ZodType): string | undefined {
   const schemaType = (schema as { type?: string }).type;
   if (schemaType === "optional" || schemaType === "nullable") {
     return unwrappedZodType((schema as z.ZodOptional | z.ZodNullable).unwrap() as z.ZodType);
