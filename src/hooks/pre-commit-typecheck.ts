@@ -23,8 +23,9 @@ import { describeSubprocessFailure, TYPECHECK_TIMEOUT_MS } from "./pre-commit-su
 
 /**
  * How many checkers run at once. Each takes about 2 GB and several cores. Measured on a
- * 16-core, 64 GB Mac: six at once were no faster than three under load, and six beside three
- * other checkers pushed the machine into swap (279 s, past the per-check timeout).
+ * 16-core, 64 GB Mac over the six projects: one at a time 11.1 s, three 8.1 s, six 7.5 s.
+ * Three keeps about half the peak memory of six for nearly the same time; in one run with
+ * three other checkers looping, six at once took 279 s, far past the per-check timeout.
  */
 export const TYPECHECK_CONCURRENCY = 3;
 

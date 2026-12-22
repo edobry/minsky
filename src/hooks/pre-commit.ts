@@ -594,7 +594,7 @@ export class PreCommitHook {
 
       // ── Medium-weight static analysis (~5s each) ──
 
-      // Step 4: TypeScript type checking (~4s; ~10s when the commit stages code)
+      // Step 4: TypeScript type checking (~4s; ~8s when the commit stages code)
       const typeCheckResult = await this.instrumented("type-check", () => this.runTypeCheck());
       if (!typeCheckResult.success) {
         return typeCheckResult;
