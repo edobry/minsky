@@ -238,6 +238,17 @@
         ]
       },
       {
+        "matcher": "^Read$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
+            "timeout": 10,
+            "statusMessage": "Checking for a read of a key file..."
+          }
+        ]
+      },
+      {
         "matcher": "AskUserQuestion",
         "hooks": [
           {
