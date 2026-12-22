@@ -36,6 +36,28 @@ pass. A synthetic nested control must truncate at the smaller cap and fit at the
 The original baseline therefore exits 1 because the committed root is incomplete at 32 KiB.
 The command checks assembly only. It cannot tell whether an agent follows the guidance.
 
+To record which instruction files Claude Code loads, run this from `evals/`. It spends
+subscription quota: one short headless session per case and target.
+
+```sh
+uv run --locked python -m instructions.claude --revision REV --case checkout
+```
+
+The cases are `checkout`, `workspace-read`, `workspace-add-dir`, `workspace-cwd`, `implementer`
+and `implementer-checkout`; `--target` (`test`, `migration`, `hook`) limits a case to one file.
+Each call exports the committed revision into two temporary checkouts under `/private/tmp`,
+replaces their Claude settings with `SessionStart`, `PostToolUse` and `InstructionsLoaded` hooks,
+and starts Claude Code with project settings only, no MCP server and only the tool under test.
+Rows are added to [the Claude results](instructions/claude-baseline.json); a row for the same case
+and target is replaced, and a different revision, client version or model needs another `--out`.
+
+A row is `verified` or `differs` when the loads can be compared with the rules' `paths` globs.
+`failed` means the hooks fired but the root file did not load, or the export sat somewhere that
+cannot be measured. `unmeasured` means a control hook or the intended read did not happen. Neither
+of the last two means that no rules loaded. The results hold paths, reasons, sizes and hashes, and
+no prompt, reply or personal instruction text. This probe is for macOS. It does not yet measure
+other trigger tools, further path scenarios, startup cost or the skill listing.
+
 The task preflight checks the benchmark task. The harness preflight checks the agents: whether each provider's Minsky arm actually loads its instructions, skills, current hooks and MCP server, whether TypeScript feedback and stop blocking work on that provider's real edit events, whether the main-workspace guard decides correctly, and whether the stock arm stays free of Minsky.
 
 ```sh

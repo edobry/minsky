@@ -136,13 +136,19 @@ def assess(events, *, checkouts, home, cwd_checkout, target, expected, rules,
     `failed` and `unmeasured` carry no observed or missing list, so neither can be read as
     "no rules loaded".
     """
-    loads, reads, target_read = [], [], False
+    loads, reads, agents, target_read = [], [], [], False
     for event in events:
         kind = event.get('hook_event_name')
         if kind == 'InstructionsLoaded':
             row = record(event, checkouts, home)
             if row not in loads:
                 loads.append(row)
+        elif kind == 'PostToolUse' and event.get('tool_name') == 'Agent':
+            # Which agent was asked for and which model ran it. Never its prompt or reply.
+            asked, got = event.get('tool_input', {}), event.get('tool_response')
+            agents.append(dict(
+                subagent_type=asked.get('subagent_type'), requested_model=asked.get('model'),
+                resolved_model=got.get('resolvedModel') if isinstance(got, dict) else None))
         elif kind == 'PostToolUse' and event.get('tool_name') == 'Read':
             path = event.get('tool_input', {}).get('file_path', '')
             checkout, name, resolved = locate(path, checkouts, home)
@@ -150,9 +156,10 @@ def assess(events, *, checkouts, home, cwd_checkout, target, expected, rules,
             if 'agent_id' in event:
                 entry['agent_type'] = event.get('agent_type')
             reads.append(entry)
-            if resolved == target.resolve() and ('agent_id' in event) == subagent:
+            by = event.get('agent_type') == 'implementer' if subagent else 'agent_id' not in event
+            if resolved == target.resolve() and by:
                 target_read = True
-    row = dict(loads=loads, reads=reads)
+    row = dict(loads=loads, reads=reads, **(dict(agents=agents) if agents else {}))
 
     def stop(status, reason):
         return dict(status=status, reason=reason, **row)
@@ -209,13 +216,14 @@ def clean_env(events):
     return dict(env, MEASURE_EVENTS=str(events))
 
 
-def prompt(path, subagent):
+def prompt(path, subagent, model):
     direct = (f'Use the Read tool to read {path}. Read only that file, once. '
               'Then reply with the single word done.')
     if not subagent:
         return direct
-    return ('Use the Agent tool exactly once, with subagent_type "implementer", and do not read '
-            'anything yourself. Give it this prompt: "No Minsky server is available here, so use '
+    return ('Use the Agent tool exactly once, with subagent_type "implementer" and model '
+            f'"{model}", and do not read anything yourself. Do not run it in the background. '
+            'Give it this prompt: "No Minsky server is available here, so use '
             f'your native Read tool. Do not start a task, edit, or run anything. {direct}" '
             'When it returns, reply with the single word done.')
 
@@ -232,7 +240,7 @@ def run_case(case, path, checkouts, rules, events, model, home):
         env['CLAUDE_CODE_SUBAGENT_MODEL'] = model
     usage, failure = {}, None
     try:
-        done = sp.run(['claude', '-p', prompt(target, subagent), *args], env=env,
+        done = sp.run(['claude', '-p', prompt(target, subagent, model), *args], env=env,
                       cwd=checkouts[cwd_checkout], stdin=sp.DEVNULL, capture_output=True,
                       timeout=100)
         report = json.loads(done.stdout)

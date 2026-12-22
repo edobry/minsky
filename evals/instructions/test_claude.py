@@ -96,11 +96,20 @@ class Comparison(unittest.TestCase):
     def test_a_subagent_case_needs_the_read_to_come_from_the_subagent(self):
         events = [start(), root(), scoped('tests.md'), scoped('domain.md'), read(MAIN/TARGET)]
         self.assertEqual(run(events, subagent=True)['status'], 'unmeasured')
+        events[-1] = read(MAIN/TARGET, agent_id='a1', agent_type='general-purpose')
+        self.assertEqual(run(events, subagent=True)['status'], 'unmeasured')
         events[-1] = read(MAIN/TARGET, agent_id='a1', agent_type='implementer')
+        events.append(dict(hook_event_name='PostToolUse', tool_name='Agent',
+                           tool_input=dict(subagent_type='implementer', model='haiku',
+                                           prompt='PROMPT-BODY'),
+                           tool_response=dict(resolvedModel='claude-x', content='REPLY-BODY')))
         row = run(events, subagent=True)
         self.assertEqual(row['status'], 'verified')
         self.assertEqual(row['reads'], [dict(checkout='main', path=TARGET,
                                              agent_type='implementer')])
+        self.assertEqual(row['agents'], [dict(subagent_type='implementer',
+                                              requested_model='haiku', resolved_model='claude-x')])
+        self.assertNotIn('-BODY', json.dumps(row))
 
     def test_an_export_that_cannot_load_instructions_is_a_failure_with_that_reason(self):
         row = run([start(), read(MAIN/TARGET)], problem='inside a session scratch folder')
