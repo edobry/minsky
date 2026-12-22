@@ -27,8 +27,8 @@ export const DEFAULT_WATCH_CONFIG: WatchConfig = {
   maxMessages: 12,
 };
 
-/** How long a chat's statement that its work is paused counts. */
-const PAUSE_MS = 12 * 60 * MINUTE_MS;
+/** How long a chat's statement counts that its work is paused, or that a task waits. */
+const STATEMENT_MS = 12 * 60 * MINUTE_MS;
 
 /** What a reader returns: the facts, or the reason it could not look. Never "nothing" for both. */
 export type Reading<T> = { ok: true; value: T } | { ok: false; reason: string };
@@ -61,6 +61,8 @@ export interface ChatReading {
   endedWithQuestion: boolean;
   /** When it last said that its work is paused, or null. */
   pausedMs: number | null;
+  /** Own tasks it said something waits for, with the time it said so. */
+  explained: ReadonlyMap<string, number>;
 }
 
 export interface TaskReading {
@@ -141,7 +143,7 @@ export function notStalledReason(
     if (waits && nowMs - command.startedMs < config.waitMs) return "it is waiting for something";
   }
   const { nextTimerMs, pausedMs } = chat;
-  if (pausedMs !== null && nowMs - pausedMs < PAUSE_MS) return "its work is paused";
+  if (pausedMs !== null && nowMs - pausedMs < STATEMENT_MS) return "its work is paused";
   if (nextTimerMs !== null && nextTimerMs > nowMs && nextTimerMs - nowMs <= config.waitMs)
     return "a timer is set";
   return null;
@@ -170,6 +172,7 @@ const FILED_LATER_RES = [
   // An instruction ("Start stage 2 when ..."), not a description ("the service starts when").
   /(?:^|[.:] )Start (?:\w+ ){0,3}(?:after|once|when)\b/m,
   /^\s*- \[ \] Eugene has (?:chosen|decided|answered|approved)\b/im,
+  /^\W*When: (?!now\b)/im,
   /^#+ Hold\b|\b(?:decided to hold|is on hold|it is held)\b/im,
 ];
 
@@ -189,7 +192,8 @@ export function isFiledForLater(task: Pick<TaskReading, "tags" | "spec">): boole
 export function obstacle(
   task: TaskReading,
   chat: ChatReading,
-  asks: readonly AskReading[]
+  asks: readonly AskReading[],
+  nowMs: number
 ): string | null {
   if (!OPEN_STATUSES.includes(task.status)) return "status";
   if (CONTAINER_KINDS.has(task.kind) || task.openChildren > 0) return "parent";
@@ -199,6 +203,7 @@ export function obstacle(
     return "claimed-by-another-chat";
   if (asks.some((ask) => mentionsTask(ask, task.id))) return "open-ask";
   if (isFiledForLater(task)) return "filed-for-later";
+  if (nowMs - (chat.explained.get(task.id) ?? -Infinity) < STATEMENT_MS) return "explained";
   const watched = chat.commands.some((command) => {
     const found = classifyCommand(command.command);
     return found.kind === "pr-wait" && found.taskId === task.id;
@@ -214,12 +219,16 @@ export function obstacle(
  * A question the chat asked without filing it as an ask is most likely about its unfinished
  * work, or about its only task, so those do not count then.
  */
-export function startableTasks(chat: ChatReading, reading: ChatsReading): TaskReading[] {
+export function startableTasks(
+  chat: ChatReading,
+  reading: ChatsReading,
+  nowMs: number
+): TaskReading[] {
   const byId = new Map(reading.tasks.map((task) => [task.id, task]));
   const open = chat.ownTaskIds
     .map((id) => byId.get(id))
     .filter((task): task is TaskReading => task !== undefined)
-    .filter((task) => obstacle(task, chat, reading.asks) === null);
+    .filter((task) => obstacle(task, chat, reading.asks, nowMs) === null);
   const inOrder = (statuses: string[]): TaskReading[] =>
     statuses.flatMap((status) => open.filter((task) => task.status === status));
   const untouched = inOrder(UNTOUCHED_STATUSES);
@@ -227,7 +236,12 @@ export function startableTasks(chat: ChatReading, reading: ChatsReading): TaskRe
   const filedItsQuestion = reading.asks.some((ask) => ask.filedBy === chat.conversationId);
   if (chat.endedWithQuestion && !filedItsQuestion && untouched.length + parked.length < 2)
     return [];
-  return [untouched, parked, inOrder(BEGUN_STATUSES)].find((tasks) => tasks.length > 0) ?? [];
+  // A wait that goes on is most likely for the unfinished work, even after its hour is over.
+  const waits = chat.commands.some(({ command }) =>
+    ["wait", "pr-wait"].includes(classifyCommand(command).kind)
+  );
+  const begun = waits ? [] : inOrder(BEGUN_STATUSES);
+  return [untouched, parked, begun].find((tasks) => tasks.length > 0) ?? [];
 }
 
 export interface StalledChat {
@@ -247,7 +261,7 @@ export function findStalledChats(
       const { idleSinceMs } = chat;
       if (idleSinceMs === null || nowMs - idleSinceMs < config.idleMs) return [];
       if (notStalledReason(chat, nowMs, config) !== null) return [];
-      const tasks = startableTasks(chat, reading);
+      const tasks = startableTasks(chat, reading, nowMs);
       return tasks.length > 0 ? [{ chat, idleSinceMs, tasks }] : [];
     })
     .sort((a, b) => a.idleSinceMs - b.idleSinceMs);
@@ -266,7 +280,9 @@ export function explainQuietChats(
     const { idleSinceMs } = chat;
     if (idleSinceMs === null || nowMs - idleSinceMs < config.idleMs || stalled.has(chat)) continue;
     const open = chat.ownTaskIds.flatMap((id) => byId.get(id) ?? []);
-    const left = open.map((task) => `${task.id} ${obstacle(task, chat, reading.asks) ?? "asked"}`);
+    const left = open.map(
+      (task) => `${task.id} ${obstacle(task, chat, reading.asks, nowMs) ?? "set aside"}`
+    );
     reasons[chat.name] =
       notStalledReason(chat, nowMs, config) ??
       (left.length > 0 ? `nothing to start: ${left.join(", ")}` : "no open task of its own");

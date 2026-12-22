@@ -149,6 +149,7 @@ export async function readChats(
         ownTaskIds: [],
         endedWithQuestion: false,
         pausedMs: null,
+        explained: new Map(),
       };
       if (idleSinceMs !== null) {
         const record = await sources.record(conversationId);
@@ -161,6 +162,7 @@ export async function readChats(
         chat.ownTaskIds = record.ownTaskIds;
         chat.endedWithQuestion = record.endedWithQuestion;
         chat.pausedMs = record.pausedMs;
+        chat.explained = record.explained;
       }
       chats.push(chat);
     }

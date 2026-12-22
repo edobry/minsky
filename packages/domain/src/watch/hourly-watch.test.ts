@@ -31,6 +31,7 @@ const CHAT = "chat-a";
 const COORDINATOR = "coordinator";
 const TASK = "mt#1";
 const WATCH = "bun scripts/hourly-watch.ts --execute";
+const WAIT = "until curl -s x; do sleep 30; done";
 const ASK_WAIT = "minsky tools asks wait-for-response ask#9 --waiter-id w --until-answered";
 
 function chat(overrides: Partial<ChatReading> = {}): ChatReading {
@@ -45,6 +46,7 @@ function chat(overrides: Partial<ChatReading> = {}): ChatReading {
     ownTaskIds: [TASK],
     endedWithQuestion: false,
     pausedMs: null,
+    explained: new Map(),
     ...overrides,
   };
 }
@@ -106,7 +108,7 @@ describe("what counts as running", () => {
       kind: "pr-wait",
       taskId: "mt#7",
     });
-    expect(classifyCommand("until curl -s x; do sleep 30; done").kind).toBe("wait");
+    expect(classifyCommand(WAIT).kind).toBe("wait");
     expect(classifyCommand("cd /x && bun watch-asks.ts").kind).toBe("wait");
     expect(classifyCommand(WATCH).kind).toBe("watch");
     expect(classifyCommand("bun run build").kind).toBe("work");
@@ -119,9 +121,8 @@ describe("what counts as running", () => {
   });
 
   test("another wait counts for one hour, work for as long as it runs", () => {
-    const wait = "while true; do sleep 60; done";
-    expect(notStalledReason(chat({ commands: [command(wait, 59 * MINUTE)] }), NOW)).not.toBeNull();
-    expect(notStalledReason(chat({ commands: [command(wait, 61 * MINUTE)] }), NOW)).toBeNull();
+    expect(notStalledReason(chat({ commands: [command(WAIT, 59 * MINUTE)] }), NOW)).not.toBeNull();
+    expect(notStalledReason(chat({ commands: [command(WAIT, 61 * MINUTE)] }), NOW)).toBeNull();
     expect(notStalledReason(chat({ commands: [command("bun x", 5 * HOUR)] }), NOW)).not.toBeNull();
     const monitor = command("bun x", 5 * HOUR, true);
     expect(notStalledReason(chat({ commands: [monitor] }), NOW)).toBeNull();
@@ -153,6 +154,16 @@ describe("stalled chats", () => {
     expect(named(reading([waiting], [task(), task({ id: "mt#2" })], [ask]))).toEqual([[TASK]]);
   });
 
+  test("forgets after half a day what a chat said its task waits for", () => {
+    const explained = new Map([[TASK, NOW - 13 * HOUR]]);
+    expect(named(reading([chat({ explained })]))).toEqual([[TASK]]);
+  });
+
+  test("a wait that is over its hour does not hold untouched work", () => {
+    const commands = [command(WAIT, 2 * HOUR)];
+    expect(named(reading([chat({ commands })]))).toEqual([[TASK]]);
+  });
+
   test("counts a task the chat only filed, because filing leaves no claim", () => {
     expect(named(reading([chat()], [task({ lastClaimedBy: null })]))).toEqual([[TASK]]);
   });
@@ -176,6 +187,14 @@ describe("stalled chats", () => {
     [
       "that asked something about its only task without filing it",
       reading([chat({ endedWithQuestion: true })]),
+    ],
+    [
+      "that said what its task waits for",
+      reading([chat({ explained: new Map([[TASK, NOW - 11 * HOUR]]) })]),
+    ],
+    [
+      "that still waits for something and has only unfinished work",
+      reading([chat({ commands: [command(WAIT, 2 * HOUR)] })], [task({ status: "IN-REVIEW" })]),
     ],
     [
       "whose pull request a command watches",
@@ -212,6 +231,7 @@ describe("stalled chats", () => {
     expect(later("Starts only after the first baseline exists.")).toBe(true);
     expect(later("This is stage 2. Start stage 2 when stage 1 is merged.")).toBe(true);
     expect(later("- [ ] Eugene has chosen where the backup goes.")).toBe(true);
+    expect(later("- When: after Eugene's reset of the Claude week.")).toBe(true);
     expect(later("- [x] Eugene has chosen where the backup goes.")).toBe(false);
     expect(later("The service starts when the Mac starts, and waits for a port.")).toBe(false);
     expect(isFiledForLater({ tags: '["backlog"]', spec: "" })).toBe(true);
@@ -380,7 +400,7 @@ describe("a night", () => {
 describe("replay of the night of 2026-12-21", () => {
   const night = nightFixture as unknown as NightTimeline;
   const STARTABLE = new Set(
-    [5795, 5798, 5799, 5804, 5808, 5811, 5825, 5828, 5830, 5880].map((n) => `mt#${n}`)
+    [5795, 5798, 5799, 5804, 5811, 5823, 5825, 5828, 5880].map((n) => `mt#${n}`)
   );
   const starts = Array.from({ length: 12 }, (_, i) => i * 5);
 

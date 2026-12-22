@@ -101,6 +101,19 @@ const PAUSED_RE =
   /\b(?:(?:is|are|stays?|still|everything|fully) (?:\w+ )?paused|(?:lift|during) (?:the|your|that) pause|told to (?:stop|wait|pause|hold))\b/i;
 const RESUMED_RE = /\b(?:pause is (?:over|lifted)|lifted the pause|unpaused|resumed)\b/i;
 
+/** Words with which a chat says that a task waits, or is somebody else's. From mt#4658. */
+const DEFER_RE =
+  /\b(?:wait(?:s|ing|ed)?|blocked|on hold|held|parked|later|not now|until|after|once|depends on|deferred|postponed|backlog|queued?|low priority|not urgent|no hurry|needs? (?:Eugene|you|your)|your (?:yes|answer|decision|go-ahead|call)|belongs? to|owned by|owns|handed (?:to|over)|goes to|supervisor|starts? (?:on|at|when))\b/i;
+
+/** The tasks a text puts off, each named by id in a sentence that says so. */
+function deferredTaskIds(text: string): string[] {
+  return text
+    .split(/\n+|(?<=[.!?])\s+/)
+    .filter((sentence) => DEFER_RE.test(sentence))
+    .flatMap((sentence) => [...sentence.matchAll(/\b([a-z]{2})(?:#|%23)(\d+)\b/gi)])
+    .map((match) => `${(match[1] ?? "").toLowerCase()}#${match[2]}`);
+}
+
 export interface ChatRecord {
   /** Tasks it filed or took on, latest first. */
   ownTaskIds: string[];
@@ -114,6 +127,8 @@ export interface ChatRecord {
   endedWithQuestion: boolean;
   /** When it last said that its work is paused, or null if it resumed or the principal wrote. */
   pausedMs: number | null;
+  /** Own tasks it said something waits for, with the time, since it last took them on. */
+  explained: ReadonlyMap<string, number>;
 }
 
 /** Collects a {@link ChatRecord}. Feed it every line of the main transcript, in order. */
@@ -128,6 +143,7 @@ export class ChatRecordReader {
   private askedInWrapUp = false;
   private askedInText = false;
   private pausedMs: number | null = null;
+  private readonly explained = new Map<string, number>();
 
   read(line: Json): void {
     if (line.isSidechain === true) return;
@@ -147,13 +163,23 @@ export class ChatRecordReader {
         this.askedInText = endsWithQuestion(text);
         if (RESUMED_RE.test(text)) this.pausedMs = null;
         else if (PAUSED_RE.test(text)) this.pausedMs = lineTimeMs(line) ?? this.pausedMs;
+        this.explain(text, line);
       }
       if (block.type !== "tool_use") continue;
       const name = String(block.name ?? "");
       const input = asObject(block.input) ?? {};
       this.uses.set(String(block.id), { name, input });
-      if (name.endsWith("__wrap_up")) this.askedInWrapUp = String(input.ask ?? "").trim() !== "";
+      if (name.endsWith("__wrap_up")) {
+        this.askedInWrapUp = String(input.ask ?? "").trim() !== "";
+        this.explain(String(input.recap ?? ""), line);
+      }
     }
+  }
+
+  private explain(text: string, line: Json): void {
+    const atMs = lineTimeMs(line);
+    if (atMs === undefined) return;
+    for (const id of deferredTaskIds(text)) if (this.own.has(id)) this.explained.set(id, atMs);
   }
 
   private readUser(line: Json): void {
@@ -213,6 +239,7 @@ export class ChatRecordReader {
     // Deleted first, so that the set stays in the order of the latest call.
     this.own.delete(id);
     this.own.add(id);
+    this.explained.delete(id);
   }
 
   /** Only a notice with a status says that the command ended; others report on the way. */
@@ -239,6 +266,7 @@ export class ChatRecordReader {
       stoppedMs: this.stoppedMs,
       endedWithQuestion: this.askedInWrapUp || this.askedInText,
       pausedMs: this.pausedMs,
+      explained: new Map(this.explained),
     };
   }
 }

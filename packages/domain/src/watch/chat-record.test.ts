@@ -171,6 +171,23 @@ describe("a pause", () => {
   });
 });
 
+describe("what the chat said a task waits for", () => {
+  const filed = call("mcp__minsky__tasks_create", {}, '{"success":true,"taskId":"mt#1"}');
+  const explained = (...lines: Line[]): string[] => [...record(...lines).explained.keys()];
+
+  test("counts for the task named in that sentence, also inside a link", () => {
+    expect(explained(...filed, said("I'll fix those after the reset (mt#1)."))).toEqual(["mt#1"]);
+    expect(explained(...filed, said("It waits: [x](minsky://task/mt%231)."))).toEqual(["mt#1"]);
+    expect(explained(...filed, said("I filed mt#1. The merge waits for you."))).toEqual([]);
+    expect(explained(...filed, said("mt#2 waits for you."))).toEqual([]);
+  });
+
+  test("is over when the chat takes the task on", () => {
+    const start = call("mcp__minsky__session_start", { task: "mt#1" });
+    expect(explained(...filed, said("mt#1 waits for you."), ...start)).toEqual([]);
+  });
+});
+
 describe("a message the principal typed", () => {
   test("is a user line or, while the chat was busy, a queued command", () => {
     expect(isTypedByPrincipal(typed("I'm back"))).toBe(true);
