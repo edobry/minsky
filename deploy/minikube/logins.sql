@@ -14,7 +14,7 @@
 -- | minsky_ops                             | package lifecycle in Minikube   | reads the four tables its dry run needs     |
 -- | minsky_native_reviewer, minsky_reviewer | Reviewer on the Mac, in Minikube | its own tables, and the shared ones it uses |
 -- | minsky_migrate                         | persistence migrate             | owns every table, so it can change them     |
--- | minsky_backup                          | physical backup                 | replication only, no table                  |
+-- | minsky_backup                          | physical backup                 | replication and server settings, no table   |
 --
 -- The tray has no login: it only starts the services, each with the service's own login.
 -- No login is a superuser, and only minsky_migrate can create or change a table.
@@ -62,15 +62,22 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- pg_hba.conf trusts this membership, so nobody else may have it. And none of these
-  -- logins may borrow the rights of another role.
+  -- WAL-G reads the server's settings before it starts a backup.
+  IF NOT pg_has_role('minsky_backup', 'pg_read_all_settings', 'MEMBER') THEN
+    GRANT pg_read_all_settings TO minsky_backup;
+  END IF;
+
+  -- pg_hba.conf trusts membership in minsky_clients, so nobody else may have it. And none
+  -- of these logins may borrow the rights of another role, with the one exception above.
   SELECT string_agg(format('%s in %s', member::regrole, roleid::regrole), ', ') INTO stranger
   FROM pg_auth_members
-  WHERE (roleid = 'minsky_clients'::regrole OR member::regrole::text LIKE 'minsky\_%'
-         OR roleid::regrole::text LIKE 'minsky\_%')
-    AND NOT (roleid = 'minsky_clients'::regrole AND member::regrole::text IN (
-      'minsky_cli', 'minsky_mcp', 'minsky_cockpit', 'minsky_native_ops', 'minsky_ops',
-      'minsky_native_reviewer', 'minsky_reviewer', 'minsky_migrate'));
+  WHERE (member::regrole::text LIKE 'minsky\_%' OR roleid::regrole::text LIKE 'minsky\_%')
+    AND (roleid::regrole::text, member::regrole::text) NOT IN (
+      ('pg_read_all_settings', 'minsky_backup'),
+      ('minsky_clients', 'minsky_cli'), ('minsky_clients', 'minsky_mcp'),
+      ('minsky_clients', 'minsky_cockpit'), ('minsky_clients', 'minsky_native_ops'),
+      ('minsky_clients', 'minsky_ops'), ('minsky_clients', 'minsky_native_reviewer'),
+      ('minsky_clients', 'minsky_reviewer'), ('minsky_clients', 'minsky_migrate'));
   IF stranger IS NOT NULL THEN
     RAISE EXCEPTION 'unexpected role membership: %', stranger;
   END IF;

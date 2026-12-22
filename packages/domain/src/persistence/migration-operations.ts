@@ -13,6 +13,10 @@ import { getErrorMessage, getLoggableErrorSummary } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 import { getEffectivePersistenceConfig } from "../configuration/persistence-config";
 import {
+  LOCAL_MIGRATION_ROLE,
+  resolveLocalMigrationLogin,
+} from "../configuration/local-cli-selection";
+import {
   runPostgresSchemaMigrations,
   runPostgresSchemaMigrationsForBackend,
   type PostgresMigrationPlan,
@@ -146,7 +150,11 @@ export async function runSchemaMigrationsForConfiguredBackend(
       );
     }
 
-    return runPostgresSchemaMigrations(connectionString, { dryRun });
+    // On the managed local database the configured login cannot change tables.
+    const login = resolveLocalMigrationLogin(connectionString);
+    if (!login) return runPostgresSchemaMigrations(connectionString, { dryRun });
+    log.cli(`Login for this migration: ${LOCAL_MIGRATION_ROLE}`);
+    return runPostgresSchemaMigrations(login.url, { dryRun, tlsDir: login.tlsDir });
   }
 
   throw new Error(`Unsupported backend: ${backend}`);
