@@ -10,7 +10,7 @@
  * (mt#3578) and `scripts/smoke-cold-start-migrate.ts` (mt#2369), completing
  * the mt#1767 Phase 0 triad (bundler-emits-assets + ordered-candidate
  * resolver + cold-start CI test) for the third runtime-asset class the
- * ADR-033 asset inventory tracked as OPEN: `build:copy-cockpit-web` emits
+ * ADR-033 asset inventory tracked as OPEN: `scripts/build.ts` emits
  * the built SPA to `dist/cockpit-web`, `cockpitWebDistDir()` gained a
  * bundled-layout candidate (`<moduleDir>/cockpit-web`) that resolves it with
  * no ancestor walk, and this script proves the chain end-to-end from a
@@ -64,7 +64,7 @@ if (!existsSync(bundlePath)) {
 }
 if (!existsSync(join(cockpitWebSrc, "index.html"))) {
   console.error("ERROR: dist/cockpit-web/index.html is missing.");
-  console.error("Run 'bun run build' (which includes build:copy-cockpit-web) first.");
+  console.error("Run 'bun run build' first.");
   process.exit(1);
 }
 
