@@ -30,6 +30,18 @@ process that invokes it differs.
 2. Matches absolute paths running through `.../state/minsky/sessions/<id>`.
    Relative or non-absolute matches are skipped — they can't be resolved
    reliably from the hook's cwd (fail-open).
+   - The id ends at the first character a folder name cannot have: it is read
+     from letters, digits, `-`, `_`, `.`, `#` and `%`, with trailing dots
+     dropped. So `;`, `&&`, `|`, `)`, a backtick, `>`, a comma or a sentence's
+     full stop is not part of it. A placeholder or variable in the id position
+     (`<id>`, `$ID`, `*`) has no id to check and is allowed.
+   - `$(`, `<(`, `>(`, a redirect, `NAME=` or `--flag=` written against the
+     start of the path is set aside before the path is checked. If what remains
+     still looks like more than one local path (`A=/x;B=/y`, `--to=host:/x`),
+     it is skipped.
+   - A plain `(` or a backtick is not set aside, so a path written right after
+     one is skipped. Notes, specs and PR text often name finished workspaces
+     that way. A path later inside a backtick command is still checked.
 3. For each distinct match, checks `existsSync` on the session-workspace
    directory. A missing directory is the signature of a guessed/constructed
    id → deny.
