@@ -16,11 +16,13 @@ import {
   collectShardDurationsSec,
   detectShardScopeViolations,
   mergeDurationsIntoCache,
+  planShards,
   readDurationCache,
   resolveShardCount,
   resolveShardProfile,
   resolveShardTimeoutMs,
   runShardsConcurrently,
+  saveShardTimings,
   stripAnsi,
   verifyShard,
   writeDurationCache,
@@ -75,15 +77,35 @@ describe("resolveShardProfile", () => {
     // Simulate one deletion and an addition. Only discovery decides membership.
     const paths = entries.slice(1).map(([path]) => path);
     paths.push("new.test.ts");
-    const split = (weights: Record<string, number>) =>
+    const first = planShards(paths, 2, args, () => ({})).shards;
+    const second = planShards(paths, 2, args, () => ({ "new.test.ts": 10000 })).shards;
+    expect(first).toEqual(
       binPackFiles(
-        paths.map((path) => ({ path, durationMs: weights[path] ?? 0 })),
+        paths.map((path) => ({ path, durationMs: profile.durations[path] ?? 0 })),
         2
-      );
-    const first = split(profile.durations);
-    const second = split(resolveShardProfile(args, () => ({ "new.test.ts": 10000 })).durations);
+      )
+    );
     expect(first).toEqual(second);
     expect(first.flat().sort()).toEqual([...paths].sort());
+  });
+});
+
+describe("saveShardTimings", () => {
+  it("keeps a seeded cache byte-for-byte in CI and merges the same report locally", () => {
+    const seed = '{ "stale.test.ts": 84 }\n';
+    let bytes = seed;
+    const read = () => JSON.parse(bytes) as Record<string, number>;
+    const write = (cache: Record<string, number>) => {
+      bytes = JSON.stringify(cache);
+    };
+    const report = () => new Map([["fresh.test.ts", 1.25]]);
+
+    const paths = ["fresh.test.ts"];
+    saveShardTimings(planShards(paths, 1, ["--ci-shards"], read), report, write);
+    expect(bytes).toBe(seed);
+
+    saveShardTimings(planShards(paths, 1, [], read), report, write);
+    expect(read()).toEqual({ "stale.test.ts": 84, "fresh.test.ts": 1250 });
   });
 });
 
