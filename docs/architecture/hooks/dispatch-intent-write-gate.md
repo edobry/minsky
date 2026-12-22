@@ -57,20 +57,24 @@ implementer. The failure modes this guard responds to:
 1. Detects subagent context via `agent_id` (mirrors
    `block-subagent-merge-without-grant.ts`'s `isSubagentContext`) — a non-empty string means
    subagent; absent/empty means main-thread (unaffected by this guard).
-2. Resolves the TARGET SESSION id (not `agent_id` — a fork's own `agent_id` differs from its
+2. Takes what the call names (not `agent_id` — a fork's own `agent_id` differs from its
    parent's, but both operate against the SAME session workspace, which is the shared resource
-   this guard protects): prefers `tool_input.sessionId` (the direct param most of these
-   tools accept), falling back to parsing `input.cwd` against `check-guessed-session-path.ts`'s
-   `SESSION_DIR_RE` (`.../state/minsky/sessions/<sessionId>`) — a subagent's cwd, when operating
-   inside a session workspace, literally IS the session directory. Both paths are
-   dependency-free (no session-service DB lookup). A tool whose input names no session
-   (`session_cleanup`, `session_migrate`, `session_start` for a new one) is therefore refused only
-   to a caller that stands in the declared workspace.
+   this guard protects). No session-service DB lookup.
+   - A call with `tool_input.sessionId` is judged by that value alone.
+   - A call without it, from a caller whose `input.cwd` is inside a workspace (parsed against
+     `check-guessed-session-path.ts`'s `SESSION_DIR_RE`, `.../state/minsky/sessions/<sessionId>`),
+     is judged by that workspace.
+   - A call without it from anywhere else is judged by `tool_input.task`.
 3. Reads the shared dispatch-intent store (`~/.local/state/minsky/dispatch-intents.json` by
    default; `MINSKY_STATE_DIR`/`XDG_STATE_HOME` overrides — same state-dir resolution as the
    sibling grant stores).
-4. Searches for a `"read-only"` declaration matching the resolved session id (normalized:
-   lowercase + trim), not expired (`now < Date.parse(issuedAt) + ttlMs`).
+4. Searches for a `"read-only"` declaration, not expired (`now < Date.parse(issuedAt) + ttlMs`),
+   that the call names in one of these ways:
+   - the full session id (lowercase + trim);
+   - the `ws#N` short id;
+   - the first 8 or more characters of the session id;
+   - the task id (`mt#N`, `mtN`, `mt-N`), in `task` or in `sessionId`. A bare number is not one:
+     the session tools read it as an `md#` task.
 5. Match found → deny, with a message naming the declared intent, the declared reason (if any),
    and the sanctioned alternative (report findings back; the parent decides). No match → allow —
    this is the **default state**, unlike the D5 merge guard's default-deny. A subagent with no
@@ -78,9 +82,13 @@ implementer. The failure modes this guard responds to:
 
 ## Declaration mechanism
 
-A declaration is a JSON record `{ sessionId, intent, issuedAt, ttlMs, issuedBy?, reason? }`
-appended to the shared store, keyed by SESSION id (not task id, not agent id) — the session
-workspace is the shared, corruptible resource the incident fork actually damaged.
+A declaration is a JSON record
+`{ sessionId, intent, issuedAt, ttlMs, issuedBy?, reason?, taskId?, shortId? }` appended to the
+shared store. It is about one SESSION — the session workspace is the shared, corruptible resource
+the incident fork actually damaged. `taskId` and `shortId` are other names for that session, so the
+gate needs no lookup; a declaration without them matches by session id and directory only.
+
+The nested-fork guard reads the same declarations and goes by the session id only.
 
 **Write-time hardening.** Three properties hold for every write to the store,
 regardless of caller:
@@ -181,17 +189,18 @@ those tools. A standalone registration is the cheaper correct choice, mirroring
 Fail-open is reserved for GENUINE dispatch-intent-store read errors (the store file exists but
 is unreadable, or its JSON is malformed). A CONFIRMED "no declarations" state (store absent, or
 present but no matching entry) is NOT a fail-open case — it is this guard's ORDINARY
-default-allow path. An unresolvable session id is likewise treated as "no declaration can
-match" → allow, not deny — the opposite of the D5 merge guard's unresolvable-task-id → deny
+default-allow path. A call that names no session and no task, from
+outside any workspace, is likewise treated as "no declaration can match" → allow, not deny — the opposite of the D5 merge guard's unresolvable-task-id → deny
 posture, because this guard's baseline state is already allow.
 
 ## Override mechanism
 
-None. The declaration itself is the escape valve: if a dispatch genuinely needs write access
-after being declared read-only, the orchestrator issues a fresh `intent: "implementation"`
-declaration (or lets the TTL expire) rather than bypassing the gate. Unlike the D5 merge guard,
-there is no legitimate "confirmed false positive" case here — a `"read-only"` declaration
-existing at all means SOMEONE explicitly asked for the write-bound to apply for that session.
+None. A dispatch that was declared read-only and turns out to need write access waits: the block
+ends only when the declaration expires, after its lifetime (`DEFAULT_DISPATCH_INTENT_TTL_MS`,
+30 minutes). A newer `intent: "implementation"` declaration does not lift it, because any live
+read-only declaration for the session still matches. Unlike the D5 merge guard, there is no
+legitimate "confirmed false positive" case here — a `"read-only"` declaration existing at all means
+SOMEONE explicitly asked for the write-bound to apply for that session.
 
 ## Acceptance walk: would this have denied the incident fork's `session_pr_edit`?
 
@@ -233,10 +242,13 @@ used — see "Known limitations" below.
   Minsky's control. Whether to adopt Agent Teams or build a Minsky-native equivalent is an open
   question, as is a mid-flight-correction doctrine. The gate is a backstop for the DAMAGE class
   (shared-resource corruption), not a fix for the underlying inherited-momentum behavior.
-- **A call that names only a task passes.** Not handled yet: many session tools accept `task`
-  instead of `sessionId`, and a session id may be written as a short id. The gate compares full
-  session ids and reads no database, so it does not connect such a call with the declaration
-  unless the caller stands in the workspace.
+- **The folder decides before the task.** A call that names only the task, from inside a
+  workspace, is judged by that workspace, although the server runs it in the task's workspace. So a
+  worker standing in an undeclared workspace can name a read-only task and pass.
+- **A task id covers the task, not one workspace.** From outside any workspace, a call that names
+  only the task is refused while one workspace of that task is read-only, although the server might
+  run it in another one. A worker for the other workspace names its `sessionId`.
+- **A legacy custom session name** other than the declared one is not recognized.
 - **No automatic coverage for a fork dispatched with no Minsky-side intent declaration.** If an
   orchestrator forks directly via the harness's native mechanism without first calling
   `session_generate_prompt`/`tasks_dispatch` with `intent: "read-only"` — exactly what happened

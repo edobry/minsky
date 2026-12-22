@@ -251,3 +251,13 @@ describe("session.generate_prompt reads the harness from the MCP caller (mt#5413
     expect(result.harness).toBe("cursor");
   });
 });
+
+describe("session.generate_prompt — the description of intent (mt#5870)", () => {
+  test("says what the write gate refuses, without a list of tools", () => {
+    const command = createSessionGeneratePromptCommand(buildGetDeps(new FakeSessionProvider()));
+    const { description } = (command.parameters as unknown as { intent: { description: string } })
+      .intent;
+    expect(description).toContain("every session tool that changes files");
+    expect(description).not.toContain("session_search_replace");
+  });
+});
