@@ -389,7 +389,7 @@ export async function verifyRemoteRefAdvanced(
 
 /**
  * Default bound for the push call itself inside `pushWithConfirmation`
- * (mt#3177), raised from 2 to 10 minutes by mt#3480.
+ * (mt#3177), raised from 2 to 10 minutes by mt#3480 and to 15 by mt#3881.
  *
  * The original 2 minutes rested on "a push that needs longer than 2 minutes on
  * a healthy network is itself diagnostic-worthy." That premise is FALSE in this
@@ -405,10 +405,13 @@ export async function verifyRemoteRefAdvanced(
  * session push a coin flip and PR creation fail outright (mt#3367 was blocked
  * for an hour by exactly this).
  *
- * 10 minutes is chosen to clear the measured cost with headroom for a loaded
- * machine, and matches the commit-phase default's order of magnitude. A push
- * that reaches it is stopped (mt#3881); over seven days in December 2026 that
- * was 1 of 1,142 `session_commit` calls. The cost
+ * Since mt#3881 a push that reaches the bound is stopped, so a bound that is too
+ * short wastes the whole test run. Over seven days in December 2026, 1 of 1,142
+ * `session_commit` calls reached 10 minutes. But a push of mt#3881 itself needed
+ * 577 s for 342 test files, on a machine with a load average of about 85. Hence
+ * 15 minutes, which is also the main test run's own limit
+ * (`scripts/spawn-with-watchdog.ts`). With the commit's 10 minutes it stays below
+ * the 30 minutes after which Claude Code gives up on a silent call. The cost
  * of the larger bound is that a GENUINELY stuck push now blocks longer — which
  * is why mt#3480 also added `elapsedMs`/`pushTimeoutMs`/`timedOutDuring` to the
  * result: a slow push is now distinguishable from a stuck one without re-running
@@ -417,7 +420,7 @@ export async function verifyRemoteRefAdvanced(
  * `MINSKY_SKIP_PREPUSH_TESTS=1` (the hook's own documented escape hatch) makes
  * pushes fast again when the caller has already run the suite.
  */
-export const DEFAULT_PUSH_CONFIRM_TIMEOUT_MS = 10 * 60 * 1000;
+export const DEFAULT_PUSH_CONFIRM_TIMEOUT_MS = 15 * 60 * 1000;
 
 /**
  * What is known about a push once the call returns (mt#3881).

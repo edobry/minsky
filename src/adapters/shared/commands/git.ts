@@ -83,7 +83,7 @@ const pushCommandParams = composeParams(
     pushTimeoutMs: {
       schema: z.number().int().positive(),
       description:
-        "Override the push wall-clock bound in milliseconds. Defaults to 10 minutes (mt#3480: sized to clear the pre-push test gate). " +
+        "Override the push wall-clock bound in milliseconds. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. " +
         "On timeout the push is stopped, and the remote branch is read before the outcome is reported in `pushState`.",
       required: false,
     },

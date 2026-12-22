@@ -68,12 +68,7 @@
  */
 export const ESLINT_TIMEOUT_MS = 60_000;
 export const FORMATTER_TIMEOUT_MS = 240_000;
-/**
- * Raised from 60 s by mt#3881. A commit through the local MCP server runs at that server's low
- * process priority: on 2026-12-22, at a load average of about 100, the same check took 2 s in a
- * terminal and 21 s at that priority, and it ran out of 60 s in five commits out of five.
- */
-export const TYPECHECK_TIMEOUT_MS = 180_000;
+export const TYPECHECK_TIMEOUT_MS = 60_000;
 
 /** The subset of a Node subprocess rejection this module reads. */
 interface SubprocessRejection {

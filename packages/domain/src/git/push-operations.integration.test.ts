@@ -65,7 +65,10 @@ describe("a push that is stopped", () => {
   test("at its limit, leaves no process behind and says that it failed", async () => {
     const fixture = await makePushFixture();
 
-    const result = await push(fixture, { pushTimeoutMs: 4_000 });
+    let result = await push(fixture, { pushTimeoutMs: 3_000 });
+    // A busy machine may need longer than that to reach the hook.
+    if (pidsIn(fixture.hookRuns).length === 0)
+      result = await push(fixture, { pushTimeoutMs: 20_000 });
 
     expect(pidsIn(fixture.hookRuns)).toHaveLength(1);
     expect(survivors(fixture)).toEqual([]);

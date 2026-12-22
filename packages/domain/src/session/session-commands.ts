@@ -21,6 +21,7 @@ import type { PersistenceProvider } from "../persistence/types";
 import type { TokenProvider } from "../auth/token-provider";
 import type { GitServiceInterface } from "../git/types";
 import {
+  DEFAULT_PUSH_CONFIRM_TIMEOUT_MS,
   redactPushCredentials,
   type PushWithConfirmationConfig,
   type PushWithConfirmationResult,
@@ -151,7 +152,7 @@ export const DEFAULT_COMMIT_PHASE_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
  * Default wall-clock bound for the PUSH phase — mt#3049, raised from 2 to 10
- * minutes by mt#3480.
+ * minutes by mt#3480 and to 15 by mt#3881.
  *
  * The original docblock read "`git push` — no hooks fire on this side, so cost
  * is dominated by network round-trip". **That is factually wrong**, and the
@@ -165,12 +166,12 @@ export const DEFAULT_COMMIT_PHASE_TIMEOUT_MS = 10 * 60 * 1000;
  * pushes timed out routinely — the incident that produced mt#3480 needed explicit
  * 420s/600s overrides on every commit to get its own changes pushed.
  *
- * Kept in step with `DEFAULT_PUSH_CONFIRM_TIMEOUT_MS` (`git/push-operations.ts`),
- * which was raised for the same reason: the two are independently configurable
- * but describe the same physical wait, and letting them diverge would mean a
- * push bounded differently depending on which caller issued it.
+ * The same value as `DEFAULT_PUSH_CONFIRM_TIMEOUT_MS` (`git/push-operations.ts`,
+ * which says why): the two describe the same physical wait, and letting them
+ * diverge would mean a push bounded differently depending on which caller issued
+ * it.
  */
-export const DEFAULT_PUSH_PHASE_TIMEOUT_MS = 10 * 60 * 1000;
+export const DEFAULT_PUSH_PHASE_TIMEOUT_MS = DEFAULT_PUSH_CONFIRM_TIMEOUT_MS;
 
 /**
  * mt#3177: `raceAgainstTimeout` moved to `@minsky/shared/timeout` so the git

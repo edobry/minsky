@@ -380,47 +380,45 @@ describe("sessionCommit push-timeout remote confirmation (mt#3177 acceptance tes
     expect(result.pushConfirmedVia).toBeUndefined();
   }, 15000);
 
-  test("AT2: push times out but the remote already landed it -> pushed:true, pushConfirmedVia:'remote-check'", async () => {
+  test("AT2: a push that is stopped after the remote landed it -> pushed:true, pushConfirmedVia:'remote-check'", async () => {
     // post-receive fires AFTER the remote has ALREADY updated its ref —
     // reproducing the exact mt#3177 recurrence shape: the push has landed
     // server-side, but the client (waiting for git to return) is still
-    // blocked. pushTimeoutMs (500ms) needs to be LONGER than the actual
-    // transfer + ref-update (tens of ms for this tiny repo) so the remote
-    // genuinely has the new ref by the time our client-side bound fires, but
-    // far shorter than the hook's 3s sleep so the timeout still deterministically
-    // wins (session_commit's own confirmation never waits for the hook to
-    // finish) — the remote-ref check run immediately after is what discovers
-    // the ref already advanced.
+    // blocked. The caller gives up once the remote has the commit, and not
+    // after a fixed time: a 500 ms limit used to stand here, and a busy
+    // machine reached it before the commit had arrived (mt#3881). A push that
+    // reaches its limit takes the same path; push-operations.test.ts has that.
     const repoDir = await makeTmpDirtyGitRepo();
     tmpDirs.push(repoDir);
-    const bareDir = await addLocalRemoteWithHook(repoDir, "post-receive", 3);
+    const bareDir = await addLocalRemoteWithHook(repoDir, "post-receive", 30);
     tmpDirs.push(bareDir);
 
     const record = makeSessionRecord({ sessionId: "push-confirmed-session" });
     const sessionProvider = makeSessionProvider(record, repoDir);
+    const caller = new AbortController();
 
-    const result = await sessionCommit(
+    const committing = sessionCommit(
       {
         session: "push-confirmed-session",
         message: "test: push confirmed via remote check",
         all: true,
-        pushTimeoutMs: 500,
+        callSignal: caller.signal,
       },
       sessionProvider
     );
+    const hasLanded = () => gitLogOneline(bareDir, 1).includes("push confirmed via remote check");
+    for (let i = 0; i < 400 && !hasLanded(); i++) await Bun.sleep(50);
+    caller.abort();
+    const result = await committing;
 
+    expect(hasLanded()).toBe(true);
     expect(result.success).toBe(true);
     expect(result.commitHash).toBeTruthy();
     expect(result.pushed).toBe(true);
-    expect(result.pushTimedOut).toBe(true);
+    expect(result.pushState).toBe("landed");
     expect(result.pushConfirmedVia).toBe("remote-check");
     expect(result.pushUnconfirmed).toBeUndefined();
-
-    // Verify the commit really did land on the remote (not a fabricated
-    // confirmation) — read the bare repo's ref directly.
-    const remoteLog = gitLogOneline(bareDir, 2);
-    expect(remoteLog).toContain("push confirmed via remote check");
-  }, 15000);
+  }, 40_000);
 });
 
 // ---------------------------------------------------------------------------
