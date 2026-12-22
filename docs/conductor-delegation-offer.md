@@ -133,10 +133,168 @@ open. Declare waits with `bun scripts/decision-telemetry.ts wait begin|end|aband
   deliveries, acknowledgments and launch attempts; a missing time leaves its figure null.
 - An acknowledgment is the supervisor's statement, not proof the worker ran under that choice.
 
+## Pre-renewal surplus advice
+
+When included capacity would otherwise lapse at renewal, the same script can say whether ONE
+supervisor should pull one authorized, discretionary job forward onto a stronger model. It is
+advice to that supervisor only: it schedules nothing, messages nobody, resets nothing, never
+assumes overage or a paid plan, and never touches a pinned evaluation.
+
+Code: `packages/domain/src/capacity/surplus-opportunity.ts` (pure rule, claims, delivery),
+`surplus-claim-store.ts` (its own table in the same private `delegation-offers.sqlite`, same
+opt-in and same immediate transaction), `surplus-opportunity-flow.ts` (injected edges).
+
+### Input
+
+Everything is explicit, bounded and labelled with its provenance; nothing is read from a provider
+by this step. Pass it as `--surplus '<json>'` or `--surplus-file <path>`:
+
+```json
+{
+  "pools": [
+    {
+      "id": "shared",
+      "models": ["*"],
+      "plan": "max",
+      "source": "provider",
+      "usedPercent": 79,
+      "capturedAt": 1797920880000,
+      "validForMinutes": 15,
+      "renewsAt": 1797922800000
+    },
+    {
+      "id": "fable",
+      "models": ["fable"],
+      "plan": "max",
+      "source": "provider",
+      "usedPercent": 99,
+      "capturedAt": 1797920880000,
+      "validForMinutes": 15,
+      "renewsAt": 1797922800000
+    }
+  ],
+  "demand": {
+    "shared": {
+      "ordinaryHigh": 5,
+      "interactiveHigh": 4,
+      "unreflectedCommitments": 2,
+      "uncertainty": 3,
+      "provenance": "operator-stated"
+    }
+  },
+  "job": {
+    "id": "review-5693",
+    "authorized": true,
+    "discretionary": true,
+    "pinned": false,
+    "userPriority": false,
+    "alreadyCommitted": false,
+    "currentModel": "sonnet",
+    "suggestedModel": "opus",
+    "strongerBenefit": "yes",
+    "incremental": { "shared": { "low": 2, "high": 4 } }
+  }
+}
+```
+
+- `usedPercent` is the provider-reported effective utilization, used as-is. Only `source:
+"provider"` readings supply capacity. A `promotion` (`status`, optional `endsAt`) carries no
+  factor: it never adds capacity, and its end only shortens how long advice is valid. Any extra
+  key (a multiplier, a grant) is refused as `bad-surplus-input`.
+- `validForMinutes` is at most 60 and states how long that reading may back advice.
+- Demand is the high-end figure through renewal, per pool, in percent of that pool: ordinary use,
+  interactive use, committed work the meter does not yet show, and uncertainty. A `null` (or a
+  pool with no entry) is unknown, never zero.
+- `incremental` is the job's extra use on the suggested model for every pool that model draws on
+  (`*` pools plus pools naming it). A missing pool abstains.
+
+### Rule
+
+Surplus per pool = `100 - usedPercent - reserved - ordinaryHigh - interactiveHigh -
+unreflectedCommitments - uncertainty`, where `reserved` is other supervisors' live claims. The job
+fits a pool when surplus is at least its incremental high. Answers:
+
+| Status        | When                                                                                   |
+| ------------- | -------------------------------------------------------------------------------------- |
+| `suggest`     | the job is eligible, evidence is fresh, and it fits every applicable pool              |
+| `conditional` | a demand component is unknown; names the largest total it may reach for the job to fit |
+| `abstain`     | any reason below                                                                       |
+
+Abstention reasons: `no-job`, `not-authorized`, `not-discretionary`, `pinned`, `user-priority`,
+`already-committed`, `no-stronger-benefit`, `benefit-unknown`, `same-model`, `no-applicable-pool`,
+`evidence-unverified`, `evidence-stale`, `post-renewal`, `incremental-unknown`,
+`insufficient-surplus`, `surplus-claimed`, `job-claimed-elsewhere` (another supervisor holds a live
+claim on this job), `claim-history-unreadable` (some claim rows could not be read, so other
+reservations are unknown).
+
+Comparisons use full precision; figures are only rounded for display, and then toward less
+headroom. A promotion that has already ended makes a reading captured before its end stale.
+
+Every answer names its audience (the one supervisor), the recommendation, the per-pool rationale,
+and for a non-abstention a `recheck` time and a `hard expiry`: the earliest of the reading's
+validity, the renewal and any promotion end. The recheck is halfway to it.
+
+Delivery suppresses advice only when every actionable figure (remaining, reserved, surplus,
+conditional bound, incremental need, plan, renewal, promotion end, reasons) is unchanged and the
+hard expiry is no earlier than the one already told. A fresher reading of the same facts is
+suppressed; a shorter validity or any changed bound is delivered. Advice with no job withdraws any
+suggestion the supervisor still holds. With `offer --surplus`, the whole surplus input is
+validated before the offer records anything.
+
+### Commands
+
+```bash
+# read-only: assess against recorded claims; records nothing
+bun scripts/offer-delegation.ts surplus-preview --supervisor sup-a --surplus-file surplus.json
+
+# advice, deduplicated per supervisor and job: identical advice prints one "unchanged" line;
+# a suggestion that no longer holds (renewal, new load, plan change, expired evidence) prints
+# "withdrawn:" with the reasons
+bun scripts/offer-delegation.ts surplus --supervisor sup-a --surplus-file surplus.json
+
+# the same advice appended to an offer or a retry
+bun scripts/offer-delegation.ts offer --supervisor sup-a --kind review --size s \
+  --decision-id dec_... --surplus-file surplus.json
+
+# before launching: re-check and reserve in one transaction
+bun scripts/offer-delegation.ts claim --supervisor sup-a --surplus-file surplus.json
+
+# give it back if unused
+bun scripts/offer-delegation.ts release --supervisor sup-a --claim-id clm_...
+```
+
+### How two supervisors avoid spending the same surplus
+
+A claim re-runs the rule against the claims already recorded and records the job's incremental
+high per pool, inside the same immediate write transaction the offer store uses. A second
+supervisor's assessment then sees that share as `reservedBySuggestions`, reported separately from
+`committedUnreflected` (actual remaining committed work), and abstains with `surplus-claimed` if
+the rest no longer fits; its claim is refused as `not-claimable`. A job already claimed by anyone
+is refused as `job-already-claimed`. A claim expires at the advice's hard expiry and is never
+extended: after it, recheck with fresh evidence and claim again. Only its claimer can release it.
+With telemetry off no claim is made, since exclusivity could not be recorded. If any stored row
+cannot be read, claims are refused (`claim-history-unreadable`) and advice abstains, because the
+unreadable row may be a live reservation.
+
+Limits: claims are local to this machine's state directory. A supervisor on another machine, or
+one who launches without claiming, is not seen. A claim is a statement of intent, not proof the
+work ran.
+
+### Replay: 79% shared, 99% Fable, renewing together at 02:00 EST
+
+With the input above at 01:30 EST: the shared pool has 21% remaining and 14% high-end demand, so
+7% surplus. The discretionary review needs up to 4%, so `suggest` Opus, hard expiry 15 minutes
+after capture. A pinned benchmark abstains `pinned`. A Fable suggestion abstains
+`insufficient-surplus` (1% remaining in the Fable pool). After supervisor A claims, supervisor B's
+other review sees 4% reserved and 3% left, abstains `surplus-claimed`, and B's claim is refused.
+Stale evidence, the renewal passing, an already-committed job, user priority and no job each
+abstain.
+
 ## Verification
 
 ```bash
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/delegation-offer.test.ts
+bun test --preload ./tests/setup.ts packages/domain/src/capacity/surplus-opportunity.test.ts
 bun test --preload ./tests/setup.ts src/adapters/shared/commands/capacity-delegation-offer.test.ts
 ```
 
