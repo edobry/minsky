@@ -494,7 +494,12 @@ The verified owner can use exactly three POST routes.
   host's Claude quota from another device. It returns no credentials, account identifiers or
   paths, and it never changes anything. Remove the `tailscaleIdentityApproval` block to withdraw
   it along with ask answering; there is no separate switch for it. From the machine itself the
-  same route also works through the loopback cookie, with no Tailscale involved.
+  same route also works through the loopback cookie, with no Tailscale involved. A successful
+  reading also carries `automaticChecks`: `stopped` (the owner's background Claude checks are
+  disabled or halted), `enabled` (configured and not halted; not a statement about health or
+  freshness) or `unknown` (the owner, the local refresh state or its Ops enrollment could not be
+  verified). An unavailable reading carries no state, which means unknown. The route never returns
+  another account's state or any diagnostic detail, starts no check and offers no way to rearm one.
 - `POST /api/conductor/codex-reading` returns the latest Codex limits recorded by the
   local sampler for the host's file-backed ChatGPT sign-in. The server checks the private
   Codex account file before and after a read-only query to local Postgres. It returns

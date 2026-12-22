@@ -7,8 +7,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { DAY_LIMIT, DAY_MS, decideRefresh, idleInterval } from "./claude-refresh";
-import { nextCheckOf, type RefreshPolicyState } from "./refresh-eligibility";
+import { automaticChecksOf, nextCheckOf, type RefreshPolicyState } from "./refresh-eligibility";
 
+const UNEXPECTED = "unexpected-command" as const;
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 const MINUTE = 60_000;
 const ACCOUNT = "0193a3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b";
@@ -196,4 +197,53 @@ describe("nextCheckOf — agreement with decideRefresh", () => {
       expect(at(result.earliestIfActiveAt)).toBe("activity");
     });
   }
+});
+
+describe("automaticChecksOf — owner-bound automatic check state", () => {
+  const enrolled = (over: Partial<RefreshPolicyState> = {}) => policy({ enrolled: true, ...over });
+
+  test("halted reads stopped even when the last outcome was a success", () => {
+    // The ledger's outcome is not part of the state: a halt alone decides.
+    expect(automaticChecksOf(enrolled({ halted: UNEXPECTED }), ACCOUNT)).toBe("stopped");
+    expect(automaticChecksOf(enrolled({ halted: "incomplete" }), ACCOUNT)).toBe("stopped");
+  });
+
+  test("disabled reads stopped for the verified owner", () => {
+    expect(automaticChecksOf(enrolled({ enabled: false }), ACCOUNT)).toBe("stopped");
+  });
+
+  test("enabled with stale evidence still reads enabled: it says nothing about freshness", () => {
+    const stale = enrolled({ observedAt: NOW - 3 * DAY_MS, attempts: [] });
+    expect(automaticChecksOf(stale, ACCOUNT)).toBe("enabled");
+    expect(automaticChecksOf(stale, ACCOUNT.toUpperCase())).toBe("enabled");
+  });
+
+  test("missing, corrupt, another owner's, unverified enrollment or no signed-in account is unknown", () => {
+    expect(automaticChecksOf(null, ACCOUNT)).toBe("unknown");
+    expect(automaticChecksOf("unreadable", ACCOUNT)).toBe("unknown");
+    const other = "0193a3b4-5c6d-7e8f-9a0b-0000000000ff";
+    // Another owner's halted or disabled ledger never reads as stopped.
+    expect(automaticChecksOf(enrolled({ halted: "auth" }), other)).toBe("unknown");
+    expect(automaticChecksOf(enrolled({ enabled: false }), other)).toBe("unknown");
+    expect(automaticChecksOf(policy(), ACCOUNT)).toBe("unknown");
+    expect(automaticChecksOf(enrolled({ enrolled: false }), ACCOUNT)).toBe("unknown");
+    expect(automaticChecksOf(enrolled(), null)).toBe("unknown");
+    expect(automaticChecksOf(enrolled(), "")).toBe("unknown");
+  });
+
+  test("a halted next check carries the recorded diagnosis categories", () => {
+    const diagnosis = {
+      source: "check" as const,
+      termination: "timeout" as const,
+      output: "empty" as const,
+      fields: [],
+      cache: "advanced" as const,
+    };
+    expect(check(policy({ halted: UNEXPECTED, diagnosis }))).toEqual({
+      kind: "unavailable",
+      reason: "halted",
+      halt: UNEXPECTED,
+      diagnosis,
+    });
+  });
 });

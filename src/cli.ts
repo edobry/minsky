@@ -90,6 +90,7 @@ import {
 import {
   isMcpStartStdio,
   isCompletionInvocation,
+  isCapacityRecommendInvocation,
   isCockpitInvocation,
   isLongLivedServerInvocation,
 } from "./cli-discriminators";
@@ -182,6 +183,13 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     if (isCompletionInvocation(actionCommand)) {
       profileCheckpoint("preaction_skipped_for_completions_complete");
       log.debug("Container init skipped for completions complete (mt#1892)");
+      return;
+    }
+
+    // This handler reads local snapshots and handles unavailable history itself.
+    // An eager pool connection can fail before that fallback is reachable.
+    if (isCapacityRecommendInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_recommend");
       return;
     }
 
