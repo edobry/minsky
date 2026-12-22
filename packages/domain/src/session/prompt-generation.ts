@@ -453,8 +453,9 @@ Do NOT merge the PR.`;
 }
 
 /**
- * Read-only-bound section (mt#2865). Explicitly names the gated tool
- * family and points the agent at the sanctioned alternative (report back;
+ * Read-only-bound section (mt#2865). Says in words what the write gate
+ * refuses, since a list of tools here goes out of date, and points the
+ * agent at the sanctioned alternative (report back;
  * the parent decides) — the originating incident's fork ran for ~70
  * minutes past its bounded directive despite the harness's OWN
  * fork-boilerplate prompt already saying "execute ONE directive, then
@@ -465,7 +466,7 @@ function renderReadOnlyBoundSection(): string {
   return `
 ## Read-Only Dispatch Bound
 
-${READ_ONLY_DECLARATION} (mt#2865). A structural write-gate DENIES \`session_commit\`, \`session_edit_file\`, \`session_write_file\`, \`session_search_replace\`, \`session_pr_create\`, and \`session_pr_edit\` for this session while the declaration is live — do not attempt them; the denial will not go away on retry.
+${READ_ONLY_DECLARATION} (mt#2865). A structural write-gate DENIES every session tool that changes files, commits, this session or its pull request while the declaration is live — do not attempt them; the denial will not go away on retry. Posting a review with \`session_pr_review_submit\` stays allowed.
 
 Execute the instructions above, then report your findings back. Do not continue past them into implementation work, even if the surrounding session context makes further work seem natural — a prior incident (mt#2865) traced a ~70-minute, ~197-tool-call scope violation to exactly that pattern (a bounded read-only dispatch that inherited an active implementation context and kept going). If your directive turns out to genuinely require a write, stop and report that back instead of working around the gate.`;
 }

@@ -207,6 +207,13 @@ describe("buildDispatchIntentDenialMessage", () => {
     );
   });
 
+  it("says what is refused and that a review may be posted, without a list of tools", () => {
+    const message = buildDispatchIntentDenialMessage(SESSION_ID, makeDeclaration());
+    expect(message).toContain("change files, commit, or change this session or its pull request");
+    expect(message).toContain("Posting a review stays allowed");
+    expect(message).not.toMatch(/session_\w+/);
+  });
+
   it("handles a null (unresolvable) session id gracefully", () => {
     expect(buildDispatchIntentDenialMessage(null, makeDeclaration())).toMatch(/this session/);
   });

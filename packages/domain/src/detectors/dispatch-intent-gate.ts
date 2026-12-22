@@ -157,7 +157,8 @@ export function buildDispatchIntentDenialMessage(
     `Write denied (mt#2865 dispatch-intent gate): ${sessionRef} carries a live "read-only" ` +
     `dispatch-intent declaration${reasonPart}, issued ${declaration.issuedAt}. ` +
     "This dispatch was bound to read-only work (investigation, lookup, review) — it is not " +
-    "authorized to commit, edit files, or mutate a PR in this session. Report your findings " +
+    "authorized to change files, commit, or change this session or its pull request. Posting a " +
+    "review stays allowed. Report your findings " +
     "back to the parent instead; the parent decides whether to act on them. If this dispatch " +
     'genuinely needs write access, the orchestrator must issue a fresh `intent: "implementation"` ' +
     "declaration via `session.generate_prompt` (or let the read-only declaration's TTL expire) " +

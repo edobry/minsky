@@ -171,6 +171,7 @@ export const EXECUTION_TOOL_NAMES: Set<string> = new Set([
   "Edit",
   "Write",
   "mcp__minsky__session_edit_file",
+  "mcp__minsky__session_edit-file",
   "mcp__minsky__session_write_file",
   "mcp__minsky__session_search_replace",
 ]);
