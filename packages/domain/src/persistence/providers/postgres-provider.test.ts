@@ -904,7 +904,7 @@ describe("createBoundedSocket (mt#3592)", () => {
     let attempts = 0;
     const options = {
       max: 1,
-      backoff: 0,
+      backoff: () => 0,
       socket: () => {
         if (++attempts > 2) throw new Error("unexpected reconnect");
         return createBoundedSocket(60_000, { host: ["127.0.0.1"], port: [1] }, (socket) => {
