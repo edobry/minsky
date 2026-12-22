@@ -11,7 +11,7 @@ expectations from two reference runs, verifies the grader on reference/unchanged
 and baseline trees, then runs four matched scripted native probes (stock and minsky, claude and codex) through
 `run_entry` with the real offline grader, checking that the grader's argument surface carries no arm/provider/model.
 """
-import argparse, json, os, secrets, sys, tempfile, time
+import argparse, contextlib, functools, json, os, secrets, subprocess, sys, tempfile, time
 from pathlib import Path
 
 import agent
@@ -28,18 +28,75 @@ ARMS = ('stock', 'minsky')
 SUFFIX_MARK = '\nEdit the source files.'
 
 
+STUDY_OPENER = functools.partial(fb.open_case, exact_prompt=True)  # frozen task bytes, no appended guidance
+# F6's deletion control removes the first source file, so pytest cannot start and no report exists: the grader
+# rightly holds it. The joined control for F6 is the complete wrong submission `semantic`; the deletion stays as a
+# separate negative control that must seal `hold` with an evidence reason.
+JOIN_VARIANT = dict(brp.VARIANT, F6='semantic')
+NEGATIVE_VARIANT = dict(F6='deletion')
+ARGV_PROMPTS = {}  # blindId -> hash and length of the final prompt argument of that native client invocation
+CURRENT = dict(blindId=None)
+
+
+@contextlib.contextmanager
+def recording_process(*args, **kwargs):
+    """Wraps the client's process launcher to record the exact prompt bytes at the native invocation boundary."""
+    command = args[0]
+    ARGV_PROMPTS[CURRENT['blindId']] = dict(sha256=bh.sha256(command[-1].encode()),
+                                            length=len(command[-1].encode()), afterSeparator=command[-2] == '--')
+    with real_process(*args, **kwargs) as p:
+        yield p
+
+
+real_process = paired_client.process
+
+
+def code_revision():
+    """(commit, tree hash of evals/) of the code being exercised. Refuses uncommitted or untracked changes under
+    evals/, so recorded evidence always names code that exists in history. The tree hash stays valid across a
+    later merge from main that leaves evals/ untouched."""
+    root = Path(__file__).resolve().parents[2]
+
+    def git(*a):
+        return subprocess.run(['git', *a], cwd=root, capture_output=True, text=True, check=True,
+                              timeout=60).stdout.strip()
+    if git('status', '--porcelain', '--untracked-files=all', '--', 'evals'):
+        raise RuntimeError('evals/ has uncommitted or untracked changes; commit before exercising')
+    return dict(commit=git('rev-parse', 'HEAD'), evalsTree=git('rev-parse', 'HEAD:evals'))
+
+
+def preflight(image, descriptor, base_archive, inspect=None):
+    """Refuse a stale grader API, wrong archive bytes or an image that is not the loader-attested one BEFORE any
+    control input is prepared or executed. The grader repeats these checks at construction and per job."""
+    pr.require_grader_contract(br.Grader)
+    br.verify_base_archive(base_archive, descriptor)
+    br.verify_image_binding(image['id'], brp.attestation_from_loader(image), descriptor,
+                            inspect or br.inspect_image_id)
+
+
+def make_grader(image, spec, desc_bytes, exp, tree, secret, task, base_archive):
+    """The grader per its CURRENT contract: loader attestation plus the verified public archive bytes."""
+    pr.require_grader_contract(br.Grader)
+    return br.Grader(task=task, image=image['id'], image_attestation=brp.attestation_from_loader(image), spec=spec,
+                     descriptor_bytes=desc_bytes, expectations=exp, tree=tree, secret=secret,
+                     base_archive=base_archive)
+
+
 def measure_case(manifest, case_id, root):
     """(tree digest of the launched public workspace, prompt) from a freshly opened case; closed again after."""
-    with fb.open_case(manifest=manifest, case_id=case_id, root=root) as case:
+    with STUDY_OPENER(manifest=manifest, case_id=case_id, root=root) as case:
         return pr.tree_oid(Path(case.workspace)), case.prompt
 
 
-def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tree_pin):
+def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tree_pin, base_archive,
+             inspect=None, prepare=None, execute=None):
     """Independent control verification: reference passes, unchanged and one defect fail, sealed before join."""
-    prepared = brp.prepare_controls(image['id'], spec, variant)
+    preflight(image, descriptor, base_archive, inspect)
+    prepare, execute = prepare or brp.prepare_controls, execute or br.execute
+    prepared = prepare(image['id'], spec, variant)
     runs = []
     for i in range(2):
-        run = br.execute(image['id'], spec, descriptor, prepared['reference'], secret, secrets.token_hex(16))
+        run = execute(image['id'], spec, descriptor, prepared['reference'], secret, secrets.token_hex(16))
         m = run['markers']
         if (m['TREE'], m['APPLY_RC'], m['CANONICAL_RC'], m['GOLD_TESTS_RC'], run['reasons']) != (
                 prepared['tree'], '0', '0', '0', []):
@@ -48,8 +105,9 @@ def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tr
     exp = bg.resolve_expectations(descriptor, runs)
     if exp['hold']:
         return prepared, exp, dict(expectationHold=exp['hold'])
-    grader = br.Grader(task=task, image=image['id'], spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
-                       tree=prepared['tree'], secret=secret)
+    grader = make_grader(image, spec, desc_bytes, exp, prepared['tree'], secret, task, base_archive)
+    negative = negative_control(image, spec, descriptor, desc_bytes, exp, prepared['tree'], secret, out, task,
+                                base_archive, NEGATIVE_VARIANT.get(task), prepare)
     patches = dict(reference=prepared['reference'], unchanged=b'', defective=prepared['defective'])
     jobs, sealed, labels = bh.shuffled_jobs(list(patches)), [], {}
     store = dict(grader=[str(out / 'grader-scratch')], worker=[str(out / 'worker-scratch')])
@@ -64,12 +122,33 @@ def controls(image, spec, descriptor, desc_bytes, secret, out, task, variant, tr
     join = bg.join(sealed, labels, commitment, [j['blindId'] for j in jobs])
     return prepared, exp, dict(join=join, commitment=commitment, treePinMatches=prepared['tree'] == tree_pin,
                                patchFeatures={k: bh.patch_features(v) for k, v in patches.items()},
-                               verdicts={labels[s['blindId']]: s['verdict'].get('verdict') for s in sealed})
+                               verdicts={labels[s['blindId']]: s['verdict'].get('verdict') for s in sealed},
+                               sealedVerdicts={labels[s['blindId']]: s['verdict'] for s in sealed},
+                               negativeControl=negative)
 
 
-def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, manifest, case_id, record, out):
-    grader = br.Grader(task=args.task, image=image['id'], spec=spec, descriptor_bytes=desc_bytes, expectations=exp,
-                       tree=prepared['tree'], secret=secret)
+def negative_control(image, spec, descriptor, desc_bytes, exp, tree, secret, out, task, base_archive, variant,
+                     prepare=None):
+    """A candidate that must seal `hold` with an evidence reason, graded by its own grader instance so it never
+    enters the three-tree join or its commitment. None when the task has no such control."""
+    if not variant:
+        return None
+    candidate = (prepare or brp.prepare_controls)(image['id'], spec, variant)['defective']
+    grader = make_grader(image, spec, desc_bytes, exp, tree, secret, task, base_archive)
+    blind = secrets.token_hex(16)
+    handoff = dict(version=1, blindId=blind, task=task, baseSha256=descriptor['baseArchiveSha256'],
+                   graderSha256=bh.sha256(desc_bytes), patchSha256=bh.sha256(candidate), treeOid=tree)
+    sealed = grader.grade_candidate(handoff, candidate, retirement=dict(blindId=blind, workerRetired=True),
+                                    grader_writable=[str(out / 'grader-scratch')],
+                                    worker_writable=[str(out / 'worker-scratch')])['sealed']
+    verdict = sealed['verdict']
+    reasons = verdict.get('reasons') or []
+    ok = verdict.get('verdict') == 'hold' and any(str(r).startswith('evidence:') for r in reasons)
+    return dict(variant=variant, verdict=verdict.get('verdict'), reasons=reasons, expectedHold=ok)
+
+
+def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, manifest, case_id, record, out, base_archive):
+    grader = make_grader(image, spec, desc_bytes, exp, prepared['tree'], secret, args.task, base_archive)
     entries = []
     for provider, model in PROBES:
         for arm in ARMS:
@@ -79,16 +158,30 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
     forbidden = sorted({e['arm'] for e in entries} | {e['provider'] for e in entries}
                        | {e['modelCandidate'] for e in entries} | {'"effort"', 'modelCandidate', 'operator'})
     surface = pr.Surface(grader, forbidden)
+    frozen_sha = bh.sha256(pr.frozen_prompt(record, args.runs))
+
+    def checked_client(**kw):
+        """Run the native client, then refuse to hand on anything whose recorded command-line task text is not
+        the frozen bytes, so such an entry is never graded or joined."""
+        result = paired_client.run_client(**kw)
+        seen = ARGV_PROMPTS.get(CURRENT['blindId'])
+        if result.get('status') == 'completed' and (seen or {}).get('sha256') != frozen_sha:
+            return dict(result, status='invalid', reason='native task argument differs from the frozen bytes')
+        return result
+    ARGV_PROMPTS.clear()
+    paired_client.process = recording_process
     digests = {args.task: dict(baseSha256=descriptor['baseArchiveSha256'], graderSha256=bh.sha256(desc_bytes))}
     workroot = out / 'worker'
     workroot.mkdir(mode=0o700, exist_ok=True)
     outcomes = {}
     for e in entries:
+        CURRENT['blindId'] = e['blindId']
         outcomes[e['blindId']] = pr.run_entry(
             e, manifest=manifest, case_ids={args.task: case_id}, digests=digests, workroot=workroot,
-            opener=fb.open_case, client=paired_client.run_client, submission=pr.real_submission, grader=surface,
+            opener=STUDY_OPENER, client=checked_client, submission=pr.real_submission, grader=surface,
             grader_writable=[str(out / 'grader-scratch')], records={args.task: record}, public_root=Path(args.runs),
-            env=dict(PATH=os.environ.get('PATH', '')))
+            env=dict(PATH=os.environ.get('PATH', '')), client_extra=dict(exact_task=True))
+    paired_client.process = real_process
     commitment = grader.commit()
     seals = {b: o['sealed'] for b, o in outcomes.items() if 'sealed' in o}
     assert commitment == bg.commit_seals(list(seals.values())) or len(seals) != len(entries)
@@ -100,7 +193,7 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
                     dict(verdict=o['sealed']['verdict'].get('verdict'), digest=o['sealed']['digest'])
                     if 'sealed' in o else {}) for b, o in outcomes.items()},
                 graderCommitment=commitment, controllerCommitment=own, scored=scored, invalid=invalid,
-                surface=surface.seen, leaks=sorted({w for s in surface.seen for w in s['leaks']}))
+                argvPrompts=dict(ARGV_PROMPTS), surface=surface.seen, leaks=sorted({w for s in surface.seen for w in s['leaks']}))
 
 
 def main(argv=None):
@@ -125,7 +218,7 @@ def main(argv=None):
     spec = brp.spec_for(evidence, rank)  # needs the copy's bin/ on sys.path (controls)
     case_manifest = evidence / 'manifest.json'
     secret = secrets.token_bytes(32)
-    ev = dict(task=task, started=time.ctime(), descriptorSha256=bh.sha256(desc_bytes), pinnedTree=meta['tree'])
+    ev = dict(task=task, revision=code_revision(), started=time.ctime(), descriptorSha256=bh.sha256(desc_bytes), pinnedTree=meta['tree'])
     done = False
     with pr.study_locks(args.runs, wait_s=args.lock_wait):
         image = mt['load'](rank)
@@ -135,29 +228,47 @@ def main(argv=None):
             staged2, _ = measure_case(case_manifest, meta['id'], Path(tempfile.mkdtemp(dir=out, prefix='m2-')))
             if staged != staged2:
                 raise RuntimeError('launched workspace tree is not deterministic')
-            pub = (Path(args.runs) / meta['prompt']).read_bytes().decode()
+            base_archive = pr.load_base_archive(frozen, args.runs, descriptor)
+            pub = pr.frozen_prompt(frozen, args.runs).decode()
             ev['prompt'] = dict(frozenSha256=bh.sha256(pub.encode()), launchedSha256=bh.sha256(prompt.encode()),
                                 startsWithFrozen=prompt.startswith(pub),
                                 appended=prompt[len(pub):] if prompt.startswith(pub) else None)
+            if prompt != pub:
+                raise RuntimeError('launched prompt differs from the frozen task bytes')
             prepared, exp, ev['controls'] = controls(image, spec, descriptor, desc_bytes, secret, out, task,
-                                                     brp.VARIANT[task], meta['tree'])
+                                                     JOIN_VARIANT[task], meta['tree'], base_archive)
             ev['baselineTree'], ev['stagedTree'] = prepared['tree'], staged
             if prepared['tree'] != meta['tree']:  # the frozen pin is authoritative; never adopt the observed tree
                 raise RuntimeError('observed baseline tree differs from the frozen pin')
+            negative = ev['controls'].get('negativeControl')
+            if negative is not None and not negative['expectedHold']:
+                raise RuntimeError('negative control did not seal hold with an evidence reason')
             if not (ev['controls'].get('expectationHold') or not ev['controls']['join']['ok']):
                 record = dict(frozen, workerImageDigest=image['id'], stagedTreeDigest=staged,
                               baselineTreeOid=meta['tree'], ready=True)
                 ev['probes'] = probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args,
-                                      case_manifest, meta['id'], record, out)
-                done = all(o.get('status') == 'completed' for o in ev['probes']['outcomes'].values()) and not ev[
-                    'probes']['leaks']
+                                      case_manifest, meta['id'], record, out, base_archive)
+                seen = ev['probes']['argvPrompts']
+                ev['probes']['argvExact'] = {b: seen.get(b, {}).get('sha256') == ev['prompt']['frozenSha256']
+                                             for b in ev['probes']['outcomes']}
+                done = (all(o.get('status') == 'completed' for o in ev['probes']['outcomes'].values())
+                        and not ev['probes']['leaks'] and all(ev['probes']['argvExact'].values())
+                        and not ev['probes']['invalid']
+                        and len(ev['probes']['scored']) == len(PROBES))  # a valid blind join of every pair
         except Exception as exc:  # recorded, then the image is released below
             ev['error'] = f'{type(exc).__name__}: {exc}'[:400]
         finally:
+            # Teardown first, so the written record states what actually happened to the image and layers.
+            purge = done and not args.keep_image
+            try:
+                mt['cleanup'](image, purge)
+                ev['teardown'] = dict(ok=True, layersPurged=purge)
+            except Exception as exc:
+                ev['teardown'] = dict(ok=False, error=f'{type(exc).__name__}: {exc}'[:300])
+                done = False  # a failed teardown fails the exercise
             ev['finished'] = time.ctime()
             (out / 'evidence.json').write_text(
                 json.dumps(ev, indent=1, default=lambda b: b.decode('utf-8', 'replace')))
-            mt['cleanup'](image, done and not args.keep_image)
     return 0 if done else 1
 
 
