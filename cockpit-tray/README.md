@@ -193,14 +193,15 @@ keeps the daemon current:
   the tray spawns fresh is trivially current, so no check is needed there.
 - **Runtime watcher.** While the daemon runs, a debounced (~2s — larger than the
   web rebuild's 500ms, since a restart is more disruptive) filesystem watcher on the
-  same roots restarts the daemon on any relevant backend module change
+  same source restarts the daemon on any relevant backend module change
   (`.ts`/`.mts`/`.cts`/`.json`). `web/**` is excluded (the bundle rebuild path owns
   it), so a frontend edit rebuilds the bundle without bouncing the daemon, and a
   backend edit restarts the daemon without a build.
 - **Why the roots are trees, not a list.** The daemon is
   `bun run src/cli.ts`, so its import closure is `src/**` plus `packages/**`. The
-  watcher therefore covers the whole `src/` tree and each discovered
-  `packages/*/src`, and its module class includes `.json` as well as `.ts`. Watching
+  watcher therefore covers the whole `src/` tree and each package's
+  `packages/*/src`, including a package added while the tray runs (it watches
+  `packages/` and keeps only changes under a package's `src/`), and its module class includes `.json` as well as `.ts`. Watching
   only a subdirectory such as `src/cockpit` leaves most of the closure unwatched
   (`src/adapters`, `src/mcp`, `src/generated`, …), and a `.ts`-only module class
   misses the generated `.json` imports even where they are watched. A tree root is a

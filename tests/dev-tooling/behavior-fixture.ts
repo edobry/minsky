@@ -5,7 +5,8 @@ import { readTextFileSync } from "@minsky/shared/fs";
 import type { SkillLoader } from "../../packages/domain/src/session/prompt-generation";
 import type { PublicScenario } from "./behavior-replay";
 
-const FIX_SKIPS = "fix-skipped-tests";
+// The `fix-skipped-tests/...` scenario ids below keep the name of the skill this one absorbed.
+const FIX_SKIPS = "testing-guide";
 const routes: Record<string, string[]> = {
   implementer: ["implement-task", "prepare-pr"],
   auditor: ["plan-task"],
