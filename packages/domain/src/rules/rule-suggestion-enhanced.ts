@@ -9,7 +9,7 @@ import { getLoggableErrorSummary } from "../errors/index";
  * Options for enhanced rule suggestion
  */
 export interface RuleSuggestOptions {
-  /** User query for semantic similarity matching and @ruleName detection */
+  /** User query for text matching and @ruleName detection */
   query?: string;
   /** Files currently in context for glob matching */
   filesInContext?: string[];
@@ -36,7 +36,7 @@ export interface ISimilarityService {
  * Implements Cursor-like rule type system:
  * 1. Always Apply - Always included
  * 2. Auto Attached - Included when files match globs
- * 3. Agent Requested - Included based on query similarity
+ * 3. Agent Requested - Included when the query matches
  * 4. Manual - Only included when explicitly requested
  *
  * @param options - Suggestion options
@@ -93,7 +93,7 @@ export async function suggestRules(
     }
   }
 
-  // 3. Agent Requested rules - include based on semantic similarity (using stripped query)
+  // 3. Agent Requested rules - include those the query matches (using stripped query)
   if (strippedQuery && strippedQuery.length > 0 && similarityService) {
     try {
       // Get only agent-requested rules
