@@ -24,7 +24,7 @@ const lint = (...on: string[]) =>
       kind,
       { rules: { "custom/no-skipped-tests": on.includes(kind) ? [2] : [0] } },
     ])
-  ) as LintConfigs;
+  ) as unknown as LintConfigs;
 
 function status(
   id: string,
