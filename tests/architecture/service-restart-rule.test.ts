@@ -71,6 +71,7 @@ describe("a merge that changes only files the service does not load", () => {
 
 describe("a merge that changes a file the service loads", () => {
   test("the reviewer restarts for its own code, an indirect import and what it reads at run time", () => {
+    // eslint-disable-next-line custom/require-isolated-service-start -- a list of changed files; nothing is started
     const files = [
       "services/reviewer/src/server.ts",
       "services/reviewer/scripts/local-start.ts",
