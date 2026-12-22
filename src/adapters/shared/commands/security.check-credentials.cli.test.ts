@@ -20,15 +20,29 @@
 
 import { describe, test, expect } from "bun:test";
 import { isolatedMinsky } from "../../../utils/test-utils/isolated-environment";
+import { overlappingWork } from "../../../utils/test-utils/overlapping-work";
 
 const minsky = isolatedMinsky();
+// Each run is a new CLI process, and nearly all of its time goes into loading the CLI.
+const overlap = overlappingWork();
+
+const RUN_TIMEOUT_MS = 15_000;
+const MISSING_FILE = "/nonexistent/path/does-not-exist.txt";
 
 const FAKE_UNMASKED_PG_URL = "postgresql://fakeuser:fakepassword@db.example.invalid:5432/mydb";
 
-function runCli(
-  args: string[],
-  input?: string
-): { stdout: string; stderr: string; status: number } {
+interface CliResult {
+  stdout: string;
+  stderr: string;
+  status: number;
+}
+
+/** Register one run of the command. The returned function waits for its end. */
+function cli(args: string[], input = ""): () => Promise<CliResult> {
+  return overlap(() => runCli(args, input));
+}
+
+function runCli(args: string[], input: string): Promise<CliResult> {
   // The in-process harness (tests/setup.ts) sets MINSKY_LOG_MODE=STRUCTURED on
   // process.env for ITS OWN logger. That is an env var, so unlike the
   // globalThis silencing flag it crosses the process boundary: a spawned CLI
@@ -37,15 +51,35 @@ function runCli(
   // stdout. `--quiet`'s "prints nothing" contract is about the DEFAULT mode an
   // operator's shell gives the command, which is what this test asserts, so
   // the harness's mode must not reach the child (mt#3835).
-  return minsky.run(["security", "check-credentials", ...args], {
-    input,
+  const child = minsky.start(["security", "check-credentials", ...args], {
     env: { MINSKY_LOG_MODE: undefined },
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.on("data", (chunk: Buffer | string) => (stdout += String(chunk)));
+  child.stderr?.on("data", (chunk: Buffer | string) => (stderr += String(chunk)));
+  // A command that ends without reading its input breaks this pipe. Its status and output tell.
+  child.stdin?.on("error", () => {});
+  child.stdin?.end(input);
+
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`the command did not end within ${RUN_TIMEOUT_MS}ms`));
+    }, RUN_TIMEOUT_MS);
+    child.on("error", reject);
+    // "close", not "exit": only then has all output arrived.
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ stdout, stderr, status: code ?? -1 });
+    });
   });
 }
 
 describe("minsky security check-credentials (mt#4022, end-to-end CLI)", () => {
-  test("clean input -> exit 0, prints OK", () => {
-    const { stdout, status } = runCli([], "just an ordinary line of output, nothing secret");
+  const clean = cli([], "just an ordinary line of output, nothing secret");
+  test("clean input -> exit 0, prints OK", async () => {
+    const { stdout, status } = await clean();
     expect(status).toBe(0);
     expect(stdout).toContain("OK: no unmasked credential shapes detected.");
   });
@@ -53,8 +87,9 @@ describe("minsky security check-credentials (mt#4022, end-to-end CLI)", () => {
   // AT1: synthetic unmasked credential -> hit, non-zero exit, and the
   // check's OWN output never contains the credential text (grep -c style
   // assertion via string containment on the captured output).
-  test("AT1: unmasked credential -> exit 1, and the matched text never appears in output", () => {
-    const { stdout, stderr, status } = runCli([], FAKE_UNMASKED_PG_URL);
+  const unmasked = cli([], FAKE_UNMASKED_PG_URL);
+  test("AT1: unmasked credential -> exit 1, and the matched text never appears in output", async () => {
+    const { stdout, stderr, status } = await unmasked();
     expect(status).toBe(1);
     const combined = stdout + stderr;
     expect(combined).toContain("CREDENTIAL DETECTED");
@@ -66,32 +101,35 @@ describe("minsky security check-credentials (mt#4022, end-to-end CLI)", () => {
   });
 
   // AT2 (mem#972 regression): real db:migrate-shaped masked output -> clean.
-  test("AT2 (mem#972): masked db:migrate-shaped output -> exit 0, not a hit", () => {
-    const migrateOutput = [
-      "=== bun run db:migrate ===",
-      "Connecting to postgresql://***:***@db.internal.example:5432/minsky",
-      "Migration status: up to date",
-    ].join("\n");
-    const { stdout, status } = runCli([], migrateOutput);
+  const migrateOutput = [
+    "=== bun run db:migrate ===",
+    "Connecting to postgresql://***:***@db.internal.example:5432/minsky",
+    "Migration status: up to date",
+  ].join("\n");
+  const masked = cli([], migrateOutput);
+  test("AT2 (mem#972): masked db:migrate-shaped output -> exit 0, not a hit", async () => {
+    const { stdout, status } = await masked();
     expect(status).toBe(0);
     expect(stdout).toContain("OK: no unmasked credential shapes detected.");
   });
 
   // AT3 (mem#808 regression): both scheme spellings of a real credential hit.
-  test("AT3 (mem#808): postgres:// unmasked -> exit 1", () => {
-    const { status } = runCli([], "postgres://fakeuser:fakepassword@db.example.invalid:5432/mydb");
+  const shortScheme = cli([], "postgres://fakeuser:fakepassword@db.example.invalid:5432/mydb");
+  test("AT3 (mem#808): postgres:// unmasked -> exit 1", async () => {
+    const { status } = await shortScheme();
     expect(status).toBe(1);
   });
 
-  test("AT3 (mem#808): postgresql:// unmasked -> exit 1", () => {
-    const { status } = runCli([], FAKE_UNMASKED_PG_URL);
+  test("AT3 (mem#808): postgresql:// unmasked -> exit 1", async () => {
+    const { status } = await unmasked();
     expect(status).toBe(1);
   });
 
   // AT4: simulate an internal failure (unreadable input) -> non-zero exit
   // DISTINGUISHABLE from both clean (0) and hit (1) — never a silent pass.
-  test("AT4: unreadable --file input -> exit 2, distinct from clean (0) and hit (1)", () => {
-    const { stdout, stderr, status } = runCli(["--file", "/nonexistent/path/does-not-exist.txt"]);
+  const unreadable = cli(["--file", MISSING_FILE]);
+  test("AT4: unreadable --file input -> exit 2, distinct from clean (0) and hit (1)", async () => {
+    const { stdout, stderr, status } = await unreadable();
     expect(status).toBe(2);
     expect(status).not.toBe(0);
     expect(status).not.toBe(1);
@@ -102,8 +140,9 @@ describe("minsky security check-credentials (mt#4022, end-to-end CLI)", () => {
     expect(combined).not.toContain("ENOENT");
   });
 
-  test("--quiet suppresses all output on the clean path, exit code still 0", () => {
-    const { stdout, stderr, status } = runCli(["--quiet"], "nothing to see here");
+  const quietClean = cli(["--quiet"], "nothing to see here");
+  test("--quiet suppresses all output on the clean path, exit code still 0", async () => {
+    const { stdout, stderr, status } = await quietClean();
     expect(status).toBe(0);
     expect(stdout).toBe("");
     expect(stderr).toBe("");
@@ -111,8 +150,9 @@ describe("minsky security check-credentials (mt#4022, end-to-end CLI)", () => {
 
   // Criterion 1 / AT1 restated as the exact "grep -c on the check's own
   // output" acceptance test the spec names.
-  test("--quiet on a hit: exit 1, and grep -c on combined output for the credential is 0", () => {
-    const { stdout, stderr, status } = runCli(["--quiet"], FAKE_UNMASKED_PG_URL);
+  const quietHit = cli(["--quiet"], FAKE_UNMASKED_PG_URL);
+  test("--quiet on a hit: exit 1, and grep -c on combined output for the credential is 0", async () => {
+    const { stdout, stderr, status } = await quietHit();
     expect(status).toBe(1);
     const combined = stdout + stderr;
     expect(combined).toBe("");
@@ -122,12 +162,9 @@ describe("minsky security check-credentials (mt#4022, end-to-end CLI)", () => {
     expect(occurrences).toBe(0);
   });
 
-  test("--quiet suppresses output on the error path too, exit code still 2", () => {
-    const { stdout, stderr, status } = runCli([
-      "--quiet",
-      "--file",
-      "/nonexistent/path/does-not-exist.txt",
-    ]);
+  const quietError = cli(["--quiet", "--file", MISSING_FILE]);
+  test("--quiet suppresses output on the error path too, exit code still 2", async () => {
+    const { stdout, stderr, status } = await quietError();
     expect(status).toBe(2);
     expect(stdout).toBe("");
     expect(stderr).toBe("");
