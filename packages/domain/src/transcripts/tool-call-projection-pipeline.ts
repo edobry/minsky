@@ -23,6 +23,12 @@
  *
  * Idempotent: upserts on (agent_session_id, turn_index, ordinal).
  *
+ * Every run derives ALL of a session's rows and compares them with the stored
+ * ones, but writes only those that differ (mt#5941). The comparison is what
+ * repairs a row that is wrong, for example one that a renumbering left at another
+ * turn (mt#4892); writing the unchanged rows again repaired nothing and cost one
+ * statement per turn on every ingest.
+ *
  * @see mt#3329 — this file
  * @see agent-tool-call-projection-schema.ts — destination table
  * @see agent-spawns-pipeline.ts — architectural precedent
@@ -61,8 +67,10 @@ interface TurnRow {
 export interface ToolCallProjectionRunResult {
   /** Turns scanned that had a non-null tool_calls column. */
   turnsScanned: number;
-  /** tool_use blocks upserted into agent_tool_call_projection. */
+  /** tool_use blocks that agent_tool_call_projection holds correctly after this run. */
   toolCallsProjected: number;
+  /** How many of them this run had to write, because they were missing or different. */
+  rowsWritten: number;
   /** Turns whose projection failed (query or insert error) — logged, not thrown. */
   turnsErrored: number;
   /**
@@ -98,9 +106,23 @@ export interface ToolCallProjectionRunResult {
   orphanDeleteFailed: boolean;
 }
 
+/** Rows per INSERT. Seven columns each, far below Postgres's limit of 65,535 parameters. */
+const PROJECTION_INSERT_CHUNK_SIZE = 500;
+
+/** One row of agent_tool_call_projection, without the session id that a run is about. */
+interface ProjectionRow {
+  turnIndex: number;
+  ordinal: number;
+  toolName: string;
+  server: string | null;
+  argFingerprint: string;
+  timestamp: Date | null;
+}
+
 const emptyRunResult = (): ToolCallProjectionRunResult => ({
   turnsScanned: 0,
   toolCallsProjected: 0,
+  rowsWritten: 0,
   turnsErrored: 0,
   skippedNonArray: 0,
   orphansDeleted: 0,
@@ -169,20 +191,28 @@ export class ToolCallProjectionPipeline {
     result.turnsScanned = rows.length;
     result.skippedNonArray = await this.countSkippedNonArray(agentSessionId);
 
-    for (const row of rows) {
+    const stored = await this.loadStoredRows(agentSessionId);
+    if (stored === null) {
+      result.turnsErrored = rows.length;
+      return result;
+    }
+
+    const derived = rows.flatMap(deriveProjectionRows);
+    const storedByKey = new Map(stored.map((row) => [rowKey(row), row]));
+    const changed = derived.filter((row) => !sameRow(row, storedByKey.get(rowKey(row))));
+    result.toolCallsProjected = derived.length - changed.length;
+
+    for (let start = 0; start < changed.length; start += PROJECTION_INSERT_CHUNK_SIZE) {
+      const chunk = changed.slice(start, start + PROJECTION_INSERT_CHUNK_SIZE);
       try {
-        const written = await this.projectTurn(
-          agentSessionId,
-          row.turnIndex,
-          row.toolCalls,
-          row.startedAt,
-          row.endedAt
-        );
-        result.toolCallsProjected += written;
+        await this.upsertRows(agentSessionId, chunk);
+        result.rowsWritten += chunk.length;
+        result.toolCallsProjected += chunk.length;
       } catch (err) {
-        result.turnsErrored++;
+        // The next ingest finds these rows still missing or different, and writes them then.
+        result.turnsErrored += new Set(chunk.map((row) => row.turnIndex)).size;
         log.warn(
-          `ToolCallProjectionPipeline: failed to project turn ${agentSessionId}[${row.turnIndex}]`,
+          `ToolCallProjectionPipeline: failed to write ${chunk.length} row(s) for session ${agentSessionId}`,
           { error: getLoggableErrorSummary(err) }
         );
       }
@@ -364,43 +394,33 @@ export class ToolCallProjectionPipeline {
     }
   }
 
-  /**
-   * Extract tool_use blocks from one turn's `tool_calls` jsonb (already an
-   * array of ONLY tool_use blocks per `turn-extractor.ts`'s `extractToolCalls`)
-   * and upsert one projection row per block, in array order (`ordinal`).
-   */
-  private async projectTurn(
-    agentSessionId: string,
-    turnIndex: number,
-    toolCalls: unknown,
-    startedAt: Date | null,
-    endedAt: Date | null
-  ): Promise<number> {
-    if (!Array.isArray(toolCalls) || toolCalls.length === 0) return 0;
+  /** The session's rows as stored now, or `null` when they could not be read. */
+  private async loadStoredRows(agentSessionId: string): Promise<ProjectionRow[] | null> {
+    try {
+      return await this.db
+        .select({
+          turnIndex: agentToolCallProjectionTable.turnIndex,
+          ordinal: agentToolCallProjectionTable.ordinal,
+          toolName: agentToolCallProjectionTable.toolName,
+          server: agentToolCallProjectionTable.server,
+          argFingerprint: agentToolCallProjectionTable.argFingerprint,
+          timestamp: agentToolCallProjectionTable.timestamp,
+        })
+        .from(agentToolCallProjectionTable)
+        .where(eq(agentToolCallProjectionTable.agentSessionId, agentSessionId));
+    } catch (err) {
+      log.error(
+        `ToolCallProjectionPipeline: failed to load stored rows for session ${agentSessionId}`,
+        { error: getLoggableErrorSummary(err) }
+      );
+      return null;
+    }
+  }
 
-    const timestamp = endedAt ?? startedAt ?? null;
-
-    const values = (toolCalls as ToolUseBlock[])
-      .map((block, ordinal) => {
-        if (!block || typeof block.name !== "string" || block.name.length === 0) return null;
-        const { server, name } = parseToolName(block.name);
-        return {
-          agentSessionId,
-          turnIndex,
-          ordinal,
-          toolName: name,
-          server: server ?? undefined,
-          argFingerprint: computeArgFingerprint(block.input),
-          timestamp: timestamp ?? undefined,
-        };
-      })
-      .filter((v): v is NonNullable<typeof v> => v !== null);
-
-    if (values.length === 0) return 0;
-
+  private async upsertRows(agentSessionId: string, rows: ProjectionRow[]): Promise<void> {
     await this.db
       .insert(agentToolCallProjectionTable)
-      .values(values)
+      .values(rows.map((row) => ({ agentSessionId, ...row })))
       .onConflictDoUpdate({
         target: [
           agentToolCallProjectionTable.agentSessionId,
@@ -414,9 +434,47 @@ export class ToolCallProjectionPipeline {
           timestamp: sql`EXCLUDED.timestamp`,
         },
       });
-
-    return values.length;
   }
+}
+
+/**
+ * One row per tool_use block of a turn, in array order (`ordinal`). The turn's
+ * `tool_calls` holds only tool_use blocks (`turn-extractor.ts`, `extractToolCalls`).
+ */
+function deriveProjectionRows({
+  turnIndex,
+  toolCalls,
+  startedAt,
+  endedAt,
+}: TurnRow): ProjectionRow[] {
+  if (!Array.isArray(toolCalls)) return [];
+  return (toolCalls as Array<ToolUseBlock | null>).flatMap((block, ordinal) => {
+    if (!block || typeof block.name !== "string" || block.name.length === 0) return [];
+    const { server, name } = parseToolName(block.name);
+    return {
+      turnIndex,
+      ordinal,
+      toolName: name,
+      server: server ?? null,
+      argFingerprint: computeArgFingerprint(block.input),
+      timestamp: endedAt ?? startedAt ?? null,
+    };
+  });
+}
+
+function rowKey(row: ProjectionRow): string {
+  return `${row.turnIndex}:${row.ordinal}`;
+}
+
+/** Compares every column that an upsert writes. */
+function sameRow(derived: ProjectionRow, stored: ProjectionRow | undefined): boolean {
+  return (
+    stored !== undefined &&
+    derived.toolName === stored.toolName &&
+    derived.server === stored.server &&
+    derived.argFingerprint === stored.argFingerprint &&
+    derived.timestamp?.getTime() === stored.timestamp?.getTime()
+  );
 }
 
 // ── Batched full-corpus sweep (backfill) ─────────────────────────────────────
@@ -428,6 +486,8 @@ export interface ProjectAllToolCallsResult {
   sessionsErrored: number;
   turnsScanned: number;
   toolCallsProjected: number;
+  /** Rows the sweep had to write: how many were missing or wrong before it. */
+  rowsWritten: number;
   /** Aggregate of every session's `ToolCallProjectionRunResult.skippedNonArray` (mt#3360). */
   skippedNonArray: number;
   /**
@@ -583,6 +643,7 @@ export async function projectToolCallsForAllTranscripts(
     sessionsErrored: 0,
     turnsScanned: 0,
     toolCallsProjected: 0,
+    rowsWritten: 0,
     skippedNonArray: 0,
     orphansDeleted: 0,
     orphanDeletesFailed: 0,
@@ -613,6 +674,7 @@ export async function projectToolCallsForAllTranscripts(
         const sessionResult = await pipeline.runForSession(row.agentSessionId);
         result.turnsScanned += sessionResult.turnsScanned;
         result.toolCallsProjected += sessionResult.toolCallsProjected;
+        result.rowsWritten += sessionResult.rowsWritten;
         result.skippedNonArray += sessionResult.skippedNonArray;
         result.orphansDeleted += sessionResult.orphansDeleted;
         if (sessionResult.orphanDeleteFailed) result.orphanDeletesFailed++;
