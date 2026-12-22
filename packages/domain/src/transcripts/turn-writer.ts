@@ -1002,6 +1002,7 @@ export async function extractTurnsForAllTranscripts(
     result.transcriptsScanned += rows.length;
     let lastId: string | undefined;
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- full sweep; each chat's turns are written in bulk
     for (const row of rows) {
       lastId = row.agentSessionId;
       try {
