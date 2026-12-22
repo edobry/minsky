@@ -5,6 +5,18 @@ import assert from "assert/strict";
 
 const [, , service] = Bun.argv;
 const reviewer = service === "reviewer";
+
+// Before the service listens, a connect to an outgoing-range port can connect to
+// itself and fail as a malformed response. Refuse such a PORT up front.
+const rangeFile = "/proc/sys/net/ipv4/ip_local_port_range";
+const [low = 0, high = 0] = (await Bun.file(rangeFile).text()).trim().split(/\s+/).map(Number);
+assert(low > 0 && high >= low, `Cannot read the outgoing port range from ${rangeFile}`);
+const port = Number(process.env.PORT);
+assert(
+  port < low || port > high,
+  `PORT ${port} is inside this container's outgoing port range ${low}-${high}; choose one outside it`
+);
+
 const origin = `http://127.0.0.1:${process.env.PORT}`;
 const deadline = performance.now() + 60_000;
 const request = (path: string, init?: RequestInit) =>
