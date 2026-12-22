@@ -42,7 +42,7 @@ import {
 } from "./findings-aggregation";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { runAtMergeStateSync, type AtMergeSyncDeps } from "./at-merge-sync";
-import { captureRuntimeIdentity } from "./runtime-identity";
+import { captureRuntimeIdentity, readGitHead } from "./runtime-identity";
 import { reportAiRoutes } from "./ai-routes-report";
 import { StalenessExit, exitForRestart } from "./staleness-exit";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
@@ -154,6 +154,8 @@ const ALLOWED_ASSOCIATIONS = new Set(["COLLABORATOR", "MEMBER", "OWNER"]);
  * ample headroom. Configurable via REVIEWER_DRAIN_TIMEOUT_MS.
  */
 const DEFAULT_DRAIN_TIMEOUT_MS = 280_000;
+/** How often a stop looks whether the running reviews have ended. */
+const STOP_POLL_MS = 100;
 const BODY_TIMEOUT_MS = 10_000;
 const rejecting = () => new Response("service draining", { status: 503 });
 
@@ -257,7 +259,8 @@ export type TerminalCheckRunPublisher = (p: TerminalCheckRunPublication) => Prom
  * loads new code and so should re-capture). A later `git pull` in the checkout
  * must not change what /health reports, because the running code is unchanged.
  */
-const RUNTIME_IDENTITY = captureRuntimeIdentity();
+const CHECKOUT_COMMIT = readGitHead(import.meta.dir);
+const RUNTIME_IDENTITY = captureRuntimeIdentity({ readHead: () => CHECKOUT_COMMIT });
 
 export function createApp(
   cfg: ReviewerConfig,
@@ -283,10 +286,18 @@ export function createApp(
   // at-merge handler builds its deps from `domainServices`.
   atMergeSyncDeps?: AtMergeSyncDeps,
   drainTimeoutMs = parsePositiveIntEnv("REVIEWER_DRAIN_TIMEOUT_MS", DEFAULT_DRAIN_TIMEOUT_MS),
-  reconcileCheck = reconcileApprovalCheck
+  reconcileCheck = reconcileApprovalCheck,
+  // The longest this process may take to exit after SIGTERM (mt#5914). Whoever sends the signal
+  // decides that, so there is no wait before the drain unless the setting says so.
+  stopLimitMs = parsePositiveIntEnv("REVIEWER_STOP_LIMIT_SECONDS", 0) * 1000 || drainTimeoutMs,
+  // Injected only by tests: the GitHub client of `/retrigger`.
+  retriggerOctokit: typeof createOctokit = createOctokit
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
+  /** `gracefulShutdown`, but first the running reviews get the time that `stopLimitMs` leaves. */
+  stopAfterReviews: () => Promise<void>;
+  stopLimitMs: number;
   /** Active reviews, or one while other accepted work remains. Matches what `/health` reports. */
   inflightCount: () => number;
   work: ReviewDrain;
@@ -295,6 +306,7 @@ export function createApp(
   /** Have `/health` report what `source` says is holding a restart (mt#5830). */
   reportRestartWait: (source: () => RestartWait | null) => void;
 } {
+  const drainMs = Math.min(drainTimeoutMs, stopLimitMs);
   let restartWaitSource: () => RestartWait | null = () => null;
   const webhooks = new Webhooks({ secret: cfg.webhookSecret });
 
@@ -724,12 +736,16 @@ export function createApp(
     work.follow(promise);
   }
 
+  /** Webhook deliveries whose record failed, while their handlers run. */
+  const unrecordedDeliveries = new Set<string>();
+
   /**
    * Start a requested review, or leave it to the next process while a restart is due (mt#5914).
    *
    * Boot recovery starts what it finds in the records of pull request webhooks. A webhook is
    * recorded before its handler runs. A review that somebody asked for by name has no such record
-   * (`recorded` false), so it gets one.
+   * (`recorded` false), and neither has a webhook whose record failed, so it gets one. Without a
+   * record the next process knows nothing of the request, so this one reviews it (mt#6029).
    */
   async function requestReview(
     owner: string,
@@ -747,7 +763,7 @@ export function createApp(
       return;
     }
     if (!recorded) {
-      await recordWebhookReceipt(
+      const stored = await recordWebhookReceipt(
         db,
         `held-${deliveryId}`,
         "pull_request",
@@ -762,6 +778,18 @@ export function createApp(
           repository: { owner: { login: owner }, name: repo },
         }
       );
+      if (!stored) {
+        log.warn("held_request_not_stored", {
+          event: "held_request_not_stored",
+          delivery_id: deliveryId,
+          pr: prNumber,
+          owner,
+          repo,
+          sha: headSha,
+        });
+        startDetachedReview(owner, repo, prNumber, prAuthor, headSha, deliveryId);
+        return;
+      }
     }
     log.info("review_left_to_next_process", {
       event: "review_left_to_next_process",
@@ -821,7 +849,7 @@ export function createApp(
       payload.pull_request.user.login,
       payload.pull_request.head.sha,
       deliveryId,
-      true
+      !unrecordedDeliveries.has(deliveryId)
     );
   }
 
@@ -1121,6 +1149,10 @@ export function createApp(
             model: cfg.providerModel,
             tier2Enabled: cfg.tier2Enabled,
             inflightCount: work.busyCount,
+            // Requests are recorded for the next process and no review starts (mt#5914).
+            onHold: work.held,
+            // The tray waits this long after SIGTERM before it kills the process (mt#6000).
+            stopLimitSeconds: stopLimitMs / 1000,
             // mt#5327: which build is answering. A local deploy target has no
             // platform record of what was deployed, so this is the record.
             ...RUNTIME_IDENTITY,
@@ -1213,7 +1245,7 @@ export function createApp(
         const deliveryId = `retrigger-${crypto.randomUUID()}`;
 
         try {
-          const octokit = await createOctokit(cfg);
+          const octokit = await retriggerOctokit(cfg);
           const { data: pr } = await octokit.pulls.get({
             owner,
             repo,
@@ -1458,13 +1490,14 @@ export function createApp(
         // throws), so awaiting it cannot turn a persistence failure into a
         // webhook-handling failure.
         if (db !== undefined) {
-          await recordWebhookReceipt(
+          const stored = await recordWebhookReceipt(
             db,
             deliveryId,
             eventName,
             extractPersistedHeaders((name) => request.headers.get(name)),
             parsedBody ?? { raw: safeTruncate(body, 1000, "head") }
           );
+          if (!stored) unrecordedDeliveries.add(deliveryId);
         }
 
         try {
@@ -1506,8 +1539,9 @@ export function createApp(
           }
 
           // Persist failure outcome and surface as operator-visible alert (mt#1372).
-          // A row now definitely exists at this point (persisted above, after
-          // verification succeeded), so this update always has a target row.
+          // The row was inserted above, after verification succeeded. If that
+          // insert failed (`webhook_event_record_failed`), there is no row and
+          // this update changes nothing.
           if (db !== undefined) {
             work.follow(
               updateOutcome(
@@ -1532,6 +1566,8 @@ export function createApp(
           return new Response(isSignatureError ? "invalid signature" : "internal error", {
             status: isSignatureError ? 401 : 500,
           });
+        } finally {
+          unrecordedDeliveries.delete(deliveryId);
         }
       }
 
@@ -1562,8 +1598,21 @@ export function createApp(
     return (stopping ??= stop());
   }
 
+  /**
+   * Stop the way a restart after a merge does: start no more reviews, record requests for the next
+   * process and let the running reviews finish. A call to `gracefulShutdown` ends the wait.
+   */
+  async function stopAfterReviews(): Promise<void> {
+    work.hold();
+    const drainAt = performance.now() + stopLimitMs - drainMs;
+    while (!work.closed && work.busyCount > 0 && performance.now() < drainAt) {
+      await Bun.sleep(STOP_POLL_MS);
+    }
+    return gracefulShutdown();
+  }
+
   async function stop(): Promise<void> {
-    const drained = work.close(drainTimeoutMs);
+    const drained = work.close(drainMs);
 
     log.info("shutdown_drain_start", {
       event: "shutdown_drain_start",
@@ -1586,8 +1635,10 @@ export function createApp(
     server,
     work,
     gracefulShutdown,
+    stopAfterReviews,
+    stopLimitMs,
     inflightCount: () => work.busyCount,
-    drainTimeoutMs,
+    drainTimeoutMs: drainMs,
     reportRestartWait: (source) => {
       restartWaitSource = source;
     },
@@ -1616,14 +1667,19 @@ if (import.meta.main) {
   try {
     const rawMode = process.env[REVIEWER_MIGRATIONS_ENV_VAR];
     db = getDb();
-    const mode = await prepareReviewerDatabase(
+    const { mode, pending, newer } = await prepareReviewerDatabase(
       db,
       rawMode,
       undefined,
       process.env.MINSKY_AUTO_MIGRATE
     );
-    const event = mode === "verify" ? "migrations_verified" : "migrations_applied";
-    log.info(event, { event });
+    const events = {
+      apply: "migrations_applied",
+      verify: "migrations_verified",
+      report: "migrations_reported",
+    };
+    const event = events[mode];
+    log.info(event, { event, pending, newer });
   } catch (err: unknown) {
     log.error("migration_error", {
       event: "migration_error",
@@ -1742,6 +1798,8 @@ if (import.meta.main) {
   // restart-cause investigations can see WHICH signal triggered the shutdown,
   // then stop accepting new connections, drain in-flight reviews (bounded by
   // REVIEWER_DRAIN_TIMEOUT_MS, default 280s — mt#2799), then exit.
+  // SIGTERM lets running reviews finish before that, as far as
+  // REVIEWER_STOP_LIMIT_SECONDS allows (mt#5914). A further signal ends the wait.
   //
   // The shutdown_signal log line was the load-bearing observability gap during
   // mt#1963 — the 2026-05-20 restart window showed no signal in retained logs,
@@ -1749,15 +1807,22 @@ if (import.meta.main) {
   // that gap for future incidents.
   let stopping = false;
   function handleShutdownSignal(signal: "SIGTERM" | "SIGINT" | "SIGHUP"): void {
-    if (stopping) return;
+    const repeated = stopping;
     stopping = true;
     const uptimeSec = process.uptime();
     log.warn("shutdown_signal", {
       event: "shutdown_signal",
       signal,
+      repeated,
+      inflightCount: inflightCount(),
       uptime_sec: Math.round(uptimeSec * 1000) / 1000,
     });
-    gracefulShutdown()
+    if (repeated) {
+      // intentional-swallow: whoever began the shutdown reports its failure and exits.
+      gracefulShutdown().catch(() => {});
+      return;
+    }
+    (signal === "SIGTERM" ? app.stopAfterReviews() : gracefulShutdown())
       .catch((err: unknown) => {
         log.error("shutdown_error", {
           event: "shutdown_error",
@@ -1783,6 +1848,22 @@ if (import.meta.main) {
   process.on("SIGINT", () => handleShutdownSignal("SIGINT"));
   process.on("SIGHUP", () => handleShutdownSignal("SIGHUP"));
 
+  // Hold without a stop (mt#5914), for a rollout: the Reviewer stays reachable and records requests
+  // while its reviews finish, and is replaced once `/health` counts none. It must not exit by
+  // itself then, because Kubernetes would start the old image again. If nobody replaces it, it stops
+  // after the usual limit, since a Reviewer on hold reviews nothing.
+  process.once("SIGUSR2", () => {
+    work.hold();
+    log.warn("hold_signal", {
+      event: "hold_signal",
+      inflightCount: inflightCount(),
+      stopLimitSeconds: app.stopLimitMs / 1000,
+    });
+    setTimeout(() => {
+      if (!stopping) handleShutdownSignal("SIGTERM");
+    }, app.stopLimitMs);
+  });
+
   // Restart onto new code. Under the tray app nothing redeploys the reviewer on
   // merge; it restarts itself instead: once the checkout's HEAD has moved and a
   // file of the reviewer's changed, it starts no more reviews, lets the running
@@ -1790,7 +1871,8 @@ if (import.meta.main) {
   // process did not start from a git checkout (a container image). See
   // staleness-exit.ts.
   const staleness = new StalenessExit({
-    startCommit: RUNTIME_IDENTITY.commit,
+    // Not the commit in /health: in an image that is the build's, and there is nothing to watch.
+    startCommit: CHECKOUT_COMMIT,
     inflightCount,
     drainTimeoutMs: app.drainTimeoutMs,
     onPending: () => work.hold(),

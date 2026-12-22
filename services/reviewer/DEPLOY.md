@@ -81,8 +81,9 @@ CLI still applies migrations. Leave `MINSKY_AUTO_MIGRATE` unset because a
 shared migration opt-in conflicts with verification. With the Reviewer
 variable unset, startup applies migrations.
 
-For rollback, keep verification enabled on compatible builds and verify
-the restored schema matches the old journal before restarting. Earlier
+For rollback, keep verification enabled on compatible builds. They accept
+entries of newer builds after their own, so the newer migrations must have
+left in place everything the old build uses. Earlier
 builds ignore the variable and always attempt DDL. Restore their compatible
 database and original launch configuration together under the prior
 migration policy. Never elevate a restricted runtime role to repair startup.
@@ -161,6 +162,17 @@ railway variable set OPENAI_API_KEY=<your-key>
 railway variable set MINSKY_SESSIONDB_POSTGRES_URL=<your-supabase-postgres-url>
 
 railway variable set MINSKY_REVIEWER_TIER2_ENABLED=false
+```
+
+### Time to finish reviews at a stop (optional)
+
+```bash
+# OPTIONAL — how many seconds the service may take to exit after SIGTERM. Running reviews get this
+# time minus the drain (REVIEWER_DRAIN_TIMEOUT_MS, 280 seconds) to finish before the drain begins.
+# Unset: the drain begins at once. Set it below the time after which the platform kills the
+# container (Railway's draining seconds, terminationGracePeriodSeconds in Kubernetes). A Claude
+# review may take 30 minutes, so 2080 cuts none off.
+# railway variable set REVIEWER_STOP_LIMIT_SECONDS=280
 ```
 
 ### Per-pull-request reviewer routing (optional)
@@ -375,8 +387,9 @@ Railway service config:
 3. `COPY services/reviewer/package.json ./services/reviewer/package.json`
 4. `RUN bun install --frozen-lockfile --production --ignore-scripts`
 5. `COPY packages/shared/{src,tsconfig.json}`
-6. `COPY services/reviewer/{src,migrations,tsconfig.json}`
-7. `CMD ["bun", "run", "services/reviewer/src/server.ts"]`
+6. `COPY services/reviewer/{src,migrations,tsconfig.json}` and `services/reviewer/scripts/migrate.ts`
+7. `ARG`/`ENV MINSKY_BUILD_COMMIT`. Pass it with `--build-arg`, or `/health` reports no commit
+8. `CMD ["bun", "run", "services/reviewer/src/server.ts"]`
 
 Key flags:
 

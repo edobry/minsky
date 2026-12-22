@@ -412,6 +412,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // local/dev opt-in) don't crash the loader via the env-var-to-config dot-path
   // parser.
   MINSKY_AUTO_MIGRATE: "tunable", // src/domain/persistence/providers/postgres-provider.ts (auto-migrate opt-in, default OFF per mt#2560)
+  MINSKY_BUILD_COMMIT: "tunable", // packages/shared/src/build-commit.ts (set by the Dockerfiles; the commit an image was built from)
   MINSKY_MIGRATIONS_FOLDER: "tunable", // src/domain/persistence/providers/postgres-provider.ts (migrations path override)
   // mt#5605: read straight from the environment by persistence/postgres-tls.ts (and the Reviewer),
   // never through the config tree, so the dot-path parser must skip it.

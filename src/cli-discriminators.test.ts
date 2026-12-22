@@ -17,7 +17,9 @@ import { describe, test, expect } from "bun:test";
 
 import { spawnSync } from "child_process";
 import { Command } from "commander";
+import { leaked } from "@minsky/domain/capacity/sign-in-fixtures";
 import {
+  isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
   isCompileInvocation,
@@ -140,6 +142,65 @@ describe("capacity recommendation startup", () => {
         headroomAdjustment: "none",
         grants: [expect.objectContaining({ id: "ultra-reset-2026-12" })],
       });
+    }, 20000);
+  });
+
+  test("allows the plans command without initializing persistence (mt#5961)", () => {
+    expect(isCapacityPlansInvocation(command(category, group, "plans"))).toBe(true);
+    expect(isCapacityPlansInvocation(command(category, group, leaf))).toBe(false);
+    expect(isCapacityPlansInvocation(command(category, "plans"))).toBe(false);
+  });
+
+  describe("plans through the real CLI tree, with debug logging on (mt#5961)", () => {
+    const runPlansCli = (state: "healthy" | "damaged", ...args: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--no-env-file",
+          "tests/fixtures/capacity-plans-cli.ts",
+          category,
+          group,
+          "plans",
+          ...args,
+        ],
+        {
+          env: {
+            HOME: "/nonexistent",
+            MINSKY_SKIP_CLI_AUTORUN: "1",
+            LOGLEVEL: "debug",
+            MINSKY_LOG_MODE: "STRUCTURED",
+            PLANS_FIXTURE: state,
+          },
+          encoding: "utf8",
+          timeout: 15000,
+          killSignal: "SIGKILL",
+          maxBuffer: 1024 * 1024,
+        }
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      const output = `${result.stdout}\n${result.stderr}`;
+      // The log level really is on, so a private value in a debug line would be seen here.
+      expect(output).toContain("Creating parameter mappings");
+      expect(output).toContain('{"requests":0}');
+      expect(leaked(output)).toEqual([]);
+      return result.stdout;
+    };
+
+    test("takes the program as a plain word and prints text", () => {
+      const stdout = runPlansCli("healthy", "reviewer");
+      expect(stdout).toContain("PR reviewer, ChatGPT reviews: ChatGPT Pro plan\n  Its sign-in");
+      expect(stdout).toContain("PR reviewer, Claude reviews: Claude Ultra plan\n");
+      expect(stdout).not.toContain("Embeddings");
+      // Text only: the structured rows are for MCP.
+      expect(stdout).not.toContain('"programs"');
+    }, 20000);
+
+    test("damaged sign-ins are named by their role, without their content", () => {
+      const stdout = runPlansCli("damaged");
+      expect(stdout).toContain("Codex, app and command line: unknown (unreadable)\n");
+      expect(stdout).toContain("The reviewer's ChatGPT sign-in could not be read.");
+      expect(stdout).toContain("Embeddings for memory, task and rule search: metered OpenAI key");
     }, 20000);
   });
 });

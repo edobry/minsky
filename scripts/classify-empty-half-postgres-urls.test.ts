@@ -299,6 +299,12 @@ describe("decideOutcome", () => {
 const MARKER = "[REDACTED:postgres-url-credentials:postgres…]";
 const REAL_ADDRESS = `postgresql://minsky:${REAL_SHAPED}@127.0.0.1:55432`;
 
+/**
+ * What `scrubText` wrote before mt#5981 for a second address that followed the first
+ * without a space or a path between them. Chats stored then still hold this text.
+ */
+const EARLIER_LEFTOVER = `${MARKER}//minsky:${REAL_SHAPED}@127.0.0.1:55432`;
+
 // mt#5945: what the script counts, it must also be able to clean.
 describe("cleanText", () => {
   test("replaces the address and keeps its path and the words around it", () => {
@@ -338,8 +344,8 @@ describe("cleanText", () => {
   test("counts and cleans what the scrubber leaves of a second address", () => {
     // Compact JSON in a tool result, stored the way new chat lines are.
     const inner = JSON.stringify({ a: "postgresql://u:first@db-a", b: REAL_ADDRESS });
-    const { text } = scrubText(inner);
-    expect(text).toContain(REAL_SHAPED);
+    expect(scrubText(inner).text).not.toContain(REAL_SHAPED);
+    const text = `{"a":"${EARLIER_LEFTOVER}"}`;
     expect(scanText(text).map((match) => match.verdict)).toEqual(["real-shaped"]);
     expect(cleanText(text)).not.toContain(REAL_SHAPED);
     expect(scanText(cleanText(text))).toEqual([]);
@@ -350,8 +356,9 @@ describe("cleanText", () => {
     const list = [example, REAL_ADDRESS, example, REAL_ADDRESS].join(",");
     const verdicts = (text: string) => scanText(text).map((match) => match.verdict);
     expect(verdicts(list)).toEqual(["synthetic", "real-shaped", "synthetic", "real-shaped"]);
-    // The scrubber takes the first and the third, and leaves the other two.
-    const { text } = scrubText(list);
+    expect(scrubText(list).text).not.toContain(REAL_SHAPED);
+    // The earlier scrubber took the first and the third, and left the other two.
+    const text = [EARLIER_LEFTOVER, EARLIER_LEFTOVER].join(",");
     expect(verdicts(text)).toEqual(["real-shaped", "real-shaped"]);
     for (const dirty of [list, text]) {
       expect(verdicts(cleanText(dirty))).toEqual([]);

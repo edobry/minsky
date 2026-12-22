@@ -13,7 +13,11 @@ import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "../errors/index";
 import { logPostgresNotice } from "./postgres-notice-handler";
 import { maskConnectionString } from "./connection-string";
-import { createPostgresClientForTarget, createPostgresClientWithOptionalTls } from "./postgres-tls";
+import {
+  createPostgresClientForTarget,
+  createPostgresClientWithOptionalTls,
+  tlsDirectoryDeps,
+} from "./postgres-tls";
 import { assertPgvectorAvailableForMigration } from "./pgvector-preflight";
 import {
   MINSKY_MIGRATIONS,
@@ -345,7 +349,8 @@ export interface PostgresMigrationResult {
  */
 export async function getPostgresMigrationsStatus(
   connectionString: string,
-  migrationsFolder: string = resolvePgMigrationsFolder()
+  migrationsFolder: string = resolvePgMigrationsFolder(),
+  tlsDir?: string
 ): Promise<{
   schemaExists: boolean;
   metaExists: boolean;
@@ -370,11 +375,12 @@ export async function getPostgresMigrationsStatus(
   const maskedConn = maskConnectionString(connectionString);
 
   const postgres = (await import("postgres")).default;
-  const sql = createPostgresClientWithOptionalTls(postgres, connectionString, {
-    prepare: false,
-    onnotice: logPostgresNotice,
-    max: 5,
-  });
+  const sql = createPostgresClientWithOptionalTls(
+    postgres,
+    connectionString,
+    { prepare: false, onnotice: logPostgresNotice, max: 5 },
+    tlsDirectoryDeps(tlsDir)
+  );
 
   let schemaExists = false;
   let metaExists = false;
@@ -454,17 +460,19 @@ export async function getPostgresMigrationsStatus(
 
 /**
  * Run PostgreSQL schema migrations (dry-run or execute)
+ *
+ * `tlsDir` holds the client certificate of a login other than the process's own.
  */
 export async function runPostgresSchemaMigrations(
   connectionString: string,
-  options: { dryRun: boolean; migrationsFolder?: string }
+  options: { dryRun: boolean; migrationsFolder?: string; tlsDir?: string }
 ): Promise<PostgresMigrationPlan | PostgresMigrationResult> {
-  const { dryRun, migrationsFolder = resolvePgMigrationsFolder() } = options;
+  const { dryRun, migrationsFolder = resolvePgMigrationsFolder(), tlsDir } = options;
   const backend = "postgres";
 
   if (dryRun) {
     // Build preview plan
-    const status = await getPostgresMigrationsStatus(connectionString, migrationsFolder);
+    const status = await getPostgresMigrationsStatus(connectionString, migrationsFolder, tlsDir);
     const maskedConn = status.maskedConn;
     let fileNames: string[] = [];
     try {
@@ -565,11 +573,12 @@ export async function runPostgresSchemaMigrations(
   const postgres = (await import("postgres")).default;
   const { readdirSync } = await import("fs");
 
-  const sql = createPostgresClientWithOptionalTls(postgres, connectionString, {
-    prepare: false,
-    onnotice: logPostgresNotice,
-    max: 10,
-  });
+  const sql = createPostgresClientWithOptionalTls(
+    postgres,
+    connectionString,
+    { prepare: false, onnotice: logPostgresNotice, max: 10 },
+    tlsDirectoryDeps(tlsDir)
+  );
   try {
     const db = drizzle(sql, { logger: true });
 

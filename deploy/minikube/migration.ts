@@ -77,28 +77,38 @@ function parse(args: readonly string[]) {
   return { images, guarded, supervised };
 }
 
+/** What the Mac reaches from outside, each through a port that Docker publishes on 127.0.0.1. */
+const MAC_ROUTES = [
+  { name: "mac-route", app: db, title: "sql", port, nodePort: 31497 },
+  { name: "reviewer-route", app: "reviewer", title: "http", port: 3000, nodePort: 31498 },
+];
+
 function route(chart: Chart, gateway: string) {
-  new ApiObject(chart, "gateway", {
-    apiVersion: "networking.k8s.io/v1",
-    kind: "NetworkPolicy",
-    metadata: { name: "mac-route" },
-    spec: {
-      podSelector: dbSelector,
-      policyTypes: ["Ingress"],
-      ingress: [{ from: [{ ipBlock: { cidr: `${gateway}/32` } }], ports: [tcp] }],
-    },
-  });
-  new ApiObject(chart, "listener", {
-    apiVersion: "v1",
-    kind: "Service",
-    metadata: { name: "mac-route" },
-    spec: {
-      selector: labels,
-      type: "NodePort",
-      externalTrafficPolicy: "Local",
-      ports: [{ name: "sql", port, targetPort: port, nodePort: 31497 }],
-    },
-  });
+  for (const { name, app, title, port, nodePort } of MAC_ROUTES) {
+    new ApiObject(chart, `${name}-gateway`, {
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: { name },
+      spec: {
+        podSelector: { matchLabels: { app } },
+        policyTypes: ["Ingress"],
+        ingress: [
+          { from: [{ ipBlock: { cidr: `${gateway}/32` } }], ports: [{ port, protocol: "TCP" }] },
+        ],
+      },
+    });
+    new ApiObject(chart, `${name}-listener`, {
+      apiVersion: "v1",
+      kind: "Service",
+      metadata: { name },
+      spec: {
+        selector: { app },
+        type: "NodePort",
+        externalTrafficPolicy: "Local",
+        ports: [{ name: title, port, targetPort: port, nodePort }],
+      },
+    });
+  }
 }
 
 function server(chart: Chart, image: string, guarded: boolean, supervised: boolean) {

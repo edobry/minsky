@@ -19,6 +19,9 @@ The same tool is `capacity.recommend` over MCP. Like `capacity.assess` it serves
 or an MCP process serving stdio and nothing else. A process serving HTTP, including the shared
 daemon, refuses the call before any read and returns no balance.
 
+To ask which plan a program such as the PR reviewer uses, see
+[Which plan each program uses](conductor-capacity.md#which-plan-each-program-uses).
+
 ## What it answers
 
 The default answer is concise: a `decision`, a one or two sentence `summary`, `confidence`, reason
