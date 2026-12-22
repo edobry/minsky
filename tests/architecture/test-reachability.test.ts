@@ -14,6 +14,8 @@
  * wrong reason" is the specific failure this whole task exists to prevent.
  */
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { readTextFileSync } from "@minsky/shared/fs";
 import {
   REACHABILITY_ALLOWLIST,
   classifyCondition,
@@ -24,6 +26,7 @@ import {
   parseBunTestCommand,
   pathCovers,
   scopeReaches,
+  trackedTestFiles,
   validateAllowlist,
   type AllowlistEntry,
   type SuiteScope,
@@ -439,5 +442,36 @@ describe("the shipped allowlist", () => {
         expect(entry.reason).toMatch(/github\.event_name|needs\.integration/);
       }
     }
+  });
+});
+
+/** The test files that `source` imports, as written. */
+function testFileImports(source: string): string[] {
+  const specifier =
+    /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)["']([^"'\n]+\.(?:test|spec)(?:\.[jt]sx?)?)["']/g;
+  // Comment lines only: stripping every `/* */` pair would also swallow code after a glob string.
+  const code = source.replace(/^\s*(?:\/\/|\/?\*).*$/gm, "");
+  return [...code.matchAll(specifier)].map(([, path = ""]) => path);
+}
+
+// Importing a test file registers its tests, so a shard that runs only the importer runs them a
+// second time (mt#5834). Shared helpers go in a module that is not a test file.
+describe("imports between test files", () => {
+  const repo = join(import.meta.dir, "..", "..");
+  test("no tracked test file imports another one", () => {
+    const files = trackedTestFiles();
+    expect(files.length).toBeGreaterThan(500);
+    const found = files.flatMap((file) =>
+      testFileImports(String(readTextFileSync(join(repo, file)))).map((path) => `${file}: ${path}`)
+    );
+    expect(found).toEqual([]);
+  });
+
+  test.each(["from", "import", "require("])("sees a test file imported with %s", (keyword) => {
+    const path = `./a.${"test"}`;
+    const close = keyword.endsWith("(") ? ")" : "";
+
+    expect(testFileImports(`x ${keyword} "${path}"${close};`)).toEqual([path]);
+    expect(testFileImports(`x ${keyword} "./a.test-helpers"${close};`)).toEqual([]);
   });
 });
