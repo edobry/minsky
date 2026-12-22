@@ -11,6 +11,7 @@ import {
   MAX_TAIL_BYTES,
   createClaudeConfigReader,
   createClaudeNoticeReader,
+  createClaudePlanReader,
   createCodexSessionReader,
   latestRateLimitLine,
   parseRolloutName,
@@ -452,6 +453,63 @@ async function sampled(
     if (step.done) return paths;
   }
 }
+
+describe("createClaudePlanReader — the plan name and its age only (mt#5961)", () => {
+  const read = (text: string, maxBytes?: number) =>
+    createClaudePlanReader({
+      configPath: CONFIG,
+      fs: fakeFs({ dirs: {}, files: { [CONFIG]: text } }),
+      ...(maxBytes === undefined ? {} : { maxBytes }),
+    }).read(signal);
+  const account = (fields: string) => `{"oauthAccount":{${fields}}}`;
+  const ID = '"accountUuid":"uuid-1"';
+
+  test("returns the plan name and the profile time, and decodes nothing else", async () => {
+    // Each skipped value carries an escape JSON.parse would reject, so a decode would throw.
+    // The account id carries one too: only its presence is looked at.
+    const text = [
+      '{"primaryApiKey":"\\q-never-decoded","oauthAccount":{"emailAddress":"\\u12zz",',
+      '"accountUuid":"\\q-id","planDisplayName":"Ultra","profileFetchedAt":1797900000000},',
+      '"projects":{"/x":["\\q"]}}',
+    ].join("");
+    expect(await read(text)).toEqual({
+      signedIn: true,
+      planName: "Ultra",
+      profileAt: 1797900000000,
+    });
+  });
+
+  test("says that nobody is signed in when there is no account id", async () => {
+    const nobody = { signedIn: false, planName: null, profileAt: null };
+    for (const text of ["{}", '{"oauthAccount":null}', account('"accountUuid":""')]) {
+      expect(await read(text)).toEqual(nobody);
+    }
+  });
+
+  test("a plan name or time of another type or length reads as absent", async () => {
+    const absent = { signedIn: true, planName: null, profileAt: null };
+    expect(await read(account(ID))).toEqual(absent);
+    const long = "x".repeat(200);
+    for (const rest of [
+      '"planDisplayName":7,"profileFetchedAt":"yesterday"',
+      `"planDisplayName":"${long}","profileFetchedAt":${"9".repeat(200)}`,
+    ]) {
+      expect(await read(account(`${ID},${rest}`))).toEqual(absent);
+    }
+  });
+
+  test("refuses duplicate, unbalanced and oversized files with a code and no source text", async () => {
+    const bad = [
+      '{"oauthAccount":{},"oauthAccount":{}}',
+      account(`${ID},"planDisplayName":"Max","planDisplayName":"Ultra"`),
+      '{"oauthAccount":{"accountUuid":"private"',
+    ];
+    for (const text of bad) {
+      await expect(read(text)).rejects.toMatchObject({ code: "malformed", message: "malformed" });
+    }
+    await expect(read(account(ID), 8)).rejects.toMatchObject({ code: "too-large" });
+  });
+});
 
 describe("recentRollouts - actual sampler selection", () => {
   const oldName = `rollout-2026-12-20T08-00-00-${SESSION_ID}.jsonl`;

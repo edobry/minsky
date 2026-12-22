@@ -50,6 +50,7 @@ import { registerObservabilityCommands } from "./observability";
 import { registerCapacityCommands } from "./capacity";
 import { registerCapacityRecommendCommand } from "./capacity-recommend";
 import { registerCapacityPromotionCommands } from "./capacity-promotions";
+import { registerCapacityPlansCommand } from "./capacity-plans";
 import { registerPrincipalCorpusCommands } from "./principal-corpus";
 import { registerForgeCommands } from "./forge";
 import { registerEventsCommands } from "./events";
@@ -196,6 +197,8 @@ export async function registerAllSharedCommands(container?: AppContainerInterfac
   registerCapacityRecommendCommand();
   // capacity.promotion / capacity.promotions — temporary boosts and reset grants (mt#5692)
   registerCapacityPromotionCommands();
+  // capacity.plans — which AI plan each program on this Mac uses (mt#5961)
+  registerCapacityPlansCommand();
 
   // Register principal-corpus commands (principal-scoped semantic search — mt#1930).
   // No container arg — commands read persistence from ctx at execute time.

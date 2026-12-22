@@ -6800,6 +6800,18 @@
                 }
               ],
               "commandId": "capacity.promotions"
+            },
+            {
+              "name": "plans",
+              "description": "Say which AI plan or metered key each program on this Mac uses, how that is known and how old it is, or why it is unknown. Reads the local sign-ins when asked; returns no login, account id or balance and makes no request. Local CLI or stdio MCP only.",
+              "arguments": [
+                {
+                  "name": "program",
+                  "required": false,
+                  "description": "Only this program: claude, codex, reviewer, benchmarks, embeddings, summaries. Default: all."
+                }
+              ],
+              "commandId": "capacity.plans"
             }
           ]
         }
