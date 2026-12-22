@@ -10,11 +10,13 @@
  *
  *   bun scripts/verify-cockpit-memory.ts --load transcripts --seconds 120 --database-cpus 0.3
  *   bun scripts/verify-cockpit-memory.ts --load lists --seconds 60
- *   bun scripts/verify-cockpit-memory.ts --load idle --seconds 60
+ *   bun scripts/verify-cockpit-memory.ts --load all --seconds 3600 --append-every 15
  *
  * `transcripts` appends to every transcript at once, as many busy chats do. A low
  * `--database-cpus` adds the slow answers of a busy machine.
  * `lists` polls the list routes as three open pages do, finished tasks included.
+ * `all` does both; `idle` does neither. Appends fill the 1 GB test database, so a
+ * long run needs a higher `--append-every`.
  *
  * Exit 0: the peak stayed below `--max-mb` (default 2048, the tray's limit).
  * Exit 1: it did not, or the run failed. Without Docker it skips with exit 0.
@@ -69,7 +71,6 @@ const TRANSCRIPT_SIZES_MB = [
 const TASK_ROWS = 5_700;
 const OPEN_ASK_ROWS = 100;
 const CLOSED_ASK_ROWS = 7_000;
-const APPEND_EVERY_MS = 2_000;
 const POLL_EVERY_MS = 10_000;
 const OPEN_PAGES = 3;
 const SAMPLE_EVERY_MS = 1_000;
@@ -212,6 +213,7 @@ async function main(): Promise<number> {
       seconds: { type: "string", default: "120" },
       "max-mb": { type: "string", default: "2048" },
       "database-cpus": { type: "string", default: "2" },
+      "append-every": { type: "string", default: "2" },
       log: { type: "string" },
     },
   });
@@ -219,10 +221,12 @@ async function main(): Promise<number> {
   const seconds = Number(values.seconds);
   const maxMb = Number(values["max-mb"]);
   const databaseCpus = Number(values["database-cpus"]);
-  const positive = [seconds, maxMb, databaseCpus].every((value) => value > 0);
-  if (!["transcripts", "lists", "idle"].includes(load) || !positive) {
+  const appendEverySeconds = Number(values["append-every"]);
+  const positive = [seconds, maxMb, databaseCpus, appendEverySeconds].every((value) => value > 0);
+  if (!["transcripts", "lists", "all", "idle"].includes(load) || !positive) {
     throw new Error(
-      "usage: --load transcripts|lists|idle --seconds N --max-mb N --database-cpus N [--log file]"
+      "usage: --load transcripts|lists|all|idle --seconds N --max-mb N --database-cpus N " +
+        "--append-every SECONDS [--log file]"
     );
   }
 
@@ -353,9 +357,9 @@ async function main(): Promise<number> {
         samples.push(Math.round(reading.bytes / BYTES_PER_MB));
       }),
     ];
-    if (load === "transcripts") {
+    if (load === "transcripts" || load === "all") {
       jobs.push(
-        every(APPEND_EVERY_MS, () => {
+        every(appendEverySeconds * 1_000, () => {
           for (const transcript of transcripts) {
             const lines = exchangeLines(transcript.sessionId, transcript.exchanges++, new Date());
             appendFileSync(transcript.path, lines);
@@ -364,7 +368,7 @@ async function main(): Promise<number> {
         })
       );
     }
-    if (load === "lists") {
+    if (load === "lists" || load === "all") {
       // One loop per page and route: a page never asks again while its last answer is outstanding.
       for (let page = 0; page < OPEN_PAGES; page++) {
         for (const route of LIST_ROUTES) {
