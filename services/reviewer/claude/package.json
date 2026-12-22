@@ -1,8 +1,0 @@
-{
-  "name": "@minsky/reviewer-claude",
-  "private": true,
-  "description": "The claude program for the Reviewer's image in Minikube. A folder of its own, so that the lock file fixes its exact content and nothing else installs it.",
-  "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.353"
-  }
-}

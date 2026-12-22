@@ -11,6 +11,7 @@ const REVIEWER_HOSTS = [
   "api.openai.com",
   "api.github.com",
   "api.anthropic.com",
+  "downloads.claude.ai",
   "api.telegram.org",
 ];
 

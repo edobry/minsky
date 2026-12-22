@@ -44,7 +44,9 @@ export function claudeSignIn(
     return {
       usable: false,
       event: "claude_sign_in.no_program",
-      message: `This image has no claude program. Build it with the one for Minikube. ${GO_ON}`,
+      message:
+        "There is a sign-in for Claude but no claude program. The init container of the pod " +
+        `says why, and tries again at the next start. ${GO_ON}`,
     };
   return {
     usable: true,

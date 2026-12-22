@@ -11,8 +11,9 @@ export const REVIEWER_HOSTS = [
   "auth.openai.com",
   "api.openai.com",
   "api.github.com",
-  // Reviews on the Claude plan. The token needs no other host.
+  // Reviews on the Claude plan, and the program for them, which may not be in a public image.
   "api.anthropic.com",
+  "downloads.claude.ai",
   // Incidents only the principal can solve, sent to their phone.
   "api.telegram.org",
 ] as const;

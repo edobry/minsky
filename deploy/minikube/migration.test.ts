@@ -124,7 +124,7 @@ test("guarded pod clients get isolated TLS material and only in-cluster database
     expect(rules[0].toPorts[0].rules.dns[0].matchName).toBe(
       "postgres.local-minsky.svc.cluster.local"
     );
-    expect(rules).toHaveLength(role === "ops" ? 2 : 7);
+    expect(rules).toHaveLength(role === "ops" ? 2 : 8);
   }
 });
 

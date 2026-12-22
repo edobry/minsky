@@ -27,7 +27,7 @@ render_inactive cilium >"$out/list.json"
 render_inactive cilium | cmp - "$out/list.json"
 shasum -a 256 "$out/list.json"
 jq -e '
-  (.items|length)==9 and
+  (.items|length)==10 and
   ([.items[] | select(.kind=="Deployment")] |
     length==2 and all(.[]; .spec.replicas==0 and .spec.strategy.type=="Recreate")) and
   ([.items[] | select(.kind=="CiliumNetworkPolicy")] | length==2)
@@ -68,7 +68,8 @@ The offline renderer cannot attest to enforcement.
 
 - Each app may query kube-system kube-dns on port 53 for its exact names and use
   the chosen DB name and TCP port. Reviewer alone has HTTPS to auth.openai.com,
-  api.openai.com, api.github.com and api.telegram.org with matching server names. No wildcard, generic
+  api.openai.com, api.github.com, api.anthropic.com, downloads.claude.ai and
+  api.telegram.org with matching server names. No wildcard, generic
   private range or internet-wide allow. Confirm these are sufficient for the integrated
   versions. Unlisted redirects and destinations must fail. Keep `ndots: 1` for both apps
   and enrollment. In the isolated rehearsal Bun tried search suffixes first at the
@@ -102,6 +103,10 @@ REVIEWER_RETRIGGER_TOKEN is `mcp.auth.token` of the Minsky configuration, the va
 `reviewer.retrigger` sends. The two Telegram values are the ones the native Reviewer
 reads from the Pulumi stack. A pod with a missing key does not start.
 
+One key is optional: CLAUDE_CODE_OAUTH_TOKEN, the sign-in for reviews on a Claude plan.
+[CLAUDE-SIGN-IN.md](CLAUDE-SIGN-IN.md) says how it is made, and how the `claude` program gets
+into the pod.
+
 ### Settings the Reviewer has on the Mac
 
 `reviewer-settings.ts` names every setting and background job of the Reviewer and what
@@ -118,11 +123,13 @@ bun deploy/minikube/reviewer-settings.ts services/reviewer/.env.local
 
 What differs from the native Reviewer on purpose:
 
-- Reviews by Claude are off. A pull request waits while the ChatGPT plan is used up.
 - The pod records a merge but leaves the session workspace and its record alone, because
   the folder is on the Mac. `session_pr_merge` on the Mac removes both. After a merge
   made another way they stay until someone deletes the session.
 - The pod does not restart itself onto new code. It needs a new image.
+
+`reviewer-rehearsal.ts` runs this Reviewer in a disposable cluster against stand-ins for
+GitHub, ChatGPT, Claude and Telegram.
 
 The jobs read and write more than the Reviewer's own tables: sessions, tasks, asks,
 memories, PR watches and system events. The Reviewer's database login needs these rights.

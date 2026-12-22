@@ -11,6 +11,9 @@ const opsPort = 48767;
 const state = "/state";
 const data = "/var/lib/postgresql/data";
 const tmp = "/tmp";
+/** Where the init container puts the claude program, and where the Reviewer looks for it. */
+const programs = "/opt/claude";
+const searchPath = `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${programs}`;
 const postgresUser = "POSTGRES_USER";
 const postgresDb = "POSTGRES_DB";
 const postgresUrl = "MINSKY_PERSISTENCE_POSTGRES_URL";
@@ -114,7 +117,7 @@ function application(app: "reviewer" | "ops", target?: Database) {
         XDG_CONFIG_HOME: state,
         ...own.values,
         REVIEWER_DRAIN_TIMEOUT_MS: "280000",
-        ...(target ? { REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true" } : {}),
+        ...(target ? { REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true", PATH: searchPath } : {}),
       }
     : {
         OPS_DRAIN_TIMEOUT_MS: "90000",
@@ -183,6 +186,24 @@ export function workload(
       resources: { requests: { storage: db ? "1Gi" : "64Mi" } },
     },
   });
+  // Kept apart from the sign-in on the other claim, which only the Reviewer may write.
+  const claude = app === "reviewer" && target ? "reviewer-claude" : undefined;
+  if (claude)
+    new ApiObject(chart, claude, {
+      apiVersion: "v1",
+      kind: "PersistentVolumeClaim",
+      metadata: { name: claude },
+      spec: {
+        accessModes: ["ReadWriteOnce"],
+        storageClassName: "standard",
+        resources: { requests: { storage: "1Gi" } },
+      },
+    });
+  const restricted = {
+    allowPrivilegeEscalation: false,
+    readOnlyRootFilesystem: true,
+    capabilities: { drop: ["ALL"] },
+  };
   const grace = { db: 30, reviewer: 300, ops: 120 };
   const tls = "db-tls";
   const tlsPath = "/run/db-tls";
@@ -229,7 +250,33 @@ export function workload(
           ]
         : []),
       ...scratch.map(({ name }) => ({ name, emptyDir: {} })),
+      ...(claude ? [{ name: "claude", persistentVolumeClaim: { claimName: claude } }] : []),
     ],
+    ...(claude
+      ? {
+          // Fetches the program and waits for the network. It has no secret and not the
+          // sign-in's claim, and it always ends well.
+          initContainers: [
+            {
+              name: "prepare",
+              image,
+              imagePullPolicy: "Never",
+              workingDir: "/app",
+              command: [
+                ...["bun", "run", "services/reviewer/src/pod-start.ts", programs],
+                ...["api.github.com", "api.openai.com", "api.anthropic.com"],
+              ],
+              env: [{ name: "HOME", value: tmp }],
+              volumeMounts: [
+                { name: "claude", mountPath: programs },
+                { name: "tmp", mountPath: tmp },
+              ],
+              securityContext: restricted,
+              resources: { limits: { memory: "256Mi" } },
+            },
+          ],
+        }
+      : {}),
     containers: [
       {
         name: app,
@@ -239,13 +286,15 @@ export function workload(
           { name: "state", mountPath: db ? data : state },
           ...scratch,
           ...(clientTls ? [{ name: tls, mountPath: tlsPath, readOnly: true }] : []),
+          ...(claude ? [{ name: "claude", mountPath: programs, readOnly: true }] : []),
         ],
-        securityContext: {
-          allowPrivilegeEscalation: false,
-          readOnlyRootFilesystem: true,
-          capabilities: { drop: ["ALL"] },
-        },
-        resources: { limits: { memory: app === "ops" ? "1Gi" : "512Mi" } },
+        securityContext: restricted,
+        // About 150 MB for the Reviewer and 180 MB for each review by Claude, with its helper.
+        // Reviews do not queue, and ten at once were seen. The request keeps the cluster from
+        // setting the whole limit aside.
+        resources: claude
+          ? { requests: { memory: "512Mi" }, limits: { memory: "2560Mi" } }
+          : { limits: { memory: app === "ops" ? "1Gi" : "512Mi" } },
         ...container,
         env,
       },

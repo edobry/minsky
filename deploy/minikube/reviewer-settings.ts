@@ -109,6 +109,7 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
 
   ...each(
     { elsewhere: "chart.ts" },
+    "PATH",
     "PORT",
     "XDG_CONFIG_HOME",
     "MINSKY_LOG_MODE",
