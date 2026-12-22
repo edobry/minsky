@@ -330,8 +330,9 @@ const OPERATOR_MACHINE: IsolationObservations = {
   daemonTokenPresent: true,
   daemonProbe: { kind: "status", code: 401 },
   claudeCustomizationEntries: ["CLAUDE.md", "skills", "plugins", "commands"],
-  // mt#5066: measured 2026-09-11 — the operator's real `~/.claude.json` carries a
-  // user-scope `minsky` entry (name only; values are never read).
+  // mt#5066: a machine whose `~/.claude.json` carries a user-scope Minsky entry (name
+  // only; values are never read). Measured 2026-09-11, when the entry that Minsky
+  // wrote was still named `minsky-server`.
   userScopeMcpServerNames: ["minsky"],
   postgresEnvVarsPresent: [],
 };
