@@ -6,6 +6,8 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import { execFileSync } from "child_process";
+import { dirSync } from "tmp";
 import { createMockLogger } from "../../../../src/utils/test-utils/mock-logger";
 import {
   ConflictDetectionService,
@@ -124,6 +126,52 @@ describe("ConflictDetectionService Integration", () => {
     expect(typeof mockUpdateResult.workdir).toBe("string");
     expect(typeof mockUpdateResult.updated).toBe("boolean");
     expect(typeof mockUpdateResult.skipped).toBe("boolean");
+  });
+
+  it("predicts a content conflict for divergent edits to the same line", async () => {
+    // Merge simulation invokes Git directly. Use an isolated repository with no remote.
+    const repo = dirSync({ prefix: "minsky-conflict-", unsafeCleanup: true });
+    try {
+      const file = "shared.txt";
+      const source = "feature";
+      const target = "main";
+      const git = (args: string[], input?: string) =>
+        execFileSync("git", args, {
+          cwd: repo.name,
+          encoding: "utf8",
+          input,
+          stdio: "pipe",
+          env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: repo.name },
+        }).trim();
+
+      // Stage each version through Git so the fixture needs no direct filesystem access.
+      const commitLine = (line: string) => {
+        const blob = git(["hash-object", "-w", "--stdin"], `${line}\n`);
+        git(["update-index", "--add", "--cacheinfo", `100644,${blob},${file}`]);
+        git(["checkout-index", "--force", file]);
+        git(["commit", "-m", line]);
+      };
+
+      git(["init", "-b", target]);
+      git(["config", "user.name", "Test"]);
+      git(["config", "user.email", "test@example.com"]);
+      git(["config", "commit.gpgsign", "false"]);
+      commitLine("base");
+      git(["branch", source]);
+      commitLine("target edit");
+      git(["checkout", source]);
+      commitLine("source edit");
+
+      const result = await ConflictDetectionService.predictConflicts(repo.name, source, target);
+
+      expect(result).toMatchObject({
+        hasConflicts: true,
+        conflictType: ConflictType.CONTENT_CONFLICT,
+        affectedFiles: [{ path: file, status: FileConflictStatus.MODIFIED_BOTH }],
+      });
+    } finally {
+      repo.removeCallback();
+    }
   });
 
   it("predicts no conflict when the source branch is already merged", async () => {
