@@ -135,13 +135,15 @@ describe("ConflictDetectionService Integration", () => {
       const file = "shared.txt";
       const source = "feature";
       const target = "main";
+      // Both phases must ignore Git overrides inherited from hooks, including GIT_INDEX_FILE.
+      const env = { PATH: process.env.PATH, HOME: repo.name, GIT_CONFIG_NOSYSTEM: "1" };
       const git = (args: string[], input?: string) =>
         execFileSync("git", args, {
           cwd: repo.name,
           encoding: "utf8",
           input,
           stdio: "pipe",
-          env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: repo.name },
+          env,
         }).trim();
 
       // Stage each version through Git so the fixture needs no direct filesystem access.
@@ -162,7 +164,25 @@ describe("ConflictDetectionService Integration", () => {
       git(["checkout", source]);
       commitLine("source edit");
 
-      const result = await ConflictDetectionService.predictConflicts(repo.name, source, target);
+      // The predictor spawns Git internally. Give it the same private environment as setup
+      // without changing process.env for other tests in this runner.
+      const prediction = execFileSync(
+        process.execPath,
+        [
+          "--no-env-file",
+          "-e",
+          `import "reflect-metadata";
+           import { ConflictDetectionService } from "./conflict-detection";
+           const [repo, source, target] = Bun.argv.slice(1);
+           const result = await ConflictDetectionService.predictConflicts(repo, source, target);
+           process.stdout.write(JSON.stringify(result));`,
+          repo.name,
+          source,
+          target,
+        ],
+        { cwd: import.meta.dir, env, encoding: "utf8", stdio: "pipe" }
+      );
+      const result = JSON.parse(prediction);
 
       expect(result).toMatchObject({
         hasConflicts: true,
