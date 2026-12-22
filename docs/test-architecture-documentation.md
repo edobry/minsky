@@ -55,8 +55,7 @@ import { mock } from "bun:test";
 const mockFn = mock();
 
 // ✅ CORRECT: Centralized utilities
-import { createMock, setupTestMocks } from "../utils/test-utils/mocking";
-setupTestMocks();
+import { createMock } from "../utils/test-utils/mocking";
 const mockFn = createMock();
 ```
 
@@ -86,8 +85,6 @@ Prevent cross-test interference through proper cleanup and isolation.
 
 ```typescript
 describe("Test Suite", () => {
-  setupTestMocks(); // Automatic cleanup
-
   beforeEach(() => {
     // Reset mocks to known state
     mockService.mockClear();

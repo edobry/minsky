@@ -13,9 +13,6 @@ const _TEST_VALUE = 123;
  */
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { GitHubBackend } from "./repository/github";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
-// Set up automatic mock cleanup
-setupTestMocks();
 
 // Mock the SessionDB dependencies using our utilities
 const mockSessionDB = {
@@ -97,8 +94,6 @@ describe("GitHub Repository Backend", () => {
   afterEach(() => {
     // Restore original HOME
     process.env.HOME = originalHome;
-
-    // Mock cleanup is handled by setupTestMocks()
   });
 
   test("constructor creates repository backend with correct settings", () => {

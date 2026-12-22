@@ -10,15 +10,10 @@
  * when presenceClaimRepo is not pre-set — mirrors the buildAskRepository
  * pattern. setPresenceClaimRepository() becomes a warm-up fast-path only.
  */
-import { describe, test, expect, mock, beforeEach } from "bun:test";
-import { setupTestMocks } from "../utils/test-utils/mocking";
+import { describe, test, expect, mock } from "bun:test";
 import type { PresenceClaimRepository } from "@minsky/domain/presence/index";
 
 describe("writeTaskClaim per-call repo fallback (mt#2567 regression)", () => {
-  beforeEach(() => {
-    setupTestMocks();
-  });
-
   test("REGRESSION: upserts via per-call repo when setPresenceClaimRepository was never called", async () => {
     // This test reproduces the mt#2567 bug:
     // - Pre-fix code: `if (!this.presenceClaimRepo) return;` → no-op; insertMock never called.
