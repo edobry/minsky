@@ -308,7 +308,7 @@ resumes a session that was left untouched.
 The pre-dispatch sweep in §A catches sibling work that's already filed/merged at decomposition
 time. This rule extends that to the **review-iteration window** — once a PR is open and
 iterating with `minsky-reviewer[bot]`, sibling tasks may merge to main and create a real
-conflict that no MCP tool can resolve.
+conflict, which is cheaper to resolve early.
 
 **Apply when coordinating any task that is IN-REVIEW with multi-round reviewer iteration.**
 PR #763 (mt#1190) burned a session-and-a-half because mt#1216 merged mid-iteration touching the
