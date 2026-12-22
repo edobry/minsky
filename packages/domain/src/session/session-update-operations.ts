@@ -32,6 +32,8 @@ export interface UpdateSessionDependencies {
   gitService: GitServiceInterface;
   sessionDB: SessionProviderInterface;
   getCurrentSession: (repoPath?: string) => Promise<string | undefined>;
+  /** Fires when the caller gives up; a running push is then stopped (mt#3881). */
+  callSignal?: AbortSignal;
 }
 
 /**
@@ -737,19 +739,16 @@ export async function updateSessionImpl(
         // fix.
         const pushOutcome = await deps.gitService.push(
           { repoPath: workdir, remote: remote || "origin" },
-          pushTimeoutMs !== undefined ? { pushTimeoutMs } : undefined
+          {
+            ...(pushTimeoutMs !== undefined ? { pushTimeoutMs } : {}),
+            ...(deps.callSignal ? { callSignal: deps.callSignal } : {}),
+          }
         );
         if (!pushOutcome.pushed) {
-          const detail = pushOutcome.pushUnconfirmed
-            ? "the push timed out and a follow-up remote-ref check did not confirm it landed " +
-              "(pushUnconfirmed) — the commit exists locally but its arrival on the remote is unknown"
-            : pushOutcome.pushError
-              ? `push failed: ${pushOutcome.pushError}`
-              : "push did not complete";
+          const { pushState, pushDetail, pushError } = pushOutcome;
           throw new MinskyError(
-            `Failed to push changes to remote during session update: ${detail}. ` +
-              `Verify with git_log/git_status against '${remote || "origin"}' before retrying ` +
-              `session_update (a retry may be redundant if the push actually landed).`
+            `Failed to push changes to remote during session update (pushState: ${pushState}). ` +
+              `The update itself is committed locally. ${pushError ?? pushDetail ?? "No reason given."}`
           );
         }
         log.debug("Changes pushed to remote", {

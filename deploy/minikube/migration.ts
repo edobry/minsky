@@ -121,7 +121,12 @@ function server(chart: Chart, image: string, guarded: boolean, supervised: boole
     "ssl_key_file=/tls/tls.key",
     "ssl_ca_file=/tls/ca.crt",
     `hba_file=${guarded ? gateHba : `/config/${hba}`}`,
-    ...(guarded ? ["event_triggers=on", "synchronous_commit=on"] : []),
+    ...(guarded
+      ? ["event_triggers=on", "synchronous_commit=on"]
+      : // The backup reads changes through a slot (BACKUP.md). PostgreSQL drops the slot
+        // before the changes kept for it can fill the disk, and closes a change file
+        // every five minutes so the backup can take it.
+        ["max_slot_wal_keep_size=8GB", "archive_timeout=300"]),
     "wal_level=replica",
     "password_encryption=scram-sha-256",
   ];
@@ -170,6 +175,7 @@ function server(chart: Chart, image: string, guarded: boolean, supervised: boole
       : {
           [hba]: `local all postgres peer
 hostssl replication minsky_backup ${auth}
+hostssl postgres minsky_backup ${auth}
 hostssl minsky +minsky_clients ${auth}
 host all all all reject
 `,

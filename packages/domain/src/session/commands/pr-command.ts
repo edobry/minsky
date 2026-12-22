@@ -75,6 +75,8 @@ export async function sessionPr(
   options?: {
     interface?: "cli" | "mcp";
     workingDirectory?: string;
+    /** Fires when the caller gives up; the update's push is then stopped (mt#3881). */
+    callSignal?: AbortSignal;
   }
 ): Promise<SessionPrResult> {
   const { session, task, repo, title, body, bodyPath, debug } = params;
@@ -216,6 +218,7 @@ export async function sessionPr(
       draftReason: params.draftReason,
       debug,
       noStatusUpdate: params.noStatusUpdate,
+      pushTimeoutMs: params.pushTimeoutMs,
     },
     {
       sessionDB,

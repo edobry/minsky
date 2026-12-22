@@ -128,12 +128,24 @@ The tray app is the **canonical owner/supervisor** of the cockpit daemon:
   actual running daemon. A listener on `:3737` that does _not_ answer our health
   endpoint is treated as a conflict (the app won't spawn over it or claim it).
 - **Supervise** — a daemon the app spawned is respawned if it exits unexpectedly,
-  throttled to once per 5s (mirrors launchd `KeepAlive` + `ThrottleInterval`).
+  throttled to once per 5s (mirrors launchd `KeepAlive` + `ThrottleInterval`). If
+  another process of the same service has the port, the app adopts that one instead.
+  It decides this from a health check made after the exit and from the process that
+  holds the port, so the last answer of the exiting daemon does not count.
+- **Take over** — when an adopted daemon stops answering and its port is free, the
+  app starts its own after 45 seconds. The wait leaves room for a person who is
+  restarting the daemon by hand. While something still holds the port, the app
+  starts nothing.
 - **Tear down** — quitting the app stops the daemon it spawned. An _adopted_
   (externally started) daemon is left running.
 - **Login Item** — release builds register the app as a macOS Login Item so it
   (and thus the daemon) auto-starts at login. Remove it via System Settings →
-  General → Login Items, or `osascript`/the autostart API.
+  General → Login Items, or `osascript`/the autostart API. The entry is
+  `~/Library/LaunchAgents/Minsky Cockpit.plist`. The autostart plugin writes it
+  again at every start, and the app then sets `ProcessType` to `Interactive` in it.
+  Without that key macOS gives the app, every service it starts and every command
+  those run a low priority. `ps -axo pid,pri,comm` shows it: 20 is low, 31 and above
+  is normal. macOS reads the entry at login, so a change applies from the next login.
 
 The launchd path (`minsky cockpit install`) and the app honor a single invariant:
 **one daemon owns `:3737` at a time** — whichever binds first wins; the other adopts

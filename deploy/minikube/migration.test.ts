@@ -93,9 +93,17 @@ test("database never bootstraps an empty disk and requires verified certificates
   expect(get("ConfigMap", "pg-config").data["pg_hba.conf"].trim().split("\n")).toEqual([
     "local all postgres peer",
     "hostssl replication minsky_backup all scram-sha-256 clientcert=verify-full",
+    "hostssl postgres minsky_backup all scram-sha-256 clientcert=verify-full",
     appRule,
     "host all all all reject",
   ]);
+});
+test("the installed database never waits for its backup and caps what it keeps for it", () => {
+  const { args: settings } = get("StatefulSet", "postgres").spec.template.spec.containers[0];
+
+  expect(settings).toContain("max_slot_wal_keep_size=8GB");
+  expect(settings).toContain("archive_timeout=300");
+  expect(JSON.stringify(render())).not.toMatch(/synchronous_standby_names|gate\.sh/);
 });
 test("guarded pod clients get isolated TLS material and only in-cluster database endpoints", () => {
   for (const role of ["ops", "reviewer"]) {
