@@ -1,0 +1,224 @@
+/**
+ * Three rules bundled with the checks behind them, and whether each is in force.
+ *
+ * A bundle is plain data: rule names, an optional skill, and entry ids from
+ * ./enforcement-mapping.ts. Nothing here reads a file, loads ESLint or starts a
+ * process. Callers pass in the settings, lint configurations and compiled files.
+ */
+
+import { FILE_KINDS, lintCoverage, type LintConfigs } from "./enforcement-audit";
+import { getEnforcement } from "./enforcement-mapping";
+import type { EnforcementMechanism } from "./enforcement-types";
+
+type FileKind = (typeof FILE_KINDS)[number];
+
+interface BundleCheck {
+  /** Entry id in the rule-to-check list. */
+  entry: string;
+  /** For lint checks, the file kinds the check is meant to cover. */
+  fileKinds?: readonly FileKind[];
+}
+
+export interface RuleBundle {
+  id: string;
+  rules: readonly string[];
+  skill?: string;
+  checks: readonly BundleCheck[];
+}
+
+export const RULE_BUNDLES = [
+  {
+    id: "preserve-active-tests",
+    rules: ["testing-standards", "testing-boundaries"],
+    skill: "fix-skipped-tests",
+    checks: [{ entry: "no-skipped-tests", fileKinds: ["test-ts", "test-tsx"] }],
+  },
+  {
+    id: "edit-canonical-source",
+    rules: ["hook-files"],
+    checks: [{ entry: "generated-file-edit-guard" }],
+  },
+  {
+    id: "batch-owner-lookups",
+    rules: ["efficient-database-queries"],
+    checks: [],
+  },
+] as const satisfies readonly RuleBundle[];
+
+const BUNDLE_CLIENTS = ["claude", "codex"] as const;
+export type BundleClient = (typeof BUNDLE_CLIENTS)[number];
+
+/** What is in force, as read by the caller. */
+export interface SettingsInForce {
+  /** Parsed Claude Code settings files, later ones overriding earlier ones. */
+  claudeSettings: readonly unknown[];
+  /** One resolved ESLint configuration per file kind. Absent: lint is not checked. */
+  lintConfigs?: LintConfigs;
+}
+
+/**
+ * `active` means registered (a hook) or switched on (a lint rule) in the settings
+ * supplied. It never means the check has been seen to run, and it is never
+ * inferred from a file being on disk. `partial` means active for only part of
+ * what the rule asks; `misses` says which part.
+ */
+export type CheckState = "active" | "partial" | "not installed" | "not checked" | "none exists";
+
+export interface CheckStatus {
+  state: CheckState;
+  /** File kinds or cases the check does not cover. */
+  misses: string[];
+  detail: string;
+}
+
+interface SettingsShape {
+  hooks?: Record<string, Array<{ hooks?: Array<{ command?: unknown }> } | null>>;
+  disableAllHooks?: unknown;
+}
+
+/** True when the hook's script is registered as a command on the event it needs. */
+function isRegistered(check: EnforcementMechanism, claudeSettings: readonly unknown[]): boolean {
+  const script = check.configPath?.split("/").pop();
+  if (!script) return false;
+  const files = claudeSettings.filter((s): s is SettingsShape => typeof s === "object" && !!s);
+  const switches = files.map((f) => f.disableAllHooks).filter((v) => typeof v === "boolean");
+  if (switches.at(-1) === true) return false;
+
+  // Names read "PreToolUse[...]: x.ts" or "Stop/SubagentStop: x.ts".
+  const events = (check.name.split(/[[:]/)[0] ?? "").split("/");
+  const runsScript = new RegExp(`hooks/${script.replaceAll(".", "\\.")}(?=$|[\\s"'])`);
+  return files.some((file) =>
+    events.some((event) =>
+      (file.hooks?.[event] ?? []).some((group) =>
+        (group?.hooks ?? []).some(
+          (hook) => typeof hook?.command === "string" && runsScript.test(hook.command)
+        )
+      )
+    )
+  );
+}
+
+const plain = (state: CheckState, detail: string, misses: string[] = []): CheckStatus => ({
+  state,
+  misses,
+  detail,
+});
+
+function hookStatus(
+  check: EnforcementMechanism,
+  client: BundleClient,
+  settings: SettingsInForce
+): CheckStatus {
+  if (client !== "claude") {
+    return plain("not installed", "This check is a Claude Code hook; it does not run elsewhere.");
+  }
+  if (!isRegistered(check, settings.claudeSettings)) {
+    return plain("not installed", "No matching hook is registered in the settings supplied.");
+  }
+  const registered = "Registered in the settings supplied; this does not show that it has run.";
+  return check.notCovered
+    ? plain("partial", registered, [check.notCovered])
+    : plain("active", registered);
+}
+
+function lintStatus(
+  ruleId: string,
+  configs: LintConfigs,
+  fileKinds: readonly FileKind[]
+): CheckStatus {
+  const coverage = lintCoverage(configs, ruleId);
+  const off = fileKinds.filter((kind) => coverage[kind] === "off");
+  if (off.length === fileKinds.length) {
+    return plain("not installed", "The lint rule is off for every file kind it is meant for.");
+  }
+  const on = "Switched on in the lint configuration supplied; this does not show that lint runs.";
+  return off.length ? plain("partial", on, [...off]) : plain("active", on);
+}
+
+/** Whether one check from the list is in force for a client. */
+export function checkStatus(
+  check: EnforcementMechanism,
+  client: BundleClient,
+  settings: SettingsInForce,
+  fileKinds: readonly FileKind[] = FILE_KINDS
+): CheckStatus {
+  if (check.type === "claude-code-hook") return hookStatus(check, client, settings);
+  if (check.type === "eslint" && settings.lintConfigs) {
+    return lintStatus(check.eslintRuleId, settings.lintConfigs, fileKinds);
+  }
+  return plain("not checked", "This command does not inspect this kind of check.");
+}
+
+export interface GuidanceDelivery {
+  kind: "rule" | "skill";
+  name: string;
+  /** The compiled file that carries it to the client, or null if none does. */
+  file: string | null;
+}
+
+export interface BundleStatus {
+  id: string;
+  client: BundleClient;
+  guidance: GuidanceDelivery[];
+  checks: Array<CheckStatus & { entry: string | null; name: string | null }>;
+}
+
+export interface BundleStatusInput {
+  settings: SettingsInForce;
+  /** Rule name to the body of the installed rule, without frontmatter. */
+  ruleBodies: Readonly<Record<string, string>>;
+  /** Compiled files present in the project, by project-relative path. */
+  compiled: Readonly<Record<string, string>>;
+}
+
+function guidanceFor(
+  bundle: RuleBundle,
+  client: BundleClient,
+  { ruleBodies, compiled }: BundleStatusInput
+): GuidanceDelivery[] {
+  const rules = bundle.rules.map((name): GuidanceDelivery => {
+    const body = ruleBodies[name]?.trim();
+    const candidates =
+      client === "claude" ? ["CLAUDE.md", `.claude/rules/${name}.md`] : ["AGENTS.md"];
+    const file = body ? candidates.find((path) => compiled[path]?.includes(body)) : undefined;
+    return { kind: "rule", name, file: file ?? null };
+  });
+  if (!bundle.skill) return rules;
+  const folder = client === "claude" ? ".claude" : ".agents";
+  const path = `${folder}/skills/${bundle.skill}/SKILL.md`;
+  return [...rules, { kind: "skill", name: bundle.skill, file: compiled[path] ? path : null }];
+}
+
+function checksFor(
+  bundle: RuleBundle,
+  client: BundleClient,
+  settings: SettingsInForce
+): BundleStatus["checks"] {
+  if (bundle.checks.length === 0) {
+    const none = plain(
+      "none exists",
+      "No automatic check backs this; it is written guidance only."
+    );
+    return [{ ...none, entry: null, name: null }];
+  }
+  return bundle.checks.flatMap(({ entry, fileKinds }) =>
+    (getEnforcement(entry)?.mechanisms ?? []).map((check) => ({
+      ...checkStatus(check, client, settings, fileKinds),
+      entry,
+      name: check.name,
+    }))
+  );
+}
+
+/** Every bundle for every client. */
+export function bundleStatus(input: BundleStatusInput): BundleStatus[] {
+  const bundles: readonly RuleBundle[] = RULE_BUNDLES;
+  return bundles.flatMap((bundle) =>
+    BUNDLE_CLIENTS.map((client) => ({
+      id: bundle.id,
+      client,
+      guidance: guidanceFor(bundle, client, input),
+      checks: checksFor(bundle, client, input.settings),
+    }))
+  );
+}
