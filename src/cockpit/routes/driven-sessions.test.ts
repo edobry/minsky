@@ -205,14 +205,14 @@ describe("POST /api/driven-session — body validation", () => {
 // ---------------------------------------------------------------------------
 
 describe("POST /api/driven-session — model selection (mt#3040)", () => {
-  test("threads a valid model into the spawn argv as --model <alias>", async () => {
+  test("threads a valid model into the spawn argv as the full --model name", async () => {
     const h = await makeHarness({ scratchCwd: SCRATCH_CWD });
-    const res = await post(h.url, { model: "fable" });
+    const res = await post(h.url, { model: "opus" });
     expect(res.status).toBe(201);
     const args = first(h.calls).args;
     const i = args.indexOf("--model");
     expect(i).toBeGreaterThanOrEqual(0);
-    expect(args[i + 1]).toBe("fable");
+    expect(args[i + 1]).toBe("claude-opus-5-6");
   });
 
   test("omits --model when no model is provided", async () => {
