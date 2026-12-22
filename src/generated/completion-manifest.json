@@ -4063,7 +4063,7 @@
                 },
                 {
                   "flags": ["--interval-seconds"],
-                  "description": "Polling interval in seconds (default: 15, min: 5, max: 60)",
+                  "description": "Polling interval in seconds (default: 30, min: 5, max: 60)",
                   "takesValue": true
                 },
                 {
@@ -4144,7 +4144,7 @@
                 },
                 {
                   "flags": ["--review-interval-seconds"],
-                  "description": "Review polling interval in seconds (default 15, min 5, max 60).",
+                  "description": "Review polling interval in seconds (default 30, min 5, max 60).",
                   "takesValue": true
                 },
                 {
