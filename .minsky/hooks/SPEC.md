@@ -332,14 +332,15 @@ it. No other failure is retried.
 4. If git refuses because the same files changed: merges the edits onto the new main as a tree
    object, moves the files straight to it, advances the branch, then runs the post-merge git hook.
    If they conflict, or a file changes meanwhile, leaves everything as it was and says so
-5. If the pull failed in any other way: says that the checkout is behind, why, and which command
-   updates it. For a lock it names the lock file and says not to delete it. A branch lock leaves the
-   update's files in place, so the hook takes them back before it tries again. If it could not, or
-   if the pull was stopped partway, it says that files of the update may be in the checkout. If the checkout has
-   the update although the pull failed, says that instead, and that the post-merge git hook may be
-   unfinished
-6. Records HEAD after pull
-7. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
+5. If the branch was locked, git has moved the files but not the branch. Moves the branch once the
+   lock is gone, then runs the post-merge git hook
+6. If the pull failed in any other way, or step 5 did: says that the checkout is behind, why, and
+   which command updates it. For a lock it names the lock file and says not to delete it. If files
+   of the update may already be in the checkout, it says so and leaves them there, because taking
+   them back could take a local edit with them. If the checkout has the update although the pull
+   failed, says that instead, and that the post-merge git hook may be unfinished
+7. Records HEAD after pull
+8. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
 
 ---
 

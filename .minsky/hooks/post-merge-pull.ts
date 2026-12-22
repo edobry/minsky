@@ -33,6 +33,9 @@ const LOCK_HELD = /\.lock': File exists|Another git process/;
  */
 const REF_MOVED = /cannot lock ref '[^']+': is at \S+ but expected/;
 
+/** Git moves the files before the branch, so a pull that says this has moved the files. */
+const BRANCH_NOT_MOVED = "cannot lock ref 'HEAD'";
+
 /** Dirty-tree signature — git pull refuses when local changes would be overwritten. */
 const DIRTY_TREE_STDERR_MARKER = "Your local changes to the following files would be overwritten";
 
@@ -174,6 +177,13 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
     }
   };
 
+  /** What `git pull` does itself after an update from `base`. */
+  const runPostMergeHook = (base: string) => {
+    git("update-ref", "ORIG_HEAD", base);
+    const hook = gitWithinLimit("hook", "run", "--ignore-missing", "post-merge", "--", "0");
+    if (hook.timedOut) reportUnfinished(hook);
+  };
+
   /** Step 2 in the file header. True if the checkout is on the fetched main afterwards. */
   const updateUnderEdits = (base: string): boolean => {
     const target = git("rev-parse", FETCHED_MAIN).stdout;
@@ -228,9 +238,22 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
     git("reset", "--quiet", "-N");
     if (!onTarget) return leaveInPlace(failed);
 
-    git("update-ref", "ORIG_HEAD", base);
-    const hook = gitWithinLimit("hook", "run", "--ignore-missing", "post-merge", "--", "0");
-    if (hook.timedOut) reportUnfinished(hook);
+    runPostMergeHook(base);
+    return true;
+  };
+
+  /** After a pull that moved only the files: moves the branch too. True if that worked. */
+  const finishPull = (base: string, pull: GitResult): boolean => {
+    // Not FETCHED_MAIN, which another fetch may have moved past these files by now.
+    const target = pull.stdout.match(/^Updating \w+\.\.(\w+)$/m)?.[1];
+    const advanced = target
+      ? git("update-ref", "-m", "post-merge-pull", "HEAD", target, base)
+      : pull;
+    if (advanced.exitCode !== 0) {
+      filesAhead = true;
+      return settleFailedPull(base, advanced);
+    }
+    runPostMergeHook(base);
     return true;
   };
 
@@ -250,22 +273,18 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
 
   nameOldEntries();
   const before = head();
-  const pullOnce = () => {
-    const attempt = gitWithinLimit("pull", "--ff-only", "origin", "main");
-    if (attempt.stderr.includes("cannot lock ref 'HEAD'")) {
-      // Git has moved the files but not the branch. Put them back, or the next attempt would take
-      // them for local edits.
-      filesAhead = git("read-tree", "-m", "-u", FETCHED_MAIN, "HEAD").exitCode !== 0;
-    }
-    return attempt;
-  };
+  const movedOnlyFiles = (failed: GitResult) => failed.stderr.includes(BRANCH_NOT_MOVED);
   const pull = patiently(
-    pullOnce,
-    (failed) => !filesAhead && (metLock(failed) || REF_MOVED.test(failed.stderr))
+    () => gitWithinLimit("pull", "--ff-only", "origin", "main"),
+    // Another pull would take files that have already moved for local edits.
+    (failed) => !movedOnlyFiles(failed) && (metLock(failed) || REF_MOVED.test(failed.stderr))
   );
-  const overlaps = pull.exitCode !== 0 && pull.stderr.includes(DIRTY_TREE_STDERR_MARKER);
-  const updated =
-    pull.exitCode === 0 || (overlaps ? updateUnderEdits(before) : settleFailedPull(before, pull));
+  let updated = pull.exitCode === 0;
+  if (!updated) {
+    if (movedOnlyFiles(pull)) updated = finishPull(before, pull);
+    else if (pull.stderr.includes(DIRTY_TREE_STDERR_MARKER)) updated = updateUnderEdits(before);
+    else updated = settleFailedPull(before, pull);
+  }
 
   let report = "";
   if (updated) {

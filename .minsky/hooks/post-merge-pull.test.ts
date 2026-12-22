@@ -555,16 +555,22 @@ describe("runHook — local edits, update touches the same file", () => {
     expect(checkout.text()).toBe(EDITED_AND_UPDATED);
   });
 
-  it("runs the repository's post-merge hook with the edit and the update in place", () => {
-    const checkout = checkoutWithEdit("overlapping");
-    const log = join(checkout.work, "..", "post-merge.log");
-    const hook = `#!/bin/sh\ncat ${EDITED} > '${log}'\ngit diff --name-only ORIG_HEAD HEAD >> '${log}'\n`;
-    writeFileSync(join(checkout.work, ".git/hooks/post-merge"), hook, { mode: 0o755 });
+  it.each([
+    ["an overlapping edit", "overlapping", EDITED_AND_UPDATED, EDITED],
+    ["a branch that was locked", "unrelated", EDITED_LOCALLY, "other.txt"],
+  ] as const)(
+    "runs the repository's post-merge hook after %s, with edit and update in place",
+    (_what, upstream, text, updatedFile) => {
+      const checkout = checkoutWithEdit(upstream);
+      const log = join(checkout.work, "..", "post-merge.log");
+      const hook = `#!/bin/sh\ncat ${EDITED} > '${log}'\ngit diff --name-only ORIG_HEAD HEAD >> '${log}'\n`;
+      writeFileSync(join(checkout.work, ".git/hooks/post-merge"), hook, { mode: 0o755 });
 
-    run(checkout);
+      run(checkout, upstream === "unrelated" ? heldForTwoSeconds(checkout, PULL, HEAD_LOCK) : {});
 
-    expect(readFileSync(log, "utf8")).toBe(`${EDITED_AND_UPDATED}added.txt\n${EDITED}\n`);
-  });
+      expect(readFileSync(log, "utf8")).toBe(`${text}added.txt\n${updatedFile}\n`);
+    }
+  );
 });
 
 describe("runHook — interrupted or overlapped while moving an edit", () => {
@@ -668,20 +674,23 @@ describe("runHook — lock held for two seconds", () => {
 });
 
 describe("runHook — lock held past the limit", () => {
-  it.each(PULL_LOCKS)("%s during the pull: changes nothing and says so", (name) => {
-    const checkout = checkoutWithEdit("unrelated");
-    const untouched = snapshot(checkout);
+  it.each(PULL_LOCKS.filter((name) => name !== HEAD_LOCK))(
+    "%s during the pull: changes nothing and says so",
+    (name) => {
+      const checkout = checkoutWithEdit("unrelated");
+      const untouched = snapshot(checkout);
 
-    const result = run(checkout, { before: atStep(PULL, () => checkout.lock(name)) });
-    checkout.unlock(name);
+      const result = run(checkout, { before: atStep(PULL, () => checkout.lock(name)) });
+      checkout.unlock(name);
 
-    expectReportedLock(result.visible, checkout.work, name);
-    expect(result.visible).toContain("Local edits are unchanged");
-    expect(result.elapsedMs).toBeLessThan(PULL_LIMIT_MS);
-    expect(snapshot(checkout)).toEqual(untouched);
-    expect(run(checkout)).toEqual(QUIET_SUCCESS);
-    expect(checkout.upToDate()).toBe(true);
-  });
+      expectReportedLock(result.visible, checkout.work, name);
+      expect(result.visible).toContain("Local edits are unchanged");
+      expect(result.elapsedMs).toBeLessThan(PULL_LIMIT_MS);
+      expect(snapshot(checkout)).toEqual(untouched);
+      expect(run(checkout)).toEqual(QUIET_SUCCESS);
+      expect(checkout.upToDate()).toBe(true);
+    }
+  );
 
   it.each([
     [COMMANDS.indexOf("stash", PULL), INDEX_LOCK],
@@ -697,35 +706,49 @@ describe("runHook — lock held past the limit", () => {
     expect(snapshot(checkout)).toEqual(untouched);
   });
 
-  // The branch lock leaves the update's files in place, and the index lock keeps them there.
-  it.each([
-    ["the pull", "unrelated", PULL],
-    ["an overlapping update", "overlapping", COMMANDS.indexOf("update-ref")],
-  ] as const)("two locks during %s: says that the files are ahead", (_what, upstream, step) => {
-    const checkout = checkoutWithEdit(upstream);
+  // Git has moved the files by then. Taking them back could take a local edit with them, such as
+  // this staged one, which already has the content that the update brings.
+  it("branch lock during the pull: keeps every edit and says that the files are ahead", () => {
+    const checkout = checkoutWithEdit("unrelated");
     const { head, stashes } = snapshot(checkout);
-    const lockIndexToo = (cmd: string[]) => {
-      if (cmd[1] === COMMANDS[step] && existsSync(checkout.lockFile(HEAD_LOCK))) {
-        checkout.lock(INDEX_LOCK);
-      }
-    };
+    const other = join(checkout.work, "other.txt");
+    writeFileSync(other, UPSTREAM_CHANGE);
+    git(checkout.work, "add", "other.txt");
 
-    const result = run(checkout, {
-      before: atStep(step, () => checkout.lock(HEAD_LOCK)),
-      after: lockIndexToo,
-    });
-    checkout.unlock(HEAD_LOCK, INDEX_LOCK);
+    const result = run(checkout, { before: atStep(PULL, () => checkout.lock(HEAD_LOCK)) });
+    checkout.unlock(HEAD_LOCK);
 
-    expectReportedLock(result.visible, checkout.work, ".lock");
+    expectReportedLock(result.visible, checkout.work, HEAD_LOCK);
     expectReportedAhead(result.visible);
+    expect(result.elapsedMs).toBeLessThan(PULL_LIMIT_MS);
     expect(checkout.head()).toBe(head);
-    expect(existsSync(join(checkout.work, "added.txt"))).toBe(true);
-    expect(checkout.editInTree()).toBe(true);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(readFileSync(other, "utf8")).toBe(UPSTREAM_CHANGE);
 
-    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    // The command that the message names finishes the update.
+    git(checkout.work, ...UPDATE_COMMAND.split(" ").slice(1));
     expect(checkout.upToDate()).toBe(true);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
     expect(checkout.status()).toBe(UNSTAGED);
     expect(checkout.stashes()).toEqual(stashes);
+  });
+
+  it("two locks during an overlapping update: says that the files are ahead", () => {
+    const checkout = checkoutWithEdit("overlapping");
+    const { head, stashes } = snapshot(checkout);
+    const locks = [HEAD_LOCK, INDEX_LOCK];
+    const step = COMMANDS.indexOf("update-ref");
+
+    const result = run(checkout, { before: atStep(step, () => checkout.lock(...locks)) });
+    checkout.unlock(...locks);
+
+    expectReportedLock(result.visible, checkout.work, HEAD_LOCK);
+    expectReportedAhead(result.visible);
+    expect(checkout.head()).toBe(head);
+    expect(checkout.text()).toBe(EDITED_AND_UPDATED);
+
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    expectUpdatedWithEdit(checkout, stashes);
   });
 
   it("pull stopped between moving the files and the branch: does not call them unchanged", () => {
@@ -803,7 +826,10 @@ describe("runHook — another process updates the checkout meanwhile", () => {
       },
     });
 
+    // The branch ends up where the files are, and the next pull brings the second update.
     expect(result).toEqual(LATE_SUCCESS);
+    expect(checkout.status()).toBe(UNSTAGED);
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
     expect(checkout.upToDate()).toBe(true);
     expect(readFileSync(join(checkout.work, "other.txt"), "utf8")).toBe("SECOND CHANGE");
     expect(checkout.text()).toBe(EDITED_LOCALLY);
@@ -823,9 +849,8 @@ describe("runHook — another process updates the checkout meanwhile", () => {
     expectReportedUnfinished(result.visible, reason);
   });
 
-  it("puts the files back when someone commits while the branch is locked", () => {
+  it("does not move the branch when someone commits while it is locked", () => {
     const checkout = checkoutWithEdit("unrelated");
-    const untouched = snapshot(checkout);
     let theirs = "";
 
     const result = run(checkout, {
@@ -838,7 +863,9 @@ describe("runHook — another process updates the checkout meanwhile", () => {
     });
 
     expectReportedBehind(result.visible, checkout.work);
-    expect(snapshot(checkout)).toEqual({ ...untouched, head: theirs });
+    expectReportedAhead(result.visible);
+    expect(checkout.head()).toBe(theirs);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
   });
 });
 
