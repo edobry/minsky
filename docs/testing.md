@@ -28,30 +28,25 @@ bun run test:watch         # Watch mode for development
 bun run test:coverage      # With coverage reporting
 ```
 
-### Integration Tests (Manual)
+### Integration Tests
 
-**Command**: `bun run test:integration`
+Run the integration suite with `bun run test:integration`. Requirements vary by file.
 
-- **Purpose**: Tests that interact with real external systems
-- **Speed**: Slower (can take minutes, depends on API responses)
-- **Dependencies**: Real APIs (GitHub, Morph AI), network connectivity
-- **CI/Pre-commit**: Never in pre-commit, and never in the required `build` check. Parts DO run in
-  CI: `.github/workflows/integration-tests.yml` runs the credential-free file on matching PRs and
-  the Docker suite nightly (see below). Every job in that workflow is informational — treat a red
-  one as a heads-up, not a merge blocker.
-- **Coverage**: End-to-end workflows, real API interactions
-
-**Examples**:
+The Morph test uses a synthetic key and a server on `127.0.0.1`. It checks configuration, service
+construction and the production edit path offline. It needs no Morph account or API key and does
+not check live provider availability. To run it on its own, use the same command as CI.
 
 ```bash
-bun run test:integration   # Run all integration tests
+RUN_INTEGRATION_TESTS=1 bun test --preload ./tests/setup.ts --timeout=30000 \
+  tests/integration/session-edit-file-cursor-parity.integration.test.ts
 ```
 
-**⚠️ Prerequisites for Integration Tests**:
+Tests that create real GitHub issues need network access, a `GITHUB_TOKEN` and a dedicated
+test repository. Check `GITHUB_TEST_OWNER` and `GITHUB_TEST_REPO` before running those tests.
 
-- **GitHub API**: Set `GITHUB_TOKEN` environment variable
-- **Morph AI**: Configure with `minsky config set ai.providers.morph.apiKey your-key`
-- **Network**: Internet connectivity required
+On matching pull requests, `.github/workflows/integration-tests.yml` runs the Morph test in
+the credential-free job. The Docker suite runs nightly. These jobs are informational and separate
+from pre-commit and the required build check.
 
 ### Docker/testcontainer Integration Tests
 
@@ -118,7 +113,7 @@ mock.module("fs", () => mockFs);
 | Test Type   | Filesystem | GitHub API | AI APIs  | Database |
 | ----------- | ---------- | ---------- | -------- | -------- |
 | Unit        | Mock       | Mock       | Mock     | Mock     |
-| Integration | Mock       | **Real**   | **Real** | Mock     |
+| Integration | Mock       | **Real**   | Loopback | Mock     |
 
 ### Pre-commit Hook Integration
 
@@ -220,9 +215,9 @@ path is not covered by it — hermeticity there is still the test author's respo
 
 ### "Integration tests failing"
 
-1. Check API credentials (GitHub token, Morph config)
-2. Verify network connectivity
-3. Check API rate limits
+- For the Morph edit test, check that the process can listen on `127.0.0.1` and that the edit
+  preserves the existing method and adds the new one. Changing local Morph credentials has no effect.
+- For tests that contact GitHub, check repository access, network connectivity and API rate limits.
 
 ### "Unit tests slow"
 
