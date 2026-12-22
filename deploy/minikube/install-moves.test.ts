@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
-import { COPY, DOCKER_SPARE_GIB, isProtected } from "./install-data";
+import { COPY, COPY_SPARE_GIB, DOCKER_SPARE_GIB, isProtected } from "./install-data";
 import { RESTORE_TEST_SPARE } from "./backup";
 import { GIB, LOGINS } from "./install-steps";
 import { main } from "./install";
@@ -118,6 +118,7 @@ class PretendDocker {
     if (has("docker image inspect")) return IMAGE_ID;
     if (has("docker image ls")) return "";
     if (has("docker system df")) return JSON.stringify([{ Name: "old-volume", Size: "16GB" }]);
+    if (has("du -s --block-size=1")) return `${16e9}\n${this.freeGib * 1024 ** 3}`;
     if (has("df --output=avail")) return `Avail\n${this.freeGib * 1024 ** 3}`;
     if (has("docker exec") && !this.containers.has(PROFILE)) return undefined;
     if (has("then echo yes")) return this.cluster?.data ? "yes" : "no";
@@ -451,6 +452,28 @@ describe("handback", () => {
       expect(docker.changes).toEqual([]);
       expect(docker.backup).toBe(true);
     }
+  });
+});
+
+describe("room for the way back", () => {
+  test("is asked for before anything stops", () => {
+    const docker = moved();
+    docker.freeGib = 29;
+    const { code, text } = docker.run(...moveOut);
+    expect(code).toBe(1);
+    expect(text).toContain("The way back needs 29.9: the database (14.9) and 15 to spare");
+    expect(docker.changes).toEqual([]);
+  });
+
+  test("is there wherever the way in was possible, without what a restore test needs", () => {
+    const docker = moved();
+    // More than the way back needs, less than the database and the spare part of the way in.
+    docker.freeGib = 35;
+    expect(35).toBeLessThan(14.9 + DOCKER_SPARE_GIB);
+    expect(docker.run(...moveOut).code).toBe(0);
+    // The copy itself asks once more, and must not ask for more than that.
+    expect(COPY).toContain(`-ge $((${COPY_SPARE_GIB} * 1024 * 1024))`);
+    expect(COPY_SPARE_GIB).toBeLessThan(DOCKER_SPARE_GIB);
   });
 });
 

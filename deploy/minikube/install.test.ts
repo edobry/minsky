@@ -361,6 +361,8 @@ describe("the Claude program", () => {
     expect(pod.spec.initContainers).toBeUndefined();
     expect(pod.spec.containers.map(({ name }: { name: string }) => name)).toEqual(["prepare"]);
     expect(pod.spec.restartPolicy).toBe("Never");
+    // The Service of the public address chooses by that label too, but only among ready pods.
+    expect(pod.spec.containers[0].readinessProbe).toEqual({ exec: { command: ["false"] } });
     const volumes = pod.spec.volumes.map(({ name }: { name: string }) => name).sort();
     expect(volumes).toEqual(["claude", "tmp"]);
     expect(JSON.stringify(pod)).not.toMatch(/secret/i);

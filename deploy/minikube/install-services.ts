@@ -219,6 +219,8 @@ export function startPlan(
     );
   if (service === "reviewer" && !found.length) {
     if (state() === undefined) found.push("The Reviewer in the cluster is not signed in yet.");
+    // A running one has the marker for a moment at every renewal.
+    else if (!pods().length) found.push(...halfSaved(mac, profile));
     if (!has("secret", "reviewer-env"))
       found.push("The Reviewer has no secrets yet. Run install with --reviewer-secrets.");
   }
@@ -286,6 +288,28 @@ const isLeftover = (name: string) =>
 const LISTED =
   "ChatGPT may still list that try as a connection. You can remove it there, in the settings";
 
+function left(mac: Mac, profile: string): string[] {
+  const look = 'if [ -d "$0" ]; then ls -A "$0"; fi';
+  const { folder } = STATE.reviewer;
+  const names = mac.read(["docker", "exec", profile, "sh", "-c", look, folder]);
+  if (names === undefined) throw Error("The Reviewer's folder in the cluster cannot be read.");
+  return names.split("\n").filter(isLeftover);
+}
+
+/**
+ * A sign-in with the marker still beside it was cut off while it was saved or renewed. The Reviewer
+ * refuses to start with it. Whether it is still good cannot be seen from here.
+ */
+function halfSaved(mac: Mac, profile: string): string[] {
+  const { folder, file } = STATE.reviewer;
+  const names = left(mac, profile);
+  if (!names.includes(`${file}.renewing`)) return [];
+  const files = [file, ...names].map((name) => `${folder}/${name}`).join(" ");
+  return [
+    `The Reviewer's sign-in was cut off while it was saved, so the Reviewer cannot use it. Delete it, then sign in again: docker exec ${profile} rm -f ${files}\n${LISTED}.`,
+  ];
+}
+
 /** What the person at the page has to know when it did not work. */
 function broken(log: string, reason = ""): string {
   const why = reason && `${reason.trim()}\n`;
@@ -302,15 +326,12 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
   const { found, inside, state, has, pods } = shared(mac, settings, "reviewer");
   const { place, kubectl } = toolbox(mac, settings);
   const { folder } = STATE.reviewer;
-  const leftovers = () => {
-    const look = 'if [ -d "$0" ]; then ls -A "$0"; fi';
-    const names = mac.read(["docker", "exec", profile, "sh", "-c", look, folder]);
-    if (names === undefined) throw Error("The Reviewer's folder in the cluster cannot be read.");
-    return names.split("\n").filter(isLeftover);
-  };
+  const leftovers = () => left(mac, profile);
   if (!found.length && pods().length)
     found.push("The Reviewer in the cluster runs. Stop it first.");
-  const old = !found.length && state() === undefined && leftovers().length > 0;
+  const signedIn = !found.length && state() !== undefined;
+  if (signedIn) found.push(...halfSaved(mac, profile));
+  const old = !found.length && !signedIn && leftovers().length > 0;
   const clear = () => {
     const names = [`pod/${SIGN_IN}`, `ciliumnetworkpolicy/${SIGN_IN}`];
     mac.act(inside("delete", ...names, "--ignore-not-found", "--wait=true"));

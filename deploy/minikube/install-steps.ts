@@ -494,7 +494,12 @@ function claudeProgram(mac: Mac, settings: Settings, rendered: () => Manifest[])
         ({ kind, metadata }) => kind === "Deployment" && metadata.name === "reviewer"
       );
       const { metadata, spec } = (reviewer?.spec as { template: PodTemplate }).template;
-      const containers = spec.initContainers.filter(({ name }) => name === "prepare");
+      // Never ready: the Service behind the public address chooses by the same label, and would send
+      // webhooks here while the Reviewer runs too.
+      const readinessProbe = { exec: { command: ["false"] } };
+      const containers = spec.initContainers
+        .filter(({ name }) => name === "prepare")
+        .map((container) => ({ ...container, readinessProbe }));
       const used = new Set(containers.flatMap((one) => one.volumeMounts.map(({ name }) => name)));
       const pod = {
         ...{ apiVersion: "v1", kind: "Pod", metadata: { name: FETCH, labels: metadata.labels } },

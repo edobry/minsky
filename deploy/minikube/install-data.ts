@@ -30,6 +30,11 @@ const DATA = "/var/lib/postgresql/data";
  * test of the backup needs beside the database, and 2 GiB for what is written meanwhile.
  */
 export const DOCKER_SPARE_GIB = RESTORE_TEST_SPARE / GIB + 2;
+/**
+ * What a copy alone must leave free. Less than the above, because the way back needs no restore
+ * test, and it must not fail where the way in was possible.
+ */
+export const COPY_SPARE_GIB = 15;
 const BACKUP_FOLDERS = ["archive", "state", "client"];
 /** The container that copies. Its name is the lock. */
 const COPYING = "minsky-database-copy";
@@ -88,8 +93,8 @@ if [ -e "$to/$name" ]; then
 fi
 size=$(du -sk "$from" | cut -f1)
 free=$(df -Pk "$to" | awk 'NR==2 {print $4}')
-[ $((free - size)) -ge $((${DOCKER_SPARE_GIB} * 1024 * 1024)) ] ||
-  fail "Docker's disk has $((free / 1048576)) GiB free. The copy needs $((size / 1048576)), and ${DOCKER_SPARE_GIB} must stay free."
+[ $((free - size)) -ge $((${COPY_SPARE_GIB} * 1024 * 1024)) ] ||
+  fail "Docker's disk has $((free / 1048576)) GiB free. The copy needs $((size / 1048576)), and ${COPY_SPARE_GIB} must stay free."
 # An unfinished copy of an earlier run. The shell stops here if a name is ever empty.
 rm -rf "\${to:?}/\${name:?}.partial"
 cp -a "$from" "$to/$name.partial"
@@ -211,6 +216,19 @@ export function lackingSpace(mac: Mac, profile: string, volume: string): string 
   const wanted = 2 * size + DOCKER_SPARE_GIB * GIB;
   return free < wanted
     ? `Docker's disk has ${gib(free)} GiB free. This move needs ${gib(wanted)}: twice the database (${gib(size)}) and ${DOCKER_SPARE_GIB} to spare.`
+    : undefined;
+}
+
+/** Whether the way back has room, asked while everything still runs. */
+function lackingWayBack(mac: Mac, profile: string): string | undefined {
+  const look =
+    'du -s --block-size=1 "$0" 2>/dev/null | cut -f1; df --output=avail -B1 /var | tail -n 1';
+  const answer = mac.read(["docker", "exec", profile, "sh", "-c", look, `/var/${CLAIM}/pgdata`]);
+  const [size, free] = (answer ?? "").split("\n").map(Number);
+  if (!size || !free) return "The free space on Docker's disk cannot be read.";
+  const wanted = size + COPY_SPARE_GIB * GIB;
+  return free < wanted
+    ? `Docker's disk has ${gib(free)} GiB free. The way back needs ${gib(wanted)}: the database (${gib(size)}) and ${COPY_SPARE_GIB} to spare. Nothing was stopped.`
     : undefined;
 }
 
@@ -440,6 +458,8 @@ export function handbackPlan(mac: Mac, settings: Settings, container: string): P
     const busy = ready() ? ask(CONNECTED) : undefined;
     if (busy === undefined) found.push("The database in the cluster does not answer.");
     else if (busy) found.push(`Still connected: ${busy}. Stop these programs first.`);
+    const lacking = lackingWayBack(mac, profile);
+    if (lacking) found.push(lacking);
   }
   if (found.length || !old) return { obstacles: found, steps: [] };
 

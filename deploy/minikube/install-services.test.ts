@@ -277,6 +277,7 @@ describe("sign-in", () => {
   const MARKER = "reviewer-siwc.json.renewing";
   const LOCK = "reviewer-siwc.json.owner.sqlite";
   const REGISTRATION = "reviewer-registration.json";
+  const SAVED = "reviewer-siwc.json";
   /**
    * Answers like a cluster in which the person signs in, or does not. A sign-in that breaks off
    * leaves a marker on the volume, and the pod of the next one ends at once beside it.
@@ -358,7 +359,7 @@ describe("sign-in", () => {
     both.special = (text, input) => {
       if (text.includes(CLOSED)) {
         both.state.reviewer = "signed in";
-        both.volume = [LOCK, "reviewer-siwc.json", REGISTRATION];
+        both.volume = [LOCK, SAVED, REGISTRATION];
       }
       return special(text, input);
     };
@@ -394,9 +395,26 @@ describe("sign-in", () => {
   test("touches nothing beside a finished sign-in", () => {
     const { both } = signIn([]);
     both.state.reviewer = "signed in";
-    both.volume = ["reviewer-siwc.json", MARKER];
+    both.volume = [LOCK, SAVED, REGISTRATION];
     expect(both.run("sign-in").text).toContain("Nothing to do.");
     expect(both.changes).toEqual([]);
+  });
+
+  test("says what to do with a sign-in that was cut off while it was saved", () => {
+    const both = new TwoSides();
+    both.volume = [LOCK, SAVED, MARKER, REGISTRATION];
+    for (const command of ["sign-in", "start"]) {
+      const { code, text } = both.run(command, ...(command === "start" ? ["reviewer"] : []));
+      expect(code).toBe(1);
+      expect(text).toContain(
+        `cannot use it. Delete it, then sign in again: docker exec ${PROFILE} rm -f`
+      );
+      expect(text).not.toContain(LOCK);
+      expect(both.changes).toEqual([]);
+    }
+    // While it runs, the marker is there for a moment at every renewal.
+    both.replicas.reviewer = 1;
+    expect(both.run("start", "reviewer").text).toContain("Nothing to do.");
   });
 
   test("leaves no pod when the page cannot be opened", () => {

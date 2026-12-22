@@ -365,10 +365,11 @@ Docker's memory today is 20 GiB of the Mac's 64. What it needs, in GiB:
 | Small helpers of the chats                                    |   0.5 |
 | Together. Docker gets 28                                      | 24.75 |
 
-Docker's disk: a move needs twice the database and 24 GiB to spare, 62 GiB for today's 19. The spare
-part is what the restore test of each backup needs. Today 68 are free, so the move fits without a change. `database` checks it again before it changes anything.
-The higher limit is for the next benchmarks, which need about 67. Raising it is safe, lowering it
-deletes everything in Docker.
+Docker's disk: a move needs twice the database and 24 GiB to spare, 62 GiB for today's 19. The
+spare part is what the restore test of each backup needs. The way back needs the database once more
+and 15 GiB, 34 in all. Today 68 are free, so both fit without a change. `database` and `handback`
+check it again before they stop anything. The higher limit is for the next benchmarks, which need
+about 67. Raising it is safe, lowering it deletes everything in Docker.
 
 ## Rehearse
 
