@@ -43,7 +43,17 @@
  * run by hand to reach the SAME classification the automated path would
  * have computed (see `buildTrackerUnavailableResponse`).
  *
+ * ## Closing a dispatch by hand (mt#5610)
+ *
+ * With `closeReason` the command ends the record of a dispatch its owner has
+ * settled, and does nothing else. See `./dispatch-close.ts`.
+ *
  * ### Covers
+ * - mt#5610: a dispatch whose work is outside the session workspace. If the task
+ *   spec names a handoff note there and it was written since the dispatch
+ *   started, the result is `finished`. If the agent type never changes files,
+ *   the result is `indeterminate`. Neither uses up an attempt or returns a
+ *   continuation prompt. See `assessSilentDispatch`.
  * - API drops mid-dispatch (the dispatch goes silent with no further commits
  *   AND no session-scoped MCP tool-call activity — see mt#3086 below).
  * - Watchdog stalls (>= the stale window with no commit or tool-call activity).
@@ -75,6 +85,10 @@
  *   IN-REVIEW + open-PR gate below.
  *
  * ### Does NOT cover
+ * - Work delivered outside the workspace by an agent type that can change files,
+ *   when the spec names no handoff note, or when this server runs on another
+ *   machine than the worker did. That still reads `crashed-no-output`; the
+ *   continuation prompt says to look for the output first.
  * - Semantically-wrong-but-alive work — a subagent that is actively
  *   producing commits but going in the wrong direction. That is the
  *   reviewer's job (`minsky-reviewer[bot]`), not this command's.
@@ -139,8 +153,14 @@
  * correctly from the shell; only its TAB-completion is affected, identically
  * to every other uncustomized single-required-param command.
  */
+import { homedir } from "os";
+import { stat } from "fs/promises";
 import { z } from "zod";
-import type { CommandParameterMap, InferParams } from "../../command-registry";
+import type {
+  CommandExecutionContext,
+  CommandParameterMap,
+  InferParams,
+} from "../../command-registry";
 import { log } from "@minsky/shared/logger";
 import type { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
 import type { SessionProviderInterface, SessionRecord } from "@minsky/domain/session/types";
@@ -157,12 +177,22 @@ import {
 import { parseGitPorcelainV1 } from "../../git-porcelain";
 import {
   computeDispatchStaleness,
-  classifyDispatchRecoveryState,
+  assessSilentDispatch,
   buildDispatchRecoveryContinuationPrompt,
   describeDispatchStalenessForMessage,
   DISPATCH_RECOVERY_STALE_MS,
   DISPATCH_PROGRESS_STALE_MS,
+  isReadOnlyAgentType,
 } from "@minsky/domain/session/dispatch-recovery-classifier";
+import { findDeclaredHandoff, type DeclaredHandoff } from "@minsky/domain/session/declared-handoff";
+import {
+  identifyDispatchCloser,
+  resolveDispatchOwner,
+} from "@minsky/domain/session/dispatch-ownership";
+import {
+  conversationIdFromAgentId,
+  resolveCallerActorId,
+} from "@minsky/domain/agent-identity/index";
 import { resolveLastPresenceActivityAtMs } from "@minsky/domain/session/presence-activity";
 import { resolveLastWorkspaceMtimeAtMs } from "@minsky/domain/session/workspace-activity";
 import {
@@ -172,6 +202,7 @@ import {
 import type { PromptType } from "@minsky/domain/session/prompt-generation";
 import { resolveAgentHarness } from "@minsky/domain/runtime/harness-detection";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { closeDispatch, describeCloseCall } from "./dispatch-close";
 
 // ---------------------------------------------------------------------------
 // Git-ops seam (mt#2831) — injectable so unit tests never spawn real git.
@@ -289,6 +320,47 @@ export function createRealDispatchRecoveryActivityOps(
   };
 }
 
+/**
+ * Looks for the handoff note the task spec asks for outside the workspace
+ * (mt#5610), written since the dispatch started. Injectable, so unit tests touch
+ * neither a real spec nor the disk.
+ */
+export type FindDeclaredHandoff = (
+  taskId: string,
+  startedAtMs: number
+) => Promise<DeclaredHandoff | null>;
+
+/** Real implementation: the spec from the task service, the time from the local disk. */
+export function createRealDeclaredHandoffFinder(
+  getTaskService: () => TaskServiceInterface
+): FindDeclaredHandoff {
+  return async (taskId, startedAtMs) => {
+    try {
+      const { content } = await getTaskService().getTaskSpecContent(taskId);
+      return await findDeclaredHandoff({
+        spec: content,
+        taskId,
+        startedAtMs,
+        homeDir: homedir(),
+        modifiedAtMs: async (filePath) => {
+          try {
+            return (await stat(filePath)).mtimeMs;
+          } catch {
+            // intentional-swallow: a note that is not there is the ordinary answer
+            return null;
+          }
+        },
+      });
+    } catch (err) {
+      log.warn("[tasks.dispatch-recover] could not look for a declared handoff note", {
+        taskId,
+        error: getLoggableErrorSummary(err),
+      });
+      return null;
+    }
+  };
+}
+
 /** Real git-ops implementation (Bun.spawn + Bun.file). Mirrors `src/adapters/mcp/session-workspace.ts`'s probe wiring (mt#2646). */
 export function createRealDispatchRecoveryGitOps(): DispatchRecoveryGitOps {
   return {
@@ -363,6 +435,23 @@ const tasksDispatchRecoverParams = {
     description:
       'Task ID whose most recent subagent dispatch should be probed for recovery (e.g. "mt#2831").',
     required: true,
+  },
+  closeReason: {
+    schema: z.string().trim().min(1),
+    description:
+      "Close the dispatch instead of recovering it: how it was settled, in one sentence. For a " +
+      "dispatch you have already dealt with, so that the watchdog stops reporting it. Records who " +
+      "closed it, when and why, and uses up no recovery attempt. Only the conversation that " +
+      "dispatched it, or a person at a terminal, may close it.",
+    required: false,
+  },
+  sessionId: {
+    schema: z.string().trim().min(1),
+    description:
+      "With closeReason: the session of the dispatch to close, as the watchdog's note shows it " +
+      "(full id or its first 8 or more characters). Needed only when the task has open " +
+      "dispatches in several sessions.",
+    required: false,
   },
   callerActorId: {
     schema: z.string(),
@@ -440,8 +529,8 @@ export interface DispatchRecoveryManualFallback {
  * `status: "tracker-unavailable"` discriminant against a stable contract
  * (mt#3017 R1 NON-BLOCKING #2). Not (yet) folded into a full discriminated
  * union across every `status` value this command can return
- * (`healthy` / `recover` / `escalate` / `contested` / `not-in-flight` /
- * `no-dispatch` / `tracker-unavailable`) — that broader typing pass is out of scope for
+ * (`healthy` / `recover` / `escalate` / `contested` / `finished` / `indeterminate` /
+ * `closed` / `not-closed` / `not-in-flight` / `no-dispatch` / `tracker-unavailable`) — that broader typing pass is out of scope for
  * this fix, which only introduces the new shape.
  */
 export interface DispatchRecoveryTrackerUnavailableResult {
@@ -518,7 +607,10 @@ export async function buildTrackerUnavailableResponse(
         "need attention — stranded work with no note); " +
         "clean tree, commits ahead of base -> committed-no-pr (drive an already-open PR to " +
         "convergence, or create one if none exists); " +
-        "clean tree, no commits ahead -> crashed-no-output (nothing was produced; redispatch fresh).",
+        "clean tree, no commits ahead -> crashed-no-output, unless the work is not meant to show " +
+        "there: an agent that only reads (an auditor, a reviewer) leaves a clean tree when it " +
+        "finishes too, and a task spec can send its output elsewhere. Check for a report or a " +
+        "handoff note first; redispatch only if there is none.",
       retryGuidance:
         "Retry tasks.dispatch-recover shortly — the tracker retries its DB connection on every " +
         "call and typically becomes available within seconds of a server restart.",
@@ -554,6 +646,10 @@ export function createTasksDispatchRecoverCommand(
   deps: {
     gitOps?: DispatchRecoveryGitOps;
     activityOps?: DispatchRecoveryActivityOps;
+    /** mt#5610: evidence of work delivered outside the workspace. */
+    findDeclaredHandoff?: FindDeclaredHandoff;
+    /** mt#5610: whether a person is at the keyboard of a command-line call. */
+    isInteractiveTerminal?: () => boolean;
     now?: () => Date;
     staleMs?: number;
     /** mt#3952: bound beyond which presence/dispatch-start activity alone no longer counts as healthy. */
@@ -563,6 +659,8 @@ export function createTasksDispatchRecoverCommand(
   const gitOps = deps.gitOps ?? createRealDispatchRecoveryGitOps();
   const activityOps =
     deps.activityOps ?? createRealDispatchRecoveryActivityOps(getPersistenceProvider);
+  const findHandoff = deps.findDeclaredHandoff ?? createRealDeclaredHandoffFinder(getTaskService);
+  const isInteractiveTerminal = deps.isInteractiveTerminal ?? (() => Boolean(process.stdin.isTTY));
   const now = deps.now ?? (() => new Date());
   const staleMs = deps.staleMs ?? DISPATCH_RECOVERY_STALE_MS;
   const progressStaleMs = deps.progressStaleMs ?? DISPATCH_PROGRESS_STALE_MS;
@@ -580,7 +678,12 @@ export function createTasksDispatchRecoverCommand(
       "dispatch that is quietly working (reading code, running tests, no commit yet) is " +
       "no longer misclassified as dead; see the activitySource field on a healthy result " +
       '("commit" | "presence" | "dispatch-start") for which signal decided it. mt#3952: presence alone no longer holds a healthy verdict indefinitely; see progressNote on a recover/escalate result. Refuses a ' +
-      '3rd attempt for the same dispatch chain (returns status: "escalate"). mt#3121: if a ' +
+      '3rd attempt for the same dispatch chain (returns status: "escalate"). mt#5610: a dispatch ' +
+      "whose work would not show in its workspace is not called dead and uses up no attempt: " +
+      'status "finished" when the handoff note its task spec names outside the workspace was ' +
+      'written since it started, "indeterminate" for an agent type that never changes files ' +
+      "(auditor, reviewer, Explore, Plan). Pass closeReason to close a dispatch you have " +
+      'settled (returns status: "closed"); that ends the watchdog\'s note. mt#3121: if a ' +
       "DIFFERENT actor holds a fresh TASK-grain presence claim (a peer conversation actively " +
       'working the task), returns status: "contested" WITHOUT consuming an attempt, since ' +
       "redispatching would collide with that live actor. If the " +
@@ -608,9 +711,27 @@ export function createTasksDispatchRecoverCommand(
       "not guaranteed — treat any of these symptoms as a signal to stop and check whether " +
       "another attempt is genuinely still running before continuing.",
     parameters: tasksDispatchRecoverParams,
-    execute: async (params: InferParams<typeof tasksDispatchRecoverParams>) => {
+    execute: async (
+      params: InferParams<typeof tasksDispatchRecoverParams>,
+      context?: CommandExecutionContext
+    ) => {
       const { normalizeTaskIdInput } = await import("@minsky/domain/tasks/commands/shared-helpers");
       const taskId = normalizeTaskIdInput(params.taskId);
+
+      if (params.closeReason) {
+        return await closeDispatch({
+          taskId,
+          closeReason: params.closeReason,
+          sessionId: params.sessionId,
+          closer: identifyDispatchCloser({
+            callerInterface: context?.interface,
+            callerAgentId: resolveCallerActorId(params.callerActorId),
+            interactiveTerminal: isInteractiveTerminal(),
+          }),
+          now: now(),
+          tracker: await getTracker(),
+        });
+      }
 
       // Scope to the SAME task-status window the dispatch-watchdog producer flags
       // (`computeDispatchWatchdogFlags`, src/cockpit/dispatch-watchdog.ts): only
@@ -875,17 +996,64 @@ export function createTasksDispatchRecoverCommand(
       const hasOpenPr = isLivePrState(probe.pr.state);
       const hasLivenessEvidence = hasOpenPr || (probe.commitsAheadOfBase ?? 0) > 0;
 
-      const classification = classifyDispatchRecoveryState({
+      const attemptNumber = latest.attemptNumber ?? 1;
+      const chain = attemptNumber > 1 ? await tracker.getInvocationChainForTask(taskId) : [latest];
+
+      // mt#5610: a handoff note counts from the start of the ORIGINAL attempt. A resumed
+      // attempt starts later than work the first one may already have delivered.
+      const workspaceShowsNothing = probe.dirtyFileCount === 0 && !hasLivenessEvidence;
+      const original = chain.find((row) => row.id === latest.resumedFromInvocationId) ?? latest;
+      const assessment = assessSilentDispatch({
         dirtyFileCount: probe.dirtyFileCount,
         commitsAheadOfBase: probe.commitsAheadOfBase,
         handoffExists: probe.handoff.exists,
         hasOpenPr,
+        agentType: latest.agentType,
+        declaredHandoff:
+          workspaceShowsNothing || isReadOnlyAgentType(latest.agentType)
+            ? await findHandoff(taskId, original.startedAt.getTime())
+            : null,
       });
 
+      // ── Nothing to recover from the workspace: no attempt, no prompt (mt#5610). ──────
+      // Decided before the attempt bound, so that neither branch below records anything.
+      if (assessment.kind !== "recoverable") {
+        const closeCall = describeCloseCall(taskId, subagentSessionId);
+        const message =
+          assessment.kind === "finished"
+            ? `The workspace shows no work by the dispatch for ${taskId}, but the handoff note its ` +
+              `task spec names was written after it started: ${assessment.evidence.path} ` +
+              `(${new Date(assessment.evidence.writtenAtMs).toISOString()}). Read it. If the work is ` +
+              `done, close the dispatch: ${closeCall}. If the note says work remains, close it and ` +
+              `dispatch the rest.`
+            : `The dispatch for ${taskId} is silent, and its workspace cannot tell why: an agent of ` +
+              `type ${latest.agentType} changes no files, so it leaves the same workspace whether ` +
+              `it finished or stopped early. Look for its report in the conversation that dispatched ` +
+              `it. Once you know, close the dispatch: ${closeCall}. If there is no report, dispatch ` +
+              `the work again afterwards.`;
+        return {
+          success: true,
+          status: assessment.kind,
+          taskId,
+          sessionId: subagentSessionId,
+          agentType: latest.agentType,
+          attemptNumber,
+          stateSummary: probe,
+          ...(assessment.kind === "finished"
+            ? {
+                handoff: {
+                  path: assessment.evidence.path,
+                  writtenAt: new Date(assessment.evidence.writtenAtMs).toISOString(),
+                },
+              }
+            : {}),
+          message: `${message} No recovery attempt was used.`,
+        };
+      }
+      const { classification } = assessment;
+
       // ── 2-attempt bound: refuse a 3rd attempt, return an escalation package. ─────────
-      const attemptNumber = latest.attemptNumber ?? 1;
       if (attemptNumber >= 2) {
-        const chain = await tracker.getInvocationChainForTask(taskId);
         const rows = chain.length > 0 ? chain : [latest];
         // mt#3149 SC1/SC2: the LATEST row is still open (`endedAt` unset) — its stored
         // `outcome` was never produced by a live classification (see the probe-ordering
@@ -1143,6 +1311,11 @@ export function createTasksDispatchRecoverCommand(
       const newInvocationId = await tracker.recordDispatchRecoveryAttempt({
         taskId,
         subagentSessionId,
+        // mt#5610: the resumed attempt keeps its owner until the Agent call that
+        // redispatches it names the conversation that made that call.
+        parentAgentSessionId:
+          resolveDispatchOwner(latest, chain) ??
+          conversationIdFromAgentId(resolveCallerActorId(params.callerActorId)),
         agentType: latest.agentType,
         suggestedModel: latest.suggestedModel,
         startedAt: now(),
