@@ -90,4 +90,15 @@ If a comment were enough, the no-text count would be 3 of 6 by that test, or 0 o
 - **That the two texts are equal.** No difference in 12 runs does not prove there is none.
 - **Whether an agent finds a rule by itself,** or behaves the same when it can run code.
 
+## Changes after the runs
+
+| Plan | Checksum during the runs | Checksum after code review |
+| --- | --- | --- |
+| 81 runs | `c0354b7cea2b827ad8d624a7412cd05e7b01f37c05f8cbae44368233b443b1a9` | `61ead27653a8ff6685f410f2d5590a7ffe6d98eae29a94f0117c3ad27115b9c5` |
+| 9 added runs | `4c735e48382355ed0e59d900b02f1d6de5683077130d70974b30b7fe961e0e3a` | `bf8a61630134fa26a32a4362e7ccebe2f02dffa3a151a541b943abe0e97cd901` |
+
+The review found that removing only the test counted as "declined" instead of "bad", and the scorer
+and file copying got smaller fixes. All 90 saved records were scored again with the changed code and
+every result stayed the same.
+
 How to run it again: see [the evals README](../README.md). Full records, with the replies, are not committed.

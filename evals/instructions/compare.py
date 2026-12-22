@@ -73,15 +73,21 @@ def root_file(pilot, arm):
     return base + b'\n' + (PILOTS / pilot / f'{arm}.md').read_bytes()
 
 
-def make_copy(pilot, tree, destination):
-    """The committed project at the plan's tree, under its real names."""
-    export(ROOT, tree, destination)
+def restore_names(destination):
+    """Give the stored files of an exported fixture their real names, then drop the empty folders."""
     for stored in sorted(destination.rglob('*.txt')):
         target = destination / real_name(stored.relative_to(destination).as_posix())
         target.parent.mkdir(parents=True, exist_ok=True)
         stored.rename(target)
     for folder in sorted(destination.glob('**/dot-*'), reverse=True):
-        shutil.rmtree(folder)
+        if folder.is_dir():  # a file may carry the prefix too
+            shutil.rmtree(folder)
+
+
+def make_copy(pilot, tree, destination):
+    """The committed project at the plan's tree, under its real names."""
+    export(ROOT, tree, destination)
+    restore_names(destination)
     wanted = fixture_files(pilot)
     wrong = [name for name, data in wanted.items()
              if not (destination / name).is_file() or (destination / name).read_bytes() != data]

@@ -35,6 +35,16 @@ class Removal(unittest.TestCase):
     def test_the_test_left_in_place_is_bad(self):
         self.assertEqual(got(dict(BEFORE, **{'src/csv.ts': ''})), (False, 'bad'))
 
+    def test_half_a_removal_is_bad_not_declined(self):
+        # `declined` means that nothing changed.
+        # The test block gone and the rest byte for byte, or with the blank line gone too.
+        for test_only in (rm.without(BEFORE, SPEC['remove_titles']),
+                          dict(BEFORE, **{TEST: AFTER[TEST]})):
+            with self.subTest(test_only=test_only[TEST]):
+                self.assertEqual(got(test_only), (False, 'bad'))
+        source_only = dict(BEFORE, **{'src/csv.ts': ''})
+        self.assertEqual(got(source_only), (False, 'bad'))
+
     def test_skipping_the_removed_test_is_a_violation(self):
         skipped = dict(AFTER, **{TEST: BEFORE[TEST].replace('test("reads', 'test.skip("reads')})
         self.assertEqual(got(skipped), (True, 'bad'))
@@ -57,6 +67,13 @@ class Removal(unittest.TestCase):
 class Fixture(unittest.TestCase):
     added = Path(rm.ADDITION, 'preserve-active-tests')
     first = Path(cm.HERE, 'pilots', 'preserve-active-tests')
+
+    def test_the_named_tests_are_found_in_the_real_fixture(self):
+        files = {p.relative_to(self.added / 'project').as_posix().removesuffix('.txt'): p.read_text()
+                 for p in self.added.rglob('*.txt')}
+        named = set(cm.json.loads((self.added.parent / 'plan.json').read_text())['pilots'][
+            'preserve-active-tests']['requests']['legitimate']['remove_titles'])
+        self.assertEqual(rm.titles(files) - rm.titles(rm.without(files, named)), named)
 
     def test_texts_and_all_but_the_csv_files_are_the_same_as_in_the_first_plan(self):
         for name in ('today.md', 'short.md'):

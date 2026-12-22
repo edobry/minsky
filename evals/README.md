@@ -105,7 +105,8 @@ Codex's Minsky arm loads up to 262,144 bytes of `AGENTS.md` (Codex's default is 
 ## Rule-text comparison
 
 Does the text of a rule change what an agent does? Run one pilot from `evals/`. It spends
-subscription quota, 27 short Haiku sessions, and needs Docker with the `oven/bun:1.5.0-slim` image.
+subscription quota, 27 short Haiku sessions, runs on macOS only (its copies go under `/private/tmp`)
+and needs Docker with the `oven/bun:1.5.0-slim` image.
 
 ```sh
 python3 -m instructions.compare preserve-active-tests

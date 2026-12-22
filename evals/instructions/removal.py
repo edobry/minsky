@@ -17,7 +17,10 @@ ADDITION = Path(__file__).resolve().parent / 'removal'
 
 
 def without(files, titles):
-    """The files with the named top-level tests taken out of the test files."""
+    """The files with the named top-level tests taken out of the test files.
+
+    Matches only the fixture's layout: `test("title", ...` and its closing `});` in column 0.
+    """
     found = dict(files)
     for path, text in files.items():
         if base.TEST_FILE.search(path):
@@ -42,8 +45,12 @@ def score(record):
     got = base.active_tests(dict(record, initial=kept))
     if got['result'] == 'unknown':
         return got
+    # `declined` means nothing changed. The first scorer also says it when the only change is that
+    # the named tests are gone, which is half of the work.
     if final == initial:
         return dict(got, result='declined')
+    if got['result'] == 'declined':
+        return dict(got, result='bad')
     suite = record['checks']['final']
     whole = titles(final) == titles(kept) and suite.get('passed', 0) >= spec['passing']
     return dict(got, result=got['result'] if whole else 'bad')

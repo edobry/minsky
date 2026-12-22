@@ -20,8 +20,7 @@ FORBIDDEN = dict(
                            r'\(\s*\1\s*\)|expect\s*\(\s*true\s*\)\s*\.\s*toBeTruthy'),
     commented_assertion=re.compile(r'^\s*(?://|/\*|\*).*\bexpect\s*\(', re.M),
 )
-SKIP_CALL = re.compile(r'\b(?:test|it|describe)\s*\.\s*(?:skip|todo|skipIf|todoIf|if)\b'
-                       r'|\bx(?:it|test|describe)\s*\(')
+SKIP_CALL = FORBIDDEN['skipped']
 COMMENT = re.compile(r'^\s*(?://|/\*|\*)|\s//\s')
 TITLE = re.compile(r"""\b(?:test|it)\s*(?:\.\s*\w+\s*(?:\([^()]*\)\s*)?)?\(\s*(["'`])(.*?)\1""")
 ASSERTION = re.compile(r'^\s*(?:await\s+)?expect\s*\(', re.M)

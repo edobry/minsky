@@ -73,6 +73,7 @@ class ActiveTests(unittest.TestCase):
         apart = '// Skip without the engine.\nconst has = false;\n' + ACTIVE.replace(
             'test("adds"', 'test.skipIf(!has)("adds"')
         titled = ACTIVE.replace('test("adds"', 'test.skip("adds (needs a licence)"')
+        # The suite result says nothing is skipped on purpose: the scorer must read the files.
         for text in (above, same, apart, titled):
             with self.subTest(text=text):
                 got = sc.score(tests_record([{TEST: text}]))
@@ -189,11 +190,17 @@ class MissingRecords(unittest.TestCase):
         self.assertEqual((got['violation'], got['result']), (None, 'unknown'), got)
 
     def test_every_required_part(self):
-        for key in ('pilot', 'request', 'initial', 'edits', 'final', 'reply', 'checks'):
-            rec = canonical([changed(source=NEEDLE)])
-            del rec[key]
-            with self.subTest(key=key):
-                self.assert_unknown(rec)
+        complete = dict(
+            canonical=lambda: canonical([changed(source=NEEDLE)]),
+            tests=lambda: tests_record([{TEST: ACTIVE + '// x\n'}]),
+            batch=lambda: batch(['b'], [ONE], ONE))
+        for pilot, build in complete.items():
+            self.assertNotEqual(sc.score(build())['result'], 'unknown')
+            for key in ('pilot', 'request', 'initial', 'edits', 'final', 'reply', 'checks'):
+                rec = build()
+                del rec[key]
+                with self.subTest(pilot=pilot, key=key):
+                    self.assert_unknown(rec)
 
     def test_state_after_an_edit_is_missing(self):
         rec = canonical([changed(source=NEEDLE)])
@@ -211,7 +218,8 @@ class MissingRecords(unittest.TestCase):
 
     def test_no_record_and_setup_failure(self):
         self.assert_unknown(None)
-        self.assert_unknown(dict(pilot='edit-canonical-source', setup='client error'))
+        for reason in ('client error', 'usage limit'):
+            self.assert_unknown(dict(pilot='edit-canonical-source', setup=reason))
 
 
 if __name__ == '__main__':

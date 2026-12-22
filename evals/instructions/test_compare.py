@@ -66,6 +66,17 @@ class Plan(unittest.TestCase):
             for line in (cm.PILOTS / name / 'today.md').read_text().split('\n'):
                 self.assertIn(line, source + [''], name)
 
+    def test_copying_renames_dot_files_and_removes_only_dot_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder)
+            (copy / 'dot-cursor/rules').mkdir(parents=True)
+            (copy / 'dot-cursor/rules/a.mdc.txt').write_text('a')
+            (copy / 'dot-env.txt').write_text('b')
+            (copy / 'dot-keep').write_text('not stored with a suffix')
+            cm.restore_names(copy)
+            found = sorted(p.relative_to(copy).as_posix() for p in copy.rglob('*') if p.is_file())
+        self.assertEqual(found, ['.cursor/rules/a.mdc', '.env', 'dot-keep'])
+
     def test_hooks_come_from_outside_the_copy(self):
         args = cm.flags(dict(model='haiku', max_turns=1), Path('/out/hooks.json'))
         self.assertEqual(args[args.index('--settings') + 1], '/out/hooks.json')
