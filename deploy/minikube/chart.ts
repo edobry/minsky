@@ -97,6 +97,17 @@ function health(app: "reviewer" | "ops", checkSchedule = false) {
   return { exec: { command: ["bun", "-e", code] }, timeoutSeconds: 3 };
 }
 
+/**
+ * Before the Reviewer is stopped: USR2 makes it start nothing new and only record what is
+ * asked for. The next pod starts that. Its Service still sends it requests while this runs,
+ * and no longer once the program has begun to stop. It ends when the last review has.
+ */
+const HOLD = `kill -USR2 1
+while bun -e '
+  const h = await (await fetch("http://127.0.0.1:${reviewerPort}/health")).json();
+  process.exit(h.onHold && h.inflightCount > 0 ? 0 : 1)' 2>/dev/null
+do sleep 5; done`;
+
 function application(app: "reviewer" | "ops", target?: Database) {
   const common = {
     HOME: tmp,
@@ -114,8 +125,9 @@ function application(app: "reviewer" | "ops", target?: Database) {
         XDG_CONFIG_HOME: state,
         ...own.values,
         REVIEWER_DRAIN_TIMEOUT_MS: "280000",
-        // Below the pod's grace period. A higher value lets longer reviews finish before a stop.
-        REVIEWER_STOP_LIMIT_SECONDS: "280",
+        // From the signal to the end. One review may take 30 minutes, and the drain is the last
+        // part. The pod's grace period below must be longer than this.
+        REVIEWER_STOP_LIMIT_SECONDS: "2080",
         ...(target ? { REVIEWER_EXCLUSIVE_SUBSCRIPTION: "true" } : {}),
       }
     : {
@@ -157,6 +169,49 @@ function application(app: "reviewer" | "ops", target?: Database) {
       ? { httpGet: { path: "/ready", port: reviewerPort }, periodSeconds: 5, timeoutSeconds: 2 }
       : { ...health(app, true), periodSeconds: 5 },
     livenessProbe: { ...health(app), periodSeconds: 20 },
+    ...(reviewer ? { lifecycle: { preStop: { exec: { command: ["sh", "-c", HOLD] } } } } : {}),
+  };
+}
+
+const confined = {
+  allowPrivilegeEscalation: false,
+  readOnlyRootFilesystem: true,
+  capabilities: { drop: ["ALL"] },
+};
+const migrateTls = "migrate-db-tls";
+const tlsVolume = (name: string, secretName: string) => ({
+  name,
+  secret: {
+    secretName,
+    defaultMode: 0o440,
+    items: ["ca.crt", "tls.crt", "tls.key"].map((key) => ({ key, path: key })),
+  },
+});
+
+/**
+ * Applies the Reviewer's own pending migrations before a new version starts. Only this
+ * container has the login that may change tables. The Reviewer itself only compares.
+ */
+function migrate(image: string) {
+  const mountPath = "/run/migrate-tls";
+  return {
+    name: "migrate",
+    image,
+    imagePullPolicy: "Never",
+    workingDir: "/app",
+    command: ["bun", "run", "services/reviewer/scripts/migrate.ts"],
+    env: [
+      { name: "HOME", value: tmp },
+      { name: "NODE_ENV", value: "production" },
+      { name: "MINSKY_PERSISTENCE_POSTGRES_TLS_DIR", value: mountPath },
+      { name: postgresUrl, valueFrom: { secretKeyRef: { name: "migrate-env", key: postgresUrl } } },
+    ],
+    volumeMounts: [
+      { name: "tmp", mountPath: tmp },
+      { name: migrateTls, mountPath, readOnly: true },
+    ],
+    securityContext: confined,
+    resources: { limits: { memory: "512Mi" } },
   };
 }
 
@@ -184,7 +239,7 @@ export function workload(
       resources: { requests: { storage: db ? "1Gi" : "64Mi" } },
     },
   });
-  const grace = { db: 30, reviewer: 300, ops: 120 };
+  const grace = { db: 30, reviewer: 2100, ops: 120 };
   const tls = "db-tls";
   const tlsPath = "/run/db-tls";
   const container = db ? database() : application(app, target);
@@ -217,20 +272,11 @@ export function workload(
     },
     volumes: [
       { name: "state", persistentVolumeClaim: { claimName } },
-      ...(clientTls
-        ? [
-            {
-              name: tls,
-              secret: {
-                secretName: `${app}-${tls}`,
-                defaultMode: 0o440,
-                items: ["ca.crt", "tls.crt", "tls.key"].map((key) => ({ key, path: key })),
-              },
-            },
-          ]
-        : []),
+      ...(clientTls ? [tlsVolume(tls, `${app}-${tls}`)] : []),
+      ...(clientTls && app === "reviewer" ? [tlsVolume(migrateTls, migrateTls)] : []),
       ...scratch.map(({ name }) => ({ name, emptyDir: {} })),
     ],
+    ...(clientTls && app === "reviewer" ? { initContainers: [migrate(image)] } : {}),
     containers: [
       {
         name: app,
@@ -241,11 +287,7 @@ export function workload(
           ...scratch,
           ...(clientTls ? [{ name: tls, mountPath: tlsPath, readOnly: true }] : []),
         ],
-        securityContext: {
-          allowPrivilegeEscalation: false,
-          readOnlyRootFilesystem: true,
-          capabilities: { drop: ["ALL"] },
-        },
+        securityContext: confined,
         resources: { limits: { memory: app === "ops" ? "1Gi" : "512Mi" } },
         ...container,
         env,

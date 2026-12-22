@@ -469,7 +469,11 @@ describe("runProjectDoctorChecks — installed rules that are out of date (mt#58
   const RULE_DIR = path.join(WS, ".minsky/rules");
   const target = (id: string) => path.join(RULE_DIR, `${id}.mdc`);
 
-  async function ruleRow(installed: Record<string, string>, extra: Record<string, string> = {}) {
+  async function ruleRow(
+    installed: Record<string, string>,
+    extra: Record<string, string> = {},
+    listed: string[] = [OLD, NEW]
+  ) {
     const files: Record<string, string> = { ...extra };
     for (const [id, content] of Object.entries(installed)) files[target(id)] = content;
     const diags = await runProjectDoctorChecks(
@@ -484,9 +488,7 @@ describe("runProjectDoctorChecks — installed rules that are out of date (mt#58
         },
         ruleCorpus: async () =>
           IDS.map((id) => ({ id, raw: NEW, rule: { description: "d", content: NEW } as never })),
-        ruleVersions: Object.fromEntries(
-          IDS.map((id) => [id, [hashRuleVersion(OLD), hashRuleVersion(NEW)]])
-        ),
+        ruleVersions: Object.fromEntries(IDS.map((id) => [id, listed.map(hashRuleVersion)])),
       })
     );
     const row = diags.find((d) => d.check === PROJECT_CHECKS.ruleChecks);
@@ -503,6 +505,18 @@ describe("runProjectDoctorChecks — installed rules that are out of date (mt#58
 
   test("stays silent about an edited rule and a current one", async () => {
     const row = await ruleRow({ "json-parsing": `${OLD}mine\n`, "key-workflows": NEW });
+    expect(row.status).toBe("pass");
+    expect(row.message).not.toContain("older version");
+  });
+
+  test("needs no entry for the current text (mt#6011)", async () => {
+    const row = await ruleRow({ "json-parsing": NEW, "key-workflows": OLD }, {}, [OLD]);
+    expect(row.message).toContain("1 installed rule is an older version");
+    expect(row.message).toContain("key-workflows");
+  });
+
+  test("stays silent about an older version that is not listed yet (mt#6011)", async () => {
+    const row = await ruleRow({ "json-parsing": OLD }, {}, []);
     expect(row.status).toBe("pass");
     expect(row.message).not.toContain("older version");
   });

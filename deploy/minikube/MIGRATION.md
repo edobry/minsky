@@ -1,5 +1,7 @@
 # Local Minikube migration
 
+**[INSTALL.md](INSTALL.md) has one command for these steps.** This page explains the parts.
+
 This renderer prepares a separate target. It does not migrate data, issue credentials,
 install clients, start a receiver or change service owners. Use only from a clean
 tracked export with an independently verified profile, cluster CA and operator.
@@ -62,7 +64,9 @@ Do not routinely reapply preparation. It sets all replicas to zero.
   with the same three filenames. Check read access as 10001 and effective key
   mode 0440. The apps use MINSKY_PERSISTENCE_POSTGRES_TLS_DIR=/run/db-tls with
   the verify-full URL in each app's own environment Secret per [handoff](HANDOFF.md).
-  Reviewer requires MINSKY_REVIEWER_MIGRATIONS=verify. Verify both journals under
+  Reviewer requires MINSKY_REVIEWER_MIGRATIONS=verify. Its init container `migrate`
+  alone uses minsky_migrate, from migrate-env and migrate-db-tls, and applies the
+  Reviewer's pending migrations at every start. Verify both journals under
   the intended roles. Require the PVC driver to preserve private state modes across
   mounts. Pre-provision volume roots for OnRootMismatch or use a compatible driver.
   Check 0700 state children and 0600 grant before and after restart. Stop on drift.
@@ -135,12 +139,22 @@ If confirmation is unavailable, leave Reviewer at zero.
 
 ## Separate Mac route
 
-At profile creation reserve a free high IPv4 loopback port other than 6543
-and map it to node port 31497. Pin the endpoint across replacement. Verify the
-driver bindings and the actual private IPv4 gateway against the selected network
-on each boot. Only after authentication is enforced and the gateway is confirmed,
-render and inspect the two route objects. Never accept an arbitrary address just
-because it passes syntax validation.
+At profile creation map two free IPv4 loopback ports to node ports:
+
+| On the Mac                              | Node port | Leads to                   |
+| --------------------------------------- | --------- | -------------------------- |
+| 127.0.0.1:51282, or another except 6543 | 31497     | PostgreSQL, `mac-route`    |
+| 127.0.0.1:51284                         | 31498     | Reviewer, `reviewer-route` |
+
+The Reviewer's port is fixed, because
+[the commands that switch its public address](../../docs/reviewer-address.md) and
+Cockpit expect it there.
+
+Pin the endpoints across replacement. Verify the driver bindings and the actual private
+IPv4 gateway against the selected network on each boot. Only after database
+authentication is enforced and the gateway is confirmed, render and inspect the four
+route objects, a network rule and a Service for each port. Never accept an arbitrary
+address just because it passes syntax validation.
 
 ```bash
 bun migration.ts "${scope[@]}" --mode route --gateway "$VERIFIED_GATEWAY" >"$out/route.json"

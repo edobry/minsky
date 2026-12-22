@@ -422,7 +422,7 @@ Unset, every review uses `REVIEWER_PROVIDER`.
 
 The pull request body is not read: telling an attribution line from a quoted example of one is unreliable, and a wrong read picks the wrong reviewer without any error. Trailers naming both families, or none, are unknown, and so is a pull request whose commit list cannot be fetched. The OpenAI markers have not been checked against a real Codex pull request; one whose commits carry none of them is treated as unknown.
 
-**Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-sonnet-4-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
+**Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-opus-5-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
 
 **Fallback.** When a subscription plan reports that it has no usage left, the review runs on the next provider. The review header says so, and says when the fallback reviewer is the same family as the author:
 
@@ -674,6 +674,15 @@ Resolves its target URL from `reviewer.url` (env override `MINSKY_REVIEWER_URL`,
 hosted default otherwise) and its auth token from `mcp.auth.token` (env override
 `MINSKY_MCP_AUTH_TOKEN`) through the standard Minsky config system.
 
+## Which commit a review counts for
+
+On pull requests to `main` of `edobry/minsky`, every submitted review starts with a marker that
+names the commit the reviewer read (`<!-- minsky-reviewed-head:... -->`). GitHub moves a review's
+`commit_id` to a newer commit when a push leaves the diff unchanged, so the marker is what counts.
+The approval check accepts an approval only for the commit its marker names. The sweeper takes a
+review with a marker as a review of that commit only, and reviews a head that no review names. A
+review without a marker counts by `commit_id`. The skip and error notices carry no marker.
+
 ## PR status comment
 
 The reviewer bot maintains a persistent status comment on each PR that updates through the review lifecycle. The comment is identified by a hidden HTML marker (`<!-- minsky-reviewer-status -->`) and is updated in-place across review rounds.
@@ -720,7 +729,11 @@ A restart leaves reviews unfinished. Two mechanisms start them again, both as so
 process is up, and both start everything they find at once:
 
 - **Boot recovery** (`src/boot-recovery.ts`) reads the pull request webhooks of the last hour that
-  have no outcome yet.
+  have no outcome yet. It also reads every `/review` and `/retrigger` request that was made while
+  the Reviewer was on hold before a restart. The row limit (`REVIEWER_BOOT_RECOVERY_MAX_ROWS`, 20
+  by default) applies to the other rows only. The age limit (`REVIEWER_BOOT_RECOVERY_MAX_AGE_MS`,
+  one hour by default) applies to held requests too. A request that cannot be stored during a hold is
+  reviewed at once by the process on hold.
 - **The sweeper** (`src/sweeper.ts`, on with `SWEEPER_ENABLED=true`) looks for open pull requests
   whose head has no review, at boot and every `SWEEPER_INTERVAL_MS`. It finds the ones that no
   webhook record names as well.
@@ -766,7 +779,8 @@ retriggers.
 
 **A holder refreshes its own marker while it runs.** `startMarkerHeartbeat` pushes `expires_at` out
 every **60s** (`MARKER_HEARTBEAT_INTERVAL_MS`) for as long as `runReview` is executing, and stops in
-the same `finally` that releases the marker. The default TTL — **180s** — is
+the same `finally` that releases the marker. A refresh that the database does not answer is tried
+again at the next beat; only another owner of the row ends the heartbeat. The default TTL — **180s** — is
 therefore _derived_: `interval x 3`, three missed beats, not a bound on how long a review may take.
 
 **Why a lease rather than a longer TTL.** A review is a tool loop of up to `MAX_TOOL_ROUNDS` rounds,
@@ -1041,8 +1055,10 @@ Reviewer applies migrations at startup by default. For an operator-managed
 database, set `MINSKY_REVIEWER_MIGRATIONS=verify` on the service. The startup
 check reads `drizzle.__drizzle_migrations_reviewer` in ID order and compares
 every hash and timestamp with the bundled journal. It also checks that the
-expected public tables exist. Missing, extra or inconsistent entries, unreadable
-metadata and unknown modes stop startup before the HTTP listener opens.
+expected public tables exist. Missing or inconsistent entries, unreadable
+metadata and unknown modes stop startup before the HTTP listener opens. More
+entries after the bundled ones are accepted and counted in the startup event: they come from a newer
+build, and the older one has to start again when that build is taken back.
 Table presence alone cannot prove that every column or grant is correct.
 
 1. Test the release against a restored copy first. Back up the database and
@@ -1052,10 +1068,16 @@ Table presence alone cannot prove that every column or grant is correct.
    application permissions. Set verify mode in the environment inherited by
    `scripts/local-start.ts` or the container. Verify the startup event
    `migrations_verified` and readiness before routing traffic.
-3. A previous build can start in verify mode only with its matching schema
-   and ledger. If they differ, keep traffic paused and use the rehearsed
-   recovery plan, preserving newer writes. Never edit journal rows to force
-   a match or elevate the application role.
+3. A previous build starts in verify mode on a newer schema if the newer
+   migrations left in place everything it uses. If an entry differs, keep
+   traffic paused and use the rehearsed recovery plan, preserving newer
+   writes. Never edit journal rows to force a match or elevate the
+   application role.
+
+`MINSKY_REVIEWER_MIGRATIONS=report` only counts pending migrations and starts anyway.
+Its startup event is `migrations_reported`, never `migrations_verified`.
+It is for the [trial start of a new version](../../deploy/minikube/DEPLOY.md), which
+runs before they are applied. Do not serve traffic with it.
 
 ## Self-hosting
 

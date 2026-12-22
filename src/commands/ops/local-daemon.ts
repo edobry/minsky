@@ -27,6 +27,7 @@ import {
 } from "./shutdown";
 import { NO_LOCAL_SETTINGS, type OpsLocalSettings } from "./job-settings";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import { readBuildCommit } from "@minsky/shared/build-commit";
 import { log, reinitializeDefaultLoggerFromEnv } from "@minsky/shared/logger";
 import { resolve } from "node:path";
 import {
@@ -123,7 +124,10 @@ export function resolveOpsDaemonSettings(input: {
 }
 
 export interface OpsDaemonIdentity {
-  /** Git HEAD the process started on, or `"unknown"` outside a checkout. */
+  /**
+   * Git HEAD the process started on. In a container, the commit its image was built from.
+   * `"unknown"` when neither is known.
+   */
   commit: string;
   pid: number;
   processStartedAtMs: number;
@@ -222,7 +226,7 @@ export function startOpsLocalDaemon(options: OpsLocalDaemonOptions): OpsLocalDae
   const readHead = options.readHead ?? ((cwd: string) => readGitHead(cwd));
   const startCommit = readHead(repoRoot);
   const identity: OpsDaemonIdentity = {
-    commit: startCommit ?? "unknown",
+    commit: startCommit ?? readBuildCommit(options.env) ?? "unknown",
     pid: process.pid,
     processStartedAtMs: now(),
   };

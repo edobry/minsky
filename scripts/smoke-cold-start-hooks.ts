@@ -46,6 +46,7 @@ import {
   BASELINE_INSTALL_FILES,
   OBSERVABILITY_BASELINE_HOOKS,
 } from "../packages/domain/src/setup/hook-provisioning";
+import { createIsolatedServices } from "../src/utils/test-utils/isolated-services";
 
 // Separator-agnostic repo-root derivation (PR #2572 R1 — no POSIX-only replace).
 const repoRoot = resolve(import.meta.dir, "..");
@@ -69,6 +70,9 @@ const tempRoot = mkdtempSync(join(tmpdir(), "minsky-cold-start-hooks-"));
 const installDir = join(tempRoot, "install");
 const projectDir = join(tempRoot, "project");
 const stateDir = join(tempRoot, "state");
+
+const services = createIsolatedServices();
+const place = services.place({ MINSKY_STATE_DIR: stateDir });
 
 let failures = 0;
 const fail = (msg: string): void => {
@@ -119,7 +123,7 @@ try {
       cwd: projectDir,
       encoding: "utf8",
       timeout: 120_000,
-      env: { ...process.env, MINSKY_STATE_DIR: stateDir },
+      env: place.env,
     }
   );
   if (initResult.status !== 0) {
@@ -184,7 +188,7 @@ try {
       encoding: "utf8",
       timeout: 30_000,
       input: JSON.stringify(syntheticEvents[hookName] ?? { hook_event_name: "Unknown" }),
-      env: { ...process.env, MINSKY_STATE_DIR: stateDir },
+      env: place.env,
     });
     if (run.status === 0) {
       pass(`executes from installed location: ${hookName}`);
@@ -196,6 +200,7 @@ try {
   }
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
+  services.removeFolder();
 }
 
 if (failures > 0) {

@@ -224,13 +224,13 @@ trying another operation. Never print or export the grant.
 ## Operator checks and recovery
 
 Keep both at zero until all gates pass. Hand off one service at a time with the native
-opt-out verified across restart. Require at most one eligible writer. Reviewer uses
-loopback-only forwarding to Deployment port 3000 under mt#5578. Verify /health identity,
+opt-out verified across restart. Require at most one eligible writer. Reviewer is
+reached through a [port on the Mac's loopback address](../../docs/reviewer-address.md). Verify /health identity,
 /ready admission and invalid/valid synthetic ping 401/200 before accepting traffic.
 Ops uses loopback 48767 inside its pod. Require minsky-ops, minsky-ops-daemon, only
 package-lifecycle dry-run, unchanged due time before eligibility and no task mutations.
-Check replacements and contention independently. Drain budgets are 280000 ms within
-300 s for Reviewer and 90000 ms within 120 s for Ops.
+Check replacements and contention independently. Stop limits are 2080 s within
+2100 s for Reviewer and 90000 ms within 120 s for Ops.
 
 On any failure, close delivery and forwards, stop the affected Deployment, wait for
 zero replicas, pod deletion and released ownership. Keep the other service unchanged.
