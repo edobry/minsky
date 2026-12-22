@@ -232,7 +232,7 @@ export function shouldAutoMigrate(
  *
  * Resolution order (first existing wins):
  *   1. `MINSKY_MIGRATIONS_FOLDER` env override (errors loud if set + missing).
- *   2. Native executable companion (when running the native entry).
+ *   2. Native executable embedded assets (when running the native entry).
  *   3. `./storage/migrations/pg` relative to this module — production bundle
  *      path: bundle is at `/app/dist/minsky.js`, Dockerfile copies migrations
  *      to `/app/dist/storage/migrations/pg/`.

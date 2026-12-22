@@ -57,6 +57,7 @@ import express from "express";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { getNativeAssetRoot } from "@minsky/shared/native-distribution";
 import { cockpitWebDistDir, cockpitIndexHtml } from "./web-dist";
 import { WIDGET_REGISTRY } from "./widget-registry";
 import type { WidgetRegistry } from "./widget-registry";
@@ -140,6 +141,36 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 /** Path to the built SPA assets — bundle-aware (cwd + module-dir walk, mt#2283). */
 const WEB_DIST_DIR = cockpitWebDistDir(__dirname);
 const INDEX_HTML = cockpitIndexHtml(__dirname);
+
+/**
+ * Bun 1.5 ordinary compiled executables can read embedded bytes but cannot
+ * open the fs.createReadStream used by express.static and sendFile. Use only
+ * paths found in the immutable bundle, never a path derived from a request.
+ */
+function mountWebFiles(
+  app: express.Express,
+  webDistDir: string,
+  folder: "assets" | "fonts",
+  embedded: boolean
+): void {
+  const dir = path.join(webDistDir, folder);
+  if (!fs.existsSync(dir)) return;
+  const prefix = `/${folder}`;
+  if (!embedded) {
+    app.use(prefix, express.static(dir));
+    return;
+  }
+  const files = new Map<string, string>();
+  for (const name of fs.readdirSync(dir, { recursive: true, encoding: "utf8" })) {
+    const file = path.join(dir, name);
+    if (fs.statSync(file).isFile()) files.set(`/${name.split(path.sep).join("/")}`, file);
+  }
+  app.use(prefix, (req, res, next) => {
+    const file = files.get(req.path);
+    if (!file || (req.method !== "GET" && req.method !== "HEAD")) return next();
+    res.type(path.extname(file)).send(fs.readFileSync(file));
+  });
+}
 
 /**
  * Accepted JSON request-body ceiling (mt#3539). Sits above the run-state
@@ -870,15 +901,14 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   // --- Static SPA assets ---
 
   if (!opts.dev) {
+    const embedded = !opts.overrideWebDistDir && getNativeAssetRoot() !== undefined;
     const webDistDir = opts.overrideWebDistDir ?? WEB_DIST_DIR;
     const indexHtml = opts.overrideWebDistDir
       ? path.join(opts.overrideWebDistDir, "index.html")
       : INDEX_HTML;
 
     /** GET /assets/* — served from web/dist/assets */
-    if (fs.existsSync(path.join(webDistDir, "assets"))) {
-      app.use("/assets", express.static(path.join(webDistDir, "assets")));
-    }
+    mountWebFiles(app, webDistDir, "assets", embedded);
 
     /**
      * A missing /assets file must 404 — NOT fall through to the SPA fallback.
@@ -905,9 +935,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
      * back to system fonts — exactly the defect this task set out to fix, and
      * the same failure shape mt#2674 fixed for content-hashed chunks.
      */
-    if (fs.existsSync(path.join(webDistDir, "fonts"))) {
-      app.use("/fonts", express.static(path.join(webDistDir, "fonts")));
-    }
+    mountWebFiles(app, webDistDir, "fonts", embedded);
 
     /**
      * A missing /fonts file must 404 — NOT fall through to the SPA fallback,
@@ -931,7 +959,8 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     app.get("*", (_req, res) => {
       if (fs.existsSync(indexHtml)) {
         res.setHeader("Cache-Control", "no-cache");
-        res.sendFile(indexHtml);
+        if (embedded) res.type("html").send(fs.readFileSync(indexHtml));
+        else res.sendFile(indexHtml);
       } else {
         res.status(404).json({
           error: "Cockpit bundle not built",

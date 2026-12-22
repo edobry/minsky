@@ -2,15 +2,15 @@
  * Process-level smoke checks for a relocated AOT distribution. All writes
  * go to the disposable smoke home/project supplied by build-aot.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync } from "fs";
-import { join } from "path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "fs";
+import { join, resolve } from "path";
 import postgres from "postgres";
 import {
   assertDatabaseTrulyEmpty,
   isMigrationLedgerEmpty,
   loadBootstrapSnapshot,
 } from "../../packages/domain/src/persistence/postgres-bootstrap";
-import { assetDirectoryForExecutable } from "@minsky/shared/native-distribution";
+import { embeddedAssetRoot } from "@minsky/shared/native-distribution";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
 
 const PROBE_TIMEOUT_MS = 60_000;
@@ -85,6 +85,33 @@ export async function verifyNativeShim(
   }
 }
 
+const REPO_ROOT = resolve(import.meta.dir, "../..");
+const DOMAIN_ROOT = join(REPO_ROOT, "packages/domain/src");
+
+/** Embedded files cannot be renamed away. Omit them at compile time to test the same failures. */
+function compileWithoutAssets(cwd: string, env: Record<string, string>): string {
+  const outfile = join(cwd, process.platform === "win32" ? "incomplete.exe" : "incomplete");
+  const result = runNativeProbe(
+    [
+      process.execPath,
+      "build",
+      "--compile",
+      "--env=disable",
+      "--external",
+      "vite",
+      "--define",
+      'MINSKY_NATIVE_BUILD_COMMIT:"smoke"',
+      `--outfile=${outfile}`,
+      "src/native-cli.ts",
+    ],
+    env,
+    REPO_ROOT
+  );
+  if (result.exitCode !== 0)
+    throw new Error(`Failed to compile negative control: ${result.stderr}`);
+  return outfile;
+}
+
 export async function verifyNativeAssets(
   exe: string,
   cwd: string,
@@ -92,7 +119,10 @@ export async function verifyNativeAssets(
   databaseUrl?: string,
   freshDatabaseUrl?: string
 ): Promise<void> {
-  const assets = assetDirectoryForExecutable(exe);
+  // Compare the relocated binary with the inputs, independently of the staging filter.
+  const corpus = join(DOMAIN_ROOT, "rules/corpus");
+  const web = join(REPO_ROOT, "src/cockpit/web/dist");
+  const incomplete = compileWithoutAssets(cwd, env);
   const stateHome = env.XDG_STATE_HOME;
   if (!stateHome) throw new Error("native verification needs an isolated XDG_STATE_HOME");
   const project = join(cwd, "project");
@@ -105,14 +135,13 @@ export async function verifyNativeAssets(
     cwd
   );
   if (init.exitCode !== 0) throw new Error(`native init failed: ${init.stderr || init.stdout}`);
-  const rules = readdirSync(join(assets, "rules", "corpus")).filter((name) =>
-    name.endsWith(".mdc")
-  );
+  const rules = readdirSync(corpus).filter((name) => name.endsWith(".mdc"));
+  if (!rules.length) throw new Error("Empty reference rule corpus");
   for (const name of rules) {
     const installed = join(project, ".minsky", "rules", name);
     if (
       !existsSync(installed) ||
-      !readFileSync(installed).equals(readFileSync(join(assets, "rules", "corpus", name)))
+      !readFileSync(installed).equals(readFileSync(join(corpus, name)))
     ) {
       throw new Error(`native init did not install packaged rule ${name}`);
     }
@@ -121,16 +150,17 @@ export async function verifyNativeAssets(
     const installed = join(stateHome, "minsky", "hooks", name);
     if (
       !existsSync(installed) ||
-      !readFileSync(installed).equals(readFileSync(join(assets, "hooks", name)))
+      (process.platform !== "win32" && (statSync(installed).mode & 0o111) !== 0o111) ||
+      !readFileSync(installed).equals(readFileSync(join(REPO_ROOT, ".claude/hooks", name)))
     ) {
       throw new Error(`native init did not install packaged hook ${name}`);
     }
   }
   console.log(
-    `Native init: ${rules.length} corpus rules and ${BASELINE_INSTALL_FILES.length} baseline hook files match the relocated assets`
+    `Native init: ${rules.length} corpus rules and ${BASELINE_INSTALL_FILES.length} baseline hook files match their source files`
   );
 
-  const cockpitIndex = join(assets, "cockpit-web", "index.html");
+  const cockpitIndex = join(web, "index.html");
   const port = reserveNativeProbePort();
   const cockpitArgs = [
     exe,
@@ -157,34 +187,68 @@ export async function verifyNativeAssets(
       if (!matches) await Bun.sleep(200);
     }
     if (!matches) throw new Error("native Cockpit did not serve the relocated index.html");
-    console.log("Native Cockpit GET /: packaged index.html matched exactly");
+    const script = expected.match(/src="(\/assets\/[\w.-]+\.js)"/)?.[1];
+    if (!script) throw new Error("Cockpit index has no built script");
+    const response = await fetch(`http://127.0.0.1:${port}${script}`, {
+      signal: AbortSignal.timeout(RESPONSE_DEADLINE_MS),
+    });
+    if (!response.ok || !readFileSync(join(web, script)).equals(await response.bytes())) {
+      throw new Error(`native Cockpit did not serve the embedded script ${script}`);
+    }
+    const font = readdirSync(join(web, "fonts")).find((name) => name.endsWith(".woff2"));
+    if (!font) throw new Error("No reference Cockpit font");
+    const fontResponse = await fetch(`http://127.0.0.1:${port}/fonts/${font}`, {
+      signal: AbortSignal.timeout(RESPONSE_DEADLINE_MS),
+    });
+    if (
+      !fontResponse.ok ||
+      !fontResponse.headers.get("content-type")?.includes("font/woff2") ||
+      !readFileSync(join(web, "fonts", font)).equals(await fontResponse.bytes())
+    ) {
+      throw new Error(`native Cockpit did not serve the embedded font ${font}`);
+    }
+    for (const request of ["/assets/missing.js", "/fonts/..%2Findex.html"]) {
+      const missing = await fetch(`http://127.0.0.1:${port}${request}`, {
+        signal: AbortSignal.timeout(RESPONSE_DEADLINE_MS),
+      });
+      if (missing.status !== 404) throw new Error(`expected a 404 for ${request}`);
+    }
+    console.log(
+      "Native Cockpit: index.html, JavaScript and font matched, missing assets returned 404"
+    );
   } finally {
     server.kill();
     await server.exited;
   }
 
-  const missingIndex = `${cockpitIndex}.removed`;
-  renameSync(cockpitIndex, missingIndex);
-  try {
-    const missing = runNativeProbe(cockpitArgs, env, cwd);
-    if (missing.exitCode === 0 || !missing.stderr.includes("Native Cockpit assets missing")) {
-      throw new Error("missing native Cockpit index was not reported");
-    }
-    console.log("Missing native Cockpit asset: actionable non-zero exit");
-  } finally {
-    renameSync(missingIndex, cockpitIndex);
+  const missing = runNativeProbe([incomplete, ...cockpitArgs.slice(1)], env, cwd);
+  if (missing.exitCode === 0 || !missing.stderr.includes("Native Cockpit assets missing")) {
+    throw new Error("missing native Cockpit index was not reported");
   }
+  console.log("Missing native Cockpit asset: actionable non-zero exit");
   const dev = runNativeProbe([...cockpitArgs, "--dev"], env, cwd);
   if (dev.exitCode === 0 || !dev.stderr.includes("Native Minsky does not support Cockpit --dev")) {
     throw new Error("native Cockpit --dev did not report the unsupported prerequisite");
   }
   console.log("Native Cockpit --dev: actionable non-zero exit");
 
-  const migrationDir = realpathSync(join(assets, "storage", "migrations", "pg"));
+  await verifyNativeDatabase(exe, cwd, env, databaseUrl, freshDatabaseUrl, incomplete);
+}
+
+/** Also run in a fresh checkout against the downloaded archive, without a web build. */
+export async function verifyNativeDatabase(
+  exe: string,
+  cwd: string,
+  env: Record<string, string>,
+  databaseUrl?: string,
+  freshDatabaseUrl?: string,
+  incomplete?: string
+): Promise<void> {
+  const migrationDir = join(DOMAIN_ROOT, "storage/migrations/pg");
   if (!loadBootstrapSnapshot(migrationDir)) {
-    throw new Error("relocated native migration bootstrap SQL or metadata is missing");
+    throw new Error("reference native migration bootstrap SQL or metadata is missing");
   }
-  console.log("Native Postgres bootstrap snapshot: SQL and metadata present");
+  console.log("Postgres reference snapshot: SQL and metadata present");
 
   if (databaseUrl) {
     const migrationArgs = [exe, "persistence", "migrate", "--dry-run"];
@@ -197,7 +261,8 @@ export async function verifyNativeAssets(
     const migration = runNativeProbe(migrationArgs, migrationEnv, cwd);
     if (
       migration.exitCode !== 0 ||
-      !migration.stdout.includes(`Migrations: ${migrationDir}`) ||
+      !migration.stdout.includes(`Migrations: ${embeddedAssetRoot(process.platform, "")}`) ||
+      !migration.stdout.includes(join("storage", "migrations", "pg")) ||
       !migration.stdout.includes(`Plan: ${sqlCount} file(s)`) ||
       sqlCount === 0
     ) {
@@ -205,25 +270,20 @@ export async function verifyNativeAssets(
         "native Postgres migration dry-run did not resolve the relocated migration files"
       );
     }
-    console.log(
-      `Native Postgres migration dry-run: ${sqlCount} SQL files from the relocated directory`
-    );
+    console.log(`Native Postgres migration dry-run: ${sqlCount} SQL files from the executable`);
 
-    const journal = join(migrationDir, "meta", "_journal.json");
-    const missingJournal = `${journal}.removed`;
-    renameSync(journal, missingJournal);
-    try {
-      const missing = runNativeProbe(migrationArgs, migrationEnv, cwd);
-      if (
-        missing.exitCode === 0 ||
-        !(missing.stdout + missing.stderr).includes("Native Minsky runtime asset missing")
-      ) {
-        throw new Error("missing native migration journal was not reported");
-      }
-      console.log("Missing native migration journal: actionable non-zero exit");
-    } finally {
-      renameSync(missingJournal, journal);
+    const missing = runNativeProbe(
+      [incomplete ?? compileWithoutAssets(cwd, env), ...migrationArgs.slice(1)],
+      migrationEnv,
+      cwd
+    );
+    if (
+      missing.exitCode === 0 ||
+      !(missing.stdout + missing.stderr).includes("Native Minsky runtime asset missing")
+    ) {
+      throw new Error("missing native migration journal was not reported");
     }
+    console.log("Missing native migration journal: actionable non-zero exit");
   } else {
     console.log(
       "Native Postgres migration dry-run: skipped (set MINSKY_NATIVE_VERIFY_POSTGRES_URL to a disposable test database)"

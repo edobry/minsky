@@ -56,21 +56,18 @@ jobs:
           bun-version: "1.5.0"
       - run: bun install --frozen-lockfile
 
-      # Keep the original project-capable CLI. Only the companion-aware launcher
+      # Keep the original project-capable CLI. The runtime launcher embeds its
+      # assets (Bun --asset) so the extracted executable is self-contained and
       # activates native runtime restrictions. Both use ordinary Bun compilation.
-      - name: Package executable with runtime files
+      - name: Package executable with embedded runtime files
         run: |
           mkdir package
           bun build --compile --env=disable --outfile="package/$OUTPUT" src/cli.ts
-          bun build --compile --env=disable --external vite \
-            --define "MINSKY_NATIVE_BUILD_COMMIT=\"$GITHUB_SHA\"" \
-            --outfile="package/runtime-$OUTPUT" src/native-cli.ts
           bun -e '
-            import { buildNativeAssets } from "./scripts/lib/native-distribution-build.ts";
-            buildNativeAssets(process.cwd(), "package/runtime-" + process.env.OUTPUT + ".assets",
-              process.execPath, 600000);
+            import { compileNativeRuntime } from "./scripts/build-aot.ts";
+            compileNativeRuntime("release", "package/runtime-" + process.env.OUTPUT, process.env.GITHUB_SHA);
           '
-          tar -czf "$OUTPUT.tar.gz" -C package "$OUTPUT" "runtime-$OUTPUT" "runtime-$OUTPUT.assets"
+          tar -czf "$OUTPUT.tar.gz" -C package "$OUTPUT" "runtime-$OUTPUT"
 
       - name: Verify extracted commands, rules, hooks, migrations and Cockpit
         run: |
@@ -134,7 +131,7 @@ jobs:
           tar -xzf minsky-linux-x64.tar.gz -C "$RUNNER_TEMP"
           bun -e '
             import { isolatedSmokeEnv } from "./scripts/build-aot.ts";
-            import { verifyNativeAssets } from "./scripts/lib/native-distribution-smoke.ts";
+            import { verifyNativeDatabase } from "./scripts/lib/native-distribution-smoke.ts";
             import { mkdtempSync } from "node:fs";
             const root = process.env.RUNNER_TEMP;
             const exe = root + "/runtime-minsky-linux-x64";
@@ -142,7 +139,7 @@ jobs:
             const db = new URL("postgres://127.0.0.1:5432/minsky_integration");
             db.username = "minsky_test";
             db.password = "minsky_test";
-            await verifyNativeAssets(exe, mkdtempSync(root + "/cwd-"), env, db.href, db.href);
+            await verifyNativeDatabase(exe, mkdtempSync(root + "/cwd-"), env, db.href, db.href);
           '
 
   release:
@@ -170,8 +167,9 @@ jobs:
             Extract the matching tar.gz archive with `tar -xzf FILE`.
             Use `minsky-<platform>` as before for trusted project code, including
             `rule.ts` and `deploy.config.ts`. Use `runtime-minsky-<platform>` for
-            init, migrations and production Cockpit. Keep its matching `.assets`
-            directory beside it. The runtime launcher rejects project TypeScript
+            init, migrations and production Cockpit. This executable embeds its
+            rules, hooks, migrations and Cockpit frontend.
+            The runtime launcher rejects project TypeScript
             and Cockpit dev mode. Provisioned hooks require Bun on PATH.
             See [runtime prerequisites](https://github.com/edobry/minsky/blob/${{ github.sha }}/docs/cli-native-distribution.md#runtime-prerequisites).
             These downloads use standard Bun compilation.

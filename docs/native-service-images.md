@@ -26,8 +26,9 @@ translated before using the native image.
 
 - MCP runs `/app/minsky-aot mcp start --http --host 0.0.0.0 --port "$PORT" --require-auth`.
   Configure `MINSKY_MCP_AUTH_TOKEN` and the existing Postgres settings. Check
-  `/health` for `ready: true` before sending work. Keep `/app/minsky-aot.assets`
-  beside the binary. It supplies migrations, hooks, rules and the Cockpit frontend.
+  `/health` for `ready: true` before sending work. The binary embeds
+  its migrations, hooks, rules and Cockpit frontend. The image still supplies the
+  standard Minsky configuration file.
   Use `/app/minsky-aot persistence migrate --dry-run` to inspect pending changes.
   The explicit apply command is `/app/minsky-aot persistence migrate --execute`.
   [Native CLI limitations](cli-native-distribution.md) also apply to tool calls
