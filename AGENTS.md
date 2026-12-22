@@ -27,7 +27,7 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
      - Formatting-only changes (unless they affect test output)
 
 2. **Which Tests to Run**
-   - Run all tests in the affected package/module. For one file or a subdirectory other than `./src` itself: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`
+   - Run all tests in the affected package/module. For one file, or a subdirectory other than `./src` and `src/mcp`: `bun test --preload ./tests/setup.ts --timeout=15000 <path>`. For all of `src/mcp`: `bun scripts/run-tests-mcp-isolated.ts`
    - For changes to shared utilities or core functionality, run all tests
    - `bun scripts/run-tests-gated.ts` (or `bun run test:all`) is the gated runner the pre-push hook uses. It selects tests from the branch's diff, runs `src/mcp` only when the diff touches it, and runs everything when it cannot read the diff
    - Set `MINSKY_PREPUSH_FULL_SUITE=1` on the gated runner to run the entire main and isolated MCP suites
