@@ -143,6 +143,13 @@ describe("extract", () => {
     expect(transcriptText("shed.jsonl", new TextEncoder().encode("Paint."))).toBe("Paint.");
   });
 
+  test("fails when it finds no message at all, instead of passing an empty list", async () => {
+    const unknown = { type: "new-format", message: { role: "user", content: "Paint the shed." } };
+    const fake = fakeIo({ [`${CLAUDE}/shed.jsonl`]: jsonl(unknown) });
+
+    expect(await runRequestAudit(["extract", "shed"], fake.io)).toBe(2);
+  });
+
   test("fails when a named chat has no transcript", async () => {
     const fake = fakeIo({});
 

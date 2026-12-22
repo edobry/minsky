@@ -18,7 +18,7 @@ export const QUESTION_TOOL = "AskUserQuestion";
 const CODEX_QUESTION_TOOL = "request_user_input_async";
 
 /** What another chat sends to this one is recorded as the output of one of these tools. */
-const CHAT_TOOLS = "codex_app";
+const TOOLS_OF_OTHER_CHATS: readonly unknown[] = ["send_message_to_thread", "create_thread"];
 
 /** Codex's mark for a part the person at the keyboard supplied. */
 const WRITTEN_BY_USER = "user";
@@ -28,6 +28,11 @@ export function isCodexRollout(firstRecord: unknown): boolean {
 }
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+function partsOf(payload: unknown): unknown[] {
+  const content = readField(payload, "content");
+  return typeof content === "string" ? [{ text: content }] : list(content);
+}
 
 /**
  * Who wrote part `index` of a message. A part without a mark counts as the
@@ -59,7 +64,7 @@ function toBlocks(parts: unknown[]): unknown[] {
 }
 
 function userLine(payload: unknown, source: unknown): Record<string, unknown> {
-  const parts = list(readField(payload, "content"));
+  const parts = partsOf(payload);
   const marks = readField(payload, "internal_chat_message_metadata_passthrough");
   const writers = parts.map((_, index) => writerOf(marks, index));
   const his = parts.filter((_, index) => writers[index] === WRITTEN_BY_USER);
@@ -79,17 +84,18 @@ export function* codexRolloutLines(records: Iterable<unknown>): Generator<unknow
     const line = { uuid: readField(payload, "id"), timestamp: readField(record, "timestamp") };
     const type = readField(payload, "type");
     const role = readField(payload, "role");
+    const tool = readField(payload, "name");
     if (type === "message" && role === "user") {
       yield { ...line, type: "user", ...userLine(payload, source) };
     } else if (type === "message" && role === "assistant") {
-      const content = toBlocks(list(readField(payload, "content")));
+      const content = toBlocks(partsOf(payload));
       // Claude Code marks a note between two tool calls by its stop reason.
       const stop_reason = readField(payload, "phase") === "commentary" ? "tool_use" : "end_turn";
       yield { ...line, type: "assistant", message: { stop_reason, content } };
-    } else if (type === "function_call_output" && readField(payload, "namespace") === CHAT_TOOLS) {
+    } else if (type === "function_call_output" && TOOLS_OF_OTHER_CHATS.includes(tool)) {
       const content = readField(payload, "output");
       yield { ...line, type: "user", origin: { kind: "peer" }, message: { content } };
-    } else if (type === "function_call" && readField(payload, "name") === CODEX_QUESTION_TOOL) {
+    } else if (type === "function_call" && tool === CODEX_QUESTION_TOOL) {
       const input = parseJsonlLine(String(readField(payload, "arguments")));
       const content = [{ type: "tool_use", name: QUESTION_TOOL, input }];
       yield { ...line, type: "assistant", message: { content } };

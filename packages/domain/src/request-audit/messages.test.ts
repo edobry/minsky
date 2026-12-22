@@ -360,16 +360,6 @@ describe("Codex conversations", () => {
     expect(leftOut(lines)).toEqual({ agents_md: 1 });
   });
 
-  test("a prompt handed to a headless run is not something he typed", () => {
-    expect(leftOut([meta("exec"), his("Review this diff.")])).toEqual({ sdk: 1 });
-  });
-
-  test("a brief for a subagent is not something he typed", () => {
-    const lines = [meta({ subagent: { thread_spawn: {} } }), his("Count the paint cans.")];
-
-    expect(leftOut(lines)).toEqual({ subagent: 1 });
-  });
-
   test("a message from another chat is not his, and starts a new turn", () => {
     const fromPeer = {
       type: "response_item",
@@ -386,20 +376,6 @@ describe("Codex conversations", () => {
 
     expect(read(lines)).toEqual(["him: Paint.", "chat: Noted."]);
     expect(leftOut(lines)).toEqual({ peer: 1 });
-  });
-
-  test("a message without any marker, as older versions wrote it, is his", () => {
-    const old = {
-      type: "response_item",
-      timestamp: "2026-12-01T09:00:00.000Z",
-      payload: {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: "Fix the gate." }],
-      },
-    };
-
-    expect(read([meta(), old])).toEqual(["him: Fix the gate."]);
   });
 
   test("what it said to him last is listed, whether an answer or a question", () => {

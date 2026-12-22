@@ -69,7 +69,10 @@ export interface OpenRow {
 
 export interface AuditReport {
   chats: ReadonlyArray<Pick<AuditChat, "id" | "title">>;
-  messages: number;
+  /** Messages he typed. */
+  his: number;
+  /** Messages to him that he has not answered. */
+  unanswered: number;
   /** Messages judged to hold no request. */
   none: number;
   /** Requests whose state holds, by state. */
@@ -171,7 +174,7 @@ function checkWords(
   const text = message?.text ?? fact?.hisAnswer;
   if (!text) return refuse(`${words.in} has no answer from him`);
   if (plain(text).includes(plain(words.quote))) return null;
-  return refuse(`he did not write "${words.quote}" in ${words.in}`);
+  return refuse(`he did not write the quoted words in ${words.in}`);
 }
 
 const entriesOf = (answers: unknown): Array<[string, unknown]> =>
@@ -205,7 +208,8 @@ export function checkRequests(input: {
   const known = new Set(messages.map((m) => m.id));
   const report: AuditReport = {
     chats,
-    messages: messages.length,
+    his: his.size,
+    unanswered: messages.length - his.size,
     none: 0,
     counts: { merged: 0, answered: 0, dropped: 0, open: 0, unconfirmed: 0, gap: 0 },
     open: [],
@@ -245,7 +249,7 @@ export function checkRequests(input: {
       if (message.from === "chat" && endsOnQuestion(message.text)) {
         report.refused.push({
           message,
-          why: "the chat ended on a question to him: it asks him something",
+          why: "it asks him something, and he has not answered",
         });
       } else {
         report.none += 1;
@@ -298,9 +302,10 @@ export function renderReport(report: AuditReport): string {
 
   const missing = gaps.length + unconfirmed.length;
   const total = counts.merged + counts.answered + counts.dropped + counts.open + missing;
+  const quiet = unconfirmed.length;
   return [
-    `${chats.length} chats, ${report.messages} messages, ${report.none} of them without a request.`,
-    `${total} requests: ${counts.merged} merged, ${counts.answered} answered, ${counts.dropped} dropped by him, ${counts.open} open, ${missing} gaps, ${unconfirmed.length} of them done but without a word from him since.`,
+    `${chats.length} chats, ${report.his} messages of his, ${report.unanswered} to him that he has not answered. ${report.none} of these hold no request.`,
+    `${total} requests: ${counts.merged} merged, ${counts.answered} answered, ${counts.dropped} dropped by him, ${counts.open} open, ${missing} gaps${quiet ? ` (${quiet} of them done, but without a word from him since)` : ""}.`,
     report.finished
       ? "Finished: every request has an outcome, or a record and an owner."
       : `NOT finished: ${missing} gaps, ${refused.length} refused, ${unchecked.length} not looked up.`,

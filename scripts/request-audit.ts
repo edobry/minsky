@@ -163,6 +163,15 @@ function* openChats(sources: readonly string[], io: AuditIo) {
   }
 }
 
+function readMessages(sources: readonly string[], io: AuditIo): Found {
+  const found = readChats(openChats(sources, io));
+  if (found.messages.length > 0) return found;
+  // An empty list would pass the check, so it must not come from a format this cannot read.
+  throw new AuditInputError(
+    "These chats hold no message to or from him. Either the ids are wrong or the transcript format has changed."
+  );
+}
+
 function save(folder: string, sources: readonly string[], found: Found, io: AuditIo): void {
   io.writePrivate(join(folder, MESSAGES), JSON.stringify({ sources, ...found }, null, 2));
 }
@@ -172,9 +181,9 @@ function extract(chats: readonly string[], io: AuditIo): number {
   const named = chats.length === 0 && thisChat ? [thisChat] : chats;
   if (named.length === 0) throw new AuditInputError(USAGE);
   const sources = named.map((chat) => (isTranscript(chat) ? resolve(chat) : chat));
-  const found = readChats(openChats(sources, io));
+  const found = readMessages(sources, io);
 
-  const made = io.now().toISOString().slice(0, 16).replace(/[-:]/g, "").replace("T", "-");
+  const made = io.now().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
   const folder = join(io.home, AUDITS, `${made}-${found.chats[0]?.id.slice(0, 8)}`);
   save(folder, sources, found, io);
 
@@ -222,7 +231,7 @@ function readAnswers(folder: string, io: AuditIo): Record<string, unknown> {
 async function check(folder: string, io: AuditIo): Promise<number> {
   const { sources } = readJson(join(folder, MESSAGES), io);
   if (!Array.isArray(sources)) throw new AuditInputError(`${folder} holds no request audit.`);
-  const found = readChats(openChats(sources.map(String), io));
+  const found = readMessages(sources.map(String), io);
   save(folder, sources, found, io);
 
   const answers = readAnswers(folder, io);
@@ -287,8 +296,8 @@ async function lookUpRecords(refs: string[]): Promise<ReadonlyMap<string, Record
       return task ? { found: true, status: task.status, title: task.title } : { found: false };
     },
     async getAskState(id) {
-      const repository = await requireAskRepository(container, "request-audit");
-      const ask = await repository.getById(id);
+      // One at a time, as `refs status` does it: an audit names a handful of asks.
+      const ask = await (await requireAskRepository(container, "request-audit")).getById(id);
       if (!ask) return { found: false };
       if (ask.response?.responder === "operator") {
         hisAnswers.set(id, answerText(ask.response.payload, ask.options ?? []));

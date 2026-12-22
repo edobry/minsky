@@ -180,7 +180,7 @@ describe("a request without a record", () => {
     ]);
     expect(report.gaps).toEqual([]);
     expect(report.finished).toBe(false);
-    expect(renderReport(report)).toContain("1 gaps, 1 of them");
+    expect(renderReport(report)).toContain("1 gaps (1 of them");
   });
 });
 
@@ -287,6 +287,12 @@ test("namedRecords lists every task, PR and ask the answers rely on, once", () =
   };
 
   expect(namedRecords(answers)).toEqual(["PR #1", "mt#2", "mt#7", "ask#2"]);
+});
+
+test("a quote that is not his is refused without repeating it", () => {
+  const report = check({ state: "dropped", words: { in: "m2", quote: "sell the shed" } });
+
+  expect(renderReport(report)).not.toContain("sell the shed");
 });
 
 test("the report always gives the counts, also when nothing is missing", () => {
