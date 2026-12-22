@@ -415,9 +415,7 @@ export const SEVERITY_TRANSPORT_CHECK_KINDS: readonly AskKind[] = [
  * - `authorization.approve` and `quality.review` resolve by selection too, but
  *   `AskDetail.tsx` admits both to `hasOptions` unconditionally and renders two
  *   built-in buttons (Approve/Deny, Approve/Request-changes) when options are
- *   absent. They are answerable without options, so they are NOT listed —
- *   listing them would also reject the large optionless commit-authorization
- *   ask class (mt#2944 §Context).
+ *   absent. They are answerable without options, so they are NOT listed.
  * - `capability.escalate`, `information.retrieve` and `stuck.unblock` resolve
  *   by supplying an ARTIFACT or an ANSWER (a bigger model's output, a fact, an
  *   unblock), not by picking from a list; `coordination.notify` is

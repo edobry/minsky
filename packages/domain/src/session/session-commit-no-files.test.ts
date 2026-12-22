@@ -8,10 +8,11 @@
  *      (commit includes file changes, pushed).
  *   3. noFiles=false (default) on clean tree → existing behavior unchanged
  *      (nothingToCommit: true, pushed: false).
+ *   4. amend=true on clean tree → the commit is amended, not reported as nothing
+ *      to commit.
  *
  * Strategy: Use real temp git repos initialized in known states (clean, dirty)
- * because sessionCommit shells out to git via dynamic imports. The existing
- * session-commit-ask-emission.test.ts uses the same pattern.
+ * because sessionCommit shells out to git via dynamic imports.
  */
 
 import { describe, test, expect, afterAll } from "bun:test";
@@ -166,6 +167,26 @@ describe("sessionCommit noFiles=true", () => {
     expect(result.pushed).toBe(false);
     expect(result.commitHash).toBeNull();
     expect(result.message).toBe("Nothing to commit, working tree clean");
+  });
+
+  test("amend=true on clean tree rewrites the commit message instead of returning nothingToCommit", async () => {
+    // Git refuses to amend an empty commit, so the commit to amend needs a file.
+    const repoDir = await makeTmpDirtyGitRepo();
+    execSync('git commit -m "fix: first message"', { cwd: repoDir, stdio: "ignore" });
+    tmpDirs.push(repoDir);
+
+    const record = makeSessionRecord({ sessionId: "amend-clean-session" });
+    const sessionProvider = makeSessionProvider(record, repoDir);
+
+    const result = await sessionCommit(
+      { session: "amend-clean-session", message: "fix: amended message", amend: true },
+      sessionProvider
+    );
+
+    expect(result.nothingToCommit).toBeFalsy();
+    expect(result.commitHash).toBeTruthy();
+    const subjects = execSync("git log --format=%s", { cwd: repoDir }).toString().trim();
+    expect(subjects.split("\n")).toEqual(["fix: amended message", "init"]);
   });
 
   // mt#2635 regression test. Before the fix, the noFiles/allow-empty path
