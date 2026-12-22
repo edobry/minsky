@@ -159,25 +159,26 @@ function headline(snapshots: Snapshot[], time: number) {
     ({ row }) => row.scope === "all" && row.durationMinutes === 10080
   )?.row;
   if (fable && shared && fable.left != null && shared.left != null) {
-    const aged = isAged(fable, time) || isAged(shared, time);
+    const fableAged = isAged(fable, time);
+    const sharedAged = isAged(shared, time);
     const ceiling = compareReset([shared, fable], 0, "none", time)?.maxBefore;
     if (ceiling != null && ceiling < fable.left) {
       return [
         "The shared week " +
-          (aged ? "limited" : "limits") +
+          (fableAged || sharedAged ? "limited" : "limits") +
           " Fable to " +
           number(ceiling) +
           " more points" +
-          (aged ? " at the last reading." : "."),
+          (fableAged || sharedAged ? " at the last reading." : "."),
         dated(
           [fable, shared],
           "Fable " +
-            (aged ? "showed " : "shows ") +
+            (fableAged ? "showed " : "shows ") +
             percent(fable.left) +
             " left, but only " +
             percent(shared.left) +
             " of the shared week " +
-            (aged ? "was left" : "remains") +
+            (sharedAged ? "was left" : "remains") +
             ". Other Claude work would reduce this further."
         ),
       ];
@@ -185,11 +186,11 @@ function headline(snapshots: Snapshot[], time: number) {
     return [
       percent(fable.left) +
         " of the Fable allowance " +
-        (aged ? "was left at the last reading." : "remains this week."),
+        (fableAged ? "was left at the last reading." : "remains this week."),
       dated(
         [fable, shared],
         "The shared Claude limit " +
-          (aged ? "had " : "has ") +
+          (sharedAged ? "had " : "has ") +
           percent(shared.left) +
           " left. A five-hour renewal leaves both weekly limits unchanged."
       ),

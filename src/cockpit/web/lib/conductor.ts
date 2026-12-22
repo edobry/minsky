@@ -101,23 +101,44 @@ export function ageOf(elapsedMs: number) {
     : `${Math.floor(minutes / 60)} h ${minutes % 60} min ago`;
 }
 
-// The one line that dates an answer: the oldest aged balance it uses, from the
-// source's own observation time. Null while everything used is current.
-export function basis(rows: PlanRow[], nowMs: number) {
-  const times = rows.flatMap((row) =>
-    !readingIssue(row, nowMs) && row.left !== null && isAged(row, nowMs) && row.observedAt != null
-      ? [row.observedAt]
-      : []
+const minuteOf = (ms: number) => Math.floor(ms / 60_000);
+const usable = (rows: PlanRow[], nowMs: number) =>
+  rows.filter((row) => !readingIssue(row, nowMs) && row.left !== null);
+
+/** Whether the balances behind an answer were observed at visibly different times. */
+export function timesDiffer(rows: PlanRow[], nowMs: number) {
+  const minutes = usable(rows, nowMs).flatMap((row) =>
+    row.observedAt == null ? [] : [minuteOf(row.observedAt)]
   );
+  return new Set(minutes).size > 1;
+}
+
+// The one line that dates an answer, from the source's own observation times.
+// Null while everything used is current. Beside a current balance it speaks only
+// for the last-seen ones.
+export function basis(rows: PlanRow[], nowMs: number) {
+  const used = usable(rows, nowMs);
+  const aged = used.filter((row) => isAged(row, nowMs));
+  const times = aged.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
   if (!times.length) return null;
-  const observed = Math.min(...times);
-  const sameDay = new Date(observed).toDateString() === new Date(nowMs).toDateString();
-  const at = new Date(observed).toLocaleString(undefined, {
-    ...(sameDay ? {} : { month: "short", day: "numeric" }),
-    hour: "numeric",
-    minute: "2-digit",
-  });
-  return `Based on your balance at ${at}, ${ageOf(nowMs - observed)}`;
+  const oldest = Math.min(...times);
+  const newest = Math.max(...times);
+  const today = new Date(nowMs).toDateString();
+  const otherDay = [oldest, newest].some((ms) => new Date(ms).toDateString() !== today);
+  const at = (ms: number) =>
+    new Date(ms).toLocaleString(undefined, {
+      ...(otherDay ? { month: "short", day: "numeric" } : {}),
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  const mixed = aged.length < used.length;
+  const age = ageOf(nowMs - oldest);
+  if (minuteOf(oldest) === minuteOf(newest)) {
+    const lead = mixed ? "Last-seen balances are from" : "Based on your balance at";
+    return `${lead} ${at(oldest)}, ${age}`;
+  }
+  const lead = mixed ? "Last-seen balances are from" : "Based on balances last seen";
+  return `${lead} between ${at(oldest)} and ${at(newest)}, the oldest ${age}`;
 }
 
 // Solve for the average shared draw that would exactly use the observed balance.

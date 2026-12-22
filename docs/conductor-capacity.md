@@ -387,7 +387,9 @@ schedule.
   renewal comparison, the Fable reset comparison and the headline answer from
   the last known balances, however old. Once a reading is older than 90 seconds,
   each of them says "Based on your balance at <time>, <age>" and words the
-  balance as last seen. Age is judged from the source's own observation time, so
+  balance as last seen. When the balances were observed at different times, the
+  line gives the range and the oldest age, and the planner adds each aged row's
+  age. Beside a current balance the line covers only the last-seen ones. Age is judged from the source's own observation time, so
   receiving the same old response again never makes it look newer. Past the
   hourly idle interval the page also says that no newer Claude reading has
   arrived. A reading the person imported never renews on its own, and the page

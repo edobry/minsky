@@ -22,6 +22,7 @@ import {
   isOverdue,
   parseAssessment,
   project,
+  timesDiffer,
   type PlanRow,
   type Snapshot,
 } from "../lib/conductor";
@@ -223,6 +224,8 @@ function Chart({
       row.series.map((v) => Math.abs(v ?? 0))
     )
   );
+  // One dated line covers balances seen together; otherwise each aged row says when.
+  const ageEach = timesDiffer(plan.rows, time);
   return (
     <section aria-label="Capacity after final review" className="border-y">
       <div className={cn(axis, "py-2")}>
@@ -258,6 +261,9 @@ function Chart({
                   ? "No reading"
                   : number(row.left) +
                     (row.issue || isAged(row, time) ? "% last seen" : "% available")}
+                {ageEach && !row.issue && isAged(row, time) && row.observedAt != null
+                  ? " · " + ageOf(time - row.observedAt)
+                  : ""}
               </div>
             </div>
             <Trace row={row} alternative={other} count={count} scale={scale} select={select} />

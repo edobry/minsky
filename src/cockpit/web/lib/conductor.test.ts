@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   compareReset,
   elapsedPercent,
@@ -6,7 +6,7 @@ import {
   scenarioStart,
   type ResetTiming,
 } from "./conductor";
-import { example, parseAssessment, project, readingIssue, untilReturn } from "./conductor";
+import { basis, example, parseAssessment, project, readingIssue, untilReturn } from "./conductor";
 
 const NOW = Date.parse("2026-12-19T18:00:00Z");
 const READING = {
@@ -418,5 +418,54 @@ describe("planning on the last known balances", () => {
       expect(compareReset(rows, 20, "unknown", NOW + age)).toBeNull();
       expect(untilReturn(rows[0] as never, 2, NOW + age).due).toBeNull();
     }
+  });
+});
+
+describe("dating an answer that uses several balances", () => {
+  const zone = process.env.TZ;
+  beforeAll(() => {
+    process.env.TZ = "America/New_York";
+  });
+  afterAll(() => {
+    process.env.TZ = zone ?? "Etc/UTC";
+  });
+
+  const at = (time: string) => Date.parse(`2026-12-${time}:00-05:00`);
+  const seen = (observedAt: number) => ({
+    label: String(observedAt),
+    left: 50,
+    run: 1,
+    review: 1,
+    observedAt,
+    expiresAt: observedAt + 90_000,
+  });
+
+  test("keeps one time for balances observed within the same minute", () => {
+    const rows = [seen(at("22T00:07")), seen(at("22T00:07") + 30_000)];
+    expect(basis(rows, at("22T00:11"))).toMatch(/^Based on your balance at 12:07\sAM, 4 min ago$/);
+  });
+
+  test("names the range when observation times differ", () => {
+    const rows = [seen(at("22T09:07")), seen(at("22T07:05"))];
+    expect(basis(rows, at("22T09:11"))).toMatch(
+      /^Based on balances last seen between 7:05\sAM and 9:07\sAM, the oldest 2 h 6 min ago$/
+    );
+  });
+
+  test("includes the dates when the range crosses midnight", () => {
+    const rows = [seen(at("21T22:05")), seen(at("22T00:07"))];
+    expect(basis(rows, at("22T00:11"))).toMatch(
+      /^Based on balances last seen between Dec 21(,| at) 10:05\sPM and Dec 22(,| at) 12:07\sAM, the oldest 2 h 6 min ago$/
+    );
+  });
+
+  test("covers only the last-seen balances beside a current one", () => {
+    const now = at("22T00:11");
+    expect(basis([seen(at("22T00:07")), seen(now - 1000)], now)).toMatch(
+      /^Last-seen balances are from 12:07\sAM, 4 min ago$/
+    );
+    expect(basis([seen(at("22T00:07")), seen(at("22T00:05")), seen(now - 1000)], now)).toMatch(
+      /^Last-seen balances are from between 12:05\sAM and 12:07\sAM, the oldest 6 min ago$/
+    );
   });
 });

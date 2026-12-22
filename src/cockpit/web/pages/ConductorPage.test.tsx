@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import type { ComponentProps, ReactElement } from "react";
@@ -1054,4 +1054,74 @@ test("loss of access removes the stopped notice along with the reading", async (
   await screen.findByText(/isn’t verified as the owner/);
   expect(screen.queryByText(stoppedNotice)).toBeNull();
   expect(screen.queryByText(/Claude: last observed/)).toBeNull();
+});
+
+describe("balances observed at different times", () => {
+  const range =
+    /Based on balances last seen between Dec 21(,| at) 10:05\sPM and Dec 22(,| at) 12:07\sAM, the oldest 2 h 6 min ago/;
+
+  // Pinned zone: the range must cross midnight on every machine.
+  async function open(weekly: string, fable: string) {
+    const now = Date.parse("2026-12-22T00:11:00-05:00");
+    const reading = JSON.parse(claudeText(now)) as {
+      observations: { observedAt: number; expiresAt: number }[];
+    };
+    [weekly, fable].forEach((time, i) => {
+      const observedAt = Date.parse(time);
+      Object.assign(reading.observations[i]!, { observedAt, expiresAt: observedAt + 90_000 });
+    });
+    renderPage(
+      <ConductorPage
+        loadClaude={async () => ({ status: "ok", text: JSON.stringify(reading) })}
+        now={() => now}
+      />
+    );
+    await screen.findByText(/Claude: last observed/);
+  }
+
+  async function inZone(run: () => Promise<void>) {
+    const zone = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      await run();
+    } finally {
+      process.env.TZ = zone ?? "Etc/UTC";
+    }
+  }
+
+  const region = (name: string) => screen.getByRole("region", { name, hidden: true });
+
+  test("every view gives the range and the planner ages each aged row", () =>
+    inZone(async () => {
+      await open("2026-12-21T22:05:00-05:00", "2026-12-22T00:07:00-05:00");
+      const summary = region("Subscription capacity");
+      expect(summary.querySelector("h2 + p")?.textContent).toMatch(range);
+      expect(within(summary).getByText("Measured 2h 6m ago")).toBeDefined();
+      expect(within(summary).getByText("Measured 4m ago")).toBeDefined();
+      expect(region("Renewal comparison").textContent).toMatch(range);
+      expect(screen.getByRole("status").textContent).toMatch(range);
+      const chart = region("Capacity after final review");
+      expect(chart.textContent).toContain("60% last seen · 2 h 6 min ago");
+      expect(chart.textContent).toContain("80% last seen · 4 min ago");
+      // The reset comparison needs one shared observation time, so it stays withheld.
+      expect(screen.getByText(/Reset comparison unavailable/)).toBeDefined();
+      expect(document.body.textContent).not.toContain("Based on your balance at");
+    }));
+
+  test("an aged balance beside a current one is the only one dated", () =>
+    inZone(async () => {
+      await open("2026-12-22T00:07:00-05:00", "2026-12-22T00:10:59-05:00");
+      const covers = /Last-seen balances are from 12:07\sAM, 4 min ago/;
+      const summary = region("Subscription capacity");
+      expect(summary.querySelector("h2 + p")?.textContent).toMatch(covers);
+      expect(summary.querySelector("h2 + p")?.textContent).toContain("limit had 60% left");
+      expect(summary.querySelector("h2")?.textContent).toContain("remains this week");
+      expect(region("Renewal comparison").textContent).toMatch(covers);
+      expect(screen.getByRole("status").textContent).toMatch(covers);
+      expect(document.body.textContent).not.toContain("Based on your balance at");
+      const chart = region("Capacity after final review");
+      expect(chart.textContent).toContain("60% last seen · 4 min ago");
+      expect(chart.textContent).toContain("80% available");
+      expect(chart.textContent).not.toContain("80% last seen");
+    }));
 });
