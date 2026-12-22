@@ -20,6 +20,7 @@ import {
   PostgresTlsConfigError,
   type PostgresTlsDeps,
 } from "../postgres-tls";
+import type postgres from "postgres";
 import net from "node:net";
 import { once } from "node:events";
 // The unix-socket test below binds a REAL listener, and a socket can only be
@@ -719,57 +720,70 @@ describe("resolveMigrationsFolder (mt#1767)", () => {
 // ---------------------------------------------------------------------------
 
 describe("PostgresPersistenceProvider.initialize() auto-migrate (mt#1767)", () => {
+  class ControlledProvider extends PostgresPersistenceProvider {
+    migrationCalls = 0;
+    migrate = (): Promise<void> => Promise.resolve();
+
+    constructor() {
+      super({
+        backend: "postgres",
+        postgres: { connectionString: TEST_CONNECTION_STRING, connectTimeout: 10, idleTimeout: 30 },
+      });
+    }
+
+    get initialized() {
+      return this.isInitialized;
+    }
+
+    protected override async runAutoMigrations(): Promise<void> {
+      this.migrationCalls++;
+      await this.migrate();
+    }
+  }
+
+  function injectedDeps() {
+    const { factory } = makeMockPostgresFactory();
+    return { postgresFactory: factory as unknown as typeof postgres };
+  }
+
   test("isInitialized is true after initialize() succeeds (deferred-flag invariant from R1 BLOCKING #1)", async () => {
-    // Inject postgresFactory + skip auto-migrate (default behavior with deps
-    // injected). Asserts the order-of-operations invariant: isInitialized
-    // becomes true only at the END of the initialize() flow, never partway.
-    const sqlFn: any = mock(() => Promise.resolve([{ "?column?": 1 }]));
-    sqlFn.options = { parsers: {}, serializers: {} };
-    sqlFn.query = mock(() => Promise.resolve([]));
-    sqlFn.end = mock(() => Promise.resolve());
-    const factory = mock(() => sqlFn);
-
-    const config: PersistenceConfig = {
-      backend: "postgres",
-      postgres: {
-        connectionString: "postgresql://test:test@localhost/test",
-        connectTimeout: 10,
-        idleTimeout: 30,
-      },
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<void>();
+    const provider = new ControlledProvider();
+    provider.migrate = () => {
+      started.resolve();
+      return pending.promise;
     };
-    const provider = new PostgresPersistenceProvider(config);
-    await provider.initialize({ postgresFactory: factory as any });
 
-    // shouldAutoMigrate returned false (postgresFactory injected) → migrations
-    // skipped → isInitialized still becomes true at the end.
-    expect((provider as unknown as { isInitialized: boolean }).isInitialized).toBe(true);
+    const initialization = provider.initialize({ ...injectedDeps(), _overrideAutoMigrate: true });
+    await Promise.race([started.promise, initialization]);
+    const duringMigration = provider.initialized;
+    pending.resolve();
+    await initialization;
+
+    expect(provider.migrationCalls).toBe(1);
+    expect(duringMigration).toBe(false);
+    expect(provider.initialized).toBe(true);
+  });
+
+  test("failed migration leaves the provider uninitialized", async () => {
+    const provider = new ControlledProvider();
+    provider.migrate = async () => {
+      throw new Error("controlled migration failure");
+    };
+
+    await expect(
+      provider.initialize({ ...injectedDeps(), _overrideAutoMigrate: true })
+    ).rejects.toThrow("controlled migration failure");
+    expect(provider.initialized).toBe(false);
   });
 
   test("auto-migrate is skipped when caller injects deps (test-seam suppression)", async () => {
-    // No env set, factory injected → shouldAutoMigrate returns false →
-    // runMigrations is NOT called. We verify the negative by asserting
-    // initialize succeeds without the migrations folder being touched.
-    const sqlFn: any = mock(() => Promise.resolve([{ "?column?": 1 }]));
-    sqlFn.options = { parsers: {}, serializers: {} };
-    sqlFn.query = mock(() => Promise.resolve([]));
-    sqlFn.end = mock(() => Promise.resolve());
-    const factory = mock(() => sqlFn);
+    const provider = new ControlledProvider();
+    await provider.initialize(injectedDeps());
 
-    const config: PersistenceConfig = {
-      backend: "postgres",
-      postgres: {
-        connectionString: "postgresql://test:test@localhost/test",
-        connectTimeout: 10,
-        idleTimeout: 30,
-      },
-    };
-    const provider = new PostgresPersistenceProvider(config);
-
-    // _overrideAutoMigrate omitted → deps-based suppression applies.
-    // initialize() must complete without invoking runMigrations (would crash
-    // against this stub factory's non-real DB).
-    await provider.initialize({ postgresFactory: factory as any });
-    expect((provider as unknown as { isInitialized: boolean }).isInitialized).toBe(true);
+    expect(provider.migrationCalls).toBe(0);
+    expect(provider.initialized).toBe(true);
   });
 });
 

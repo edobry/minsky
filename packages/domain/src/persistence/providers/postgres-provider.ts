@@ -818,7 +818,7 @@ export class PostgresPersistenceProvider
             "Only safe for a local/dev/throwaway DB you solely own; " +
             "prod is migrated out-of-band (`minsky persistence migrate --execute`)."
         );
-        await this.runMigrations(resolveMigrationsFolder());
+        await this.runAutoMigrations();
       } else if (deps?.sqlClient !== undefined || deps?.postgresFactory !== undefined) {
         log.debug("Skipping auto-migration: caller-injected deps (test seam)");
       } else {
@@ -858,6 +858,10 @@ export class PostgresPersistenceProvider
       );
       throw error;
     }
+  }
+
+  protected runAutoMigrations(): Promise<void> {
+    return this.runMigrations(resolveMigrationsFolder());
   }
 
   /**
