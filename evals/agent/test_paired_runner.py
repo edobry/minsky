@@ -363,12 +363,14 @@ class LeakSurface(unittest.TestCase):
                 return dict(blindId=handoff['blindId'], sealed={})
         surface = pr.Surface(G(), ['minsky', 'claude'])
         handoff = dict(blindId='a' * 32, task='F1')
-        surface(handoff, b'--- a/x\n+claude\n', retirement=dict(blindId='a' * 32),
-                grader_writable=['/runs/minsky-eval/g'], worker_writable=['/runs/minsky-eval/w'])
+        with self.assertRaises(ValueError):
+            surface(handoff, b'--- a/x\n+claude\n', retirement=dict(blindId='a' * 32),
+                    grader_writable=['/runs/minsky-eval/g'], worker_writable=['/runs/minsky-eval/w'])
+        self.assertEqual(calls, [])  # the grader never saw the leaking candidate
         self.assertEqual(surface.seen[0]['leaks'], ['candidate:claude'])
         surface(handoff, b'clean', retirement=dict(blindId='a' * 32), grader_writable=['/m'], worker_writable=['/n'])
         self.assertEqual(surface.seen[1]['leaks'], [])
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == '__main__':

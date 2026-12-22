@@ -142,9 +142,11 @@ def main(argv=None):
             prepared, exp, ev['controls'] = controls(image, spec, descriptor, desc_bytes, secret, out, task,
                                                      brp.VARIANT[task], meta['tree'])
             ev['baselineTree'], ev['stagedTree'] = prepared['tree'], staged
+            if prepared['tree'] != meta['tree']:  # the frozen pin is authoritative; never adopt the observed tree
+                raise RuntimeError('observed baseline tree differs from the frozen pin')
             if not (ev['controls'].get('expectationHold') or not ev['controls']['join']['ok']):
                 record = dict(frozen, workerImageDigest=image['id'], stagedTreeDigest=staged,
-                              baselineTreeOid=prepared['tree'], ready=True)
+                              baselineTreeOid=meta['tree'], ready=True)
                 ev['probes'] = probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args,
                                       case_manifest, meta['id'], record, out)
                 done = all(o.get('status') == 'completed' for o in ev['probes']['outcomes'].values()) and not ev[

@@ -170,6 +170,8 @@ class Surface:
                        if w.encode() in blob)
         self.seen.append(dict(handoffKeys=sorted(handoff), kwKeys=sorted(kw), candidateBytes=len(candidate),
                               leaks=leaks))
+        if leaks:  # fail closed BEFORE the grader sees any byte
+            raise ValueError('leaked metadata in grader input: ' + ', '.join(leaks))
         return self.grader.grade_candidate(handoff, candidate, **kw)
 
 
