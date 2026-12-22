@@ -310,3 +310,23 @@ describe("discoverSourceRoots (mt#5120)", () => {
     for (const root of roots) expect(root.endsWith("/")).toBe(true);
   });
 });
+
+describe("StalenessDetector restart wait (mt#5830)", () => {
+  it("says it waits for a request, and how long ago one had it look", () => {
+    const { detector } = detectorOver([], ["src/"]);
+    expect(detector.restartWait(1_000_000)).toEqual({
+      waitsFor: "request",
+      checkIntervalSeconds: 60,
+      secondsSinceCheck: null,
+    });
+
+    detector.getStaleWarning(1_000_000);
+    // Inside the debounce interval the request still counts as one that had it look.
+    detector.getStaleWarning(1_030_000);
+    expect(detector.restartWait(1_045_000)).toEqual({
+      waitsFor: "request",
+      checkIntervalSeconds: 60,
+      secondsSinceCheck: 15,
+    });
+  });
+});
