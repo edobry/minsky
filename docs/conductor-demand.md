@@ -345,3 +345,53 @@ ineligible); the attestation step is covered by automated tests only.
 ```
 bun test --preload ./tests/setup.ts packages/domain/src/capacity/worker-intervals.test.ts
 ```
+
+## Token use from local transcripts
+
+Reports how many tokens each main chat and each worker on this machine used, by model and over
+time. It needs no allowance readings, so it works while the usage checker is stopped. It reads
+transcripts, writes nothing and calls no provider.
+
+```
+bun --no-env-file scripts/report-transcript-usage.ts                      # last 7 days
+bun --no-env-file scripts/report-transcript-usage.ts --days 1 --summary   # totals only
+bun --no-env-file scripts/report-transcript-usage.ts --since 2026-12-21T23:57:00-05:00 --bucket 60
+```
+
+Code, under `packages/domain/src/capacity/`: `transcript-usage.ts` (pure: parse, count once,
+bucket, weigh), `transcript-usage-files.ts` (finds and streams the files) and
+`transcript-usage-prices.ts` (the price table, with its source and the date it was read).
+
+It reads every project folder under the Claude projects directory (`$CLAUDE_CONFIG_DIR/projects`
+when set, otherwise `~/.claude/projects`), including workers started by a workflow. Files last
+modified before the range are skipped. The output is one JSON document with totals first, and it
+holds no message text, prompt, worker description, path, project name or account data.
+
+### How messages are counted
+
+- A message is identified by its id and counted once across repeated lines and across files. A
+  resumed or copied chat repeats old messages; the main chat, then the older file, owns them.
+- Lines for one message can differ while the reply streams, so each token class takes its largest
+  value. Some lines report zeros at the top and the real counts under `iterations`; both are read.
+- A message belongs to the range and the time bucket of its earliest line.
+- A record's `start` and `lastActivity` cover its whole file; its tokens cover the range only.
+
+`looksFinished` is a guess: the harness marked the worker finished, or the last reply ended its
+turn and nothing followed. A file whose last line is cut off is never reported as finished.
+
+### The weighted total is an assumption
+
+Token classes and models are weighed by their published list prices, expressed in units of one
+Sonnet 5.6 input token. It is **not** a cost in allowance points. A model that the table does not
+list is left unweighted and named under `weighting.unlistedModels`.
+
+### Not handled
+
+- The one-hour and five-minute cache writes are priced separately in the weighted total but
+  reported as one `cacheWrite` count.
+- The US-only inference surcharge is ignored.
+- A damaged line that still starts and ends like a whole record, and carries no usage, is not
+  counted as unreadable.
+- An agent type is shown as the harness wrote it when it looks like a short identifier, so a custom
+  agent's own name appears in the output.
+- Codex transcripts are not read.
