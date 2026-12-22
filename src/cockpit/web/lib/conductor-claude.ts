@@ -1,11 +1,11 @@
 // Client for the private Conductor reading endpoints. The server projects
-// the reading to the fields `parseAssessment` whitelists; this only classifies
-// the HTTP outcome into a plain-language reason.
+// the reading to the fields parseAssessment accepts. Only a confirmed stop
+// warrants a notice. Enabled cannot establish that checks are succeeding.
 
 export type ReadingReason = "not-signed-in" | "no-reading" | "unavailable" | "denied" | "network";
 
 export type ReadingResult =
-  | { status: "ok"; text: string }
+  | { status: "ok"; text: string; checksStopped?: true }
   | { status: "unavailable"; reason: ReadingReason };
 
 export type ClaudeUnavailableReason = ReadingReason;
@@ -79,9 +79,12 @@ async function fetchReading(
     return { status: "unavailable", reason: "unavailable" };
   }
   if (typeof body === "object" && body !== null) {
-    const { status, reading, reason } = body as Record<string, unknown>;
+    const { status, reading, reason, automaticChecks } = body as Record<string, unknown>;
     if (res.ok && status === "ok" && reading !== undefined) {
-      return { status: "ok", text: JSON.stringify(reading) };
+      const text = JSON.stringify(reading);
+      return provider === "claude" && automaticChecks === "stopped"
+        ? { status: "ok", text, checksStopped: true }
+        : { status: "ok", text };
     }
     if (typeof reason === "string" && REASONS.has(reason)) {
       return { status: "unavailable", reason: reason as ReadingReason };

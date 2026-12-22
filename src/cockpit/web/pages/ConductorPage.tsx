@@ -51,12 +51,12 @@ const maxFileSize = 64 * 1024;
 function advice(issue: string | undefined, automatic: boolean) {
   if (issue === LAST_OBSERVED) {
     return automatic
-      ? "Comparisons resume with the next reading."
+      ? "Comparing these plans requires a newer reading."
       : "Imported readings don’t update on their own; import a newer one to compare.";
   }
   if (issue === OVERDUE) {
     return automatic
-      ? "No newer reading has arrived in over an hour; this page keeps checking."
+      ? "No newer reading has arrived in over an hour. This page checks for saved readings."
       : "Import a newer reading to compare.";
   }
   return "Open a fresh assessment for the chosen model.";
@@ -660,6 +660,7 @@ export function ConductorPage({
           item={item}
           nowMs={time}
           automatic={"revision" in item && item.revision === 0}
+          checksStopped={item === claude.snapshot && claude.checksStopped}
         />
       ))}
       {loading && !snapshots.length && (
@@ -724,16 +725,17 @@ function ageOf(elapsedMs: number) {
 
 // When each reading was taken and how long ago. Once any row is past its
 // planning lifetime the balances stay visible as observations and say so,
-// without alarm. Only a reading this page collected itself is described as
-// checked in the background; an imported one never renews on its own.
+// without alarm. The status of automatic collection is independent of age.
 function ReadingStamp({
   item,
   nowMs,
   automatic,
+  checksStopped,
 }: {
   item: Snapshot;
   nowMs: number;
   automatic: boolean;
+  checksStopped: boolean;
 }) {
   const times = item.rows.flatMap((row) => (row.observedAt == null ? [] : [row.observedAt]));
   const observed = times.length ? Math.max(...times) : (item.assessedAt ?? null);
@@ -748,7 +750,15 @@ function ReadingStamp({
         ? "time not reported"
         : `last observed ${stamp(observed)} · ${ageOf(nowMs - observed)}`}
       {!automatic && " · Imported"}
-      {aged && (
+      {checksStopped && (
+        <span className="block" role="status">
+          <strong className="font-medium text-warn-amber">
+            Automatic Claude checks have stopped.
+          </strong>{" "}
+          Reloading this page only reads saved limits.
+        </span>
+      )}
+      {aged && !checksStopped && (
         <>
           {". "}
           {overdue ? "No newer reading has arrived in over an hour. " : ""}
@@ -756,8 +766,8 @@ function ReadingStamp({
             ? "Codex records usage during activity on this Mac."
             : automatic
               ? incomplete
-                ? "These are the last observed values. Some of them can’t be compared yet. Claude limits are checked in the background while this page is open."
-                : "Claude limits are checked in the background. Automatic time-based comparisons resume with a current reading."
+                ? "Some limits can’t be compared yet. Saved readings are checked in the background."
+                : "Saved readings are checked in the background. Automatic time-based comparisons resume with a current reading."
               : "Imported readings don’t update on their own. Clear the import to return to automatic readings."}
         </>
       )}
