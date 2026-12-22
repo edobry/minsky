@@ -191,6 +191,19 @@ const claudeStateSource = ({ env, home, fs }: ClaudeStateOptions) => ({
   fs: fs ?? nodeLocalFs,
 });
 
+/** Runs one read and gives up at the deadline, even when the read itself never returns. */
+function withinDeadline<T>(
+  deadlineMs: number | undefined,
+  read: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const signal = AbortSignal.timeout(clampDeadline(deadlineMs));
+  const expired = new Promise<never>((_resolve, reject) => {
+    const giveUp = () => reject(new CapacitySourceError("unavailable"));
+    signal.addEventListener("abort", giveUp, { once: true });
+  });
+  return Promise.race([read(signal), expired]);
+}
+
 /**
  * The promotion notice Claude Code cached on this machine (mt#5799). Read apart from the
  * collection, so a failure here never reaches a capacity reading. Makes no request.
@@ -198,8 +211,8 @@ const claudeStateSource = ({ env, home, fs }: ClaudeStateOptions) => ({
 export function readClaudeNoticeLive(
   options: ClaudeStateOptions = {}
 ): Promise<PromotionNoticeSource | null> {
-  const signal = AbortSignal.timeout(clampDeadline(options.deadlineMs));
-  return createClaudeNoticeReader(claudeStateSource(options)).read(signal);
+  const reader = createClaudeNoticeReader(claudeStateSource(options));
+  return withinDeadline(options.deadlineMs, (signal) => reader.read(signal));
 }
 
 /**
@@ -209,8 +222,8 @@ export function readClaudeNoticeLive(
 export async function signedInClaudeBinding(
   options: ClaudeStateOptions = {}
 ): Promise<string | null> {
-  const signal = AbortSignal.timeout(clampDeadline(options.deadlineMs));
-  const { accountUuid } = await createClaudeConfigReader(claudeStateSource(options)).read(signal);
+  const reader = createClaudeConfigReader(claudeStateSource(options));
+  const { accountUuid } = await withinDeadline(options.deadlineMs, (signal) => reader.read(signal));
   return isIdentity(accountUuid) ? accountBindingFor("anthropic", accountUuid.toLowerCase()) : null;
 }
 

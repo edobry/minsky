@@ -414,6 +414,13 @@ describe("reading it from this machine", () => {
     await expect(readClaudeNoticeLive({ ...moved, fs: inHome })).rejects.toThrow("unavailable");
   });
 
+  test("a read that never returns is given up at the deadline", async () => {
+    const stuck: LocalFs = { readdir: async () => [], read: () => new Promise(() => {}) };
+    const options = { home: "/mock/home", env: {}, fs: stuck, deadlineMs: 100 };
+    await expect(readClaudeNoticeLive(options)).rejects.toMatchObject({ code: "unavailable" });
+    await expect(signedInClaudeBinding(options)).rejects.toMatchObject({ code: "unavailable" });
+  }, 2_000);
+
   test("the signed-in account's binding is the derived token, never the identifier", async () => {
     const bindingOf = (accountUuid: unknown) =>
       signedInClaudeBinding({

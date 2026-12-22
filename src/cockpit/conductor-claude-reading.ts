@@ -50,6 +50,12 @@
  * already makes plus `ops.json`, and bound to the signed-in account: another
  * account's ledger is `unknown`. No halt code, diagnosis, account or rearm
  * control leaves, and reading it starts no check.
+ *
+ * It may also carry `notice` (mt#5799): a usage boost that Claude Code announces in
+ * its local state file and the assessed account has not decided. Only its end and
+ * advertised factor leave, or, when no exact times were found, one line of its
+ * wording: plain text, at most 200 characters, and the only free text here.
+ * Looking for it makes no request, saves nothing and never changes the reading.
  */
 import type { IncomingHttpHeaders } from "http";
 import type { Application } from "express";
@@ -58,7 +64,18 @@ import {
   type ObservationSummary,
   type ProviderAssessment,
 } from "@minsky/domain/capacity/provider-assessment";
-import { collectCapacityLive, defaultCapacityStateDir } from "@minsky/domain/capacity/live";
+import {
+  collectCapacityLive,
+  defaultCapacityStateDir,
+  readClaudeNoticeLive,
+} from "@minsky/domain/capacity/live";
+import {
+  detectPromotionNotice,
+  type PromotionNotice,
+  type PromotionNoticeSource,
+} from "@minsky/domain/capacity/promotion-notice";
+import { createFilePromotionStore } from "@minsky/domain/capacity/promotion-store";
+import { foldPromotions, type PromotionEvent } from "@minsky/domain/capacity/promotions";
 import { createFileResetLedger } from "@minsky/domain/capacity/reset-ledger";
 import { readMarkerOutcome } from "../commands/ops/conductor-marker";
 import { readClaudeVersion, refreshPolicyOf } from "../adapters/shared/commands/capacity";
@@ -139,8 +156,21 @@ export interface ClaudeReading {
  */
 export type ConductorAutomaticChecks = "stopped" | "enabled" | "unknown";
 
+/**
+ * A Claude usage boost that Claude Code announces and this account has not decided:
+ * its end and advertised factor, or only the wording when no exact times were found.
+ */
+export type ConductorPromotionNotice =
+  | { kind: "dated"; endsAt: number; maxFactor: number }
+  | { kind: "wording"; text: string };
+
 export type ClaudeReadingResult =
-  | { status: "ok"; reading: ClaudeReading; automaticChecks: ConductorAutomaticChecks }
+  | {
+      status: "ok";
+      reading: ClaudeReading;
+      automaticChecks: ConductorAutomaticChecks;
+      notice?: ConductorPromotionNotice;
+    }
   | { status: "unavailable"; reason: ConductorUnavailableReason };
 
 const AUTOMATIC_CHECKS: ReadonlySet<string> = new Set(["stopped", "enabled", "unknown"]);
@@ -296,8 +326,71 @@ interface ResponseLike {
   json(body: unknown): unknown;
 }
 
+export interface PromotionNoticeDeps {
+  readonly read: () => Promise<PromotionNoticeSource | null>;
+  readonly history: (accountBinding: string) => Promise<readonly PromotionEvent[]>;
+  readonly now: () => number;
+}
+
+/**
+ * What Claude Code announces and this account has not decided. The history is read only when
+ * there is a notice; one that cannot be read raises no request, since the boost may already
+ * have been decided.
+ */
+export async function claudePromotionNotice(
+  accountBinding: string,
+  deps: PromotionNoticeDeps
+): Promise<PromotionNotice | null> {
+  const source = await deps.read();
+  if (source === null) return null;
+  const entries = await deps
+    .history(accountBinding)
+    .then(foldPromotions)
+    // intentional-swallow: store errors can carry paths; null means "cannot know"
+    .catch(() => null);
+  return detectPromotionNotice(source, entries, deps.now());
+}
+
+/** The reading waits no longer than this for the notice beside it. */
+const NOTICE_DEADLINE_MS = 1_000;
+
+const livePromotionNotice = (accountBinding: string): Promise<PromotionNotice | null> =>
+  claudePromotionNotice(accountBinding, {
+    read: () => readClaudeNoticeLive({ deadlineMs: NOTICE_DEADLINE_MS }),
+    history: (binding) => createFilePromotionStore(defaultCapacityStateDir()).events(binding),
+    now: () => Date.now(),
+  });
+
+function projectNotice(notice: PromotionNotice): ConductorPromotionNotice {
+  if (notice.kind === "wording") return { kind: "wording", text: notice.text };
+  const { terms, endsAt } = notice.record;
+  // The detector only ever builds usage boosts; anything else would have no factor to show.
+  if (terms.kind !== "usage-boost") throw new Error("not a usage boost");
+  return { kind: "dated", endsAt, maxFactor: terms.maxFactor };
+}
+
+/** Adds the notice to an `ok` result. Nothing that goes wrong here changes the reading. */
+async function withNotice(
+  result: ClaudeReadingResult,
+  assessment: ProviderAssessment,
+  promotionNotice: ConductorClaudeReadingDeps["promotionNotice"]
+): Promise<ClaudeReadingResult> {
+  if (result.status !== "ok" || assessment.kind !== "assessment") return result;
+  const accountBinding = assessment.resets?.accountBinding;
+  if (promotionNotice === undefined || accountBinding === undefined) return result;
+  try {
+    const notice = await promotionNotice(accountBinding);
+    return notice === null ? result : { ...result, notice: projectNotice(notice) };
+  } catch {
+    // intentional-swallow: file errors can carry paths, and no notice only means none was seen
+    return result;
+  }
+}
+
 export interface ConductorClaudeReadingDeps extends ConductorAccessContext {
   readonly assess: () => Promise<ProviderAssessment>;
+  /** What to raise for the assessed account. Absent = no notice is looked for. */
+  readonly promotionNotice?: (accountBinding: string) => Promise<PromotionNotice | null>;
 }
 
 const cachedClaudeVersion = createCachedVersionReader({
@@ -335,7 +428,12 @@ export function createConductorClaudeReadingHandler(deps: ConductorClaudeReading
       return;
     }
     try {
-      const result = projectClaudeReading(await deps.assess());
+      const assessment = await deps.assess();
+      const result = await withNotice(
+        projectClaudeReading(assessment),
+        assessment,
+        deps.promotionNotice
+      );
       res.status(result.status === "ok" ? 200 : 503);
       res.json(result);
     } catch (err) {
@@ -350,11 +448,13 @@ export function createConductorClaudeReadingHandler(deps: ConductorClaudeReading
 
 export function mountConductorClaudeReadingRoute(
   app: Pick<Application, "post">,
-  deps: Omit<ConductorClaudeReadingDeps, "assess"> &
+  deps: Omit<ConductorClaudeReadingDeps, "assess" | "promotionNotice"> &
     Partial<Pick<ConductorClaudeReadingDeps, "assess">>
 ): void {
   const handler = createConductorClaudeReadingHandler({
     ...deps,
+    // An injected assessment never mixes with this machine's own notice.
+    ...(deps.assess === undefined && { promotionNotice: livePromotionNotice }),
     assess: deps.assess ?? liveClaudeAssessment,
   });
   app.post(CONDUCTOR_CLAUDE_READING_PATH, (req, res) => {
