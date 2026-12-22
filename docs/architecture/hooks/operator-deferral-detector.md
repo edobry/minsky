@@ -709,3 +709,38 @@ produce an offer shape — so they are excluded rather than merely unmatched.
 chars. The sibling `ask-routing-deferral-detector`'s declared 600 is understated against a
 reachable two-class render of 1043 — an existing mismatch not handled yet, unrelated to this
 detector.
+
+## Unchecked "unknown" (`unchecked-unknown`)
+
+A seventh surface, matched in `.minsky/hooks/unchecked-unknown.ts`: text to the principal that
+calls a fact unknown, a guess or impossible to look up, where nothing that could have looked it up
+ran. The other surfaces look for work handed back. This one needs no handing back.
+
+**Log only.** It has its own gate, `UNCHECKED_UNKNOWN_INJECTION_ENABLED`, so it can be switched on
+without the others. The bar for switching it on: after a week of log, at least 15 of 20 random hits
+were right. A turn can be logged again at a later evaluation, so drop repeats by `line_uuid` before
+sampling.
+
+**What it records.** The matched phrase and the transcript line's `line_uuid`, with no surrounding
+prose. The evaluation stream still keeps its usual tail of the turn.
+
+**Which tool calls discharge a claim.** Those since the last message from someone else: the
+principal, another chat, or a coordinator. This differs from the turn the other surfaces read. A
+message from another chat does not split that turn, so a command run an hour earlier would count.
+A background-task notice and a subagent's hand-back do not end the stretch.
+
+| The text says            | Discharged by                                                                |
+| ------------------------ | ---------------------------------------------------------------------------- |
+| it cannot be looked up   | a web or documentation search, a browser read, `curl`/`wget`, a search agent |
+| it is unknown or a guess | any read: a file, a search, a command, an MCP read, a read of another chat   |
+
+**What does not count.** Text that says in the first person what was checked; an unknown that lies
+in the future; a question about the principal's own wishes; quoted or code spans; a conversation the
+principal never typed in.
+
+**Replay before it was built.** Over 14 days of local conversations (854 files, about 13,400
+messages in conversations with a typed message), 51 messages held such a phrase and 18 of them had
+nothing that could have looked it up. The earlier prose patterns matched the claim in none of the 18. Precision has not been measured.
+
+The reminder, not shown yet, asks for the check to be named and run, or for the reason it cannot
+run. It never asks for the uncertainty to be left out.
