@@ -63,10 +63,18 @@
  *     available via mt#3068's optional lever (demoting one of the five rules
  *     below `alwaysApply: true` entirely — a scope-of-guidance reduction,
  *     not a compression exercise).
+ *   - mt#5571 LOWERED `failChars` 145_000 -> 138_500 and RAISED `warnChars`
+ *     slightly, 135_000 -> 136_000. Moving reference detail out of the hook
+ *     catalog took the corpus from 143,828 to about 135,500 chars. The hard
+ *     limit follows it down, to about 3,000 chars above the new size, so the
+ *     room freed is not silently refilled. The warning moves up only because
+ *     the trimmed corpus still sits above 135_000, and a warning that fires
+ *     permanently gets ignored; 136_000 is just above the new size. Hitting
+ *     either means trim first, not raise.
  */
 import type { SizeBudget } from "./size-budget";
 
 export const DEFAULT_CLAUDE_MD_SIZE_BUDGET: SizeBudget = {
-  warnChars: 135_000,
-  failChars: 145_000,
+  warnChars: 136_000,
+  failChars: 138_500,
 };

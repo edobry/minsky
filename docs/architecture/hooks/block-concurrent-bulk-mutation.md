@@ -78,3 +78,12 @@ of misidentifying the running process's owner by reading a peer session's log **
 
 - `hook-files.mdc` — the gate index entry.
 - ADR-028 D1 — the dispatcher/registry design this registers under.
+
+## "Invoking" is literal
+
+The script must sit in COMMAND POSITION with the flag after it, and a newline separates segments.
+Earlier the two questions were asked independently of one SEGMENT, so a command that merely
+MENTIONED a script beside an unrelated `--execute` denied: a heredoc body documenting a test
+command, or a script path passed as `--spec-file`.
+
+It is the first execution-surface member of the duplication-gate family, every other one of which binds to a task-graph surface (mem#999).

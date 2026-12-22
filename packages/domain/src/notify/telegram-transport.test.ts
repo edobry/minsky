@@ -757,6 +757,21 @@ describe("fetchTelegramFile", () => {
     if (!result.ok) expect(result.detail).toContain("base64-encoded");
   });
 
+  test("accepts a file whose encoded payload is exactly the limit", async () => {
+    // Six raw bytes encode to exactly eight base64 characters.
+    const result = await fetchTelegramFile({
+      token: TOKEN,
+      ref: REF,
+      maxEncodedBytes: 8,
+      fetchFn: async (url) =>
+        String(url).includes("getFile")
+          ? jsonResponse({ ok: true, result: { file_path: "photos/exact.jpg" } })
+          : new Response(new Uint8Array([1, 2, 3, 4, 5, 6])),
+    });
+
+    expect(result).toEqual({ ok: true, base64: "AQIDBAUG", mediaType: "image/png" });
+  });
+
   test("the DEFAULT budget refuses a file whose encoded form would exceed 5 MB", async () => {
     // 4 MB raw encodes to ~5.33 MB — under a naive 5 MB raw cap, over the real
     // encoded ceiling. This is the case the previous implementation let through.
