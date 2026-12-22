@@ -9,6 +9,7 @@ import { Server as SdkServer } from "@modelcontextprotocol/server";
 import express from "express";
 import type { AddressInfo } from "net";
 import { log } from "@minsky/shared/logger";
+import { createTestServer } from "./test-support/create-test-server";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
 // Shared HTTP content-type constants used across integration tests
@@ -61,8 +62,7 @@ describe("MCP Server", () => {
   });
 
   test("should create MinskyMCPServer instance", async () => {
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       projectContext: { repositoryPath: "/mock/test-repo" },
@@ -76,8 +76,7 @@ describe("MCP Server", () => {
   });
 
   test("HTTP transport: createConfiguredServer returns distinct Server instances", async () => {
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "http",
@@ -108,8 +107,7 @@ describe("MCP Server", () => {
     // original bug lived ("Already connected to a transport" on second
     // new-session POST). Two concurrent initialize fetches must both return
     // 200 with distinct mcp-session-id headers.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "http",
@@ -182,8 +180,7 @@ describe("MCP Server", () => {
   });
 
   test("HTTP transport: close() cleans up all active sessions", async () => {
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "http",
@@ -220,8 +217,7 @@ describe("MCP Server", () => {
     // SESSION_IDLE_TIMEOUT_MS. Verifies idle entries are dropped and fresh
     // entries survive. Exercised directly rather than via the interval timer
     // so the test stays hermetic.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "http",
@@ -266,8 +262,7 @@ describe("MCP Server", () => {
     // old code would emit a confusing 400 protocol-violation error. With the guard in
     // place the handler must return 500 with code -32603 and a message that names
     // "express.json()" so the operator knows exactly what to fix.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "http",
@@ -313,8 +308,7 @@ describe("MCP Server", () => {
     // Regression guard for JSON-RPC batch initialize. An array body whose first
     // element is an initialize request must create a new session and return an
     // mcp-session-id header, then the session must serve subsequent tool calls.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "http",
@@ -396,8 +390,7 @@ describe("MCP Server", () => {
     // 404 and JSON-RPC error code -32001 ("Session not found"), matching the MCP
     // Streamable HTTP spec and the SDK's webStandardStreamableHttp behavior. This
     // gives compliant clients a retryable signal distinct from malformed-request errors.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "http",
@@ -444,8 +437,7 @@ describe("MCP Server", () => {
   test("HTTP transport GET: missing mcp-session-id header returns 404 plain text", async () => {
     // GET /mcp without an mcp-session-id header has no session to attach to;
     // the resource does not exist — the correct response is 404, not 405.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "http",
@@ -483,8 +475,7 @@ describe("MCP Server", () => {
     // GET /mcp with an unrecognised session ID must return 404 (not 405).
     // GET is a valid method when a session exists; the error is a missing
     // resource, not a disallowed method.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "http",
@@ -527,8 +518,7 @@ describe("MCP Server", () => {
     // (instance-field DI) and assert the success-path attributes.
     const emitSpy = mock(async () => {});
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -569,8 +559,7 @@ describe("MCP Server", () => {
     // one latency event with outcome=error and the error class captured.
     const emitSpy = mock(async () => {});
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -606,8 +595,7 @@ describe("MCP Server", () => {
     // pre-dispatch throw path (unknown tool) — reviewer finding on PR #2200.
     const emitSpy = mock(async () => {});
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -644,9 +632,9 @@ describe("MCP Server", () => {
     // internal _requestHandlers map (keyed by method name "tools/call"), bypassing the
     // MCP protocol layer.  This is the same code path as a real client tool call without
     // the overhead of a full network round-trip.
-    const { MinskyMCPServer } = await import("./server");
-
-    const server = new MinskyMCPServer({
+    const exitCalls: number[] = [];
+    const server = createTestServer({
+      exit: (code) => exitCalls.push(code),
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -673,12 +661,6 @@ describe("MCP Server", () => {
     };
     (server as unknown as { stalenessDetector: typeof fakeDetector }).stalenessDetector =
       fakeDetector;
-
-    // Intercept the exit indirection so we don't actually exit.
-    const exitCalls: number[] = [];
-    (server as unknown as { exit: (code: number) => void }).exit = (code: number) => {
-      exitCalls.push(code);
-    };
 
     // Intercept sendLoggingMessage on the SDK server instance.
     const loggingCalls: Array<{ level: string; logger?: string; data: unknown }> = [];
@@ -734,9 +716,9 @@ describe("MCP Server", () => {
     // Parallel to the success-path wiring test above. Verifies that the error branch
     // of the tools/call handler also checks for staleness — removing the
     // getStaleWarning() check from the catch block would make this test fail.
-    const { MinskyMCPServer } = await import("./server");
-
-    const server = new MinskyMCPServer({
+    const exitCalls: number[] = [];
+    const server = createTestServer({
+      exit: (code) => exitCalls.push(code),
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -765,12 +747,6 @@ describe("MCP Server", () => {
     };
     (server as unknown as { stalenessDetector: typeof fakeDetector }).stalenessDetector =
       fakeDetector;
-
-    // Intercept the exit indirection.
-    const exitCalls: number[] = [];
-    (server as unknown as { exit: (code: number) => void }).exit = (code: number) => {
-      exitCalls.push(code);
-    };
 
     // Intercept sendLoggingMessage on the SDK server instance.
     const loggingCalls: Array<{ level: string; logger?: string; data: unknown }> = [];
@@ -817,9 +793,9 @@ describe("MCP Server", () => {
     // (b) server.sendLoggingMessage is called once with level="alert" and
     //     logger="minsky-staleness",
     // (c) the exit indirection is invoked (not the real process.exit).
-    const { MinskyMCPServer } = await import("./server");
-
-    const server = new MinskyMCPServer({
+    const exitCalls: number[] = [];
+    const server = createTestServer({
+      exit: (code) => exitCalls.push(code),
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -848,12 +824,6 @@ describe("MCP Server", () => {
     };
     (server as unknown as { stalenessDetector: typeof fakeDetector }).stalenessDetector =
       fakeDetector;
-
-    // Intercept the exit indirection so we don't actually exit
-    const exitCalls: number[] = [];
-    (server as unknown as { exit: (code: number) => void }).exit = (code: number) => {
-      exitCalls.push(code);
-    };
 
     // Intercept sendLoggingMessage on the internal SDK server instance.
     // The private `server` field holds the SDK Server for stdio mode.
@@ -926,8 +896,9 @@ describe("MCP Server", () => {
     // must let the slow sibling's response come back (not orphan it) and only
     // then exit. Drives the REAL tools/call handler so in-flight accounting,
     // response delivery, and drain interact exactly as in production.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const exitCalls: number[] = [];
+    const server = createTestServer({
+      exit: (code) => exitCalls.push(code),
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -956,11 +927,6 @@ describe("MCP Server", () => {
     };
     (server as unknown as { stalenessDetector: typeof fakeDetector }).stalenessDetector =
       fakeDetector;
-
-    const exitCalls: number[] = [];
-    (server as unknown as { exit: (code: number) => void }).exit = (code: number) => {
-      exitCalls.push(code);
-    };
 
     const sdkServer = (server as unknown as { server: { sendLoggingMessage: unknown } }).server;
     sdkServer.sendLoggingMessage = mock(async () => {});
@@ -1005,8 +971,9 @@ describe("MCP Server", () => {
   test("staleness drain: hard cap force-exits when a request is wedged (mt#2701)", async () => {
     // A request that never completes must not keep a stale server alive forever;
     // the drain cap force-exits. Shrinks staleDrainCapMs so the test runs fast.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const exitCalls: number[] = [];
+    const server = createTestServer({
+      exit: (code) => exitCalls.push(code),
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1020,11 +987,6 @@ describe("MCP Server", () => {
     };
     (server as unknown as { stalenessDetector: typeof fakeDetector }).stalenessDetector =
       fakeDetector;
-
-    const exitCalls: number[] = [];
-    (server as unknown as { exit: (code: number) => void }).exit = (code: number) => {
-      exitCalls.push(code);
-    };
 
     const sdkServer = (server as unknown as { server: { sendLoggingMessage: unknown } }).server;
     sdkServer.sendLoggingMessage = mock(async () => {});
@@ -1053,6 +1015,27 @@ describe("MCP Server", () => {
     await server.close();
   });
 
+  test("without an `exit` option, an out-of-date server ends its own process (mt#5856)", async () => {
+    // Runs in a child process, because the default is the real process.exit. A child whose server
+    // does not end it gives up with exit code 7.
+    const child = Bun.spawn(
+      [
+        "bun",
+        "-e",
+        `const { MinskyMCPServer } = await import(${JSON.stringify(`${import.meta.dir}/server.ts`)});
+         const server = new MinskyMCPServer({ projectContext: { repositoryPath: "/mock/test-repo" } });
+         server.stalenessDetector = { getStaleWarning: () => "stale", isCurrentlyStale: () => true };
+         server.server.sendLoggingMessage = async () => {};
+         setTimeout(() => process.exit(7), 5_000);
+         server.triggerStaleSignal(server.server);`,
+      ],
+      { stdout: "ignore", stderr: "pipe" }
+    );
+    const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+
+    expect(exitCode, stderr).toBe(0);
+  });
+
   test("staleness drain: a NEW request arriving during the drain window is served normally, not rejected (mt#2830)", async () => {
     // Regression guard for mt#2830: before the fix, triggerStaleSignal set
     // `draining = true`, and the tools/call handler rejected ANY new call
@@ -1060,8 +1043,9 @@ describe("MCP Server", () => {
     // callers as MCP error -32603. This asserts a call issued AFTER
     // staleness has been detected (but before the process actually exits)
     // completes normally instead of throwing.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const exitCalls: number[] = [];
+    const server = createTestServer({
+      exit: (code) => exitCalls.push(code),
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1081,11 +1065,6 @@ describe("MCP Server", () => {
     };
     (server as unknown as { stalenessDetector: typeof fakeDetector }).stalenessDetector =
       fakeDetector;
-
-    const exitCalls: number[] = [];
-    (server as unknown as { exit: (code: number) => void }).exit = (code: number) => {
-      exitCalls.push(code);
-    };
 
     const sdkServer = (server as unknown as { server: { sendLoggingMessage: unknown } }).server;
     sdkServer.sendLoggingMessage = mock(async () => {});
@@ -1136,8 +1115,9 @@ describe("MCP Server", () => {
     // immediate, retriable rejection). `exitCommitted` closes this: once the
     // exit decision is taken, new admissions are rejected exactly like
     // `draining` for the remainder of the flush window.
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const exitCalls: number[] = [];
+    const server = createTestServer({
+      exit: (code) => exitCalls.push(code),
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1157,11 +1137,6 @@ describe("MCP Server", () => {
     };
     (server as unknown as { stalenessDetector: typeof fakeDetector }).stalenessDetector =
       fakeDetector;
-
-    const exitCalls: number[] = [];
-    (server as unknown as { exit: (code: number) => void }).exit = (code: number) => {
-      exitCalls.push(code);
-    };
 
     const sdkServer = (server as unknown as { server: { sendLoggingMessage: unknown } }).server;
     sdkServer.sendLoggingMessage = mock(async () => {});
@@ -1243,8 +1218,7 @@ describe("MCP Server", () => {
       delete process.env.MINSKY_MCP_MAX_SESSIONS;
     }
 
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "http",
@@ -1448,8 +1422,7 @@ describe("MCP Server", () => {
   });
 
   test("admission control: getSessionCount returns 0 for stdio transport", async () => {
-    const { MinskyMCPServer } = await import("./server");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1491,8 +1464,7 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
   }
 
   test("dotted tool name is dual-registered: both the dotted canonical AND the underscored alias resolve", async () => {
-    const { MinskyMCPServer: MMS } = await import("./server");
-    const server = new MMS({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1512,8 +1484,7 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
   });
 
   test("non-dotted tool name is registered exactly once (no spurious alias)", async () => {
-    const { MinskyMCPServer: MMS } = await import("./server");
-    const server = new MMS({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1556,8 +1527,7 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
   }
 
   test("regression: every name surfaced to tools/list matches Claude Desktop's validator regex (Claude client)", async () => {
-    const { MinskyMCPServer: MMS } = await import("./server");
-    const server = new MMS({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1608,8 +1578,7 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
     // receives validator-clean names. Use case: Anthropic's tools-list cache
     // is keyed by MCP-server name and persists snapshots; ensuring EVERY
     // snapshot is underscored prevents the cached-dotted-name failure mode.
-    const { MinskyMCPServer: MMS } = await import("./server");
-    const server = new MMS({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1642,8 +1611,7 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
   test("mt#1785: MINSKY_MCP_TOOL_NAMES=auto restores feature-detect (non-Claude → dotted)", async () => {
     // The mt#1779 behavior is preserved as an opt-in mode. Non-Claude clients
     // see canonical dotted; Claude clients see underscored.
-    const { MinskyMCPServer: MMS } = await import("./server");
-    const server = new MMS({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1677,8 +1645,7 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
   });
 
   test("env override MINSKY_MCP_TOOL_NAMES=underscore forces aliases for all clients", async () => {
-    const { MinskyMCPServer: MMS } = await import("./server");
-    const server = new MMS({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1704,8 +1671,7 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
   });
 
   test("env override MINSKY_MCP_TOOL_NAMES=dotted forces canonical for all clients (incl. Claude)", async () => {
-    const { MinskyMCPServer: MMS } = await import("./server");
-    const server = new MMS({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1737,9 +1703,8 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
     // exact failure mode mt#1785 set out to prevent. Validate the safe-default
     // for both Claude and non-Claude clients, and reset the one-time warning
     // latch between cases so each test can be observed independently.
-    const { MinskyMCPServer: MMS } = await import("./server");
     const { __resetUnknownModeWarningForTests } = await import("./tool-name");
-    const server = new MMS({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1775,8 +1740,7 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
   });
 
   test("PR #1071 R1 BLOCKING #1: canonical-key collision refuses to overwrite (symmetric with alias collision)", async () => {
-    const { MinskyMCPServer: MMS } = await import("./server");
-    const server = new MMS({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1803,8 +1767,7 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
   });
 
   test("PR #1071 R1 BLOCKING #1: alias-key collision refuses to overwrite", async () => {
-    const { MinskyMCPServer: MMS } = await import("./server");
-    const server = new MMS({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1828,8 +1791,7 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
   });
 
   test("idempotent re-add of same ToolDefinition is a no-op", async () => {
-    const { MinskyMCPServer: MMS } = await import("./server");
-    const server = new MMS({
+    const server = createTestServer({
       name: "Test Server",
       version: "1.0.0",
       transportType: "stdio",
@@ -1857,10 +1819,9 @@ describe("MinskyMCPServer.addTool — Claude Desktop alias dual-registration (mt
 
 describe("MinskyMCPServer instructions option — mt#1625 spike", () => {
   test("instructions option appends bundle to stdio Server's instructions field at construction time", async () => {
-    const { MinskyMCPServer } = await import("./server");
     const bundle =
       '<memory-bundle count="1" source="minsky-db">\n[feedback/user] Test\n  A test\n  Content\n---\n</memory-bundle>';
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       transportType: "stdio",
       projectContext: { repositoryPath: "/mock/test-repo" },
       instructions: bundle,
@@ -1880,9 +1841,8 @@ describe("MinskyMCPServer instructions option — mt#1625 spike", () => {
   });
 
   test("HTTP per-session createConfiguredServer picks up the instructions bundle", async () => {
-    const { MinskyMCPServer } = await import("./server");
     const bundle = '<memory-bundle count="1" source="minsky-db">\nTest bundle</memory-bundle>';
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       transportType: "http",
       projectContext: { repositoryPath: "/mock/test-repo" },
       httpConfig: { port: 0, host: "127.0.0.1" },
@@ -1905,9 +1865,8 @@ describe("MinskyMCPServer instructions option — mt#1625 spike", () => {
 
 describe("MinskyMCPServer init setters — mt#1962 symmetric mutual-exclusivity (PR #1188 R1 B1)", () => {
   test("setInitPromise clears any previously-set initController", async () => {
-    const { MinskyMCPServer } = await import("./server");
     const { RetryingInitController } = await import("./init-retry");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       transportType: "stdio",
       projectContext: { repositoryPath: "/mock/test-repo" },
     });
@@ -1932,9 +1891,8 @@ describe("MinskyMCPServer init setters — mt#1962 symmetric mutual-exclusivity 
   });
 
   test("setInitController clears any previously-set initPromise", async () => {
-    const { MinskyMCPServer } = await import("./server");
     const { RetryingInitController } = await import("./init-retry");
-    const server = new MinskyMCPServer({
+    const server = createTestServer({
       transportType: "stdio",
       projectContext: { repositoryPath: "/mock/test-repo" },
     });

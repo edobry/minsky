@@ -42,11 +42,8 @@ randomize = false
 # (happy-dom) via tests/dom-setup.ts. They are excluded here and run via
 # the dedicated `bun run test:components` script (mt#2152).
 #
-# NOTE (mt#2665): pathIgnorePatterns was tried as the exclusion mechanism for
-# src/mcp/** (see below) but does NOT reliably prune a subdirectory when a
-# CLI arg explicitly targets its parent (e.g. `bun test ./src` still recurses
-# into src/mcp even with "src/mcp/**" listed here) -- confirmed empirically,
-# several pattern variants tried. The src/mcp exclusion is instead done via
-# explicit file enumeration in scripts/run-tests-main.ts (used by the "test"
-# script below), which is unaffected by this limitation.
+# src/mcp/** is not listed, although scripts/run-tests-main.ts leaves it out: it
+# has its own runner, scripts/run-tests-mcp-isolated.ts. Bun 1.5.0 skips an
+# ignored file even when the command line names it, so with src/mcp/** here that
+# runner and `bun test ./src/mcp/server.test.ts` would find no tests.
 pathIgnorePatterns = ["services/**", "src/cockpit/web/**"]

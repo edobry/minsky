@@ -13,6 +13,7 @@ import { describe, test, expect, mock } from "bun:test";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 import type { PresenceClaimRepository } from "@minsky/domain/presence/index";
+import { createTestServer } from "./test-support/create-test-server";
 
 const TASK = "mt#5326";
 const FILER = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-0000000000a1";
@@ -54,8 +55,7 @@ async function connectedServer() {
     deleteByIds: mock(async () => 0),
   };
 
-  const { MinskyMCPServer } = await import("./server");
-  const server = new MinskyMCPServer({
+  const server = createTestServer({
     name: "Test Server",
     version: "1.0.0",
     transportType: "stdio",

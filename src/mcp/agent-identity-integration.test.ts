@@ -10,10 +10,11 @@
  * 5. Task-ID-based session lookup path calls updateSession on the matched record
  */
 import { describe, test, expect, mock } from "bun:test";
-import { MinskyMCPServer } from "./server";
+import type { MinskyMCPServer } from "./server";
 import { AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer2";
 import type { AppContainerInterface, ServiceKey } from "@minsky/domain/composition/types";
 import type { SessionProviderInterface, SessionRecord } from "@minsky/domain/session/types";
+import { createTestServer } from "./test-support/create-test-server";
 
 // Used in tests where writeAgentIdToSession is expected to short-circuit
 // before the agentId value is observed (no container, no session match).
@@ -78,7 +79,7 @@ function makeContainer(provider: SessionProviderInterface | null): AppContainerI
 
 /** Construct a server instance with no real project context needed. */
 function makeServer(): MinskyMCPServer {
-  return new MinskyMCPServer({
+  return createTestServer({
     name: "test-server",
     version: "0.0.1",
     projectContext: { repositoryPath: "/fake/repo" },
