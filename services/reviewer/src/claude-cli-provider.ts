@@ -11,11 +11,13 @@
  * settings sources and no MCP servers, and receives an allowlisted environment. No file
  * tools: the reviewer sees the prompt and nothing else.
  */
-import { providerDeadline } from "./review-drain";
+import { log } from "./logger";
+import { providerDeadline, providerReview } from "./review-drain";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
   CONCLUDE_REVIEW_GUARD_CORRECTIVE_MESSAGE,
   evaluateConcludeReviewCall,
@@ -196,6 +198,17 @@ export function guardProviderChild(child: {
   child.exited.then(detach, detach);
 }
 
+/**
+ * Delays between the re-checks of a group that answered EPERM. Under a load of 12 CLIs
+ * with 6 helpers each on macOS, such a group was gone within 2ms (21 cases, 2026-12-22).
+ */
+const GROUP_RECHECK_DELAYS_MS = [10, 100, 1000];
+
+/**
+ * Returns the stop function for one CLI and its helpers. It never throws: it runs from
+ * event listeners and unawaited promises, where a throw would end the whole server and
+ * every review in it. What it cannot handle goes to `report`.
+ */
 export function providerTreeStopper(
   child: {
     pid: number;
@@ -204,31 +217,67 @@ export function providerTreeStopper(
     kill(signal: "SIGKILL"): void;
   },
   ownGroup: boolean,
-  signalGroup: (pid: number, signal: "SIGKILL") => void
-) {
+  signalGroup: (pid: number, signal: "SIGKILL") => void,
+  report: (err: unknown) => void,
+  schedule: (run: () => void, ms: number) => void = setTimeout
+): () => void {
   // The deadline, request abort and exit callback share one group. After
   // successful delivery the numeric group ID can disappear or be reused.
   let groupSignaled = false;
+  let rechecking = false;
+  const running = () => child.exitCode === null && child.signalCode === null;
+  const codeOf = (err: unknown) => (err as { code?: string }).code;
+
+  // macOS answers EPERM, not ESRCH, while the last members of a group are dying.
+  // Ask again: a group that still cannot be signalled has survived.
+  const recheck = ([delay, ...later]: number[], failure: unknown): void => {
+    if (delay === undefined) {
+      rechecking = false;
+      report(failure);
+      return;
+    }
+    rechecking = true;
+    schedule(() => {
+      try {
+        signalGroup(-child.pid, "SIGKILL");
+        groupSignaled = true;
+      } catch (err) {
+        if (codeOf(err) === "ESRCH") groupSignaled = true;
+        else recheck(codeOf(err) === "EPERM" ? later : [], err);
+      }
+    }, delay);
+  };
+
   return () => {
-    if (groupSignaled) return;
+    if (groupSignaled || rechecking) return;
     if (ownGroup && child.pid > 1) {
       try {
         signalGroup(-child.pid, "SIGKILL");
         groupSignaled = true;
         return;
       } catch (err) {
-        // A CLI racing its own exit can already have released the group.
-        if ((err as { code?: string }).code !== "ESRCH") throw err;
+        if (codeOf(err) === "EPERM" && !running()) {
+          recheck(GROUP_RECHECK_DELAYS_MS, err);
+          return;
+        }
+        // ESRCH: a CLI racing its own exit can already have released the group.
+        if (codeOf(err) !== "ESRCH") report(err);
       }
     }
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    try {
+      if (running()) child.kill("SIGKILL");
+    } catch (err) {
+      report(err);
+    }
   };
 }
 
 export function spawnProviderChild(
   bin: string,
   request: ClaudeRunRequest,
-  signalGroup: (pid: number, signal: "SIGKILL") => void = process.kill.bind(process)
+  signalGroup: (pid: number, signal: "SIGKILL") => void = process.kill.bind(process),
+  logError: (message: string, context: Record<string, unknown>) => void = (message, context) =>
+    log.error(message, context)
 ) {
   request.signal?.throwIfAborted();
   providerDeadline()?.throwIfAborted();
@@ -243,8 +292,18 @@ export function spawnProviderChild(
     stdout: "pipe",
     stderr: "pipe",
   } as const;
+  // Read now: the callbacks that report can run outside the review's async context.
+  const review = providerReview.getStore();
   const child = Bun.spawn([bin, ...request.argv], options);
-  const stopTree = providerTreeStopper(child, ownGroup, signalGroup);
+  const stopTree = providerTreeStopper(child, ownGroup, signalGroup, (err) => {
+    logError("reviewer.claude_group_cleanup_failed", {
+      event: "reviewer.claude_group_cleanup_failed",
+      review,
+      pid: child.pid,
+      code: (err as { code?: string }).code,
+      error: getLoggableErrorSummary(err),
+    });
+  });
   // The model timeout can precede the service deadline. Signalling only
   // the CLI there would strand its helper outside the supervisor group.
   request.signal?.addEventListener("abort", stopTree, { once: true });

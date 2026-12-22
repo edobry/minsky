@@ -189,7 +189,7 @@ The `title` parameter you pass to `session_pr_create` is **description-only**. T
 
 - **Conventional prefix** (`feat:`, `fix:` etc.): the helper throws `ValidationError` with message `Title should be description only — the prefix \`${autoPrefix}\` will be added automatically. Pass title without that prefix.` So this surfaces as a tool error, not silent drift.
 - **Task-ID prefix when you pass `task:` and the prefix matches** (e.g., `title: "mt#123: foo"` + `task: "mt#123"`): the prefix is silently stripped before composition. Final title becomes `feat(mt#123): foo`.
-- **Task-ID prefix that does not match the task** (e.g., `title: "md#409: foo"` + `task: "mt#123"`): the mismatch is not reported. The PR gets the title `feat: md#409: foo` without your task. Leave the prefix out.
+- **Task-ID prefix that does not match the task** (e.g., `title: "md#409: foo"` + `task: "mt#123"`): the command fails with `Title task-ID prefix … does not match supplied taskId` and no PR is created. Remove the prefix.
 - **Without `task:`**: the task comes from the session, so the two rules above still apply. `task:` is needed only outside a session.
 
 (`session_pr_create` accepts `task:` in its parameters and passes it through to the composer as `taskId:`. They're the same thing under different names.)

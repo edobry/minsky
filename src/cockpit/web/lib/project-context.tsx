@@ -28,7 +28,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 export interface ProjectSummary {
   id: string;
@@ -71,6 +71,28 @@ export function loadPersistedSlug(): string | null {
     return null;
   }
 }
+
+/**
+ * Store the selection. Failures are non-fatal (selection becomes
+ * session-ephemeral, matching lib/tabs.tsx's degradation posture).
+ */
+function persistSlug(slug: string | null): void {
+  try {
+    if (slug) {
+      localStorage.setItem(STORAGE_KEY, slug);
+    } else {
+      localStorage.removeItem(STORAGE_KEY);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Query keys of lists that follow the selection through `apiFetch` but do not
+ * name it in their key, so their cache does not change when the selection does.
+ */
+const QUERY_KEYS_WITHOUT_PROJECT = [["work-packages"]];
 
 /**
  * Pure derivation of the fetch-ready query-param object from a selected
@@ -172,27 +194,34 @@ const ProjectContext = createContext<ProjectContextValue | null>(null);
 export function ProjectProvider({ children }: { children: ReactNode }) {
   const [selectedSlug, setSelectedSlugState] = useState<string | null>(loadPersistedSlug);
 
+  const queryClient = useQueryClient();
+
   const { data: projects, isLoading } = useQuery<ProjectSummary[], Error>({
     queryKey: ["projects"],
     queryFn: fetchProjects,
     staleTime: 5 * 60_000,
   });
 
-  // Persist on every change; storage failures are non-fatal (selection
-  // becomes session-ephemeral, matching lib/tabs.tsx's degradation posture).
-  useEffect(() => {
-    try {
-      if (selectedSlug) {
-        localStorage.setItem(STORAGE_KEY, selectedSlug);
-      } else {
-        localStorage.removeItem(STORAGE_KEY);
-      }
-    } catch {
-      /* ignore */
-    }
-  }, [selectedSlug]);
-
   const projectList = useMemo(() => projects ?? [], [projects]);
+
+  // Every change of selection goes through here. Storage is written before the
+  // state changes, not in an effect: `apiFetch` reads the selection from
+  // storage, and lists start their queries in their own effects, which React
+  // runs before this provider's (mt#5921).
+  const setSelectedSlug = useCallback(
+    (slug: string | null) => {
+      persistSlug(slug);
+      setSelectedSlugState(slug);
+      // These cached rows would otherwise stay on screen under "All projects".
+      // After persistSlug, so that the refetch this starts names no project.
+      if (slug === null) {
+        for (const queryKey of QUERY_KEYS_WITHOUT_PROJECT) {
+          void queryClient.resetQueries({ queryKey });
+        }
+      }
+    },
+    [queryClient]
+  );
 
   // If the persisted slug no longer names a known project (e.g. it was
   // deleted, or this is a fresh workspace whose localStorage carries a
@@ -203,13 +232,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     if (isLoading || !selectedSlug) return;
     if (projectList.length === 0) return;
     if (!isKnownSlug(projectList, selectedSlug)) {
-      setSelectedSlugState(null);
+      setSelectedSlug(null);
     }
-  }, [isLoading, projectList, selectedSlug]);
-
-  const setSelectedSlug = useCallback((slug: string | null) => {
-    setSelectedSlugState(slug);
-  }, []);
+  }, [isLoading, projectList, selectedSlug, setSelectedSlug]);
 
   const queryParam = useMemo(() => deriveQueryParam(selectedSlug), [selectedSlug]);
 

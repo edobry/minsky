@@ -52,6 +52,17 @@ const realReview: ReviewListEntry = {
   commitId: HEAD,
 };
 
+/**
+ * Passes every filter but the head's time. The wait reads that time only when
+ * some listed review could match (mt#4021), so a test that depends on the read
+ * happening on a given poll lists this one.
+ */
+const olderThanAnyPush: ReviewListEntry = {
+  ...reanchoredReview,
+  reviewId: 1,
+  submittedAt: "2026-12-18T00:00:00Z",
+};
+
 const SINCE = 0;
 
 interface ScriptOptions {
@@ -225,7 +236,7 @@ describe("sessionPrWaitForReview — a review that predates its head (mt#5447)",
     };
     let call = 0;
     const { deps, headSinceCalls } = makeDeps({
-      reviewsScript: [[], [approvalWrittenOnB]],
+      reviewsScript: [[olderThanAnyPush], [approvalWrittenOnB]],
       headSince: async () => ({
         at: call++ === 0 ? FIRST_PUSH_OF_A : RESET_TO_A,
         source: "push",
@@ -356,14 +367,17 @@ describe("sessionPrWaitForReview — a review that predates its head (mt#5447)",
  * `A` and `B` have the same diff, so the forge lists every review under
  * whatever the ref currently points at, as GitHub does.
  */
-function makeForge(beforeCall: Record<number, (forge: Forge) => void>): {
+function makeForge(
+  beforeCall: Record<number, (forge: Forge) => void>,
+  initialReviews: ReviewListEntry[] = []
+): {
   deps: SessionPrWaitForReviewDependencies;
   forge: Forge;
 } {
   const forge: Forge = {
     head: SHA_A,
     pushes: [{ sha: SHA_A, at: "2026-12-19T01:00:00Z" }],
-    reviews: [],
+    reviews: [...initialReviews],
     calls: 0,
   };
   let clock = 1_000_000;
@@ -461,7 +475,8 @@ describe("sessionPrWaitForReview — the head leaves and returns during one read
     test(`a round trip before read ${gap} of the final check does not admit it either`, async () => {
       // timeoutSeconds: 1 leaves room for one poll (reads 1-3); the final
       // check is reads 4-6.
-      const { deps, forge } = makeForge({ [3 + gap]: leaveApproveAndReturn });
+      // The seeded review makes both sequences read the head's time (mt#4021).
+      const { deps, forge } = makeForge({ [3 + gap]: leaveApproveAndReturn }, [olderThanAnyPush]);
 
       const result = await sessionPrWaitForReview(
         { sessionId: "s", intervalSeconds: 5, timeoutSeconds: 1 },

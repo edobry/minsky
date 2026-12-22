@@ -18,7 +18,6 @@ import {
   LOCAL_DEFAULT_ENABLED_PREFIXES,
   OPS_TICK_TIMEOUT_MS,
   parsePersistedState,
-  resolveLoopMode,
   resolveLoopSettings,
   withoutInterruptedStart,
   classifyRecordedStart,
@@ -38,6 +37,7 @@ const START_MS = Date.parse("2026-12-19T12:00:00.000Z");
 const LIFECYCLE = "package-lifecycle";
 const ADOPTION = "adoption-sweeper";
 const REMAINDER = "remainder-expiry";
+const BY_DEFAULT = "built-in default";
 const LIFECYCLE_PREFIX = "PACKAGE_LIFECYCLE";
 const OWN_PID = 4242;
 const DEAD_PID = 1717;
@@ -123,14 +123,27 @@ function harness(
 }
 
 describe("resolveLoopSettings", () => {
-  const lifecycle = { envPrefix: LIFECYCLE_PREFIX, defaultIntervalMs: FIFTEEN_MINUTES_MS };
-  const remainder = { envPrefix: "REMAINDER_EXPIRY", defaultIntervalMs: ONE_DAY_MS };
+  const lifecycle = {
+    name: LIFECYCLE,
+    envPrefix: LIFECYCLE_PREFIX,
+    executeFlag: "PACKAGE_LIFECYCLE_EXECUTE",
+    defaultIntervalMs: FIFTEEN_MINUTES_MS,
+  };
+  const remainder = {
+    name: REMAINDER,
+    envPrefix: "REMAINDER_EXPIRY",
+    executeFlag: "REMAINDER_EXPIRY_EXECUTE",
+    defaultIntervalMs: ONE_DAY_MS,
+  };
 
-  test("with no variable set, only the locally declared loops are on", () => {
+  test("with no variable set, only the locally declared loops are on, in dry-run", () => {
     expect(LOCAL_DEFAULT_ENABLED_PREFIXES).toEqual(["ADOPTION_SWEEPER", LIFECYCLE_PREFIX]);
     expect(resolveLoopSettings(lifecycle, {})).toEqual({
       enabled: true,
       intervalMs: FIFTEEN_MINUTES_MS,
+      mode: "dry-run",
+      source: "default",
+      sourceDetail: BY_DEFAULT,
     });
     expect(resolveLoopSettings(remainder, {}).enabled).toBe(false);
   });
@@ -142,6 +155,22 @@ describe("resolveLoopSettings", () => {
     expect(resolveLoopSettings(remainder, { REMAINDER_EXPIRY_ENABLED: "true" }).enabled).toBe(true);
   });
 
+  test("a loop is live only when its own execute flag is exactly true or 1", () => {
+    const mode = (env: Record<string, string>) => resolveLoopSettings(lifecycle, env).mode;
+    expect(mode({ PACKAGE_LIFECYCLE_EXECUTE: "true" })).toBe("live");
+    expect(mode({ PACKAGE_LIFECYCLE_EXECUTE: "1" })).toBe("live");
+    for (const ignored of ["TRUE", "yes", "0", "false", ""]) {
+      expect(mode({ PACKAGE_LIFECYCLE_EXECUTE: ignored })).toBe("dry-run");
+    }
+    expect(mode({ REMAINDER_EXPIRY_EXECUTE: "true" })).toBe("dry-run");
+  });
+
+  test("a loop with no execute flag writes whenever it runs", () => {
+    const writer = { name: "writer", envPrefix: "WRITER", defaultIntervalMs: ONE_DAY_MS };
+    expect(resolveLoopSettings(writer, { WRITER_ENABLED: "true" }).mode).toBe("live");
+    expect(resolveLoopSettings(writer, {}).mode).toBe("off");
+  });
+
   test("the interval variable overrides the default, and a malformed one throws", () => {
     expect(
       resolveLoopSettings(lifecycle, { PACKAGE_LIFECYCLE_INTERVAL_MS: "60000" }).intervalMs
@@ -149,29 +178,6 @@ describe("resolveLoopSettings", () => {
     expect(() => resolveLoopSettings(lifecycle, { PACKAGE_LIFECYCLE_INTERVAL_MS: "soon" })).toThrow(
       "PACKAGE_LIFECYCLE_INTERVAL_MS must be a positive integer"
     );
-  });
-});
-
-describe("resolveLoopMode", () => {
-  const lifecycle = { executeFlag: "PACKAGE_LIFECYCLE_EXECUTE" };
-
-  test("a loop with an execute flag is dry-run until the flag is exactly true or 1", () => {
-    expect(resolveLoopMode(lifecycle, {})).toBe("dry-run");
-    expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: "true" })).toBe("execute");
-    expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: "1" })).toBe("execute");
-    // The ticks read the flag strictly; a value they would ignore is still dry-run.
-    for (const ignored of ["TRUE", "yes", "0", "false", ""]) {
-      expect(resolveLoopMode(lifecycle, { PACKAGE_LIFECYCLE_EXECUTE: ignored })).toBe("dry-run");
-    }
-  });
-
-  test("another loop's flag does not change this loop's mode", () => {
-    expect(resolveLoopMode(lifecycle, { REMAINDER_EXPIRY_EXECUTE: "true" })).toBe("dry-run");
-  });
-
-  test("a loop with no dry-run mode is always execute", () => {
-    expect(resolveLoopMode({ executeFlag: null }, {})).toBe("execute");
-    expect(resolveLoopMode({}, {})).toBe("execute");
   });
 });
 
@@ -321,8 +327,8 @@ describe("createOpsLoopHost", () => {
 
     expect(host.health().map((loop) => [loop.name, loop.mode])).toEqual([
       [ADOPTION, "dry-run"],
-      [REMAINDER, "dry-run"],
-      [LIFECYCLE, "execute"],
+      [REMAINDER, "off"],
+      [LIFECYCLE, "live"],
     ]);
   });
 
@@ -340,6 +346,8 @@ describe("createOpsLoopHost", () => {
         name: ADOPTION,
         enabled: true,
         mode: "dry-run",
+        source: "default",
+        sourceDetail: BY_DEFAULT,
         scheduled: true,
         isRunning: false,
         intervalMs: ONE_DAY_MS,
@@ -352,7 +360,9 @@ describe("createOpsLoopHost", () => {
       {
         name: REMAINDER,
         enabled: false,
-        mode: "dry-run",
+        mode: "off",
+        source: "default",
+        sourceDetail: BY_DEFAULT,
         scheduled: false,
         isRunning: false,
         intervalMs: ONE_DAY_MS,
@@ -366,6 +376,8 @@ describe("createOpsLoopHost", () => {
         name: LIFECYCLE,
         enabled: true,
         mode: "dry-run",
+        source: "default",
+        sourceDetail: BY_DEFAULT,
         scheduled: true,
         isRunning: false,
         intervalMs: FIFTEEN_MINUTES_MS,

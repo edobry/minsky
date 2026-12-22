@@ -4,9 +4,11 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+  MAX_RANGE_ROWS,
   MAX_RECENT_ROWS,
   RECENT_WINDOW_MS,
   readRecentReadings,
+  readWeeklyReadings,
   type RecentSql,
 } from "./recent-history";
 
@@ -93,5 +95,42 @@ describe("readRecentReadings", () => {
   test("no identifier of the account is part of the returned rows", async () => {
     const result = await readRecentReadings(fakeSql([row()]).sql, "anthropic", NATIVE, NOW);
     expect(JSON.stringify(result)).not.toContain(NATIVE);
+  });
+});
+
+describe("readWeeklyReadings", () => {
+  const RANGE = { sinceMs: NOW - 3 * 86_400_000, untilMs: NOW - 86_400_000 };
+  const weekly = (overrides: Record<string, unknown> = {}) =>
+    row({ durationMinutes: 10_080, observedAt: RANGE.sinceMs, ...overrides });
+
+  test("asks once for one account's weekly readings in the range, end excluded", async () => {
+    const { sql, calls } = fakeSql([weekly(), weekly({ scope: "model:fable" })]);
+    const result = await readWeeklyReadings(sql, "anthropic", NATIVE, RANGE);
+    expect(result).toHaveLength(2);
+    expect(calls).toHaveLength(1);
+    const { text, values } = calls[0] as (typeof calls)[number];
+    expect(text).toContain("native_id = ?");
+    expect(text).toContain("h.observed_at_ms >= ? and h.observed_at_ms < ?");
+    expect(values).toEqual([
+      "anthropic",
+      NATIVE,
+      10_080,
+      RANGE.sinceMs,
+      RANGE.untilMs,
+      MAX_RANGE_ROWS + 1,
+    ]);
+    expect(JSON.stringify(result)).not.toContain(NATIVE);
+  });
+
+  test("keeps a reading whose receipt time was never stored", async () => {
+    const { sql } = fakeSql([weekly({ receivedAt: null })]);
+    expect(await readWeeklyReadings(sql, "anthropic", NATIVE, RANGE)).toHaveLength(1);
+  });
+
+  test("a malformed row or too many rows is unknown, never a partial answer", async () => {
+    const bad = fakeSql([weekly(), weekly({ usedPercent: "10" })]).sql;
+    expect(await readWeeklyReadings(bad, "anthropic", NATIVE, RANGE)).toBeNull();
+    const many = Array.from({ length: MAX_RANGE_ROWS + 1 }, () => weekly());
+    expect(await readWeeklyReadings(fakeSql(many).sql, "anthropic", NATIVE, RANGE)).toBeNull();
   });
 });

@@ -1,3 +1,61 @@
+# Turning Ops jobs off, to dry-run or live
+
+Each background job has a mode. `off` never runs it. `dry-run` runs it and logs
+what it would change. `live` runs it and writes.
+
+Set it in the user config file (`~/.config/minsky/config.yaml`):
+
+```yaml
+ops:
+  jobs:
+    remainder-expiry: dry-run
+    package-lifecycle: off
+```
+
+or with `minsky config set ops.jobs.remainder-expiry dry-run`. Ops reads the
+file when it starts, so restart Ops after a change. No tray rebuild is needed.
+
+| Job                 | Built-in default on a developer machine | Dry-run | Environment prefix  |
+| ------------------- | --------------------------------------- | ------- | ------------------- |
+| `adoption-sweeper`  | `dry-run`                               | yes     | `ADOPTION_SWEEPER`  |
+| `package-lifecycle` | `dry-run`                               | yes     | `PACKAGE_LIFECYCLE` |
+| `remainder-expiry`  | `off`                                   | yes     | `REMAINDER_EXPIRY`  |
+| `toil-miner`        | `off`                                   | no      | `TOIL_MINER`        |
+
+Plain `ops start`, which hosted deployments use, has every job `off` by default.
+
+## Precedence
+
+Decided separately for each job, first match wins:
+
+1. **Environment variables.** If `<PREFIX>_ENABLED` or `<PREFIX>_EXECUTE` is set,
+   the variables alone decide the job and the local setting is not used.
+   `ENABLED` (`true` or `1`) turns it on; unset leaves the default. `EXECUTE`
+   (`true` or `1`) makes it live; otherwise it is dry-run.
+2. **The local setting** `ops.jobs.<job-name>`. Only the user config file is
+   read, not the project's.
+3. **The built-in default.**
+
+Turning a job on never makes it live: that takes `<PREFIX>_EXECUTE` or `live`.
+`toil-miner` has no dry-run, so it runs only when live (`TOIL_MINER_ENABLED=true`
+with `TOIL_MINER_EXECUTE=true`, or local `live`).
+
+A local `live` takes effect only in the supervised local daemon (default port and
+state file). Another Ops process on the same machine runs that job in dry-run.
+When Minikube or another owner runs a job, the tray sets the job's variable to
+`false`, which outranks the local setting.
+
+## What Ops reports
+
+`GET /health` lists each job's `mode`, the `source` (`environment`, `local`,
+`default` or `enrollment`) and `sourceDetail`, the variables or key that decided.
+`localSettings` names the file read and lists problems: an unknown job name is
+ignored, a value that is not a mode turns that job off, and a file that cannot be
+parsed contributes nothing.
+
+The Conductor jobs (`capacity-*`) are switched by their own enrollment and ignore
+this setting.
+
 # Ops schedule handoff
 
 Use this procedure only for an inactive, dry-run transfer of the
