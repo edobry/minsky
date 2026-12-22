@@ -163,13 +163,12 @@ For the "don't test interactive prompts" rule, see [testing-boundaries](mdc:.cur
 
 ## No Skipped Tests
 
-Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(true).toBe(true)`) are forbidden. Every test must PASS or be DELETED. Enforced by ESLint; remediation is covered by the `fix-skipped-tests` skill.
+Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(true).toBe(true)`) are forbidden. Every test must PASS or be DELETED. Enforced by ESLint; remediation is covered by the `testing-guide` skill.
 
 ## See Also
 
 - [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc) — what to test and what NOT to test
 - [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) — centralized test utilities (`src/utils/test-utils/`)
 - [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc) — mocking recipes and patterns
-- `testing-guide` skill — entry-point decision guide
-- `debug-tests` skill — systematic failure investigation
+- `testing-guide` skill — entry-point guide, debugging, skipped tests
 - `test-driven-bugfix` skill — TDD bug-fix methodology

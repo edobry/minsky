@@ -236,7 +236,7 @@ const SKILL_REFERENCES: Record<PromptType, string[]> = {
   implementation: ["implement-task", "prepare-pr", "testing-guide", "error-handling"],
   refactor: ["code-organization", "testing-guide"],
   review: ["review-pr"],
-  cleanup: ["code-organization", "fix-skipped-tests"],
+  cleanup: ["code-organization", "testing-guide"],
   audit: [],
 };
 
