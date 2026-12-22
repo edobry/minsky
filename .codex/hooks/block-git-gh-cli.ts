@@ -666,7 +666,7 @@ export const ghDenials: DenialRule[] = [
     // without an explicit method (mt#5793).
     match: (args) => {
       if (args[0] !== "api") return false;
-      const endpoint = /^\/?repos\/[^/]+\/[^/]+\/pulls\/?$/;
+      const endpoint = /(^|\/)repos\/[^/]+\/[^/]+\/pulls\/?$/;
       if (!args.some((a) => endpoint.test(stripSurroundingQuotes(a)))) return false;
       const hasMethod = args.some((a) => a.startsWith("-X") || a.startsWith("--method"));
       if (hasMethod) return findGhApiMethod(args) === "POST";

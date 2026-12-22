@@ -19,6 +19,7 @@ describe("gh routes that create a PR or turn one into a draft (mt#5793)", () => 
     "gh api graphql -f query='mutation {\n  createPullRequest(input: {draft: true}) { clientMutationId }\n}'",
     "gh api repos/o/r/pulls -f title=x -f head=b -f base=main -F draft=true",
     "gh api -X POST /repos/o/r/pulls --input body.json",
+    "gh api https://api.github.com/repos/o/r/pulls -f title=x -F draft=true",
   ])("denies %s", (command) => {
     expect(isDenied(command)).toBe(true);
   });
