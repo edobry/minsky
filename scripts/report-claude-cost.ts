@@ -126,20 +126,28 @@ function parseOptions(args: readonly string[], now: number) {
 /** Recorded boosts win; the flag fills in when there are none. Never guesses past a failure. */
 async function chooseBoosts(read: Promise<readonly Boost[]>, flag: Boost | null) {
   let recorded: readonly Boost[] = [];
+  let unreadable = false;
   try {
     recorded = await read;
   } catch {
-    // intentional-swallow: store errors can carry paths; without the flag the run stops here
+    // intentional-swallow: store errors can carry paths; the report or the stop below says so
+    unreadable = true;
     if (flag === null) {
       throw new Stop("the recorded promotions could not be read; pass --boost <from>/<to> instead");
     }
   }
   if (recorded.length > 0) {
-    return { source: "recorded promotions", boosts: recorded, flagIgnored: flag !== null };
+    const note = flag && "--boost was ignored because boosts are recorded for this account.";
+    return { source: "recorded promotions", boosts: recorded, note };
   }
-  return flag === null
-    ? { source: "none", boosts: [], flagIgnored: false }
-    : { source: "--boost", boosts: [flag], flagIgnored: false };
+  if (flag !== null) {
+    const note = unreadable ? "The recorded promotions could not be read; --boost was used." : null;
+    return { source: "--boost", boosts: [flag], note };
+  }
+  const note =
+    "No boost is recorded and none was given. If one ran in this range, its windows are mixed " +
+    "in; pass --boost.";
+  return { source: "none", boosts: [], note };
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -195,6 +203,7 @@ function showPeriod(p: CostPeriod, summary: boolean) {
     ...(figure.kind === "abstained" ? { noFigureBecause: figure.reason } : {}),
     evidence: evidence(p),
     readings: p.readings,
+    onePointRises: p.onePointRises,
     usableWindows: figure.windows,
     excludedWindows: p.excluded,
     unexplainedShare: shortOrNull(p.unexplainedShare),
@@ -208,10 +217,21 @@ function showPeriod(p: CostPeriod, summary: boolean) {
   };
 }
 
-function notesFor(estimates: readonly CostEstimate[], source: string, flagIgnored: boolean) {
-  const cached = estimates
-    .flatMap((e) => e.periods.flatMap((p) => p.windows))
+const allowanceName = ({ scope }: CostEstimate) => (scope === "all" ? "shared week" : "Fable week");
+
+function cachedNote(estimate: CostEstimate): string[] {
+  const shares = estimate.periods
+    .flatMap((p) => p.windows)
     .flatMap((w) => (w.excluded === null && w.cachedShare !== null ? [w.cachedShare] : []));
+  if (shares.length === 0) return [];
+  return [
+    `Cached tokens were ${percent(Math.min(...shares))} to ${percent(Math.max(...shares))} of all ` +
+      `tokens in the usable windows of the ${allowanceName(estimate)}. Where that share hardly ` +
+      "varies, a wrong weight for cached tokens cannot be seen.",
+  ];
+}
+
+function notesFor(estimates: readonly CostEstimate[], boostNote: string | null) {
   return [
     "Token weights come from published list prices. That the allowance follows them is assumed.",
     "Use from claude.ai, a phone or another computer moves the same meter and can only push the " +
@@ -222,20 +242,8 @@ function notesFor(estimates: readonly CostEstimate[], source: string, flagIgnore
     "flatPointsPerHour measures the same windows by the clock. When many chats run steadily, " +
       "tokens and hours rise together, so a similar spread does not show that tokens are the " +
       "wrong measure.",
-    ...(cached.length === 0
-      ? []
-      : [
-          `Cached tokens were ${percent(Math.min(...cached))} to ${percent(Math.max(...cached))} ` +
-            "of all tokens in the usable windows. Where that share hardly varies, a wrong weight " +
-            "for cached tokens cannot be seen.",
-        ]),
-    ...(source === "none"
-      ? [
-          "No boost is recorded and none was given. If one ran in this range, its windows are " +
-            "mixed in; pass --boost.",
-        ]
-      : []),
-    ...(flagIgnored ? ["--boost was ignored because boosts are recorded for this account."] : []),
+    ...estimates.flatMap(cachedNote),
+    ...(boostNote === null ? [] : [boostNote]),
   ];
 }
 
@@ -243,7 +251,7 @@ async function buildReport(args: readonly string[], deps: CostReportDeps): Promi
   const { range, boost, summary } = parseOptions(args, deps.now());
   const account = await deps.account();
   if (account === null) throw new Stop("no signed-in Claude account was found");
-  const { source, boosts, flagIgnored } = await chooseBoosts(deps.boosts(account), boost);
+  const { source, boosts, note } = await chooseBoosts(deps.boosts(account), boost);
   const readings = await deps.readings(account, range);
   if (readings === null) {
     throw new Stop("the stored readings are damaged or too many; try a shorter range");
@@ -261,13 +269,13 @@ async function buildReport(args: readonly string[], deps: CostReportDeps): Promi
       range: { since: iso(range.sinceMs), until: iso(range.untilMs) },
       boosts: { source, periods: boosts.map((b) => ({ from: iso(b.from), to: iso(b.to) })) },
       allowances: estimates.map((e) => ({
-        allowance: e.scope === "all" ? "shared week" : "Fable week",
+        allowance: allowanceName(e),
         scope: e.scope,
         readings: e.readings,
         readingsWithoutValue: e.unknownReadings,
         periods: e.periods.map((p) => showPeriod(p, summary)),
       })),
-      notes: notesFor(estimates, source, flagIgnored),
+      notes: notesFor(estimates, note),
       scan: { files: sources.length, skippedOldFiles, unreadableFiles },
     },
     null,

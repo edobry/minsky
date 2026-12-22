@@ -302,6 +302,18 @@ describe("windows that cannot be used", () => {
     expect(reasons(only(around([reading(at + 1, 12)])))).toEqual([null, "gap"]);
   });
 
+  test("counts every rise of a point, also those that a gap or a boundary spoils", () => {
+    const boost = { from: T0 + 1.5 * POLL, to: T0 + 60 * HOUR };
+    const late = T0 + 3 * POLL + 2 * MAX_READING_GAP_MS;
+    const result = around(
+      [reading(T0 + 2 * POLL, 12), reading(T0 + 3 * POLL, 13), reading(late, 14)],
+      [boost]
+    );
+    const during = result.periods[1];
+    expect(during?.windows.map((w) => w.excluded)).toEqual([null, "gap"]);
+    expect(result.periods.map((p) => p.onePointRises)).toEqual([1, 2, 0]);
+  });
+
   test("a meter that reached its top is dropped: it may have wanted to rise further", () => {
     const readings = [reading(T0, 98), reading(T0 + POLL, 100)];
     const period = only(estimate(readings, [message(T0 + MINUTE)]));

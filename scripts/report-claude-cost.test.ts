@@ -109,7 +109,7 @@ describe("runCostReport", () => {
   test("--summary leaves the windows out and keeps the counts", async () => {
     const { json } = await report(["--summary"]);
     expect(json.allowances[0].periods[0].windows).toBeUndefined();
-    expect(json.allowances[0].periods[0].usableWindows).toBe(6);
+    expect(json.allowances[0].periods[0]).toMatchObject({ onePointRises: 6, usableWindows: 6 });
   });
 
   test("says what the numbers cannot show", async () => {
@@ -117,7 +117,9 @@ describe("runCostReport", () => {
     const notes = json.notes.join("\n");
     expect(notes).toContain("can only push the ratio up");
     expect(notes).toContain("near the low end");
-    expect(notes).toContain("Cached tokens were 96% to 96% of all tokens in the usable windows");
+    expect(notes).toContain(
+      "Cached tokens were 96% to 96% of all tokens in the usable windows of the shared week."
+    );
     expect(notes).toContain("tokens and hours rise together");
   });
 
@@ -170,7 +172,9 @@ describe("boost periods", () => {
     expect(stopped.code).toBe(1);
     expect(stopped.text).toContain("--boost");
     expect(stopped.text).not.toContain("/private/path");
-    expect((await report(["--boost", BOOST_FLAG], { boosts })).json.boosts.source).toBe("--boost");
+    const { json } = await report(["--boost", BOOST_FLAG], { boosts });
+    expect(json.boosts.source).toBe("--boost");
+    expect(json.notes.join("\n")).toContain("recorded promotions could not be read");
   });
 });
 

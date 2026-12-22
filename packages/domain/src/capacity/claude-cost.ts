@@ -92,6 +92,8 @@ export interface CostPeriod {
   readonly boost: boolean;
   readonly figure: ClaudeCostFigure;
   readonly readings: number;
+  /** How often the meter rose by a point, before any window is dropped. */
+  readonly onePointRises: number;
   /** Usable windows still needed before the figure stops being provisional. */
   readonly missingWindows: number;
   /** Share of the rise that local tokens do not explain at the low end of the range. */
@@ -241,6 +243,20 @@ function cutWindows(
   return windows;
 }
 
+function countRises(readings: readonly KnownReading[]): number {
+  let count = 0;
+  let [start] = readings;
+  let previous = start;
+  for (const reading of readings) {
+    if (start === undefined || previous === undefined) break;
+    const rose = rise(start, reading) >= MIN_WINDOW_POINTS;
+    if (rose) count += 1;
+    if (rose || reading.usedPercent < previous.usedPercent) start = reading;
+    previous = reading;
+  }
+  return count;
+}
+
 /** Linear interpolation between the two nearest values. */
 function quantile(values: readonly number[], q: number): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -312,7 +328,7 @@ function summarizePeriod(
   scope: ClaudeCostScope,
   range: Range,
   boost: boolean,
-  readings: number,
+  readings: readonly KnownReading[],
   windows: readonly CostWindow[]
 ): CostPeriod {
   const used = windows.filter(isUsed);
@@ -328,13 +344,14 @@ function summarizePeriod(
   };
   const rest = {
     boost,
-    readings,
+    readings: readings.length,
+    onePointRises: countRises(readings),
     missingWindows: Math.max(0, SETTLED_WINDOWS - used.length),
     excluded,
     windows,
   };
   if (used.length < MIN_WINDOWS) {
-    const reason = readings === 0 ? "no-readings" : "too-few-windows";
+    const reason = readings.length === 0 ? "no-readings" : "too-few-windows";
     return {
       ...rest,
       figure: { ...measured, kind: "abstained", reason },
@@ -383,7 +400,7 @@ export function estimateClaudeCost(input: CostInput): CostEstimate {
       scope,
       { sinceMs, untilMs },
       boosts.some((b) => b.from <= sinceMs && sinceMs < b.to),
-      known.filter((r) => within(r.observedAt)).length,
+      known.filter((r) => within(r.observedAt)),
       // A window that crosses an edge is dropped already; it is listed where it began.
       windows.filter((w) => within(w.from))
     );
