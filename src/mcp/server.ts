@@ -40,6 +40,7 @@ import {
 import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
+import { observeConnectorCall } from "./connector-session-probe";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
 /**
@@ -1543,6 +1544,8 @@ export class MinskyMCPServer {
     // Call tool
     server.setRequestHandler("tools/call", async (request, ctx) => {
       this.diag.captureRequest("tools/call", request, ctx);
+      // Temporary (mt#6089): logs the shape of a connector call's session metadata.
+      observeConnectorCall(server, ctx, request.params.name);
       // Only true `drain()` (SIGTERM/SIGINT graceful shutdown) sets `draining`
       // — staleness-exit sets `pendingStaleExit` instead, deliberately NOT
       // that flag, so a tool call arriving during the EARLY staleness drain
