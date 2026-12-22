@@ -13,23 +13,15 @@ RUN bun install --frozen-lockfile --ignore-scripts
 
 FROM builder AS mcp-build
 ARG BUILD_COMMIT=""
-# A source archive has no Git metadata. Use the same command and companion builder
+# A source archive has no Git metadata. Use the same command and asset stager
 # as build:aot, accepting an explicit revision instead of probing the checkout.
 RUN --network=none bun - <<'BUN'
-import { AOT_ENTRY, buildAotCommand } from "./scripts/build-aot.ts";
-import { buildNativeAssets } from "./scripts/lib/native-distribution-build.ts";
-import { assetDirectoryForExecutable } from "@minsky/shared/native-distribution";
-const outfile = "/out/minsky-aot";
-const bunPath = process.execPath;
-const buildCommit = process.env.BUILD_COMMIT;
-buildNativeAssets(process.cwd(), assetDirectoryForExecutable(outfile), bunPath, 600_000);
-const command = buildAotCommand({ bunPath, outfile, entry: AOT_ENTRY, buildCommit });
-const result = Bun.spawnSync(command, { stdout: "inherit", stderr: "inherit" });
-if (result.exitCode !== 0) throw new Error("MCP native compilation failed");
+import { compileNativeRuntime } from "./scripts/build-aot.ts";
+compileNativeRuntime("aot", "/out/minsky-aot", process.env.BUILD_COMMIT);
 BUN
 
 FROM runtime AS mcp-native
-COPY --from=mcp-build /out/ ./
+COPY --from=mcp-build /out/minsky-aot ./minsky-aot
 COPY --from=mcp-build /app/.minsky/config.yaml ./.minsky/config.yaml
 CMD ["sh", "-c", "exec /app/minsky-aot mcp start --http --host 0.0.0.0 --port \"$PORT\" --require-auth"]
 

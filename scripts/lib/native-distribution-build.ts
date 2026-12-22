@@ -1,4 +1,4 @@
-/** Build and publish the native companion from the same source assets as the JS distribution. */
+/** Stage the runtime assets embedded in the native executable, and publish the verified executable. */
 import {
   chmodSync,
   copyFileSync,
@@ -8,11 +8,12 @@ import {
   mkdirSync,
   mkdtempSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
 } from "fs";
 import { basename, dirname, join } from "path";
-import { assetDirectoryForExecutable } from "@minsky/shared/native-distribution";
+import { receiptPath, verifiedDigest } from "./native-receipt";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
 
 export function buildNativeAssets(
@@ -59,26 +60,54 @@ export function buildNativeAssets(
   }
 }
 
-/** Replace a completed pair together, retaining the previous pair on failure. */
+/**
+ * Replace the executable and its verification receipt together, retaining the
+ * previous pair on failure. Other files beside the output are never touched.
+ */
 export function publishNativeDistribution(stagedExe: string, outfile: string): void {
-  const assets = assetDirectoryForExecutable(outfile);
-  if (existsSync(outfile) && !lstatSync(outfile).isFile()) {
+  // mkdir is exclusive across processes. Never remove a competing publisher's lock.
+  const lock = `${outfile}.publish-lock`;
+  try {
+    mkdirSync(lock);
+  } catch (cause) {
+    throw new Error(`Cannot acquire native publication lock ${lock}. Check for another build.`, {
+      cause,
+    });
+  }
+  try {
+    replaceNativeFiles(stagedExe, outfile);
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
+function replaceNativeFiles(stagedExe: string, outfile: string): void {
+  const previous = lstatSync(outfile, { throwIfNoEntry: false });
+  if (previous && !previous.isFile()) {
     throw new Error(`Native executable output is not a regular file: ${outfile}`);
   }
-  if (existsSync(assets) && !lstatSync(assets).isDirectory()) {
-    throw new Error(`Native companion output is not a directory: ${assets}`);
-  }
+  // Only retire a receipt that actually belongs to the previous executable.
+  if (lstatSync(receiptPath(outfile), { throwIfNoEntry: false })) verifiedDigest(outfile);
+  const stagedReceipt = receiptPath(stagedExe);
+  const hasReceipt = existsSync(stagedReceipt);
   const backup = mkdtempSync(join(dirname(outfile), ".minsky-aot-backup-"));
   const moves = [
-    { from: assetDirectoryForExecutable(stagedExe), to: assets, saved: join(backup, "assets") },
     { from: stagedExe, to: outfile, saved: join(backup, "executable") },
+    {
+      from: hasReceipt ? stagedReceipt : undefined,
+      to: receiptPath(outfile),
+      saved: join(backup, "receipt"),
+    },
   ];
-  const replaced: typeof moves = [];
+  const replaced: { from: string; to: string }[] = [];
   try {
-    for (const move of moves) {
-      if (existsSync(move.to)) renameSync(move.to, move.saved);
-      renameSync(move.from, move.to);
-      replaced.push(move);
+    for (const { from, to, saved } of moves) {
+      if (existsSync(to)) renameSync(to, saved);
+      // An unchecked build must not inherit the previous executable's receipt.
+      if (from) {
+        renameSync(from, to);
+        replaced.push({ from, to });
+      }
     }
   } catch (error) {
     // A failed restoration must preserve the backup for recovery.

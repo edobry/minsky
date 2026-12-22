@@ -20,6 +20,42 @@ instance — distinct from capability-deferral and from chain-walk-stop.
 delegated the wait instead of arming a poll. See
 `feedback_external_self_resolving_wait_arm_a_watcher_not_delegate_to_operator`.
 
+### Choosing the wait
+
+First name the event that actually unblocks the work, then ask who already owns reporting it.
+A watcher added beside an existing notification buys nothing and costs a request per tick. Cancel
+a redundant one that is already running, including a still-active tool cell.
+
+| Case                                       | Mechanism                                                         | What it requests upstream                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------ | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An owner has already promised notification | None armed                                                        | Zero GitHub requests.                                                                                                                                                                                                                                                                                                                                    |
+| Unowned review                             | `session_pr_wait-for-review`                                      | One `pulls.get` for the PR creation time when `since` is omitted. Each poll: every page of `pulls.listReviews` (review bodies included), `pulls.get` for the head, then `pulls.get` plus `repos.listActivities` (or `repos.getCommit`) for the head's time. On timeout, one more round and a check-run read. No diff, issue comments or inline comments. |
+| Unowned CI                                 | `session_pr_checks` with `wait: true`                             | Each poll (30s by default): `pulls.get`, `checks.listForRef`, `repos.getCombinedStatusForRef`. When everything passed, one more `pulls.get` for the merge state. No diff or comments.                                                                                                                                                                    |
+| One-off status read                        | `session_pr_get` without `reviews` or `content`                   | `pulls.get`, plus `pulls.list` to find the PR. Without a session for the PR, `pull_request_read` with method `get` returns the one PR object.                                                                                                                                                                                                            |
+| Content review (not a wait)                | `session_pr_review_context`, or `pull_request_read` diff/comments | The diff, comments and review bodies. Read them once, when you intend to review them, never inside a wait.                                                                                                                                                                                                                                               |
+
+The two session waits are not free: the review wait downloads review bodies on every poll even
+though the result it hands back is trimmed. They are the narrowest waits that exist for those
+events, and both are bounded by a timeout.
+
+**Filtering afterwards does not reduce the fetch.** `jq`, a field selection in a script, or any
+other local projection runs on a response that has already been downloaded. It can shrink what
+reaches the conversation, but not what was requested or transferred, and a wait repeats that cost
+on every tick. To fetch less, make a call that asks for less.
+
+### Merge is not activation
+
+A merged PR does not establish that an installed hook or a deployed change is active. The hook
+still has to be installed where the agent runs, and a deploy still has to finish. When the work is
+blocked on behaviour, the unblocking event is the activation, so a loop that watches for the merge
+watches the wrong thing even when it is cheap.
+
+The originating incident: an existing owner had promised to report when an installed guard was
+active, and the agent started a 45-second loop over a full-PR fetch anyway. One cached snapshot of
+that fetch was recorded at about 48,000 characters, mostly diff and comments, of which the loop
+needed only the state. The directive then in force asked for a background poll and said nothing
+about existing owners or about what the poll read.
+
 ## Temporary mechanism budget
 
 **Why:** the `gh api PUT /merge` bypass for self-authored bot PRs

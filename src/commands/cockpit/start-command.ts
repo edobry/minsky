@@ -504,7 +504,7 @@ export function createStartCommand(): Command {
       if (!isDev && !fs.existsSync(cockpitIndexHtml(__dirname))) {
         console.error(
           nativeAssets
-            ? `Native Cockpit assets missing at ${cockpitIndexHtml(__dirname)}. Keep the .assets directory next to the executable or rebuild with bun run build:aot.`
+            ? `Native Cockpit assets missing at ${cockpitIndexHtml(__dirname)}. This executable was built without its embedded Cockpit; rebuild with bun run build:aot.`
             : "Cockpit bundle not built. Run `bun run cockpit:build` first."
         );
         process.exit(1);

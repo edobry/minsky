@@ -4,11 +4,21 @@ import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { describe, expect, test } from "bun:test";
 import { opsDatabaseEnvironment } from "../../../packages/domain/src/capacity/local-history-store";
 import { OPS_LOCAL_DAEMON_PORT } from "./local-daemon";
-import { resolveLoopSettings } from "./loop-host";
+import { createOpsLoopHost, resolveLoopSettings, type PersistedState } from "./loop-host";
+import {
+  REFRESH_DEADLINES,
+  REFRESH_HOST_RESERVE_MS,
+  REFRESH_MIN_USAGE_MS,
+  REFRESH_TICK_BUDGET_MS,
+  REFRESH_TICK_WATCHDOG_MS,
+  REFRESH_USAGE_ENV,
+  refreshWatchdogMs,
+} from "../../../packages/domain/src/capacity/claude-refresh";
 import {
   createCalibrationTick,
   conductorLoops,
   createConductorTick,
+  createRefreshTick,
   type Child,
 } from "./conductor";
 
@@ -210,7 +220,8 @@ describe("restricted database identity for scheduled children", () => {
     expect(calls.map((call) => call.env)).toEqual([
       { ...common, ...pair, CAPACITY_CLAUDE_DISABLED: "" },
       { ...common, ...pair },
-      common,
+      // Refresh gets no database pair; only its per-tick usage wait is added.
+      { ...common, [REFRESH_USAGE_ENV]: String(REFRESH_DEADLINES.usageMs) },
     ]);
     const command = (script: string) => [
       process.argv[0],
@@ -270,6 +281,128 @@ describe("restricted database identity for scheduled children", () => {
     for (const { tick } of loops.slice(0, 2)) {
       await expect(tick({} as AppContainerInterface)).rejects.toThrow("Conductor child failed");
     }
+  });
+});
+
+/** Run `body` while recording every timer delay armed, then restore the real timer. */
+async function recordingTimers<T>(
+  body: () => Promise<T>
+): Promise<{ result: T; delays: number[] }> {
+  const delays: number[] = [];
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    delays.push(ms ?? 0);
+    return real(fn, ms);
+  }) as typeof setTimeout;
+  try {
+    return { result: await body(), delays };
+  } finally {
+    globalThis.setTimeout = real;
+  }
+}
+
+describe("the Claude refresh budget runs from the host's claim", () => {
+  const START = Date.parse("2026-12-21T21:56:00.000Z");
+
+  /** The real refresh loop on the real loop host, with Ops setup taking `setupMs`. */
+  async function scheduledTick(setupMs: number) {
+    const clock = { nowMs: START };
+    const spawned: Record<string, string>[] = [];
+    const loops = conductorLoops(
+      tray,
+      () => enabled,
+      () => true,
+      () => ({}),
+      (_argv, options) => {
+        spawned.push(options.env);
+        return { exited: Promise.resolve(0), send() {}, kill() {} };
+      },
+      () => clock.nowMs
+    );
+    const refresh = loops.find((loop) => loop.name === refreshName);
+    if (!refresh) throw new Error("refresh loop not enrolled");
+    let saved: PersistedState = {};
+    const host = createOpsLoopHost({
+      definitions: [refresh],
+      buildContainer: async () => {
+        clock.nowMs += setupMs;
+        return {} as AppContainerInterface;
+      },
+      schedule: () => () => {},
+      env: {},
+      stateStore: {
+        load: () => structuredClone(saved),
+        save: (state) => {
+          saved = structuredClone(state);
+        },
+      },
+      now: () => clock.nowMs,
+      pid: 4242,
+      isProcessAlive: () => true,
+    });
+    const { result, delays } = await recordingTimers(() => host.attempt(refreshName));
+    return { result, delays, spawned, saved };
+  }
+
+  test("a 2 s container build comes out of the usage wait and the watchdog", async () => {
+    const { result, delays, spawned } = await scheduledTick(2_000);
+    expect(result).toEqual({ ok: true });
+    const usageMs = REFRESH_DEADLINES.usageMs - 2_000;
+    expect(spawned.map((env) => env[REFRESH_USAGE_ENV])).toEqual([String(usageMs)]);
+    const watchdogMs = refreshWatchdogMs(usageMs);
+    expect(delays).toContain(watchdogMs);
+    expect(delays).not.toContain(REFRESH_TICK_WATCHDOG_MS);
+    // Setup, the watchdog and the outcome record all end before the next due check.
+    expect(2_000 + watchdogMs + REFRESH_HOST_RESERVE_MS).toBeLessThanOrEqual(
+      REFRESH_TICK_BUDGET_MS
+    );
+  });
+
+  test("with no setup the tick gets the full wait", async () => {
+    const { delays, spawned } = await scheduledTick(0);
+    expect(spawned.map((env) => env[REFRESH_USAGE_ENV])).toEqual([
+      String(REFRESH_DEADLINES.usageMs),
+    ]);
+    expect(delays).toContain(REFRESH_TICK_WATCHDOG_MS);
+  });
+
+  test("setup that leaves less than the minimum wait starts no helper", async () => {
+    const setupMs = REFRESH_DEADLINES.usageMs - REFRESH_MIN_USAGE_MS + 1;
+    const { result, spawned, saved } = await scheduledTick(setupMs);
+    expect(result).toEqual({ ok: false });
+    expect(spawned).toEqual([]);
+    // Recorded as a failed attempt, so the next minute tries again.
+    expect(saved[refreshName]?.lastErrorAt).toBeTruthy();
+    // The boundary itself still launches, with exactly the minimum wait.
+    const edge = await scheduledTick(setupMs - 1);
+    expect(edge.spawned.map((env) => env[REFRESH_USAGE_ENV])).toEqual([
+      String(REFRESH_MIN_USAGE_MS),
+    ]);
+  });
+
+  test("an exhausted budget never disturbs a refresh already in flight", async () => {
+    let clock = START;
+    const usages: number[] = [];
+    const exit = Promise.withResolvers<number>();
+    const tick = createRefreshTick(
+      (_onPage, usageMs) => {
+        usages.push(usageMs);
+        return { exited: exit.promise, send() {}, kill() {} };
+      },
+      () => clock
+    );
+    const first = tick(undefined, { claimedAtMs: START });
+    clock += 1_000;
+    await expect(tick(undefined, { claimedAtMs: START + 1_000 })).rejects.toThrow(
+      "already running"
+    );
+    clock += 60_000;
+    await expect(tick(undefined, { claimedAtMs: START })).rejects.toThrow(
+      "Conductor tick budget exhausted"
+    );
+    exit.resolve(0);
+    await first;
+    expect(usages).toEqual([REFRESH_DEADLINES.usageMs]);
   });
 });
 
