@@ -125,12 +125,14 @@ describe("capacity.recommend registration", () => {
   test("accepts no identity, path, credential or clock parameter", () => {
     const { command } = setup();
     // mt#5644 added three opaque, non-identifying parameters: two ids and a closed intent enum.
+    // mt#5589 added `difficulty`, a closed enum about the work.
     expect(Object.keys(command.parameters).sort()).toEqual([
       "attemptId",
       "bound",
       "decisionId",
       "demand",
       "detail",
+      "difficulty",
       "durationMinutes",
       "intent",
       "models",
@@ -963,6 +965,168 @@ describe("capacity.recommend promotion context (mt#5692)", () => {
     expect(result.decision.kind).toBe("assign");
     expect(result.promotions.claude?.status).toBe("unavailable");
     expect(JSON.stringify(result)).not.toContain("/private");
+  });
+});
+
+describe("capacity.recommend Fable reset strategy (mt#5589)", () => {
+  type Answer = Record<string, unknown> & {
+    decision: { kind: string; account?: string; model?: string };
+    summary: string;
+    reasons: string[];
+    options: { model: string; fit: string }[];
+    resetStrategy?: { state: string; text: string; sharedPointsBack: number | null };
+  };
+  type Promotions = NonNullable<RecommendCommandDeps["promotions"]>;
+  const GRANT_ID = "fable-reset";
+  const changes = [
+    {
+      action: "record",
+      record: {
+        id: GRANT_ID,
+        provider: "anthropic",
+        plan: null,
+        source: "operator-observed",
+        observedAt: NOW - 2 * HOUR,
+        timezone: "America/New_York",
+        start: { exact: NOW - 2 * HOUR, notBefore: null, notAfter: null },
+        endsAt: "2027-02-01T12:00:00-05:00",
+        terms: {
+          kind: "reset-grant",
+          count: 1,
+          resetScope: ["model:fable"],
+          models: null,
+          surfaces: null,
+        },
+      },
+    },
+    { action: "confirm", id: GRANT_ID, confirmedAt: NOW - 2 * HOUR, availability: "shown" },
+  ];
+  const events: PromotionEvent[] = changes.map((raw, i) => ({
+    seq: i + 1,
+    appliedAt: NOW - HOUR,
+    change: promotionChangeSchema.parse(raw),
+  }));
+  const own = accountBindingFor("anthropic", NATIVE);
+  const recorded: Promotions = async (binding) => (binding === own ? events : []);
+  const nothing: Promotions = async () => [];
+
+  const weeks = (shared: number, fable: number, renewsIn = 48 * HOUR) =>
+    [
+      row("all", 300, 20, NOW - 10_000, NOW + 2 * HOUR),
+      row("all", 10_080, shared, NOW - 10_000, NOW + renewsIn),
+      { ...row("model:fable", 10_080, fable, NOW - 10_000, NOW + renewsIn), share: 0.5 },
+    ] satisfies CachedReading[];
+  /** 33 of the 40 Fable points left: Fable is tight, so today Opus leads. */
+  const HARD_JOB = { "all/300": 5, "all/10080": 17, "model:fable/10080": 33 };
+  const ask = async (
+    promotions: Promotions | undefined,
+    input: object = {},
+    overrides: Partial<RecommendCommandDeps> = {}
+  ) => {
+    const { command } = setup({
+      collect: async () => claudeSnapshot(weeks(40, 60)),
+      ...(promotions === undefined ? {} : { promotions }),
+      ...overrides,
+    });
+    return (await command.execute(
+      { demand: HARD_JOB, detail: true, ...input },
+      { interface: "cli" }
+    )) as Answer;
+  };
+  /** The answer without the two blocks that describe recorded promotions. */
+  const advice = ({ promotions: _p, resetStrategy: _r, ...rest }: Answer) => rest;
+  const HARD = { difficulty: "hard" };
+
+  test("hard work goes to Fable while a reset is recorded, and the summary says why", async () => {
+    const answer = await ask(recorded, HARD);
+    expect(answer.decision).toEqual({ kind: "assign", account: "claude", model: "fable" });
+    expect(answer.options[0]).toMatchObject({ model: "fable", fit: "tight", resetBacked: true });
+    expect(answer.summary).toEndWith(
+      " Fable is first for hard work: a recorded reset gives back the shared points it uses."
+    );
+    expect(answer.resetStrategy).toMatchObject({ state: "prefer-fable", sharedPointsBack: 30 });
+    const concise = await ask(recorded, { ...HARD, detail: false });
+    expect(concise.summary).toBe(answer.summary);
+    expect(concise.resetStrategy).toMatchObject({ state: "prefer-fable", sharedPointsBack: 30 });
+    expect(JSON.stringify(answer)).not.toContain(NATIVE);
+  });
+
+  test("without hard, the advice equals the one without a reset, and the strategy is shown", async () => {
+    const today = await ask(undefined);
+    expect(today.decision).toMatchObject({ kind: "assign", model: "opus" });
+    for (const input of [{}, { difficulty: "routine" }]) {
+      const answer = await ask(recorded, input);
+      expect(advice(answer)).toEqual(today);
+      expect(answer.resetStrategy).toMatchObject({ state: "prefer-fable" });
+    }
+  });
+
+  test("without a reset and without hard there is no strategy block at all", async () => {
+    const today = await ask(undefined);
+    for (const input of [{}, { difficulty: "routine" }]) {
+      const answer = await ask(nothing, input);
+      expect(Object.keys(answer).sort()).toEqual([...Object.keys(today), "promotions"].sort());
+      expect(advice(answer)).toEqual(today);
+    }
+  });
+
+  test("hard without a recorded reset keeps today's ranking and says so", async () => {
+    const answer = await ask(nothing, HARD);
+    expect(advice(answer)).toEqual(await ask(undefined));
+    expect(answer.resetStrategy).toMatchObject({ state: "no-reset-recorded" });
+  });
+
+  test("an unreadable history gives no strategy and today's ranking", async () => {
+    const unreadable: Promotions[] = [
+      async () => null,
+      async () => {
+        throw new Error("/private/state/promotions.sqlite: EACCES");
+      },
+    ];
+    for (const promotions of unreadable) {
+      const answer = await ask(promotions, HARD);
+      expect(answer.resetStrategy).toBeUndefined();
+      expect(advice(answer)).toEqual(await ask(undefined));
+    }
+  });
+
+  test("a reset recorded for another account is not this account's", async () => {
+    const other = accountBindingFor("anthropic", "aabbccdd-0000-4444-8333-000000000009");
+    const answer = await ask(async (binding) => (binding === other ? events : []));
+    expect(answer.resetStrategy).toBeUndefined();
+  });
+
+  test("a model filter still leaves Fable out", async () => {
+    const answer = await ask(recorded, { ...HARD, models: ["opus", "sonnet"] });
+    expect(answer.options.map((o) => o.model)).toEqual(["opus", "sonnet"]);
+    expect(answer.reasons).not.toContain("reset-backed");
+    expect(answer.summary).not.toContain("Fable is first");
+    expect(answer.resetStrategy).toMatchObject({ state: "prefer-fable" });
+  });
+
+  test("the reset is named near the end of Fable's week, unless the week renews first", async () => {
+    // One point in the last half hour: two an hour, with four points left.
+    const recent = async (): Promise<RecentReading[]> => [
+      { ...history(95, 30), scope: "model:fable", durationMinutes: 10_080, resetAt: NOW + HOUR },
+    ];
+    const collect = async () => claudeSnapshot(weeks(70, 96, HOUR));
+    const unpaced = await ask(recorded, {}, { collect });
+    expect(unpaced.resetStrategy).toMatchObject({ state: "use-reset-now", sharedPointsBack: 48 });
+    const paced = await ask(recorded, {}, { collect, recent });
+    expect(paced.resetStrategy).toMatchObject({ state: "renewal-comes-first" });
+  });
+
+  test("a recorded decision keeps the reason code", async () => {
+    const store = new SqliteTelemetryStore(new Database(":memory:"));
+    const capture: CaptureDeps = {
+      enabled: () => true,
+      persist: (observation, continues) => store.append(observation, { continues }),
+      schedule: (job) => job(),
+    };
+    await ask(recorded, HARD, { capture });
+    expect(store.all()).toEqual([
+      expect.objectContaining({ reasons: expect.arrayContaining(["reset-backed"]) }),
+    ]);
   });
 });
 

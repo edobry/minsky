@@ -6661,6 +6661,12 @@
                   "values": ["background", "normal", "high"]
                 },
                 {
+                  "flags": ["--difficulty"],
+                  "description": "hard = design, unclear bugs, risky changes, review of important code: Fable is ranked first while it fits and a Fable reset is recorded. routine or absent changes nothing.",
+                  "takesValue": true,
+                  "values": ["hard", "routine"]
+                },
+                {
                   "flags": ["--demand"],
                   "description": "Percentage points ONE worker draws per allowance, keyed \"<scope>/<durationMinutes>\", e.g. {\"all/300\":{\"low\":2,\"high\":5},\"all/10080\":3}. A number is a point estimate, an object a range, null states the demand is unknown. An allowance with no entry is reported as missing demand; nothing is inferred.",
                   "takesValue": true
