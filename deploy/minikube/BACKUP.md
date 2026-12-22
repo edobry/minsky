@@ -59,7 +59,7 @@ export BACKUP_HOME=/path/to/private/folder BACKUP_KEY=/path/to/private/key
 mkdir -p "$BACKUP_HOME"/{archive,state,client}
 # Put ca.crt, tls.crt, tls.key and pass for minsky_backup into client. The pass file has one line:
 # postgres.local-minsky.svc.cluster.local:51282:*:minsky_backup:PASSWORD
-docker compose -f backup.compose.yaml build backup
+docker build -f backup.Dockerfile -t minsky-backup:local .   # not through Compose, which labels it
 docker compose -f backup.compose.yaml up
 ```
 
