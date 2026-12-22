@@ -88,9 +88,7 @@ Single-phase tasks pass this criterion automatically.
 #### Gate criterion (g) — No parallel work in flight
 
 Before a task can be READY, verify no other in-flight work covers the same files, signatures,
-or symptoms. Three required checks; **any hit is a blocking gap** until resolved (the user
-chooses: wait, coordinate, reframe scope, proceed on the non-overlapping surface, or explicitly
-acknowledge).
+or symptoms. Three required checks; **any hit is a blocking gap** until resolved (settle it yourself: wait, coordinate, reframe scope, proceed on the non-overlapping surface, or explicitly acknowledge; ask only when a reserved category applies).
 
 **A collision is rarely total — name the files it does NOT touch (mt#4184).** Check 1 already
 obliges you to read the colliding PR's actual changed-file list, so the set of in-scope files it
@@ -100,7 +98,7 @@ without it the default is to halt the whole task on a partial overlap. That is n
 in mt#4184's originating run the gap report itself stated that two of four in-scope files were
 untouched by the colliding PR, and the turn stopped on all four anyway.
 
-Rationale: this gate operationalizes \`feedback_check_parallel_work_before_decomposing\`.
+Rationale: this gate operationalizes the memory "Check for parallel work before ANY new task or sibling-task action".
 Three recurrences in three days proved memory-only enforcement insufficient (mt#1192/mt#1199,
 mt#1068/mt#1240, mt#1261/mt#1281, plus the meta-incident: mt#1299 vs mt#1305 itself).
 
@@ -158,7 +156,7 @@ Run all three:
 2. **Signature search** — for the spec's signature phrases (specific identifier names,
    error message strings, env var names, migration slot numbers):
 
-   - Call \`mcp__minsky__tasks_search\` with each phrase. Inspect any IN-REVIEW, IN-PROGRESS,
+   - Call \`mcp__minsky__tasks_search\` with each phrase and \`all: true\` (without it DONE and CLOSED are left out). Inspect any IN-REVIEW, IN-PROGRESS,
      or recently-DONE matches.
    - For bug tasks, also \`mcp__minsky__git_log\` with \`--grep=<phrase>\` against \`main\` for
      recently-merged commits.
@@ -166,7 +164,7 @@ Run all three:
 3. **Parent/sibling enumeration** — if the task has a parent:
 
    - Walk \`mcp__minsky__tasks_parent\` then \`mcp__minsky__tasks_children\` to enumerate the
-     full sibling/descendant set. **Fail closed (do not pass):** if \`tasks_children\` errors or
+     full sibling/descendant set. \`tasks_children\` returns ids only: pass them to \`mcp__minsky__refs_status\` for status and title. **Fail closed (do not pass):** if \`tasks_children\` errors or
      returns a result you cannot trust (transient MCP failure), do NOT pass this criterion —
      retry, or record a blocking gap. A silent "no children" read is exactly how the
      duplicate-decomposition recurrences slipped through (mt#1423/1424/1425 duplicated DONE
@@ -190,8 +188,7 @@ Run all three:
    mutating action by the Tier-3 \`parallel-work-guard.ts\` \`tasks_create\` matcher (mt#1435).
 
 If any check hits, surface findings as a blocking gap with task/PR IDs and the specific
-overlap (file, phrase, or sibling). Do NOT promote to READY until the user resolves the
-overlap.
+overlap (file, phrase, or sibling). Do NOT promote to READY until the overlap is settled.
 
 If no check hits, this criterion passes.
 
@@ -220,7 +217,7 @@ causing silent breakage after merge:
   files (\`docs/configuration-guide.md\`, \`docs/repository-configuration.md\`,
   \`docs/github-issues-backend-guide.md\`).
 - **mt#1610 (Railway env-var side)** — spec claimed "Sole consumer is \`~/.config/minsky/config.yaml\`"
-  but the Railway-deployed \`minsky-mcp\` service was also a consumer with its own
+  but the then Railway-deployed (2026-05) \`minsky-mcp\` service was also a consumer with its own
   \`MINSKY_SESSIONDB_*\` env vars. Production crashed 2026-05-08T00:09Z; fixed via mt#1624 / PR #976.
 
 This criterion encodes the escalation policy of the \`contract_propagation_at_design_time\`
@@ -246,10 +243,10 @@ possibly MORE THAN ONE, per the union rule immediately below the table — the s
 
 | Change type               | Consumers to enumerate                                                                                                           |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Function / type signature | All call sites and imports in \`src/\`, \`tests/\`, \`services/\`, \`.github/\`                                                          |
+| Function / type signature | All call sites and imports in \`src/\`, \`packages/\`, \`tests/\`, \`services/\`, \`.minsky/hooks/\`, \`.github/\`                                                          |
 | Skill text / command name | All skill files under \`.claude/skills/\` and \`.claude/agents/\`, all \`CLAUDE.md\` sections that reference the skill/command by name |
-| Env-var rename            | All reads in \`src/\`, \`services/\`, \`scripts/\`, \`.github/\` **and** deployed-environment artifacts (see below)                      |
-| Config key / schema field | All reads in \`src/\`, \`tests/\`, \`services/\`, \`.github/\`, \`docs/\` **and** deployed-environment artifacts (see below)               |
+| Env-var rename            | All reads in \`src/\`, \`packages/\`, \`services/\`, \`scripts/\`, \`.minsky/hooks/\`, \`.github/\` **and** deployed-environment artifacts (see below)                      |
+| Config key / schema field | All reads in \`src/\`, \`packages/\`, \`tests/\`, \`services/\`, \`.minsky/hooks/\`, \`.github/\`, \`docs/\` **and** deployed-environment artifacts (see below)               |
 | Command / tool parameter  | Every INVOCATION of the command: its adapter tests (the \`*.test.ts\` beside the command), skill, rule and \`docs/\` text that shows a call, and the generated CLI/MCP surface (\`src/generated/completion-manifest.json\`) |
 
 **Take the UNION of every row that applies — never pick one (mt#4265).** An artifact routinely
@@ -301,11 +298,11 @@ Source-code consumers are not the only consumers. When an env-var or config key 
 following deployed-environment locations must be explicitly checked and enumerated or ruled out:
 
 - **Railway service env vars** — any Railway service that sets or reads the variable
-  (visible in \`services/*/railway.config.ts\`, Railway dashboard env-var declarations, and
+  (declared in \`infra/index.ts\` and the Railway dashboard, and
   \`railway.json\` / \`railway.toml\` files if present)
 - **CI/CD env declarations** — \`.github/workflows/*.yml\` files that set the variable via
   \`env:\` blocks or \`secrets:\` references
-- **In-tree service configs** — \`services/*/railway.config.ts\` and any other
+- **In-tree service configs** — \`services/*/deploy.config.ts\` and any other
   service-config files in the \`services/\` directory that reference the key
 
 **Check steps:**
@@ -363,9 +360,7 @@ appears, the criterion passes automatically. State that explicitly:
 
 **Required four-step protocol (when triggered):**
 
-1. **Cite the rule** that defines the label. Examples: \`decision-defaults.mdc §Datastores\`
-   for "source-of-truth state"; \`decision-defaults.mdc §Build vs buy\` for "auxiliary
-   capability"; \`progressive-adoption-model\` memory for "tier N".
+1. **Cite the rule** that defines the label. Examples: "source-of-truth state" is defined here as places that hold authoritative product data the system owns, not derived analytics or observability; \`docs/rules-rationale/principal-context.md\` for "auxiliary capability"; \`progressive-adoption-model\` memory for "tier N".
 2. **Quote the definition verbatim** — not paraphrased. Paraphrase is where confabulation
    re-enters. Copy the exact language from the cited rule into the gate output.
 3. **Map the artifact's properties to the definition's criteria** — explicitly list what
@@ -389,7 +384,7 @@ actual definition immediately invalidated the label.
 Walkthrough of what gate (j) would have produced:
 
 1. **Cite:** \`decision-defaults.mdc §Datastores\`
-2. **Quote:** _"this policy covers Minsky's source-of-truth state — places that hold
+2. **Quote** (the section's wording then): _"this policy covers Minsky's source-of-truth state — places that hold
    authoritative product data the system owns. It does NOT cover derived analytics,
    observability sinks, or event streams."_
 3. **Map:** mt#1306 holds blocker-count aggregates derived from GitHub-side review data.
@@ -405,8 +400,7 @@ to proceed anyway, the explicit "label not justified by definition" record would
 made the choice intentional rather than confabulated.
 
 Cross-reference: \`feedback_premise_label_verification_required\` (id \`b8bcebec\`) is the
-bridge memory until this gate ships; once shipped, that memory's job becomes historical
-record + pointer here. Sibling skill: \`/declare-framework\` (mt#1789, framework selection).
+bridge memory; it is history now. Sibling skill: \`/declare-framework\` (mt#1789, framework selection).
 
 #### Gate criterion (k) — Third-party tool/dependency verification
 
@@ -454,7 +448,7 @@ If none of these apply, this criterion passes automatically. State that explicit
 
 | Check         | How to verify                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Block condition                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| License       | \`gh api repos/<owner>/<repo>\` → \`.license.spdx_id\`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Block on SPDX identifiers (case-sensitive, as returned by \`gh api\`): \`Proprietary\`, \`NOASSERTION\`, \`Other\`, and any \`GPL-*\` (including \`GPL-2.0-only\`, \`GPL-2.0-or-later\`, \`GPL-3.0-only\`, \`GPL-3.0-or-later\`, \`AGPL-3.0-only\`, \`AGPL-3.0-or-later\`). \`LGPL-*\` and \`MPL-2.0\` ARE on the allowlist (weak-copyleft, commercial-compatible per project policy). Block until explicit acknowledgment from user. |
+| License       | \`gh api repos/<owner>/<repo>\` → \`.license.spdx_id\`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Block on SPDX identifiers (case-sensitive, as returned by \`gh api\`): \`NOASSERTION\` (GitHub's "Other"), \`null\` (no license), any \`GPL-*\` (such as \`GPL-3.0\`) and any \`AGPL-*\`. \`LGPL-*\` and \`MPL-2.0\` ARE on the allowlist (weak-copyleft, commercial-compatible per project policy). Block until explicit acknowledgment from user. |
 | Maintenance   | Same API response: check \`archived\`, \`created_at\`, \`pushed_at\`, \`stargazers_count\`, \`forks_count\`, \`open_issues_count\`                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | \`archived==true\` OR (\`created_at == pushed_at\` AND \`stargazers_count < 10\`) — block; single-day abandoned project heuristic                                                                                                                                                                                                                                                                                 |
 | Install path  | Probe registry: \`pip index versions <name>\` for Python; \`npm view <name> version\` for Node; \`cargo search <name>\` for Rust                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | 404 / no result — block unless spec provides the correct alternative install path (e.g., \`git clone && pip install -e .\`)                                                                                                                                                                                                                                                                                   |
 | Canonical URL | HTTP 2xx or 3xx (following redirects) on the spec's stated URL AND on any HTTP(S) URL found inside the upstream's own README. Treat 401/403 as inconclusive (proceed but flag for manual review); block only on 4xx (other than auth) or 5xx. The HTTP status check applies to HTTP/S URLs only. SSH clone URLs (e.g., \`git@github.com:owner/repo.git\`) and \`git://\` URLs are excluded from this check; their presence in the README is fine. If the only canonical URL inside the README is a non-HTTP(S) URL, manually verify the repo exists by other means before applying this gate's verdict. | Disagreement between spec URL and upstream README URL, OR non-auth 4xx/5xx inside upstream README — block                                                                                                                                                                                                                                                                                                   |
@@ -465,7 +459,7 @@ If none of these apply, this criterion passes automatically. State that explicit
    (GitHub URL, package-manager install command, named external tool). If none, record
    "(k) passes — no third-party tool recommendation."
 2. For each identified dependency, run the four checks in the table above. Use
-   \`mcp__minsky__session_exec\` (or equivalent shell access) for the registry probes and
+   \`Bash\` (or equivalent shell access) for the registry probes and
    HTTP checks.
 3. Record findings per check. License: state the \`spdx_id\`. Maintenance: state whether
    \`archived\`, and the \`created_at\`/\`pushed_at\` equality check result. Install path: state
@@ -482,8 +476,7 @@ assumption inherited from upstream research or prior agent turns.
 
 Cross-reference: bridge memory \`e296b3ee-324e-4186-9313-926dd3f9ee5b\`
 (\`Third-party tool recommendations must verify license/maintenance/install-path/canonical-URL
-at spec-authoring time\`) is the precedent memory this gate formalizes; once this gate ships,
-that memory's job becomes historical record + pointer here. Mechanization path: ADR-042 decides
+at spec-authoring time\`) is the precedent memory this gate formalizes; it is history now. Mechanization path: ADR-042 (status "Proposed") sets out
 which gates get a backstop and where each fires; mt#2755's children implement against it. Two
 earlier pointers here are retired — mt#1541 (CLOSED) and the policy-coverage detector its child
 shipped, deleted 2026-08-16 by mt#4197. See gate (n) below.
@@ -581,12 +574,10 @@ gate blocks until the citation + match/deviate statement replaces the un-cited t
 third-party-system decision designed — criterion passes" statement. The criterion does not
 fire on first-principles design where no authoritative tool-specific source exists.
 
-Cross-references: \`decision-defaults.mdc §Security-surface changes require community-practice
-check\` (the corpus rule for sub-case 1); bridge memories \`dad73290\` (R3 design-on-internals)
+Cross-references: \`decision-defaults.mdc\`, "Security-surface" (the corpus rule for sub-case 1); bridge memories \`dad73290\` (R3 design-on-internals)
 and \`60219837\` (R7 how-to-use-a-named-tool); the originating R1 memory \`22a55d66\`. The
 implement-time sibling — verify an architectural pattern against community practice BEFORE
-implementing (R6, memory \`4012b934\`, the never-shipped implement-task §7 check) — is a
-separate surface (implementation, not planning); file/keep it as its own task if it ships.
+implementing (R6, memory \`4012b934\`) — is implement-task §7 item 6.
 This criterion is the gate-tier successor to the lost mt#2090 security-only gate (l), restored
 and generalized by mt#2445 (which subsumed the recommendation-time-only mt#2494).
 
@@ -678,9 +669,9 @@ output fails gate (m) and must not proceed to READY.
 
 **Worked example — mt#1852 / ADR-010 (2026-05-15).** The spec and ADR-010 §Substrate-constraint
 encoded "dedicated direct Postgres connection (bypassing Supavisor's transaction pooler)," citing
-the \`project_supabase\` memory. Walking gate (m):
+the "Supabase Remote Database" memory. Walking gate (m):
 
-1. **Verbatim quote** (\`project_supabase\`): the memory named the **session pooler** (port 5432,
+1. **Verbatim quote** ("Supabase Remote Database"): the memory named the **session pooler** (port 5432,
    same Supavisor) as the LISTEN/NOTIFY-capable alternative — NOT a direct connection bypassing
    Supavisor.
 2. **Mapping:** the spec asserted "direct connection bypassing the pooler"; the source said
@@ -765,10 +756,8 @@ habit intact. Step 4 is the class. The counter-case, so the step does not over-f
 default mode does; (b) what the default mode does; (c) covers — passes in one line.
 
 Cross-reference: bridge memory \`feedback_memory_snippet_conflation_at_artifact_write_time\`
-(id \`de54bd12-fa9a-4023-bc34-83a1832aefdb\`) is the originating-pattern reference; once this gate
-ships, that memory's job becomes historical record + pointer here. Sibling gates: (j) label
-verification (mt#1820), and the gate-(iv) design-intent-assertion sub-check (mt#1676). The
-runtime-diagnosis sibling surface (citing a stale warning while debugging) is owned by mt#2216.
+(id \`de54bd12-fa9a-4023-bc34-83a1832aefdb\`) is the originating-pattern reference; it is history now. Sibling gates: (j) label
+verification (mt#1820), and the gate-(iv) design-intent-assertion sub-check (mt#1676). 
 
 **Step 3 (scope conditions) provenance: mt#4626**, from the mt#4601 incident above; bridge memory
 **mem#1285**, which retires to historical record now that this step ships. Registered as R22 on
@@ -857,8 +846,7 @@ required for v1.
    to \`pull_request.closed\`").
 2. **State provisioning status** — one of:
    - **Provisioned** — the precondition is already granted/configured in the target
-     environment; cite how this was verified (e.g. "confirmed via \`gh api /app\` → permissions
-     include \`checks: write\`" or "confirmed via a live API call in the target environment").
+     environment; cite how this was verified (e.g. "the App settings page shows \`checks: write\`" or "confirmed via a live API call in the target environment").
    - **Linked to a provisioning task** — an explicit task ID that owns granting the
      precondition, with that task's current status. If the provisioning task is not yet DONE,
      this is a **blocking gap** — merging before provisioning is what produced the mt#2435
@@ -893,15 +881,13 @@ this criterion makes NO claim of automated coverage. **No gate in this battery i
 enforced today** — but not because the mechanization work was abandoned, which is what this
 paragraph used to imply by naming CLOSED mt#1541 as the reason.
 
-**The battery is partially enforced, at a seam that is not its own.** ADR-042 measured it:
+**The battery is partially enforced, at a seam that is not its own.** ADR-042 (status "Proposed") measured it:
 \`validate-task-spec.ts\` already DENIES at \`tasks_create\` when a spec lacks \`## Success Criteria\`
-or \`## Acceptance Tests\` (two of gate (a)'s five sections), and three of the four \`tasks_create\`
-guards are gate-(g)-shaped. Everything shipped fires at \`tasks_create\`; nothing fires at the
-READY transition the battery actually gates.
+or \`## Acceptance Tests\` (two of gate (a)'s five sections). Checks also run at PR creation (gate h) and at merge (g, h); they only record. Nothing fires at the READY transition the battery actually gates.
 
 **The mechanization vehicle is ADR-042, not a detector.** This paragraph named mt#1575's
 policy-coverage detector until 2026-08-16; that detector is RETIRED (mt#4197), and ADR-042 had
-already decided the battery's enforcement shape independently of its fate — a gate criterion
+already proposed the battery's enforcement shape independently of its fate — a gate criterion
 earns a mechanical backstop only when discharging it leaves a STRUCTURED trace, and each backstop
 fires where that trace first exists. Read ADR-042 before speccing any backstop for this battery;
 its per-gate table is the record, and mt#2755's children implement against it.
@@ -1027,8 +1013,7 @@ observed evidence in the spec's \`## Context\` (or a \`## Diagnosis\` section):
    pass ran \`isDeploySurfaceFile("src/generated/interceptor-catalog.json")\` → \`true\` and read the
    cockpit workflow's path filter — both correct — and recorded **"Cause REPRODUCED"**; the task
    went READY. \`findAffectedServices([that file], …)\` — exported from the SAME module the spec
-   cited by path, one export over from the predicate the pass had already imported — returns
-   \`["minsky-mcp"]\`, which deploys on every push to main. The claim was a conjunction; the
+   cited by path, one export over from the predicate the pass had already imported — returns \`["minsky-mcp"]\`. The claim was a conjunction; the
    checkable conjunct was checked and the conjunction was recorded as reproduced. The name
    \`cockpit\` appeared in the title, the summary, the acceptance test and the reproduction
    command, and nobody compared it against the function that computes it. The deterministic half
@@ -1111,7 +1096,7 @@ Cross-references: mt#2091 / PR #1272 (original gate); mt#2083 (originating incid
 letter-(l) reuse that clobbered it); mt#2958 (the recurrence that surfaced the loss); mt#2964 (this
 restore + the append-only convention above); **mt#4548** (this authored-claim amendment); **mt#4407**
 (its originating incident); memories \`d77d2bd4\` (problem-statement verification), \`dc9f7ad8\` (the
-mt#2958 retro), \`7c83fed0\` ("reproduce error before theorizing"), \`8814a2e1\` (verify diagnostic
+mt#2958 retro),  \`8814a2e1\` (verify diagnostic
 tools before building theories), **mem#1253** (the bridge memory this amendment retires to
 historical record), **mem#736** (self-authorship is an aggravating factor). Sibling surfaces:
 **mt#4241** (the \`code-mechanism-assertion\` detector's \`write-echo-backed\` leg suppressing a claim
@@ -1224,8 +1209,7 @@ slice (nominating candidate ADRs) is enqueued separately.
 
 Cross-references: mt#3409 (this gate); mt#3341 (originating incident, CLOSED — subsumed into
 mt#3408); \`docs/architecture/adr-024-detection-mechanism-ladder-for-guidance-hooks.md\`; memory
-\`aa11b423\` (mem#776), the bridge memory this gate formalizes — once this gate ships, that memory's
-job becomes historical record + pointer here; mem#268 (the INVERSE failure: an ADR found and mapped
+\`aa11b423\` (mem#776), the bridge memory this gate formalizes, now history; mem#268 (the INVERSE failure: an ADR found and mapped
 wrong by surface rather than semantics); \`decision-defaults.mdc §Strategic frame\` (closest existing
 guidance — but it targets named concepts and frames, not accepted decision records, and it is not a
 gate). Mechanization: mt#2755 carries this criterion's deterministic slice — for each file path in a

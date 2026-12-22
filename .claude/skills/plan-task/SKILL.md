@@ -82,7 +82,7 @@ a status transition; everything else is investigation and gate-check.
 2. Check that the spec is substantive — not just a one-line title. If the spec is empty or
    only contains a title, that is itself a blocking gap (surface it now).
 3. Note any file:line references and verify them against the current codebase (use
-   `mcp__minsky__session_exec` or `mcp__minsky__session_grep_search` to confirm they exist
+   `Read`, `Grep` or `Bash` in the main checkout to confirm they exist
    and point to the right code).
 4. **Heartbeat reminder (mt#2824).** This investigation step and the premise audit below
    commonly chain several tool calls back-to-back with no interstitial prose. Emit a
@@ -93,7 +93,7 @@ a status transition; everything else is investigation and gate-check.
 5. **Search BEFORE you write an ownership claim (mt#3806).** If rescoping this spec is about
    to put a claim about *who owns something* into it — "unowned", "no task covers this",
    "nothing handles this", or a file-level collision with named other work — run the search
-   that would falsify it FIRST: `mcp__minsky__tasks_search` for the ownership claim,
+   that would falsify it FIRST: `mcp__minsky__tasks_search` with `all: true` for the ownership claim,
    `get_files`/`git_log --path` for the file claim (gate (g) check 1 spells both out). **A
    negative ownership claim must cite the search that supports it, or not be written.**
 
@@ -208,7 +208,7 @@ convention; OR (b) **explicit justification for a new pattern** — why the exis
 pattern doesn't fit and what alternatives were rejected. A spec that introduces a new
 structural element without naming the extend-vs-introduce choice fails this sub-check.
 Originating incident (2026-05-15, mt#1852 / ADR-010): the substrate choice was framed
-as novel without checking it against the existing `project_supabase` pattern, which
+as novel without checking it against the existing "Supabase Remote Database" pattern, which
 let "session vs transaction pool mode" and "pooled vs direct connection" collapse under
 the salient phrase "no LISTEN/NOTIFY."
 
@@ -220,7 +220,7 @@ the agent to either (a) **cite a specific corpus source** (task ID, memory ID, N
 ID, ADR number, CLAUDE.md section), or (b) **explicitly disclaim it as a hypothesis** ("I'm
 asserting this without evidence; treat as hypothesis"). If neither is present, the sub-check
 fails — surface the gap before recommending the action. This is the _asserting_ direction
-(agent invents a frame to justify a tactical preference); `feedback_strategic_reframe_first`
+(agent invents a frame to justify a tactical preference); memory "Connect tactical asks to strategic frames before specking"
 covers the _connecting_ direction (user's tactical ask → existing frame). Originating incident
 (2026-05-08 hosted-MCP framing failure): the agent asserted "hosted MCP is the task-management
 substrate, not a session-runner" with no evidence and against the actual corpus (mt#263,
@@ -309,9 +309,7 @@ Single-phase tasks pass this criterion automatically.
 #### Gate criterion (g) — No parallel work in flight
 
 Before a task can be READY, verify no other in-flight work covers the same files, signatures,
-or symptoms. Three required checks; **any hit is a blocking gap** until resolved (the user
-chooses: wait, coordinate, reframe scope, proceed on the non-overlapping surface, or explicitly
-acknowledge).
+or symptoms. Three required checks; **any hit is a blocking gap** until resolved (settle it yourself: wait, coordinate, reframe scope, proceed on the non-overlapping surface, or explicitly acknowledge; ask only when a reserved category applies).
 
 **A collision is rarely total — name the files it does NOT touch (mt#4184).** Check 1 already
 obliges you to read the colliding PR's actual changed-file list, so the set of in-scope files it
@@ -321,7 +319,7 @@ without it the default is to halt the whole task on a partial overlap. That is n
 in mt#4184's originating run the gap report itself stated that two of four in-scope files were
 untouched by the colliding PR, and the turn stopped on all four anyway.
 
-Rationale: this gate operationalizes `feedback_check_parallel_work_before_decomposing`.
+Rationale: this gate operationalizes the memory "Check for parallel work before ANY new task or sibling-task action".
 Three recurrences in three days proved memory-only enforcement insufficient (mt#1192/mt#1199,
 mt#1068/mt#1240, mt#1261/mt#1281, plus the meta-incident: mt#1299 vs mt#1305 itself).
 
@@ -379,7 +377,7 @@ Run all three:
 2. **Signature search** — for the spec's signature phrases (specific identifier names,
    error message strings, env var names, migration slot numbers):
 
-   - Call `mcp__minsky__tasks_search` with each phrase. Inspect any IN-REVIEW, IN-PROGRESS,
+   - Call `mcp__minsky__tasks_search` with each phrase and `all: true` (without it DONE and CLOSED are left out). Inspect any IN-REVIEW, IN-PROGRESS,
      or recently-DONE matches.
    - For bug tasks, also `mcp__minsky__git_log` with `--grep=<phrase>` against `main` for
      recently-merged commits.
@@ -387,7 +385,7 @@ Run all three:
 3. **Parent/sibling enumeration** — if the task has a parent:
 
    - Walk `mcp__minsky__tasks_parent` then `mcp__minsky__tasks_children` to enumerate the
-     full sibling/descendant set. **Fail closed (do not pass):** if `tasks_children` errors or
+     full sibling/descendant set. `tasks_children` returns ids only: pass them to `mcp__minsky__refs_status` for status and title. **Fail closed (do not pass):** if `tasks_children` errors or
      returns a result you cannot trust (transient MCP failure), do NOT pass this criterion —
      retry, or record a blocking gap. A silent "no children" read is exactly how the
      duplicate-decomposition recurrences slipped through (mt#1423/1424/1425 duplicated DONE
@@ -411,8 +409,7 @@ Run all three:
    mutating action by the Tier-3 `parallel-work-guard.ts` `tasks_create` matcher (mt#1435).
 
 If any check hits, surface findings as a blocking gap with task/PR IDs and the specific
-overlap (file, phrase, or sibling). Do NOT promote to READY until the user resolves the
-overlap.
+overlap (file, phrase, or sibling). Do NOT promote to READY until the overlap is settled.
 
 If no check hits, this criterion passes.
 
@@ -441,7 +438,7 @@ causing silent breakage after merge:
   files (`docs/configuration-guide.md`, `docs/repository-configuration.md`,
   `docs/github-issues-backend-guide.md`).
 - **mt#1610 (Railway env-var side)** — spec claimed "Sole consumer is `~/.config/minsky/config.yaml`"
-  but the Railway-deployed `minsky-mcp` service was also a consumer with its own
+  but the then Railway-deployed (2026-05) `minsky-mcp` service was also a consumer with its own
   `MINSKY_SESSIONDB_*` env vars. Production crashed 2026-05-08T00:09Z; fixed via mt#1624 / PR #976.
 
 This criterion encodes the escalation policy of the `contract_propagation_at_design_time`
@@ -467,10 +464,10 @@ possibly MORE THAN ONE, per the union rule immediately below the table — the s
 
 | Change type               | Consumers to enumerate                                                                                                           |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Function / type signature | All call sites and imports in `src/`, `tests/`, `services/`, `.github/`                                                          |
+| Function / type signature | All call sites and imports in `src/`, `packages/`, `tests/`, `services/`, `.minsky/hooks/`, `.github/`                                                          |
 | Skill text / command name | All skill files under `.claude/skills/` and `.claude/agents/`, all `CLAUDE.md` sections that reference the skill/command by name |
-| Env-var rename            | All reads in `src/`, `services/`, `scripts/`, `.github/` **and** deployed-environment artifacts (see below)                      |
-| Config key / schema field | All reads in `src/`, `tests/`, `services/`, `.github/`, `docs/` **and** deployed-environment artifacts (see below)               |
+| Env-var rename            | All reads in `src/`, `packages/`, `services/`, `scripts/`, `.minsky/hooks/`, `.github/` **and** deployed-environment artifacts (see below)                      |
+| Config key / schema field | All reads in `src/`, `packages/`, `tests/`, `services/`, `.minsky/hooks/`, `.github/`, `docs/` **and** deployed-environment artifacts (see below)               |
 | Command / tool parameter  | Every INVOCATION of the command: its adapter tests (the `*.test.ts` beside the command), skill, rule and `docs/` text that shows a call, and the generated CLI/MCP surface (`src/generated/completion-manifest.json`) |
 
 **Take the UNION of every row that applies — never pick one (mt#4265).** An artifact routinely
@@ -522,11 +519,11 @@ Source-code consumers are not the only consumers. When an env-var or config key 
 following deployed-environment locations must be explicitly checked and enumerated or ruled out:
 
 - **Railway service env vars** — any Railway service that sets or reads the variable
-  (visible in `services/*/railway.config.ts`, Railway dashboard env-var declarations, and
+  (declared in `infra/index.ts` and the Railway dashboard, and
   `railway.json` / `railway.toml` files if present)
 - **CI/CD env declarations** — `.github/workflows/*.yml` files that set the variable via
   `env:` blocks or `secrets:` references
-- **In-tree service configs** — `services/*/railway.config.ts` and any other
+- **In-tree service configs** — `services/*/deploy.config.ts` and any other
   service-config files in the `services/` directory that reference the key
 
 **Check steps:**
@@ -584,9 +581,7 @@ appears, the criterion passes automatically. State that explicitly:
 
 **Required four-step protocol (when triggered):**
 
-1. **Cite the rule** that defines the label. Examples: `decision-defaults.mdc §Datastores`
-   for "source-of-truth state"; `decision-defaults.mdc §Build vs buy` for "auxiliary
-   capability"; `progressive-adoption-model` memory for "tier N".
+1. **Cite the rule** that defines the label. Examples: "source-of-truth state" is defined here as places that hold authoritative product data the system owns, not derived analytics or observability; `docs/rules-rationale/principal-context.md` for "auxiliary capability"; `progressive-adoption-model` memory for "tier N".
 2. **Quote the definition verbatim** — not paraphrased. Paraphrase is where confabulation
    re-enters. Copy the exact language from the cited rule into the gate output.
 3. **Map the artifact's properties to the definition's criteria** — explicitly list what
@@ -610,7 +605,7 @@ actual definition immediately invalidated the label.
 Walkthrough of what gate (j) would have produced:
 
 1. **Cite:** `decision-defaults.mdc §Datastores`
-2. **Quote:** _"this policy covers Minsky's source-of-truth state — places that hold
+2. **Quote** (the section's wording then): _"this policy covers Minsky's source-of-truth state — places that hold
    authoritative product data the system owns. It does NOT cover derived analytics,
    observability sinks, or event streams."_
 3. **Map:** mt#1306 holds blocker-count aggregates derived from GitHub-side review data.
@@ -626,8 +621,7 @@ to proceed anyway, the explicit "label not justified by definition" record would
 made the choice intentional rather than confabulated.
 
 Cross-reference: `feedback_premise_label_verification_required` (id `b8bcebec`) is the
-bridge memory until this gate ships; once shipped, that memory's job becomes historical
-record + pointer here. Sibling skill: `/declare-framework` (mt#1789, framework selection).
+bridge memory; it is history now. Sibling skill: `/declare-framework` (mt#1789, framework selection).
 
 #### Gate criterion (k) — Third-party tool/dependency verification
 
@@ -675,7 +669,7 @@ If none of these apply, this criterion passes automatically. State that explicit
 
 | Check         | How to verify                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Block condition                                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| License       | `gh api repos/<owner>/<repo>` → `.license.spdx_id`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Block on SPDX identifiers (case-sensitive, as returned by `gh api`): `Proprietary`, `NOASSERTION`, `Other`, and any `GPL-*` (including `GPL-2.0-only`, `GPL-2.0-or-later`, `GPL-3.0-only`, `GPL-3.0-or-later`, `AGPL-3.0-only`, `AGPL-3.0-or-later`). `LGPL-*` and `MPL-2.0` ARE on the allowlist (weak-copyleft, commercial-compatible per project policy). Block until explicit acknowledgment from user. |
+| License       | `gh api repos/<owner>/<repo>` → `.license.spdx_id`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Block on SPDX identifiers (case-sensitive, as returned by `gh api`): `NOASSERTION` (GitHub's "Other"), `null` (no license), any `GPL-*` (such as `GPL-3.0`) and any `AGPL-*`. `LGPL-*` and `MPL-2.0` ARE on the allowlist (weak-copyleft, commercial-compatible per project policy). Block until explicit acknowledgment from user. |
 | Maintenance   | Same API response: check `archived`, `created_at`, `pushed_at`, `stargazers_count`, `forks_count`, `open_issues_count`                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `archived==true` OR (`created_at == pushed_at` AND `stargazers_count < 10`) — block; single-day abandoned project heuristic                                                                                                                                                                                                                                                                                 |
 | Install path  | Probe registry: `pip index versions <name>` for Python; `npm view <name> version` for Node; `cargo search <name>` for Rust                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | 404 / no result — block unless spec provides the correct alternative install path (e.g., `git clone && pip install -e .`)                                                                                                                                                                                                                                                                                   |
 | Canonical URL | HTTP 2xx or 3xx (following redirects) on the spec's stated URL AND on any HTTP(S) URL found inside the upstream's own README. Treat 401/403 as inconclusive (proceed but flag for manual review); block only on 4xx (other than auth) or 5xx. The HTTP status check applies to HTTP/S URLs only. SSH clone URLs (e.g., `git@github.com:owner/repo.git`) and `git://` URLs are excluded from this check; their presence in the README is fine. If the only canonical URL inside the README is a non-HTTP(S) URL, manually verify the repo exists by other means before applying this gate's verdict. | Disagreement between spec URL and upstream README URL, OR non-auth 4xx/5xx inside upstream README — block                                                                                                                                                                                                                                                                                                   |
@@ -686,7 +680,7 @@ If none of these apply, this criterion passes automatically. State that explicit
    (GitHub URL, package-manager install command, named external tool). If none, record
    "(k) passes — no third-party tool recommendation."
 2. For each identified dependency, run the four checks in the table above. Use
-   `mcp__minsky__session_exec` (or equivalent shell access) for the registry probes and
+   `Bash` (or equivalent shell access) for the registry probes and
    HTTP checks.
 3. Record findings per check. License: state the `spdx_id`. Maintenance: state whether
    `archived`, and the `created_at`/`pushed_at` equality check result. Install path: state
@@ -703,8 +697,7 @@ assumption inherited from upstream research or prior agent turns.
 
 Cross-reference: bridge memory `e296b3ee-324e-4186-9313-926dd3f9ee5b`
 (`Third-party tool recommendations must verify license/maintenance/install-path/canonical-URL
-at spec-authoring time`) is the precedent memory this gate formalizes; once this gate ships,
-that memory's job becomes historical record + pointer here. Mechanization path: ADR-042 decides
+at spec-authoring time`) is the precedent memory this gate formalizes; it is history now. Mechanization path: ADR-042 (status "Proposed") sets out
 which gates get a backstop and where each fires; mt#2755's children implement against it. Two
 earlier pointers here are retired — mt#1541 (CLOSED) and the policy-coverage detector its child
 shipped, deleted 2026-08-16 by mt#4197. See gate (n) below.
@@ -802,12 +795,10 @@ gate blocks until the citation + match/deviate statement replaces the un-cited t
 third-party-system decision designed — criterion passes" statement. The criterion does not
 fire on first-principles design where no authoritative tool-specific source exists.
 
-Cross-references: `decision-defaults.mdc §Security-surface changes require community-practice
-check` (the corpus rule for sub-case 1); bridge memories `dad73290` (R3 design-on-internals)
+Cross-references: `decision-defaults.mdc`, "Security-surface" (the corpus rule for sub-case 1); bridge memories `dad73290` (R3 design-on-internals)
 and `60219837` (R7 how-to-use-a-named-tool); the originating R1 memory `22a55d66`. The
 implement-time sibling — verify an architectural pattern against community practice BEFORE
-implementing (R6, memory `4012b934`, the never-shipped implement-task §7 check) — is a
-separate surface (implementation, not planning); file/keep it as its own task if it ships.
+implementing (R6, memory `4012b934`) — is implement-task §7 item 6.
 This criterion is the gate-tier successor to the lost mt#2090 security-only gate (l), restored
 and generalized by mt#2445 (which subsumed the recommendation-time-only mt#2494).
 
@@ -899,9 +890,9 @@ output fails gate (m) and must not proceed to READY.
 
 **Worked example — mt#1852 / ADR-010 (2026-05-15).** The spec and ADR-010 §Substrate-constraint
 encoded "dedicated direct Postgres connection (bypassing Supavisor's transaction pooler)," citing
-the `project_supabase` memory. Walking gate (m):
+the "Supabase Remote Database" memory. Walking gate (m):
 
-1. **Verbatim quote** (`project_supabase`): the memory named the **session pooler** (port 5432,
+1. **Verbatim quote** ("Supabase Remote Database"): the memory named the **session pooler** (port 5432,
    same Supavisor) as the LISTEN/NOTIFY-capable alternative — NOT a direct connection bypassing
    Supavisor.
 2. **Mapping:** the spec asserted "direct connection bypassing the pooler"; the source said
@@ -986,10 +977,8 @@ habit intact. Step 4 is the class. The counter-case, so the step does not over-f
 default mode does; (b) what the default mode does; (c) covers — passes in one line.
 
 Cross-reference: bridge memory `feedback_memory_snippet_conflation_at_artifact_write_time`
-(id `de54bd12-fa9a-4023-bc34-83a1832aefdb`) is the originating-pattern reference; once this gate
-ships, that memory's job becomes historical record + pointer here. Sibling gates: (j) label
-verification (mt#1820), and the gate-(iv) design-intent-assertion sub-check (mt#1676). The
-runtime-diagnosis sibling surface (citing a stale warning while debugging) is owned by mt#2216.
+(id `de54bd12-fa9a-4023-bc34-83a1832aefdb`) is the originating-pattern reference; it is history now. Sibling gates: (j) label
+verification (mt#1820), and the gate-(iv) design-intent-assertion sub-check (mt#1676). 
 
 **Step 3 (scope conditions) provenance: mt#4626**, from the mt#4601 incident above; bridge memory
 **mem#1285**, which retires to historical record now that this step ships. Registered as R22 on
@@ -1078,8 +1067,7 @@ required for v1.
    to `pull_request.closed`").
 2. **State provisioning status** — one of:
    - **Provisioned** — the precondition is already granted/configured in the target
-     environment; cite how this was verified (e.g. "confirmed via `gh api /app` → permissions
-     include `checks: write`" or "confirmed via a live API call in the target environment").
+     environment; cite how this was verified (e.g. "the App settings page shows `checks: write`" or "confirmed via a live API call in the target environment").
    - **Linked to a provisioning task** — an explicit task ID that owns granting the
      precondition, with that task's current status. If the provisioning task is not yet DONE,
      this is a **blocking gap** — merging before provisioning is what produced the mt#2435
@@ -1114,15 +1102,13 @@ this criterion makes NO claim of automated coverage. **No gate in this battery i
 enforced today** — but not because the mechanization work was abandoned, which is what this
 paragraph used to imply by naming CLOSED mt#1541 as the reason.
 
-**The battery is partially enforced, at a seam that is not its own.** ADR-042 measured it:
+**The battery is partially enforced, at a seam that is not its own.** ADR-042 (status "Proposed") measured it:
 `validate-task-spec.ts` already DENIES at `tasks_create` when a spec lacks `## Success Criteria`
-or `## Acceptance Tests` (two of gate (a)'s five sections), and three of the four `tasks_create`
-guards are gate-(g)-shaped. Everything shipped fires at `tasks_create`; nothing fires at the
-READY transition the battery actually gates.
+or `## Acceptance Tests` (two of gate (a)'s five sections). Checks also run at PR creation (gate h) and at merge (g, h); they only record. Nothing fires at the READY transition the battery actually gates.
 
 **The mechanization vehicle is ADR-042, not a detector.** This paragraph named mt#1575's
 policy-coverage detector until 2026-08-16; that detector is RETIRED (mt#4197), and ADR-042 had
-already decided the battery's enforcement shape independently of its fate — a gate criterion
+already proposed the battery's enforcement shape independently of its fate — a gate criterion
 earns a mechanical backstop only when discharging it leaves a STRUCTURED trace, and each backstop
 fires where that trace first exists. Read ADR-042 before speccing any backstop for this battery;
 its per-gate table is the record, and mt#2755's children implement against it.
@@ -1248,8 +1234,7 @@ observed evidence in the spec's `## Context` (or a `## Diagnosis` section):
    pass ran `isDeploySurfaceFile("src/generated/interceptor-catalog.json")` → `true` and read the
    cockpit workflow's path filter — both correct — and recorded **"Cause REPRODUCED"**; the task
    went READY. `findAffectedServices([that file], …)` — exported from the SAME module the spec
-   cited by path, one export over from the predicate the pass had already imported — returns
-   `["minsky-mcp"]`, which deploys on every push to main. The claim was a conjunction; the
+   cited by path, one export over from the predicate the pass had already imported — returns `["minsky-mcp"]`. The claim was a conjunction; the
    checkable conjunct was checked and the conjunction was recorded as reproduced. The name
    `cockpit` appeared in the title, the summary, the acceptance test and the reproduction
    command, and nobody compared it against the function that computes it. The deterministic half
@@ -1332,7 +1317,7 @@ Cross-references: mt#2091 / PR #1272 (original gate); mt#2083 (originating incid
 letter-(l) reuse that clobbered it); mt#2958 (the recurrence that surfaced the loss); mt#2964 (this
 restore + the append-only convention above); **mt#4548** (this authored-claim amendment); **mt#4407**
 (its originating incident); memories `d77d2bd4` (problem-statement verification), `dc9f7ad8` (the
-mt#2958 retro), `7c83fed0` ("reproduce error before theorizing"), `8814a2e1` (verify diagnostic
+mt#2958 retro),  `8814a2e1` (verify diagnostic
 tools before building theories), **mem#1253** (the bridge memory this amendment retires to
 historical record), **mem#736** (self-authorship is an aggravating factor). Sibling surfaces:
 **mt#4241** (the `code-mechanism-assertion` detector's `write-echo-backed` leg suppressing a claim
@@ -1445,8 +1430,7 @@ slice (nominating candidate ADRs) is enqueued separately.
 
 Cross-references: mt#3409 (this gate); mt#3341 (originating incident, CLOSED — subsumed into
 mt#3408); `docs/architecture/adr-024-detection-mechanism-ladder-for-guidance-hooks.md`; memory
-`aa11b423` (mem#776), the bridge memory this gate formalizes — once this gate ships, that memory's
-job becomes historical record + pointer here; mem#268 (the INVERSE failure: an ADR found and mapped
+`aa11b423` (mem#776), the bridge memory this gate formalizes, now history; mem#268 (the INVERSE failure: an ADR found and mapped
 wrong by surface rather than semantics); `decision-defaults.mdc §Strategic frame` (closest existing
 guidance — but it targets named concepts and frames, not accepted decision records, and it is not a
 gate). Mechanization: mt#2755 carries this criterion's deterministic slice — for each file path in a
@@ -1494,7 +1478,7 @@ conversations, all of them this skill's gate reports).
 2. Report in plain language in chat: 1-2 sentences on what was checked and why the task is
    ready, plus a `minsky://task/mt%23<id>` deeplink so the principal can open the recorded
    audit if they want. No criterion dump inline, no gate letters.
-3. Call `mcp__minsky__tasks_status_set` to transition the task to **READY**.
+3. Call `mcp__minsky__tasks_status_set` to transition the task to **READY**. (`umbrella` tasks have no READY; set IN-PROGRESS.)
 
    **state-ops kind — no-session walk (mt#455).** For `kind: "state-ops"` tasks, SKIP
    item 4 below (the `/implement-task` chain-walk) entirely — state-ops work runs WITHOUT a session
@@ -1614,7 +1598,7 @@ conversations, all of them this skill's gate reports).
 
    When a brief affirmative ("proceed", "continue", "go", "ok", "yes") arrives at any planning hand-off point, treat it as confirmation to walk the chain forward — NOT as acknowledgment to stop. The bridge memory `4b83ff51` covers this verbatim; this step encodes the same discipline structurally so the agent doesn't have to recall the memory at hand-off time.
 
-   **Multi-next-step disambiguation guard (mt#1842).** The chain-walk-on-affirmative discipline above assumes an UNAMBIGUOUS next step. When the just-READY'd task is a child of a parent with multiple unblocked siblings — i.e., walking to `/implement-task` on THIS task silently picks one of N possible next moves — invoke `/disambiguate-next` BEFORE the chain-walk to `/implement-task`. Trigger detection: call `mcp__minsky__tasks_parent <this-task>`; if a parent exists, call `mcp__minsky__tasks_children <parent>` and count tasks in walkable state (TODO + spec-substantive, READY, IN-PROGRESS). If count ≥ 2, the disambiguation guard fires — surface the option set in user-facing output BEFORE the `/implement-task` call. The exception: if the prior agent turn explicitly recommended THIS specific task as next and the user's brief affirmative followed that recommendation, no disambiguation is needed (the recommendation IS the disambiguation). See `/disambiguate-next` for the full skill including the stakes-filter sub-check.
+   **Multi-next-step disambiguation guard (mt#1842).** The chain-walk-on-affirmative discipline above assumes an UNAMBIGUOUS next step. When the just-READY'd task is a child of a parent with multiple unblocked siblings — i.e., walking to `/implement-task` on THIS task silently picks one of N possible next moves — invoke `/disambiguate-next` BEFORE the chain-walk to `/implement-task`. Trigger detection: call `mcp__minsky__tasks_parent <this-task>`; if a parent exists, call `mcp__minsky__tasks_children <parent>`, pass the ids to `mcp__minsky__refs_status` for status and title, and count tasks in walkable state (TODO + spec-substantive, READY, IN-PROGRESS). If count ≥ 2, the disambiguation guard fires — surface the option set in user-facing output BEFORE the `/implement-task` call. The exception: if the prior agent turn explicitly recommended THIS specific task as next and the user's brief affirmative followed that recommendation, no disambiguation is needed (the recommendation IS the disambiguation). See `/disambiguate-next` for the full skill including the stakes-filter sub-check.
 
    **Ask-or-cite-ask at closeout (mt#2471).** If a gate criterion surfaced a dependency or
    open question that is gated on a **principal-owned decision** (the spec records it as
@@ -1731,36 +1715,16 @@ this one.)
 
 6. **Handle each gap in the same turn.** Apply every relevant branch.
 
-   - **Every gap self-resolving → do NOT stop. Arm a watcher and say so.** Register the wait on
-     the specific unblocking event — `mcp__minsky__pr_watch_create` with `event: "merged"` for a
-     PR (production-enabled since mt#1899), or the mechanism `work-completion.mdc §External
-     self-resolving waits` names for the others — and close in the shape that rule prescribes:
-     "PR #N is what this waits on; I've armed a watch and will re-run the gate when it merges —
-     no action needed from you." Handing this wait to the operator is the anti-pattern, and
-     ending here with "re-run the gate once #N merges" IS handing it over, however impersonally
-     it is phrased.
+   - **Every gap self-resolving → do NOT stop. Arm a watcher and say so.** In the main checkout,
+     arm one background poll on the specific unblocking event, per `work-completion.mdc §External
+     self-resolving waits`, and close in the shape that rule prescribes: "PR #N is what this waits
+     on; I've armed a poll and will re-run the gate when it merges — no action needed from you."
+     Handing this wait to the operator is the anti-pattern, and ending here with "re-run the gate
+     once #N merges" IS handing it over, however impersonally it is phrased.
 
-     **Arm the watch AND a mechanism that re-invokes unconditionally — belt-and-braces, not a
-     fallback (mt#4194).** `pr_watch_create` does not push. When a watch fires it writes a
-     `wake_pending` row keyed to the REGISTERING session, and `enrichWakeResponse`
-     (`src/mcp/middleware/wake-enrichment.ts`) drains it only when your next tool call satisfies
-     BOTH halves of a conjunction: the tool is on `WAKE_ENRICHMENT_ALLOWLIST` — five tools as of
-     mt#4194 (`tasks.get`, `pr.watch.list`, `tasks.status.get`, `session.pr.get`,
-     `session.pr.list`), but READ THE CONSTANT rather than this enumeration, which is a snapshot
-     and will drift — AND its args carry a `session`/`sessionId`/`task`/`taskId` that resolves
-     to that session.
-     `/plan-task` runs in the MAIN workspace with no session bound, where neither half reliably
-     holds. This is NOT a claim that the watch is broken — registering and firing work; what is
-     conditional is DELIVERY to the conversation that armed it.
-
-     **The pairing is the recommendation rather than a recovery, because the miss is silent.** A
-     call outside those five returns before the `wake.enrichment.no_session_id` telemetry is
-     reached, so an undelivered wake leaves you no signal to notice — there is nothing to fall
-     back FROM. So arm both: a backgrounded `Bash` poll per `work-completion.mdc §External
-     self-resolving waits`, or `session_pr_wait-for-review` when a session exists. Let the
-     closing sentence promise only what the unconditional mechanism delivers — and note that a
-     watch is invisible to the principal from the moment it is armed (`pr_watch_list` is its
-     only reader), so "I've armed a watch" asks them to trust something they cannot see.
+     Use `mcp__minsky__pr_watch_create` only with a session, passing `session`: it does not push,
+     and its wake reaches you only through a later allowlisted tool call for that session
+     (`src/mcp/middleware/wake-enrichment.ts`). Arm no second watcher for the same event.
    - **Any gap agent-actionable → do NOT stop. Discharge it in THIS turn, then report what you
      did.** This is the same refusal-to-hand-over the self-resolving branch makes, applied to work
      that is yours rather than to a wait that is nobody's. Repair the stale ref, write the missing
@@ -1821,8 +1785,8 @@ this one.)
 - (h) Contract-propagation enumeration: spec claims sole consumer of `MINSKY_SESSIONDB_*`
   is `~/.config/minsky/config.yaml` but does not enumerate deployed-environment consumers.
   Missing: Railway service env vars (`MINSKY_SESSIONDB_PATH`, `MINSKY_SESSIONDB_AUTH_TOKEN`
-  set on `minsky-mcp` Railway service), CI/CD env declarations (`.github/workflows/`
-  references), and in-tree service configs (`services/*/railway.config.ts`).
+  set on the then hosted (2026-05) `minsky-mcp` service), CI/CD env declarations (`.github/workflows/`
+  references), and in-tree service configs (`services/*/deploy.config.ts`).
 
 ### Required actions before READY
 1. Add the Railway env-var consumers to `## Scope` → `In scope`:
@@ -1842,7 +1806,7 @@ without producing the citation-and-mapping protocol:
 ### Blocking gaps
 - (j) Premise label verification: spec applies the label "source-of-truth state" to mt#1306
   without producing the four-step protocol. The label triggers gate (j) per the trigger list.
-  Required: cite `decision-defaults.mdc §Datastores`; quote the definition verbatim; map
+  Required: cite the definition; quote it verbatim; map
   mt#1306's properties (derived measurement counts of GitHub-side review data) against the
   criteria ("authoritative product data the system owns"); state verdict.
 
@@ -1864,7 +1828,7 @@ running any verification checks:
 ### Blocking gaps
 - (k) Third-party tool/dependency verification: spec recommends `acme-corp/auto-summarizer`
   but no verification checks were run. License check via `gh api repos/acme-corp/auto-summarizer`
-  returns `spdx_id: null, license: {name: "Proprietary"}`. Minsky is commercial; this license
+  returns `spdx_id: "NOASSERTION", license: {name: "Other"}`. Minsky is commercial; this license
   is incompatible. Maintenance check: `archived: false`, but `created_at == pushed_at`
   (2024-11-03) and `stargazers_count: 2` — single-day abandoned project heuristic fires.
   Install path: `pip install auto-summarizer` returns HTTP 404 from PyPI — package does not
@@ -1874,7 +1838,7 @@ running any verification checks:
 
 ### Required actions before READY
 1. Abandon `acme-corp/auto-summarizer` as a dependency recommendation — license is
-   Proprietary (incompatible with Minsky's commercial use) and the project appears abandoned.
+   NOASSERTION (incompatible with Minsky's commercial use) and the project appears abandoned.
 2. Research an alternative with a permissive license (MIT, Apache-2.0, BSD-*, ISC) AND
    active maintenance history. Run all four (k) checks before re-submitting.
 3. Add `Third-party dependency: <name>` evidence block to `## Context` with the verified
@@ -1883,7 +1847,7 @@ running any verification checks:
 To re-run the gate after fixes: `/plan-task mt#XXXX`
 ```
 
-**Example (m) failure.** For a task whose spec cites the `project_supabase` memory to justify
+**Example (m) failure.** For a task whose spec cites the "Supabase Remote Database" memory to justify
 a "dedicated direct Postgres connection bypassing Supavisor's transaction pooler" without
 producing the five-step citation-and-mapping protocol:
 
@@ -1891,7 +1855,7 @@ producing the five-step citation-and-mapping protocol:
 ## Gap Report for mt#1852 (PLANNING — not yet READY)
 
 ### Blocking gaps
-- (m) Factual-claim citation verification: the spec cites `project_supabase` to justify a
+- (m) Factual-claim citation verification: the spec cites "Supabase Remote Database" to justify a
   substrate choice ("direct connection bypassing the pooler") but produces no verbatim quote +
   mapping. Walking gate (m): the memory names the SESSION POOLER (port 5432, same Supavisor) as
   the LISTEN/NOTIFY-capable alternative — NOT a direct connection bypassing Supavisor. The spec
@@ -1899,7 +1863,7 @@ producing the five-step citation-and-mapping protocol:
   salient phrase "no LISTEN/NOTIFY." Verdict: claim NOT supported.
 
 ### Required actions before READY
-1. Produce the five-step protocol: verbatim-quote `project_supabase`, map the substrate choice
+1. Produce the five-step protocol: verbatim-quote "Supabase Remote Database", map the substrate choice
    to the quote, enumerate the quote's scope conditions and state whether each holds, name the
    question the memory was written to answer and whether it covers the claim's, then state the
    verdict.
@@ -1950,7 +1914,7 @@ To re-run the gate after fixes: `/plan-task mt#XXXX`
 
 ## Key constraints
 
-- **Never set DONE** — only the merge + post-merge audit flow does that.
+- **Never set DONE** — only the merge + post-merge audit flow does that, except for `state-ops` tasks (Step 4).
 - **Never start a session** — that is `/implement-task`'s responsibility.
 - **Never create the task** — use `/create-task` for new tasks.
 - **Idempotent transitions** — calling `tasks_status_set` → PLANNING when already PLANNING
