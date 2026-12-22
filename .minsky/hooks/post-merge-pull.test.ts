@@ -218,6 +218,29 @@ describe("runHook — clean tree", () => {
     expect(runStubbed({ head: [SHA_A, SHA_B], pull: OK, diff }).stdout).toContain(SOURCE_WARNING);
   });
 
+  it("reports a background build that did not succeed, as it was before this pull", () => {
+    const problem = "the build of abc123456, started 10:00, was stopped before it was done";
+    const calls: string[] = [];
+    let stdout = "";
+    runHook(
+      (cmd) => {
+        calls.push(cmd[1] ?? "");
+        return { ...OK, stdout: cmd[1] === "rev-parse" ? SHA_A : "" };
+      },
+      PROJECT,
+      {
+        writeStdout: (text) => (stdout += text),
+        buildProblem: (cwd) => {
+          calls.push("build problem");
+          return cwd === PROJECT ? problem : null;
+        },
+      }
+    );
+    expect(calls.indexOf("build problem")).toBeLessThan(calls.indexOf("pull"));
+    expect(visibleMessage(stdout)).toContain(`- ${problem}`);
+    expect(visibleMessage(stdout)).toContain("bun scripts/build-after-merge.ts");
+  });
+
   it("does not warn when only other files changed", () => {
     expect(runStubbed({ head: [SHA_A, SHA_B], pull: OK }).stdout).toBe("");
   });

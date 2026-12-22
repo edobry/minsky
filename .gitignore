@@ -4,6 +4,8 @@ node_modules
 # output
 out
 dist/
+# Builds in progress, and which one is in place (scripts/lib/publish-build.ts)
+dist.new*
 dist-native/
 .minsky-native-assets-*/
 .minsky-aot-*/
