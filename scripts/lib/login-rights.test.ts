@@ -3,7 +3,10 @@ import { resolve } from "node:path";
 import { checkLoginRights, parseRights, tableUses } from "./login-rights";
 
 const tables = new Set(["tasks", "asks", "oauth_clients"]);
-const constants = new Map([["tasksTable", "tasks"]]);
+const constants = new Map([
+  ["tasksTable", "tasks"],
+  ["asksTable", "asks"],
+]);
 const uses = (source: string) => [...tableUses(source, tables, constants)].sort();
 
 describe("database rights of each program (mt#6014)", () => {
@@ -137,7 +140,58 @@ describe("database rights of each program (mt#6014)", () => {
       "sql`INSERT INTO tasks (id) VALUES (1); INSERT INTO asks (id) VALUES (2) RETURNING id`",
       ["asks I", "asks S", "tasks I"],
     ],
-    ["a row lock in SQL text", "sql`SELECT id FROM tasks FOR UPDATE`", ["tasks S", "tasks U"]],
+    [
+      "a row lock in SQL text, for its own statement only",
+      "sql`SELECT id FROM asks; SELECT id FROM tasks FOR UPDATE`",
+      ["asks S", "tasks S", "tasks U"],
+    ],
+    [
+      "an insert that reads back after a cast",
+      "(tx.insert(tasksTable).values(r) as any).returning();",
+      ["tasks I", "tasks S"],
+    ],
+    [
+      "a row lock after a cast",
+      '(db.select().from(tasksTable).where(x) as any).for("update");',
+      ["tasks S", "tasks U"],
+    ],
+    [
+      "an upsert behind other wrappers",
+      "((<any>db.insert(tasksTable as any)!.values(r)) satisfies X)!.onConflictDoUpdate({});",
+      ["tasks I", "tasks S", "tasks U"],
+    ],
+    [
+      "a renamed import",
+      'import { tasksTable as t } from "./schema"; db.delete(t);',
+      ["tasks D", "tasks S"],
+    ],
+    [
+      "one name for two tables",
+      "function a() { const t = tasksTable; db.delete(t); } function b() { const t = schema.asksTable; }",
+      ["asks D", "asks S", "tasks D", "tasks S"],
+    ],
+    [
+      "a table through its module",
+      "db.insert(schema.tasksTable).values(r); sql`DELETE FROM ${schema.asksTable}`",
+      ["asks D", "asks S", "tasks I"],
+    ],
+    ["a relational query", "db.query.tasksTable.findMany();", ["tasks S"]],
+    [
+      "either of two tables in SQL text",
+      "sql`INSERT INTO ${flag ? tasksTable : asksTable} (id) VALUES (1)`",
+      ["asks I", "tasks I"],
+    ],
+    [
+      "SQL text in a list",
+      '["INSERT INTO tasks (id) VALUES (1)", "ON CONFLICT (id) DO UPDATE SET a = 1"].join(" ")',
+      ["tasks I", "tasks S", "tasks U"],
+    ],
+    [
+      "a piece of SQL text with a name",
+      "const end = sql`RETURNING id`; sql`INSERT INTO tasks (id) VALUES (1) ${end}`",
+      ["tasks I", "tasks S"],
+    ],
+    ["nothing in a variable that is only named like a table", "const n = tasks.length;", []],
   ] as const) {
     test(`finds ${what}`, () => expect(uses(source)).toEqual([...expected]));
   }

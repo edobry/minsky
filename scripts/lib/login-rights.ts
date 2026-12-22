@@ -3,10 +3,12 @@
  * allows its login (mt#6014). A missing right shows up only when the program runs that line,
  * which can be weeks after the merge that added it.
  *
- * The code side follows the imports of a program's entry points and collects the drizzle
- * calls and the SQL text in every file it reaches, as TypeScript's parser reads them. That is more than a program runs, so
- * `NOT_RUN` lists what it can reach but never does. SQL that is put together at run time is
- * not seen. `verify-programs-on-own-logins.ts` covers that by running the programs.
+ * The code side follows the imports of a program's entry points. TypeScript's parser reads
+ * every file it reaches, and the drizzle calls and the SQL text in it are collected. That is
+ * more than a program runs, so `NOT_RUN` lists what it can reach but never does.
+ *
+ * Not seen: SQL whose table, or whose RETURNING or ON CONFLICT, comes from a function or
+ * another file. `verify-programs-on-own-logins.ts` covers that by running the programs.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -143,24 +145,47 @@ export function parseRights(sql: string, tables: ReadonlySet<string>): Map<strin
 
 const WRITES: Record<string, string> = { insert: "I", update: "SU", delete: "SD" };
 
-/** The rights that SQL text needs, as [table, letters]. */
-function* sqlUses(sql: string): Generator<[string | undefined, string]> {
-  const table = '"?(?:public"?\\."?)?(\\w+)"?';
-  const all = (pattern: string) => sql.matchAll(new RegExp(pattern, "gi"));
-  // The rest is only looked at, not consumed, so that a second statement is found as well.
+/**
+ * The rights that SQL text needs, as [table, letters]. `a|b` in place of a table stands for
+ * one of the two.
+ */
+function* sqlUses(sql: string): Generator<[string, string]> {
+  const table = '"?(?:public"?\\."?)?([\\w|]+)"?';
+  // The rest of the statement is only looked at, not consumed, so that a second write or a
+  // join in it is found as well.
+  function* all(pattern: string): Generator<[string, string]> {
+    for (const [, names = "", rest = ""] of sql.matchAll(
+      new RegExp(`${pattern}(?=([^;]*))`, "gi")
+    )) {
+      for (const name of names.split("|")) yield [name, rest];
+    }
+  }
   // Reading a row back, and a conflict target, also take SELECT.
-  for (const [, name, rest = ""] of all(`\\binsert\\s+into\\s+${table}(?=([^;]*))`)) {
+  for (const [name, rest] of all(`\\binsert\\s+into\\s+${table}`)) {
     const reads = /\breturning\b|\bon\s+conflict\b/i.test(rest) ? "S" : "";
     yield [name, `I${reads}${/\bdo\s+update\b/i.test(rest) ? "U" : ""}`];
   }
   const alias = "(?:as\\s+)?(?:\\w+\\s+)?";
-  for (const [, name] of all(`\\bupdate\\s+(?:only\\s+)?${table}\\s+${alias}set\\b`))
+  for (const [name] of all(`\\bupdate\\s+(?:only\\s+)?${table}\\s+${alias}set\\b`)) {
     yield [name, "SU"];
-  for (const [, name] of all(`\\bdelete\\s+from\\s+(?:only\\s+)?${table}`)) yield [name, "SD"];
+  }
+  for (const [name] of all(`\\bdelete\\s+from\\s+(?:only\\s+)?${table}`)) yield [name, "SD"];
   // FOR UPDATE and its relatives need UPDATE.
-  const locks = /\bfor\s+(?:no\s+key\s+)?(?:key\s+)?(?:update|share)\b/i.test(sql);
-  for (const [, name] of all(`\\b(?:from|join)\\s+(?:only\\s+)?${table}`))
-    yield [name, locks ? "SU" : "S"];
+  const lock = /\bfor\s+(?:no\s+key\s+)?(?:key\s+)?(?:update|share)\b/i;
+  for (const [name, rest] of all(`\\b(?:from|join)\\s+(?:only\\s+)?${table}`)) {
+    yield [name, lock.test(rest) ? "SU" : "S"];
+  }
+}
+
+/** `(x)`, `x as T`, `<T>x`, `x!` and `x satisfies T` are all x. */
+function isWrapper(node: ts.Node): node is ts.Node & { expression: ts.Expression } {
+  return (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isSatisfiesExpression(node)
+  );
 }
 
 /**
@@ -176,72 +201,99 @@ export function tableUses(
   const uses = new Set<string>();
   const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const root = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
-  /** Other names of a table in this file. */
-  const local = new Map<string, string>();
+  // What a name can stand for. Two functions can use one name for two things, so all count.
+  const local = new Map<string, Set<string>>();
+  const pieces = new Map<string, ts.Expression[]>();
 
-  /** The table that an expression names: a constant, `schema.constant`, or `alias(constant)`. */
-  const tableOf = (node: ts.Node | undefined): string | undefined => {
-    if (!node) return undefined;
-    if (ts.isCallExpression(node) && node.expression.getText() === "alias") {
-      return tableOf(node.arguments[0]);
-    }
-    const name = ts.isIdentifier(node)
-      ? node.text
-      : ts.isPropertyAccessExpression(node)
-        ? node.name.text
-        : "";
-    const table = local.get(name) ?? constants.get(name) ?? name;
-    return tables.has(table) ? table : undefined;
+  const unwrap = (node: ts.Node): ts.Node => (isWrapper(node) ? unwrap(node.expression) : node);
+  /** The last name of `a` or `a.b`. */
+  const nameOf = (node: ts.Node): string => {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    return ts.isIdentifier(node) ? node.text : "";
   };
-  const add = (table: string | undefined, letters: string) => {
-    if (table && tables.has(table)) for (const letter of letters) uses.add(`${table} ${letter}`);
+  /** The tables that a constant, `schema.constant`, `alias(constant)` or `x ? a : b` can be. */
+  const knownTables = (wrapped: ts.Node | undefined): string[] => {
+    if (!wrapped) return [];
+    const node = unwrap(wrapped);
+    if (ts.isConditionalExpression(node)) {
+      return [...knownTables(node.whenTrue), ...knownTables(node.whenFalse)];
+    }
+    if (ts.isCallExpression(node)) {
+      return nameOf(node.expression) === "alias" ? knownTables(node.arguments[0]) : [];
+    }
+    const constant = constants.get(nameOf(node));
+    return [...(constant ? [constant] : []), ...(local.get(nameOf(node)) ?? [])];
+  };
+  const add = (names: string[], letters: string) => {
+    for (const table of names) {
+      if (tables.has(table)) for (const letter of letters) uses.add(`${table} ${letter}`);
+    }
   };
 
   /** The methods called on the result of a call, in the same chain. */
   const methodsAfter = (call: ts.CallExpression): Set<string> => {
     const methods = new Set<string>();
     let node: ts.Node = call;
-    while (ts.isPropertyAccessExpression(node.parent) && ts.isCallExpression(node.parent.parent)) {
-      methods.add(node.parent.name.text);
-      node = node.parent.parent;
+    let method = "";
+    for (;;) {
+      const { parent } = node;
+      if (ts.isPropertyAccessExpression(parent)) method = parent.name.text;
+      else if (ts.isCallExpression(parent) && parent.expression === node) methods.add(method);
+      else if (!isWrapper(parent)) return methods;
+      node = parent;
     }
-    return methods;
   };
 
   /** SQL text with each table constant replaced by its name, nested pieces included. */
-  const sqlText = (node: ts.Node): string => {
+  const sqlText = (wrapped: ts.Node, open: ReadonlySet<string> = new Set()): string => {
+    const node = unwrap(wrapped);
+    const text = (part: ts.Node) => sqlText(part, open);
+    const known = knownTables(node);
+    if (known.length > 0) return known.join("|");
     if (ts.isStringLiteralLike(node)) return node.text;
     if (ts.isTemplateExpression(node)) {
-      const parts = node.templateSpans.map((s) => sqlText(s.expression) + s.literal.text);
+      const parts = node.templateSpans.map((s) => text(s.expression) + s.literal.text);
       return node.head.text + parts.join("");
     }
-    if (ts.isTaggedTemplateExpression(node)) return sqlText(node.template);
-    if (ts.isCallExpression(node)) return node.arguments.map(sqlText).join(" ");
-    if (ts.isBinaryExpression(node)) return sqlText(node.left) + sqlText(node.right);
-    if (ts.isParenthesizedExpression(node)) return sqlText(node.expression);
-    if (ts.isConditionalExpression(node)) {
-      return `${sqlText(node.whenTrue)} ${sqlText(node.whenFalse)}`;
+    if (ts.isTaggedTemplateExpression(node)) return text(node.template);
+    if (ts.isArrayLiteralExpression(node)) return node.elements.map(text).join(" ");
+    if (ts.isCallExpression(node)) {
+      const list = ts.isPropertyAccessExpression(node.expression)
+        ? node.expression.expression
+        : node;
+      const joined = ts.isArrayLiteralExpression(list) ? text(list) : "";
+      return [joined, ...node.arguments.map(text)].join(" ");
     }
-    return ts.isIdentifier(node) ? (tableOf(node) ?? " ") : " ";
+    if (ts.isBinaryExpression(node)) return text(node.left) + text(node.right);
+    if (ts.isConditionalExpression(node)) return `${text(node.whenTrue)} ${text(node.whenFalse)}`;
+    if (!ts.isIdentifier(node) || open.has(node.text)) return " ";
+    const inside = new Set([...open, node.text]);
+    return ` ${(pieces.get(node.text) ?? []).map((piece) => sqlText(piece, inside)).join(" ")} `;
   };
 
   const names = (node: ts.Node): void => {
-    if (ts.isImportSpecifier(node) && node.propertyName) {
-      const table = constants.get(node.propertyName.text);
-      if (table) local.set(node.name.text, table);
-    }
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      const isTable = ts.isIdentifier(node.initializer) || ts.isCallExpression(node.initializer);
-      const table = isTable ? tableOf(node.initializer) : undefined;
-      if (table) local.set(node.name.text, table);
+    const [name, value] = ts.isImportSpecifier(node)
+      ? [node.name, node.propertyName]
+      : ts.isVariableDeclaration(node)
+        ? [node.name, node.initializer]
+        : [];
+    if (name && value && ts.isIdentifier(name)) {
+      const known = knownTables(value);
+      if (known.length > 0)
+        local.set(name.text, new Set([...(local.get(name.text) ?? []), ...known]));
+      else if (ts.isExpression(value)) {
+        pieces.set(name.text, [...(pieces.get(name.text) ?? []), value]);
+      }
     }
     ts.forEachChild(node, names);
   };
 
   const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      const method = node.expression.name.text;
-      const table = tableOf(node.arguments[0]);
+    if (ts.isCallExpression(node)) {
+      const method = nameOf(unwrap(node.expression));
+      const [first] = node.arguments;
+      // Without a constant of that name, the name itself can be a table.
+      const table = first ? [...knownTables(first), nameOf(unwrap(first))] : [];
       const after = methodsAfter(node);
       add(table, WRITES[method] ?? "");
       if (method === "insert") {
@@ -252,18 +304,16 @@ export function tableUses(
       }
       // SELECT ... FOR UPDATE and its relatives need UPDATE.
       if (method === "from" || /join$/i.test(method)) add(table, after.has("for") ? "SU" : "S");
+      if (method === "alias") add(table, "S");
     }
     // A table that is named only through its columns, or under another name.
-    if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
-      const { text } = node.expression;
-      if (constants.has(text) || local.has(text)) add(tableOf(node.expression), "S");
-    }
-    if (ts.isCallExpression(node) && node.expression.getText() === "alias") add(tableOf(node), "S");
-    const joined =
-      ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
-    if (joined || ts.isTemplateExpression(node) || ts.isStringLiteralLike(node)) {
-      for (const [table, letters] of sqlUses(sqlText(node))) add(table, letters);
-    }
+    if (ts.isPropertyAccessExpression(node)) add(knownTables(node.expression), "S");
+    const isText =
+      ts.isTemplateExpression(node) ||
+      ts.isStringLiteralLike(node) ||
+      ts.isArrayLiteralExpression(node) ||
+      (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken);
+    if (isText) for (const [table, letters] of sqlUses(sqlText(node))) add([table], letters);
     ts.forEachChild(node, visit);
   };
   names(root);
