@@ -43,7 +43,7 @@ const read = (path: string): string => String(readFileSync(path, "utf8"));
 const day = (date: number): Date => new Date(2026, 0, date, 12);
 
 function options(date: number, extra: Partial<Options> = {}): Options {
-  return { home, dest, keep: 7, sources: SOURCES, now: day(date), ...extra };
+  return { home, dest, keep: 7, sources: SOURCES, repositories: [], now: day(date), ...extra };
 }
 
 const g = (dir: string, ...args: string[]): Promise<string> => git(dir, [...IDENTITY, ...args]);
@@ -157,6 +157,11 @@ describe("a good run", () => {
     expect(read(join(copyOf(1), "workspaces/ws-1.whole/tracked.txt"))).toBe("base\n");
   });
 
+  test("the dry run reports a missing workspaces folder instead of crashing", async () => {
+    removeTree(join(home, ".local/state/minsky/sessions"));
+    expect((await plan(options(1))).join("\n")).toContain("Workspaces: cannot be read");
+  });
+
   test("the dry run writes nothing", async () => {
     await dirty();
     const output = (await plan(options(1))).join("\n");
@@ -164,6 +169,42 @@ describe("a good run", () => {
     expect(output).toContain("~/history: 2 files, 1 folders left out");
     expect(output).toContain("minsky-eval-runs");
     expect(existsSync(dest)).toBe(false);
+  });
+});
+
+describe("a checkout outside the workspaces folder", () => {
+  const listed = [{ path: "checkout", required: true }];
+
+  test("is saved like a workspace, and so is its linked worktree", async () => {
+    const checkout = join(home, "checkout");
+    const linked = join(root, "linked");
+    await git(root, ["clone", "--quiet", "--no-local", workspace, checkout]);
+    await git(checkout, ["remote", "set-url", "origin", "https://github.com/example/repo.git"]);
+    await g(checkout, "worktree", "add", "--quiet", "-b", "side", linked);
+    write(join(checkout, "loose.txt"), "main checkout\n");
+    write(join(linked, "side.txt"), "committed in the worktree\n");
+    await g(linked, "add", "side.txt");
+    await g(linked, "commit", "--quiet", "-m", "side");
+    write(join(linked, "tracked.txt"), "edited in the worktree\n");
+
+    const { status } = await run(options(1, { repositories: listed }));
+
+    expect(status.problems).toEqual([]);
+    expect(status.notes.filter((note) => note.includes("copied whole"))).toEqual([]);
+    const saved = join(copyOf(1), "repositories");
+    expect(read(join(saved, "checkout/untracked/loose.txt"))).toBe("main checkout\n");
+    expect(read(join(saved, "checkout.worktree-1/changes.patch"))).toContain(
+      "+edited in the worktree"
+    );
+    const bundle = join(saved, "checkout.worktree-1/commits.bundle");
+    await git(workspace, ["bundle", "verify", "--quiet", bundle]);
+    expect(await git(workspace, ["bundle", "list-heads", bundle])).toContain("refs/saved/head");
+  });
+
+  test("a missing one that is required is not a good copy", async () => {
+    const { status } = await run(options(1, { repositories: listed }));
+    expect(status.lastResult).toBe("incomplete");
+    expect(status.problems.join()).toContain("~/checkout is missing");
   });
 });
 
@@ -311,6 +352,13 @@ describe("noticing a missed day", () => {
     expect(staleness(dest, 30, day(3))).toContain("48 hours old");
     removeTree(copyOf(1));
     expect(staleness(dest, 30, day(1))).toContain("is gone");
+  });
+
+  test("a status that names no good folder is not taken as a good copy", async () => {
+    await run(options(1));
+    const path = join(dest, "status.json");
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(read(path)), lastGoodFolder: null }));
+    expect(staleness(dest, 30, day(1))).toContain("names no good copy");
   });
 
   test("a second run is refused while one holds the lock", async () => {

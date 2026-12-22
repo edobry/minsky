@@ -27,14 +27,19 @@ export const SOURCES: readonly Source[] = [
 /** Each folder in here is one Minsky workspace (or a leftover of one). */
 export const WORKSPACES_DIR = ".local/state/minsky/sessions";
 
+/**
+ * Git checkouts outside the workspaces folder. Each is saved like a workspace,
+ * and so is every linked worktree of it.
+ */
+export const REPOSITORIES: readonly Source[] = [{ path: "Projects/minsky", required: true }];
+
 /** Installed dependencies. They are rebuilt from lock files. */
 export const SKIPPED_DIR_NAMES: ReadonlySet<string> = new Set(["node_modules", ".venv"]);
 
 export const LEFT_OUT: readonly string[] = [
   "node_modules and .venv folders (installed again from lock files)",
-  "build output and other git-ignored files in workspaces (.minsky/sessions notes are kept)",
+  "build output and other git-ignored files in workspaces and checkouts (.minsky/sessions notes are kept)",
   "~/.local/share/minsky-eval-runs (benchmark evidence, over 400,000 files)",
   "~/.password-store (the recovery key must not sit next to the encrypted database copies)",
-  "the Android signing key (its place has not been established)",
   "~/Backups, and every folder not named in scripts/lib/local-copy-sources.ts",
 ];

@@ -116,7 +116,8 @@ export function staleness(dest: string, maxAgeHours: number, now: Date): string 
   if (!(hours <= maxAgeHours)) {
     return `the last good copy is ${Math.round(hours)} hours old (${status.lastGoodAt})`;
   }
-  if (!existsSync(join(dest, status.lastGoodFolder ?? ""))) {
+  if (!status.lastGoodFolder) return "the status file names no good copy";
+  if (!existsSync(join(dest, status.lastGoodFolder))) {
     return `the last good copy, ${status.lastGoodFolder}, is gone`;
   }
   return null;

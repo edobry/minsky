@@ -18,12 +18,13 @@ import { dirname, join, resolve, sep } from "node:path";
 import { dumpDatabase, type DatabaseTarget } from "./local-copy-database";
 import * as folders from "./local-copy-folders";
 import { cloneTree, cpCopier, removeTree, scanTree, type Copier } from "./local-copy-fs";
-import { LEFT_OUT, SOURCES, WORKSPACES_DIR, type Source } from "./local-copy-sources";
+import { LEFT_OUT, REPOSITORIES, SOURCES, WORKSPACES_DIR, type Source } from "./local-copy-sources";
 import {
   captureWorkspace,
   describeWork,
   hasWork,
   inspectWorkspace,
+  linkedWorktrees,
   type CaptureHooks,
 } from "./local-copy-workspace";
 
@@ -35,6 +36,7 @@ export interface Options {
   keep: number;
   database?: DatabaseTarget;
   sources?: readonly Source[];
+  repositories?: readonly Source[];
   copy?: Copier;
   now?: Date;
   hooks?: CaptureHooks;
@@ -65,7 +67,8 @@ function validate(options: Options): void {
   if (!Number.isInteger(options.keep) || options.keep < 1) {
     throw new Error("the number of days to keep must be a whole number, 1 or more");
   }
-  const taken = [...(options.sources ?? SOURCES).map((s) => s.path), WORKSPACES_DIR];
+  const listed = [...(options.sources ?? SOURCES), ...(options.repositories ?? REPOSITORIES)];
+  const taken = [...listed.map((s) => s.path), WORKSPACES_DIR];
   for (const path of taken) {
     if (inside(options.dest, join(options.home, path))) {
       throw new Error(`the destination is inside ${path}, which the copy takes`);
@@ -105,6 +108,99 @@ function workspaceEntries(home: string): { name: string; path: string; repositor
     });
 }
 
+interface Checkout {
+  path: string;
+  /** Where it goes under `repositories/` in the copy. */
+  name: string;
+}
+
+/** The listed checkouts that exist, each followed by its linked worktrees. */
+async function checkouts(
+  options: Options,
+  problems: string[],
+  notes: string[]
+): Promise<Checkout[]> {
+  const found: Checkout[] = [];
+  for (const source of options.repositories ?? REPOSITORIES) {
+    const path = join(options.home, source.path);
+    if (!present(path)) {
+      (source.required ? problems : notes).push(`~/${source.path} is missing`);
+      continue;
+    }
+    found.push({ path, name: source.path });
+    try {
+      (await linkedWorktrees(path)).forEach((worktree, i) =>
+        found.push({ path: worktree, name: `${source.path}.worktree-${i + 1}` })
+      );
+    } catch (error) {
+      problems.push(`worktrees of ~/${source.path}: ${message(error)}`);
+    }
+  }
+  return found;
+}
+
+async function describeCheckout(label: string, path: string): Promise<string | null> {
+  try {
+    const state = await inspectWorkspace(path);
+    return hasWork(state) ? `  ${label}: ${describeWork(state)}` : null;
+  } catch (error) {
+    return `  ${label}: git failed, would be copied whole (${message(error)})`;
+  }
+}
+
+/** Save one git checkout to `target`. True when it had work to save. */
+async function saveCheckout(
+  options: Options,
+  path: string,
+  target: string,
+  notes: string[]
+): Promise<boolean> {
+  const copy = options.copy ?? cpCopier;
+  requireSameVolume(path, options.dest);
+  try {
+    return (await captureWorkspace(path, target, copy, options.hooks)) !== null;
+  } catch (error) {
+    if (message(error).startsWith("changed during")) throw error;
+    // A repository git cannot read is still saved, as plain files.
+    removeTree(target);
+    await cloneTree(path, `${target}.whole`, copy);
+    notes.push(`${path} copied whole, git failed: ${message(error)}`);
+    return true;
+  }
+}
+
+async function planWorkspaces(options: Options): Promise<string[]> {
+  let entries;
+  try {
+    entries = workspaceEntries(options.home);
+  } catch (error) {
+    return [`Workspaces: cannot be read (${message(error)})`];
+  }
+  const work: string[] = [];
+  let repositories = 0;
+  await inParallel(entries, async (entry) => {
+    if (!entry.repository) return;
+    repositories++;
+    const line = await describeCheckout(entry.name, entry.path);
+    if (line) work.push(line);
+  });
+  return [
+    `Workspaces: ${repositories} repositories, ${work.length} with something to save; ` +
+      `${entries.length - repositories} other entries copied whole.`,
+    ...work.sort(),
+  ];
+}
+
+async function planCheckouts(options: Options): Promise<string[]> {
+  const missing: string[] = [];
+  const found = await checkouts(options, missing, missing);
+  const output = ["Checkouts and their worktrees:", ...missing.map((line) => `  ${line}`)];
+  for (const { path, name } of found) {
+    output.push((await describeCheckout(name, path)) ?? `  ${name}: nothing to save`);
+  }
+  return output;
+}
+
 /** The dry run. Reads only. */
 export async function plan(options: Options): Promise<string[]> {
   validate(options);
@@ -124,24 +220,11 @@ export async function plan(options: Options): Promise<string[]> {
     }
   }
 
-  const entries = workspaceEntries(options.home);
-  const work: string[] = [];
-  let repositories = 0;
-  await inParallel(entries, async (entry) => {
-    if (!entry.repository) return;
-    repositories++;
-    try {
-      const state = await inspectWorkspace(entry.path);
-      if (hasWork(state)) work.push(`  ${entry.name}: ${describeWork(state)}`);
-    } catch (error) {
-      work.push(`  ${entry.name}: git failed, would be copied whole (${message(error)})`);
-    }
-  });
   log.push(
     "",
-    `Workspaces: ${repositories} repositories, ${work.length} with something to save; ` +
-      `${entries.length - repositories} other entries copied whole.`,
-    ...work.sort(),
+    ...(await planCheckouts(options)),
+    "",
+    ...(await planWorkspaces(options)),
     "",
     `Database: ${options.database ? `dump of container ${options.database.container}` : "not dumped"}`,
     "",
@@ -176,6 +259,15 @@ async function fill(
     }
   }
 
+  for (const { path, name } of await checkouts(options, problems, notes)) {
+    try {
+      await saveCheckout(options, path, join(folder, "repositories", name), notes);
+      log(`saved ~/${name}`);
+    } catch (error) {
+      problems.push(`${path}: ${message(error)}`);
+    }
+  }
+
   let saved = 0;
   try {
     const entries = workspaceEntries(options.home);
@@ -187,15 +279,7 @@ async function fill(
           await cloneTree(entry.path, target, copy);
           return;
         }
-        try {
-          if (await captureWorkspace(entry.path, target, copy, options.hooks)) saved++;
-        } catch (error) {
-          if (message(error).startsWith("changed during")) throw error;
-          // A repository git cannot read is still saved, as plain files.
-          removeTree(target);
-          await cloneTree(entry.path, `${target}.whole`, copy);
-          notes.push(`workspace ${entry.name} copied whole, git failed: ${message(error)}`);
-        }
+        if (await saveCheckout(options, entry.path, target, notes)) saved++;
       } catch (error) {
         problems.push(`workspace ${entry.name}: ${message(error)}`);
       }
@@ -226,6 +310,8 @@ workspaces/<id>/changes.patch     uncommitted changes: check out the head in inf
                                   then: git apply <patch>
 workspaces/<id>/staged.patch      what was staged, if anything.
 workspaces/<id>/untracked/        new files, at their paths in the repository.
+repositories/<path>/              the same files for a checkout under your home folder;
+                                  <path>.worktree-N is one of its linked worktrees.
 database/dump.pgc.gpg             gpg --decrypt, then pg_restore.
 `;
 
@@ -237,7 +323,14 @@ function swapIn(partial: string, final: string, aside: string): void {
   try {
     renameSync(partial, final);
   } catch (error) {
-    renameSync(aside, final);
+    try {
+      renameSync(aside, final);
+    } catch {
+      // Both renames failed. Say where today's earlier good copy is now.
+      throw new Error(`could not install ${final}; the earlier copy of today is at ${aside}`, {
+        cause: error,
+      });
+    }
     throw error;
   }
 }

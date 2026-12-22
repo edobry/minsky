@@ -60,6 +60,20 @@ export interface WorkState {
   fingerprint: string;
 }
 
+/** Where git keeps `name`. In a linked worktree `.git` is a file, not the folder. */
+async function gitPath(dir: string, name: string): Promise<string> {
+  return (await git(dir, ["rev-parse", "--path-format=absolute", "--git-path", name])).trim();
+}
+
+/** The linked worktrees of a checkout whose folders still exist, itself not included. */
+export async function linkedWorktrees(dir: string): Promise<string[]> {
+  const listed = lines(await git(dir, ["worktree", "list", "--porcelain"]))
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => line.slice("worktree ".length));
+  // The first entry is the checkout git calls the main one.
+  return listed.slice(1).filter((path) => existsSync(path));
+}
+
 export async function inspectWorkspace(dir: string): Promise<WorkState> {
   const refs = lines(await git(dir, ["for-each-ref", "--format=%(objectname) %(refname)"])).map(
     (line) => ({ sha: line.slice(0, line.indexOf(" ")), name: line.slice(line.indexOf(" ") + 1) })
@@ -99,7 +113,7 @@ export async function inspectWorkspace(dir: string): Promise<WorkState> {
     );
   }
   for (const name of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD"]) {
-    const file = join(dir, ".git", name);
+    const file = await gitPath(dir, name);
     if (!existsSync(file)) continue;
     lines(readFileSync(file, "utf8")).forEach((sha, i) =>
       tips.push({ name: `operation/${name}-${i}`, sha: sha.slice(0, 40) })
@@ -169,7 +183,8 @@ export function describeWork(state: WorkState): string {
 async function writeBundle(dir: string, dest: string, state: WorkState): Promise<void> {
   const scratch = join(dest, ".scratch.git");
   await git(dest, ["init", "--bare", "--quiet", scratch]);
-  writeFileSync(join(scratch, "objects/info/alternates"), `${join(dir, ".git/objects")}\n`);
+  const objects = await gitPath(dir, "objects");
+  writeFileSync(join(scratch, "objects/info/alternates"), `${objects}\n`);
   const refs = state.tips.map((tip) => ({ ref: `refs/saved/${tip.name}`, sha: tip.sha }));
   await git(
     scratch,
