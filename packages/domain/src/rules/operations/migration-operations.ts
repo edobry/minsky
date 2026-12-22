@@ -1,23 +1,17 @@
 /**
  * Rules Migration and Search Operations
  *
- * Functions for migrating rules from .cursor/rules/, indexing embeddings,
- * and performing enhanced similarity search.
+ * Functions for migrating rules from .cursor/rules/ and searching the rule files.
  */
 
 import realFs from "fs/promises";
 import { join } from "path";
-import { getErrorMessage } from "../../errors/index";
-import { log } from "@minsky/shared/logger";
-import { RuleService } from "../../rules";
 import type {
   MigrateRulesOptions,
   MigrateRulesResult,
   MigrateFsDeps,
-  IndexEmbeddingsOptions,
-  IndexEmbeddingsResult,
-  EnhancedRuleSearchResult,
   SearchRulesEnhancedOptions,
+  SearchRulesEnhancedResult,
 } from "./types";
 
 // ─── Migration ───────────────────────────────────────────────────────────────
@@ -99,101 +93,30 @@ export async function migrateRules(options: MigrateRulesOptions): Promise<Migrat
   };
 }
 
-// ─── Index Embeddings ────────────────────────────────────────────────────────
-
-/**
- * Index embeddings for rules using the similarity service.
- */
-export async function indexRuleEmbeddings(
-  options: IndexEmbeddingsOptions
-): Promise<IndexEmbeddingsResult> {
-  const { RuleSimilarityService } = await import("../rule-similarity-service");
-  const service = RuleSimilarityService.createWithWorkspacePath(options.workspacePath);
-
-  const ruleService = new RuleService(options.workspacePath);
-  const rules = await ruleService.listRules({});
-
-  // Apply limit for debugging
-  const slice = options.limit ? rules.slice(0, options.limit) : rules;
-
-  if (slice.length === 0) {
-    return { success: true, indexed: 0, skipped: 0, total: 0 };
-  }
-
-  let indexed = 0;
-  let skipped = 0;
-  const start = Date.now();
-
-  if (!options.json) {
-    log.cli(`Indexing embeddings for ${slice.length} rule(s)...`);
-  }
-
-  for (const rule of slice) {
-    if (!options.json) {
-      log.cli(`- ${rule.id}`);
-    }
-
-    try {
-      const changed = await service.indexRule(rule.id);
-      if (changed) {
-        indexed++;
-      } else {
-        skipped++;
-      }
-    } catch (error) {
-      skipped++;
-      if (options.debug) {
-        log.cliError(`Error indexing rule ${rule.id}: ${getErrorMessage(error)}`);
-      }
-    }
-  }
-
-  const elapsed = Date.now() - start;
-  return { success: true, indexed, skipped, total: slice.length, ms: elapsed };
-}
-
 // ─── Enhanced Search ─────────────────────────────────────────────────────────
 
 /**
- * Perform similarity search and enhance results with full rule details.
+ * Search the rule files and say how the search was done.
  */
 export async function searchRulesEnhanced(
   options: SearchRulesEnhancedOptions
-): Promise<EnhancedRuleSearchResult[]> {
+): Promise<SearchRulesEnhancedResult> {
   const { RuleSimilarityService } = await import("../rule-similarity-service");
-  const service = RuleSimilarityService.createWithWorkspacePath(options.workspacePath);
+  const service = RuleSimilarityService.createWithWorkspacePath(options.workspacePath, {
+    listRules: options.listRules,
+  });
 
-  const { query, limit = 10, threshold } = options;
+  const { query = "", limit = 10, threshold } = options;
+  const { matches, ...how } = await service.search(query, limit, threshold);
 
-  if (!query) {
-    return [];
-  }
-
-  const results = await service.searchByText(query, limit, threshold);
-
-  const rulesService = new RuleService(options.workspacePath);
-
-  const enhancedResults: EnhancedRuleSearchResult[] = [];
-  for (const result of results) {
-    try {
-      const rule = await rulesService.getRule(result.id);
-      enhancedResults.push({
-        id: result.id,
-        score: result.score,
-        name: rule.name || result.id,
-        description: rule.description || rule.name || "",
-        format: rule.format || "",
-      });
-    } catch {
-      enhancedResults.push({
-        id: result.id,
-        score: result.score,
-        name: result.id,
-        description: "",
-        format: "",
-      });
-    }
-  }
-
-  return enhancedResults;
+  return {
+    ...how,
+    results: matches.map(({ rule, score }) => ({
+      id: rule.id,
+      score,
+      name: rule.name || rule.id,
+      description: rule.description || rule.name || "",
+      format: rule.format || "",
+    })),
+  };
 }

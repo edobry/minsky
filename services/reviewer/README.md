@@ -192,6 +192,12 @@ REVIEWER_OPENAI_AUTH=subscription
 REVIEWER_ROUTE_BY_AUTHOR=false
 ```
 
+The server, but not the one-shot pod, may instead use `REVIEWER_ROUTE_BY_AUTHOR=true` together
+with `REVIEWER_ANTHROPIC_AUTH=subscription`. Reviews then run on two plans, still without any
+key. Claude's sign-in is `CLAUDE_CODE_OAUTH_TOKEN` in the environment. Without it, or without
+the `claude` program on its `PATH`, every review runs with ChatGPT and the server says so when
+it starts. See `deploy/minikube/CLAUDE-SIGN-IN.md`.
+
 1. Stop the server and confirm there is no other owner. Use a one-shot pod with
    restart policy Never. Give it no database, GitHub, host or Kubernetes
    credentials. Allow DNS and verified HTTPS to auth.openai.com. Only `verify`
@@ -404,7 +410,7 @@ What differs from API-key mode:
   bound; a stopped run posts nothing.
 - A run ends together with the Reviewer, also when the Reviewer is killed. It would otherwise use the
   plan for a review that nobody receives.
-- Failed runs are not retried on the Claude plan. With per-pull-request routing on, a run that failed because the plan has no usage left is tried on the OpenAI provider (see below).
+- Failed runs are not retried on the Claude plan. With per-pull-request routing on, a run that failed because the plan has no usage left or the sign-in was refused is tried on the OpenAI provider (see below).
 
 ### Choosing the reviewer per pull request
 
@@ -424,7 +430,7 @@ The pull request body is not read: telling an attribution line from a quoted exa
 
 **Which providers can be used.** A provider other than `REVIEWER_PROVIDER` is used only if it can run with what is already configured: its auth mode is `subscription`, or its API key (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) is set. Its model comes from `REVIEWER_MODEL_OPENAI` or `REVIEWER_MODEL_ANTHROPIC`, defaulting to `gpt-5` and `claude-opus-5-6`. `REVIEWER_MODEL` still names the model for `REVIEWER_PROVIDER`, and `REVIEWER_EXPERIMENT_MODEL` applies only to reviews that run on `REVIEWER_PROVIDER`.
 
-**Fallback.** When a subscription plan reports that it has no usage left, the review runs on the next provider. The review header says so, and says when the fallback reviewer is the same family as the author:
+**Fallback.** When a subscription plan reports that it has no usage left, or Claude does not accept the sign-in or refuses access (HTTP 403), the review runs on the next provider. The review header says so, and says when the fallback reviewer is the same family as the author:
 
 ```
 Reviewer: `minsky-reviewer[bot]` via `anthropic:claude-sonnet-4-6`
@@ -432,7 +438,7 @@ Tier: 2
 Fallback reviewer: the openai plan had no usage left. Same model family as the author (anthropic).
 ```
 
-When every usable provider is out of usage, no review is posted and the failure is reported like any other failed review. It is retried automatically only when the sweeper is on: with `SWEEPER_ENABLED=true` (it is off by default), the sweeper dispatches the head again on a later pass (every `SWEEPER_INTERVAL_MS`, 10 minutes by default). With the sweeper off, retrigger the review yourself (`/review`, or a new push). There is no separate deferred state and no reset-time schedule: the plans' limit errors do not say when usage returns. Only a usage limit triggers the fallback; any other error fails the review as before.
+When every usable provider is out of usage, no review is posted and the failure is reported like any other failed review. It is retried automatically only when the sweeper is on: with `SWEEPER_ENABLED=true` (it is off by default), the sweeper dispatches the head again on a later pass (every `SWEEPER_INTERVAL_MS`, 10 minutes by default). With the sweeper off, retrigger the review yourself (`/review`, or a new push). There is no separate deferred state and no reset-time schedule: the plans' limit errors do not say when usage returns. Only a usage limit or a refusal by Claude (HTTP 401 or 403, or no sign-in at all) triggers the fallback; any other error fails the review as before.
 
 All attempts for one review run under a single in-flight marker and against the same fetched head, so a fallback cannot be overtaken by another review of that head.
 
@@ -673,6 +679,15 @@ minsky reviewer retrigger --pr 42 --owner edobry --repo minsky
 Resolves its target URL from `reviewer.url` (env override `MINSKY_REVIEWER_URL`,
 hosted default otherwise) and its auth token from `mcp.auth.token` (env override
 `MINSKY_MCP_AUTH_TOKEN`) through the standard Minsky config system.
+
+## Which commit a review counts for
+
+On pull requests to `main` of `edobry/minsky`, every submitted review starts with a marker that
+names the commit the reviewer read (`<!-- minsky-reviewed-head:... -->`). GitHub moves a review's
+`commit_id` to a newer commit when a push leaves the diff unchanged, so the marker is what counts.
+The approval check accepts an approval only for the commit its marker names. The sweeper takes a
+review with a marker as a review of that commit only, and reviews a head that no review names. A
+review without a marker counts by `commit_id`. The skip and error notices carry no marker.
 
 ## PR status comment
 

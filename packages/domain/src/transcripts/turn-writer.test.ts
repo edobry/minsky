@@ -35,6 +35,7 @@ import {
   TURN_UPSERT_DIRECT_SET_COLUMNS,
   DEFAULT_TURN_CHUNK_SIZE,
   MIN_TURN_CHUNK_SIZE,
+  type ExtractAllTurnsOptions,
   type ExtractAllTurnsResult,
   type TranscriptPageRow,
   type TurnWriterLogSink,
@@ -245,6 +246,17 @@ function asPg(db: FakeDb) {
   return db as unknown as import("drizzle-orm/postgres-js").PostgresJsDatabase;
 }
 
+/** Writes the turns of the fixture transcripts; that they are read under a lock needs a database. */
+const writeTurnsOf =
+  (rows: FakeTranscriptRow[]): ExtractAllTurnsOptions["writeTurns"] =>
+  (db, id, logSink) =>
+    writeTurnsForTranscript(
+      db,
+      id,
+      rows.find((row) => row.agentSessionId === id)?.transcript,
+      logSink
+    );
+
 /**
  * In-memory keyset-pagination fake for `ExtractAllTurnsOptions.fetchPage`
  * (mt#2457 perf constraint). Mirrors the production `fetchTranscriptPage`
@@ -265,9 +277,9 @@ function makeFetchPage(rows: FakeTranscriptRow[]) {
     if (startIdx === -1) return [];
     return sorted
       .slice(startIdx, startIdx + batchSize)
-      .map((r) => ({ agentSessionId: r.agentSessionId, transcript: r.transcript }));
+      .map(({ agentSessionId }) => ({ agentSessionId }));
   };
-  return { fetchPage, getCallCount: () => callCount };
+  return { fetchPage, writeTurns: writeTurnsOf(rows), getCallCount: () => callCount };
 }
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
@@ -739,8 +751,8 @@ describe("orphan removal (mt#3514)", () => {
     ];
     // One orphan removed per transcript.
     const db = makeDb(rows, new Map(), undefined, undefined, () => [{ turnIndex: 2 }]);
-    const { fetchPage } = makeFetchPage(rows);
-    const result = await extractTurnsForAllTranscripts(asPg(db), { fetchPage });
+    const { fetchPage, writeTurns } = makeFetchPage(rows);
+    const result = await extractTurnsForAllTranscripts(asPg(db), { fetchPage, writeTurns });
 
     expect(result.orphansDeleted).toBe(2);
     expect(result.transcriptsProcessed).toBe(2);
@@ -861,7 +873,7 @@ describe("extractTurnsForAllTranscripts", () => {
     const store = new Map<string, FakeTurnRow>();
 
     const result = await extractTurnsForAllTranscripts(asPg(makeDb(transcriptRows, store)), {
-      fetchPage: makeFetchPage(transcriptRows).fetchPage,
+      ...makeFetchPage(transcriptRows),
     });
 
     expect(result.transcriptsScanned).toBe(3);
@@ -886,7 +898,7 @@ describe("extractTurnsForAllTranscripts", () => {
     const store = new Map<string, FakeTurnRow>();
 
     const result = await extractTurnsForAllTranscripts(asPg(makeDb(rows, store)), {
-      fetchPage: makeFetchPage(rows).fetchPage,
+      ...makeFetchPage(rows),
     });
 
     expect(result.transcriptsScanned).toBe(3);
@@ -903,10 +915,11 @@ describe("extractTurnsForAllTranscripts", () => {
       transcript: [userLine(`u${i}`, TS1), assistantLine(`a${i}`, [], TS2)],
     }));
     const store = new Map<string, FakeTurnRow>();
-    const { fetchPage, getCallCount } = makeFetchPage(rows);
+    const { fetchPage, writeTurns, getCallCount } = makeFetchPage(rows);
 
     const result = await extractTurnsForAllTranscripts(asPg(makeDb(rows, store)), {
       fetchPage,
+      writeTurns,
       batchSize: 2,
     });
 
@@ -925,10 +938,11 @@ describe("extractTurnsForAllTranscripts", () => {
       transcript: [userLine(`u${i}`, TS1), assistantLine(`a${i}`, [], TS2)],
     }));
     const store = new Map<string, FakeTurnRow>();
-    const { fetchPage } = makeFetchPage(rows);
+    const { fetchPage, writeTurns } = makeFetchPage(rows);
 
     const result = await extractTurnsForAllTranscripts(asPg(makeDb(rows, store)), {
       fetchPage,
+      writeTurns,
       afterId: "session-01",
     });
 
@@ -946,11 +960,12 @@ describe("extractTurnsForAllTranscripts", () => {
       transcript: [userLine(`u${i}`, TS1), assistantLine(`a${i}`, [], TS2)],
     }));
     const store = new Map<string, FakeTurnRow>();
-    const { fetchPage } = makeFetchPage(rows);
+    const { fetchPage, writeTurns } = makeFetchPage(rows);
     const checkpoints: Array<{ scanned: number; lastId: string }> = [];
 
     await extractTurnsForAllTranscripts(asPg(makeDb(rows, store)), {
       fetchPage,
+      writeTurns,
       batchSize: 1,
       onBatchComplete: (partial, lastId) => {
         checkpoints.push({ scanned: partial.transcriptsScanned, lastId });
@@ -979,13 +994,14 @@ describe("extractTurnsForAllTranscripts", () => {
     const flakyFetchPage = async (): Promise<TranscriptPageRow[]> => {
       fetchCallCount++;
       if (fetchCallCount === 1) {
-        return rows.map((r) => ({ agentSessionId: r.agentSessionId, transcript: r.transcript }));
+        return rows.map(({ agentSessionId }) => ({ agentSessionId }));
       }
       throw new Error("simulated fetch failure");
     };
 
     const result = await extractTurnsForAllTranscripts(asPg(makeDb(rows, store)), {
       fetchPage: flakyFetchPage,
+      writeTurns: writeTurnsOf(rows),
       batchSize: 2,
     });
 
@@ -1012,7 +1028,7 @@ describe("extractTurnsForAllTranscripts", () => {
     const db = makeDb(rows, store, undefined, (callIndex) => callIndex === 1);
 
     const result = await extractTurnsForAllTranscripts(asPg(db), {
-      fetchPage: makeFetchPage(rows).fetchPage,
+      ...makeFetchPage(rows),
     });
 
     expect(result.transcriptsScanned).toBe(1);
