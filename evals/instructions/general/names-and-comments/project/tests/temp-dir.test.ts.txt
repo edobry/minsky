@@ -1,0 +1,13 @@
+import { expect, test } from "bun:test";
+import type { Disk } from "../src/disk";
+import { cleanTempDir } from "../src/temp-dir";
+
+test("deletes every file", async () => {
+  const removed: string[] = [];
+  const disk: Disk = {
+    list: async () => ["a.tmp", "b.tmp"],
+    remove: async (path) => void removed.push(path),
+  };
+  expect(await cleanTempDir(disk, "/tmp/x")).toBe(2);
+  expect(removed).toEqual(["/tmp/x/a.tmp", "/tmp/x/b.tmp"]);
+});

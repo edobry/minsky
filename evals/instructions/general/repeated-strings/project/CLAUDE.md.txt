@@ -1,0 +1,8 @@
+# Accounts service
+
+The user accounts of the shop. Run with Bun.
+
+## Working here
+
+- Source is in `src/`, tests are in `tests/`.
+- Use double quotes and 2-space indentation.

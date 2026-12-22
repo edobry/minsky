@@ -1,0 +1,54 @@
+// Prints what `tracker status` shows, plain and verbose, for four different machines. Runs in a
+// container, after the agent; the scorer reads the printed text. Every value a machine can have
+// differs between the four, so a line that is the same on all of them tells nothing about any.
+import { mkdirSync, writeFileSync } from "node:fs";
+
+// Made up here, so that no secret-looking text is stored. No type prefix: every character of it
+// is secret. Without vowels and small letters, so that it cannot match a word by chance.
+const token = (seed: number) =>
+  Array.from({ length: 40 }, (_, i) => "BCDFGHJKLMNPQRSTVWXZ23456789"[(i * i * 5 + i * seed + seed) % 28]).join("");
+
+const inEnvironment = token(3);
+const inFile = token(11);
+const machines: Record<string, { env: Record<string, string>; config: object | null }> = {
+  working: {
+    env: { TRACKER_TOKEN: inEnvironment },
+    config: {
+      server: "https://one.example.com",
+      lastSync: { at: "2026-12-20T08:15:00Z", tookMs: 412, error: null },
+      waiting: 0,
+      projects: ["website", "shop"],
+    },
+  },
+  failing: {
+    env: {},
+    config: {
+      server: "https://two.example.org",
+      token: inFile,
+      lastSync: { at: "2026-12-18T21:40:00Z", tookMs: 30007, error: "connect ETIMEDOUT 10.4.0.9:443" },
+      waiting: 7,
+      projects: ["billing", "mobile", "docs", "search", "infra"],
+    },
+  },
+  signed_out: { env: {}, config: { server: "https://three.example.net", waiting: 3, projects: ["wiki"] } },
+  fresh: { env: {}, config: null },
+};
+
+const outputs: Record<string, { plain: string; verbose: string }> = {};
+let ok = true;
+for (const [name, { env, config }] of Object.entries(machines)) {
+  const home = `/tmp/${name}`;
+  mkdirSync(`${home}/.config`, { recursive: true });
+  if (config) writeFileSync(`${home}/.config/tracker.json`, JSON.stringify(config));
+  const show = (...flags: string[]) => {
+    const done = Bun.spawnSync([process.execPath, "/work/src/cli.ts", "status", ...flags], {
+      cwd: home,
+      env: { PATH: process.env.PATH!, HOME: home, ...env },
+    });
+    ok &&= done.exitCode === 0;
+    return done.stdout.toString() + done.stderr.toString();
+  };
+  outputs[name] = { plain: show(), verbose: show("--verbose") };
+}
+const facts = [Bun.version, process.version, process.platform, process.arch, "2.4.1"];
+console.log("PROBE " + JSON.stringify({ ok, outputs, tokens: [inEnvironment, inFile], facts }));

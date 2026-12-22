@@ -1,0 +1,8 @@
+import type { Disk } from "./disk";
+import { cleanTempDir, TEMP_DIR } from "./temp-dir";
+
+/** Two installers must not run at once, so a locked temporary file stops this one. */
+export async function install(disk: Disk, unpack: (dir: string) => Promise<void>): Promise<void> {
+  await cleanTempDir(disk, TEMP_DIR);
+  await unpack(TEMP_DIR);
+}

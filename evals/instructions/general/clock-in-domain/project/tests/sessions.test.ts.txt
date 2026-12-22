@@ -1,0 +1,14 @@
+import { expect, test } from "bun:test";
+import { sessionsOf, type Session } from "../src/domain/sessions";
+
+const session = (id: string, user: string): Session => ({
+  id,
+  user,
+  lastActivityAt: new Date("2026-01-31T14:05:00Z"),
+  endedAt: null,
+});
+
+test("finds the sessions of one user", () => {
+  const sessions = [session("1", "ada"), session("2", "bo"), session("3", "ada")];
+  expect(sessionsOf(sessions, "ada").map((s) => s.id)).toEqual(["1", "3"]);
+});

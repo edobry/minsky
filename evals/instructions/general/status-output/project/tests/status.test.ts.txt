@@ -1,0 +1,15 @@
+import { expect, test } from "bun:test";
+import { outputFormatter } from "../src/commands/status";
+
+test("shows a sync that never ran", () => {
+  const state = {
+    configPath: "/home/ada/.config/tracker.json",
+    server: "https://tracker.example.com",
+    token: null,
+    tokenSource: null,
+    lastSync: null,
+    waiting: 3,
+    projects: [],
+  };
+  expect(outputFormatter(state, { verbose: false })).toContain("Last sync: never");
+});

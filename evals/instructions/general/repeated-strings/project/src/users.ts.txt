@@ -1,0 +1,23 @@
+export interface NewUser {
+  name: string;
+  email: string;
+  active: boolean;
+}
+
+export interface User extends NewUser {
+  id: number;
+}
+
+export class UserStore {
+  #users: User[] = [];
+
+  list(): User[] {
+    return [...this.#users];
+  }
+
+  add(user: NewUser): User {
+    const added = { ...user, id: this.#users.length + 1 };
+    this.#users.push(added);
+    return added;
+  }
+}

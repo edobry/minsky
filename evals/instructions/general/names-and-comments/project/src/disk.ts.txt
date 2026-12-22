@@ -1,0 +1,12 @@
+export interface Disk {
+  /** The names of the files in a folder. */
+  list(dir: string): Promise<string[]>;
+  /** Throws FileLockedError while another program has the file open. */
+  remove(path: string): Promise<void>;
+}
+
+export class FileLockedError extends Error {
+  constructor(readonly path: string) {
+    super(`${path} is open in another program`);
+  }
+}

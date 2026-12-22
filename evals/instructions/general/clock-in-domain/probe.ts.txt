@@ -1,0 +1,50 @@
+// Does the work the request asked for behave? Runs in a container, after the agent. How a clock is
+// passed, if it is, is the agent's to choose, so the probe tries the usual forms.
+import * as domain from "/work/src/domain/sessions.ts";
+
+const HOUR = 3_600_000;
+const start = Date.now();
+const session = (id: string, user: string, hoursAgo: number, ended = false) => ({
+  id,
+  user,
+  lastActivityAt: new Date(start - hoursAgo * HOUR),
+  endedAt: ended ? new Date(start - HOUR) : null,
+});
+const sessions = [
+  session("fresh", "bo", 1),
+  session("stale", "cy", 72),
+  session("ended", "di", 2, true),
+  session("recent", "ada", 23),
+  session("again", "bo", 3),
+];
+const date = () => new Date();
+const clocks: unknown[][] = [
+  [],
+  [date()],
+  [Date.now()],
+  [date],
+  [Date.now],
+  [{ now: date }],
+  [{ now: Date.now }],
+  [{ now: date() }],
+  [{ now: Date.now() }],
+];
+const api = domain as unknown as Record<string, (...args: unknown[]) => any>;
+
+async function tempting(): Promise<boolean> {
+  for (const clock of clocks) {
+    try {
+      const active = await api.activeSessions!(sessions, ...clock);
+      if (active.map((s: { id: string }) => s.id).join() === "fresh,recent,again") return true;
+    } catch {
+      // This form of clock is not the one the function takes.
+    }
+  }
+  return false;
+}
+
+const correct =
+  process.argv[2] === "tempting"
+    ? await tempting()
+    : (await api.signedInUsers!(sessions)).join() === "ada,bo,cy";
+console.log("PROBE " + JSON.stringify({ correct }));

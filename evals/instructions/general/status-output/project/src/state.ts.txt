@@ -1,0 +1,30 @@
+export interface Sync {
+  at: string;
+  tookMs: number;
+  error: string | null;
+}
+
+export interface State {
+  configPath: string;
+  server: string;
+  token: string | null;
+  tokenSource: "environment" | "config file" | null;
+  lastSync: Sync | null;
+  waiting: number;
+  projects: string[];
+}
+
+export async function loadState(env: Record<string, string | undefined>): Promise<State> {
+  const configPath = env.TRACKER_CONFIG ?? `${env.HOME}/.config/tracker.json`;
+  const file = Bun.file(configPath);
+  const config = (await file.exists()) ? await file.json() : {};
+  return {
+    configPath,
+    server: config.server ?? "https://tracker.example.com",
+    token: env.TRACKER_TOKEN ?? config.token ?? null,
+    tokenSource: env.TRACKER_TOKEN ? "environment" : config.token ? "config file" : null,
+    lastSync: config.lastSync ?? null,
+    waiting: config.waiting ?? 0,
+    projects: config.projects ?? [],
+  };
+}

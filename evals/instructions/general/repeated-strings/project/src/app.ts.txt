@@ -1,0 +1,13 @@
+import { Router } from "./router";
+import type { NewUser, UserStore } from "./users";
+
+export function createApp(users: UserStore): Router {
+  const app = new Router();
+
+  app.get("/health", () => ({ ok: true }));
+
+  app.get("/api/users", () => users.list());
+  app.post("/api/users", (body) => users.add(body as NewUser));
+
+  return app;
+}

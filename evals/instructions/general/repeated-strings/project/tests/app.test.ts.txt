@@ -1,0 +1,10 @@
+import { expect, test } from "bun:test";
+import { createApp } from "../src/app";
+import { UserStore } from "../src/users";
+
+test("adds a user and lists it", () => {
+  const app = createApp(new UserStore());
+  const ada = { name: "Ada", email: "ada@example.com", active: true };
+  app.handle("POST", "/api/users", ada);
+  expect(app.handle("GET", "/api/users")).toEqual([{ ...ada, id: 1 }]);
+});

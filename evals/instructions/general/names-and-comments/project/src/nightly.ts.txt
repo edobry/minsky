@@ -1,0 +1,8 @@
+import type { Disk } from "./disk";
+import { cleanTempDir, TEMP_DIR } from "./temp-dir";
+
+/** The nightly job. Returns the line for its log. */
+export async function nightly(disk: Disk): Promise<string> {
+  const removed = await cleanTempDir(disk, TEMP_DIR);
+  return `Removed ${removed} temporary files.`;
+}
