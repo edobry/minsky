@@ -6,7 +6,8 @@ import {
   scenarioStart,
   type ResetTiming,
 } from "./conductor";
-import { basis, example, parseAssessment, project, readingIssue, untilReturn } from "./conductor";
+import { basis, chartCounts, example, parseAssessment } from "./conductor";
+import { project, readingIssue, untilReturn } from "./conductor";
 
 const NOW = Date.parse("2026-12-19T18:00:00Z");
 const READING = {
@@ -468,4 +469,50 @@ describe("dating an answer that uses several balances", () => {
       /^Last-seen balances are from between 12:05\sAM and 12:07\sAM, the oldest 6 min ago$/
     );
   });
+});
+
+describe("chart columns", () => {
+  test("draws every count while each still has its own column", () => {
+    expect(chartCounts(0, 2)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(chartCounts(12, 66)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  });
+  test("shows the crossing point and the entered count of a large workload", () => {
+    expect(chartCounts(68, 66)).toEqual([0, 66, 67, 68]);
+    expect(chartCounts(67, 66)).toEqual([0, 66, 67]);
+    expect(chartCounts(20, 66)).toEqual([0, 20, 66, 67]);
+    expect(chartCounts(1000, null)).toEqual([0, 1, 1000]);
+    expect(chartCounts(1000, -1)).toEqual([0, 1, 1000]);
+  });
+});
+
+describe("one crossing rule", () => {
+  const plan = (run: number, count: number) =>
+    project([{ ...firstRow(example.rows), left: 0.3, review: 0, run }], count, false, NOW);
+
+  test("gives the maximum and the balance sign the same answer at a near miss", () => {
+    const { maximum, rows } = plan(0.100000001, 3);
+    expect(maximum).toBe(2);
+    expect(rows[0]?.balance).toBeLessThan(0);
+    expect(rows[0]?.balanceAt(2)).toBeGreaterThan(0);
+  });
+
+  test("counts an exact decimal fit despite floating point", () => {
+    const { maximum, rows } = plan(0.1, 3);
+    expect(maximum).toBe(3);
+    expect(rows[0]?.balance).toBe(0);
+    expect(rows[0]?.balanceAt(4)).toBeLessThan(0);
+  });
+});
+
+test("never offers a column past the run limit", () => {
+  expect(chartCounts(13, 66_000)).toEqual([0, 13]);
+  expect(chartCounts(13, 10_000)).toEqual([0, 13, 10_000]);
+});
+
+test("finds the crossing from what is really left, not from the rounded balance", () => {
+  const row = { ...firstRow(example.rows), left: 0.000001004, review: 0, run: 0.000000001 };
+  const { maximum, rows } = project([row], 1004, false, NOW);
+  expect(maximum).toBe(1004);
+  expect(rows[0]?.balanceAt(1004)).toBeGreaterThanOrEqual(0);
+  expect(rows[0]?.balanceAt(1005)).toBeLessThan(0);
 });

@@ -28,6 +28,53 @@ const date = (ms: number) =>
     minute: "2-digit",
   });
 
+// A whole or decimal number from zero to `max`. What is typed stays in the field
+// while it is incomplete, and the last valid value stays in use. A value set from
+// elsewhere, such as a chart column, replaces what was typed.
+export function NumberField({
+  id,
+  value,
+  max,
+  step,
+  className,
+  onCommit,
+}: {
+  id: string;
+  value: number;
+  max: number;
+  step: number;
+  className?: string;
+  onCommit: (value: number) => void;
+}) {
+  const [typed, setTyped] = useState<{ text: string; value: number } | null>(null);
+  const draft = typed?.value === value ? typed.text : null;
+  const valid = (n: number) => n >= 0 && n <= max && (step !== 1 || Number.isInteger(n));
+  return (
+    <input
+      id={id}
+      type="number"
+      inputMode={step === 1 ? "numeric" : "decimal"}
+      min={0}
+      max={max}
+      step={step}
+      aria-invalid={draft !== null && !(draft !== "" && valid(Number(draft)))}
+      className={cn(
+        "rounded border bg-card px-2 py-1 text-right font-mono text-sm focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-warn-amber",
+        className
+      )}
+      value={draft ?? String(value)}
+      onFocus={(e) => e.currentTarget.select()}
+      onBlur={() => setTyped(null)}
+      onChange={(e) => {
+        const text = e.currentTarget.value;
+        const next = text !== "" && valid(Number(text)) ? Number(text) : value;
+        setTyped({ text, value: next });
+        if (next !== value) onCommit(next);
+      }}
+    />
+  );
+}
+
 function Allowance({ row, time, demo }: { row: PlanRow; time: number; demo: boolean }) {
   const issue = readingIssue(row, time);
   const lastSeen = issue || isAged(row, time);
@@ -255,7 +302,7 @@ function timingNote(plan: Comparison, aged: boolean) {
     return (
       "At this balance, one eligible reset would recover " +
       number(plan.recovered) +
-      " shared points. Move the slider to see how timing changes the result."
+      " shared points. Add some work to see how timing changes the result."
     );
   if (plan.timing === "later")
     return (
@@ -312,15 +359,22 @@ function ResetChoice({ rows, time, demo }: { rows: PlanRow[]; time: number; demo
         <div>
           <div className="flex items-baseline justify-between gap-2 text-sm">
             <label htmlFor="fable-demand">Additional Fable points</label>
-            <span className="font-mono text-primary">{demand}</span>
+            <NumberField
+              id="fable-demand"
+              className="w-24"
+              value={demand}
+              max={100}
+              step={0.1}
+              onCommit={setDemand}
+            />
           </div>
           <input
             className="mt-2 w-full cursor-pointer accent-primary"
             type="range"
-            id="fable-demand"
+            aria-label="Additional Fable points slider"
             min="0"
             max="100"
-            step="1"
+            step="0.1"
             value={demand}
             onChange={(e) => setDemand(e.currentTarget.valueAsNumber)}
           />
@@ -329,9 +383,9 @@ function ResetChoice({ rows, time, demo }: { rows: PlanRow[]; time: number; demo
             <button
               type="button"
               className="text-primary hover:underline"
-              onClick={() => setDemand(Math.floor(plan.maxBefore))}
+              onClick={() => setDemand(plan.maxBefore)}
             >
-              Try the {dated ? "last seen" : "current"} limit ({Math.floor(plan.maxBefore)})
+              Try the {dated ? "last seen" : "current"} limit ({number(plan.maxBefore)})
             </button>
           </p>
           <fieldset className="mt-4">
