@@ -27,6 +27,7 @@
  */
 import { useCallback, useEffect, useId, useState } from "react";
 import { Link } from "react-router-dom";
+import { Check } from "lucide-react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Button } from "../components/ui/button";
 import { PaginationBar, formatCountLabel } from "../components/PaginationBar";
@@ -367,20 +368,29 @@ function TaskListControlBar({
         {ALL_STATUSES.map((s) => {
           const isSelected = selectedStatuses.has(s);
           const style = statusStyle(s);
+          // READY's shared border is drawn for its filled state and is
+          // invisible on the bare page, so its outlined state borrows the fill.
+          const outline = !isSelected && s === "READY" ? style.background : style.border;
           return (
             <button
               key={s}
               onClick={() => onToggleStatus(s)}
-              className="text-small px-1.5 py-0.5 rounded-full font-medium transition-opacity"
+              // Selected pills trade side padding for the check mark, so a
+              // toggle does not change the pill's width or reflow the row
+              // (mt#5660). Joined as a plain string: cn() drops `text-small`
+              // when a text color class is in the same call (mt#5787).
+              className={`text-small inline-flex items-center py-0.5 rounded-full font-medium transition-colors ${
+                isSelected ? "px-1" : "px-2.5 text-muted-foreground hover:text-foreground"
+              }`}
               style={{
                 background: isSelected ? style.background : "transparent",
-                color: isSelected ? style.color : style.background,
-                border: `1px solid ${style.border}`,
-                opacity: selectedStatuses.size === 0 || isSelected ? 1 : 0.4,
+                color: isSelected ? style.color : undefined,
+                border: `1px solid ${outline}`,
               }}
               aria-pressed={isSelected}
               aria-label={`Filter by ${s}`}
             >
+              {isSelected && <Check className="size-3" aria-hidden="true" />}
               {s}
             </button>
           );
