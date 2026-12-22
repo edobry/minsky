@@ -250,10 +250,10 @@ function makeProject(name: string, source: string): string {
   const root = join(scratch, name);
   rmSync(root, { recursive: true, force: true });
   mkdirSync(root, { recursive: true });
-  writeFileSync(
-    join(root, "tsconfig.json"),
-    JSON.stringify({ compilerOptions: { strict: true, noEmit: true }, files: ["a.ts"] })
-  );
+  // One small standard library: the default loads 82 declaration files, most of them for the DOM,
+  // and each of the 22 hook runs below would check them all again.
+  const compilerOptions = { strict: true, noEmit: true, lib: ["es5"] };
+  writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ compilerOptions, files: ["a.ts"] }));
   writeFileSync(join(root, "a.ts"), source);
   symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
   return root;

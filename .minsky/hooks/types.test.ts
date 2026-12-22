@@ -9,7 +9,7 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- the mt#3393 default-resolution test below must read the REAL tree; injecting a mock fs there would only re-assert the injected tests
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   emitHookFiredOnDeny,
@@ -23,6 +23,7 @@ import {
   __resetGitBinaryCacheForTests,
   HOOK_MINSKY_CLI_PG_CONNECT_TIMEOUT_SEC,
   normalizeToolResult,
+  canonicalMinskyToolName,
   findRepoRoot,
   deriveHookRepoRoot,
   readPositiveIntEnv,
@@ -36,6 +37,7 @@ import type {
 } from "./types";
 import { decideReminderFromPayload } from "./drive-pr-to-convergence";
 import { isDoneTransition } from "./bridge-memory-retirement";
+import { minskyToolNames, withToolNameList } from "../../scripts/generate-hook-tool-names";
 
 // ---------------------------------------------------------------------------
 // Injectable spawn fakes (mt#3630)
@@ -597,6 +599,47 @@ describe("normalizeToolResult heals previously-dead hooks end-to-end (mt#3308 AT
 
     normalizeToolResult(payload);
     expect(isDoneTransition(payload as never)).toBe(true);
+  });
+});
+
+describe("canonicalMinskyToolName", () => {
+  const CONNECTOR_ID = "446a1d19-081a-48fd-8fd8-f4c89a5a1c9d";
+
+  test("every Minsky tool has one name, whatever the server is called", () => {
+    for (const tool of minskyToolNames()) {
+      for (const server of ["minsky", "minsky-server", CONNECTOR_ID, "plugin_a__b"]) {
+        expect(canonicalMinskyToolName(`mcp__${server}__${tool}`)).toBe(`mcp__minsky__${tool}`);
+      }
+    }
+  });
+
+  test("the spelling with dots becomes the one with underscores", () => {
+    for (const server of ["minsky", CONNECTOR_ID]) {
+      expect(canonicalMinskyToolName(`mcp__${server}__session.pr.merge`)).toBe(
+        "mcp__minsky__session_pr_merge"
+      );
+    }
+  });
+
+  test.each([
+    "mcp__github__merge_pull_request",
+    "mcp__supabase__execute_sql",
+    "mcp__plugin_Notion_notion__notion-update-page",
+    "mcp__nobody__my_session_exec",
+    "mcp__nobody__session_exec_all",
+    "mcp__minsky__no_such_tool",
+    "mcp__session_exec",
+    "session_exec",
+    "Bash",
+    "",
+  ])("%p stays as it is", (name) => {
+    expect(canonicalMinskyToolName(name)).toBe(name);
+  });
+
+  test("the list of tools is the one in the code (else run scripts/generate-hook-tool-names.ts)", () => {
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- the committed list is the subject.
+    const source = readFileSync(join(import.meta.dir, "types.ts"), "utf8");
+    expect(withToolNameList(source)).toBe(source);
   });
 });
 

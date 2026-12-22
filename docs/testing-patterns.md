@@ -305,10 +305,20 @@ time from the "slowest files" tables of both jobs (see Slow cases below). A file
 shard's ten does not show there.
 
 To reproduce the CI grouping, run `TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards`.
-For the second time zone, also set `TZ=Pacific/Kiritimati`. That job runs `bun run test:hooks` alongside the main suite.
-The regular hook suite runs alongside `bun run test:components` in separate processes
-so only the component suite loads the DOM preload. Both jobs wait for both processes and
-fail if either exits unsuccessfully.
+For the second time zone, also set `TZ=Pacific/Kiritimati`. That job runs the hook suite
+(`bun run test:hooks --shards=2`) alongside the main suite. The `test-suites` job runs it
+(`--shards=3`) alongside `bun run test:components`, in separate processes so only the component
+suite loads the DOM preload. Both jobs wait for both suites and fail if either exits unsuccessfully.
+
+**Hook tests.** `bun run test:hooks` (`scripts/run-tests-hooks.ts`) runs the tests of
+`.minsky/hooks` in up to four processes, started and judged like the shards of the main suite.
+Give it part of a file name to run only the files that match, or `--shards=N` for another number
+of processes. It always uses the fixed weights in `scripts/ci/test-shard-weights.json` and has no
+local cache, so its groups are the same everywhere for the same N. To refresh its weights, take the
+median of three hosted `test-forced-tz` runs for every hook file of at least one second in the
+"slowest files" tables. Two tests that use the same file outside their own
+temporary folder, or of which one imports the other, must run in one process: list them in
+`RUN_TOGETHER` in that script.
 
 **Slow cases.** After the shard output, on passing and failing runs, the runner prints each
 shard's ten slowest cases and ten slowest files, read from that shard's JUnit report. `!`

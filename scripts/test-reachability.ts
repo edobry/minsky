@@ -64,6 +64,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { HOOKS_DIR } from "./run-tests-hooks";
 import { EXCLUDE_DIR_PREFIXES, ROOTS } from "./run-tests-main";
 import { MCP_DIR } from "./run-tests-mcp-isolated";
 import { validateAllowlist } from "./lib/coverage-allowlist";
@@ -389,6 +390,7 @@ const KNOWN_RUNNERS: Record<string, { roots: string[]; excludePrefixes: string[]
     excludePrefixes: [...EXCLUDE_DIR_PREFIXES],
   },
   "scripts/run-tests-mcp-isolated.ts": { roots: [MCP_DIR], excludePrefixes: [] },
+  "scripts/run-tests-hooks.ts": { roots: [HOOKS_DIR], excludePrefixes: [] },
   // The gated runner spawns the two above; its scope is their union.
   "scripts/run-tests-gated.ts": {
     roots: [...ROOTS, MCP_DIR],

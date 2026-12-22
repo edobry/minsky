@@ -185,8 +185,10 @@ describe("registration reachability (SC4)", () => {
         .filter((b) => b.hooks.some((h) => h.command?.includes("warn-stale-forward-reference")))
         .map((b) => b.matcher ?? "");
 
-    expect(surfacesFor("PreToolUse").join(" ")).toContain(TARGET_TOOL);
-    expect(surfacesFor("PostToolUse").join(" ")).toContain(MERGE_TOOL);
+    const covers = (event: string, tool: string): boolean =>
+      surfacesFor(event).some((matcher) => new RegExp(matcher).test(tool));
+    expect(covers("PreToolUse", TARGET_TOOL)).toBe(true);
+    expect(covers("PostToolUse", MERGE_TOOL)).toBe(true);
   });
 });
 
