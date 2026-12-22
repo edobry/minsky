@@ -45,7 +45,7 @@ the list.
 2. Only count the rest: "30 more are open." Say how many of those also stop work.
 
 "Stops" needs a named task, pull request or chat that cannot continue, from the ask or task record.
-Old or important is not enough. Five is a ceiling; two or none is fine.
+Old or important is not enough. Five is a ceiling.
 
 ## The list
 
@@ -63,17 +63,19 @@ Never list a question twice; keep one ask. Write and link as `communication-cont
 
 ## His answers
 
-- **`authorization.approve`, or `metadata.blockingWaitDigest` set:** give him the web link to
-  answer on the ask itself. Record and edit nothing: your record is no approval and uses the ask up.
-- **Else, a full answer:** `asks_respond`, in his words. No chat asks him for a second yes.
-- **Else, a partial answer:** not `asks_respond`, which closes it all. `asks_edit` the `question`
-  (his answer, then what is still open) and `options`; if form checks reject it, add
+- **`authorization.approve`, a yes:** give him the web link to answer on the ask itself. Record
+  and edit nothing: your record is no approval and uses the ask up.
+- **All else in full, a no to an approval too:** `asks_respond`, in his words.
+- **A partial answer:** not `asks_respond`, which closes it all. `asks_edit` the `question` (his
+  answer, then what is still open) and `options`; if rejected on form, add
   `acknowledgeFormWarnings: true`.
 
-Tell the chat that filed it. An answer covers only what its ask names.
+Message the filing chat his exact words, their time and the chat they are in, to read there: its
+wait misses an answer a chat recorded. After an edit, say its wait ended: wait anew, without a
+`waiterId`. No second yes. An answer covers only what its ask names.
 
 ## Questions that come up later
 
-A question first raised after the list becomes an ask and waits. Carry on with other work; do not
+A later question becomes an ask and waits. Carry on with other work; do not
 message him or guess. Except an incident only he can fix: `asks_create` with `severity: "incident"`
-pages his phone; send nothing else. While he is still replying, say it in chat instead.
+pages his phone; send nothing else. While he is still replying, say it in chat.
