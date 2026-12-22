@@ -37,6 +37,11 @@ import { describe, it, expect, mock } from "bun:test";
 import { z } from "zod";
 import { DefaultAICompletionService, type AICompletionServiceDeps } from "./completion-service";
 import type { AnyConfigService } from "./config-service";
+import { AICompletionError } from "./types";
+import { getAIErrorLogContext, transformError } from "./completion-transforms";
+import { EnhancedAICompletionService } from "./enhanced-completion-service";
+import { IntelligentRetryService } from "./intelligent-retry-service";
+import { NetworkError, RateLimitError, ServerError } from "./enhanced-error-types";
 
 /** Minimal config service satisfying AnyConfigService's `getConfig()` shape. */
 const fakeConfigService: AnyConfigService = {
@@ -54,6 +59,134 @@ const fakeConfigService: AnyConfigService = {
 function makeService(deps: Partial<AICompletionServiceDeps>): DefaultAICompletionService {
   return new DefaultAICompletionService(fakeConfigService, deps);
 }
+
+// A rejected provider request can carry the entire prompt and a credential in its response.
+describe("provider failure diagnostics", () => {
+  const provider = "anthropic";
+  const request = { provider, model: "custom-model", prompt: "edit" };
+  const statusCode = 400;
+
+  it("keeps the HTTP status through transformation without serializing the cause", () => {
+    const cause = Object.assign(new Error(request.prompt), { statusCode, headers: request });
+    const wrapped = transformError(cause, provider, request.model);
+
+    expect(getAIErrorLogContext(wrapped, provider)).toEqual({
+      provider,
+      category: "client",
+      statusCode,
+    });
+  });
+
+  it("rejects arbitrary identifiers and invalid status values without stringifying errors", () => {
+    for (const invalid of ["400", NaN, 401.5, 399, 600, request]) {
+      const error = { name: request.prompt, statusCode: invalid, toString: () => request.prompt };
+      expect(getAIErrorLogContext(error, request.model)).toEqual({
+        provider: "unknown",
+        category: "unknown",
+      });
+    }
+  });
+
+  it("does not invoke error accessors while reporting a failure", () => {
+    let reads = 0;
+    const error = Object.defineProperty(new Error(), "statusCode", {
+      get() {
+        reads++;
+        throw new Error("unreadable");
+      },
+    });
+    expect(getAIErrorLogContext(error)).toEqual({ provider: "unknown", category: "unknown" });
+    expect(reads).toBe(0);
+  });
+
+  for (const [failure, category] of [
+    [new RateLimitError("limited", provider, 0, 0, 1), "rate-limit"],
+    [new ServerError("unavailable", provider, 503), "server"],
+    [new NetworkError("disconnected", provider), "network"],
+  ] as const) {
+    it(`retries a ${category} failure and rethrows the same final error`, async () => {
+      let attempts = 0;
+      class UnavailableService extends DefaultAICompletionService {
+        override async complete(): Promise<never> {
+          attempts++;
+          throw failure;
+        }
+      }
+      const retry = new IntelligentRetryService({ maxRetries: 1, baseDelay: 0, jitterMaxMs: 0 });
+      const service = new EnhancedAICompletionService(
+        new UnavailableService(fakeConfigService),
+        retry
+      );
+
+      const rejection = await service.complete(request).catch((error: unknown) => error);
+
+      expect(attempts).toBe(2);
+      expect(rejection === failure).toBe(true);
+      expect(getAIErrorLogContext(failure, provider)).toEqual({
+        provider,
+        category,
+        ...(failure instanceof ServerError ? { statusCode: 503 } : {}),
+      });
+    });
+  }
+
+  it("reports an SDK stream error event without passing its payload to the sink", async () => {
+    const events: unknown[] = [];
+    const streamText = fakeStreamText();
+    const service = makeService({
+      logger: { debug() {}, warn() {}, error: (_, fields) => events.push(fields) },
+      streamText: (options) => {
+        void options.onError?.({ error: { statusCode, request } });
+        return streamText(options);
+      },
+    });
+    const pieces: string[] = [];
+    for await (const item of service.stream(request)) pieces.push(item.content);
+
+    expect(events).toEqual([{ provider, category: "client", statusCode }]);
+    expect(pieces).toEqual(["ok", "ok"]);
+  });
+
+  for (const operation of ["complete", "stream", "generateObject"] as const) {
+    it(`keeps only safe metadata when ${operation} rejects a request`, async () => {
+      const failure = Object.assign(new Error("Bad request"), {
+        statusCode,
+        requestBodyValues: request,
+        responseHeaders: { authorization: request.prompt },
+        responseBody: request.prompt,
+        cause: new Error(request.prompt),
+      });
+      const events: unknown[] = [];
+      const capture = (_message: string, fields?: unknown) => events.push(fields);
+      function reject(): never {
+        throw failure;
+      }
+      const service = makeService({
+        logger: { debug: capture, error: capture, warn: capture },
+        generateText: reject,
+        generateObject: reject,
+        streamText: reject,
+      });
+
+      const run = async () => {
+        if (operation === "complete") return service.complete(request);
+        if (operation === "stream") return service.stream(request)[Symbol.asyncIterator]().next();
+        return service.generateObject({
+          ...request,
+          schema: z.object({ value: z.string() }),
+          messages: [{ role: "user", content: request.prompt }],
+        });
+      };
+      const rejection = await run().catch((error: unknown) => error);
+
+      expect(rejection).toBeInstanceOf(AICompletionError);
+      expect((rejection as AICompletionError).details?.originalError === failure).toBe(true);
+      expect(events).toHaveLength(2);
+      expect(events[0]).not.toHaveProperty("model");
+      expect(events[1]).toEqual({ provider, category: "client", statusCode });
+    });
+  }
+});
 
 function fakeGenerateText() {
   return mock(async () => ({
