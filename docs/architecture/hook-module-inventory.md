@@ -253,7 +253,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `record-agent-dispatch.ts`                 | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (mutator+recorder)             | plant | invariant  |
 | `record-subagent-invocation.ts`            | standalone-hook  | decideRecordingAction, classifyAndRecord                          | side-effecting (derived: writes fs / spawns)  | plant | —          |
 | `retrospective-trigger-scanner.ts`         | dispatcher-guard | detectTriggerPhrases, detectTriggerPhrasesWithNomination          | side-effecting (injector+recorder)            | plant | preference |
-| `retrospective-user-correction.ts`         | library          | detectUserCorrectionByMeaning, principalAuthoredText              | decides-only (derived: no fs write, no spawn) | plant | preference |
+| `retrospective-user-correction.ts`         | library          | detectUserCorrectionByMeaning, firingUserPrompt                   | decides-only (derived: no fs write, no spawn) | plant | preference |
 | `stale-signal-sweep.ts`                    | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (recorder)                     | plant | advisory   |
 | `stamp-pr-author-link.ts`                  | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | decides-only (derived: no fs write, no spawn) | plant | —          |
 | `stamp-session-creator-link.ts`            | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (derived: writes fs / spawns)  | plant | —          |

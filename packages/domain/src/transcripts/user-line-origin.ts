@@ -34,8 +34,9 @@
  * | usage-limit auto-continue  | `origin: {kind: "auto-continuation"}`             |
  * | local-command caveat       | `origin: {kind: "human"}` AND `isMeta: true`      |
  * | SDK-driven prompt          | `promptSource: "sdk"`                             |
+ * | sent by another chat       | `fromConnector: true` AND `textNotTyped: true`    |
  *
- * The last four rows are OVERLAPPING, not alternative: the harness stamps
+ * Several rows are OVERLAPPING, not alternative: the harness stamps
  * `isMeta: true` on peer, coordinator, task-notification and auto-continuation
  * lines as well as naming their kind. Which marker wins is the whole subject of
  * {@link classifyUserLineOrigin}'s precedence list — and the `local-command
@@ -102,6 +103,13 @@ export const HARNESS_META_ORIGIN: UserTextOrigin = "harness_meta";
  * that first line, and the corpus grows with every dispatch.
  */
 export const DISPATCH_BRIEF_ORIGIN: UserTextOrigin = "dispatch_brief";
+
+/**
+ * A message another chat sent into this one through the desktop app's own
+ * connector. The app files it as `origin.kind: "human"`, so the kind alone
+ * reads as the operator.
+ */
+export const OTHER_CHAT_ORIGIN: UserTextOrigin = "other_chat";
 
 /**
  * The mt#2292 dispatch stamp's version token — THE definition (PR #3242 R2).
@@ -256,6 +264,18 @@ function readPromptSource(line: unknown): string | undefined {
 }
 
 /**
+ * Did another chat send this text through the desktop app's connector?
+ *
+ * Both fields are needed. Over every local transcript on 2026-12-22, all 16
+ * lines carrying both were written by another chat. Either one alone was the
+ * operator: `textNotTyped` also marks text he dictated, pasted or sent with a
+ * button, and `fromConnector` also marks what he typed on his phone.
+ */
+function cameFromAnotherChat(line: unknown): boolean {
+  return readField(line, "fromConnector") === true && readField(line, "textNotTyped") === true;
+}
+
+/**
  * `promptSource` values that describe HOW an operator's own prompt reached the
  * harness rather than who wrote it. `typed` is the interactive case; `queued` is
  * the operator's message held while a turn was in flight — both are the human.
@@ -274,7 +294,9 @@ const OPERATOR_PROMPT_SOURCES: ReadonlySet<string> = new Set(["typed", "queued"]
  *    isSidechain, isVisibleInTranscriptOnly, message, parentUuid, promptId,
  *    sessionId, session_id, slug, timestamp, type, userType, uuid, version`),
  *    so no later check would catch it — this is the one kind with a dedicated
- *    flag and it is checked where it cannot be shadowed.
+ *    flag and it is checked where it cannot be shadowed. A message another chat
+ *    sent is checked here too: the app gives it `origin.kind: "human"`, so step
+ *    2 would take it for the operator.
  * 2. `origin.kind`, which names the writer directly — with ONE carve-out, for
  *    `human`. A kind of `human` is conclusive and returns operator EVEN IF
  *    `promptSource` says otherwise: the writer is a stronger statement than the
@@ -320,6 +342,7 @@ const OPERATOR_PROMPT_SOURCES: ReadonlySet<string> = new Set(["typed", "queued"]
  */
 export function classifyUserLineOrigin(line: unknown): UserTextOrigin {
   if (readField(line, "isCompactSummary") === true) return COMPACT_SUMMARY_ORIGIN;
+  if (cameFromAnotherChat(line)) return OTHER_CHAT_ORIGIN;
 
   const isMeta = readField(line, "isMeta") === true;
   const originKind = readOriginKind(line);

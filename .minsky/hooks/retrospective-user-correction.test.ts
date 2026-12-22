@@ -19,7 +19,6 @@ import {
   USER_CORRECTION_FAMILY,
   detectUserCorrectionByMeaning,
   firingUserPrompt,
-  principalAuthoredText,
   reportedPhrase,
   startUserCorrectionLadder,
   userCorrectionLadderNeedsRecord,
@@ -266,34 +265,6 @@ describe("detectUserCorrectionByMeaning", () => {
 
     expect(result).toEqual({ nominated: false, confirmed: false });
     expect(nomination.embedded).toHaveLength(0);
-  });
-});
-
-describe("principalAuthoredText", () => {
-  test("keeps the prompt and drops reminder blocks around it", () => {
-    const text = `<system-reminder>\nContents of CLAUDE.md ...\n</system-reminder>\n${UNRELATED}\n<system-reminder id="abc">later notice</system-reminder>`;
-    expect(principalAuthoredText(text)).toBe(UNRELATED);
-  });
-
-  test("drops a subagent hand-back block", () => {
-    const text = `${UNRELATED}\n<agent-message from="a1">You should have checked first.</agent-message>`;
-    expect(principalAuthoredText(text)).toBe(UNRELATED);
-  });
-
-  test("a compaction summary is not the principal speaking", () => {
-    const summary =
-      "This session is being continued from a previous conversation that ran out of context. " +
-      "All user messages: 'why did you do that?'";
-    expect(principalAuthoredText(summary)).toBe("");
-  });
-
-  test("a hand-back delivered outside a reminder block is not the principal speaking", () => {
-    const handBack = `Another Claude session sent a message: <agent-message from="a1">report</agent-message>`;
-    expect(principalAuthoredText(handBack)).toBe("");
-  });
-
-  test("an ordinary prompt is returned unchanged", () => {
-    expect(principalAuthoredText(CORRECTION)).toBe(CORRECTION);
   });
 });
 

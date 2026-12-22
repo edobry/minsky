@@ -16,6 +16,7 @@ import {
   DISPATCH_BRIEF_ORIGIN,
   HARNESS_META_ORIGIN,
   OPERATOR_ORIGIN,
+  OTHER_CHAT_ORIGIN,
 } from "./user-line-origin";
 
 /**
@@ -272,6 +273,35 @@ describe("classifyUserLineOrigin — precedence", () => {
     expect(
       classifyUserLineOrigin({ type: "user", origin: { kind: "human" }, promptSource: "system" })
     ).toBe(OPERATOR_ORIGIN);
+  });
+});
+
+describe("classifyUserLineOrigin — a message another chat sent through the app", () => {
+  // Field sets as observed in the desktop app's transcripts on 2026-12-22; texts are made up.
+  const sentByAnotherChat = {
+    type: "user",
+    origin: { kind: "human" },
+    promptSource: "sdk",
+    turnOrigin: "human",
+    fromConnector: true,
+    textNotTyped: true,
+    mayNotBeTyped: true,
+    message: { role: "user", content: "The owner asks: is the garden shed painted yet?" },
+  };
+
+  test("is not the operator, although the app files it as origin human", () => {
+    expect(classifyUserLineOrigin(sentByAnotherChat)).toBe(OTHER_CHAT_ORIGIN);
+    expect(isOperatorAuthored(sentByAnotherChat)).toBe(false);
+  });
+
+  test("text he inserted without typing it (dictated, pasted, a button) is still his", () => {
+    const { fromConnector: _fromConnector, ...inserted } = sentByAnotherChat;
+    expect(classifyUserLineOrigin(inserted)).toBe(OPERATOR_ORIGIN);
+  });
+
+  test("a message he typed on another device is still his", () => {
+    const { textNotTyped: _textNotTyped, ...typedOnPhone } = sentByAnotherChat;
+    expect(classifyUserLineOrigin(typedOnPhone)).toBe(OPERATOR_ORIGIN);
   });
 });
 

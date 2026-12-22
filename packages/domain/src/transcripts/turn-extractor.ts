@@ -127,15 +127,16 @@ const SYNTHETIC_INTERRUPT_MARKERS: ReadonlySet<string> = new Set([
   "[Request interrupted by user]",
 ]);
 
+/** True iff `text` is exactly one synthetic interrupt marker. */
+export function isInterruptMarker(text: string): boolean {
+  return SYNTHETIC_INTERRUPT_MARKERS.has(text.trim());
+}
+
 /** True iff a `user` line's raw message content is EXACTLY one synthetic interrupt marker. */
 function isSyntheticInterruptLine(blocks: ContentBlock[]): boolean {
   if (blocks.length !== 1) return false;
   const block = blocks[0];
-  return (
-    block?.type === "text" &&
-    typeof block.text === "string" &&
-    SYNTHETIC_INTERRUPT_MARKERS.has(block.text.trim())
-  );
+  return block?.type === "text" && typeof block.text === "string" && isInterruptMarker(block.text);
 }
 
 /**
