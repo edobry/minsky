@@ -29,10 +29,18 @@
  * require relaxing it.
  *
  * Usage: bun run services/reviewer/scripts/migrate.ts
+ *
+ * With a local CLI selection (docs/persistence-configuration.md) it needs no connection
+ * string: it uses the selection's "migrate" login.
  * Exit code: 0 on success, 1 on any failure (missing connection string,
  * migration error, or post-migration self-check failure).
  */
 
+import {
+  LOCAL_MIGRATION_ROLE,
+  resolveLocalMigrationLogin,
+} from "@minsky/domain/configuration/local-cli-selection";
+import { tlsDirectoryDeps } from "@minsky/domain/persistence/postgres-tls";
 import { createDb } from "../src/db/client";
 import { applyMigrations } from "../src/db/migrate";
 
@@ -55,7 +63,10 @@ function resolveConnectionStringForCi(): string | undefined {
 
 async function main(): Promise<number> {
   const connectionString = resolveConnectionStringForCi();
-  if (!connectionString) {
+  // On the managed local database only this login can change tables, so it replaces a
+  // service's own login there and stands in for a missing connection string.
+  const login = resolveLocalMigrationLogin(connectionString);
+  if (!connectionString && !login) {
     console.error(
       "[reviewer migrate] No Postgres connection string found in env. Set " +
         "MINSKY_PERSISTENCE_POSTGRES_URL (preferred) to the DDL-capable `postgres` " +
@@ -70,7 +81,8 @@ async function main(): Promise<number> {
     "[reviewer migrate] Applying reviewer migrations (services/reviewer/migrations/pg)..."
   );
 
-  const db = createDb();
+  if (login) console.log(`[reviewer migrate] Login: ${LOCAL_MIGRATION_ROLE}`);
+  const db = login ? createDb(login.url, tlsDirectoryDeps(login.tlsDir)) : createDb();
   try {
     await applyMigrations(db);
     console.log("[reviewer migrate] Migrations applied and post-migration self-check passed.");
