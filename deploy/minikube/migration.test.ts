@@ -53,23 +53,28 @@ test("preparation and publishing are disjoint strict operations", () => {
   for (const x of render())
     expect(x.kind === "Namespace" ? x.metadata.name : x.metadata.namespace).toBe(ns);
 });
-test("Mac exposure adds only a gateway rule and the verified local node port", () => {
-  const items = migration(route).items;
+test.each([
+  ["mac-route", "postgres", { name: "sql", port: 5432, targetPort: 5432, nodePort: 31497 }],
+  ["reviewer-route", "reviewer", { name: "http", port: 3000, targetPort: 3000, nodePort: 31498 }],
+])("%s lets only the Mac's gateway reach %s, on one node port", (name, app, ports) => {
+  const items = migration(route).items.filter((x) => x.metadata.name === name);
+  expect(migration(route).items).toHaveLength(4);
   expect(items).toHaveLength(2);
-  expect(items.find((x) => x.kind === "NetworkPolicy")?.spec).toMatchObject({
-    podSelector: { matchLabels: { app: "postgres" } },
+  expect(items.find((x) => x.kind === "NetworkPolicy")?.spec).toEqual({
+    podSelector: { matchLabels: { app } },
+    policyTypes: ["Ingress"],
     ingress: [
       {
         from: [{ ipBlock: { cidr: "192.168.49.1/32" } }],
-        ports: [{ protocol: "TCP", port: 5432 }],
+        ports: [{ protocol: "TCP", port: ports.port }],
       },
     ],
   });
   expect(items.find((x) => x.kind === "Service")?.spec).toEqual({
-    selector: { app: "postgres" },
+    selector: { app },
     type: "NodePort",
     externalTrafficPolicy: "Local",
-    ports: [{ name: "sql", port: 5432, targetPort: 5432, nodePort: 31497 }],
+    ports: [ports],
   });
 });
 test("database never bootstraps an empty disk and requires verified certificates plus SCRAM", () => {
@@ -132,7 +137,7 @@ test("guarded pod clients get isolated TLS material and only in-cluster database
     expect(rules[0].toPorts[0].rules.dns[0].matchName).toBe(
       "postgres.local-minsky.svc.cluster.local"
     );
-    expect(rules).toHaveLength(role === "ops" ? 2 : 6);
+    expect(rules).toHaveLength(role === "ops" ? 2 : 8);
   }
 });
 

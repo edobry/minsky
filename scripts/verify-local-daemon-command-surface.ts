@@ -48,23 +48,25 @@
  * Exit 0 = every case matched its expectation. Exit 1 = one did not.
  */
 
-import { spawn, type ChildProcess } from "child_process";
-import { mkdtempSync, existsSync } from "node:fs";
+import type { ChildProcess } from "child_process";
+import { mkdtempSync, existsSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { ensureLocalDaemonToken } from "../src/mcp/daemon/local-daemon";
+import { createIsolatedServices } from "../src/utils/test-utils/isolated-services";
 
 const BASE_PORT = Number(process.env.MT4338_VERIFY_PORT ?? 48799);
-const REPO = process.cwd();
 
-// ADR-038 §Question 5: the local daemon is auth-required and mints its own
-// token. Reading it through the same idempotent helper the daemon itself uses
-// is what makes this probe reach the guard — the first draft of this script
+const services = createIsolatedServices();
+const REPO = services.makeProject();
+mkdirSync(join(REPO, "src"));
+
+// ADR-038 §Question 5: the local daemon is auth-required. Sending a token is
+// what makes this probe reach the guard — the first draft of this script
 // omitted it, got a 401, and PASSED anyway because it only checked that a
 // refusal string was ABSENT. That is the same can't-fail shape the flip's three
 // pre-flights had; the positive assertion below is the actual fix.
-const AUTH_TOKEN = ensureLocalDaemonToken().token;
+const AUTH_TOKEN = crypto.randomUUID();
 
 type Json = Record<string, unknown>;
 
@@ -123,10 +125,8 @@ async function waitForHealth(port: number, timeoutMs: number): Promise<boolean> 
       const res = await fetch(`http://127.0.0.1:${port}/health`, {
         signal: AbortSignal.timeout(2000),
       });
-      if (res.ok) {
-        const body = (await res.json()) as { ready?: boolean };
-        if (body.ready === true) return true;
-      }
+      // Not `ready`: that asks for a database, and these servers have none.
+      if (res.ok) return true;
     } catch {
       // intentional-swallow: the daemon is still booting; the deadline governs.
     }
@@ -153,10 +153,9 @@ async function runCase(c: Case, port: number): Promise<string | null> {
   console.log(`[mt#4342]   repo: ${c.repo} (.git present: ${existsSync(join(c.repo, ".git"))})`);
   console.log(`[mt#4342]   expect: git_status ${c.expect} — ${c.why}`);
 
-  const child = spawn("bun", ["run", "src/cli.ts", "mcp", "start", ...c.args], {
-    cwd: REPO,
+  const child = services.start(["mcp", "start", ...c.args], {
+    env: { MINSKY_MCP_AUTH_TOKEN: AUTH_TOKEN },
     stdio: ["ignore", "pipe", "pipe"],
-    detached: false,
   });
 
   let daemonLog = "";
@@ -166,7 +165,7 @@ async function runCase(c: Case, port: number): Promise<string | null> {
   try {
     if (!(await waitForHealth(port, 60_000))) {
       kill(child);
-      return `${c.label}: daemon never reported ready:true within 60s\n${daemonLog.slice(-1500)}`;
+      return `${c.label}: daemon did not answer within 60s\n${daemonLog.slice(-1500)}`;
     }
 
     await rpc(
@@ -292,6 +291,7 @@ for (const [i, c] of CASES.entries()) {
   const failure = await runCase(c, BASE_PORT + i);
   if (failure) failures.push(failure);
 }
+await services.stop();
 
 console.log("");
 if (failures.length > 0) {

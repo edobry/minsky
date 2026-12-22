@@ -8,7 +8,8 @@
  * the token file lands at 0600 on a real filesystem, that auth is actually
  * enforced over HTTP, and that a session is actually reaped.
  *
- * Isolation: every run points `MINSKY_STATE_DIR` and
+ * Isolation: the daemons start without this machine's configuration, so without
+ * a database (`createIsolatedServices`). Every run points `MINSKY_STATE_DIR` and
  * `MINSKY_LOCAL_MCP_TOKEN_PATH` at a fresh temp directory and binds a
  * caller-supplied port on 127.0.0.1, so it never touches the operator's real
  * daemon state or competes with a running daemon for the ADR-038 port.
@@ -19,12 +20,12 @@
  * Exit code is 0 only when every check passes.
  */
 
-import { spawn, type ChildProcess } from "child_process";
-import { execSync } from "child_process";
+import { execSync, type ChildProcess } from "child_process";
 import { mkdtempSync, statSync, existsSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { createServer } from "net";
+import { createIsolatedServices } from "../src/utils/test-utils/isolated-services";
 
 interface CheckResult {
   id: string;
@@ -35,6 +36,8 @@ interface CheckResult {
 
 const results: CheckResult[] = [];
 const spawned: ChildProcess[] = [];
+const services = createIsolatedServices();
+process.on("exit", () => services.removeFolder());
 
 function record(id: string, name: string, passed: boolean, detail: string): void {
   results.push({ id, name, passed, detail });
@@ -52,21 +55,19 @@ function parseArgs(argv: string[]): { port: number; json: boolean } {
   return { port, json };
 }
 
-function makeIsolatedEnv(stateDir: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+function stateIn(stateDir: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
-    ...process.env,
     MINSKY_STATE_DIR: stateDir,
     MINSKY_LOCAL_MCP_TOKEN_PATH: join(stateDir, "local-mcp-token"),
     ...extra,
   };
 }
 
-function spawnDaemon(port: number, env: NodeJS.ProcessEnv, extraArgs: string[] = []): ChildProcess {
-  const child = spawn(
-    "bun",
-    ["run", "src/cli.ts", "mcp", "start", "--local-daemon", "--port", String(port), ...extraArgs],
-    { env, stdio: ["ignore", "pipe", "pipe"] }
-  );
+function spawnDaemon(port: number, env: Record<string, string>): ChildProcess {
+  const child = services.start(["mcp", "start", "--local-daemon", "--port", String(port)], {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   spawned.push(child);
   return child;
 }
@@ -187,7 +188,7 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
-  const env = makeIsolatedEnv(stateDir);
+  const env = stateIn(stateDir);
 
   // ---- AT1: health identity, not merely a 200 ---------------------------
   const daemon = spawnDaemon(port, env);
@@ -264,7 +265,7 @@ async function main(): Promise<void> {
   const watermarkState = mkdtempSync(join(tmpdir(), "minsky-daemon-verify-wm-"));
   const watermarkDaemon = spawnDaemon(
     watermarkPort,
-    makeIsolatedEnv(watermarkState, { MINSKY_MCP_SESSION_ADMISSION_WATERMARK_MB: "1" })
+    stateIn(watermarkState, { MINSKY_MCP_SESSION_ADMISSION_WATERMARK_MB: "1" })
   );
   void collect(watermarkDaemon);
   const watermarkHealth = await waitForHealth(watermarkPort);
@@ -287,7 +288,7 @@ async function main(): Promise<void> {
   const foreignPort = port + 2;
   const foreign = createServer(() => {});
   await new Promise<void>((resolve) => foreign.listen(foreignPort, "127.0.0.1", resolve));
-  const conflicted = spawnDaemon(foreignPort, makeIsolatedEnv(stateDir));
+  const conflicted = spawnDaemon(foreignPort, stateIn(stateDir));
   const conflictResult = await collect(conflicted);
   const foreignListeners = listenerPids(foreignPort);
   record(
@@ -308,7 +309,7 @@ async function main(): Promise<void> {
   const reapState = mkdtempSync(join(tmpdir(), "minsky-daemon-verify-reap-"));
   const reapDaemon = spawnDaemon(
     reapPort,
-    makeIsolatedEnv(reapState, {
+    stateIn(reapState, {
       MINSKY_MCP_SESSION_IDLE_TIMEOUT_MS: "1000",
       MINSKY_MCP_SESSION_REAPER_INTERVAL_MS: "500",
     })
@@ -375,7 +376,7 @@ async function main(): Promise<void> {
   const ceilingState = mkdtempSync(join(tmpdir(), "minsky-daemon-verify-ceiling-"));
   const ceilingDaemon = spawnDaemon(
     ceilingPort,
-    makeIsolatedEnv(ceilingState, {
+    stateIn(ceilingState, {
       MINSKY_MCP_MEMORY_CEILING_MB: "1",
       MINSKY_MCP_MEMORY_CEILING_POLL_MS: "250",
       MINSKY_MCP_FORCE_MEMORY_CEILING_EXIT: "1",
@@ -400,6 +401,7 @@ async function main(): Promise<void> {
     }
   }
   await new Promise((r) => setTimeout(r, 2000));
+  services.removeFolder();
   const leaked = [port, port + 1, port + 2, port + 3].flatMap((p) =>
     listenerPids(p).map((pid) => `${p}:${pid}`)
   );

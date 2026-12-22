@@ -80,6 +80,7 @@ function freePort(): number {
 }
 
 async function startReviewer(env: Env, port: number) {
+  // eslint-disable-next-line custom/require-isolated-service-start -- `main` builds the environment
   const child = Bun.spawn(["bun", "scripts/local-start.ts"], {
     cwd: join(REPO_ROOT, "services", "reviewer"),
     env: { ...env, PORT: String(port) },

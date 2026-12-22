@@ -1,0 +1,140 @@
+/**
+ * Tests for the `capacity.plans` shared command (mt#5961). Sign-ins, clock, environment and MCP
+ * transports are injected; the sign-ins are made up and read from memory.
+ */
+import { describe, expect, test } from "bun:test";
+import { classifyTool } from "@minsky/shared/tool-effect";
+import { PLAN_PROGRAMS, type PlanProgram, type PlanUseRow } from "@minsky/domain/capacity/plan-use";
+import { readSignIns, reviewerSignInPath } from "@minsky/domain/capacity/sign-ins";
+import {
+  CHATGPT_ROUTE,
+  CLAUDE_FILE,
+  CLAUDE_ROUTE,
+  CODEX_FILE,
+  MOCK_HOME,
+  MOCK_STATE,
+  REPORT_FILE,
+  REVIEWER_FILE,
+  STARTED_AT,
+  claudeState,
+  codexAuth,
+  leaked,
+  loginClaims,
+  OTHER_LOGIN,
+  reviewerSignIn,
+  route,
+  routesReport,
+  signInFiles,
+  signInFs,
+} from "@minsky/domain/capacity/sign-in-fixtures";
+import { subscriptionTokenFilePath } from "../../../../services/reviewer/src/openai-subscription-auth";
+import type { McpServerTransport } from "../../../mcp/transport-locality";
+import { CommandCategory, createSharedCommandRegistry } from "../command-registry";
+import { CAPACITY_PLANS_COMMAND_ID, registerCapacityPlansCommand } from "./capacity-plans";
+
+const NOW = STARTED_AT + 5 * 3_600_000;
+
+interface Plans {
+  readonly kind: string;
+  readonly reason?: string;
+  readonly programs: readonly PlanUseRow[];
+  readonly message: string;
+}
+
+function setup(changes: Record<string, unknown> = {}, ...transports: McpServerTransport[]) {
+  const fs = signInFs(signInFiles(changes));
+  const registry = createSharedCommandRegistry();
+  registerCapacityPlansCommand(registry, () => ({
+    env: () => ({}),
+    transports: () => new Set(transports),
+    now: () => NOW,
+    signIns: () =>
+      readSignIns({ home: MOCK_HOME, stateDir: MOCK_STATE, fs, isRunning: () => true }),
+  }));
+  const command = registry.getCommand(CAPACITY_PLANS_COMMAND_ID);
+  if (command === undefined) throw new Error("capacity.plans not registered");
+  const run = async (caller: "cli" | "mcp" = "cli", program?: PlanProgram) =>
+    (await command.execute({ program }, { interface: caller })) as Plans;
+  return { command, fs, run };
+}
+
+describe("capacity.plans registration", () => {
+  test("registers under observability as a read that needs no project", () => {
+    const { command } = setup();
+    expect(command.category).toBe(CommandCategory.OBSERVABILITY);
+    expect(command.mutating).toBeUndefined();
+    expect(command.requiresSetup).toBe(false);
+    expect(classifyTool(CAPACITY_PLANS_COMMAND_ID)).toBe("reads");
+  });
+
+  test("takes only the name of a known program", () => {
+    const { command } = setup();
+    expect(Object.keys(command.parameters)).toEqual(["program"]);
+    const schema = command.parameters.program?.schema;
+    for (const program of PLAN_PROGRAMS) expect(schema?.safeParse(program).success).toBe(true);
+    expect(schema?.safeParse("~/.codex/auth.json").success).toBe(false);
+  });
+
+  test("looks for the reviewer's sign-in where the reviewer keeps it", () => {
+    expect(reviewerSignInPath(MOCK_HOME)).toBe(subscriptionTokenFilePath({}, MOCK_HOME));
+  });
+});
+
+describe("capacity.plans execution", () => {
+  test("a local call names the plans, as rows and as text", async () => {
+    const result = await setup().run();
+    expect(result.kind).toBe("plans");
+    expect(result.programs).toHaveLength(9);
+    expect(result.message).toContain("Codex, app and command line: ChatGPT Pro plan");
+    expect(result.message).toContain("PR reviewer, Claude reviews: Claude Ultra plan");
+    expect(result.message).toContain("not confirmed by the running program");
+  });
+
+  test("a program name narrows the answer", async () => {
+    const { programs } = await setup().run("cli", "reviewer");
+    expect(programs.map((row) => row.plan)).toEqual(["ChatGPT Pro", "Claude Ultra"]);
+  });
+
+  test("the running reviewer's report replaces the caveat", async () => {
+    const report = { [REPORT_FILE]: routesReport(CHATGPT_ROUTE, CLAUDE_ROUTE) };
+    const { message } = await setup(report).run("cli", "reviewer");
+    expect(message).toContain("Reported by the reviewer when it started");
+    expect(message).not.toContain("not confirmed");
+    expect(message).toContain("(5 hours ago)");
+  });
+
+  test("a process that serves HTTP is refused before any file is opened", async () => {
+    for (const [caller, transports] of [
+      ["cli", ["http"]],
+      ["mcp", ["http"]],
+      ["mcp", ["http", "stdio"]],
+      ["mcp", []],
+    ] as const) {
+      const { fs, run } = setup({}, ...transports);
+      const result = await run(caller);
+      expect(result).toMatchObject({ kind: "unknown", reason: "untrusted-caller" });
+      expect(result.programs).toBeUndefined();
+      expect(fs.reads).toEqual([]);
+    }
+  });
+
+  test("a stdio-only MCP process is served", async () => {
+    expect((await setup({}, "stdio").run("mcp")).kind).toBe("plans");
+  });
+
+  test("no private value is in an answer, whatever the files hold", async () => {
+    const { email } = loginClaims();
+    const cases = [
+      {},
+      { [REVIEWER_FILE]: reviewerSignIn(loginClaims(OTHER_LOGIN)) },
+      { [CLAUDE_FILE]: claudeState({ planDisplayName: email }), [CODEX_FILE]: codexAuth(email) },
+      { [REPORT_FILE]: routesReport(route("anthropic", "plan", email)) },
+      { [CODEX_FILE]: JSON.stringify(codexAuth()).slice(0, -9), [REVIEWER_FILE]: `"${email}"` },
+    ];
+    for (const changes of cases) {
+      const text = JSON.stringify(await setup(changes).run());
+      expect(text).toContain("PR reviewer");
+      expect(leaked(text)).toEqual([]);
+    }
+  });
+});
