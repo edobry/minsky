@@ -104,6 +104,17 @@ describe("readCodexModels", () => {
     expect(reads).toBe(0);
   });
 
+  test("a file of exactly the size cap is read", async () => {
+    const out = await readCodexModels(
+      { CODEX_HOME: home },
+      "/h",
+      fsOf({
+        stat: async () => ({ isFile: true, isSymlink: false, size: CATALOG_MAX_BYTES }),
+      })
+    );
+    expect(out).toEqual(["gpt-6.2-sol"]);
+  });
+
   test("a read error is unknown", async () => {
     const out = await readCodexModels(
       { CODEX_HOME: home },

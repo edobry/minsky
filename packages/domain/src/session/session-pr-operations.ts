@@ -537,8 +537,9 @@ export async function sessionPrImpl(
     return {
       prBranch: prBranchName,
       baseBranch,
-      title: titleToUse,
-      body: prBody,
+      // The text that was sent, so a caller can see what the cleanup removed (mt#4747).
+      title: preparedContent.title,
+      body: preparedContent.body,
       url: prInfo.url, // Include PR URL from repository backend
       statusTransition,
     };
