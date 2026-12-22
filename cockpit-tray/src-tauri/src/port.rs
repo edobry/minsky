@@ -102,7 +102,8 @@ pub(crate) fn cockpit_port() -> u16 {
 fn config_output(path: &str) -> Option<String> {
     let repo_root = resolve_repo_root(path)?;
     let bun = resolve_program("bun", path)?;
-    read_lookup(&start_lookup(Command::new(bun), repo_root, path))
+    let lookup = start_lookup(Command::new(bun), repo_root, path);
+    read_startup_lookup(|timeout| lookup.recv_timeout(timeout))
 }
 
 fn effective_port(output: Option<&str>) -> u16 {
@@ -119,7 +120,9 @@ fn effective_port(output: Option<&str>) -> u16 {
     })
 }
 
-type Lookup = mpsc::Receiver<std::io::Result<std::process::Output>>;
+type CommandOutput = std::io::Result<std::process::Output>;
+type Lookup = mpsc::Receiver<CommandOutput>;
+type LookupResult = Result<CommandOutput, mpsc::RecvTimeoutError>;
 
 /// The worker sends its result after the child exits. Startup can stop waiting
 /// at the deadline, but the live test needs to know when HOME is safe to remove.
@@ -137,9 +140,16 @@ fn start_lookup(mut command: Command, repo_root: PathBuf, path: &str) -> Lookup 
     rx
 }
 
-/// A late answer never overrides the tray's fallback.
-fn read_lookup(rx: &Lookup) -> Option<String> {
-    match rx.recv_timeout(RESOLVE_TIMEOUT) {
+/// Startup bounds the wait even when the CLI is slow to launch.
+fn read_startup_lookup(receive: impl FnOnce(Duration) -> LookupResult) -> Option<String> {
+    read_lookup(RESOLVE_TIMEOUT, receive)
+}
+
+fn read_lookup(
+    timeout: Duration,
+    receive: impl FnOnce(Duration) -> LookupResult,
+) -> Option<String> {
+    match receive(timeout) {
         Ok(Ok(out)) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
         Ok(Err(e)) => {
             tray_warn!("could not run the cockpit.port config lookup: {e}");
@@ -149,7 +159,7 @@ fn read_lookup(rx: &Lookup) -> Option<String> {
             tray_warn!(
                 "cockpit.port config lookup did not answer within {}s — \
                  falling back to {DEFAULT_COCKPIT_PORT}",
-                RESOLVE_TIMEOUT.as_secs()
+                timeout.as_secs()
             );
             None
         }
@@ -238,6 +248,19 @@ mod tests {
     }
 
     #[test]
+    fn startup_falls_back_to_3737_after_a_five_second_lookup_timeout() {
+        let mut requested = None;
+        let output = read_startup_lookup(|timeout| {
+            requested = Some(timeout);
+            Err(mpsc::RecvTimeoutError::Timeout)
+        });
+
+        assert_eq!(requested, Some(Duration::from_secs(5)));
+        assert_eq!(output, None);
+        assert_eq!(effective_port(output.as_deref()), 3737);
+    }
+
+    #[test]
     fn rejects_empty_and_out_of_range_output() {
         assert_eq!(parse_port_output(""), None);
         assert_eq!(parse_port_output("   \n"), None);
@@ -284,6 +307,10 @@ mod tests {
     #[test]
     #[ignore = "live: runs `bun run src/cli.ts config get` against this checkout"]
     fn resolves_the_port_from_a_live_config_lookup() {
+        // This test checks the CLI response even on a busy host. The regular
+        // startup test covers the shorter deadline without waiting on a process.
+        const LIVE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(30);
+
         let path = crate::supervisor::path_env();
         let bun = resolve_program("bun", &path).expect("bun must be on PATH for the live test");
         let lookup = |case: &str, config: Option<&str>, port: Option<&str>| {
@@ -301,9 +328,9 @@ mod tests {
                 command.env("MINSKY_COCKPIT_PORT", value);
             }
             let result = start_lookup(command, checkout_root(), &path);
-            let output = read_lookup(&result);
-            // The CLI may still be writing under HOME after the startup deadline.
-            // Allow one more lookup interval for cleanup only. Discard any late answer.
+            let output = read_lookup(LIVE_LOOKUP_TIMEOUT, |timeout| result.recv_timeout(timeout));
+            // The CLI may still be writing under HOME. Give it the existing
+            // five seconds for cleanup only and discard any late answer.
             if output.is_none()
                 && matches!(
                     result.recv_timeout(RESOLVE_TIMEOUT),
