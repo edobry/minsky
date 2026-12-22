@@ -3,6 +3,7 @@ import {
   DATABASE_HOST,
   GIB,
   LOGINS,
+  buildBackup,
   bytes,
   gib,
   KINDS,
@@ -11,17 +12,12 @@ import {
   installed,
   randomHex,
   toolbox,
+  type Plan,
   type Settings,
   type Step,
 } from "./install-steps";
 import { jobRemovalSteps } from "./jobs";
 import type { Mac } from "./mac";
-
-export interface Plan {
-  /** Reasons to stop before the first step. */
-  obstacles: string[];
-  steps: Step[];
-}
 
 /** Where the cluster keeps the claim `postgres-data`, seen from the volume of its node. */
 const CLAIM = "hostpath-provisioner/local-minsky/postgres-data";
@@ -29,6 +25,8 @@ const DATA = "/var/lib/postgresql/data";
 /** Free space to leave on Docker's own disk, which every other container uses too. */
 const DOCKER_SPARE_GIB = 15;
 const BACKUP_FOLDERS = ["archive", "state", "client"];
+/** The container that copies. Its name is the lock. */
+const COPYING = "minsky-database-copy";
 const LOGINS_FILE = `${import.meta.dir}/logins.sql`;
 const COMPOSE_FILE = `${import.meta.dir}/backup.compose.yaml`;
 
@@ -107,7 +105,7 @@ const copy = (from: string, to: string, folders: [string, string], image: string
     "docker",
     "run",
     "--rm",
-    "--name=minsky-database-copy",
+    `--name=${COPYING}`,
     "--network=none",
     "--user=0",
     "--cpus=4",
@@ -184,14 +182,11 @@ function shared(mac: Mac, settings: Settings) {
       `--file=${COMPOSE_FILE}`,
       ...[`--file=${place.backup}/compose.yaml`, ...args],
     ],
-    backupContainers: () => {
-      const names = mac.read([
-        ...["docker", "ps", "--all", "--format={{.Names}}"],
-        `--filter=label=com.docker.compose.project=${profile}-backup`,
-      ]);
-      if (names === undefined) throw Error("Docker does not answer. Is Docker Desktop running?");
-      return names.split("\n").filter(Boolean);
-    },
+    /** By name. A label would also match every container that anybody starts from the image. */
+    backupContainers: () =>
+      ["backup", "watch"]
+        .map((service) => `${profile}-backup-${service}-1`)
+        .filter((name) => dockerHas(mac, "container", name)),
   };
 }
 
@@ -229,6 +224,10 @@ export function databasePlan(mac: Mac, settings: Settings, container: string): P
   if (!old) found.push(`${container} is not a PostgreSQL container with a volume and a port.`);
   else if (old.container !== container)
     found.push(`This cluster already took over ${old.container}.`);
+  else if (running(mac, COPYING))
+    found.push(
+      "The copy of an earlier run is still going. Wait until it is done, then repeat this."
+    );
   // Also on a repeated run: until the copy has started, the original must not change.
   else if (!old.started && users(mac, old.volume) !== "")
     found.push(`${container} is still running, or its data is in use. Stop it first.`);
@@ -379,7 +378,8 @@ export function backupPlan(mac: Mac, settings: Settings): Plan {
         name: "Start the backup and its check",
         done: () => backupContainers().filter((name) => running(mac, name)).length === 2,
         run: () => {
-          mac.act(backup("build", "backup"));
+          // Again, because the program in it may have changed since the installation.
+          buildBackup(mac);
           mac.act(backup("up", "--detach"));
         },
       },
@@ -444,6 +444,8 @@ export function handbackPlan(mac: Mac, settings: Settings, container: string): P
   return {
     obstacles: [],
     steps: [
+      // First, or it would report the stopped backup to the phone as a fault.
+      ...jobRemovalSteps(mac, settings),
       stopBackup(mac, settings),
       {
         name: "Stop the database in the cluster",

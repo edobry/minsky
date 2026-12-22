@@ -6,8 +6,23 @@
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
 import { parseArgs } from "node:util";
-import { NAMESPACE, installSteps, obstacles, perform, type Settings } from "./install-steps";
-import { backupPlan, databasePlan, handbackPlan, removePlan, type Plan } from "./install-data";
+import {
+  NAMESPACE,
+  installSteps,
+  obstacles,
+  perform,
+  type Plan,
+  type Settings,
+} from "./install-steps";
+import { backupPlan, databasePlan, handbackPlan, removePlan } from "./install-data";
+import {
+  SERVICES,
+  printed,
+  signInPlan,
+  startPlan,
+  stopPlan,
+  type Service,
+} from "./install-services";
 import { jobSteps } from "./jobs";
 import { thisMac, type Mac } from "./mac";
 
@@ -17,6 +32,11 @@ const USAGE = `Usage: bun install.ts <command> [options] [--execute]
   database --from CONTAINER  copy a stopped database into the cluster and start it there
   backup                     start the backup and its check
   jobs                       the Mac jobs that look after the cluster
+  sign-in                    a person signs the cluster's Reviewer in to ChatGPT, on this Mac
+  start ops|reviewer         start a service in the cluster, once it is off on this Mac
+  stop ops|reviewer          stop it there, so that this Mac can take it back
+  print FILE                 print local-service-ownership.json, local-service-database.json or
+                             local-cli.json as this cluster needs it. You put it in place
   handback --to CONTAINER    copy the database out again, into a new container
   remove [--with-database]   take the cluster and its jobs away, but keep backups and their key
 
@@ -25,11 +45,16 @@ const USAGE = `Usage: bun install.ts <command> [options] [--execute]
   --port PORT                database on 127.0.0.1 (51282); the next two are the cluster's API and the Reviewer
   --cpus N  --memory-mib N   limits of the whole cluster (4, 8192)
   --db-image, --reviewer-image, --ops-image IMAGE
+  --record FILE              Ops only: the Mac's ops-loops.json, or a new file when stopping
+  --mac-port PORT            rehearsals only: where start looks for the same service on this Mac
   --reviewer-secrets FOLDER  one file per secret of the Reviewer, named like its variable
 
 Without --execute nothing is changed.`;
 
-const COMMANDS = ["install", "database", "backup", "jobs", "handback", "remove"] as const;
+const COMMANDS = [
+  ...(["install", "database", "backup", "jobs", "sign-in", "print"] as const),
+  ...(["start", "stop", "handback", "remove"] as const),
+];
 type Command = (typeof COMMANDS)[number];
 /** Names that belong to someone else. */
 const FOREIGN = ["minikube", "minsky-audit-pg"];
@@ -40,6 +65,12 @@ export interface Request {
   settings: Settings;
   container: string;
   withDatabase: boolean;
+  /** What `print` prints. */
+  file: string;
+  service: Service;
+  record?: string;
+  /** Where this Mac's own service answers. Only a rehearsal looks at another port. */
+  macPort?: number;
 }
 
 export function parse(argv: string[], home = homedir()): Request {
@@ -59,11 +90,17 @@ export function parse(argv: string[], home = homedir()): Request {
       from: { type: "string", default: "" },
       to: { type: "string", default: "" },
       "with-database": { type: "boolean", default: false },
+      record: { type: "string" },
+      "mac-port": { type: "string" },
       execute: { type: "boolean", default: false },
     },
   });
   const command = COMMANDS.find((known) => known === positionals[0]);
-  if (!command || positionals.length > 1) throw Error(USAGE);
+  const service = SERVICES.find((known) => known === positionals[1]);
+  const about = command === "start" || command === "stop";
+  const more = about || command === "print";
+  if (!command || positionals.length > (more ? 2 : 1)) throw Error(USAGE);
+  if (about && !service) throw Error(`${command} needs one of ${SERVICES.join(", ")}.`);
   const count = (option: "port" | "cpus" | "memory-mib", least: number, most: number) => {
     const value = Number(values[option]);
     if (!Number.isInteger(value) || value < least || value > most)
@@ -72,7 +109,7 @@ export function parse(argv: string[], home = homedir()): Request {
   };
   if (!/^[a-z][a-z0-9-]{2,38}[a-z0-9]$/.test(values.profile) || FOREIGN.includes(values.profile))
     throw Error(`--profile ${values.profile} is not allowed.`);
-  for (const folder of [values.home, values["reviewer-secrets"] ?? "/"])
+  for (const folder of [values.home, values["reviewer-secrets"] ?? "/", values.record ?? "/"])
     if (!isAbsolute(folder)) throw Error(`${folder} must be an absolute path.`);
   const container = command === "database" ? values.from : values.to;
   if (["database", "handback"].includes(command) && !/^[\w][\w.-]{1,60}$/.test(container))
@@ -82,6 +119,10 @@ export function parse(argv: string[], home = homedir()): Request {
     execute: values.execute,
     container,
     withDatabase: values["with-database"],
+    file: positionals[1] ?? "",
+    service: service ?? "ops",
+    record: values.record,
+    macPort: values["mac-port"] ? Number(values["mac-port"]) : undefined,
     settings: {
       home: values.home,
       profile: values.profile,
@@ -98,8 +139,17 @@ export function parse(argv: string[], home = homedir()): Request {
   };
 }
 
-function plan(mac: Mac, { command, settings, container, withDatabase }: Request): Plan {
+function plan(mac: Mac, request: Request): Plan {
+  const { command, settings, container, withDatabase, service } = request;
   switch (command) {
+    case "print":
+      return { obstacles: [], steps: [] };
+    case "sign-in":
+      return signInPlan(mac, settings);
+    case "start":
+      return startPlan(mac, settings, service, request);
+    case "stop":
+      return stopPlan(mac, settings, service, request);
     case "install":
       return { obstacles: obstacles(mac, settings), steps: installSteps(mac, settings) };
     case "database":
@@ -123,6 +173,12 @@ export function main(
 ): number {
   const request = parse(argv);
   const { command, execute, settings } = request;
+  if (command === "print") {
+    const text = printed(settings, request.file);
+    if (!text) throw Error(USAGE);
+    say(text.trimEnd());
+    return 0;
+  }
   const { obstacles: found, steps } = plan(reach(execute), request);
   say(`${command}: cluster ${settings.profile}, folder ${settings.home}`);
   if (found.length) {

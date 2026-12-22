@@ -3,6 +3,7 @@
  * also cut off before and after every single change and then repeated.
  */
 import { describe, expect, test } from "bun:test";
+import { homedir } from "node:os";
 import { COPY, isProtected } from "./install-data";
 import { LOGINS } from "./install-steps";
 import { main } from "./install";
@@ -16,6 +17,8 @@ const CLOSED = `${OLD}-closed`;
 const NEW = "new-pg";
 const IMAGE_ID = `sha256:${"ab12".repeat(16)}`;
 const PORT = "55432";
+const BACKUP = [`${PROFILE}-backup-backup-1`, `${PROFILE}-backup-watch-1`];
+const ALARM = `${homedir()}/Library/LaunchAgents/dev.minsky.backup-alarm.${PROFILE}.plist`;
 const OLD_RECORD = `${HOME}/old-database.json`;
 
 interface Container {
@@ -39,6 +42,8 @@ class PretendDocker {
   cluster?: { data?: Data; replicas: number; away: Data[] };
   apps = "0";
   backup = false;
+  /** Whether macOS runs the job that reports trouble with the backup. */
+  alarm = false;
   connected = "";
   mark = "";
   freeGib = 100;
@@ -81,12 +86,18 @@ class PretendDocker {
     const container = this.containers.get(name);
     const names = (map: Map<string, unknown>) => [...map.keys()].join("\n");
     const has = (part: string) => text.includes(part);
+    if (has("launchctl print")) return this.alarm ? "running" : undefined;
     if (argv[0] === "docker" && !this.answers) return undefined;
-    if (has("docker container ls")) return names(this.containers);
+    if (has("docker container ls"))
+      return [
+        names(this.containers),
+        ...(this.backup ? BACKUP : []),
+        // Another container of the same image. It is not part of this backup.
+        "somebody-elses-backup-1",
+      ].join("\n");
     if (has("docker volume ls")) return names(this.volumes);
     if (has("docker network ls")) return this.cluster ? PROFILE : "";
     if (has("docker info")) return "20000000000";
-    if (has("compose.project")) return this.backup ? "backup-1\nwatch-1" : "";
     if (has("--filter=volume="))
       return [...this.containers]
         .filter(([, c]) => c.running && c.volume && has(`volume=${c.volume}`))
@@ -135,7 +146,8 @@ class PretendDocker {
     const option = (key: string) =>
       argv.find((part) => part.startsWith(`--${key}=`))?.slice(key.length + 3);
     const cluster = this.cluster;
-    if (has("docker rename")) {
+    if (has("launchctl bootout")) this.alarm = false;
+    else if (has("docker rename")) {
       const container = this.containers.get(argv[2]);
       if (!container || this.containers.has(name)) throw Error("rename failed");
       this.containers.delete(argv[2]);
@@ -241,6 +253,8 @@ function moved() {
   expect(docker.run(...moveIn).code).toBe(0);
   if (docker.cluster?.data) docker.cluster.data.rows = "written in the cluster";
   docker.backup = true;
+  docker.alarm = true;
+  docker.files.set(ALARM, "a job");
   return docker;
 }
 
@@ -425,6 +439,17 @@ describe("handback", () => {
       expect(docker.backup).toBe(true);
     }
   });
+});
+
+test("nobody hears an alarm when the backup is stopped on purpose", () => {
+  for (const command of [moveOut, ["remove", "--with-database", "--execute"]]) {
+    const docker = moved();
+    expect(docker.run(...command).code).toBe(0);
+    const at = (part: string) => docker.changes.findIndex((change) => change.includes(part));
+    expect(at("launchctl bootout")).toBe(0);
+    expect(at("compose")).toBeGreaterThan(at(`erase ${ALARM}`));
+    expect(docker.files.has(ALARM)).toBe(false);
+  }
 });
 
 describe("remove", () => {

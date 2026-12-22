@@ -205,9 +205,9 @@ describe("backup", () => {
     const key = "c".repeat(64);
     const { mac, store } = fakeMac(
       [
+        ["container ls", `${PROFILE}\n${PROFILE}-backup-backup-1\n${PROFILE}-backup-watch-1`],
         ...CLUSTER,
         [POD_READY, "True"],
-        ["com.docker.compose", "a\nb"],
         ["{{.State.Running}}", "true"],
       ],
       {
@@ -271,6 +271,25 @@ describe("Mac jobs", () => {
     expect(remove.done()).toBe(true);
     expect(store.size).toBe(0);
     expect(acts.at(-1)?.command).toContain(`dev.minsky.bridge.${PROFILE}`);
+  });
+});
+
+describe("files for the programs on this Mac", () => {
+  test("each login gets its address, and nobody else may read any of its files", () => {
+    const { mac, acts, store } = fakeMac();
+    const [certificates] = installSteps(mac, parse(["install", ...options]).settings);
+    certificates.run();
+    const folder = `${HOME}/clients/minsky_mcp`;
+    const password = store.get(`${folder}/pass`);
+    const address = store.get(`${folder}/dsn`) ?? "";
+    expect(address.endsWith("/minsky?sslmode=verify-full\n")).toBe(true);
+    const { protocol, username, password: secret, host } = new URL(address);
+    expect([protocol, username, secret, host]).toEqual([
+      ...["postgres:", "minsky_mcp", password ?? "", "127.0.0.1:51382"],
+    ]);
+    const modes = acts.map(({ command }) => command).filter((c) => c.startsWith("chmod 600"));
+    expect(modes).toContain(`chmod 600 ${folder}/ca.crt ${folder}/tls.crt ${folder}/tls.key`);
+    expect(modes).toHaveLength(LOGINS.length + 1);
   });
 });
 

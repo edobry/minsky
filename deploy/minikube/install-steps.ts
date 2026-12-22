@@ -84,6 +84,12 @@ export interface Step {
   run(): void;
 }
 
+export interface Plan {
+  /** Reasons to stop before the first step. */
+  obstacles: string[];
+  steps: Step[];
+}
+
 export const paths = (home: string) => ({
   record: `${home}/install.json`,
   minikube: `${home}/minikube`,
@@ -242,7 +248,7 @@ export function secretKeys(items: Manifest[], name: string) {
     .map(({ key, optional = false }) => ({ key, optional }));
 }
 
-function certificates(mac: Mac, { home, profile }: Settings): Step {
+function certificates(mac: Mac, { home, profile, port }: Settings): Step {
   const place = paths(home);
   const folders: [string, string][] = [
     ["server", `${place.keys}/server`],
@@ -250,7 +256,17 @@ function certificates(mac: Mac, { home, profile }: Settings): Step {
   ];
   const lacking = () =>
     folders.filter(([, folder]) => TLS_FILES.some((file) => !mac.file(`${folder}/${file}`)));
-  const open = () => LOGINS.filter((login) => !mac.file(`${place.client(login)}/pass`));
+  const open = () =>
+    LOGINS.filter((login) =>
+      ["pass", "dsn"].some((file) => !mac.file(`${place.client(login)}/${file}`))
+    );
+  /** The address with login and password in one line, as the tray gives it to a service. */
+  const dsn = (login: Login, password: string) => {
+    const url = new URL(`postgres://127.0.0.1:${port}/minsky?sslmode=verify-full`);
+    url.username = login;
+    url.password = password;
+    return `${url.href}\n`;
+  };
   const request = [
     ...["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"],
     ...["-noenc", "-days", String(CERTIFICATE_DAYS)],
@@ -261,7 +277,7 @@ function certificates(mac: Mac, { home, profile }: Settings): Step {
     done: () => lacking().length === 0 && open().length === 0,
     run: () => {
       if (!mac.file(`${ca}.crt`)) {
-        mac.act(["mkdir", "-p", "-m", "700", home, place.keys]);
+        mac.act(["mkdir", "-p", "-m", "700", home, place.keys, `${home}/clients`]);
         mac.act([
           ...[...request, "-subj", `/CN=${profile} database`],
           ...["-addext", "keyUsage=critical,keyCertSign"],
@@ -282,8 +298,15 @@ function certificates(mac: Mac, { home, profile }: Settings): Step {
           ...["-keyout", `${folder}/tls.key`, "-out", `${folder}/tls.crt`],
         ]);
         mac.act(["cp", `${ca}.crt`, `${folder}/ca.crt`]);
+        // The tray and the command line refuse files that others may read, certificates too.
+        mac.act(["chmod", "600", ...TLS_FILES.map((file) => `${folder}/${file}`)]);
       }
-      for (const login of open()) mac.write(`${place.client(login)}/pass`, randomHex(24));
+      for (const login of open()) {
+        const folder = place.client(login);
+        const password = mac.file(`${folder}/pass`) ?? randomHex(24);
+        mac.write(`${folder}/pass`, password);
+        mac.write(`${folder}/dsn`, dsn(login, password));
+      }
     },
   };
 }
@@ -377,6 +400,17 @@ function cluster(mac: Mac, settings: Settings): Step[] {
   ];
 }
 
+const BACKUP_IMAGE = "minsky-backup:local";
+/**
+ * Not with Compose: it writes its project's name into the image, and then every container that
+ * anybody starts from the image looks like a part of this backup.
+ */
+export const buildBackup = (mac: Mac) =>
+  mac.act([
+    ...["docker", "build", `--tag=${BACKUP_IMAGE}`],
+    ...[`--file=${import.meta.dir}/backup.Dockerfile`, import.meta.dir],
+  ]);
+
 export function installSteps(mac: Mac, settings: Settings): Step[] {
   const { profile, port, images, reviewerSecrets } = settings;
   const { place, inside, kubectl } = toolbox(mac, settings);
@@ -461,6 +495,14 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
             ...["images", name, profile],
           ]);
         }
+      },
+    },
+    {
+      name: "Image of the backup, so that nothing has to be downloaded on the evening of the move",
+      done: () =>
+        mac.read(["docker", "image", "inspect", "--format={{.Id}}", BACKUP_IMAGE]) !== undefined,
+      run: () => {
+        buildBackup(mac);
       },
     },
     {
