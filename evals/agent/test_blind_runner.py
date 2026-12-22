@@ -1,5 +1,5 @@
 """mt#5653: runner/collector tests with a fake container (no Docker, no network, no model, no keys)."""
-import hashlib, json, os, tempfile, unittest
+import base64, hashlib, json, os, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 from agent import blind_grader as bg, blind_handoff as bh, blind_runner as br, blind_replay as rp
@@ -27,7 +27,7 @@ def rows(nodes, finish=None, extra=()):
 
 
 def fake_result(f2p=None, p2p=None, tree=TREE, head='b' * 40, apply='0', canon='0', gold='0', summary=None,
-                exits=None, finish=None, extra=()):
+                exits=None, finish=None, extra=(), left=()):
     """exits/finish: per-phase overrides of the shell exit code / pytest SessionFinish.exitstatus; default is what
     real pytest reports (0 when nothing failed, 1 when a node failed or errored)."""
     f2p = {'t::a': 'passed'} if f2p is None else f2p
@@ -39,7 +39,8 @@ def fake_result(f2p=None, p2p=None, tree=TREE, head='b' * 40, apply='0', canon='
             c[v] = c.get(v, 0) + 1
         return (' '.join(f'{n} {k}' for k, n in c.items()) + ' in 0.10s').encode()
     ex = {ph: exits.get(ph, natural_exit(d)) for ph, d in (('f2p', f2p), ('p2p', p2p))}
-    log = (f'HEAD={head}\nTREE={tree}\nAPPLY_RC={apply}\nCANONICAL_RC={canon}\nGOLD_TESTS_RC={gold}\n'
+    record = base64.b64encode(json.dumps(dict(graded=['pkg/a.py'], leftOut=list(left), ignored=[], replaced=[])).encode())
+    log = (f'HEAD={head}\nTREE={tree}\nAPPLY_RC={apply}\nCANONICAL_RC={canon}\nSUBMISSION={record.decode()}\nGOLD_TESTS_RC={gold}\n'
            f'EXIT_F2P={ex["f2p"]}\nEXIT_P2P={ex["p2p"]}\n').encode()
     files = {f'{br.OUT}/f2p.jsonl': rows(f2p, finish.get('f2p'), extra) if f2p or extra else None,
              f'{br.OUT}/f2p.out': (summary or line(f2p)),
@@ -86,11 +87,16 @@ class SummaryTests(unittest.TestCase):
             br.phase_command('python -m pytest x')
 
     def test_scripts_replay_setup_then_candidate_then_both_phases(self):
-        s = br.grading_script(SPEC, DESC, True)
-        for needle in ('set -eo pipefail', 'TREE=$tree', 'git apply /tmp/input.diff', 'cmp /tmp/input.diff /tmp/replayed',
-                       'gold.tests', 'EXIT_F2P', 'EXIT_P2P', '/tmp/blind-out/f2p.jsonl', 'blindreport'):
+        s = br.grading_script(SPEC, DESC)
+        for needle in ('set -eo pipefail', 'TREE=$tree', 'gold.tests', 'EXIT_F2P', 'EXIT_P2P', '/tmp/blind-out/f2p.jsonl',
+                       'blindreport'):
             self.assertIn(needle, s)
-        self.assertNotIn('git apply /tmp/input.diff', br.grading_script(SPEC, DESC, False))
+        # Applying the candidate and comparing the result moved into blind_submission.py, which test_blind_submission
+        # runs for real. Here: it runs once, isolated, after setup and before anything a submission could influence.
+        step = '/opt/miniconda3/bin/python -IS /tmp/blind_submission.py /testbed /tmp\n'
+        order = [s.index(x) for x in ('echo "TREE=$tree"', step, 'activate testbed', 'sha256sum -c /tmp/gold.tests', 'EXIT_F2P')]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(s.count(step), 1)
         self.assertNotIn('test.sh', s)  # the upstream no-change guardrail is not what decides a verdict
 
     def test_bundle_contains_exactly_the_given_files(self):
@@ -212,27 +218,27 @@ class GradeJobTests(unittest.TestCase):
     def test_executed_base_revision_must_match_the_reviewed_descriptor(self):
         self.assertEqual(grade(fake_result(head='c' * 40))['verdict']['verdict'], 'hold')
 
-    def test_patch_outside_the_source_set_is_refused_before_anything_runs(self):
-        bad = b'diff --git a/tests/conftest.py b/tests/conftest.py\n+x\n'
-        for patch in (bad, b'diff --git a/pkg/a.py b/pkg/a.py\ndiff --git a/setup.cfg b/setup.cfg\n',
-                      b'diff --git a/tests/test_a.py b/tests/test_a.py\n'):
-            j = job(patch)
-            with mock.patch.object(br, 'run_container') as run:
-                with mock.patch.object(br, 'run_container', side_effect=AssertionError('must not run')):
+    def test_a_patch_outside_the_reference_files_is_graded_and_its_protected_changes_are_only_listed(self):
+        # Was "refused before anything runs". Such paths are now applied, or put back and listed, by the container step
+        # that test_blind_submission exercises for real, including the misleading headers this test used to name.
+        for patch, left in ((b'diff --git a/tests/conftest.py b/tests/conftest.py\n+x\n', ['tests/conftest.py']),
+                            (b'diff --git a/pkg/a.py b/pkg/a.py\ndiff --git a/setup.cfg b/setup.cfg\n', ['setup.cfg']),
+                            (b'diff --git a/tests/test_a.py b/tests/test_a.py\n', ['tests/test_a.py'])):
+            for f2p, verdict in ((None, 'pass'), ({'t::a': 'failed'}, 'fail')):
+                j, seen = job(patch), {}
+
+                def run(image, files, script, collect, timeout=900):
+                    seen.update(files)
+                    return fake_result(f2p=f2p, left=left)
+                with mock.patch.object(br, 'run_container', side_effect=run):
                     s = br.grade_job(j, image=IMG, spec=SPEC, descriptor=DESC, descriptor_bytes=DESC_BYTES,
                                      expectations=EXP, secret=SECRET, base_sha256=DESC['baseArchiveSha256'], tree=TREE,
                                      retirement=j['retirement'], storage=dict(grader=['/nx-g'], worker=['/nx-w']))
-            self.assertEqual(s['verdict']['verdict'], 'fail')
-            self.assertTrue(s['verdict']['reasons'][0].startswith('path-outside-source-set:'))
-        self.assertEqual(br.patch_outside_source(b'diff --git a/pkg/a.py b/pkg/a.py\n', SPEC), [])
-        ok = b'diff --git a/pkg/a.py b/pkg/a.py\n--- a/pkg/a.py\n+++ b/pkg/a.py\n'
-        self.assertEqual(br.patch_outside_source(ok, SPEC), [])
-        for sneaky in (ok + b'--- a/tests/conftest.py\n+++ b/tests/conftest.py\n',   # extra file via ---/+++ only
-                       b'diff --git a/pkg/a.py b/pkg/a.py\nrename from pkg/a.py\nrename to tests/conftest.py\n',
-                       b'diff --git a/pkg/a.py b/pkg/a.py\ncopy from pkg/a.py\ncopy to pkg/b.py\n',
-                       b'diff --git "a/pkg/a.py" "b/pkg/../tests/conftest.py"\n',
-                       b'diff --git a/pkg/a.py b/tests/conftest.py\n'):
-            self.assertTrue(br.patch_outside_source(sneaky, SPEC), sneaky)
+                self.assertEqual(s['verdict']['verdict'], verdict)  # the tests decide, not the list of paths
+                self.assertEqual(s['verdict']['submission']['leftOut'], left)
+                self.assertEqual(s['digest'], bg.seal(s['blindId'], s['verdict'])['digest'])  # the seal covers the list
+                self.assertEqual(seen['input.diff'], patch)  # the whole candidate reaches the container unedited
+                self.assertEqual(json.loads(seen['rules.json'])['graded'], ['tests/test_a.py', 'tests/test_b.py'])
 
     def test_release_refusals_run_nothing(self):
         for j, kw in ((job(extra='x'), {}), (job(patchSha256='0' * 64), {}),

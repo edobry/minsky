@@ -11,7 +11,7 @@ supervisor state or any allocation key.
 """
 import argparse, json, os, secrets, shlex, sys, time
 from pathlib import Path
-from agent import blind_grader as bg, blind_handoff as bh, blind_runner as br
+from agent import blind_grader as bg, blind_handoff as bh, blind_runner as br, blind_submission as bs
 
 RANKS = dict(F1=1, F2=2, F3=3, F4=4, F6=6, F8=8)
 VARIANT = dict(F1='collection-error', F2='missing-test', F3='binary', F4='mode', F6='deletion', F8='semantic')
@@ -46,6 +46,7 @@ def control_script(spec: dict, variant: str) -> str:
     """The control PREPARER's container script: variant diff from the clean tree, then the oracle patch."""
     paths = shlex.join(x for x in spec['source'] if x not in spec['tests'])
     first = next(x for x in spec['source'] if x not in spec['tests'])
+    diff = shlex.join(bs.DIFF)  # the submission format, so the grader checks controls the way it checks candidates
     out = br.setup_script(spec)
     if variant != 'semantic':
         out += f"""cp -a {first} /tmp/variant.bak
@@ -55,7 +56,7 @@ p = Path({first!r})
 {OPS[variant]}
 END
 echo ===VARIANT===
-git diff --binary "$tree" -- {paths}
+git {diff} "$tree" -- {paths}
 echo ===VEND===
 rm -f {first}
 cp -a /tmp/variant.bak {first}
@@ -69,7 +70,7 @@ fi
 sha256sum -c /tmp/gold.source >/dev/null 2>&1
 echo GOLD_SOURCE_RC=$?
 echo ===EXACT===
-git diff --binary "$tree" -- {paths}
+git {diff} "$tree" -- {paths}
 echo ===EEND===
 """
     if variant == 'semantic':
@@ -82,7 +83,7 @@ assert b.count({old.encode()!r}) == 1
 p.write_bytes(b.replace({old.encode()!r}, {new.encode()!r}))
 END
 echo ===VARIANT===
-git diff --binary "$tree" -- {paths}
+git {diff} "$tree" -- {paths}
 echo ===VEND===
 """
     return out
