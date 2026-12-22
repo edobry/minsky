@@ -92,8 +92,9 @@ fails startup.
    must be null or earlier than that start.
 3. Use `ops start --local-daemon --state-file /state/ops/loops.json` with
    `OPS_EXCLUSIVE_STATE=true`. Enable only `PACKAGE_LIFECYCLE_ENABLED=true`,
-   set `PACKAGE_LIFECYCLE_EXECUTE=false` and disable the default adoption
-   sweeper with `ADOPTION_SWEEPER_ENABLED=false`. Retain the source interval.
+   set `PACKAGE_LIFECYCLE_EXECUTE=false` and disable the other default jobs
+   with `ADOPTION_SWEEPER_ENABLED=false` and `TABLE_WRITES_ENABLED=false`.
+   Retain the source interval.
 4. On **every launch**, the launcher must export `OPS_REQUIRED_STATE_SHA256`
    as the 64 lowercase hexadecimal digits of SHA-256 over the exact file bytes
    it checked, including any trailing newline. Never pin the digest in the

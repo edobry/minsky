@@ -122,6 +122,9 @@ export function compareReadings(
   return { status: "compared", hours, rewritten };
 }
 
+/** Marks the tasks this check files. */
+export const TABLE_WRITES_TAG = "table-writes";
+
 const count = (value: number) => value.toLocaleString("en-US");
 
 export function rewrittenTablesTask(rewritten: readonly RewrittenTable[]): {
@@ -169,5 +172,3 @@ Duplicate check: the job files no new task while one with the tag \`${TABLE_WRIT
 `,
   };
 }
-
-export const TABLE_WRITES_TAG = "table-writes";

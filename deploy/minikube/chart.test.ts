@@ -223,6 +223,7 @@ test("Ops preserves due state on the private non-default path and enables only t
     TOIL_MINER_ENABLED: "false",
     REMAINDER_EXPIRY_ENABLED: "false",
     REMAINDER_EXPIRY_EXECUTE: "false",
+    TABLE_WRITES_ENABLED: "false",
   });
   expect(c.readinessProbe.exec.command[2]).toContain("dry-run");
 });
