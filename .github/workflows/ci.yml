@@ -954,15 +954,15 @@ jobs:
 
       # Each suite keeps its own processes and preload chain. Only the
       # component suite loads happy-dom. Run both even if a prior step failed.
-      # The hook suite gets three processes, which with the component suite's
-      # one makes a process per core (mt#5860). Its runner fails if one of them
-      # is killed, stops early or misses a file, whatever its exit code.
+      # Two processes each make one per core, and were faster than three and one
+      # or than four for each suite in turn (mt#5867). The runner fails if one of
+      # them is killed, stops early or misses a file, whatever its exit code.
       - name: Test hooks and Cockpit components
         if: ${{ !cancelled() }}
         run: |
-          bun run test:hooks --shards=3 > "$RUNNER_TEMP/hooks.log" 2>&1 &
+          bun run test:hooks --shards=2 > "$RUNNER_TEMP/hooks.log" 2>&1 &
           first=$!
-          bun run test:components > "$RUNNER_TEMP/components.log" 2>&1 &
+          bun run test:components --shards=2 > "$RUNNER_TEMP/components.log" 2>&1 &
           second=$!
 
           # Wait for both children even on failure. Keep each suite's output together.

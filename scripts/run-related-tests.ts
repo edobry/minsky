@@ -150,9 +150,8 @@ function getStagedFiles(): string[] {
  * actually executed a test.
  *
  * `--path-ignore-patterns` REPLACES the bunfig value rather than adding to it,
- * so naming only `services/**` here restores `src/cockpit/web/**`. This is the
- * same override `package.json`'s `test:components` script already uses; keep the
- * two in step.
+ * so naming only `services/**` here restores `src/cockpit/web/**`. The whole
+ * component suite, scripts/run-tests-components.ts, replaces the value too.
  */
 const COCKPIT_WEB_IGNORE_PATTERNS = "services/**";
 

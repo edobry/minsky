@@ -14,6 +14,7 @@ import { describe, expect, it } from "bun:test";
 const REPO_ROOT = join(import.meta.dir, "..");
 const SHARDED = "scripts/run-tests-main-sharded.ts";
 const HOOKS = "scripts/run-tests-hooks.ts";
+const COMPONENTS = "scripts/run-tests-components.ts";
 const GATED = "scripts/run-tests-gated.ts";
 const MCP_ISOLATED = "scripts/run-tests-mcp-isolated.ts";
 
@@ -63,6 +64,9 @@ describe.skip("not here", () => { test("a", () => {}); test("b", () => {}); });
 
 const NO_TESTS = "export {};\n";
 
+/** A preload that adds its name to a list which the tests of its process can read. */
+const PRELOADED = (name: string) => `(globalThis.preloaded ??= []).push("${name}");\n`;
+
 /** Runs `script` from a temp directory that holds only `suite`, a map of path to source. */
 async function runOver(
   script: string,
@@ -71,7 +75,8 @@ async function runOver(
 ): Promise<{ exitCode: number; lastLines: string[]; stderr: string }> {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "nested-summary-")));
   try {
-    for (const [path, source] of Object.entries({ "tests/setup.ts": NO_TESTS, ...suite })) {
+    const preloads = { "tests/setup.ts": NO_TESTS, "tests/dom-setup.ts": NO_TESTS };
+    for (const [path, source] of Object.entries({ ...preloads, ...suite })) {
       mkdirSync(dirname(join(cwd, path)), { recursive: true });
       writeFileSync(join(cwd, path), source);
     }
@@ -188,22 +193,35 @@ describe("run-tests-main-sharded.ts", () => {
   );
 });
 
-describe("run-tests-hooks.ts", () => {
-  const hook = (name: string) => `.minsky/hooks/${name}.test.ts`;
-  const healthy = { [hook("ok")]: PASSES, [hook("nested")]: PRINTS_NESTED };
-  const runHooks = (suite: Record<string, string>, args: string[] = ["--shards=3"]) =>
-    runOver(HOOKS, { ...healthy, ...suite }, { args });
+describe.each([
+  { script: HOOKS, dir: ".minsky/hooks", preloaded: ["setup"] },
+  { script: COMPONENTS, dir: "src/cockpit/web", preloaded: ["dom", "setup"] },
+])("$script", ({ script, dir, preloaded }) => {
+  const file = (name: string) => `${dir}/${name}.test.ts`;
+  const healthy = {
+    // As in the real one: plain `bun test` runs leave the component tests out.
+    "bunfig.toml": '[test]\npathIgnorePatterns = ["src/cockpit/web/**"]\n',
+    "tests/dom-setup.ts": PRELOADED("dom"),
+    "tests/setup.ts": PRELOADED("setup"),
+    [file("ok")]: `
+import { expect, test } from "bun:test";
+test("preloads", () => { expect(globalThis.preloaded).toEqual(${JSON.stringify(preloaded)}); });
+`,
+    [file("nested")]: PRINTS_NESTED,
+  };
+  const runFolder = (suite: Record<string, string>, args: string[] = ["--shards=3"]) =>
+    runOver(script, { ...healthy, ...suite }, { args });
 
   it(
     "passes a healthy suite, or the one file it is asked for",
     async () => {
-      const all = await runHooks({ ".minsky/hooks/sub/other_spec.tsx": PASSES });
+      const all = await runFolder({ [`${dir}/sub/other_spec.tsx`]: PASSES });
       expect(all).toMatchObject({
         exitCode: 0,
         lastLines: ["Ran 3 tests across 3 files.", "0 fail"],
       });
 
-      const one = await runHooks({ [hook("fails")]: FAILS }, [hook("ok")]);
+      const one = await runFolder({ [file("fails")]: FAILS }, [file("ok")]);
       expect(one).toMatchObject({
         exitCode: 0,
         lastLines: ["Ran 1 tests across 1 file.", "0 fail"],
@@ -219,9 +237,26 @@ describe("run-tests-hooks.ts", () => {
   ])(
     "fails when one of its processes %s",
     async (_what, source, reason) => {
-      const run = await runHooks({ [hook("bad")]: source });
+      const run = await runFolder({ [file("bad")]: source });
       expect(run.exitCode).toBe(1);
       expect(run.stderr).toContain(reason);
+    },
+    E2E_TIMEOUT_MS
+  );
+});
+
+describe(COMPONENTS, () => {
+  it(
+    "leaves out the build output",
+    async () => {
+      const run = await runOver(COMPONENTS, {
+        "src/cockpit/web/ok.test.tsx": PASSES,
+        "src/cockpit/web/dist/built.test.js": FAILS,
+      });
+      expect(run).toMatchObject({
+        exitCode: 0,
+        lastLines: ["Ran 1 tests across 1 file.", "0 fail"],
+      });
     },
     E2E_TIMEOUT_MS
   );
