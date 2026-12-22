@@ -18,6 +18,7 @@ import {
 import { log } from "@minsky/shared/logger";
 import { redact } from "../../utils/redaction";
 import { boundWireResult } from "./bound-wire-result";
+import { unwrappedZodType } from "../shared/bridges/parameter-mapper";
 import { z } from "zod";
 import { guardProjectSetup } from "@minsky/domain/configuration/guard";
 import { getErrorMessage } from "@minsky/domain/errors/index";
@@ -169,7 +170,8 @@ export function convertParametersToZodSchema(
  */
 function convertMcpArgsToParameters(
   args: Record<string, unknown>,
-  parameterDefs: CommandParameterMap
+  parameterDefs: CommandParameterMap,
+  onBooleanText: (parameter: string) => void
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {};
 
@@ -201,6 +203,22 @@ function convertMcpArgsToParameters(
       try {
         result[key] = providedSchema.parse(value);
       } catch (error) {
+        // A client holding a tool definition that predates a parameter does not
+        // know its type and sends a boolean as text (mt#5783). Reached only
+        // after the normal parse failed, so a schema that accepts strings is
+        // never converted. Booleans and these two exact strings only.
+        if (
+          (value === "true" || value === "false") &&
+          unwrappedZodType(providedSchema) === "boolean"
+        ) {
+          const converted = providedSchema.safeParse(value === "true");
+          if (converted.success) {
+            onBooleanText(key);
+            result[key] = converted.data;
+            continue;
+          }
+        }
+
         // Same message shape as the CLI path so both boundaries report a
         // wrong-typed value identically, naming the offending parameter.
         const detail =
@@ -352,6 +370,11 @@ export interface McpSharedCommandConfig {
    * bridge actually forwards {@link buildSafeDebugContext}'s output.
    */
   debugContextLog?: (message: string, meta: { context: Record<string, unknown> }) => void;
+  /**
+   * Sink for the record that a boolean sent as text was converted, defaulting
+   * to the shared logger (mt#5783). Carries the parameter name, never the value.
+   */
+  booleanTextLog?: (message: string, meta: { event: string; parameter: string }) => void;
   /**
    * Registry to read commands from, defaulting to the process-wide
    * `sharedCommandRegistry` (mt#3993). Production never passes this; it exists
@@ -645,7 +668,18 @@ export function registerSharedCommandsWithMcp(
               filteredArgs: redact(filteredArgs),
             });
 
-            const parameters = { ...convertMcpArgsToParameters(filteredArgs, command.parameters) };
+            const booleanTextLog =
+              config.booleanTextLog ??
+              ((message: string, meta: { event: string; parameter: string }) =>
+                log.info(message, meta));
+            const parameters = {
+              ...convertMcpArgsToParameters(filteredArgs, command.parameters, (parameter) =>
+                booleanTextLog("mcp.boolean_text_converted", {
+                  event: "mcp.boolean_text_converted",
+                  parameter,
+                })
+              ),
+            };
             // Force json=true so commands that gate on params.json (rather
             // than ctx.format) return structured data to MCP callers. The
             // `json` parameter is stripped from the MCP-facing schema, so

@@ -1353,6 +1353,109 @@ describe("MCP shared-command bridge", () => {
     });
   });
 
+  // mt#5783: a client holding a tool definition from before a parameter existed
+  // does not know its type and sends a boolean as text.
+  describe("boolean sent as text (mt#5783)", () => {
+    function setup(schema: z.ZodTypeAny) {
+      const id = `tasks.__mcp_bridge_bool_text_${Math.random().toString(36).slice(2)}__`;
+      const calls: CapturedCall[] = [];
+      const conversions: Array<{ message: string; meta: unknown }> = [];
+      registerTestCommand({
+        id,
+        name: id,
+        category: CommandCategory.TASKS,
+        description: "mt#5783: boolean sent as text",
+        requiresSetup: false,
+        parameters: {
+          summary: { schema, description: "summary", required: false },
+        },
+        execute: async (params, context) => {
+          calls.push({ params: params as Record<string, unknown>, context });
+          return { success: true };
+        },
+      });
+      const { mapper, captured } = makeMockMapper(id);
+      registerSharedCommandsWithMcp(mapper as never, {
+        categories: [CommandCategory.TASKS],
+        booleanTextLog: (message, meta) => {
+          conversions.push({ message, meta });
+        },
+      });
+      const handler = captured.handler;
+      if (!handler) throw new Error("handler was not registered");
+      return { handler, calls, conversions };
+    }
+
+    test.each([
+      ["true", true],
+      ["false", false],
+    ])("an optional boolean given %p receives the boolean", async (raw, expected) => {
+      const { handler, calls } = setup(z.boolean().optional());
+
+      await handler({ summary: raw });
+
+      expect(calls[0]?.params.summary).toBe(expected);
+    });
+
+    test("a defaulted boolean given 'false' receives false", async () => {
+      const { handler, calls } = setup(z.boolean().default(true));
+
+      await handler({ summary: "false" });
+
+      expect(calls[0]?.params.summary).toBe(false);
+    });
+
+    test.each(["yes", "1", "", "True"])("still rejects %p with the same message", async (raw) => {
+      const { handler, calls, conversions } = setup(z.boolean().optional());
+
+      await expect(handler({ summary: raw })).rejects.toThrow(
+        "Invalid value for parameter 'summary': summary: Invalid input: expected boolean, received string"
+      );
+      expect(calls).toHaveLength(0);
+      expect(conversions).toHaveLength(0);
+    });
+
+    test("a string parameter given 'true' receives the string", async () => {
+      const { handler, calls, conversions } = setup(z.string().optional());
+
+      await handler({ summary: "true" });
+
+      expect(calls[0]?.params.summary).toBe("true");
+      expect(conversions).toHaveLength(0);
+    });
+
+    test("a real boolean is unchanged and records no conversion", async () => {
+      const { handler, calls, conversions } = setup(z.boolean().optional());
+
+      await handler({ summary: false });
+
+      expect(calls[0]?.params.summary).toBe(false);
+      expect(conversions).toHaveLength(0);
+    });
+
+    test("a number parameter given 'true' is still rejected", async () => {
+      const { handler, calls } = setup(z.number().optional());
+
+      await expect(handler({ summary: "true" })).rejects.toThrow(
+        "Invalid value for parameter 'summary': summary: Invalid input: expected number, received string"
+      );
+      expect(calls).toHaveLength(0);
+    });
+
+    test("records the parameter name and never the value", async () => {
+      const { handler, conversions } = setup(z.boolean().optional());
+
+      await handler({ summary: "true" });
+
+      expect(conversions).toEqual([
+        {
+          message: "mcp.boolean_text_converted",
+          meta: { event: "mcp.boolean_text_converted", parameter: "summary" },
+        },
+      ]);
+    });
+  });
+
   /**
    * mt#3989: the bridge is the ONLY registration path shared commands take, and
    * it builds its `addCommand` argument as a fresh literal. Any behavior flag

@@ -204,6 +204,14 @@ Semantics:
 - **Error matches the CLI verbatim.** `Invalid value for parameter 'limit': ...` via the same
   `formatZodError`. The error deliberately does NOT name the escape hatch below: that is an
   operator action on the server process, not something an MCP caller can perform.
+- **A boolean sent as text is converted.** A client can hold a tool definition that predates
+  a parameter; it does not know the type and sends a boolean as a string. When the normal parse
+  has failed, the value is exactly `"true"` or `"false"`, and the declared schema unwraps to a
+  boolean, the bridge parses the boolean instead. Any other string (`"yes"`, `"1"`, `""`,
+  `"True"`) is rejected with the usual error, and a schema that accepts strings keeps the string
+  because its first parse succeeds. Each conversion is recorded as an
+  `mcp.boolean_text_converted` info log carrying the parameter name, never the value. Numbers
+  sent as text are not converted: no failure of that kind has been reproduced.
 - **Omitted values are untouched.** The `.default()` / `required` branch runs only
   when the value is absent; provided-value validation never fires for it.
 - **Skip path (fail-open):** plain-object legacy schemas have no `.parse()` and are
