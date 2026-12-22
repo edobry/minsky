@@ -256,6 +256,7 @@ that bootstrap and its acceptance evidence must show the guard **decided**, not 
 | `stamp-pr-author-link.ts`                  | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | decides-only (derived: no fs write, no spawn) | plant | —          |
 | `stamp-session-creator-link.ts`            | standalone-hook  | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (derived: writes fs / spawns)  | plant | —          |
 | `turn-end-bare-ref-scan.ts`                | dispatcher-guard | (no detect*/scan*/decide\* export — extraction unit needs a read) | side-effecting (injector+recorder)            | plant | advisory   |
+| `turn-end-own-work-check.ts`               | dispatcher-guard | decideOwnWork, findClosingQuestion                                | side-effecting (recorder)                     | plant | preference |
 | `turn-end-stale-state-assertion-scan.ts`   | dispatcher-guard | findPendingClaims, classifyResolved                               | side-effecting (recorder)                     | plant | advisory   |
 | `warn-peer-task-activity.ts`               | standalone-hook  | decidePeerActivity, callerSessionIdFromCwd                        | side-effecting (injector+recorder)            | plant | advisory   |
 | `warn-stale-forward-reference.ts`          | standalone-hook  | findForwardReferences, decideStaleForwardReference                | side-effecting (injector+recorder)            | plant | advisory   |
@@ -449,6 +450,7 @@ a change to the generator's naming cannot silently add or drop rows here.
 | `standalone-dup-probe.ts`                     | immovable      | —           |
 | `task-statuses.ts`                            | immovable      | —           |
 | `tasks-status-set-guard.ts`                   | already-domain | —           |
+| `turn-end-own-work-check.ts`                  | movable        | yes         |
 | `turn-end-stale-state-assertion-scan.ts`      | movable        | yes         |
 | `two-strikes-record.ts`                       | movable        | no          |
 | `warn-bare-prohibition-dispatch.ts`           | already-domain | —           |

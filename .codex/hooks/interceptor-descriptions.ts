@@ -884,6 +884,16 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     },
   ],
   [
+    "turn-end-own-work-check",
+    {
+      description:
+        "Records a chat that stops with nothing running while it owns startable tasks, or that leaves the principal a question with no ask filed. Log-only.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("turn-end-own-work-check"), HOOK_OBSERVERS_RULE],
+      stratum: "registry",
+    },
+  ],
+  [
     "turn-end-unescalated-incident-scan",
     {
       description:

@@ -333,6 +333,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "spec-criterion-claim-detector",
         "substrate-bypass-detector",
         "turn-end-bare-ref-scan",
+        "turn-end-own-work-check",
         "turn-end-retro-scan",
         "turn-end-unescalated-incident-scan",
         "turn-end-untaken-action-scan",
@@ -432,6 +433,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   // owed before any INJECTION_ENABLED flip, and the registration says so too.
   "cross-turn-hedge-detector": RENDER_PROBE_SAMPLE,
   "knowledge-acquisition-detector": RENDER_PROBE_SAMPLE, // researchTools joined, uncapped
+  "turn-end-own-work-check": "capped", // at most 3 tasks, titles and question clipped
   "operator-deferral-detector": "capped", // <=3 matches x 240-char contexts
   "operator-deferral-ask-surface": "capped", // same module, same renderer
   "operator-deferral-artifact-surface-pr": "capped", // same module, same renderer
