@@ -64,14 +64,14 @@
  *      simultaneously in one watchdog run, all IN-REVIEW with an open PR,
  *      all correctly idle.
  *
+ * mt#5610 update: each flag names the conversation that owns the dispatch and
+ * says whether that conversation is gone. The consumer hook shows a flag to its
+ * owner, and rations it to the others only when there is no owner to see it.
+ *
  * mt#5953: the producer reads only rows it can still flag (age limit and task
  * status applied in the listing query) and runs a fixed number of database
  * queries per run, whatever the number of rows. Rows that never get an
  * `ended_at` (mt#5958 owns that) used to cost one full round of lookups each.
- * Presence is therefore read for all sessions at once here, instead of through
- * the single-session helper named above; `tasks.dispatch-recover` still uses
- * the helper, and the two must read the same claims (`subject_kind =
- * 'session'`, latest `last_refreshed_at`).
  *
  * @see mt#2646 — this task
  * @see mt#3086 — presence-claim signal added to tasks.dispatch-recover's staleness check
@@ -88,6 +88,7 @@ import { getStateDir, atomicWriteJSON } from "./lifecycle";
 import { getSessionsDir } from "@minsky/shared/paths";
 import { log } from "@minsky/shared/logger";
 import { resolveLastWorkspaceMtimeAtMs } from "@minsky/domain/session/workspace-activity";
+import { isDispatchOwnerGone } from "@minsky/domain/session/dispatch-ownership";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
@@ -147,6 +148,23 @@ export interface InFlightInvocationRow {
   subagentSessionId: string | null;
   agentType: string;
   startedAt: string; // ISO-8601
+  /** The row's id. */
+  invocationId?: string | null;
+  /**
+   * The conversation that dispatched it (mt#5610), or of the attempt it resumes
+   * when the row itself names none. Absent or null means the owner is unknown.
+   */
+  ownerConversationId?: string | null;
+  /** Ms epoch of the last event observed in the owner's conversation, or null for none. */
+  ownerLastEventAtMs?: number | null;
+  /** Ms epoch of the owner conversation's observed end, or null for none. */
+  ownerEndedHintAtMs?: number | null;
+  /**
+   * The task's status when the listing query could read it. Absent means the
+   * query cannot decide (a task whose id is not `mt#`, held by another
+   * backend), and the status is then looked up through `getTaskStatus`.
+   */
+  taskStatus?: string;
 }
 
 /**
@@ -201,6 +219,12 @@ export interface DispatchWatchdogFlag {
   staleForMs: number;
   /** Which signal produced `lastActivityAt` — surfaced so a flagged dispatch stays diagnosable (mt#3172). */
   activitySource: DispatchWatchdogActivitySource;
+  /** The row's id, which the consumer hook rations unattended notes by (mt#5610). */
+  invocationId: string | null;
+  /** The conversation that owns the dispatch, or null when none is recorded (mt#5610). */
+  ownerConversationId: string | null;
+  /** Whether the owner can no longer be relied on to see the flag; true without an owner (mt#5610). */
+  ownerGone: boolean;
 }
 
 /** The on-disk cache record: the flagged set plus when it was computed. */
@@ -444,6 +468,17 @@ export function computeDispatchWatchdogFlags(
         lastActivityAt: new Date(lastActivityMs).toISOString(),
         staleForMs,
         activitySource,
+        invocationId: row.invocationId ?? null,
+        ownerConversationId: row.ownerConversationId ?? null,
+        ownerGone:
+          !row.ownerConversationId ||
+          isDispatchOwnerGone(
+            {
+              lastEventAtMs: row.ownerLastEventAtMs ?? null,
+              endedHintAtMs: row.ownerEndedHintAtMs ?? null,
+            },
+            nowMs
+          ),
       });
     }
   }
@@ -454,16 +489,6 @@ export function computeDispatchWatchdogFlags(
 // ---------------------------------------------------------------------------
 // Producer — real dependency wiring + snapshot builder
 // ---------------------------------------------------------------------------
-
-/** A row as the listing query returns it. */
-export interface ListedInvocationRow extends InFlightInvocationRow {
-  /**
-   * The task's status when the listing query could read it. `undefined` means
-   * the query cannot decide (a task whose id is not `mt#`, held by another
-   * backend), and the status is then looked up through `getTaskStatus`.
-   */
-  taskStatus?: string;
-}
 
 /** Latest `system_events` timestamps (ms epoch), grouped by task and by session. */
 export interface LatestEventTimes {
@@ -481,7 +506,7 @@ export interface DispatchWatchdogDeps {
    * List `subagent_invocations` rows with `endedAt IS NULL` that started after
    * `startedAfterMs` and whose task status does not rule them out.
    */
-  listInFlightInvocations: (startedAfterMs: number) => Promise<ListedInvocationRow[]>;
+  listInFlightInvocations: (startedAfterMs: number) => Promise<InFlightInvocationRow[]>;
   /** Status of a task the listing query could not decide. Null/undefined if unknown. */
   getTaskStatus: (taskId: string) => Promise<string | null | undefined>;
   /** Ms epoch of the last commit on a subagent session's branch, or null if unavailable (workspace missing, git error). */
@@ -681,19 +706,29 @@ export interface DispatchWatchdogSql {
   unsafe: (query: string, params?: string[]) => PromiseLike<Array<Record<string, unknown>>>;
 }
 
-/** `$from, $from+1, …` — one placeholder per value of an `IN (…)` list. */
-function placeholders(count: number, from: number = 1): string {
-  return Array.from({ length: count }, (_, i) => `$${from + i}`).join(", ");
-}
-
 /**
- * Rows that can still be flagged: not ended, young enough, and — for `mt#`
- * tasks — with the task IN-PROGRESS or IN-REVIEW. A task id of another backend
- * is returned with a null status, because `tasks` does not hold the current
- * one. `unknown` is the writer's "no task" sentinel and never names a task.
+ * The dispatches that have not ended, with their owner and what was last seen of
+ * the owner's conversation (mt#5610).
+ *
+ * One join to the resumed attempt is enough: a retry chain has two rows at most
+ * (the attempt bound in `tasks.dispatch-recover`). `conversation_run_state` holds
+ * the harness's id, which is lower case; the owner is lowered to match it, and the
+ * joined column is left bare so that its primary key serves the join.
+ *
+ * Only rows that can still be flagged are read (mt#5953): young enough, and,
+ * for `mt#` tasks, with the task IN-PROGRESS or IN-REVIEW. A task id of another
+ * backend is returned with a null status, because `tasks` does not hold the
+ * current one. `unknown` is the writer's "no task" sentinel and never names a task.
  */
-export const LIST_IN_FLIGHT_QUERY = `SELECT i.task_id, i.subagent_session_id, i.agent_type, i.started_at, t.status AS task_status
+export const IN_FLIGHT_INVOCATIONS_QUERY = `SELECT i.id, i.task_id, i.subagent_session_id, i.agent_type, i.started_at,
+                COALESCE(i.parent_agent_session_id, r.parent_agent_session_id) AS owner_conversation_id,
+                (extract(epoch from c.last_event_at) * 1000)::bigint AS owner_last_event_ms,
+                (extract(epoch from c.ended_hint_at) * 1000)::bigint AS owner_ended_hint_ms,
+                t.status AS task_status
          FROM subagent_invocations i
+         LEFT JOIN subagent_invocations r ON r.id = i.resumed_from_invocation_id
+         LEFT JOIN conversation_run_state c
+           ON c.conversation_id = lower(COALESCE(i.parent_agent_session_id, r.parent_agent_session_id))
          LEFT JOIN tasks t ON t.id = i.task_id AND i.task_id LIKE 'mt#%'
          WHERE i.ended_at IS NULL
            AND i.started_at > $1::timestamptz
@@ -701,6 +736,45 @@ export const LIST_IN_FLIGHT_QUERY = `SELECT i.task_id, i.subagent_session_id, i.
              WHEN i.task_id LIKE 'mt#%' THEN t.status IN ('IN-PROGRESS', 'IN-REVIEW')
              ELSE i.task_id <> 'unknown'
            END`;
+
+/** A row of {@link IN_FLIGHT_INVOCATIONS_QUERY}. Postgres returns `bigint` as text. */
+export interface InFlightInvocationQueryRow {
+  id: string;
+  task_id: string;
+  subagent_session_id: string | null;
+  agent_type: string;
+  started_at: string | Date;
+  owner_conversation_id: string | null;
+  owner_last_event_ms: string | number | null;
+  owner_ended_hint_ms: string | number | null;
+  task_status?: string | null;
+}
+
+function toEpochMs(value: string | number | null): number | null {
+  if (value === null) return null;
+  const ms = Number(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Convert one query row to the shape the detector reads. */
+export function toInFlightInvocationRow(row: InFlightInvocationQueryRow): InFlightInvocationRow {
+  return {
+    invocationId: row.id,
+    taskId: row.task_id,
+    subagentSessionId: row.subagent_session_id,
+    agentType: row.agent_type,
+    startedAt: row.started_at instanceof Date ? row.started_at.toISOString() : row.started_at,
+    ownerConversationId: row.owner_conversation_id,
+    ownerLastEventAtMs: toEpochMs(row.owner_last_event_ms),
+    ownerEndedHintAtMs: toEpochMs(row.owner_ended_hint_ms),
+    taskStatus: row.task_status ?? undefined,
+  };
+}
+
+/** `$from, $from+1, …` — one placeholder per value of an `IN (…)` list. */
+function placeholders(count: number, from: number = 1): string {
+  return Array.from({ length: count }, (_, i) => `$${from + i}`).join(", ");
+}
 
 /**
  * Latest related `system_events` timestamp per task and per session, in
@@ -772,15 +846,12 @@ export function createDispatchWatchdogDeps(
   return {
     ...io,
     listInFlightInvocations: async (startedAfterMs) => {
-      const rows = await sql.unsafe(LIST_IN_FLIGHT_QUERY, [new Date(startedAfterMs).toISOString()]);
-      return rows.map((r) => ({
-        taskId: r.task_id as string,
-        subagentSessionId: r.subagent_session_id as string | null,
-        agentType: r.agent_type as string,
-        startedAt:
-          r.started_at instanceof Date ? r.started_at.toISOString() : (r.started_at as string),
-        taskStatus: (r.task_status as string | null) ?? undefined,
-      }));
+      const rows = await sql.unsafe(IN_FLIGHT_INVOCATIONS_QUERY, [
+        new Date(startedAfterMs).toISOString(),
+      ]);
+      return (rows as unknown[]).map((r) =>
+        toInFlightInvocationRow(r as InFlightInvocationQueryRow)
+      );
     },
     getLatestEventTimes: async (taskIds, sessionIds) => {
       if (taskIds.length === 0 && sessionIds.length === 0) {

@@ -7,8 +7,9 @@ import {
   createDispatchWatchdogDeps,
   buildLatestEventsQuery,
   buildOpenPrQuery,
-  LIST_IN_FLIGHT_QUERY,
+  IN_FLIGHT_INVOCATIONS_QUERY,
   parsePullRequestOpenState,
+  toInFlightInvocationRow,
   DispatchWatchdogSweepTracker,
   type InFlightInvocationRow,
   type ActivitySources,
@@ -626,6 +627,87 @@ describe("computeDispatchWatchdogFlags", () => {
   });
 });
 
+describe("the owner of a flagged dispatch (mt#5610)", () => {
+  const OWNER = "2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61";
+  const flagFor = (overrides: Partial<InFlightInvocationRow>) =>
+    computeDispatchWatchdogFlags(
+      [row(overrides)],
+      { "mt#2646": "IN-PROGRESS" },
+      noActivity,
+      NOW_MS
+    )[0];
+
+  test("a flag names the owner and says that its conversation is there", () => {
+    expect(
+      flagFor({
+        invocationId: "row-1",
+        ownerConversationId: OWNER,
+        ownerLastEventAtMs: NOW_MS - 60_000,
+      })
+    ).toMatchObject({ invocationId: "row-1", ownerConversationId: OWNER, ownerGone: false });
+  });
+
+  test("an owner that ended, went quiet for hours or was never observed is gone", () => {
+    const endedAtMs = NOW_MS - 60_000;
+    for (const state of [
+      { ownerLastEventAtMs: endedAtMs, ownerEndedHintAtMs: endedAtMs },
+      { ownerLastEventAtMs: NOW_MS - 10 * 60 * 60 * 1000 },
+      { ownerLastEventAtMs: null },
+    ]) {
+      expect(flagFor({ ownerConversationId: OWNER, ...state })?.ownerGone).toBe(true);
+    }
+  });
+
+  test("a dispatch without a recorded owner has nobody to show it to", () => {
+    expect(flagFor({ ownerConversationId: null })).toMatchObject({
+      ownerConversationId: null,
+      ownerGone: true,
+    });
+  });
+
+  test("the query reads open rows only, so a dispatch closed by hand is dropped", () => {
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toMatch(/WHERE i\.ended_at IS NULL\s+AND /);
+  });
+
+  test("the query applies the age limit and the task status (mt#5953)", () => {
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toContain("i.started_at > $1::timestamptz");
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toContain("t.status IN ('IN-PROGRESS', 'IN-REVIEW')");
+  });
+
+  test("the query takes the owner from the resumed attempt when the row names none", () => {
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toMatch(
+      /LEFT JOIN subagent_invocations r ON r\.id = i\.resumed_from_invocation_id/
+    );
+    expect(IN_FLIGHT_INVOCATIONS_QUERY).toContain(
+      "COALESCE(i.parent_agent_session_id, r.parent_agent_session_id) AS owner_conversation_id"
+    );
+  });
+
+  test("a query row is converted, with the bigint columns Postgres returns as text", () => {
+    expect(
+      toInFlightInvocationRow({
+        id: "row-1",
+        task_id: "mt#2646",
+        subagent_session_id: "session-1",
+        agent_type: "auditor",
+        started_at: new Date("2026-07-07T11:00:00.000Z"),
+        owner_conversation_id: OWNER,
+        owner_last_event_ms: "1783425600000",
+        owner_ended_hint_ms: null,
+      })
+    ).toEqual({
+      invocationId: "row-1",
+      taskId: "mt#2646",
+      subagentSessionId: "session-1",
+      agentType: "auditor",
+      startedAt: "2026-07-07T11:00:00.000Z",
+      ownerConversationId: OWNER,
+      ownerLastEventAtMs: 1783425600000,
+      ownerEndedHintAtMs: null,
+    });
+  });
+});
+
 describe("buildDispatchWatchdogSnapshot", () => {
   test("orchestrates deps into a snapshot and de-duplicates repeated lookups", async () => {
     let taskStatusCalls = 0;
@@ -944,6 +1026,10 @@ describe("query count per run (mt#5953)", () => {
       agent_type: "implementer",
       started_at: new Date(minutesAgo(60)),
       task_status: "IN-PROGRESS",
+      id: `row-cur-${i}`,
+      owner_conversation_id: null,
+      owner_last_event_ms: null,
+      owner_ended_hint_ms: null,
     }));
     // Old rows and finished tasks. The fake returns them although the real
     // query would not, so the producer's own filter is exercised too.
@@ -953,11 +1039,15 @@ describe("query count per run (mt#5953)", () => {
       agent_type: "implementer",
       started_at: new Date(i % 2 === 0 ? minutesAgo(60 * 24 * 30) : minutesAgo(60)),
       task_status: i % 2 === 0 ? "IN-PROGRESS" : "DONE",
+      id: `row-other-${i}`,
+      owner_conversation_id: null,
+      owner_last_event_ms: null,
+      owner_ended_hint_ms: null,
     }));
     const sql: DispatchWatchdogSql = {
       unsafe: async (query) => {
         queries += 1;
-        return query === LIST_IN_FLIGHT_QUERY ? [...extra, ...current] : [];
+        return query === IN_FLIGHT_INVOCATIONS_QUERY ? [...extra, ...current] : [];
       },
     };
     const snapshot = await buildDispatchWatchdogSnapshot(
@@ -1003,10 +1093,11 @@ describe("flags on a mixed set match per-row evaluation (mt#5953)", () => {
     mtimeMin?: number;
     gone?: boolean;
     openPr?: boolean;
+    owner?: string;
   }
 
   const fixtures: Fixture[] = [
-    { task: "mt#1", status: "IN-PROGRESS", sid: "s1" },
+    { task: "mt#1", status: "IN-PROGRESS", sid: "s1", owner: "conversation-1" },
     { task: "mt#2", status: "IN-REVIEW", sid: "s2", openPr: true },
     { task: "mt#3", status: "IN-REVIEW", sid: "s3", openPr: false },
     { task: "mt#4", status: "IN-PROGRESS", sid: "s4", openPr: true },
@@ -1037,7 +1128,14 @@ describe("flags on a mixed set match per-row evaluation (mt#5953)", () => {
 
   test("flags are identical", async () => {
     const rows = fixtures.map((f) =>
-      row({ taskId: f.task, subagentSessionId: f.sid, startedAt: minutesAgo(f.startedMin ?? 60) })
+      row({
+        taskId: f.task,
+        subagentSessionId: f.sid,
+        startedAt: minutesAgo(f.startedMin ?? 60),
+        invocationId: `row-${f.task}`,
+        ownerConversationId: f.owner ?? null,
+        ownerLastEventAtMs: f.owner ? NOW_MS - MIN_MS : null,
+      })
     );
     const statuses = Object.fromEntries(fixtures.map((f) => [f.task, f.status]));
     // The pure detector over every row with every signal: what the per-row
