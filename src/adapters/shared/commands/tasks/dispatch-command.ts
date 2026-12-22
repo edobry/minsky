@@ -44,6 +44,10 @@ import {
 } from "@minsky/domain/runtime/harness-detection";
 import { CALLER_ACTOR_ID_PARAM } from "../client-resolution";
 import { log } from "@minsky/shared/logger";
+import {
+  conversationIdFromAgentId,
+  resolveCallerActorId,
+} from "@minsky/domain/agent-identity/index";
 import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors";
 import { isDispatchModelId, DISPATCH_MODELS } from "@minsky/domain/ai/dispatch-models";
 import type { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
@@ -737,6 +741,9 @@ export function createTasksDispatchCommand(
           const invocationId = await tracker.recordSubagentInvocation({
             taskId,
             subagentSessionId: sessionId, // Minsky session id of the subagent's workspace
+            // mt#5610: the owner from the start, so a dispatch whose Agent call never
+            // happens is still reported to the conversation that prepared it.
+            parentAgentSessionId: conversationIdFromAgentId(resolveCallerActorId(p.callerActorId)),
             agentType: promptResult.agentType ?? p.type,
             suggestedModel: promptResult.suggestedModel ?? null,
             startedAt: new Date(),
