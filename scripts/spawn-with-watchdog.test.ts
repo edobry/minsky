@@ -16,6 +16,7 @@ import {
   formatWatchdogTimeout,
   WATCHDOG_BUDGETS_MS,
 } from "./spawn-with-watchdog";
+import { overlappingWork } from "../src/utils/test-utils/overlapping-work";
 
 /** Long enough that the watchdog always wins the race; short enough to bound a leaked child. */
 const SPIN_MS = 20_000;
@@ -27,7 +28,12 @@ const GRACE_MS = 700;
 // real path on disk. That keeps these tests filesystem-free (no temp dirs to
 // leak or collide on) while still exercising genuinely separate OS processes —
 // which is the whole point, since the behavior under test is signal delivery.
-const SPIN = `const end = Date.now() + ${SPIN_MS}; while (Date.now() < end) {}`;
+//
+// A "spinner" here is a child whose event loop never turns, so none of its signal handlers can run.
+// It blocks in a sleep and not in a loop: several run at once, and each loop would take a whole core
+// from children that are still starting and from the other test processes.
+const SPIN = `Bun.sleepSync(${SPIN_MS});`;
+const IGNORES_SIGTERM = `process.on("SIGTERM", () => {}); ${SPIN}`;
 
 /** Prints and exits immediately. */
 const QUICK_CHILD = ["bun", "-e", `console.log("hello from child")`];
@@ -37,22 +43,52 @@ const OBEYS_SIGTERM_CHILD = ["bun", "-e", SPIN];
  * Installs a no-op SIGTERM handler and then spins. This is the exact shape that
  * defeats `Bun.spawnSync`'s own timeout — only SIGKILL can stop it.
  */
-const IGNORES_SIGTERM_CHILD = ["bun", "-e", `process.on("SIGTERM", () => {}); ${SPIN}`];
+const IGNORES_SIGTERM_CHILD = ["bun", "-e", IGNORES_SIGTERM];
+
+/**
+ * A child that spawns `grandchildProgram` as its own child, announces that
+ * grandchild's pid on stdout, and then hangs so the watchdog budget fires.
+ * The inner program is JSON-escaped rather than interpolated raw — argv is an
+ * array so no shell is involved, but the inner source still has to survive
+ * being embedded in the outer source.
+ */
+function spawnsGrandchild(grandchildProgram: string): string[] {
+  return [
+    "bun",
+    "-e",
+    `const gc = Bun.spawn(["bun", "-e", ${JSON.stringify(grandchildProgram)}], ` +
+      `{ stdout: "ignore", stderr: "ignore", stdin: "ignore" }); ` +
+      `console.log("GRANDCHILD_PID=" + gc.pid); ${SPIN}`,
+  ];
+}
+
+// Nearly all of this file's time is budgets and grace periods passing, so the runs overlap. Three
+// processes and not four, because the watchdog itself starts a `ps` when a budget expires.
+const overlap = overlappingWork(3);
+const hangingRun = (child: string[], processes: number) =>
+  overlap(() => spawnWithWatchdog(child, { budgetMs: BUDGET_MS, graceMs: GRACE_MS }), processes);
+const quickRun = (options: { inheritStdio?: boolean } = {}) =>
+  overlap(() => spawnWithWatchdog(QUICK_CHILD, { budgetMs: 30_000, ...options }));
+
+// Longest first, because in that order they fill the three places best.
+const ignoringGrandchild = hangingRun(spawnsGrandchild(IGNORES_SIGTERM), 2);
+const ignoringChild = hangingRun(IGNORES_SIGTERM_CHILD, 1);
+const obeyingGrandchild = hangingRun(spawnsGrandchild(SPIN), 2);
+const obeyingChild = hangingRun(OBEYS_SIGTERM_CHILD, 1);
 
 describe("spawnWithWatchdog — normal completion", () => {
+  const captured = quickRun();
   test("a fast child completes untouched, with its stdout captured", async () => {
-    const result = await spawnWithWatchdog(QUICK_CHILD, { budgetMs: 30_000 });
+    const result = await captured();
     expect(result.timedOut).toBe(false);
     expect(result.requiredSigkill).toBe(false);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("hello from child");
   });
 
+  const inherited = quickRun({ inheritStdio: true });
   test("inheritStdio leaves the captured buffers empty but still succeeds", async () => {
-    const result = await spawnWithWatchdog(QUICK_CHILD, {
-      budgetMs: 30_000,
-      inheritStdio: true,
-    });
+    const result = await inherited();
     expect(result.exitCode).toBe(0);
     expect(result.timedOut).toBe(false);
     expect(result.stdout).toBe("");
@@ -61,10 +97,7 @@ describe("spawnWithWatchdog — normal completion", () => {
 
 describe("spawnWithWatchdog — hang containment", () => {
   test("a SIGTERM-obeying spinner is terminated at the budget without needing SIGKILL", async () => {
-    const result = await spawnWithWatchdog(OBEYS_SIGTERM_CHILD, {
-      budgetMs: BUDGET_MS,
-      graceMs: GRACE_MS,
-    });
+    const result = await obeyingChild();
     expect(result.timedOut).toBe(true);
     expect(result.requiredSigkill).toBe(false);
     expect(result.exitCode).not.toBe(0);
@@ -72,10 +105,7 @@ describe("spawnWithWatchdog — hang containment", () => {
   });
 
   test("a SIGTERM-IGNORING spinner is escalated to SIGKILL and still reaped", async () => {
-    const result = await spawnWithWatchdog(IGNORES_SIGTERM_CHILD, {
-      budgetMs: BUDGET_MS,
-      graceMs: GRACE_MS,
-    });
+    const result = await ignoringChild();
     expect(result.timedOut).toBe(true);
     expect(result.requiredSigkill).toBe(true);
     // Must NOT report success — this is the exact case Bun.spawnSync's own
@@ -86,10 +116,8 @@ describe("spawnWithWatchdog — hang containment", () => {
   });
 
   test("a timed-out run always fails closed, so an exit-code-only caller cannot read it as a pass", async () => {
-    const result = await spawnWithWatchdog(IGNORES_SIGTERM_CHILD, {
-      budgetMs: BUDGET_MS,
-      graceMs: GRACE_MS,
-    });
+    // The same run as in the test above. Both only read its result.
+    const result = await ignoringChild();
     expect(result.exitCode).toBeGreaterThan(0);
   });
 });
@@ -124,23 +152,6 @@ describe("spawnWithWatchdog — descendant reaping (mt#4098)", () => {
     return !isAlive(pid);
   }
 
-  /**
-   * A child that spawns `grandchildProgram` as its own child, announces that
-   * grandchild's pid on stdout, and then hangs so the watchdog budget fires.
-   * The inner program is JSON-escaped rather than interpolated raw — argv is an
-   * array so no shell is involved, but the inner source still has to survive
-   * being embedded in the outer source.
-   */
-  function spawnsGrandchild(grandchildProgram: string): string[] {
-    return [
-      "bun",
-      "-e",
-      `const gc = Bun.spawn(["bun", "-e", ${JSON.stringify(grandchildProgram)}], ` +
-        `{ stdout: "ignore", stderr: "ignore", stdin: "ignore" }); ` +
-        `console.log("GRANDCHILD_PID=" + gc.pid); ${SPIN}`,
-    ];
-  }
-
   function grandchildPidFrom(stdout: string): number {
     const match = stdout.match(/GRANDCHILD_PID=(\d+)/);
     if (!match) throw new Error(`child never announced a grandchild pid. stdout: ${stdout}`);
@@ -148,10 +159,7 @@ describe("spawnWithWatchdog — descendant reaping (mt#4098)", () => {
   }
 
   test("a grandchild of a timed-out child is reaped, not orphaned to PPID 1", async () => {
-    const result = await spawnWithWatchdog(spawnsGrandchild(SPIN), {
-      budgetMs: BUDGET_MS,
-      graceMs: GRACE_MS,
-    });
+    const result = await obeyingGrandchild();
 
     expect(result.timedOut).toBe(true);
     expect(result.reapedDescendants).toBeGreaterThanOrEqual(1);
@@ -164,10 +172,7 @@ describe("spawnWithWatchdog — descendant reaping (mt#4098)", () => {
     // The orphans this fixes were wedged at ~99% CPU with a blocked event loop,
     // so they could not have serviced SIGTERM. A grandchild that dies on SIGTERM
     // would pass even with a broken escalation; this one cannot.
-    const result = await spawnWithWatchdog(
-      spawnsGrandchild(`process.on("SIGTERM", () => {}); ${SPIN}`),
-      { budgetMs: BUDGET_MS, graceMs: GRACE_MS }
-    );
+    const result = await ignoringGrandchild();
 
     expect(result.timedOut).toBe(true);
     expect(result.reapedDescendants).toBeGreaterThanOrEqual(1);
@@ -181,8 +186,9 @@ describe("spawnWithWatchdog — descendant reaping (mt#4098)", () => {
     expect(await waitForExit(grandchildPid, 2_000)).toBe(true);
   });
 
+  const withinBudget = quickRun();
   test("a run that completes within budget signals nothing", async () => {
-    const result = await spawnWithWatchdog(QUICK_CHILD, { budgetMs: 30_000 });
+    const result = await withinBudget();
     expect(result.timedOut).toBe(false);
     expect(result.reapedDescendants).toBe(0);
   });
