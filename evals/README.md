@@ -66,7 +66,9 @@ uv run --locked python -m instructions.claude --revision REV --startup
 file-reading stub in `instructions/stub_mcp.py`; no Minsky server is involved. `--repeat` reruns a
 stored case and records the difference between the two sets of loads instead of replacing the row.
 `--startup` records first-request input tokens and the skill listing from the client's session
-transcript, then removes the client's folder for the temporary checkout. Its variants (`--variant`)
+transcript, then removes the client's folder for the temporary checkout. The prompt asks for one
+`Read` so that both control hooks run; a startup row is `unmeasured` if either does not, `failed` if
+the generated `CLAUDE.md` does not load, and reports no cost unless it is `measured`. Its variants (`--variant`)
 are `generated`, `empty` (an empty `CLAUDE.md`, with which the client sends `AGENTS.md` instead) and
 `empty-without-agents` (neither file), which is the baseline to subtract.
 

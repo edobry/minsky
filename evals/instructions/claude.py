@@ -407,8 +407,25 @@ def instructions_sent(lines, checkout):
             if any(f'{checkout/name}' in record for record in records)]
 
 
+def assess_startup(variant, events, root):
+    """(status, reason) from the control hooks. The empty variants expect no root load."""
+    fired = {event.get('hook_event_name') for event in events}
+    for control in ('SessionStart', 'PostToolUse'):
+        if control not in fired:
+            return 'unmeasured', f'control hook {control} did not fire'
+    loaded = any(e.get('hook_event_name') == 'InstructionsLoaded'
+                 and e.get('load_reason') == 'session_start'
+                 and Path(e['file_path']).resolve() == root.resolve() for e in events)
+    if variant == 'generated' and not loaded:
+        return 'failed', 'control hooks fired but the root file did not load'
+    return 'measured', None
+
+
 def run_startup(variant, checkout, events, model, home):
-    """One prompt that asks for no tool, with every built-in tool offered."""
+    """One Read, so that the tool control hook runs, with every built-in tool offered.
+
+    The cost is that of the first request, which is sent before the tool call.
+    """
     root = checkout/ROOT_FILE
     if variant != 'generated':
         root.write_text('')
@@ -416,8 +433,8 @@ def run_startup(variant, checkout, events, model, home):
     if variant == 'empty-without-agents':
         agents.unlink(missing_ok=True)
     flags = [flag for flag in FLAGS if flag != '--no-session-persistence']
-    args = ['--model', model, *flags, '--tools', 'default']
-    usage, failure = session('Reply with the single word done. Do not use any tool.', args,
+    args = ['--model', model, *flags, '--tools', 'default', '--allowedTools', 'Read']
+    usage, failure = session(prompt(checkout/'package.json', False, None), args,
                              clean_env(events), checkout)
     seen = read_events(events)
     transcripts = {Path(e['transcript_path']) for e in seen if e.get('transcript_path')}
@@ -427,14 +444,19 @@ def run_startup(variant, checkout, events, model, home):
         # The client made this folder for the disposable checkout; remove only such a folder.
         if client_folder(path.parent.name, checkout) and path.parent.is_dir():
             shutil.rmtree(path.parent)
-    loaded = any(e.get('hook_event_name') == 'InstructionsLoaded'
-                 and Path(e['file_path']).resolve() == root for e in seen)
-    return dict(variant=variant, model=model, tools='default', root_bytes=root.stat().st_size,
-                root_loaded=loaded, run=usage,
+    status, reason = assess_startup(variant, seen, root)
+    if failure:
+        status, reason = 'unmeasured', f'client error {failure}'
+    found = startup_from_transcript(lines)
+    if status == 'measured' and found['first_request_input_tokens'] is None:
+        status, reason = 'unmeasured', 'the transcript records no request usage'
+    fired = sorted({e['hook_event_name'] for e in seen})
+    return dict(variant=variant, model=model, tools='default', status=status,
+                **(dict(reason=reason) if reason else {}), hooks_fired=fired,
+                root_bytes=root.stat().st_size,
                 agents_md_bytes=agents.stat().st_size if agents.is_file() else 0,
-                instructions_sent=instructions_sent(lines, checkout),
-                **(dict(client_error=failure) if failure else {}),
-                **startup_from_transcript(lines))
+                instructions_sent=instructions_sent(lines, checkout), run=usage,
+                **(found if status == 'measured' else {}))
 
 
 def repeat_entry(stored, row, model):
@@ -485,7 +507,8 @@ def main():
         # The file's model is that of its rows; a repeat may run on another and records its own.
         model = previous['model'] if previous and args.repeat else args.model
         header = dict(revision=sha, client=client, model=model, flags=FLAGS, scoped_rules=rules)
-        merge(previous, header, [])  # refuse a mismatch before spending a run
+        # Refuses a mismatch before spending a run, and starts a new results file.
+        previous = merge(previous, header, [])
 
         def save(data):
             args.out.write_text(json.dumps(data, indent=1) + '\n')
@@ -506,6 +529,8 @@ def main():
                                          if r['variant'] != variant] + [row])
                 save(previous)
                 print(json.dumps(row))
+                if row['status'] == 'failed':
+                    raise SystemExit(f'stopped: {row["reason"]}')
             return 0
         if args.tool:
             plan = [(f'tool-{tool}', 'migration', tool) for tool in args.tool]

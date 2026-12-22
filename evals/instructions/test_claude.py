@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from instructions import claude as cl
 
@@ -292,6 +293,51 @@ class Startup(unittest.TestCase):
         self.assertTrue(cl.client_folder('-private-tmp-rules-measure-ab-C9-main', checkout))
         self.assertFalse(cl.client_folder('-private-tmp-rules-measure-other-main', checkout))
         self.assertFalse(cl.client_folder('-Users-someone-project', checkout))
+
+
+class StartupControls(unittest.TestCase):
+    def status(self, variant, events):
+        return cl.assess_startup(variant, events, MAIN/'CLAUDE.md')[0]
+
+    def test_absent_control_hooks_are_unmeasured(self):
+        used = dict(hook_event_name='PostToolUse', tool_name='Read')
+        for events in ([], [root(), used], [start(), root()]):
+            for variant in cl.VARIANTS:
+                self.assertEqual(self.status(variant, events), 'unmeasured')
+
+    def test_a_missing_root_is_a_failure_only_where_it_should_load(self):
+        events = [start(), dict(hook_event_name='PostToolUse', tool_name='Read')]
+        self.assertEqual(self.status('generated', events), 'failed')
+        self.assertEqual(self.status('generated', events + [root()]), 'measured')
+        self.assertEqual(self.status('empty', events), 'measured')
+        self.assertEqual(self.status('empty-without-agents', events), 'measured')
+
+    def test_an_unmeasured_run_reports_no_cost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = Path(tmp).resolve()
+            (checkout/'CLAUDE.md').write_text('x')
+            with mock.patch.object(cl, 'session', return_value=({}, None)):
+                row = cl.run_startup('generated', checkout, checkout/'none', 'haiku', HOME)
+        self.assertEqual(row['status'], 'unmeasured')
+        self.assertNotIn('first_request_input_tokens', row)
+        self.assertNotIn('skills', row)
+
+
+class FreshResults(unittest.TestCase):
+    def test_startup_can_write_a_results_file_that_does_not_exist_yet(self):
+        row = dict(variant='generated', status='measured')
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)/'new.json'
+            argv = ['claude.py', '--startup', '--variant', 'generated', '--out', str(out)]
+            with mock.patch.object(sys, 'argv', argv), \
+                    mock.patch.object(cl.sp, 'check_output', return_value=b'abc\n'), \
+                    mock.patch.object(cl, 'export'), \
+                    mock.patch.object(cl, 'scoped_rules', return_value={}), \
+                    mock.patch.object(cl, 'run_startup', return_value=row), \
+                    mock.patch('builtins.print'):
+                self.assertEqual(cl.main(), 0)
+            saved = json.loads(out.read_text())
+        self.assertEqual((saved['model_runs'], saved['startup'], saved['runs']), (1, [row], []))
 
 
 class Globs(unittest.TestCase):
