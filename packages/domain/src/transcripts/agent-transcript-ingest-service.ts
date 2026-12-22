@@ -1304,6 +1304,7 @@ export class AgentTranscriptIngestService {
     let lastInfraKind: ConnectionFailureKind | null = null;
     let aborted: IngestAllResult["aborted"];
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- a full sweep takes one chat at a time to bound memory
     for await (const session of this.source.discoverSessions()) {
       sessionsProcessed++;
       try {
