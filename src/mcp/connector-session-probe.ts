@@ -150,6 +150,7 @@ export async function readLocalIds(home = homedir(), fs: ProbeFs = realFs): Prom
   }
 
   const records = join(home, "Library", "Application Support", "Claude", "claude-code-sessions");
+  let unreadable = 0;
   for (const account of await listDir(fs, records)) {
     for (const org of await listDir(fs, join(records, account))) {
       for (const name of await listDir(fs, join(records, account, org))) {
@@ -166,11 +167,14 @@ export async function readLocalIds(home = homedir(), fs: ProbeFs = realFs): Prom
             for (const id of record.bridgeSessionIds) if (typeof id === "string") bridge.add(id);
           }
         } catch {
-          // intentional-swallow: a record that cannot be read adds no ids; its text must not be logged
+          // intentional-swallow: counted and reported below; the error could quote the record
+          unreadable += 1;
         }
       }
     }
   }
+  if (unreadable > 0)
+    log.warn("Connector session probe: records it could not read", { unreadable });
   return { conversation, "desktop-local": desktopLocal, bridge };
 }
 
