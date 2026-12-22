@@ -221,13 +221,11 @@ function buildExpectedContents(result: MinskyCompileResult): Map<string, string>
  * Factory that returns a MinskyCompileService with the default targets pre-registered.
  *
  * `claude.md` / `agents.md` / `claude-rules` (mt#2992, Phase 1 of ADR-016
- * convergence) are registered here — reachable via explicit
- * `compile --target <id>` — but land DORMANT: they are deliberately NOT
- * added to `minskyCompileTargetsFromPresence` (`./compile.ts`) or
- * `compileCheckTargets` (`src/hooks/pre-commit.ts`), so a bare `minsky
- * compile` and pre-commit's staleness check are unaffected by this task.
- * Legacy (`rules compile`) remains the authoritative writer for all three
- * until the cutover task (mt#3058) flips them atomically.
+ * convergence) are registered here too. Since the mt#3058 cutover they are
+ * live: `minskyCompileTargetsFromPresence` (`./compile.ts`) and
+ * `compileCheckTargets` (`src/hooks/pre-commit.ts`) select them from
+ * `.minsky/rules/`, subject to the harness and file-ownership gates documented
+ * there. A bare `rules compile` no longer writes them.
  */
 export function createMinskyCompileService(): MinskyCompileService {
   const service = new MinskyCompileService();

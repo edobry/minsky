@@ -23,7 +23,7 @@ Optional: description of what you need to test (e.g., `/testing-guide how to tes
 | Where should I put this test?   | Co-locate: `src/domain/[module].test.ts`, `src/adapters/cli/[module].adapter.test.ts`                                                                                                                                                                                                                                                       |
 | What should I test?             | Domain logic, error handling, integration points — NOT framework internals, CLI output, filesystem                                                                                                                                                                                                                                          |
 | Should this need a mock at all? | Not by default. If observing the behavior requires patching a collaborator the code reaches itself (`spyOn` on a module/object import), that's design feedback — extract the decision into a function that returns the observable and inject the collaborator instead. See `testing-standards` §Testable Design before reaching for a mock. |
-| How do I mock?                  | `createMock()`, `mockModule()`, `setupTestMocks()` from `src/utils/test-utils/mocking.ts`                                                                                                                                                                                                                                                   |
+| How do I mock?                  | Pass a fake in as a dependency; module mocks are rejected by lint. See `bun-test-patterns`; existing helpers are in `test-infrastructure`.                                                                                                                                                                                                  |
 | Tests failing?                  | Use `/debug-tests` skill                                                                                                                                                                                                                                                                                                                    |
 | Fixing a bug?                   | Use `/test-driven-bugfix` skill                                                                                                                                                                                                                                                                                                             |
 | Skipped tests?                  | Use `/fix-skipped-tests` skill                                                                                                                                                                                                                                                                                                              |
@@ -65,28 +65,12 @@ Complex integration tests go in `tests/` directories when co-location doesn't fi
 
 ## How to mock
 
-```typescript
-import { describe, test, expect } from "bun:test";
-import { createMock, mockModule, setupTestMocks } from "../utils/test-utils/mocking";
-
-setupTestMocks(); // Automatic cleanup
-
-const mockDep = createMock();
-mockModule("../../../src/domain/dep", () => ({ fn: mockDep }));
-
-describe("Module", () => {
-  test("should handle case", () => {
-    mockDep.mockReturnValue("expected");
-    const result = functionUnderTest();
-    expect(result).toBe("expected");
-  });
-});
-```
+Pass a fake in as a dependency. `mock.module()` and `mockModule()` are rejected by lint. The `bun-test-patterns` rule has the example and the other bans; `test-infrastructure` lists the helpers that exist.
 
 ## Requirements
 
 1. **Test domain logic, not interfaces** — test the functions CLI/MCP adapters call, not the adapters themselves
-2. **Use centralized testing utilities** — `createMock()` not `jest.fn()`, `mockModule()` not `mock.module()`
+2. **Inject fakes** — pass them in as dependencies, per `bun-test-patterns`; reuse the helpers in `test-infrastructure`
 3. **Zero placeholder tests** — no `expect(true).toBe(true)`, no `.skip()`, no commented-out tests
 4. **Run tests after every change** — batch verify with lint, type-check, test
 5. **Follow Arrange-Act-Assert** pattern
@@ -94,10 +78,10 @@ describe("Module", () => {
 ## Checklist
 
 - [ ] Testing domain logic, not interfaces
-- [ ] Using centralized mocking utilities
+- [ ] Fakes passed in as dependencies, no module mocks
 - [ ] Arrange-Act-Assert pattern
 - [ ] Proper test isolation (no shared mutable state)
-- [ ] No direct filesystem operations (using mocks)
+- [ ] No direct filesystem operations (using fakes)
 - [ ] No placeholder or skipped tests
 - [ ] Clear test descriptions
 - [ ] Test file in correct architectural layer

@@ -44,12 +44,24 @@ import type { DispatchContext, GuardOutcome } from "./registry";
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_SESSION_PATH_CHECK";
 
 /**
- * Matches an absolute filesystem path that runs through
- * `.../state/minsky/sessions/<sessionId>`. Capture group 1 = the path up to and
- * including the `<sessionId>` segment; group 2 = the `<sessionId>`. Path chars
- * exclude whitespace and quotes so quoted commands (`cd "<path>"`) match cleanly.
+ * Matches a filesystem path that runs through
+ * `.../state/minsky/sessions/<sessionId>`. Capture group 1 = the path up to the
+ * `<sessionId>` segment; group 2 = the `<sessionId>`. The leading part excludes
+ * whitespace and quotes so quoted commands (`cd "<path>"`) match cleanly. The id
+ * lists the characters a folder name can have (a UUID or a task-style name), so
+ * it ends at `;`, `)`, `|` and the rest without naming them (mt#5841).
  */
-export const SESSION_DIR_RE = /([^\s'"]*\/state\/minsky\/sessions\/([^/\s'"]+))/g;
+export const SESSION_DIR_RE = /([^\s'"]*\/state\/minsky\/sessions\/)([A-Za-z0-9_.#%-]+)/g;
+
+/**
+ * Shell syntax written against the start of a path: `$(`, `<(`, `>(`, a redirect,
+ * `X=`, `--flag=`. A plain `(` or a backtick is deliberately absent: notes and PR
+ * text quote finished workspaces that way, so such a path is left unchecked.
+ */
+const LEADING_SHELL_SYNTAX_RE = /^(?:\$\(|[<>]\(|\d*[<>]+|(?:--?)?[A-Za-z_][\w-]*=)+/;
+
+/** Left after stripping, any of these means the token is more than one local path. */
+const COMPOUND_TOKEN_RE = /[:,;|&=()<>`]/;
 
 export interface MissingSessionRef {
   /** The session-workspace directory path that does not exist. */
@@ -79,10 +91,15 @@ export function findMissingSessionPaths(
   const re = new RegExp(SESSION_DIR_RE.source, "g");
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
-    const fullPath = m[1];
-    const sessionId = m[2];
-    if (!fullPath || !sessionId) continue;
-    if (!fullPath.startsWith("/")) continue; // only check absolute paths
+    const rawParent = m[1] ?? "";
+    // Trailing dots are sentence punctuation; this also drops `.` and `..`.
+    const sessionId = (m[2] ?? "").replace(/\.+$/, "");
+    if (!sessionId) continue;
+    const parent = rawParent.replace(LEADING_SHELL_SYNTAX_RE, "");
+    if (!parent.startsWith("/")) continue; // only check absolute paths
+    // `A=/a;B=/b` or `--to=host:/a` cannot be read reliably: fail open.
+    if (parent !== rawParent && COMPOUND_TOKEN_RE.test(parent)) continue;
+    const fullPath = `${parent}${sessionId}`;
     if (seen.has(fullPath)) continue;
     seen.add(fullPath);
     if (!exists(fullPath)) {

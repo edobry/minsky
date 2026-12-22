@@ -39,7 +39,7 @@ export interface FileUsage {
   usages: RawUsage[];
   /** Every assistant line that names a message, with or without usage. */
   snapshots: { messageId: string; timeMs: number }[];
-  /** The timestamp of every line that has one. */
+  /** The timestamp of every line that has one, except attachments. */
   activityMs: number[];
   startMs: number | null;
   lastMs: number | null;
@@ -222,7 +222,8 @@ export function createFileAccumulator() {
       }
       const timeMs = Date.parse(String(entry.timestamp));
       const timed = Number.isFinite(timeMs);
-      if (timed) {
+      // Attachments can be copies from a parent chat, carrying its old times.
+      if (timed && entry.type !== "attachment") {
         activityMs.push(timeMs);
         startMs = startMs === null ? timeMs : Math.min(startMs, timeMs);
         lastMs = lastMs === null ? timeMs : Math.max(lastMs, timeMs);

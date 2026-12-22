@@ -30,15 +30,26 @@ bun run test:coverage      # With coverage reporting
 
 ### Ops startup and shutdown
 
-Run `bun run test:ops` as a non-root user with the PostgreSQL server tools
-`initdb` and `pg_ctl` on `PATH`. If only `pg_config` is on your path, use
-`PATH="$(pg_config --bindir):$PATH" bun run test:ops`.
+Run `bun run test:ops`. The run prints which Postgres path it used.
+
+- **macOS.** A disposable Docker container from the local `postgres:17` image,
+  with a CPU and memory cap, its data in memory and a 127.0.0.1 port that Docker
+  chooses. It needs a running Docker and no PostgreSQL install. If Docker or the
+  image is missing, the run fails; it never skips and never starts a server on
+  the Mac itself. Run `docker pull postgres:17` once if the image is missing.
+- **Linux CI runners.** A private cluster from the runner's installed server
+  tools, listening only on a Unix socket. Run as a non-root user with those
+  tools on `PATH` (`PATH="$(pg_config --bindir):$PATH" bun run test:ops`).
 
 The required `test-unit` CI job runs these checks separately from the default
-unit suite. Each run creates and removes a private PostgreSQL cluster that
-listens only on a Unix socket. No database URL or credentials are needed.
+unit suite. Each run creates and removes its own private database. No database
+URL or credentials are needed.
 Setup failures fail the run. The tests check HTTP health, disabled loops and
 immediate SIGTERM after readiness.
+
+The three `scripts/smoke-capacity-{calibration,sampler,subscriptions}.sh` rehearsals
+use the same container helper (`scripts/lib/throwaway-postgres.ts`). They need
+macOS, Bun, Docker and the `psql` client on `PATH`.
 
 ### Integration Tests
 

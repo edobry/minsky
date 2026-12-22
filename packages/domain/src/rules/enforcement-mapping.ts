@@ -2,7 +2,8 @@
  * Which automatic checks exist, and which agent rules each one backs.
  * Used for defense-in-depth: agent instructions (prevention) + linting (detection).
  *
- * Rule names in `backs` are file names in .minsky/rules/ (without .mdc). The lint
+ * Rule names in `backs` are file names (without .mdc) in .minsky/rules/ or in the
+ * shipped set at ./corpus/. A name present in both must be backed in both texts. The lint
  * checks live in ./enforcement-lint-mappings.ts. Checks are sourced from:
  *   - eslint.config.js (custom/* and standard ESLint rules)
  *   - eslint-rules/ (custom ESLint rule implementations)
@@ -138,6 +139,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         name: "PreToolUse[Agent]: check-prompt-watermark.ts",
         description:
           "Denies an Agent dispatch that does session work (names a session directory or session write tools) without the minsky:prompt:v1 watermark from session_generate_prompt; read-only subagent types are exempt",
+        enforces: "refuses a subagent dispatch whose prompt was not generated for it",
         configPath: ".claude/hooks/check-prompt-watermark.ts",
         portability: "harness-trapped",
       },
@@ -163,13 +165,15 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
   // PreToolUse: require review before merge
   {
     id: "review-before-merge",
-    backs: { rules: ["task-lifecycle-verification"] },
+    backs: { rules: ["task-lifecycle-verification", "minsky-session-workflow"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[session_pr_merge]: require-review-before-merge.ts",
         description:
-          "Denies session_pr_merge without a review on the current head covering spec verification and documentation impact, with blocking findings or a failed smoke test, or when CI did not run, bundle-boot smoke or typecheck-infra failed, or required checks did not pass. Separate MINSKY_SKIP_* variables and an operator-approved grant can override parts of it",
+          "Denies session_pr_merge without a review on the current head covering spec verification and documentation impact, with blocking findings or a failed smoke test, or when CI did not run, bundle-boot smoke or typecheck-infra failed, or required checks did not pass. Separate MINSKY_SKIP_* variables and an operator-approved grant can override parts of it. Not covered: it accepts a review with no blocking findings, not only an approval",
+        enforces: "refuses a merge without a review of the latest commit and passing checks",
+        notCovered: "a review with no blocking findings is accepted, not only an approval",
         configPath: ".claude/hooks/require-review-before-merge.ts",
         portability: "harness-trapped",
       },
@@ -202,6 +206,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         name: "PostToolUse[Write|Edit|session_*_file|session_search_replace]: typecheck-on-edit.ts",
         description:
           "Runs tsgo (native TypeScript compiler) after every file write or edit; surfaces type errors immediately without waiting for pre-commit",
+        enforces: "type-checks after each file edit",
         configPath: ".claude/hooks/typecheck-on-edit.ts",
         portability: "harness-trapped",
       },
@@ -252,6 +257,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         name: "Stop/SubagentStop: typecheck-on-stop.ts",
         description:
           "Runs tsgo on Stop and SubagentStop events; blocks task/subagent completion if TypeScript errors are present, ensuring no type regressions are left behind. After 3 consecutive identical checks with no change (mt#5424) it ends the turn as UNRESOLVED (continue:false + stopReason) instead of blocking again — never a pass",
+        enforces: "stops the agent from finishing while there are type errors",
         configPath: ".claude/hooks/typecheck-on-stop.ts",
         portability: "harness-trapped",
       },
@@ -308,6 +314,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         name: "PreToolUse[session_pr_create]: inject-success-criteria.ts",
         description:
           "Surfaces the bound task's '## Success Criteria' verbatim at PR-creation time, so they are confronted at the moment of shipping rather than recalled from having written them (mt#3350; mem#736 R2). Paired with the merge-time success-criteria cross-reference inside require-execution-evidence-before-merge.ts, which warns when a mechanically-executable criterion's output is absent from the 'Execution evidence:' block and carries no '[scN-deferred: mt#NNNN]' marker. Both halves are log-only per the mt#2263 calibration ladder; MINSKY_SKIP_SC_COVERAGE is the documented override for the merge-time half. Exists because the prose tier for this class (/implement-task §7 item 5) has a measured 14x recurrence across 13 PRs.",
+        enforces: "shows the task success criteria when a pull request is created",
         configPath: ".claude/hooks/inject-success-criteria.ts",
         portability: "harness-trapped",
       },
@@ -340,6 +347,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         name: "PreToolUse[session_pr_merge]: require-growth-justification-before-merge.ts",
         description:
           "Denies session_pr_merge for a PR touching .minsky/rules/ whose body has no filled-in 'Size-budget justification:' section, in two cases: a rule it touched is over the per-rule size ceiling, even if it was already over before the PR, or CLAUDE.md grows by more than 2000 bytes. MINSKY_SKIP_SIZE_JUSTIFICATION is the documented override",
+        enforces: "refuses a merge that grows the rule text without a stated reason",
         configPath: ".claude/hooks/require-growth-justification-before-merge.ts",
         portability: "harness-trapped",
       },
@@ -374,6 +382,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         name: "PreToolUse[Agent]: block-nested-fork-dispatch.ts",
         description:
           "Denies a nested fork-type Agent dispatch (a subagent dispatching another fork) unless a live dispatch-intent declaration already covers the calling session. MINSKY_ALLOW_NESTED_FORK is the documented override (mt#3045).",
+        enforces: "refuses a subagent that forks another subagent",
         configPath: ".claude/hooks/block-nested-fork-dispatch.ts",
         portability: "harness-trapped",
       },
@@ -389,6 +398,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         name: "PreToolUse[Bash|session_exec]: block-subagent-bypass-merge.ts",
         description:
           "Denies `gh api PUT .../merge` from any agent. A subagent has no override; the main agent can use MINSKY_FORCE_BYPASS",
+        enforces: "refuses a merge that skips review",
         configPath: ".claude/hooks/block-subagent-bypass-merge.ts",
         portability: "harness-trapped",
       },
@@ -404,6 +414,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         name: "PreToolUse[Bash|session_exec]: require-checks-on-bypass-merge.ts",
         description:
           "Denies a bypass-merge unless the base branch's required status checks have succeeded. MINSKY_SKIP_REQUIRED_CHECKS is the documented override",
+        enforces: "refuses a review-skipping merge while required checks are failing",
         configPath: ".claude/hooks/require-checks-on-bypass-merge.ts",
         portability: "harness-trapped",
       },
@@ -419,6 +430,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         name: "PreToolUse[session_start|tasks_dispatch|tasks_create]: parallel-work-guard.ts",
         description:
           "Blocks starting parallel work on a task another actor already has an open PR/session for, and blocks creating a duplicate sibling task. MINSKY_FORCE_PARALLEL / MINSKY_FORCE_DUPLICATE_OK are the documented overrides.",
+        enforces: "refuses to start work someone else already has open",
         configPath: ".claude/hooks/parallel-work-guard.ts",
         portability: "harness-trapped",
       },
@@ -461,13 +473,15 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "generated-file-edit-guard",
-    backs: { rules: ["hook-files", "skill-authoring"] },
+    backs: { rules: ["hook-files", "skill-authoring", "minsky-rule-selection"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[Edit|Write|session_*_file]: check-generated-file-edit.ts",
         description:
           "Blocks direct edits to generated files (e.g. .claude/hooks/* compiled from .minsky/hooks/*). MINSKY_FORCE_EDIT_GENERATED is the documented override.",
+        enforces: "refuses edits to generated files",
+        notCovered: "edits made by shell commands are not checked",
         configPath: ".claude/hooks/check-generated-file-edit.ts",
         portability: "harness-trapped",
       },
@@ -483,6 +497,7 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         name: "PreToolUse[session_commit|session_pr_create|session_pr_edit|session_*_file]: dispatch-intent-write-gate.ts",
         description:
           "Denies session-mutating/PR-mutating tool calls for a session under a declared read-only dispatch intent, regardless of which agent_id makes the call (mt#2865).",
+        enforces: "refuses writes from a subagent declared read-only",
         configPath: ".claude/hooks/dispatch-intent-write-gate.ts",
         portability: "harness-trapped",
       },
@@ -491,13 +506,16 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "task-status-workflow-protocol",
-    backs: { rules: ["task-status-workflow-protocol"] },
+    backs: { rules: ["task-status-workflow-protocol", "minsky-session-workflow"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[tasks_status_set]: tasks-status-set-guard.ts",
         description:
-          "Denies a tasks_status_set transition that the status state machine does not allow for the task's kind; allows the call if the task cannot be read",
+          "Denies a tasks_status_set transition that the status state machine does not allow for the task's kind; allows the call if the task cannot be read. Not covered: DONE set by hand from IN-REVIEW or READY, and IN-REVIEW set while code is still being written",
+        enforces: "refuses task status changes the workflow does not allow",
+        notCovered:
+          "it allows setting DONE from IN-REVIEW or READY by hand, and IN-REVIEW while code is still being written",
         configPath: ".claude/hooks/tasks-status-set-guard.ts",
         portability: "harness-trapped",
       },
@@ -523,13 +541,15 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
 
   {
     id: "main-workspace-edit-guard",
-    backs: { rules: ["user-preferences"] },
+    backs: { rules: ["user-preferences", "minsky-session-workflow"] },
     mechanisms: [
       {
         type: "claude-code-hook",
         name: "PreToolUse[Edit|Write|NotebookEdit]: require-session-for-main-workspace-edits.ts",
         description:
           "Blocks Edit/Write/NotebookEdit against files inside the main workspace outside any session workspace; enforces that all code edits happen in a session (mt#1099).",
+        enforces: "refuses edits to the main checkout",
+        notCovered: "edits made by shell commands are not checked",
         configPath: ".claude/hooks/require-session-for-main-workspace-edits.ts",
         portability: "harness-trapped",
       },

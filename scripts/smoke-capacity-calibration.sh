@@ -1,20 +1,19 @@
 #!/bin/bash
+# macOS, Bun, Docker and the psql client on PATH.
 # Exercise the installed bundle without registering a job or using real history.
 set -euo pipefail
 umask 077
 root=$(mktemp -d /tmp/calibrate-capacity.XXXXXXXX)
-trap 'pg_ctl -D "$root/db" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
+. scripts/lib/throwaway-postgres.sh
 env -i HOME="$root" PATH=/usr/bin:/bin BUN_BIN="$(command -v bun)" bash scripts/prepare-capacity-calibration.sh
-cat packages/domain/src/storage/migrations/pg/012{2,3,4}_capacity*.sql >"$root/schema.sql"
+cat packages/domain/src/storage/migrations/pg/012{2,3,4,5}_capacity*.sql >"$root/schema.sql"
 cd "$root"
 dir=.local/lib/minsky/conductor/calibration
 plist="$dir/local.minsky.capacity-calibration.plist"
 test "$(plutil -extract StartInterval raw "$plist")" = 3600
 test "$(plutil -extract RunAtLoad raw "$plist")" = true
-port=$((49152 + RANDOM % 15000))
-initdb -D db -A trust -U calibration >/dev/null
-pg_ctl -D db -l log -o "-h 127.0.0.1 -p $port -k $root" start
-query() { psql -X -v ON_ERROR_STOP=1 -At -h "$root" -p "$port" -U calibration postgres "$@"; }
+start_throwaway_postgres smoke-capacity-calibration calibration
+query() { psql -X -v ON_ERROR_STOP=1 -At -h 127.0.0.1 -p "$port" -U calibration postgres "$@"; }
 query -f schema.sql >/dev/null
 query <<'SQL'
 drop table capacity_claude_consumption;
