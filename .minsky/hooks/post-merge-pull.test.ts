@@ -181,6 +181,23 @@ describe("runHook — generic non-zero pull failure", () => {
   });
 });
 
+describe("runHook — pull stopped at the hook's own time limit", () => {
+  it("exits 1 and says so, although git printed nothing", () => {
+    const stderrMessages: string[] = [];
+    const exitCodes: number[] = [];
+
+    runHook(
+      stubGit({ head: [SHA_A], pull: { exitCode: 1, stdout: "", stderr: "", timedOut: true } }),
+      "/fake/project",
+      (msg) => stderrMessages.push(msg),
+      (code) => exitCodes.push(code)
+    );
+
+    expect(exitCodes).toEqual([1]);
+    expect(stderrMessages.join("")).toContain("did not finish within 17s");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Success cases — clean working tree (no stash needed)
 // ---------------------------------------------------------------------------
@@ -278,13 +295,17 @@ describe("runHook — clean tree, no src/ changes", () => {
 const EDITED = "settings.json";
 const LOCAL_EDIT = "LOCAL EDIT";
 const UPSTREAM_CHANGE = "UPSTREAM CHANGE";
-const HELD_REF = "refs/post-merge-pull/held";
+const AUTO_STASH = "post-merge-pull: auto-stash";
+
+/** The time every run sees, and that every commit and stash entry is dated from. */
+const NOW = Date.parse("2026-01-01T00:00:00Z");
+const HOUR = 60 * 60 * 1000;
 
 /**
  * Drop inherited GIT_* variables: under a git hook GIT_DIR points at the repository being
  * committed to, and would redirect every command below to it.
  */
-const GIT_ENV = {
+const gitEnv = (dateMs: number) => ({
   ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_SYSTEM: "/dev/null",
@@ -292,13 +313,14 @@ const GIT_ENV = {
   GIT_AUTHOR_EMAIL: "t@example.com",
   GIT_COMMITTER_NAME: "t",
   GIT_COMMITTER_EMAIL: "t@example.com",
-};
+  GIT_COMMITTER_DATE: new Date(dateMs).toISOString(),
+});
 
 const root = mkdtempSync(join(tmpdir(), "mt5777-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-function tryGit(cwd: string, args: string[]): ExecResult {
-  const result = Bun.spawnSync(["git", ...args], { cwd, env: GIT_ENV });
+function tryGit(cwd: string, args: string[], dateMs = NOW): ExecResult {
+  const result = Bun.spawnSync(["git", ...args], { cwd, env: gitEnv(dateMs) });
   return {
     exitCode: result.exitCode ?? 1,
     stdout: result.stdout.toString().trim(),
@@ -312,10 +334,19 @@ function git(cwd: string, ...args: string[]): string {
   return result.stdout;
 }
 
+/** Edit notes.txt and stash that edit, as of `dateMs`. Returns the entry's commit id. */
+function stashNotes(work: string, label: string, dateMs: number): string {
+  writeFileSync(join(work, "notes.txt"), `${label}\n`);
+  tryGit(work, ["stash", "push", "-q", "-m", label, "--", "notes.txt"], dateMs);
+  return git(work, "rev-parse", "stash@{0}");
+}
+
 /** How the update waiting on the remote relates to the locally edited file. */
 type Upstream = "unrelated" | "overlapping" | "conflicting";
 
 const fileWith = (first: string, last: string) => `${[first, ..."bcdefgh", last].join("\n")}\n`;
+const EDITED_LOCALLY = fileWith(LOCAL_EDIT, "z");
+const EDITED_AND_UPDATED = fileWith(LOCAL_EDIT, UPSTREAM_CHANGE);
 
 const UPSTREAM_FILES: Record<Upstream, [string, string]> = {
   unrelated: ["other.txt", UPSTREAM_CHANGE],
@@ -323,7 +354,7 @@ const UPSTREAM_FILES: Record<Upstream, [string, string]> = {
   conflicting: [EDITED, fileWith(UPSTREAM_CHANGE, "z")],
 };
 
-/** A remote plus a clone of it that is one update behind and has three old stash entries. */
+/** A remote plus a clone of it that is one update behind and has month-old stash entries. */
 function buildTemplate(upstream: Upstream): string {
   const dir = join(root, `template-${upstream}`);
   const [work, publisher] = [join(dir, "work"), join(dir, "publisher")];
@@ -337,18 +368,15 @@ function buildTemplate(upstream: Upstream): string {
   git(work, "add", "-A");
   git(work, "commit", "-qm", "base");
   git(work, "push", "-q", "origin", "main");
-  for (const label of [
-    "post-merge-pull: auto-stash",
-    "someone's work",
-    "post-merge-pull: auto-stash",
-  ]) {
-    writeFileSync(join(work, "notes.txt"), `${label}\n`);
-    git(work, "stash", "push", "-q", "-m", label);
+  for (const label of [AUTO_STASH, "someone's work", AUTO_STASH]) {
+    stashNotes(work, label, NOW - 30 * 24 * HOUR);
   }
   git(dir, "clone", "-q", "remote.git", "publisher");
   const [file, content] = UPSTREAM_FILES[upstream];
   writeFileSync(join(publisher, file), content);
-  git(publisher, "commit", "-qam", "update");
+  writeFileSync(join(publisher, "added.txt"), "new upstream file\n");
+  git(publisher, "add", "-A");
+  git(publisher, "commit", "-qm", "update");
   git(publisher, "push", "-q", "origin", "main");
   return dir;
 }
@@ -363,25 +391,18 @@ function checkoutWithEdit(upstream: Upstream) {
   const dir = join(root, `copy-${copies++}`);
   cpSync(template, dir, { recursive: true });
   const work = join(dir, "work");
-  writeFileSync(join(work, EDITED), fileWith(LOCAL_EDIT, "z"));
-  const stashes = () => git(work, "stash", "list", "--format=%H").split("\n");
-  const oldStashes = stashes();
+  writeFileSync(join(work, EDITED), EDITED_LOCALLY);
+  const text = () =>
+    existsSync(join(work, EDITED)) ? readFileSync(join(work, EDITED), "utf8") : "";
   return {
     work,
     lock: join(work, ".git", "index.lock"),
-    text: () => (existsSync(join(work, EDITED)) ? readFileSync(join(work, EDITED), "utf8") : ""),
-    editInTree() {
-      return this.text().includes(LOCAL_EDIT);
-    },
+    text,
+    editInTree: () => text().includes(LOCAL_EDIT),
+    stashes: () => git(work, "stash", "list", "--format=%H").split("\n"),
+    status: () => git(work, "status", "--porcelain"),
     upToDate: () =>
-      git(work, "rev-parse", "HEAD") === git(work, "ls-remote", "origin", "main").split("\t")[0],
-    /** Entries added since setup; throws if any entry that was there before is gone. */
-    newStashes() {
-      const current = stashes();
-      expect(oldStashes.filter((sha) => !current.includes(sha))).toEqual([]);
-      return current.filter((sha) => !oldStashes.includes(sha));
-    },
-    held: () => tryGit(work, ["rev-parse", "--verify", "--quiet", HELD_REF]).stdout,
+      git(work, "rev-parse", "HEAD") === git(join(dir, "remote.git"), "rev-parse", "main"),
   };
 }
 type Checkout = ReturnType<typeof checkoutWithEdit>;
@@ -389,25 +410,21 @@ type Checkout = ReturnType<typeof checkoutWithEdit>;
 class Killed extends Error {}
 
 interface RunOptions {
-  pid?: number;
   before?: (cmd: string[]) => void;
   after?: (cmd: string[]) => void;
-  onSleep?: () => void;
-  /** Fake milliseconds the pull takes. */
-  pullMs?: number;
 }
 
-/** Run the hook against a checkout, on a fake clock that only sleeping and pulling advance. */
 function run(checkout: Checkout, options: RunOptions = {}) {
-  let clock = Date.now();
   let stdout = "";
   let stderr = "";
   let exitCode: number | undefined;
   let killed = false;
+  /** Commands that left the edit out of the tree. */
+  const hidBy: string[] = [];
   const exec = (cmd: string[], opts?: { cwd?: string }): ExecResult => {
     options.before?.(cmd);
     const result = tryGit(opts?.cwd ?? checkout.work, cmd.slice(1));
-    if (cmd[1] === "pull") clock += options.pullMs ?? 0;
+    if (!checkout.editInTree()) hidBy.push(cmd.join(" "));
     options.after?.(cmd);
     return result;
   };
@@ -417,63 +434,49 @@ function run(checkout: Checkout, options: RunOptions = {}) {
       checkout.work,
       (msg) => (stderr += msg),
       (code) => (exitCode = code),
-      {
-        now: () => clock,
-        // Each wait counts as a second, so a run that waits to its limit stays cheap here.
-        sleep: () => {
-          clock += 1_000;
-          options.onSleep?.();
-        },
-        ...(options.pid === undefined ? {} : { pid: options.pid }),
-        writeStdout: (text) => (stdout += text),
-      }
+      { now: () => NOW, writeStdout: (text) => (stdout += text) }
     );
   } catch (err) {
     if (!(err instanceof Killed)) throw err;
     killed = true;
   }
-  // Claude Code shows a PostToolUse hook's message to the agent and the user only as JSON on
-  // stdout with exit 0. Anything else is not a visible message.
-  let visible = "";
-  if (exitCode === 0 && stdout.startsWith("{")) {
-    const output = JSON.parse(stdout);
-    expect(output.hookSpecificOutput.additionalContext).toBe(output.systemMessage);
-    visible = output.systemMessage;
-  }
-  return { exitCode, stderr, visible, killed };
+  return { exitCode, stderr, visible: visibleMessage(exitCode, stdout), killed, hidBy };
 }
 
-/** Calls `action` once, before the first command issued while the edit is out of the tree. */
-function onceHidden(checkout: Checkout, action: () => void) {
-  let done = false;
-  return () => {
-    if (done || checkout.editInTree()) return;
-    done = true;
-    action();
-  };
+/**
+ * Claude Code shows a PostToolUse hook's message to the agent and the user only as JSON on
+ * stdout with exit 0. Anything else is not a visible message.
+ */
+function visibleMessage(exitCode: number | undefined, stdout: string): string {
+  if (exitCode !== 0 || !stdout.startsWith("{")) return "";
+  const output = JSON.parse(stdout);
+  expect(output.hookSpecificOutput.additionalContext).toBe(output.systemMessage);
+  return output.systemMessage;
 }
 
-/** Every git command a run issues when it has to move an edit, in order. */
+const QUIET_SUCCESS = { exitCode: 0, stderr: "", visible: "", killed: false, hidBy: [] };
+
+/** Every git command a run issues when the update overlaps an edit, in order. */
 const COMMANDS = [
+  "stash",
   "rev-parse",
   "pull",
-  "log",
-  "stash create",
+  "rev-parse",
+  "stash",
+  "merge-tree",
+  "read-tree",
+  "update-index",
+  "read-tree",
   "update-ref",
-  "diff",
   "reset",
-  "merge",
-  "stash apply",
+  "rev-parse",
   "update-ref",
   "hook",
   "rev-parse",
   "diff",
 ];
-
-function commandName([, ...args]: string[]): string {
-  const [name = "", next = ""] = args[0] === "-c" ? args.slice(2) : args;
-  return name === "stash" ? `stash ${next}` : name;
-}
+const STEPS = COMMANDS.map((name, step) => [step, name] as const);
+const FILE_MOVE = COMMANDS.lastIndexOf("read-tree");
 
 /** Calls `action` once, before the run's command number `step`. */
 function atStep(step: number, action: () => void) {
@@ -483,232 +486,231 @@ function atStep(step: number, action: () => void) {
   };
 }
 
-/** The id of a process that has already exited, for a run that was killed. */
-function deadPid(): number {
-  return Number(Bun.spawnSync(["sh", "-c", "echo $$"]).stdout.toString());
-}
+const UNSTAGED = `M ${EDITED}`;
+const STAGED = `M  ${EDITED}`;
 
-function expectEditBack(checkout: Checkout) {
-  expect(checkout.text().split(LOCAL_EDIT)).toHaveLength(2);
-  expect(checkout.newStashes()).toEqual([]);
-  expect(checkout.held()).toBe("");
-}
-
-/** The edit is out of the tree, and a visible message names the stash entry that holds it. */
-function expectEditNamed(checkout: Checkout, visible: string) {
-  const [sha = "none", ...others] = checkout.newStashes();
-  expect(others).toEqual([]);
-  expect(visible).toContain(sha);
-  expect(visible).toContain("stash@{0}");
-  expect(visible).toContain(EDITED);
-  expect(git(checkout.work, "show", `${sha}:${EDITED}`)).toContain(LOCAL_EDIT);
-  expect(checkout.held()).toBe("");
+/** The update and the edit are both in place, and the hook added no stash entry. */
+function expectUpdatedWithEdit(checkout: Checkout, stashesBefore: string[], status = UNSTAGED) {
+  expect(checkout.upToDate()).toBe(true);
+  expect(checkout.text()).toBe(EDITED_AND_UPDATED);
+  expect(checkout.status()).toBe(status);
+  expect(checkout.stashes()).toEqual(stashesBefore);
 }
 
 describe("runHook — local edits, update touches other files", () => {
   it("fast-forwards without the edit ever leaving the tree", () => {
     const checkout = checkoutWithEdit("unrelated");
-    let hiddenAt: string | undefined;
-    const check = (cmd: string[]) => {
-      if (!checkout.editInTree()) hiddenAt ??= cmd.join(" ");
-    };
+    const stashes = checkout.stashes();
 
-    const result = run(checkout, { before: check, after: check });
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
 
-    expect(hiddenAt).toBeUndefined();
-    expect(result).toEqual({ exitCode: 0, stderr: "", visible: "", killed: false });
     expect(checkout.upToDate()).toBe(true);
-    expectEditBack(checkout);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.stashes()).toEqual(stashes);
   });
 
   // The 2026-12-22 case: the pull and the restore both failed within 720 ms, and popping the
   // entry by hand four minutes later worked, so a lock was in the way rather than a conflict.
   it("keeps the edit when another git process holds the index lock throughout", () => {
     const checkout = checkoutWithEdit("unrelated");
-    const lockOnce = (cmd: string[]) => {
+    const stashes = checkout.stashes();
+    const lock = (cmd: string[]) => {
       if (cmd[1] === "pull") writeFileSync(checkout.lock, "");
     };
 
-    const result = run(checkout, { before: lockOnce });
+    const result = run(checkout, { before: lock });
     rmSync(checkout.lock);
 
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.stashes()).toEqual(stashes);
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain(STALE_LOCK_HINT_PHRASE);
-    expectEditBack(checkout);
   });
 
   it("keeps the edit when the pull fails on a ref lock", () => {
     const checkout = checkoutWithEdit("unrelated");
+    const stashes = checkout.stashes();
     writeFileSync(join(checkout.work, ".git/refs/remotes/origin/main.lock"), "");
 
     const result = run(checkout);
 
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.stashes()).toEqual(stashes);
     expect(result.exitCode).toBe(1);
     expect(result.stderr).not.toBe("");
-    expectEditBack(checkout);
+  });
+
+  it("does not take someone else's stash entry for its own", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    const stashes = checkout.stashes();
+    let theirs = "";
+    const stashMeanwhile = (cmd: string[]) => {
+      if (cmd[1] === "pull") theirs = stashNotes(checkout.work, "theirs", NOW);
+    };
+
+    run(checkout, { after: stashMeanwhile });
+
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.stashes()).toEqual([theirs, ...stashes]);
   });
 });
 
 describe("runHook — local edits, update touches the same file", () => {
-  it("updates the checkout and puts the edit back", () => {
+  it("ends with both the update and the edit, which never left the tree", () => {
     const checkout = checkoutWithEdit("overlapping");
+    const stashes = checkout.stashes();
+    const issued: string[] = [];
 
-    const result = run(checkout);
+    const result = run(checkout, { before: (cmd) => issued.push(cmd[1] ?? "") });
 
-    expect(result).toEqual({ exitCode: 0, stderr: "", visible: "", killed: false });
-    expect(checkout.upToDate()).toBe(true);
-    expect(checkout.text()).toBe(fileWith(LOCAL_EDIT, UPSTREAM_CHANGE));
-    expectEditBack(checkout);
+    expect(result).toEqual(QUIET_SUCCESS);
+    expectUpdatedWithEdit(checkout, stashes);
+    // The step-by-step tests below rely on this list being complete.
+    expect(issued).toEqual(COMMANDS);
   });
 
-  it("waits out a short index lock instead of stranding the edit", () => {
-    const checkout = checkoutWithEdit("overlapping");
-    let sleeps = 0;
-
-    const result = run(checkout, {
-      before: onceHidden(checkout, () => writeFileSync(checkout.lock, "")),
-      onSleep: () => {
-        if (++sleeps === 3) rmSync(checkout.lock);
-      },
-    });
-    rmSync(checkout.lock, { force: true });
-
-    expect(sleeps).toBe(3);
-    expect(result.exitCode).toBe(1);
-    expectEditBack(checkout);
-  });
-
-  it("names the entry holding the edit when the lock never clears", () => {
-    const checkout = checkoutWithEdit("overlapping");
-
-    const result = run(checkout, {
-      before: onceHidden(checkout, () => writeFileSync(checkout.lock, "")),
-    });
-    rmSync(checkout.lock);
-
-    expect(checkout.editInTree()).toBe(false);
-    expectEditNamed(checkout, result.visible);
-    git(checkout.work, "stash", "pop", "stash@{0}");
-    expect(checkout.editInTree()).toBe(true);
-  });
-
-  it("names the entry when putting the edit back conflicts, with main advanced", () => {
+  it("leaves a conflicting edit exactly as it was and says which file", () => {
     const checkout = checkoutWithEdit("conflicting");
+    const stashes = checkout.stashes();
 
     const result = run(checkout);
 
-    expect(result.exitCode).toBe(0);
-    expect(checkout.upToDate()).toBe(true);
-    expect(checkout.text()).toContain("<<<<<<<");
-    expect(result.visible).toContain("conflict");
-    expectEditNamed(checkout, result.visible);
+    expect(result.hidBy).toEqual([]);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.status()).toBe(UNSTAGED);
+    expect(checkout.stashes()).toEqual(stashes);
+    expect(checkout.upToDate()).toBe(false);
+    expect(result.visible).toContain(`conflict in: ${EDITED}`);
   });
 
-  it("restores its own edit when someone else stashes in the meantime", () => {
+  it("does not overwrite a file that changes while the hook runs", () => {
     const checkout = checkoutWithEdit("overlapping");
-    const stashNotes = () => {
-      writeFileSync(join(checkout.work, "notes.txt"), "theirs\n");
-      git(checkout.work, "stash", "push", "-q", "-m", "theirs");
+    const newer = fileWith(`${LOCAL_EDIT}, newer`, "z");
+    const edit = () => writeFileSync(join(checkout.work, EDITED), newer);
+
+    const result = run(checkout, { before: atStep(FILE_MOVE, edit) });
+
+    expect(checkout.text()).toBe(newer);
+    expect(checkout.status()).toBe(UNSTAGED);
+    expect(result.visible).toContain("not updated");
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    expect(checkout.text()).toBe(fileWith(`${LOCAL_EDIT}, newer`, UPSTREAM_CHANGE));
+  });
+
+  it("puts the files back when the branch moves while the hook runs", () => {
+    const checkout = checkoutWithEdit("overlapping");
+    let theirs = "";
+    const moveBranch = () => {
+      theirs = git(checkout.work, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs");
+      git(checkout.work, "update-ref", "HEAD", theirs);
     };
 
-    run(checkout, { before: onceHidden(checkout, stashNotes) });
+    const result = run(checkout, { before: atStep(FILE_MOVE + 1, moveBranch) });
 
-    expect(checkout.editInTree()).toBe(true);
-    expect(checkout.newStashes()).toHaveLength(1);
-    expect(git(checkout.work, "log", "-1", "--format=%s", "stash@{0}")).toContain("theirs");
+    expect(git(checkout.work, "rev-parse", "HEAD")).toBe(theirs);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+    expect(checkout.status()).toBe(UNSTAGED);
+    expect(result.visible).toContain("not updated");
   });
 
-  it("leaves the edit in place when the pull used up the time to move it safely", () => {
+  it("keeps a newly added file tracked", () => {
     const checkout = checkoutWithEdit("overlapping");
+    writeFileSync(join(checkout.work, "mine.txt"), "mine\n");
+    git(checkout.work, "add", "mine.txt");
 
-    const result = run(checkout, { pullMs: 13_000 });
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
 
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("left in place");
-    expect(checkout.text()).toBe(fileWith(LOCAL_EDIT, "z"));
-    expectEditBack(checkout);
+    expect(readFileSync(join(checkout.work, "mine.txt"), "utf8")).toBe("mine\n");
+    expect(git(checkout.work, "ls-files", "mine.txt")).toBe("mine.txt");
+    expect(checkout.text()).toBe(EDITED_AND_UPDATED);
   });
 
-  it("runs the repository's post-merge hook only after the edit is back", () => {
+  it("runs the repository's post-merge hook with the edit and the update in place", () => {
     const checkout = checkoutWithEdit("overlapping");
     const log = join(checkout.work, "..", "post-merge.log");
-    const hook = `#!/bin/sh\ngrep -c '${LOCAL_EDIT}' ${EDITED} >> '${log}'\ngit diff --name-only ORIG_HEAD HEAD >> '${log}'\n`;
+    const hook = `#!/bin/sh\ncat ${EDITED} > '${log}'\ngit diff --name-only ORIG_HEAD HEAD >> '${log}'\n`;
     writeFileSync(join(checkout.work, ".git/hooks/post-merge"), hook, { mode: 0o755 });
 
     run(checkout);
 
-    expect(readFileSync(log, "utf8")).toBe(`1\n${EDITED}\n`);
+    expect(readFileSync(log, "utf8")).toBe(`${EDITED_AND_UPDATED}added.txt\n${EDITED}\n`);
   });
 });
 
-describe("post-merge-pull.ts as its own process", () => {
-  it("prints one JSON object naming the entry when the edit conflicts", () => {
-    const checkout = checkoutWithEdit("conflicting");
-
-    const result = Bun.spawnSync(["bun", join(import.meta.dir, "post-merge-pull.ts")], {
-      env: { ...GIT_ENV, CLAUDE_PROJECT_DIR: checkout.work },
-    });
-
-    expect(result.exitCode).toBe(0);
-    const output = JSON.parse(result.stdout.toString());
-    expectEditNamed(checkout, output.systemMessage);
-    expect(output.hookSpecificOutput.additionalContext).toBe(output.systemMessage);
-  });
-});
-
-describe("runHook — stopped partway", () => {
-  it("names the stranded entry on the next run when killed while the edit is hidden", () => {
+describe("runHook — interrupted or overlapped while moving an edit", () => {
+  it.each(STEPS)("killed before command %i (%s): the next run finishes", (step, name) => {
     const checkout = checkoutWithEdit("overlapping");
+    const stashes = checkout.stashes();
     const kill = () => {
       throw new Killed();
     };
 
-    const first = run(checkout, { pid: deadPid(), before: onceHidden(checkout, kill) });
+    const first = run(checkout, { before: atStep(step, kill) });
     expect(first.killed).toBe(true);
-    expect(checkout.editInTree()).toBe(false);
-    const next = run(checkout);
+    expect(first.hidBy).toEqual([]);
+    expect(checkout.editInTree()).toBe(true);
 
-    expectEditNamed(checkout, next.visible);
-    expect(run(checkout).visible).toBe("");
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    // By the reset only unstaging is left to do, and an up-to-date checkout gets no second pass.
+    expectUpdatedWithEdit(checkout, stashes, name === "reset" ? STAGED : UNSTAGED);
   });
 
-  it("has a kill point below for every git command a full run issues", () => {
-    const issued: string[] = [];
-    run(checkoutWithEdit("overlapping"), { before: (cmd) => issued.push(commandName(cmd)) });
-    expect(issued).toEqual(COMMANDS);
+  it.each(STEPS)("second run before command %i (%s): the edit is there once", (step) => {
+    const checkout = checkoutWithEdit("overlapping");
+    const stashes = checkout.stashes();
+    const runs: ReturnType<typeof run>[] = [];
+
+    runs.push(run(checkout, { before: atStep(step, () => runs.push(run(checkout))) }));
+
+    expect(runs).toEqual([QUIET_SUCCESS, QUIET_SUCCESS]);
+    expectUpdatedWithEdit(checkout, stashes);
   });
 
-  it.each(COMMANDS.map((name, step) => [step, name] as const))(
-    "keeps or names the edit when killed before command %i (%s)",
+  it.each(STEPS.filter(([, name]) => ["stash", "read-tree", "reset"].includes(name)))(
+    "index lock taken before command %i (%s): the edit stays and a later run finishes",
     (step) => {
       const checkout = checkoutWithEdit("overlapping");
-      const kill = () => {
-        throw new Killed();
-      };
+      const stashes = checkout.stashes();
 
-      const first = run(checkout, { pid: deadPid(), before: atStep(step, kill) });
-      expect(first.killed).toBe(true);
-      const next = run(checkout);
+      const first = run(checkout, {
+        before: atStep(step, () => writeFileSync(checkout.lock, "")),
+      });
+      rmSync(checkout.lock);
 
-      // A kill after the snapshot is pinned leaves a named entry even if the edit is also back.
-      if (next.visible) expectEditNamed(checkout, next.visible);
-      else expectEditBack(checkout);
+      expect(first.hidBy).toEqual([]);
+      expect(run(checkout).visible).toBe("");
+      expect(checkout.upToDate()).toBe(true);
+      expect(checkout.text()).toBe(EDITED_AND_UPDATED);
+      expect(checkout.stashes()).toEqual(stashes);
     }
   );
 });
 
-describe("runHook — two runs overlapping", () => {
-  it.each(COMMANDS.map((name, step) => [step, name] as const))(
-    "leaves the edit present once when a second run lands before command %i (%s)",
-    (step) => {
-      const checkout = checkoutWithEdit("overlapping");
-      const runs: ReturnType<typeof run>[] = [];
+describe("runHook — entry left by the version of this hook that stashed", () => {
+  it("names a recent one, stays quiet about old ones, and touches none", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    const old = checkout.stashes();
+    const recent = stashNotes(checkout.work, AUTO_STASH, NOW - HOUR);
 
-      runs.push(run(checkout, { before: atStep(step, () => runs.push(run(checkout))) }));
+    const result = run(checkout);
 
-      expect(runs.map(({ visible }) => visible)).toEqual(["", ""]);
-      expect(checkout.upToDate()).toBe(true);
-      expectEditBack(checkout);
-    }
-  );
+    expect(result.visible).toContain(recent);
+    expect(result.visible).toContain("notes.txt");
+    for (const sha of old) expect(result.visible).not.toContain(sha);
+    expect(checkout.stashes()).toEqual([recent, ...old]);
+    expect(checkout.upToDate()).toBe(true);
+  });
+});
+
+describe("post-merge-pull.ts as its own process", () => {
+  it("prints one JSON object when an edit blocks the update", () => {
+    const checkout = checkoutWithEdit("conflicting");
+
+    const result = Bun.spawnSync(["bun", join(import.meta.dir, "post-merge-pull.ts")], {
+      env: { ...gitEnv(NOW), CLAUDE_PROJECT_DIR: checkout.work },
+    });
+
+    expect(visibleMessage(result.exitCode, result.stdout.toString())).toContain(EDITED);
+    expect(checkout.text()).toBe(EDITED_LOCALLY);
+  });
 });
