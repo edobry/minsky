@@ -102,7 +102,7 @@ bun test        # Verify tests pass
 
 ### Code Review Checklist
 
-- [ ] Uses centralized test utilities (`createMock`, `setupTestMocks`)
+- [ ] Uses centralized test utilities (`createMock`, `createMockFilesystem`)
 - [ ] Tests domain functions directly (not CLI execution)
 - [ ] Uses explicit mocks (not factory functions)
 - [ ] No magic string duplication (uses template literals)
