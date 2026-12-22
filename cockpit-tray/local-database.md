@@ -29,7 +29,9 @@ scripts share `minsky_cli`, and schema migrations use `minsky_migrate`
 No service can change a table with its own login, so apply merged migrations with
 `minsky persistence migrate --execute` and `bun services/reviewer/scripts/migrate.ts`.
 
-Write `local-service-database.json` as a private 0600 regular file. The
+`bun scripts/select-local-database.ts use --clients <folder>` writes this file and
+the DSN files from the folder of logins that the install command makes. By hand,
+write `local-service-database.json` as a private 0600 regular file. The
 following example assumes an external Reviewer. Replace the example root
 with real absolute paths. Add the reviewer entry before native handback.
 

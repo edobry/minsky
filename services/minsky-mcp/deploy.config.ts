@@ -10,8 +10,8 @@
  * commit and start time the daemon booted with, which is what
  * `deployment_wait-for-latest` reads for a `local` target.
  *
- * The daemon restarts itself when the checkout's HEAD moves AND a server
- * source root changed (`src/mcp/staleness-detector.ts`). So after a merge the
+ * The daemon restarts itself when the checkout's HEAD moves AND a file the
+ * server loads changed (`src/mcp/staleness-detector.ts`). So after a merge the
  * usual step is to update the local checkout, which `selfRestart` below
  * declares; `minsky mcp restart --execute` forces it.
  *
@@ -54,7 +54,7 @@ export default defineDeployment({
     trayDaemon: "mcp",
     selfRestart: {
       how:
-        "on a tool call after the checkout's HEAD has moved and a server source file changed " +
+        "on a tool call after the checkout's HEAD has moved and a file the server loads changed " +
         "(checked at most once a minute), it exits as soon as no call is running, and the tray " +
         "respawns it. While calls keep running it serves on from the old code, usually for at most " +
         "31 minutes; `restartWait` on its health endpoint says how long it has waited",

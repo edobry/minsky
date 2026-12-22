@@ -166,7 +166,7 @@ field fails a test rather than surfacing later as a downstream misread. The fiel
 `startedAt` and `commit` are what deploy verification reads: `services/minsky-mcp/deploy.config.ts`
 targets this endpoint, and `deployment_wait-for-latest` counts a merge live when the daemon started
 after it from a commit that contains it. `commit` lags the checkout's HEAD after a merge that touched
-no server source, because the daemon restarts only when a source root changed. That lag is
+no file the server loads, because the daemon restarts only for those. That lag is
 correct: the code it serves did not change.
 
 `pid` is read by the same check for one purpose. When `deployment_wait-for-latest` runs inside the
@@ -282,7 +282,9 @@ Correct the launch entry of the app that started the daemon, then start the app 
 ### What a restart for new code does to running calls
 
 The daemon notices new code on a tool call, at most once a minute, after the checkout's HEAD has
-moved and a server source file changed. From then on:
+moved and a file the daemon loads has changed
+([Which files restart a local service](deployment-platforms.md#which-files-restart-a-local-service)).
+Working out what it loads takes a fraction of a second after that call. From then on:
 
 - **Calls that are already running** finish, and their callers get the real reply.
 - **Calls that start in the meantime** are answered from the old code, and the daemon waits for them
