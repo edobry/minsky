@@ -1,0 +1,274 @@
+import { describe, expect, test } from "bun:test";
+import {
+  assess,
+  healthy,
+  nextStep,
+  type Backup,
+  type Report,
+  type Sample,
+  type Slot,
+  type Status,
+  type View,
+} from "./backup";
+
+const NOW = Date.parse("2026-01-10T12:00:00Z");
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const GIB = 1024 ** 3;
+const SEGMENT = 16 * 1024 ** 2;
+const SYSTEM = "7000000000000000001";
+
+const backup = (name: string, hoursAgo: number): Backup => ({
+  name,
+  start: NOW - hoursAgo * HOUR,
+  end: 10 * SEGMENT,
+  stored: 5 * GIB,
+  restored: 16 * GIB,
+});
+const passed = (hoursAgo: number) => ({ at: NOW - hoursAgo * HOUR, ok: true });
+const slot: Slot = { active: true, kept: 20 * SEGMENT };
+const view: View = {
+  slot,
+  backups: [backup("one", 26), backup("two", 2)],
+  tests: { one: passed(25), two: passed(1) },
+  broken: false,
+  used: 20 * GIB,
+  free: 200 * GIB,
+};
+const step = (change: Partial<View>) => nextStep({ ...view, ...change }, NOW);
+
+describe("what the backup does next", () => {
+  test("rests while the newest backup is recent and tested", () => {
+    expect(step({})).toEqual({ kind: "wait" });
+  });
+
+  test("replaces a slot that lost its changes before anything else", () => {
+    expect(step({ slot: { active: false, kept: null }, backups: [] })).toEqual({ kind: "slot" });
+  });
+
+  test("takes a backup when there is none, daily, and after a gap in the changes", () => {
+    const due = { kind: "backup" as const };
+
+    expect(step({ backups: [], tests: {} })).toEqual(due);
+    expect(step({ backups: [backup("one", 25)], tests: { one: passed(24) } })).toEqual(due);
+    expect(step({ broken: true })).toEqual(due);
+  });
+
+  test("waits for the change stream first, so a backup never starts with a gap", () => {
+    expect(step({ backups: [], slot: null })).toEqual({ kind: "wait" });
+    expect(step({ backups: [], slot: { ...slot, active: false } })).toEqual({ kind: "wait" });
+  });
+
+  test("retries a failed attempt after ten minutes and not sooner", () => {
+    const failed = (minutes: number) => ({
+      broken: true,
+      failed: NOW - minutes * MINUTE,
+    });
+
+    expect(step(failed(9))).toEqual({ kind: "wait" });
+    expect(step(failed(10))).toEqual({ kind: "backup" });
+  });
+
+  test("does not start a backup that would pass the disk limit or the free-space floor", () => {
+    expect(step({ broken: true, used: 96 * GIB })).toEqual({ kind: "wait" });
+    expect(step({ broken: true, free: 45 * GIB })).toEqual({ kind: "wait" });
+  });
+
+  test("tests a new backup once the changes it needs are archived", () => {
+    const fresh = { tests: { one: passed(25) } };
+
+    expect(step(fresh)).toEqual({ kind: "test", name: "two" });
+    expect(step({ ...fresh, slot: { active: true, kept: 10 * SEGMENT - 1 } })).toEqual({
+      kind: "wait",
+    });
+  });
+
+  test("repeats a failed restore test after an hour", () => {
+    const failed = (minutes: number) => ({
+      tests: { one: passed(25), two: { at: NOW - minutes * MINUTE, ok: false } },
+    });
+
+    expect(step(failed(59))).toEqual({ kind: "wait" });
+    expect(step(failed(60))).toEqual({ kind: "test", name: "two" });
+  });
+
+  test("removes only what is older than the two newest backups that passed their test", () => {
+    const backups = [backup("zero", 50), ...view.backups];
+
+    expect(step({ backups, tests: { zero: passed(49), ...view.tests } })).toEqual({
+      kind: "remove",
+      before: "one",
+    });
+  });
+
+  test("keeps every old backup while the newest one has not passed its test", () => {
+    const backups = [backup("zero", 50), ...view.backups];
+    const tests = { zero: passed(49), one: passed(25), two: { at: NOW - MINUTE, ok: false } };
+
+    expect(step({ backups, tests })).toEqual({ kind: "wait" });
+  });
+
+  test("skips an untested backup when it chooses the two to keep", () => {
+    const backups = [backup("a", 74), backup("b", 50), backup("c", 26), backup("d", 2)];
+    const tests = { a: passed(73), b: passed(49), d: passed(1) };
+
+    expect(step({ backups, tests })).toEqual({ kind: "remove", before: "b" });
+  });
+});
+
+const TICK = 30_000;
+const report: Report = {
+  at: NOW,
+  backups: view.backups,
+  tests: view.tests,
+  broken: false,
+};
+const sample = (at: number, change: Partial<Sample> = {}): Sample => ({
+  at,
+  database: { system: SYSTEM, end: 20 * SEGMENT + 1000, slot },
+  disk: { used: 20 * GIB, free: 200 * GIB },
+  report,
+  ...change,
+});
+/** Feeds samples taken one tick apart, starting at NOW. */
+const observe = (samples: Partial<Sample>[], from?: Status) =>
+  samples.reduce<Status | undefined>(
+    (status, change, i) => assess(status, sample((status?.at ?? NOW - TICK) + TICK, change)),
+    from
+  ) as Status;
+const times = (count: number, change: Partial<Sample> = {}) => Array(count).fill(change);
+const database = (end: number, kept: number | null, active = true) => ({
+  database: { system: SYSTEM, end, slot: { active, kept } },
+});
+const stopped = database(23 * SEGMENT, 20 * SEGMENT, false);
+
+describe("when Eugene is warned", () => {
+  test("a caught-up backup is quiet", () => {
+    expect(observe(times(10)).warnings).toEqual([]);
+  });
+
+  test("a stopped backup warns on the fourth look and clears on the next good one", () => {
+    const before = observe(times(2));
+
+    expect(observe(times(3, stopped), before).warnings).toEqual([]);
+    const during = observe(times(4, stopped), before);
+    expect(during.warnings).toHaveLength(1);
+    expect(during.warnings[0]).toContain("stopped");
+    expect(observe([{}], during).warnings).toEqual([]);
+  });
+
+  test("the warning says how much is unprotected and since when", () => {
+    // Everything seen on the first look is archived by the second one.
+    const covered = observe([database(19 * SEGMENT + 5, 19 * SEGMENT), {}]);
+    const during = observe(times(4, stopped), covered);
+
+    expect(during.unprotected).toEqual({ bytes: 3 * SEGMENT, since: NOW });
+    expect(during.warnings[0]).toContain("48.0 MiB");
+    expect(during.warnings[0]).toContain("2026-01-10 12:00:00 UTC");
+  });
+
+  test("the start stays unknown while no look has been fully archived yet", () => {
+    expect(observe(times(4, stopped)).unprotected).toEqual({ bytes: 3 * SEGMENT, since: null });
+  });
+
+  test("sleep alone raises nothing, however long it lasted", () => {
+    const asleep = observe(times(3, stopped), observe(times(2)));
+    const woke = assess(asleep, sample(asleep.at + 9 * HOUR, stopped));
+
+    expect(woke.warnings).toEqual([]);
+    expect(observe(times(2, stopped), woke).warnings).toEqual([]);
+    expect(observe([{}], woke).warnings).toEqual([]);
+  });
+
+  test("a warning raised before sleep is still there after it", () => {
+    const warned = observe(times(4, stopped));
+
+    expect(assess(warned, sample(warned.at + 9 * HOUR, stopped)).warnings).toHaveLength(1);
+  });
+
+  test("a finished change file that does not move warns", () => {
+    const stuck = database(21 * SEGMENT + 5, 20 * SEGMENT);
+
+    expect(observe(times(4, stuck)).warnings).toEqual([]);
+    expect(observe(times(5, stuck)).warnings[0]).toContain("behind");
+  });
+
+  test("a busy database with a backup that keeps up stays quiet", () => {
+    const busy = Array.from({ length: 20 }, (_, i) =>
+      database((21 + i) * SEGMENT + 5, (20 + i) * SEGMENT)
+    );
+
+    expect(observe(busy).warnings).toEqual([]);
+  });
+
+  test("a backup that moves but stays far behind warns", () => {
+    const slow = Array.from({ length: 5 }, (_, i) =>
+      database((40 + 2 * i) * SEGMENT, (20 + i) * SEGMENT)
+    );
+
+    expect(observe(slow).warnings[0]).toContain("behind");
+  });
+
+  test("a gap warns at once and does not count new changes as covered until a new backup", () => {
+    const covered = observe([database(19 * SEGMENT + 5, 19 * SEGMENT), {}]);
+    const lost = observe([database(90 * SEGMENT, null, false)], covered);
+
+    expect(lost.warnings[0]).toContain("gap");
+    expect(lost.unprotected).toEqual({ bytes: 70 * SEGMENT, since: NOW });
+    const streaming = {
+      ...database(91 * SEGMENT, 91 * SEGMENT),
+      report: { ...report, broken: true },
+    };
+    const renewed = observe([streaming], lost);
+    expect(renewed.warnings[0]).toContain("gap");
+    expect(renewed.unprotected?.bytes).toBe(71 * SEGMENT);
+    expect(observe([database(91 * SEGMENT, 91 * SEGMENT)], renewed).warnings).toEqual([]);
+  });
+
+  test("a failed restore test warns at once and a passed one clears it", () => {
+    const tests = { ...view.tests, two: { at: NOW, ok: false } };
+    const failed = observe([{ report: { ...report, tests } }]);
+
+    expect(failed.warnings[0]).toContain("restore test failed");
+    expect(observe([{}], failed).warnings).toEqual([]);
+  });
+
+  test("too little disk warns on the second look", () => {
+    const full = { disk: { used: 91 * GIB, free: 200 * GIB } };
+    const low = { disk: { used: 20 * GIB, free: 41 * GIB } };
+
+    expect(observe([full]).warnings).toEqual([]);
+    expect(observe([full, full]).warnings[0]).toContain("91.0 of 100 GiB");
+    expect(observe([low, low]).warnings[0]).toContain("41.0 GiB");
+  });
+
+  test("an overdue backup warns only after half an hour awake", () => {
+    const old = { report: { ...report, backups: [backup("one", 40)], tests: { one: passed(39) } } };
+
+    expect(observe(times(59, old)).warnings).toEqual([]);
+    expect(observe(times(60, old)).warnings[0]).toContain("last full backup");
+  });
+
+  test("no backup at all and an unreachable database both warn", () => {
+    const none = { report: { ...report, backups: [], tests: {} } };
+
+    expect(observe(times(4, none)).warnings[0]).toContain("no full backup");
+    expect(observe(times(4, { database: null })).warnings[0]).toContain("cannot reach");
+  });
+
+  test("a different database starts from nothing", () => {
+    const covered = observe([database(19 * SEGMENT + 5, 19 * SEGMENT), {}]);
+    const other = { database: { system: "8", end: 5, slot: { active: true, kept: 0 } } };
+
+    expect(observe([other], covered).unprotected).toEqual({ bytes: 5, since: null });
+  });
+});
+
+test("the status counts as healthy only while it is fresh and has no warning", () => {
+  const good = observe(times(2));
+
+  expect(healthy(good, good.at + 60_000)).toBe(true);
+  expect(healthy(good, good.at + 120_000)).toBe(false);
+  expect(healthy(observe(times(4, stopped)), NOW + 4 * TICK)).toBe(false);
+  expect(healthy(undefined, NOW)).toBe(false);
+});

@@ -1,0 +1,507 @@
+#!/usr/bin/env bun
+// Decides when WAL-G backs up, tests and removes, and warns when it falls behind.
+// WAL-G and PostgreSQL do the work. The database never waits for any of this.
+import {
+  chmod,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  statfs,
+  writeFile,
+} from "node:fs/promises";
+
+const SECOND = 1000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+const GIB = 1024 ** 3;
+const MIB = 1024 ** 2;
+const SEGMENT = 16 * MIB;
+const SLOT = "minsky_backup";
+/** Time between two looks at the database. Warnings count looks, not clock time. */
+const LOOK = 30 * SECOND;
+/** Free space to leave on Docker's own disk, which the database also uses. */
+const DOCKER_FLOOR = 20 * GIB;
+const LIMITS = {
+  every: Number(process.env.BACKUP_EVERY_HOURS ?? 24) * HOUR,
+  archive: Number(process.env.BACKUP_LIMIT_GIB ?? 100) * GIB,
+  floor: Number(process.env.BACKUP_FLOOR_GIB ?? 42) * GIB,
+};
+
+/** `kept` is the first byte of changes not yet archived. Null once PostgreSQL gave up on it. */
+export type Slot = { active: boolean; kept: number | null };
+/** `end` is where the backup needs changes up to. Sizes are in bytes. */
+export type Backup = { name: string; start: number; end: number; stored: number; restored: number };
+export type Test = { at: number; ok: boolean; seconds?: number };
+export type View = {
+  slot: Slot | null;
+  backups: Backup[];
+  tests: Record<string, Test>;
+  /** The newest backup cannot be followed by all changes since. */
+  broken: boolean;
+  /** When the last attempt at a backup failed. */
+  failed?: number;
+  used: number;
+  free: number;
+};
+export type Step =
+  | { kind: "wait" | "slot" | "backup" }
+  | { kind: "test"; name: string }
+  | { kind: "remove"; before: string };
+export type Report = Pick<View, "backups" | "tests" | "broken" | "failed"> & { at: number };
+
+export function nextStep(view: View, nowMs = Date.now()): Step {
+  const { slot, backups, tests } = view;
+  if (slot && !slot.active && slot.kept === null) return { kind: "slot" };
+  const newest = backups.at(-1);
+  // A backup is worth nothing without the changes made during and after it.
+  if (!slot?.active || slot.kept === null) return { kind: "wait" };
+  if (!newest || view.broken || nowMs - newest.start >= LIMITS.every) {
+    const size = 1.1 * (newest?.stored ?? 0);
+    const room = view.used + size <= LIMITS.archive && view.free - size >= LIMITS.floor;
+    const retry = view.failed === undefined || nowMs - view.failed >= 10 * MINUTE;
+    return { kind: room && retry ? "backup" : "wait" };
+  }
+  const last = tests[newest.name];
+  if (!last?.ok) {
+    const due = !last || nowMs - last.at >= HOUR;
+    return due && slot.kept >= newest.end ? { kind: "test", name: newest.name } : { kind: "wait" };
+  }
+  const [oldest] = backups.filter((b) => tests[b.name]?.ok).slice(-2);
+  return backups[0].name !== oldest.name && backups.length > 2
+    ? { kind: "remove", before: oldest.name }
+    : { kind: "wait" };
+}
+
+type Database = { system: string; end: number; slot: Slot | null };
+export type Sample = {
+  at: number;
+  database: Database | null;
+  disk: { used: number; free: number };
+  report: Report | null;
+};
+/** Each problem with the number of looks in a row before Eugene hears about it. */
+const LOOKS = {
+  gap: 1,
+  test: 1,
+  space: 2,
+  database: 4,
+  stopped: 4,
+  behind: 4,
+  none: 4,
+  old: 60,
+  untested: 60,
+};
+type Problem = keyof typeof LOOKS;
+export type Status = {
+  at: number;
+  warnings: string[];
+  /** Changes that a restore would miss right now. */
+  unprotected: { bytes: number; since: number | null } | null;
+  system?: string;
+  kept?: number | null;
+  /** Everything up to `end` is safe, which includes everything seen at `since`. */
+  safe: { end: number; since: number | null } | null;
+  /** The latest look in each change file that is not archived yet. */
+  marks: { at: number; end: number }[];
+  counts: Partial<Record<Problem, number>>;
+};
+
+const segment = (position: number) => Math.floor(position / SEGMENT);
+const clock = (ms: number) => `${new Date(ms).toISOString().slice(0, 19).replace("T", " ")} UTC`;
+const gib = (bytes: number) => (bytes / GIB).toFixed(1);
+
+export function assess(before: Status | undefined, sample: Sample): Status {
+  const { at, database, disk, report } = sample;
+  const last = database && before?.system !== database.system ? undefined : before;
+  const slot = database?.slot;
+  const kept = slot?.kept;
+  const newest = report?.backups.at(-1);
+  const gap = report?.broken === true || kept === null;
+
+  let marks = last?.marks ?? [];
+  let safe = last?.safe ?? null;
+  if (database) {
+    const now = { at, end: database.end };
+    marks = [...marks.filter((m) => segment(m.end) !== segment(now.end)), now].slice(-1000);
+    if (typeof kept === "number" && !gap) {
+      const since = marks.findLast((m) => m.end <= kept)?.at ?? safe?.since ?? null;
+      safe = { end: kept, since };
+      marks = marks.filter((m) => m.end > kept);
+    }
+  }
+  const unprotected =
+    database && safe
+      ? { bytes: Math.max(0, database.end - safe.end), since: safe.since }
+      : (last?.unprotected ?? null);
+
+  const stopped = database !== null && !gap && !slot?.active;
+  const waiting = database && typeof kept === "number" ? database.end - kept : 0;
+  const passed = report?.backups.findLast((b) => report.tests[b.name]?.ok);
+  const found: Record<Problem, boolean> = {
+    gap,
+    stopped,
+    behind:
+      !gap && !stopped && waiting >= SEGMENT && (kept === last?.kept || waiting > 4 * SEGMENT),
+    database: !database,
+    space: disk.used > 0.9 * LIMITS.archive || disk.free < LIMITS.floor,
+    test: newest !== undefined && report?.tests[newest.name]?.ok === false,
+    none: !newest,
+    old: newest !== undefined && at - newest.start > LIMITS.every,
+    untested: passed !== undefined && at - passed.start > 2 * LIMITS.every,
+  };
+  // The Mac slept. Give everything the same time to catch up as after a start.
+  const slept = last !== undefined && at - last.at > 3 * LOOK;
+  const counts: Status["counts"] = {};
+  for (const problem of Object.keys(LOOKS) as Problem[]) {
+    if (!found[problem]) continue;
+    const count = last?.counts[problem] ?? 0;
+    counts[problem] = (slept && count < LOOKS[problem] ? 0 : count) + 1;
+  }
+
+  const since = unprotected?.since;
+  const missing = unprotected
+    ? ` Not in the backup: ${(unprotected.bytes / MIB).toFixed(1)} MiB${since ? `, everything after ${clock(since)}` : ""}.`
+    : "";
+  const texts: Record<Problem, string> = {
+    gap: `The backup has a gap and ends there until a new full backup is done.${missing}`,
+    stopped: `The backup is stopped.${missing}`,
+    behind: `The backup is behind.${missing}`,
+    database: `The backup check cannot reach the database.${missing}`,
+    space: `The backup is short of disk: ${gib(disk.used)} of ${LIMITS.archive / GIB} GiB used, ${gib(disk.free)} GiB free.`,
+    test: "The last restore test failed.",
+    none: "There is no full backup yet, so nothing can be restored.",
+    old: `The last full backup is from ${newest ? clock(newest.start) : "never"}.`,
+    untested: `The last backup that passed a restore test is from ${passed ? clock(passed.start) : "never"}.`,
+  };
+  const raised = (Object.keys(LOOKS) as Problem[]).filter((p) => (counts[p] ?? 0) >= LOOKS[p]);
+  return {
+    at,
+    warnings: raised.map((problem) => texts[problem]),
+    unprotected,
+    system: database?.system ?? last?.system,
+    kept: database ? kept : last?.kept,
+    safe,
+    marks,
+    counts,
+  };
+}
+
+export function healthy(status: Status | undefined, nowMs = Date.now()): boolean {
+  return status !== undefined && status.warnings.length === 0 && nowMs - status.at < 4 * LOOK;
+}
+
+// Everything below only runs inside the container.
+
+const ARCHIVE = "/archive";
+const SCRATCH = "/scratch";
+const REPORT = "/state/report.json";
+const STATUS = "/state/status.json";
+type Env = Record<string, string | undefined>;
+
+const say = (text: string) => process.stdout.write(`${clock(Date.now())} ${text}\n`);
+
+async function load<T>(path: string): Promise<T | undefined> {
+  const file = Bun.file(path);
+  return (await file.exists()) ? ((await file.json()) as T) : undefined;
+}
+
+async function save(path: string, value: unknown) {
+  await writeFile(`${path}.new`, JSON.stringify(value));
+  await rename(`${path}.new`, path);
+}
+
+async function exec(argv: string[], timeout: number, env: Env = process.env) {
+  const child = Bun.spawn(argv, {
+    env,
+    stdin: "ignore",
+    stderr: "inherit",
+    timeout,
+    killSignal: "SIGKILL",
+  });
+  const out = await new Response(child.stdout).text();
+  if ((await child.exited) !== 0) throw Error(`${argv.slice(0, 2).join(" ")} failed`);
+  return out;
+}
+
+const sql = (text: string) => exec(["psql", "-XwAtq", "-c", text], 20 * SECOND);
+
+const look = async () =>
+  JSON.parse(
+    await sql(`SELECT json_build_object(
+  'system', (SELECT system_identifier::text FROM pg_control_system()),
+  'end', pg_current_wal_lsn() - '0/0',
+  'slot', (SELECT json_build_object('active', active, 'kept',
+      CASE WHEN wal_status <> 'lost' THEN restart_lsn - '0/0' END)
+    FROM pg_replication_slots WHERE slot_name = '${SLOT}'))`)
+  ) as Database;
+
+async function disk() {
+  const names = await readdir(ARCHIVE, { recursive: true });
+  // WAL-G may rename or remove a file between the listing and this read.
+  const sizes = await Promise.all(
+    names.map((name) =>
+      stat(`${ARCHIVE}/${name}`).then(
+        (s) => (s.isFile() ? s.size : 0),
+        () => 0
+      )
+    )
+  );
+  const { bavail, bsize } = await statfs(ARCHIVE);
+  return { used: sizes.reduce((sum, size) => sum + size, 0), free: bavail * bsize };
+}
+
+/** One archive per database cluster, so another cluster can never overwrite this one. */
+const walg = (system: string): Env => ({
+  ...process.env,
+  WALG_FILE_PREFIX: `${ARCHIVE}/${system}`,
+  WALG_SLOTNAME: SLOT,
+  WALG_LIBSODIUM_KEY_TRANSFORM: "hex",
+  WALG_COMPRESSION_METHOD: "zstd",
+  WALG_INTEGRITY_MAX_DELAYED_WALS: "8",
+});
+
+/** Keeps `wal-g wal-receive` running. It exits on any error and continues from the slot. */
+async function receive(env: Env): Promise<never> {
+  const room = async () => {
+    const { used, free } = await disk();
+    return used < LIMITS.archive && free >= LIMITS.floor;
+  };
+  for (;;) {
+    if (await room()) {
+      const child = Bun.spawn(["wal-g", "wal-receive"], {
+        env,
+        stdin: "ignore",
+        stdout: "inherit",
+      });
+      let misses = 0;
+      while (child.exitCode === null && child.signalCode === null) {
+        await Promise.race([child.exited, Bun.sleep(LOOK)]);
+        // A connection that died without a word leaves the slot unused.
+        const slot = await look().then(
+          (database) => database.slot,
+          () => null
+        );
+        misses = slot && !slot.active ? misses + 1 : 0;
+        if (misses > 1 || !(await room())) child.kill("SIGKILL");
+      }
+    }
+    await Bun.sleep(5 * SECOND);
+  }
+}
+
+async function list(env: Env): Promise<Backup[]> {
+  const rows = JSON.parse(await exec(["wal-g", "backup-list", "--detail", "--json"], MINUTE, env));
+  return rows
+    .map((row: Record<string, string & number>) => ({
+      name: row.backup_name,
+      start: Date.parse(row.start_time),
+      end: row.finish_lsn,
+      stored: row.compressed_size,
+      restored: row.uncompressed_size,
+    }))
+    .sort((a: Backup, b: Backup) => a.start - b.start);
+}
+
+async function hasGap(env: Env, name: string) {
+  const checked = ["wal-g", "wal-verify", "integrity", "--json", "--backup-name", name];
+  return JSON.parse(await exec(checked, MINUTE, env)).integrity.status === "FAILURE";
+}
+
+/**
+ * Restores one backup and all archived changes after it into `directory`, using nothing
+ * but the archive. Leaves a stopped cluster. Returns the position it reached.
+ */
+async function recover(
+  env: Env,
+  name: string,
+  directory: string,
+  options: { until?: string; inspect?: (socket: string) => Promise<unknown> } = {}
+) {
+  const { until, inspect } = options;
+  const auto = `${directory}/postgresql.auto.conf`;
+  const setup = `${directory}-setup`;
+  await mkdir(setup, { recursive: true, mode: 0o700 });
+  await exec(["wal-g", "backup-fetch", directory, name], 2 * HOUR, env);
+  await chmod(directory, 0o700);
+  // Nothing of the source's own settings may act here. They return at the end.
+  await rename(auto, `${setup}/auto.conf`);
+  await writeFile(`${setup}/pg_hba.conf`, "local all postgres trust\n");
+  await writeFile(
+    `${setup}/postgresql.conf`,
+    `listen_addresses = ''
+unix_socket_directories = '${setup}'
+hba_file = '${setup}/pg_hba.conf'
+restore_command = 'wal-g wal-fetch %f %p'
+hot_standby = off
+event_triggers = off
+autovacuum = off
+max_logical_replication_workers = 0
+fsync = ${inspect ? "off" : "on"}
+${until ? `recovery_target_time = '${until}'\nrecovery_target_action = 'promote'\n` : ""}`
+  );
+  await writeFile(`${directory}/recovery.signal`, "");
+  const server = Bun.spawn(
+    ["postgres", "-D", directory, "-c", `config_file=${setup}/postgresql.conf`],
+    { env, stdin: "ignore", stdout: "inherit" }
+  );
+  try {
+    const deadline = performance.now() + 2 * HOUR;
+    const query = ["psql", "-XwAtq", "-h", setup, "-U", "postgres", "-c", "SELECT 1"];
+    while (
+      await exec(query, 10 * SECOND).then(
+        () => false,
+        () => true
+      )
+    ) {
+      if (server.exitCode !== null) throw Error("the restored server stopped during recovery");
+      if (performance.now() > deadline) throw Error("recovery took too long");
+      await Bun.sleep(SECOND);
+    }
+    await inspect?.(setup);
+    // The new timeline's history file names the position where recovery ended.
+    const files = (await readdir(`${directory}/pg_wal`)).filter((f) => f.endsWith(".history"));
+    const history = await readFile(`${directory}/pg_wal/${files.sort().at(-1)}`, "utf8");
+    const [high, low] = history.trim().split("\n").at(-1)?.split("\t")[1].split("/") ?? [];
+    return parseInt(high, 16) * 2 ** 32 + parseInt(low, 16);
+  } finally {
+    server.kill("SIGINT");
+    await server.exited;
+    await rm(auto, { force: true });
+    await rename(`${setup}/auto.conf`, auto);
+    await rm(setup, { recursive: true });
+  }
+}
+
+async function clearScratch() {
+  for (const name of await readdir(SCRATCH))
+    await rm(`${SCRATCH}/${name}`, { recursive: true, force: true });
+}
+
+async function testRestore(env: Env, backup: Backup, kept: number) {
+  const { bavail, bsize } = await statfs(SCRATCH);
+  if (bavail * bsize - backup.restored - 2 * GIB < DOCKER_FLOOR)
+    throw Error("Docker's disk has no room for a restore test");
+  try {
+    const end = await recover(env, backup.name, `${SCRATCH}/copy`, {
+      // Reads every table and every B-tree index.
+      inspect: (socket) =>
+        exec(
+          ["pg_amcheck", "-h", socket, "-U", "postgres", "--all", "--install-missing"],
+          2 * HOUR
+        ),
+    });
+    // The last archived file can end in the middle of a record, so allow one file.
+    if (end <= kept - SEGMENT) throw Error("the restore missed archived changes");
+  } finally {
+    await clearScratch();
+  }
+}
+
+async function cycle(system: string, env: Env): Promise<never> {
+  let report = (await load<Report>(REPORT)) ?? { at: 0, backups: [], tests: {}, broken: false };
+  await clearScratch();
+  for (;;) {
+    try {
+      const database = await look();
+      if (database.system !== system) throw Error("this is a different database cluster");
+      const { slot } = database;
+      const backups = await list(env);
+      const newest = backups.at(-1);
+      let broken = report.broken || slot?.kept === null;
+      if (newest && slot?.active && slot.kept !== null && database.end - slot.kept < 4 * SEGMENT)
+        broken = (await hasGap(env, newest.name)) || (broken && slot.kept < newest.end);
+      const tests = Object.fromEntries(
+        backups.flatMap(({ name }) => (report.tests[name] ? [[name, report.tests[name]]] : []))
+      );
+      report = { ...report, at: Date.now(), backups, tests, broken };
+      await save(REPORT, report);
+
+      const step = nextStep({ slot, ...report, ...(await disk()) });
+      if (step.kind === "wait") {
+        await Bun.sleep(LOOK);
+        continue;
+      }
+      say(`Next: ${Object.values(step).join(" ")}`);
+      const began = performance.now();
+      if (step.kind === "slot") await sql(`SELECT pg_drop_replication_slot('${SLOT}')`);
+      if (step.kind === "remove")
+        await exec(["wal-g", "delete", "before", step.before, "--confirm"], HOUR, env);
+      if (step.kind === "backup") {
+        report.failed = Date.now();
+        await exec(["wal-g", "backup-push"], 2 * HOUR, env);
+        delete report.failed;
+      }
+      if (step.kind === "test" && newest && slot?.kept) {
+        const ok = await testRestore(env, newest, slot.kept).then(
+          () => true,
+          (error) => {
+            say(`Restore test of ${newest.name} failed: ${error}`);
+            return false;
+          }
+        );
+        const seconds = Math.round((performance.now() - began) / SECOND);
+        report.tests[newest.name] = { at: Date.now(), ok, seconds };
+      }
+      say(`Done: ${step.kind}, ${((performance.now() - began) / SECOND).toFixed(1)}s`);
+    } catch (error) {
+      say(`${error}`);
+      await Bun.sleep(LOOK);
+    }
+  }
+}
+
+async function run() {
+  let system: string | undefined;
+  while (!system)
+    system = await look().then(
+      (database) => database.system,
+      () => Bun.sleep(5 * SECOND).then(() => undefined)
+    );
+  const env = walg(system);
+  await mkdir(`${ARCHIVE}/${system}`, { recursive: true });
+  await Promise.all([receive(env), cycle(system, env)]);
+}
+
+async function watch() {
+  let status = await load<Status>(STATUS);
+  for (;;) {
+    const database = await look().catch(() => null);
+    const report = (await load<Report>(REPORT)) ?? null;
+    const next = assess(status, { at: Date.now(), database, disk: await disk(), report });
+    if (next.warnings.length !== (status?.warnings.length ?? -1))
+      say(next.warnings.length ? `WARNING ${next.warnings.join(" ")}` : "Backup OK");
+    status = next;
+    await save(STATUS, status);
+    await Bun.sleep(LOOK);
+  }
+}
+
+/** By hand, into the empty volume at /restore. Optionally stops at a moment in time. */
+async function restore(until?: string) {
+  const systems = await readdir(ARCHIVE);
+  const system = process.env.BACKUP_SYSTEM ?? systems[0];
+  if (systems.length > 1 && !process.env.BACKUP_SYSTEM)
+    throw Error(`Set BACKUP_SYSTEM to one of ${systems.join(", ")}`);
+  const env = walg(system);
+  const target = until === undefined ? Infinity : Date.parse(until);
+  const backup = (await list(env)).findLast((b) => b.start < target);
+  if (!backup) throw Error("No backup is that old");
+  say(`Restoring ${backup.name}, started ${clock(backup.start)}`);
+  const end = await recover(env, backup.name, "/restore/pgdata", { until });
+  say(`Restored through position ${end}. The cluster is in /restore/pgdata and stopped.`);
+}
+
+if (import.meta.main) {
+  const [command, argument] = Bun.argv.slice(2);
+  if (command === "run") await run();
+  else if (command === "watch") await watch();
+  else if (command === "restore") await restore(argument);
+  else if (command === "health") {
+    const status = await load<Status>(STATUS);
+    process.stdout.write(`${status?.warnings.join("\n") || "OK"}\n`);
+    process.exitCode = healthy(status) ? 0 : 1;
+  } else throw Error("Use run, watch, health or restore [time]");
+}
