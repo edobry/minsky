@@ -36,7 +36,9 @@
  * For the Memories list and families view:
  *   7. Below the sidebar breakpoint the details sit under the name; at 1440px
  *      they share its line, under their column headers.
- *   8. At 390 and 1440px the sort controls, select-all and a row's own checkbox
+ *   8. A list wide enough for columns shows the Tags cells under the Tags
+ *      header even in a window below the `lg` breakpoint.
+ *   9. At 390 and 1440px the sort controls, select-all and a row's own checkbox
  *      work by touch and by keyboard.
  *
  * And at 390 and 1440px: each disclosure toggles, and each detail link is
@@ -905,6 +907,41 @@ async function memoriesControls(cdpUrl: string, base: string, width: number): Pr
   }
 }
 
+/**
+ * The Tags header follows the list's width, so its cells must too. The list is
+ * forced wide inside a window narrower than `lg`, where the two would diverge.
+ */
+async function memoriesTagColumn(cdpUrl: string, base: string): Promise<string> {
+  const tab = await openTab({ cdpUrl, url: `${base}/memories`, newTabTimeoutMs: 10_000 });
+  try {
+    await setViewport(tab.ws, { width: 1000, height: 900 });
+    const ready = await pollUntil(
+      tab.ws,
+      `String(document.querySelectorAll('[data-col="tags"]').length === ${MEMORY_NAMES.length})`,
+      (v) => v === "true",
+      8_000
+    );
+    if (!ready) throw new Error("memories tags: never showed its rows");
+    const shown = await evaluate(
+      tab.ws,
+      `(() => {
+        const list = document.querySelector('[data-testid="memories-row"]').parentElement;
+        list.style.width = "60rem";
+        const cells = [...list.querySelectorAll('[data-col="tags"]')];
+        const header = [...list.firstElementChild.children].find((e) => e.textContent === "Tags");
+        return [header, ...cells].map((e) => (e.getClientRects().length > 0 ? 1 : 0)).join("");
+      })()`
+    );
+    const wanted = "1".repeat(MEMORY_NAMES.length + 1);
+    if (shown !== wanted) {
+      throw new Error(`memories tags: header and cells shown ${shown}, wanted ${wanted}`);
+    }
+    return "wide list in a 1000px window shows the Tags header and every cell";
+  } finally {
+    await tab.close();
+  }
+}
+
 /** One check's own time limit: the pages poll forever, so nothing else ends a stuck one. */
 async function within<T>(what: string, work: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -997,6 +1034,12 @@ try {
     } catch (error) {
       failures.push(error instanceof Error ? error.message : String(error));
     }
+  }
+  try {
+    const done = await within("memories tags", memoriesTagColumn(browser.cdpUrl, base));
+    process.stdout.write(`${"memories".padEnd(12)} 1000px  ${done}\n`);
+  } catch (error) {
+    failures.push(error instanceof Error ? error.message : String(error));
   }
   for (const page of PAGES.filter((p) => CONTROLS[p.name])) {
     const seen: string[] = [];

@@ -987,8 +987,8 @@ function MemoriesRowItem({
             columns the header names it and an empty cell holds the width. */}
         <span
           className={cn(
-            "flex-shrink-0 tabular-nums text-small text-muted-foreground [@container_(min-width:56rem)]:block [@container_(min-width:56rem)]:w-20 [@container_(min-width:56rem)]:text-right",
-            !hasAccesses && "hidden"
+            "flex-shrink-0 tabular-nums text-small text-muted-foreground [@container_(min-width:56rem)]:w-20 [@container_(min-width:56rem)]:text-right",
+            !hasAccesses && "hidden [@container_(min-width:56rem)]:block"
           )}
         >
           {hasAccesses ? row.accessCount : "—"}
@@ -1005,7 +1005,8 @@ function MemoriesRowItem({
           data-col="tags"
           className={cn(
             TAGS_COLUMN_WIDTH_CLASS,
-            "hidden lg:flex flex-wrap content-center gap-0.5 overflow-hidden [@container_(min-width:56rem)]:justify-end"
+            // Columns follow the list's width, as the header does; stacked, `lg` still decides.
+            "hidden lg:flex [@container_(min-width:56rem)]:flex flex-wrap content-center gap-0.5 overflow-hidden [@container_(min-width:56rem)]:justify-end"
           )}
         >
           {visibleTags.map((tag) => (

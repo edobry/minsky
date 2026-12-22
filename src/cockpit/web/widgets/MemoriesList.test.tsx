@@ -429,7 +429,19 @@ describe("MemoriesList — narrow layout (mt#5833)", () => {
         b.textContent?.startsWith(label)
       );
       expect(button).toBeTruthy();
-      expect(classes(button)).not.toContain("hidden");
+      // Any variant of hiding counts, not only the bare class.
+      expect(classes(button).filter((c) => /(^|:)(hidden|invisible|sr-only)$/.test(c))).toEqual([]);
     }
+  });
+
+  test("tag cells show whenever the list is wide enough for the Tags header", async () => {
+    const { container } = renderList({ records: [baseRecord({ tags: ["handoff"] })] });
+    await waitFor(() => expect(container.textContent).toContain("handoff"));
+
+    const header = Array.from(container.querySelectorAll("span")).find(
+      (el) => el.textContent === "Tags"
+    );
+    expect(classes(header)).toContain(`${WIDE}block`);
+    expect(classes(container.querySelector('[data-col="tags"]'))).toContain(`${WIDE}flex`);
   });
 });
