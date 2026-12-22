@@ -25,7 +25,13 @@ const TYPED_PREFIX = /^([a-z]{2,12}_)[A-Za-z0-9-]{8,}$/;
 const PLAIN_FIELD_NAME = /^[A-Za-z_./-]{1,40}$/;
 const MAX_FIELDS = 12;
 const MAX_DEPTH = 2;
-const MAX_SEEN = 500;
+/**
+ * Enough values to answer the question. A value that differed on every call would
+ * otherwise cost a scan of the local records on every call.
+ */
+export const MAX_VALUES = 100;
+/** A read that keeps failing stops being retried. */
+export const MAX_FAILURES = 5;
 
 export type LocalIdKind = "conversation" | "desktop-local" | "bridge";
 export type LocalIds = Readonly<Record<LocalIdKind, ReadonlySet<string>>>;
@@ -36,6 +42,7 @@ export interface ValueShape {
   readonly prefix?: string;
   readonly format?: "uuid" | "digits" | "hex" | "token" | "other";
   readonly fields?: Record<string, ValueShape>;
+  readonly items?: readonly ValueShape[];
 }
 
 export interface LocalIdMatch {
@@ -74,7 +81,11 @@ export function describeShape(value: unknown, depth = 0): ValueShape {
       format: formatOf(prefix ? value.slice(prefix.length) : value),
     };
   }
-  if (Array.isArray(value)) return { type: "array", length: value.length };
+  if (Array.isArray(value)) {
+    if (depth >= MAX_DEPTH) return { type: "array", length: value.length };
+    const items = value.slice(0, MAX_FIELDS).map((item) => describeShape(item, depth + 1));
+    return { type: "array", length: value.length, items };
+  }
   if (value === null) return { type: "null" };
   if (typeof value !== "object") return { type: typeof value };
   if (depth >= MAX_DEPTH) return { type: "object" };
@@ -92,6 +103,11 @@ export function describeShape(value: unknown, depth = 0): ValueShape {
 function stringsIn(value: unknown, field: string, depth: number): Array<[string, string]> {
   if (typeof value === "string") return [[field, value]];
   if (value === null || typeof value !== "object" || depth >= MAX_DEPTH) return [];
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, MAX_FIELDS)
+      .flatMap((item, index) => stringsIn(item, `${field}[${index}]`, depth + 1));
+  }
   return Object.entries(value)
     .slice(0, MAX_FIELDS)
     .flatMap(([name, inner], index) => {
@@ -211,7 +227,9 @@ export function createConnectorSessionProbe(options: ProbeOptions = {}) {
   const emit =
     options.emit ??
     ((detail: ConnectorSessionDetail) => log.warn("Connector session metadata", { ...detail }));
-  const seen = new Set<string>();
+  const reported = new Set<string>();
+  const reading = new Set<string>();
+  let failures = 0;
 
   return async function observe(input: ProbeInput): Promise<void> {
     try {
@@ -223,23 +241,38 @@ export function createConnectorSessionProbe(options: ProbeOptions = {}) {
         .update(typeof value === "string" ? value : String(JSON.stringify(value)))
         .digest("hex")
         .slice(0, 12);
-      if (seen.has(digest)) return;
-      if (seen.size >= MAX_SEEN) seen.clear();
-      seen.add(digest);
+      if (reported.has(digest) || reading.has(digest)) return;
+      if (reported.size >= MAX_VALUES || failures >= MAX_FAILURES) return;
 
-      const ids = await readIds();
-      emit({
-        tool: input.tool,
-        at: new Date().toISOString(),
-        digest,
-        shape: describeShape(value),
-        matched: matchLocalIds(value, ids),
-        scanned: {
-          conversation: ids.conversation.size,
-          "desktop-local": ids["desktop-local"].size,
-          bridge: ids.bridge.size,
-        },
-      });
+      const shape = describeShape(value);
+      reading.add(digest);
+      try {
+        const ids = await readIds();
+        emit({
+          tool: input.tool,
+          at: new Date().toISOString(),
+          digest,
+          shape,
+          matched: matchLocalIds(value, ids),
+          scanned: {
+            conversation: ids.conversation.size,
+            "desktop-local": ids["desktop-local"].size,
+            bridge: ids.bridge.size,
+          },
+        });
+        reported.add(digest);
+      } catch (error) {
+        // Not marked as reported, so the next call with this value tries again.
+        failures += 1;
+        log.warn("Connector session probe: could not match the value", {
+          tool: input.tool,
+          digest,
+          shape,
+          error: getLoggableErrorSummary(error),
+        });
+      } finally {
+        reading.delete(digest);
+      }
     } catch (error) {
       log.warn("Connector session probe failed", { error: getLoggableErrorSummary(error) });
     }

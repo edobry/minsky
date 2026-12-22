@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   CONNECTOR_CLIENT_NAME,
+  MAX_FAILURES,
+  MAX_VALUES,
   SESSION_META_KEY,
   createConnectorSessionProbe,
   describeShape,
@@ -119,6 +121,63 @@ describe("connector session probe", () => {
 
     await expect(observe(call(CONVERSATION))).resolves.toBeUndefined();
     expect(lines).toHaveLength(0);
+  });
+
+  test("tries a value again after a failed read, and stops after repeated failures", async () => {
+    const lines: ConnectorSessionDetail[] = [];
+    let reads = 0;
+    const observe = createConnectorSessionProbe({
+      readIds: async () => {
+        reads += 1;
+        if (reads === 1) throw new Error("busy");
+        return idsOf({ conversation: [CONVERSATION] });
+      },
+      emit: (detail) => lines.push(detail),
+    });
+
+    await observe(call(CONVERSATION));
+    await observe(call(CONVERSATION));
+    await observe(call(CONVERSATION));
+
+    expect(reads).toBe(2);
+    expect(lines).toHaveLength(1);
+
+    let failing = 0;
+    const broken = createConnectorSessionProbe({
+      readIds: async () => {
+        failing += 1;
+        throw new Error("denied");
+      },
+    });
+    for (let index = 0; index <= MAX_FAILURES; index++) await broken(call(`value-${index}`));
+
+    expect(failing).toBe(MAX_FAILURES);
+  });
+
+  test("stops reading once enough distinct values were reported", async () => {
+    let reads = 0;
+    const observe = createConnectorSessionProbe({
+      readIds: async () => {
+        reads += 1;
+        return idsOf();
+      },
+      emit: () => {},
+    });
+
+    for (let index = 0; index <= MAX_VALUES; index++) await observe(call(`value-${index}`));
+
+    expect(reads).toBe(MAX_VALUES);
+  });
+
+  test("shows the shape of array items and names the one that matched", () => {
+    const ids = idsOf({ conversation: [CONVERSATION] });
+
+    expect(describeShape([CONVERSATION]).items).toEqual([
+      { type: "string", length: 36, format: "uuid" },
+    ]);
+    expect(matchLocalIds({ ids: [CONVERSATION] }, ids)).toEqual([
+      { field: "ids[0]", kind: "conversation", exact: true },
+    ]);
   });
 
   test("withholds field names that look like ids", () => {
