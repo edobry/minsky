@@ -25,7 +25,7 @@ const USAGE = `Usage: bun install.ts <command> [options] [--execute]
   --port PORT                database port on 127.0.0.1 (51282); the next one is the cluster's API
   --cpus N  --memory-mib N   limits of the whole cluster (4, 8192)
   --db-image, --reviewer-image, --ops-image IMAGE
-  --reviewer-secrets FOLDER  files APP_ID, INSTALLATION_ID, PRIVATE_KEY, WEBHOOK_SECRET
+  --reviewer-secrets FOLDER  one file per secret of the Reviewer, named like its variable
 
 Without --execute nothing is changed.`;
 

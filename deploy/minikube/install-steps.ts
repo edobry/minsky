@@ -43,7 +43,7 @@ export const LOGINS = [
 ] as const;
 export type Login = (typeof LOGINS)[number];
 const APPS = { reviewer: "minsky_reviewer", ops: "minsky_ops" } as const;
-const REVIEWER_SECRETS = ["APP_ID", "INSTALLATION_ID", "PRIVATE_KEY", "WEBHOOK_SECRET"];
+const REVIEWER_ENV = "reviewer-env";
 const URL_KEY = "MINSKY_PERSISTENCE_POSTGRES_URL";
 const TLS_FILES = ["ca.crt", "tls.crt", "tls.key"];
 
@@ -56,7 +56,7 @@ export interface Settings {
   cpus: number;
   memoryMib: number;
   images: Record<Role, string>;
-  /** A private folder with one file for each of the Reviewer's four GitHub values. */
+  /** A private folder with one file for each secret of the Reviewer, named like its variable. */
   reviewerSecrets?: string;
 }
 /** What this command created. It never changes or removes anything else. */
@@ -78,6 +78,8 @@ export const paths = (home: string) => ({
   kubeconfig: `${home}/kubeconfig`,
   keys: `${home}/keys`,
   client: (login: Login) => `${home}/clients/${login}`,
+  /** The names that this command gave to images, one per line. */
+  images: `${home}/images`,
   backup: `${home}/backup`,
   backupKey: `${home}/backup.key`,
 });
@@ -180,10 +182,24 @@ export function obstacles(mac: Mac, settings: Settings): string[] {
   return found;
 }
 
-interface Manifest {
+export interface Manifest {
   kind: string;
   metadata: { name: string };
   [key: string]: unknown;
+}
+
+interface Variable {
+  valueFrom?: { secretKeyRef?: { name: string; key: string; optional?: boolean } };
+}
+/** Every key that a program in these manifests reads from the secret `name`. */
+export function secretKeys(items: Manifest[], name: string) {
+  type Pod = { spec?: { template?: { spec?: { containers?: { env?: Variable[] }[] } } } };
+  return items
+    .flatMap((item) => (item as Pod).spec?.template?.spec?.containers ?? [])
+    .flatMap(({ env }) => env ?? [])
+    .flatMap(({ valueFrom }) => valueFrom?.secretKeyRef ?? [])
+    .filter((reference) => reference.name === name)
+    .map(({ key, optional = false }) => ({ key, optional }));
 }
 
 function certificates(mac: Mac, { home, profile }: Settings): Step {
@@ -374,7 +390,11 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
         ),
       run: () => {
         for (const { image, name } of names()) {
-          mac.act(["docker", "tag", image, name]);
+          if (image !== name) {
+            const known = new Set(mac.file(place.images)?.split("\n") ?? []);
+            mac.write(place.images, [...known.add(name)].join("\n"));
+            mac.act(["docker", "tag", image, name]);
+          }
           mac.act([
             ...["/bin/bash", "-c"],
             'set -o pipefail; docker image save "$1" | docker exec -i "$2" ctr --namespace=k8s.io images import --platform linux/arm64 -',
@@ -408,16 +428,17 @@ export function installSteps(mac: Mac, settings: Settings): Step[] {
   ];
   if (reviewerSecrets)
     steps.push({
-      name: `The Reviewer's access to GitHub, from ${reviewerSecrets}`,
-      done: () => has("Secret", "reviewer-env"),
+      name: `The Reviewer's own secrets from ${reviewerSecrets}`,
+      done: () => has("Secret", REVIEWER_ENV),
       run: () => {
-        const values = REVIEWER_SECRETS.map((key) => [
-          `MINSKY_REVIEWER_${key}`,
-          need(`${reviewerSecrets}/${key}`),
-        ]);
-        create([
-          secret("reviewer-env", { ...access(APPS.reviewer), ...Object.fromEntries(values) }),
-        ]);
+        const values: Record<string, string> = access(APPS.reviewer);
+        // The names come from the deployment that reads them, so the two cannot drift apart.
+        for (const { key, optional } of secretKeys(rendered(), REVIEWER_ENV)) {
+          if (key === URL_KEY) continue;
+          const path = `${reviewerSecrets}/${key}`;
+          if (!optional || mac.file(path)) values[key] = need(path);
+        }
+        create([secret(REVIEWER_ENV, values)]);
       },
     });
   return steps;

@@ -27,6 +27,16 @@ const BACKUP_FOLDERS = ["archive", "state", "client"];
 const LOGINS_FILE = `${import.meta.dir}/logins.sql`;
 const COMPOSE_FILE = `${import.meta.dir}/backup.compose.yaml`;
 
+/** What backup.ts writes, as far as it is read here. */
+interface Report {
+  backups: { name: string }[];
+  tests: Record<string, { ok: boolean }>;
+}
+interface Status {
+  at: number;
+  warnings: string[];
+}
+
 /** The old container, noted before anything changes, because the way back needs it. */
 interface Old {
   container: string;
@@ -34,6 +44,8 @@ interface Old {
   volume: string;
   port: string;
   image: string;
+  /** Set after the way back. Then the cluster is free for another move. */
+  handedTo?: string;
 }
 
 /**
@@ -75,6 +87,10 @@ const copy = (from: string, to: string, folders: [string, string], image: string
   ...["-c", COPY, "copy", `/from${folders[0]}`, `/to${folders[1]}`, "pgdata"],
 ];
 
+/** Programs that still use the database. The backup is stopped by the command itself. */
+const CONNECTED = `SELECT string_agg(DISTINCT usename, ', ') FROM pg_stat_activity
+WHERE backend_type = 'client backend' AND pid <> pg_backend_pid() AND usename <> 'minsky_backup'`;
+
 const oldPath = (home: string) => `${home}/old-database.json`;
 const oldDatabase = (mac: Mac, home: string): Old | undefined => {
   const text = mac.file(oldPath(home));
@@ -98,7 +114,7 @@ const users = (mac: Mac, volume: string) =>
 const running = (mac: Mac, container: string) =>
   mac.read(inspect(container, "{{.State.Running}}")) === "true";
 const dockerHas = (mac: Mac, kind: string, name: string) =>
-  mac.read(["docker", kind, "inspect", "--format={{.Name}}", name]) !== undefined;
+  mac.read(["docker", kind, "inspect", "--format=yes", name]) !== undefined;
 
 function shared(mac: Mac, settings: Settings) {
   const { home, profile } = settings;
@@ -142,7 +158,11 @@ export function databasePlan(mac: Mac, settings: Settings, container: string): P
     mac,
     settings
   );
-  const known = oldDatabase(mac, home);
+  const taken = () => {
+    const record = oldDatabase(mac, home);
+    return record?.handedTo ? undefined : record;
+  };
+  const known = taken();
   const old = known ?? lookAt(mac, container);
   const found = [...missingCluster];
   if (!old) found.push(`${container} is not a PostgreSQL container with a volume and a port.`);
@@ -170,7 +190,7 @@ export function databasePlan(mac: Mac, settings: Settings, container: string): P
     steps: [
       {
         name: `Copy the database of ${container} into the cluster and compare every byte`,
-        done: () => oldDatabase(mac, home) !== undefined && holdsData() === "yes",
+        done: () => taken() !== undefined && holdsData() === "yes",
         run: () => {
           mac.write(oldPath(home), JSON.stringify(old));
           mac.act(copy(old.volume, profile, ["", `/${CLAIM}`], old.image));
@@ -224,6 +244,28 @@ export function databasePlan(mac: Mac, settings: Settings, container: string): P
   };
 }
 
+/** A 16 GiB database takes about 5 minutes, and up to 25 on a busy Mac. */
+const PROTECTED_MS = 40 * 60_000;
+const FRESH_MS = 2 * 60_000;
+
+/**
+ * Whether a restore would work right now. Two running containers do not show that: the
+ * status has no warnings during its first minutes, when there is no backup at all.
+ */
+export function isProtected(mac: Mac, folder: string, now = Date.now()): boolean {
+  const load = <T>(name: string) =>
+    JSON.parse(mac.file(`${folder}/state/${name}.json`) ?? "null") as T | null;
+  const report = load<Report>("report");
+  const status = load<Status>("status");
+  const newest = report?.backups.at(-1);
+  return (
+    newest !== undefined &&
+    report?.tests[newest.name]?.ok === true &&
+    status?.warnings.length === 0 &&
+    now - status.at < FRESH_MS
+  );
+}
+
 export function backupPlan(mac: Mac, settings: Settings): Plan {
   const { port } = settings;
   const { missingCluster, ready, place, backup, backupContainers } = shared(mac, settings);
@@ -271,6 +313,18 @@ export function backupPlan(mac: Mac, settings: Settings): Plan {
           mac.act(backup("up", "--detach"));
         },
       },
+      {
+        name: "Wait until a full backup has passed its restore test and nothing is wrong",
+        done: () => isProtected(mac, place.backup),
+        run: () => {
+          const deadline = Date.now() + PROTECTED_MS;
+          while (!isProtected(mac, place.backup)) {
+            if (Date.now() > deadline)
+              throw Error(`No tested backup yet. See ${place.backup}/state/status.json.`);
+            Bun.sleepSync(5000);
+          }
+        },
+      },
     ],
   };
 }
@@ -292,6 +346,8 @@ export function handbackPlan(mac: Mac, settings: Settings, container: string): P
   const old = oldDatabase(mac, home);
   const found = [...missingCluster];
   if (!old) found.push("This cluster has not taken over a database.");
+  else if (old.handedTo && old.handedTo !== container)
+    found.push(`This cluster already handed its database to ${old.handedTo}.`);
   const label = mac.read(inspect(container, `{{index .Config.Labels "minsky.handback"}}`));
   const begun = mac.read([
     ...["docker", "volume", "inspect"],
@@ -307,6 +363,9 @@ export function handbackPlan(mac: Mac, settings: Settings, container: string): P
     for (const app of ["reviewer", "ops"])
       if (replicas("deployment", app) !== "0")
         found.push(`${app} still runs in the cluster. Stop it first.`);
+  // Looked at before anything stops, so that a refusal leaves the backup running.
+  const busy = !found.length && ready() ? ask(CONNECTED) : undefined;
+  if (busy) found.push(`Still connected: ${busy}. Stop these programs first.`);
   if (found.length || !old) return { obstacles: found, steps: [] };
 
   return {
@@ -317,10 +376,6 @@ export function handbackPlan(mac: Mac, settings: Settings, container: string): P
         name: "Stop the database in the cluster",
         done: () => replicas("statefulset", "postgres") === "0" && !ready(),
         run: () => {
-          const busy = ask(
-            "SELECT string_agg(DISTINCT usename, ', ') FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()"
-          );
-          if (busy) throw Error(`Still connected: ${busy}. Stop these programs first.`);
           // A slot travels with the copy and would make the next server keep all its changes.
           tell("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots");
           mac.act(inside("scale", "statefulset/postgres", "--replicas=0"));
@@ -350,6 +405,7 @@ export function handbackPlan(mac: Mac, settings: Settings, container: string): P
             ...[`--label=minsky.handback=${profile}`, `--publish=127.0.0.1:${old.port}:5432`],
             ...[`--volume=${container}:${DATA}`, `--env=PGDATA=${DATA}/pgdata`, old.image],
           ]);
+          mac.write(oldPath(home), JSON.stringify({ ...old, handedTo: container }));
         },
       },
     ],
@@ -373,6 +429,8 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
     (mac.read(["ls", "-A", home]) ?? "")
       .split("\n")
       .filter((name) => name && !["backup", "backup.key"].includes(name));
+  const names = () =>
+    (mac.file(place.images)?.split("\n") ?? []).filter((name) => dockerHas(mac, "image", name));
   const saved = () => mac.read(["ls", "-A", `${place.backup}/archive`]);
   return {
     obstacles: found,
@@ -385,6 +443,13 @@ export function removePlan(mac: Mac, settings: Settings, withDatabase: boolean):
           !["container", "volume", "network"].some((kind) => dockerHas(mac, kind, profile)),
         run: () => {
           mac.act(minikube("delete"));
+        },
+      },
+      {
+        name: "Remove the names it gave to images",
+        done: () => names().length === 0,
+        run: () => {
+          mac.act(["docker", "image", "rm", ...names()]);
         },
       },
       {
