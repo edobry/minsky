@@ -19,7 +19,7 @@ sources staged. Execute permission required. `.codex/hooks/*` is a second copy, 
 Override: `MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` — **the canonical form.
 The per-guard `MINSKY_*` names listed below are LEGACY and being retired into it** (ADR-028 D3 +
 Phase 7; mt#4428 owns the migration). They still work today.
-**Do not mint a new one for a new guard.** (`guard-dispatcher-framework`)
+**Do not mint a new one for a new guard.**
 **On a denial, or any question of how or why a guard behaves, read
 `docs/architecture/hooks/<name>.md` before its source** (or `rules_get hook-files`).
 `<name>` is in parentheses after the guard.
@@ -70,7 +70,8 @@ session started in; workers in another workspace read them by path.
   `MINSKY_ALLOW_CONCURRENT_BULK_MUTATION`.
 - **Bulk process-kill** (`block-bulk-process-kill`) — `kill` naming 3+ PIDs, or `pkill`/`killall`
   naming an interactive process class. Look for a non-destructive move first: a capability ruled
-  out on ONE probed channel is not one that does not exist. `MINSKY_ALLOW_BULK_PROCESS_KILL`.
+  out on ONE probed channel is not one that does not exist. The operator-deferral detector covers the
+  prose half. `MINSKY_ALLOW_BULK_PROCESS_KILL`.
 - **Duplicate-check record** (`require-duplicate-check-record`) — `tasks_create` whose spec carries
   no `Duplicate check:` line (named candidates + reconciliation, or the literal
   `Duplicate check: no candidates found.`). `MINSKY_SKIP_DUPLICATE_RECORD`.
