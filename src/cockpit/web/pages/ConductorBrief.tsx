@@ -59,7 +59,7 @@ export function NumberField({
       step={step}
       aria-invalid={draft !== null && !(draft !== "" && valid(Number(draft)))}
       className={cn(
-        "rounded border bg-card px-2 py-1 text-right font-mono text-sm focus-visible:ring-2 focus-visible:ring-ring",
+        "rounded border bg-card px-2 py-1 text-right font-mono text-sm focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-warn-amber",
         className
       )}
       value={draft ?? String(value)}
