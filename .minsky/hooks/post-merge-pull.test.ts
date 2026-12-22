@@ -30,6 +30,8 @@ const HOUR = 60 * 60 * 1000;
 /** The hook stops its own pull at the first, any other git command at the second. */
 const PULL_LIMIT_MS = 17_000;
 const HOOK_LIMIT_MS = 19_000;
+/** The longest recorded pull that met a lock. With no time per pull, many more would fit. */
+const LOCKED_PULL_MS = 1_400;
 
 interface ClockOptions {
   onPause?: (elapsedMs: number) => void;
@@ -53,17 +55,9 @@ function runOnFakeClock(
   };
   const sleep = (ms: number) => onPause((elapsedMs += ms));
   const deps = { now: () => NOW + elapsedMs, sleep, writeStdout: (s: string) => (stdout += s) };
-  let killed = false;
-  try {
-    runHook(timedExec, cwd, deps);
-  } catch (err) {
-    if (!(err instanceof Killed)) throw err;
-    killed = true;
-  }
-  return { stdout, visible: visibleMessage(stdout), elapsedMs, killed };
+  runHook(timedExec, cwd, deps);
+  return { stdout, visible: visibleMessage(stdout), elapsedMs };
 }
-
-class Killed extends Error {}
 
 /**
  * Claude Code shows a PostToolUse hook's message to the agent and the user only as JSON on
@@ -316,49 +310,80 @@ const UPSTREAM_FILES: Record<Upstream, [string, string]> = {
   conflicting: [EDITED, fileWith(UPSTREAM_CHANGE, "z")],
 };
 
-/** A remote plus a clone of it that is one update behind and has month-old stash entries. */
-function buildTemplate(upstream: Upstream): string {
-  const dir = join(root, `template-${upstream}`);
+let copies = 0;
+
+/** Copies a directory of repositories to a place of its own. */
+function copyOf(dir: string): string {
+  const copy = join(root, `copy-${copies++}`);
+  cpSync(dir, copy, { recursive: true });
+  return copy;
+}
+
+/** Commits every file of `dir/publisher` to the remote beside it. */
+function publishAll(dir: string, message: string) {
+  const toRemote = ["--git-dir=../remote.git", "--work-tree=."];
+  git(join(dir, "publisher"), ...toRemote, "add", "-A");
+  git(join(dir, "publisher"), ...toRemote, "commit", "-qm", message);
+}
+
+/** A remote plus a clone of it that has month-old stash entries. */
+function buildBase(): string {
+  const dir = join(root, "base");
   const [work, publisher] = [join(dir, "work"), join(dir, "publisher")];
-  mkdirSync(dir);
+  mkdirSync(publisher, { recursive: true });
   git(dir, "init", "-q", "--bare", "-b", "main", "remote.git");
-  git(dir, "init", "-q", "-b", "main", "work");
-  git(work, "remote", "add", "origin", "../remote.git");
-  writeFileSync(join(work, EDITED), fileWith("a", "z"));
-  writeFileSync(join(work, "other.txt"), "x\n");
-  writeFileSync(join(work, "notes.txt"), "x\n");
-  git(work, "add", "-A");
-  git(work, "commit", "-qm", "base");
-  git(work, "push", "-q", "origin", "main");
+  writeFileSync(join(publisher, EDITED), fileWith("a", "z"));
+  writeFileSync(join(publisher, "other.txt"), "x\n");
+  writeFileSync(join(publisher, "notes.txt"), "x\n");
+  publishAll(dir, "base");
+  git(dir, "clone", "-q", "remote.git", "work");
+  git(work, "remote", "set-url", "origin", "../remote.git"); // so that copies are independent
   for (const label of [AUTO_STASH, "someone's work", AUTO_STASH]) {
     stashNotes(work, label, NOW - 30 * 24 * HOUR);
   }
-  git(dir, "clone", "-q", "remote.git", "publisher");
+  return dir;
+}
+
+let base: string | undefined;
+
+/** The same, one update behind. */
+function buildTemplate(upstream: Upstream): string {
+  const dir = copyOf((base ??= buildBase()));
   const [file, content] = UPSTREAM_FILES[upstream];
-  writeFileSync(join(publisher, file), content);
-  writeFileSync(join(publisher, "added.txt"), "new upstream file\n");
-  git(publisher, "add", "-A");
-  git(publisher, "commit", "-qm", "update");
-  git(publisher, "push", "-q", "origin", "main");
+  writeFileSync(join(dir, "publisher", file), content);
+  writeFileSync(join(dir, "publisher", "added.txt"), "new upstream file\n");
+  publishAll(dir, "update");
   return dir;
 }
 
 const templates = new Map<Upstream, string>();
-let copies = 0;
+
+/** What a file of a repository says, without starting git to ask. */
+const readGitFile = (repository: string, name: string) =>
+  readFileSync(join(repository, name), "utf8").trim();
 
 /** A fresh checkout with an uncommitted edit in EDITED. */
 function checkoutWithEdit(upstream: Upstream) {
   const template = templates.get(upstream) ?? buildTemplate(upstream);
   templates.set(upstream, template);
-  const dir = join(root, `copy-${copies++}`);
-  cpSync(template, dir, { recursive: true });
+  const checkout = checkoutIn(copyOf(template));
+  writeFileSync(join(checkout.work, EDITED), EDITED_LOCALLY);
+  return checkout;
+}
+
+/** Gives tests access to the checkout in `dir`. */
+function checkoutIn(dir: string) {
   const work = join(dir, "work");
-  writeFileSync(join(work, EDITED), EDITED_LOCALLY);
   const text = () =>
     existsSync(join(work, EDITED)) ? readFileSync(join(work, EDITED), "utf8") : "";
   const remote = join(dir, "remote.git");
   const lockFile = (name: string) => join(work, ".git", name);
+  const head = () => {
+    const at = readGitFile(work, ".git/HEAD");
+    return at.startsWith("ref: ") ? readGitFile(work, `.git/${at.slice("ref: ".length)}`) : at;
+  };
   return {
+    dir,
     work,
     remote,
     lockFile,
@@ -366,32 +391,51 @@ function checkoutWithEdit(upstream: Upstream) {
     unlock: (...names: string[]) => names.forEach((name) => rmSync(lockFile(name))),
     /** Another update reaches the remote. */
     publish: (file: string, content: string) => {
-      const publisher = join(dir, "publisher");
-      writeFileSync(join(publisher, file), content);
-      git(publisher, "commit", "-qam", "another update");
-      git(publisher, "push", "-q", remote, "main");
+      writeFileSync(join(dir, "publisher", file), content);
+      publishAll(dir, "another update");
     },
-    head: () => git(work, "rev-parse", "HEAD"),
+    head,
     text,
     editInTree: () => text().includes(LOCAL_EDIT),
-    stashes: () => git(work, "stash", "list", "--format=%H").split("\n"),
+    /** The commits of the entries, newest first. */
+    stashes: () => {
+      const log = readGitFile(work, ".git/logs/refs/stash").split("\n");
+      return log.map((line) => line.split(" ")[1] ?? "").reverse();
+    },
     status: () => git(work, "status", "--porcelain"),
-    upToDate: () => git(work, "rev-parse", "HEAD") === git(remote, "rev-parse", "main"),
+    upToDate: () => head() === readGitFile(remote, "refs/heads/main"),
   };
 }
 type Checkout = ReturnType<typeof checkoutWithEdit>;
 
+/** A command of a run, and what came of it. */
+interface Issued {
+  cmd: string[];
+  result: ExecResult;
+  /** It left the edit out of the tree. */
+  hidEdit: boolean;
+}
+
 interface RunOptions extends ClockOptions {
+  /** The run's first commands, if the checkout already is as they left it. They do not run. */
+  earlier?: Issued[];
   before?: (cmd: string[]) => void;
   /** May return an answer to give the hook in place of git's. */
   after?: (cmd: string[], result: ExecResult) => ExecResult | void;
 }
 
 function run(checkout: Checkout, options: RunOptions = {}) {
+  const earlier = [...(options.earlier ?? [])];
   /** Commands that left the edit out of the tree. */
   const hidBy: string[] = [];
   const exec = (cmd: string[], opts?: { cwd?: string }): ExecResult => {
     options.before?.(cmd);
+    const issued = earlier.shift();
+    if (issued) {
+      expect(cmd).toEqual(issued.cmd);
+      if (issued.hidEdit) hidBy.push(cmd.join(" "));
+      return issued.result;
+    }
     const result = tryGit(opts?.cwd ?? checkout.work, cmd.slice(1));
     if (!checkout.editInTree()) hidBy.push(cmd.join(" "));
     return options.after?.(cmd, result) ?? result;
@@ -399,7 +443,7 @@ function run(checkout: Checkout, options: RunOptions = {}) {
   return { ...runOnFakeClock(exec, checkout.work, options), hidBy };
 }
 
-const QUIET_SUCCESS = { stdout: "", visible: "", elapsedMs: 0, killed: false, hidBy: [] };
+const QUIET_SUCCESS = { stdout: "", visible: "", elapsedMs: 0, hidBy: [] };
 /** Waited for a lock that was held for two seconds, and otherwise the same. */
 const LATE_SUCCESS = { ...QUIET_SUCCESS, elapsedMs: expect.any(Number) };
 
@@ -425,6 +469,7 @@ const PULL = COMMANDS.indexOf("pull");
 const INDEX_LOCK = "index.lock";
 const HEAD_LOCK = "HEAD.lock";
 const STEPS = COMMANDS.map((name, step) => [step, name] as const);
+const REFRESH = COMMANDS.indexOf("update-index");
 const FILE_MOVE = COMMANDS.lastIndexOf("read-tree");
 
 /** Calls `action` once, before the run's command number `step`. */
@@ -445,14 +490,6 @@ function commitMeanwhile({ work }: Checkout): string {
 const UNSTAGED = `M ${EDITED}`;
 const STAGED = `M  ${EDITED}`;
 
-/** The update and the edit are both in place, and the hook added no stash entry. */
-function expectUpdatedWithEdit(checkout: Checkout, stashesBefore: string[], status = UNSTAGED) {
-  expect(checkout.upToDate()).toBe(true);
-  expect(checkout.text()).toBe(EDITED_AND_UPDATED);
-  expect(checkout.status()).toBe(status);
-  expect(checkout.stashes()).toEqual(stashesBefore);
-}
-
 /** Everything a run that could not update must leave as it was. */
 const snapshot = (checkout: Checkout) => ({
   head: checkout.head(),
@@ -460,6 +497,79 @@ const snapshot = (checkout: Checkout) => ({
   other: readFileSync(join(checkout.work, "other.txt"), "utf8"),
   status: checkout.status(),
   stashes: checkout.stashes(),
+});
+
+const progress = (checkout: Checkout) => ({
+  upToDate: checkout.upToDate(),
+  text: checkout.text(),
+  status: checkout.status(),
+  stashes: checkout.stashes(),
+});
+
+/** The update and the edit are both in place, and the hook added no stash entry. */
+const updatedWithEdit = (stashesBefore: string[], status = UNSTAGED) => ({
+  upToDate: true,
+  text: EDITED_AND_UPDATED,
+  status,
+  stashes: stashesBefore,
+});
+
+/**
+ * One run of an update that overlaps the edit, and a copy of the checkout from before each of its
+ * commands. A test about command number N starts from that copy, which is also what the hook leaves
+ * behind if it is killed there. So no test has to run the earlier commands again.
+ */
+function recordUpdate() {
+  const checkout = checkoutWithEdit("overlapping");
+  const untouched = snapshot(checkout);
+  const states: string[] = [];
+  const issued: Issued[] = [];
+  const result = run(checkout, {
+    before: () => states.push(copyOf(checkout.dir)),
+    after: (cmd, answer) =>
+      void issued.push({ cmd, result: answer, hidEdit: !checkout.editInTree() }),
+  });
+  return { checkout, untouched, states, issued, result };
+}
+
+let recorded: ReturnType<typeof recordUpdate> | undefined;
+const recordedUpdate = () => (recorded ??= recordUpdate());
+
+/** The recorded update when it is about to issue command number `step`. */
+function updateAt(step: number) {
+  const { untouched, states, issued } = recordedUpdate();
+  const state = states[step];
+  if (!state) throw new Error(`the update issued only ${states.length} commands`);
+  const checkout = checkoutIn(copyOf(state));
+  // Git tells an unchanged file by the times it noted at the refresh, and the copies have new ones.
+  if (step > REFRESH) tryGit(checkout.work, ["update-index", "-q", "--refresh"]);
+  return { checkout, earlier: issued.slice(0, step), untouched };
+}
+
+/** A second run of the hook that starts at that point. */
+function startNextRun(step: number) {
+  const update = updateAt(step);
+  const result = run(update.checkout);
+  return { ...update, result, after: progress(update.checkout) };
+}
+
+const nextRuns = new Map<number, ReturnType<typeof startNextRun>>();
+
+/** The same run serves both cases: it cannot tell if the first one was killed or is still going. */
+function nextRunAt(step: number) {
+  const next = nextRuns.get(step) ?? startNextRun(step);
+  nextRuns.set(step, next);
+  return next;
+}
+
+describe("the repositories of these tests", () => {
+  it("are read from their files as git reads them", () => {
+    const { work, remote, head, stashes } = checkoutWithEdit("unrelated");
+
+    expect(head()).toBe(git(work, "rev-parse", "HEAD"));
+    expect(readGitFile(remote, "refs/heads/main")).toBe(git(remote, "rev-parse", "main"));
+    expect(stashes()).toEqual(git(work, "stash", "list", "--format=%H").split("\n"));
+  });
 });
 
 describe("runHook — local edits, update touches other files", () => {
@@ -504,16 +614,12 @@ describe("runHook — local edits, update touches other files", () => {
 
 describe("runHook — local edits, update touches the same file", () => {
   it("ends with both the update and the edit, which never left the tree", () => {
-    const checkout = checkoutWithEdit("overlapping");
-    const stashes = checkout.stashes();
-    const issued: string[] = [];
-
-    const result = run(checkout, { before: (cmd) => issued.push(cmd[1] ?? "") });
+    const { checkout, untouched, issued, result } = recordedUpdate();
 
     expect(result).toEqual(QUIET_SUCCESS);
-    expectUpdatedWithEdit(checkout, stashes);
+    expect(progress(checkout)).toEqual(updatedWithEdit(untouched.stashes));
     // The step-by-step tests below rely on this list being complete.
-    expect(issued).toEqual(COMMANDS);
+    expect(issued.map(({ cmd }) => cmd[1])).toEqual(COMMANDS);
   });
 
   it("leaves a conflicting edit exactly as it was and says which file", () => {
@@ -531,11 +637,11 @@ describe("runHook — local edits, update touches the same file", () => {
   });
 
   it("does not overwrite a file that changes while the hook runs", () => {
-    const checkout = checkoutWithEdit("overlapping");
+    const { checkout, earlier } = updateAt(FILE_MOVE);
     const newer = fileWith(`${LOCAL_EDIT}, newer`, "z");
-    const edit = () => writeFileSync(join(checkout.work, EDITED), newer);
+    writeFileSync(join(checkout.work, EDITED), newer);
 
-    const result = run(checkout, { before: atStep(FILE_MOVE, edit) });
+    const result = run(checkout, { earlier });
 
     expect(checkout.text()).toBe(newer);
     expect(checkout.status()).toBe(UNSTAGED);
@@ -545,11 +651,11 @@ describe("runHook — local edits, update touches the same file", () => {
   });
 
   it("finishes when an unrelated file changes while the hook runs", () => {
-    const checkout = checkoutWithEdit("overlapping");
+    const { checkout, earlier } = updateAt(REFRESH);
     const notes = join(checkout.work, "notes.txt");
-    const edit = () => writeFileSync(notes, "theirs\n");
+    writeFileSync(notes, "theirs\n");
 
-    const result = run(checkout, { before: atStep(COMMANDS.indexOf("update-index"), edit) });
+    const result = run(checkout, { earlier });
 
     expect(result).toEqual(QUIET_SUCCESS);
     expect(checkout.upToDate()).toBe(true);
@@ -558,11 +664,10 @@ describe("runHook — local edits, update touches the same file", () => {
   });
 
   it("puts the files back when the branch moves while the hook runs", () => {
-    const checkout = checkoutWithEdit("overlapping");
-    let theirs = "";
-    const moveBranch = () => (theirs = commitMeanwhile(checkout));
+    const { checkout, earlier } = updateAt(FILE_MOVE + 1);
+    const theirs = commitMeanwhile(checkout);
 
-    const result = run(checkout, { before: atStep(FILE_MOVE + 1, moveBranch) });
+    const result = run(checkout, { earlier });
 
     expect(result.elapsedMs).toBe(0);
     expect(checkout.head()).toBe(theirs);
@@ -603,47 +708,38 @@ describe("runHook — local edits, update touches the same file", () => {
 
 describe("runHook — interrupted or overlapped while moving an edit", () => {
   it.each(STEPS)("killed before command %i (%s): the next run finishes", (step, name) => {
-    const checkout = checkoutWithEdit("overlapping");
-    const stashes = checkout.stashes();
-    const kill = () => {
-      throw new Killed();
-    };
+    const { earlier, result, after, untouched } = nextRunAt(step);
 
-    const first = run(checkout, { before: atStep(step, kill) });
-    expect(first.killed).toBe(true);
-    expect(first.hidBy).toEqual([]);
-    expect(checkout.editInTree()).toBe(true);
-
-    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    expect(earlier.filter(({ hidEdit }) => hidEdit)).toEqual([]);
+    expect(result).toEqual(QUIET_SUCCESS);
     // By the reset only unstaging is left to do, and an up-to-date checkout gets no second pass.
-    expectUpdatedWithEdit(checkout, stashes, name === "reset" ? STAGED : UNSTAGED);
+    const status = name === "reset" ? STAGED : UNSTAGED;
+    expect(after).toEqual(updatedWithEdit(untouched.stashes, status));
   });
 
   it.each(STEPS)("second run before command %i (%s): the edit is there once", (step) => {
-    const checkout = checkoutWithEdit("overlapping");
-    const stashes = checkout.stashes();
-    const runs: ReturnType<typeof run>[] = [];
+    const { checkout, earlier, untouched, result } = nextRunAt(step);
 
-    runs.push(run(checkout, { before: atStep(step, () => runs.push(run(checkout))) }));
+    expect(result).toEqual(QUIET_SUCCESS);
+    expect(run(checkout, { earlier })).toEqual(QUIET_SUCCESS);
 
-    expect(runs).toEqual([QUIET_SUCCESS, QUIET_SUCCESS]);
-    expectUpdatedWithEdit(checkout, stashes);
+    expect(progress(checkout)).toEqual(updatedWithEdit(untouched.stashes));
   });
 
   it.each(STEPS.filter(([, name]) => ["stash", "read-tree", "reset"].includes(name)))(
     "index lock taken before command %i (%s): the edit stays and a later run finishes",
     (step) => {
-      const checkout = checkoutWithEdit("overlapping");
-      const stashes = checkout.stashes();
+      const { checkout, earlier, untouched } = updateAt(step);
 
-      const first = run(checkout, { before: atStep(step, () => checkout.lock(INDEX_LOCK)) });
+      checkout.lock(INDEX_LOCK);
+      const first = run(checkout, { earlier });
       checkout.unlock(INDEX_LOCK);
 
       expect(first.hidBy).toEqual([]);
       expect(run(checkout).visible).toBe("");
       expect(checkout.upToDate()).toBe(true);
       expect(checkout.text()).toBe(EDITED_AND_UPDATED);
-      expect(checkout.stashes()).toEqual(stashes);
+      expect(checkout.stashes()).toEqual(untouched.stashes);
     }
   );
 });
@@ -688,15 +784,14 @@ describe("runHook — lock held for two seconds", () => {
   it.each(STEPS.filter(([step, name]) => step >= PULL && !LOCKLESS.includes(name)))(
     "before command %i (%s) of an overlapping update: waits and finishes it",
     (step) => {
-      const checkout = checkoutWithEdit("overlapping");
-      const stashes = checkout.stashes();
+      const { checkout, earlier, untouched } = updateAt(step);
       const locks = [INDEX_LOCK, HEAD_LOCK, "ORIG_HEAD.lock"];
 
-      const result = run(checkout, heldForTwoSeconds(checkout, step, ...locks));
+      const result = run(checkout, { earlier, ...heldForTwoSeconds(checkout, step, ...locks) });
 
       expect(result).toEqual(LATE_SUCCESS);
       expect(result.elapsedMs).toBeGreaterThanOrEqual(2000);
-      expectUpdatedWithEdit(checkout, stashes);
+      expect(progress(checkout)).toEqual(updatedWithEdit(untouched.stashes));
     }
   );
 });
@@ -708,7 +803,10 @@ describe("runHook — lock held past the limit", () => {
       const checkout = checkoutWithEdit("unrelated");
       const untouched = snapshot(checkout);
 
-      const result = run(checkout, { before: atStep(PULL, () => checkout.lock(name)) });
+      const result = run(checkout, {
+        commandMs: LOCKED_PULL_MS,
+        before: atStep(PULL, () => checkout.lock(name)),
+      });
       checkout.unlock(name);
 
       expectReportedLock(result.visible, checkout.work, name);
@@ -724,10 +822,10 @@ describe("runHook — lock held past the limit", () => {
     [COMMANDS.indexOf("stash", PULL), INDEX_LOCK],
     [COMMANDS.indexOf("update-ref"), HEAD_LOCK],
   ])("before command %i of an overlapping update (%s): changes nothing", (step, name) => {
-    const checkout = checkoutWithEdit("overlapping");
-    const untouched = snapshot(checkout);
+    const { checkout, earlier, untouched } = updateAt(step);
 
-    const result = run(checkout, { before: atStep(step, () => checkout.lock(name)) });
+    checkout.lock(name);
+    const result = run(checkout, { earlier });
     checkout.unlock(name);
 
     expectReportedLock(result.visible, checkout.work, name);
@@ -766,22 +864,21 @@ describe("runHook — lock held past the limit", () => {
   });
 
   it("two locks during an overlapping update: says that the files are ahead", () => {
-    const checkout = checkoutWithEdit("overlapping");
-    const { head, stashes } = snapshot(checkout);
+    const { checkout, earlier, untouched } = updateAt(COMMANDS.indexOf("update-ref"));
     const locks = [HEAD_LOCK, INDEX_LOCK];
-    const step = COMMANDS.indexOf("update-ref");
 
-    const result = run(checkout, { before: atStep(step, () => checkout.lock(...locks)) });
+    checkout.lock(...locks);
+    const result = run(checkout, { earlier });
     checkout.unlock(...locks);
 
     const { work } = checkout;
     expectReportedLock(result.visible, work, HEAD_LOCK, hookCommand(work));
     expectReportedAhead(result.visible);
-    expect(checkout.head()).toBe(head);
+    expect(checkout.head()).toBe(untouched.head);
     expect(checkout.text()).toBe(EDITED_AND_UPDATED);
 
     expect(run(checkout)).toEqual(QUIET_SUCCESS);
-    expectUpdatedWithEdit(checkout, stashes);
+    expect(progress(checkout)).toEqual(updatedWithEdit(untouched.stashes));
   });
 
   it("pull stopped between moving the files and the branch: does not call them unchanged", () => {
@@ -803,12 +900,12 @@ describe("runHook — lock held past the limit", () => {
   });
 
   it("still reports in time when git is slow and the lock goes late", () => {
-    const checkout = checkoutWithEdit("overlapping");
-    const step = COMMANDS.indexOf("stash", PULL);
+    const { checkout, earlier } = updateAt(COMMANDS.indexOf("stash", PULL));
 
+    checkout.lock(INDEX_LOCK);
     const result = run(checkout, {
+      earlier,
       commandMs: 1500,
-      before: atStep(step, () => checkout.lock(INDEX_LOCK)),
       onPause: (elapsedMs) => {
         if (elapsedMs > 11_000 && existsSync(checkout.lockFile(INDEX_LOCK))) {
           checkout.unlock(INDEX_LOCK);

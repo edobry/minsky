@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import type { ComponentProps, ReactElement } from "react";
 import { ConductorPage as Page } from "./ConductorPage";
 import type { ClaudeFetch } from "../lib/conductor-claude";
+import { passTime, startFakeClock, stopFakeClock } from "../test-utils/fake-clock";
 
 // Isolate the local Codex integration unless a test provides its own source.
 function ConductorPage(props: ComponentProps<typeof Page>) {
@@ -15,8 +16,11 @@ function renderPage(page: ReactElement) {
   return render(<QueryClientProvider client={client}>{page}</QueryClientProvider>);
 }
 
+beforeEach(startFakeClock);
+
 afterEach(() => {
   cleanup();
+  stopFakeClock();
   focusManager.setFocused(undefined);
 });
 
@@ -410,7 +414,7 @@ test("a late automatic response never replaces a Claude reading the user importe
   });
   await screen.findByText(/Claude: last observed/);
   release({ status: "ok", text: claudeText(CLAUDE_NOW + 1000) });
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await passTime(20);
   const stamps = screen.getAllByText(/Claude: last observed/);
   expect(stamps).toHaveLength(1);
   expect(stamps[0]?.textContent).toContain(
@@ -438,7 +442,7 @@ test("never commits the example between a successful load and showing the readin
   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
   renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => CLAUDE_NOW} />);
   await screen.findByText(/Fable accounts for about 5 of the 40/);
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await passTime(20);
   observer.disconnect();
   expect(sawExample).toBe(false);
   expect(document.body.textContent).not.toContain("Only imported readings");
@@ -498,7 +502,6 @@ test("clearing a manual Claude import brings back the automatic reading, not the
 const AGED_SECONDS = 141;
 const REFRESH_MS = 20;
 const FRESH_COMPARISON = /Fable accounts for about 5 of the 40/;
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function sequence(responses: ClaudeFetch[]) {
   const calls = { count: 0 };
@@ -533,7 +536,7 @@ test("picks up a newer response while open, and never treats an old one as fresh
   const { calls, load } = sequence([ok(aged), ok(aged), ok(CLAUDE_NOW)]);
   renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
   await screen.findByText(/Claude: last observed/);
-  await wait(REFRESH_MS * 2.5);
+  await passTime(REFRESH_MS * 2.5);
   expect(calls.count).toBeGreaterThanOrEqual(2);
   expect(await screen.findByText(FRESH_COMPARISON)).toBeDefined();
 });
@@ -543,7 +546,7 @@ test("re-reading the same old response never makes it look newer", async () => {
   const { calls, load } = sequence([ok(aged)]);
   renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
   await screen.findByText(/Claude: last observed/);
-  await wait(REFRESH_MS * 5);
+  await passTime(REFRESH_MS * 5);
   expect(calls.count).toBeGreaterThanOrEqual(3);
   expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
   expect(screen.getByRole("status").textContent).toContain("2 min ago");
@@ -597,14 +600,14 @@ test("a new response with unchanged observations does not reset planner edits", 
   await screen.findByText(FRESH_COMPARISON);
   const input = screen.getByLabelText(/Fable weekly per run/) as HTMLInputElement;
   fireEvent.change(input, { target: { value: "3" } });
-  await wait(REFRESH_MS * 3);
+  await passTime(REFRESH_MS * 3);
   expect((screen.getByLabelText(/Fable weekly per run/) as HTMLInputElement).value).toBe("3");
 });
 
 test("manual imports are never polled and stay put when automatic reads are disabled", async () => {
   const { calls, load } = sequence([ok(CLAUDE_NOW)]);
   renderPage(<ConductorPage loadClaude={null} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
-  await wait(REFRESH_MS * 3);
+  await passTime(REFRESH_MS * 3);
   expect(calls.count).toBe(0);
   expect(load).toBeDefined();
 });
@@ -675,12 +678,12 @@ test("a hidden page stops re-reading and returning to it reads again", async () 
   renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
   await screen.findByText(/Claude: last observed/);
   focusManager.setFocused(false);
-  await wait(REFRESH_MS);
+  await passTime(REFRESH_MS);
   const hiddenAt = calls.count;
-  await wait(REFRESH_MS * 5);
+  await passTime(REFRESH_MS * 5);
   expect(calls.count).toBe(hiddenAt);
   focusManager.setFocused(true);
-  await wait(REFRESH_MS);
+  await passTime(REFRESH_MS);
   expect(calls.count).toBeGreaterThan(hiddenAt);
 });
 
@@ -691,11 +694,11 @@ test("unmounting cancels a read that is still in flight", async () => {
     return new Promise<ClaudeFetch>(() => {});
   };
   const view = renderPage(<ConductorPage loadClaude={never} now={() => CLAUDE_NOW} />);
-  await wait(10);
+  await passTime(10);
   expect(seen.signal).toBeDefined();
   expect(seen.signal?.aborted).toBe(false);
   view.unmount();
-  await wait(10);
+  await passTime(10);
   expect(seen.signal?.aborted).toBe(true);
 });
 
@@ -805,7 +808,7 @@ test("a fresh-to-stale transition of the same observation keeps the same planner
   await screen.findByText(FRESH_COMPARISON);
   fireEvent.change(screen.getByLabelText(/Fable weekly per run/), { target: { value: "3" } });
   time = late + 10;
-  await wait(REFRESH_MS * 4);
+  await passTime(REFRESH_MS * 4);
   expect(screen.queryByText(/Incomplete/)).toBeNull();
   expect(screen.getByRole("status").textContent).toMatch(BASIS);
   expect((screen.getByLabelText(/Fable weekly per run/) as HTMLInputElement).value).toBe("3");
@@ -930,7 +933,7 @@ test("a manual Codex reading overrides automatic updates until cleared", async (
     target: { files: [new Blob([manual.text])] },
   });
   await findBalance("65% left");
-  await wait(REFRESH_MS * 3);
+  await passTime(REFRESH_MS * 3);
   expect(screen.queryByText("83% left")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Clear imported readings" }));
   expect(await findBalance("83% left")).toBeDefined();
