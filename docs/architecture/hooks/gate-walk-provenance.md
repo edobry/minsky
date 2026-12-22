@@ -113,9 +113,9 @@ dispatcher to enforce it):
 
 The task id comes from `resolveMergeGateTaskId` — the shared resolver the other merge gates already
 use, which goes by what the call names (`task`, the workspace in `sessionId`) and by the `cwd`
-branch's `task/mt-N` only when it names nothing. Its `tool_input` channel passes caller text through verbatim, so the guard normalizes
-`mtNNNN` to `mt#NNNN` before querying: an unqualified id would match no row and read as `ungated`,
-which is the false-positive direction.
+branch's `task/mt-N` only when it names nothing. It returns `mt#NNNN` for every spelling. The guard
+normalizes once more before querying: an id in another form would match no row and read as
+`ungated`, which is the false-positive direction.
 
 **The horizon is READ, never carried.** A hardcoded date fails in the silent direction — it keeps
 parsing, keeps comparing, and quietly reclassifies tasks as the stream's real history moves.

@@ -203,18 +203,34 @@ describe("resolvePrRefByBranch", () => {
       makeExecFn([{ match: "pr list", exitCode: 0, stdout: PR_META_JSON }])
     );
     const ref = resolvePrRefByBranch(REPO, "task/mt-2617", { cwd: CWD, exec });
-    expect(ref).toEqual({ pr: "1234", headSha: "abc1234def", baseBranch: "main" });
+    expect(ref).toEqual({
+      status: "found",
+      pr: "1234",
+      headSha: "abc1234def",
+      baseBranch: "main",
+    });
     expect(count()).toBe(1);
   });
 
-  it("returns null (not an error object) when no PR is found — matches silent-exit contract", () => {
-    const exec = makeExecFn([{ match: "pr list", exitCode: 0, stdout: "null" }]);
-    expect(resolvePrRefByBranch(REPO, "task/mt-2617", { cwd: CWD, exec })).toBeNull();
-  });
+  it("tells an answer without a pull request apart from no answer", () => {
+    // The object is what gh 2.108.0 prints for a branch without an open pull request.
+    const none = { baseBranch: null, body: "", headSha: null, number: null, title: null };
+    const lookup = (result: ReturnType<ExecFn>) =>
+      resolvePrRefByBranch(REPO, "task/mt-2617", { cwd: CWD, exec: () => result });
+    for (const stdout of [JSON.stringify(none), "null"])
+      expect(lookup({ exitCode: 0, stdout, stderr: "" })).toEqual({ status: "none" });
 
-  it("returns null on transport failure too — matches pre-mt#2617 `if (!pr) exit(0)`", () => {
-    const exec = makeExecFn([{ match: "pr list", exitCode: 1, stdout: "" }]);
-    expect(resolvePrRefByBranch(REPO, "task/mt-2617", { cwd: CWD, exec })).toBeNull();
+    expect(lookup({ exitCode: 1, stdout: "", stderr: `${GH_503_STDERR}\nmore` })).toEqual({
+      status: "failed",
+      error: GH_503_STDERR,
+    });
+    for (const result of [
+      { exitCode: 0, stdout: "", stderr: "" },
+      { exitCode: 0, stdout: "<html>", stderr: "" },
+      { exitCode: 0, stdout: JSON.stringify({ number: 1 }), stderr: "" },
+      { exitCode: 0, stdout: JSON.stringify(none), stderr: "", timedOut: true },
+    ])
+      expect(lookup(result).status).toBe("failed");
   });
 });
 

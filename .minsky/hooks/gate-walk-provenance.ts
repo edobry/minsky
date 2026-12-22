@@ -315,10 +315,9 @@ export function bypassMergePrNumber(command: string): number | null {
 /**
  * Normalize a task id to the `mt#N` form `system_events.related_task_id` stores.
  *
- * `resolveMergeGateTaskId` already returns `mt#N` from its branch channel, but
- * its `tool_input.task` channel passes caller text through verbatim — and a
- * `mt1880` there would match no row and read as `ungated`, which is the
- * false-positive direction. Anything that is not recognisably a task id is
+ * `resolveMergeGateTaskId` already returns `mt#N` for every spelling it knows.
+ * This keeps the query right on its own: an id in another form would match no
+ * row and read as `ungated`, which is the false-positive direction. Anything that is not recognisably a task id is
  * returned unchanged and simply matches nothing.
  */
 export function normalizeTaskId(taskId: string): string {

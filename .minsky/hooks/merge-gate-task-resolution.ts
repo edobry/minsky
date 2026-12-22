@@ -234,12 +234,13 @@ export function resolveMergeGateTaskId(input: ToolHookInput): TaskIdResolution {
 
 /** {@link resolveMergeGateTaskId} without regard to `repo`. */
 function resolveTarget(input: ToolHookInput): TaskIdResolution {
-  const task = readSelector(input, "task");
+  const namedTask = readSelector(input, "task");
+  const task = namedTask && canonicalTaskId(namedTask);
   const sessionId = readSelector(input, "sessionId");
 
   if (sessionId) {
     const workspace = readWorkspace(sessionId);
-    if (task && canonicalTaskId(task) !== workspace.taskId) {
+    if (task && task !== workspace.taskId) {
       const workspaceTask = workspace.taskId;
       const conflict = { kind: "workspace", task, sessionId, workspaceTask } as const;
       const reason = workspace.taskId === null ? workspace.reason : undefined;

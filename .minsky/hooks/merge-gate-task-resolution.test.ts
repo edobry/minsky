@@ -216,6 +216,16 @@ describe("resolveMergeGateTaskId", () => {
     expect(result.taskId).toBe("mt#0000");
   });
 
+  test("reads a task in every spelling as the same task and branch", () => {
+    for (const task of ["mt#2", "2", "#2", "MT#2", "mt-2", "mt2"]) {
+      expect(resolveMergeGateTaskId(hookInput({ task }, shellRepo))).toMatchObject({
+        taskId: "mt#2",
+        source: "tool_input",
+        headBranch: "task/mt-2",
+      });
+    }
+  });
+
   test("falls back to the task/mt-<id> branch when the call names nothing", () => {
     const result = resolveMergeGateTaskId(hookInput({}, taskBranchRepo));
     expect(result).toMatchObject({
@@ -759,6 +769,14 @@ describe("what the call names decides which pull request is judged", () => {
     expect(entries[0]).toMatchObject({ decision: "deny", taskResolutionSource: "tool_input" });
   });
 
+  test.each(ALL_GATES)("%s: by task in another spelling", (gate) => {
+    for (const task of ["2", "MT#2", "mt-2"]) {
+      const { entries, heads } = runGate(gate, hookInput({ task }, shellRepo));
+      expect(heads).toEqual([NAMED_BRANCH]);
+      expect(entries[0]).toMatchObject({ decision: "deny" });
+    }
+  });
+
   test.each(ALL_GATES)("%s: by both, on a Codex branch", (gate) => {
     const input = hookInput({ ...byWorkspace, task: CODEX_TASK_ID }, shellRepo);
     const { entries, heads } = runGate(gate, input, CODEX_BRANCH);
@@ -951,4 +969,81 @@ describe(`${GROWTH_GATE}: measures the rules of the named pull request`, () => {
     expect(text).toContain("Could not read per-rule ceiling state");
     expect(text).toContain("grows CLAUDE.md");
   });
+});
+
+// ---------------------------------------------------------------------------
+// Subprocess — no pull request to check
+// ---------------------------------------------------------------------------
+
+describe(`${REVIEW_GATE}: refuses when it has no pull request to check`, () => {
+  const byWorkspace = CAPTURED.sessionIdInvoked.toolInput;
+  const CLEAN_CODEX_BRANCH = "codex/mt-8-clean";
+  const CLEAN_CODEX_TASK = "mt#8";
+
+  function review(toolInput: Record<string, unknown>, cwd: string, branch?: string) {
+    const { stdout, entries } = runGate(REVIEW_GATE, hookInput(toolInput, cwd), branch);
+    const answer = (stdout ? JSON.parse(stdout) : {}) as {
+      hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+    };
+    return { entry: entries[0], ...answer.hookSpecificOutput };
+  }
+
+  test("GitHub says there is none: a verdict", () => {
+    const { entry, permissionDecision, permissionDecisionReason } = review(
+      byWorkspace,
+      shellRepo,
+      "task/mt-9"
+    );
+    expect(permissionDecision).toBe("deny");
+    expect(entry).toMatchObject({ decision: "deny", guardOutcome: "decided" });
+    for (const part of ["task/mt-9", "example/fixture", "gh auth status"])
+      expect(permissionDecisionReason).toContain(part);
+    // The workspace is named already, so there is no better selector to point to.
+    expect(permissionDecisionReason).not.toContain("Codex");
+  });
+
+  test("GitHub could not be asked: a failure, with what gh said", () => {
+    const { entry, permissionDecision, permissionDecisionReason } = review(
+      { task: "mt#503" },
+      shellRepo
+    );
+    expect(permissionDecision).toBe("deny");
+    expect(entry).toMatchObject({ decision: "deny", guardOutcome: "crashed" });
+    for (const part of ["task/mt-503", "example/fixture", "HTTP 503", "gh auth status"])
+      expect(permissionDecisionReason).toContain(part);
+  });
+
+  test("only a task whose pull request is on a Codex branch: points to sessionId", () => {
+    const { entry, permissionDecisionReason } = review({ task: CLEAN_CODEX_TASK }, shellRepo);
+    expect(entry).toMatchObject({ decision: "deny", guardOutcome: "decided" });
+    expect(permissionDecisionReason).toContain("task/mt-8");
+    expect(permissionDecisionReason).toContain("Codex");
+    expect(permissionDecisionReason).toContain("`sessionId`");
+  });
+
+  test("the same with the sessionId of its workspace: passes", () => {
+    for (const toolInput of [byWorkspace, { ...byWorkspace, task: CLEAN_CODEX_TASK }]) {
+      expect(review(toolInput, shellRepo, CLEAN_CODEX_BRANCH).entry).toMatchObject({
+        decision: "allow",
+        guardOutcome: "decided",
+      });
+    }
+  });
+
+  test("the repository cannot be read: a failure, and names the folder", () => {
+    const { entry, permissionDecisionReason } = review({ task: "mt#2" }, mainBranchRepo);
+    expect(entry).toMatchObject({ decision: "deny", guardOutcome: "crashed" });
+    for (const part of [mainBranchRepo, "origin", "`sessionId`"])
+      expect(permissionDecisionReason).toContain(part);
+  });
+
+  test.each([EVIDENCE_GATE, "require-deploy-verification-before-merge", GROWTH_GATE, OOB_GATE])(
+    "%s: does not refuse as well",
+    (gate) => {
+      for (const task of ["mt#9", "mt#503"]) {
+        const { entries } = runGate(gate, hookInput({ task }, shellRepo));
+        expect(entries[0]?.decision).not.toBe("deny");
+      }
+    }
+  );
 });

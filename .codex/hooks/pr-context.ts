@@ -422,19 +422,36 @@ function parsePrMeta(raw: string): PrMeta | null {
   }
 }
 
+/** What looking for the open pull request of a branch came to. */
+export type PrLookup =
+  | { status: "found"; meta: PrMeta }
+  /** GitHub answered, and the branch has no open pull request. */
+  | { status: "none" }
+  /** No usable answer: gh failed, timed out, or printed something else. */
+  | { status: "failed"; error: string };
+
+/** The first line of what a failed command printed, short enough for a message. */
+function firstLine(text: string): string {
+  return text.trim().split("\n")[0]?.slice(0, 200) || "(no error text)";
+}
+
+/** True for gh's answer to an empty list: `null`, or the jq object with every field null. */
+function isEmptyPrAnswer(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(raw) as { number?: unknown } | null;
+    return parsed === null || parsed.number === null;
+  } catch {
+    // intentional-swallow: not JSON is not an empty answer; the caller reports it as failed.
+    return false;
+  }
+}
+
 /**
- * Resolve PR metadata by head branch name — ONE `gh` call
+ * Look up the open pull request of a head branch — ONE `gh` call
  * (`gh pr list --head`) returning number/title/body/headSha/baseBranch
- * together. Returns null when no PR matches the branch (legitimate) OR the
- * call/parse fails (transport error) — matches the pre-mt#2617 behavior of
- * both execution-evidence's fallback (which never distinguished the two) and
- * review-gate's single lookup (which silently exits either way).
+ * together, and telling "there is none" apart from "could not ask".
  */
-export function fetchPrMetaByBranch(
-  repo: string,
-  branch: string,
-  opts: FetchOpts = {}
-): PrMeta | null {
+export function lookupPrByBranch(repo: string, branch: string, opts: FetchOpts = {}): PrLookup {
   const { cwd, exec = execWithPath, timeout = DEFAULT_GH_TIMEOUT_MS } = opts;
   const result = exec(
     [
@@ -452,8 +469,25 @@ export function fetchPrMetaByBranch(
     ],
     { cwd, timeout }
   );
-  if (result.exitCode !== 0) return null;
-  return parsePrMeta(result.stdout);
+  if (result.timedOut) return { status: "failed", error: "gh pr list timed out" };
+  if (result.exitCode !== 0) return { status: "failed", error: firstLine(result.stderr) };
+  const meta = parsePrMeta(result.stdout);
+  if (meta) return { status: "found", meta };
+  if (isEmptyPrAnswer(result.stdout)) return { status: "none" };
+  return { status: "failed", error: "gh pr list gave an answer that could not be read" };
+}
+
+/**
+ * {@link lookupPrByBranch} for callers that treat "none" and "could not ask"
+ * alike: null for both.
+ */
+export function fetchPrMetaByBranch(
+  repo: string,
+  branch: string,
+  opts: FetchOpts = {}
+): PrMeta | null {
+  const lookup = lookupPrByBranch(repo, branch, opts);
+  return lookup.status === "found" ? lookup.meta : null;
 }
 
 /**
@@ -510,21 +544,22 @@ export function resolvePrMetaForTask(
 }
 
 /**
- * Resolve `{pr, headSha, baseBranch}` (as STRINGS — matching the
- * pre-mt#2617 `require-review-before-merge.ts` contract, whose
- * parse/evaluate functions take `prNumber: string`) by head branch name.
- * ONE `gh` call. Returns null on ANY failure (no PR for branch, transport
- * error) without distinguishing the two — matches review-gate's pre-mt#2617
- * behavior of silently exiting either way (`if (!pr) process.exit(0)`).
+ * Resolve `{pr, headSha, baseBranch}` (as STRINGS — `require-review-before-merge.ts`
+ * has parse/evaluate functions that take `prNumber: string`) by head branch
+ * name. ONE `gh` call. That gate refuses both when there is no pull request
+ * and when GitHub could not be asked, and records the two differently.
  */
 export function resolvePrRefByBranch(
   repo: string,
   branch: string,
   opts: FetchOpts = {}
-): { pr: string; headSha: string; baseBranch: string } | null {
-  const meta = fetchPrMetaByBranch(repo, branch, opts);
-  if (!meta) return null;
-  return { pr: String(meta.number), headSha: meta.headSha, baseBranch: meta.baseBranch };
+):
+  | { status: "found"; pr: string; headSha: string; baseBranch: string }
+  | Exclude<PrLookup, { status: "found" }> {
+  const lookup = lookupPrByBranch(repo, branch, opts);
+  if (lookup.status !== "found") return lookup;
+  const { number, headSha, baseBranch } = lookup.meta;
+  return { status: "found", pr: String(number), headSha, baseBranch };
 }
 
 // ---------------------------------------------------------------------------

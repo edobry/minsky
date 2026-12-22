@@ -40,6 +40,9 @@ What the call names decides. The shell's folder (`cwd`) counts only when the cal
 | both, workspace not readable | none, the merge is **refused** with what could not be read | `unresolved`               |
 | nothing                      | the `task/mt-<id>` branch checked out in `cwd`             | `branch-fallback`          |
 
+`task` is read in every spelling callers use: with or without the backend prefix, in upper or lower
+case, and with `#`, `-` or nothing before the number.
+
 A shell can stand in the workspace of another task: the desktop app leaves it in the workspace it
 last worked in. If its folder counted before the call, the checks would judge that other task's pull
 request, or skip themselves because that task has none.
@@ -90,14 +93,39 @@ Resolution is deliberately **DB-free**, not the DB-backed session lookup
 `record-subagent-invocation.ts` uses. A database read from a hook process takes seconds on every
 merge, and when it fails, it fails open without a trace.
 
+### When the target has no pull request
+
+The target is clear, but no open pull request is found on its branch. **The review gate refuses**, for
+every reason:
+
+| Reason                                                                         | Fire log          |
+| ------------------------------------------------------------------------------ | ----------------- |
+| GitHub answered that there is none                                             | `deny`, `decided` |
+| GitHub could not be asked: `gh` failed, timed out or gave an unreadable answer | `deny`, `crashed` |
+| The repository could not be read from `origin`                                 | `deny`, `crashed` |
+
+The gate exists to require a review, and it refuses already when the reviews or the required checks
+cannot be read. A merge without an open pull request cannot succeed anyway, so an empty answer means
+that the gate looked in the wrong place. The cost: merges wait while GitHub is not reachable.
+
+One legitimate merge is stopped by this: `task` alone, with the pull request on a branch of another
+name, such as a Codex branch. The merge would find it, the gate does not. The way out is to name the
+workspace as well, with its full `sessionId`. The refusal says so when the call names only `task`, and
+it always names the branch and the repository it looked in.
+
+The Rules supervisor decided this on December 22, 2026, on these grounds. Eugene was told and can
+object.
+
+The other four gates do not refuse for this reason. One refusal is enough.
+
 ## Known limits
 
 - With `task` alone, a pull request from a branch other than `task/mt-<id>` is not found. Name the
   workspace as well.
 - With `task` alone, the repository still comes from `cwd`, because no folder is known for a task. The
   per-rule ceiling of the growth gate is then measured only if `cwd` is on that task's branch.
-- A resolved target whose branch has no open pull request is a different case. Three gates warn, the
-  review gate and the out-of-band gate let the merge pass.
+- `sessionId` alone whose workspace cannot be read only warns, in all five gates. No target is known
+  there, so there is nothing to look up.
 
 ## Fire-log field
 

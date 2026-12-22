@@ -16,27 +16,34 @@ interface FixturePullRequest {
   claudeMdBytes: number;
 }
 
-const CLEAN_HEAD = "aaaa1111";
-
-/** Open pull requests by head branch. `task/mt-1` passes every check, the others do not. */
-const OPEN_PULL_REQUESTS: Record<string, FixturePullRequest> = {
-  "task/mt-1": {
-    number: 1,
+/** A pull request that passes every check. */
+function cleanPullRequest(number: number, headSha: string): FixturePullRequest {
+  return {
+    number,
     title: "Clean fixture",
     body: "## Summary\n\nWording only.",
-    headSha: CLEAN_HEAD,
+    headSha,
     baseBranch: "main",
     files: [{ filename: "notes/fixture.md", status: "modified" }],
     reviews: [
       {
         body: "## Spec verification\n\nMet.\n\n## Documentation impact\n\nNone.",
-        commit_id: CLEAN_HEAD,
+        commit_id: headSha,
         submitted_at: "2026-01-01T00:00:00Z",
         user: { login: "minsky-reviewer[bot]" },
       },
     ],
     claudeMdBytes: 1000,
-  },
+  };
+}
+
+/** GitHub does not answer for this branch. */
+const UNREACHABLE_BRANCH = "task/mt-503";
+
+/** Open pull requests by head branch. The two clean ones pass every check, the others do not. */
+const OPEN_PULL_REQUESTS: Record<string, FixturePullRequest> = {
+  "task/mt-1": cleanPullRequest(1, "aaaa1111"),
+  "codex/mt-8-clean": cleanPullRequest(8, "dddd8888"),
   "task/mt-2": {
     number: 2,
     title: "Blocking fixture",
@@ -95,8 +102,15 @@ function answerPrCommand(cmd: string[]) {
   if (cmd[2] === "list" && head >= 0) {
     const branch = cmd[head + 1] ?? "";
     process.stderr.write(`[fixture-forge] head=${branch}\n`);
+    if (branch === UNREACHABLE_BRANCH) return failure("gh: Service Unavailable (HTTP 503)");
     const known = cmd.includes(REPO) ? OPEN_PULL_REQUESTS[branch] : undefined;
-    if (!known) return success(null);
+    if (!known) {
+      // As gh answers: jq builds its object from a list without a first entry.
+      const plain = cmd[cmd.indexOf("--jq") + 1] === ".[0]";
+      return success(
+        plain ? null : { baseBranch: null, body: "", headSha: null, number: null, title: null }
+      );
+    }
     const { files: _files, reviews: _reviews, claudeMdBytes: _bytes, ...meta } = known;
     return success(meta);
   }
