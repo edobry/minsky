@@ -139,7 +139,7 @@ export async function readTranscriptUsage(
 }
 
 export type RecentTranscriptsRead =
-  | { kind: "read"; sources: SourceUsage[] }
+  | { kind: "read"; sources: readonly SourceUsage[] }
   | { kind: "unknown"; reason: "unreadable" | "time-limit" };
 
 /** The same files, refused once `expired` so that a read past its limit stops soon after it. */
