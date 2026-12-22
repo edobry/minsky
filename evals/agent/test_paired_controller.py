@@ -53,7 +53,8 @@ class Staging(unittest.TestCase):
         f.write_bytes(b'x')
 
     rec = dict(task='F1', ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40, baselineTreeOid='6' * 40,
-               workerImageDigest='sha256:' + 'f' * 64, publicInputs={'mt5546/public/1/instruction.md': DIG})
+               workerImageDigest='sha256:' + 'f' * 64, trustedImageDigest='sha256:' + 'e' * 64, protectedFilesDigest='d' * 64,
+               publicInputs={'mt5546/public/1/instruction.md': DIG})
 
     def test_public_view_has_no_launch_or_ready(self):
         self.assertNotIn('launch', pc.stage_worker(self.rec, self.root))
@@ -96,9 +97,19 @@ class Staging(unittest.TestCase):
         with self.assertRaises(pc.Rejected):
             pc.stage_worker({**self.rec, 'workerImageDigest': None}, self.root)
 
+    def test_the_trusted_image_and_the_protected_files_must_be_pinned(self):
+        self.assertEqual(pc.stage_worker(self.rec, self.root)['trustedImageDigest'], self.rec['trustedImageDigest'])
+        for name in ('trustedImageDigest', 'protectedFilesDigest'):
+            for bad in (None, '', 'latest', 'sha256:' + 'e' * 63, 'E' * 64, 'sha256:sha256:' + 'e' * 64):
+                with self.assertRaisesRegex(pc.Rejected, name, msg=str(bad)):
+                    pc.stage_worker({**self.rec, name: bad}, self.root)
+            with self.assertRaisesRegex(pc.Rejected, name):
+                pc.stage_worker({k: v for k, v in self.rec.items() if k != name}, self.root)
+
     def test_image_gaps_reports_unpinned_records(self):
-        self.assertEqual(pc.image_gaps([self.rec, {**self.rec, 'task': 'F2', 'workerImageDigest': None}]),
-                         {'F2': ['workerImageDigest']})
+        self.assertEqual(pc.image_gaps([self.rec, {**self.rec, 'task': 'F2', 'workerImageDigest': None},
+                                        {**self.rec, 'task': 'F3', 'protectedFilesDigest': None}]),
+                         {'F2': ['workerImageDigest'], 'F3': ['protectedFilesDigest']})
 
 
 class Admission(unittest.TestCase):

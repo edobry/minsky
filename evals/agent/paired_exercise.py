@@ -4,12 +4,16 @@
     env -i PATH=... HOME=... PYTHONPATH=<overlay> python3 -I -m agent.paired_exercise \\
         --evidence <private copy of mt5546> --v2 <v2 operator dir> --out <private dir> --task F1
 
+A case whose container images are not reviewed yet (paired_client/settings.json) is refused before any lock or Docker
+call. `--controls-only` still runs its grading controls: it starts no client and says so in the evidence.
+
 Needs the mt#5653 grader modules (blind_*.py, blind_replay.py) importable as `agent.*`. No model, no network
 beyond what the pinned loader already cached, no scoring. Both study locks are taken once and held for the whole
 run (the controller's own run_entry never re-locks). Under them it: loads the digest-pinned image, derives
 expectations from two reference runs, verifies the grader on reference/unchanged/defective controls, pins the staged
-and baseline trees, then runs four matched scripted native probes (stock and minsky, claude and codex) through
-`run_entry` with the real offline grader, checking that the grader's argument surface carries no arm/provider/model.
+and baseline trees, then runs four matched scripted native probes (stock and minsky, claude and codex), each in the
+reviewed containers with the client as a worker user, through `run_entry` with the real offline grader, checking
+that the grader's argument surface carries no arm/provider/model.
 """
 import argparse, contextlib, functools, json, os, secrets, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -21,7 +25,8 @@ for _extra in filter(None, os.environ.get('PAIRED_GRADER_DIR', '').split(os.path
     agent.__path__.append(_extra)
 
 from agent import (blind_grader as bg, blind_handoff as bh, blind_replay as brp, blind_runner as br,
-                   paired_client, paired_controller as pc, paired_featurebench as fb, paired_runner as pr)
+                   paired_client, paired_client_settings, paired_controller as pc, paired_featurebench as fb,
+                   paired_runner as pr)
 
 PROBES = (('claude', 'claude-haiku-5-5'), ('codex', 'gpt-6-luna'))
 ARMS = ('stock', 'minsky')
@@ -80,6 +85,14 @@ def make_grader(image, spec, desc_bytes, exp, tree, secret, task, base_archive):
     return br.Grader(task=task, image=image['id'], image_attestation=brp.attestation_from_loader(image), spec=spec,
                      descriptor_bytes=desc_bytes, expectations=exp, tree=tree, secret=secret,
                      base_archive=base_archive)
+
+
+def client_pins(plan, task):
+    """The reviewed container digests for this case's record, or a stop with the reason, before anything has started."""
+    try:
+        return paired_client_settings.for_plan(plan, task)
+    except paired_client.Invalid as exc:
+        raise SystemExit(f'{exc}. To run its grading controls without a client, add --controls-only.') from None
 
 
 def measure_case(manifest, case_id, root):
@@ -189,19 +202,23 @@ def probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args, man
             return dict(result, status='invalid', reason='native task argument differs from the frozen bytes')
         return result
     ARGV_PROMPTS.clear()
-    paired_client.process = recording_process
     digests = {args.task: dict(baseSha256=descriptor['baseArchiveSha256'], graderSha256=bh.sha256(desc_bytes))}
     workroot = out / 'worker'
     workroot.mkdir(mode=0o700, exist_ok=True)
     outcomes = {}
-    for e in entries:
-        CURRENT['blindId'] = e['blindId']
-        outcomes[e['blindId']] = pr.run_entry(
-            e, manifest=manifest, case_ids={args.task: case_id}, digests=digests, workroot=workroot,
-            opener=STUDY_OPENER, client=checked_client, submission=pr.real_submission, grader=surface,
-            grader_writable=[str(out / 'grader-scratch')], records={args.task: record}, public_root=Path(args.runs),
-            env=dict(PATH=os.environ.get('PATH', '')), client_extra=dict(exact_task=True))
-    paired_client.process = real_process
+    with paired_client.container(record):
+        paired_client.process = recording_process
+        try:
+            for e in entries:
+                CURRENT['blindId'] = e['blindId']
+                outcomes[e['blindId']] = pr.run_entry(
+                    e, manifest=manifest, case_ids={args.task: case_id}, digests=digests, workroot=workroot,
+                    opener=STUDY_OPENER, client=checked_client, submission=pr.real_submission, grader=surface,
+                    grader_writable=[str(out / 'grader-scratch')], records={args.task: record},
+                    public_root=Path(args.runs), env=dict(PATH=os.environ.get('PATH', '')),
+                    client_extra=dict(exact_task=True))
+        finally:
+            paired_client.process = real_process
     commitment = grader.commit()
     seals = {b: o['sealed'] for b, o in outcomes.items() if 'sealed' in o}
     assert commitment == bg.commit_seals(list(seals.values())) or len(seals) != len(entries)
@@ -225,11 +242,13 @@ def main(argv=None):
     ap.add_argument('--task', default='F1', choices=sorted(brp.RANKS))
     ap.add_argument('--lock-wait', type=int, default=900)
     ap.add_argument('--keep-image', action='store_true')
+    ap.add_argument('--controls-only', action='store_true', help='check the grader on this case and start no client')
     args = ap.parse_args(argv)
     evidence, v2, out = Path(args.evidence).resolve(), Path(args.v2).resolve(), Path(args.out).resolve()
-    out.mkdir(mode=0o700, parents=True, exist_ok=True)
     task, rank = args.task, brp.RANKS[args.task]
     manifest = json.loads((v2 / 'manifest.json').read_text())
+    pins = None if args.controls_only else client_pins(manifest, task)
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
     meta = next(t for t in manifest['tasks'] if t['key'] == task)
     desc_bytes = (v2 / 'offline-prep/grader' / f'{task}.json').read_bytes()
     descriptor = json.loads(desc_bytes)
@@ -238,7 +257,8 @@ def main(argv=None):
     spec = brp.spec_for(evidence, rank)  # needs the copy's bin/ on sys.path (controls)
     case_manifest = evidence / 'manifest.json'
     secret = secrets.token_bytes(32)
-    ev = dict(task=task, revision=code_revision(), started=time.ctime(), descriptorSha256=bh.sha256(desc_bytes), pinnedTree=meta['tree'])
+    ev = dict(task=task, revision=code_revision(), started=time.ctime(), descriptorSha256=bh.sha256(desc_bytes), pinnedTree=meta['tree'],
+              scope='controls only' if args.controls_only else 'controls and clients', clientImages=pins)
     done = False
     with pr.study_locks(args.runs, wait_s=args.lock_wait):
         image = mt['load'](rank)
@@ -265,9 +285,11 @@ def main(argv=None):
                 raise RuntimeError('negative control did not seal hold with an evidence reason')
             if not all(c['ok'] for c in ev['controls'].get('wholeSubmission', {}).values()):
                 raise RuntimeError('a controller-made candidate was not graded as expected')
-            if not (ev['controls'].get('expectationHold') or not ev['controls']['join']['ok']):
-                record = dict(frozen, workerImageDigest=image['id'], stagedTreeDigest=staged,
-                              baselineTreeOid=meta['tree'], ready=True)
+            graded = not ev['controls'].get('expectationHold') and ev['controls']['join']['ok']
+            if graded and args.controls_only:
+                done = True
+            elif graded:
+                record = dict(frozen, **pins, stagedTreeDigest=staged, baselineTreeOid=meta['tree'], ready=True)
                 ev['probes'] = probes(image, spec, descriptor, desc_bytes, exp, prepared, secret, args,
                                       case_manifest, meta['id'], record, out, base_archive)
                 seen = ev['probes']['argvPrompts']
@@ -281,7 +303,8 @@ def main(argv=None):
             ev['error'] = f'{type(exc).__name__}: {exc}'[:400]
         finally:
             # Teardown first, so the written record states what actually happened to the image and layers.
-            purge = done and not args.keep_image
+            # After the controls alone the case still needs its layers for the clients.
+            purge = done and not args.keep_image and not args.controls_only
             try:
                 mt['cleanup'](image, purge)
                 ev['teardown'] = dict(ok=True, layersPurged=purge)

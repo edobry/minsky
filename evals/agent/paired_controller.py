@@ -13,8 +13,11 @@ ACTIVE_FAMILY = 'featurebench'
 ACTIVE_KEYS = ('F1', 'F2', 'F3', 'F4', 'F6', 'F8')
 ARMS = ('stock', 'minsky')
 # Worker-visible record: nothing here names a grader, a private test, an arm or a schedule position.
-WORKER_FIELDS = frozenset({'baseRevision', 'baselineTreeOid', 'launch', 'publicInputs', 'ready', 'stagedTreeDigest', 'task',
-                           'workerImageDigest'})
+WORKER_FIELDS = frozenset({'baseRevision', 'baselineTreeOid', 'launch', 'protectedFilesDigest', 'publicInputs', 'ready',
+                           'stagedTreeDigest', 'task', 'trustedImageDigest', 'workerImageDigest'})
+# The worker's image, the image of the trusted side with the harness in it, and the files the worker must not change.
+IMAGE_FIELDS = ('workerImageDigest', 'trustedImageDigest')
+STAGING_PINS = (*IMAGE_FIELDS, 'protectedFilesDigest', 'stagedTreeDigest', 'baselineTreeOid')
 HANDOFF_FIELDS = ('version', 'blindId', 'task', 'baseSha256', 'graderSha256', 'patchSha256', 'treeOid')
 _FORBIDDEN_WORKER = re.compile(r'(/private/|operator-only|grader|\.git(/|$)|/opt/minsky)')
 
@@ -67,9 +70,11 @@ def stage_worker(record, root):
             reasons.append(f'input digest mismatch or missing file: {path}')
         if not _hex(digest, 64):
             reasons.append(f'input digest for {path} must be 64 lowercase hex')
-    if not (isinstance(record.get('workerImageDigest'), str)
-            and re.fullmatch('sha256:[0-9a-f]{64}', record['workerImageDigest'])):
-        reasons.append('workerImageDigest must be sha256:<64 hex>')
+    for name in IMAGE_FIELDS:
+        if not (isinstance(record.get(name), str) and re.fullmatch('sha256:[0-9a-f]{64}', record[name])):
+            reasons.append(f'{name} must be sha256:<64 hex>')
+    if not _hex(record.get('protectedFilesDigest'), 64):
+        reasons.append('protectedFilesDigest must be 64 lowercase hex')
     if not _hex(record.get('stagedTreeDigest'), 40):
         reasons.append('stagedTreeDigest must be 40 lowercase hex')
     if not _hex(record.get('baselineTreeOid'), 40):
@@ -92,10 +97,9 @@ def public_input_problem(root, path):
 
 
 def image_gaps(records):
-    """Tasks whose worker image or staged tree is not yet pinned. Report only; never raises."""
-    return {r['task']: [k for k in ('workerImageDigest', 'stagedTreeDigest', 'baselineTreeOid') if not r.get(k)]
-            for r in records if not (r.get('workerImageDigest') and r.get('stagedTreeDigest')
-                                     and r.get('baselineTreeOid'))}
+    """Tasks whose images, protected files or staged tree are not yet pinned. Report only; never raises."""
+    gaps = {r['task']: [k for k in STAGING_PINS if not r.get(k)] for r in records}
+    return {task: missing for task, missing in gaps.items() if missing}
 
 
 def _inside(root, rel):

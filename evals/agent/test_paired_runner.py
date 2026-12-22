@@ -15,7 +15,7 @@ PASS = dict(verdict=dict(verdict="pass"), digest="d")
 FAIL = dict(verdict=dict(verdict="fail"), digest="d")
 HOLD = dict(verdict=dict(verdict="hold"), digest="d")
 RECORDS = {k: dict(task=k, ready=True, launch=False, baseRevision='9' * 40, stagedTreeDigest='7' * 40, baselineTreeOid='6' * 40,
-                   workerImageDigest='sha256:' + 'f' * 64, publicInputs={'in.md': INPUT, 'instruction.md': PROMPT_PIN,
+                   workerImageDigest='sha256:' + 'f' * 64, trustedImageDigest='sha256:' + 'e' * 64, protectedFilesDigest='d' * 64, publicInputs={'in.md': INPUT, 'instruction.md': PROMPT_PIN,
                                                                                 'workspace.tar.gz': ARCHIVE_PIN}) for k in pc.ACTIVE_KEYS}
 RETIRED = lambda root, ws: pr.verify_retired(root, ws, holders=lambda r: [], naming=lambda r: [])
 TREE = '7' * 40

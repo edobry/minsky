@@ -3,9 +3,13 @@
 Use a new, private, history-free case and an empty sibling operator root per call.
 Probe traffic terminates on loopback. Live mode stays locked pending approval of
 a subscription transport outside the client sandbox. No grading in this module.
+
+Inside `with container(record):` the client runs as a worker user in the project's own
+image and Minsky as another user in a second container (paired_client_container.py).
+Otherwise everything runs as one user under a macOS profile.
 """
-from contextlib import ExitStack
-import json
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import os
 from pathlib import Path
 import secrets
@@ -17,14 +21,29 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import client
+    import paired_client_container
     from paired_client_boundary import (
         ROOT, Invalid, environment, overlays, process, require, sandbox, snapshot,
     )
     from paired_client_hooks import bridge
+    from paired_client_options import note_workspace, options, stage, task_argument
     from paired_client_protocol import GUARD, MARKER, Probe, TS_FILE, reset_typescript, verify_trace
-    from paired_client_service import TOOLS, service
+    from paired_client_service import service
+    from paired_client_settings import approved
 finally:
     sys.path.pop(0)
+
+CONTAINER = ContextVar("container", default=None)
+
+
+@contextmanager
+def container(record):
+    """Run the clients of this block in containers, for the case and digests of one validated staging record."""
+    token = CONTAINER.set(approved(record))
+    try:
+        yield
+    finally:
+        CONTAINER.reset(token)
 
 
 def verify_compiler(modules, resolved):
@@ -34,11 +53,15 @@ def verify_compiler(modules, resolved):
             "case adapter must bind .bin/tsgo to the local native tsgo before stamping")
 
 
-def prepare(w, root, full, claude):
+def verify_roots(w, root):
     require(root.is_dir() and w.is_dir() and not w.is_relative_to(root)
             and not root.is_relative_to(w) and not root.is_relative_to(ROOT)
             and not w.is_relative_to(ROOT) and not any(root.iterdir()), "unsafe root")
     require(root.stat().st_mode & 0o077 == 0, "nonprivate root")
+
+
+def prepare(w, root, full, claude):
+    verify_roots(w, root)
     require(not any((w / key).exists() or (w / key).is_symlink() for key in
                     (".claude", ".codex", ".agents", "CLAUDE.md", "AGENTS.md", ".mcp.json",
                      ".git", ".claude.json", "AGENTS.override.md")), "ambient project config")
@@ -60,82 +83,6 @@ def prepare(w, root, full, claude):
     return paths
 
 
-def stage(w, claude):
-    client.stage(w, "haiku" if claude else "luna")
-    if not claude:
-        require((w / "AGENTS.md").stat().st_size <= client.CODEX_DOC_MAX_BYTES,
-                "Codex document would be truncated")
-        shutil.copytree(ROOT / ".codex/agents", w / ".codex/agents")
-        skills = ROOT / client.CODEX_SKILLS
-        require(not any(p.is_symlink() for p in [skills, *skills.rglob("*")]), "linked skills")
-        shutil.copytree(skills, w / ".agents/skills")
-
-
-def options(binary, w, env, claude, model, effort, url, mcp, dev):
-    # Synthetic credentials never refer to any account, and are not shared across trials.
-    key = "offline-" + secrets.token_hex(16)
-    if claude:
-        env.update(CLAUDE_CODE_TMPDIR=env["TMPDIR"], ANTHROPIC_API_KEY=key,
-                   ANTHROPIC_BASE_URL=url, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-                   DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1", DISABLE_ERROR_REPORTING="1")
-        tools = ["Read", "Glob", "Grep", "Edit", "Write"]
-        if dev:
-            tools.append("Bash(./dev:*)")
-        if mcp:
-            tools.extend("mcp__minsky__" + tool for tool in TOOLS)
-        return [binary, "-p", "--model", model, "--effort", effort, "--setting-sources", "project",
-                "--verbose", "--include-hook-events", "--output-format", "stream-json",
-                "--no-session-persistence", "--max-turns", str(client.MAX_TURNS["haiku"]),
-                "--permission-mode", "dontAsk", "--strict-mcp-config", "--mcp-config",
-                json.dumps(dict(mcpServers={"minsky": mcp} if mcp else {})),
-                "--allowedTools", *tools, *([] if mcp else ["--safe-mode"])]
-    env["FAKE_KEY"] = key
-    cfg = f'''approval_policy="never"
-web_search="disabled"
-project_doc_max_bytes={client.CODEX_DOC_MAX_BYTES if mcp else 0}
-[projects.{json.dumps(str(w))}]
-trust_level="trusted"
-[features]
-apps=false
-plugins=false
-mcp_lazy_stdio_startup=false
-'''
-    if mcp:
-        cfg += f'''[mcp_servers.minsky]
-command={json.dumps(mcp["command"])}
-args={json.dumps(mcp["args"])}
-required=true
-startup_timeout_sec=45
-'''
-    (Path(env["CODEX_HOME"]) / "config.toml").write_text(cfg)
-    provider = dict(name="scripted", base_url=url + "/v1", env_key="FAKE_KEY", wire_api="responses")
-    table = ",".join(f"{k}={json.dumps(v)}" for k, v in provider.items())
-    # The enclosing profile restricts the CLI itself, tools, subprocesses and MCP relay.
-    return [binary, "exec", "--json", "--color", "never", "-s", "danger-full-access",
-            *(["--dangerously-bypass-hook-trust"] if mcp else []), "-m", model, "-c",
-            f"model_reasoning_effort={json.dumps(effort)}", "-c", 'model_provider="scripted"',
-            "-c", "model_providers.scripted={" + table + "}"]
-
-
-WORKSPACE_NOTE = "\nThe Minsky workspace ID for this checkout is {sid}.\n"
-
-
-def task_argument(prompt, sid, exact_task):
-    """The task text on the native command line. Exact study mode never appends treatment text to it."""
-    return prompt if exact_task or sid is None else prompt + WORKSPACE_NOTE.format(sid=sid).rstrip("\n")
-
-
-def note_workspace(w, claude, sid):
-    """Exact study mode: deliver the workspace ID through the staged Minsky overlay document, which is
-    removed with the other overlays, instead of through the task argument."""
-    doc = w / ("CLAUDE.md" if claude else "AGENTS.md")
-    require(doc.is_file() and not doc.is_symlink(), "missing staged overlay document")
-    with doc.open("ab") as f:
-        f.write(WORKSPACE_NOTE.format(sid=sid).encode())
-    if not claude:
-        require(doc.stat().st_size <= client.CODEX_DOC_MAX_BYTES, "Codex document would be truncated")
-
-
 def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=False):
     claude, full = provider == "claude", arm == "minsky"
     reserved = prepare(w, root, full, claude)
@@ -153,7 +100,8 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=F
         mcp, sid, ports = None, None, []
         if full:
             stage(w, claude)
-            svc = stack.enter_context(service(root, w, ev))
+            ours = {path.split("/")[0] for path in reserved} - {".git", MARKER, GUARD}
+            svc = stack.enter_context(service(root, w, ev, protected=ours))
             sid = svc.sid
             port, mcp = stack.enter_context(bridge(root, w, svc, ev, claude, app))
             ports.append(port)
@@ -192,7 +140,7 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=F
         with process(sb + cmd + ["--", task_argument(prompt, sid, exact_task)], w, env, stdin=sp.DEVNULL,
                      stdout=sp.PIPE, stderr=sp.PIPE) as p:
             try:
-                out, err = p.communicate(timeout=180)
+                out, err = p.communicate(timeout=180)  # a scripted probe. Attempts run in containers, with the reviewed limit
             except sp.TimeoutExpired:
                 raise
         events = client.acct._parse_lines(out.decode().splitlines())
@@ -224,8 +172,16 @@ def run_client(*, workspace: Path, root: Path, prompt: str, dev: bool, provider:
         require(arm in ("stock", "minsky"), "invalid arm")
         require(provider in ("claude", "codex"), "invalid provider")
         require(model and effort and prompt and isinstance(dev, bool), "missing settings")
-        execute(workspace.resolve(), root.resolve(), prompt, dev, provider, model, effort, arm, evidence,
-                exact_task)
+        workspace, root, contained = workspace.resolve(), root.resolve(), CONTAINER.get()
+        if contained:
+            verify_roots(workspace, root)
+            # `process` is looked up here on every call, so a caller that replaces it to record the native command
+            # line sees the contained client too. Its last argument is the prompt the client receives.
+            paired_client_container.run(
+                workspace=workspace, root=root, prompt=prompt, dev=dev, exact_task=exact_task, provider=provider,
+                model=model, effort=effort, arm=arm, settings=contained, process=process, evidence=evidence)
+        else:
+            execute(workspace, root, prompt, dev, provider, model, effort, arm, evidence, exact_task)
         status, reason = "completed", "offline protocol verified"
     except Invalid as exc:
         status, reason = "invalid", str(exc)

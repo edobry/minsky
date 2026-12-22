@@ -118,6 +118,10 @@ tests are reported as skipped.
 container, the way the controller makes them. The reference solution with extra files and tampered protected files must
 pass. Unchanged code with the same tampering must fail. Both must list exactly the protected files as left out.
 
+After the controls it runs four scripted clients in their containers (`paired_client/README.md`) and grades what they
+hand in. A case without reviewed container images is refused before any Docker call, with the reason. Add
+`--controls-only` to check the grader on such a case. That starts no client, and the evidence says `controls only`.
+
 ## Running the control replays (operator)
     cd evals && python3 -m agent.blind_replay --evidence <private copy of mt5546 evidence> \
         --descriptors <offline-prep/grader dir> --archives <dir with <rank>/workspace.tar.gz> --out <private output dir> F6 F1 F2 F3 F4 F8
