@@ -69,7 +69,7 @@ Rerun the same inputs to resume safely.
 
 ## Native subscription identity
 
-For a fresh installation apply migrations through 0124. Each quota write verifies
+For a fresh installation apply migrations through 0127. Each quota write verifies
 the provider account UUID and resolves or creates its default subscription.
 Minsky assigns the subscription ID independently. The provider and session UUID
 identify a session with a single subscription owner. The sampler, imports, SQLite
@@ -223,8 +223,15 @@ percent, limit, reset or account. Read it with these caveats:
 
 Opt in once per machine. The tray starts Ops from the trusted checkout and
 Ops uses its own Bun to run the current scripts. Nothing else needs installing.
-Apply migration 0124 and keep only **one** scheduler active. Workers use the
+Apply migrations through 0127 and keep only **one** scheduler active. Workers use the
 default client homes and skip checkout dotenv files.
+
+Migration `0127_breezy_baron_zemo` must be applied to the sampler's database **before**
+the scheduler runs a checkout that records Claude plans. It widens the
+`capacity_quota_plan_type` constraint to accept `max`, `ultra` and `other`. Without it, a
+reading that carries one of those is rejected and the Claude batch reports
+`persistence-failed` until the migration is applied. See
+[conductor-demand.md](conductor-demand.md) for where the plan comes from.
 
 By default the sampler and calibrator use user-level Minsky configuration
 for loopback Postgres. They ignore unrelated shell URL overrides. When the
@@ -612,7 +619,7 @@ Use this legacy path only with tray-managed Conductor disabled.
 This optional LaunchAgent takes a sample at login and about every minute while
 logged in. Each tick reads local files only and writes dated quota observations
 to the configured loopback Postgres database. There are no model requests,
-client hooks, quota refreshes or log files. It requires migration 0124 and user-level Minsky
+client hooks, quota refreshes or log files. It requires migrations through 0127 and user-level Minsky
 configuration available outside a checkout. The job uses default client homes
 unless the launchd environment specifies otherwise. Shell-only settings and
 project dotenv files are unavailable. Keep credentials out of the plist.
@@ -692,7 +699,7 @@ Health failures leave history collection running. Check launchd above.
   or deadline. The overall watchdog records timeout for unfinished work.
   `persistence-failed` has two causes. Either the history write could not be
   confirmed, so the readings may or may not have been stored (check local
-  Postgres and migration 0124). Or the local promotion history could not be read
+  Postgres and that migrations through 0127 are applied). Or the local promotion history could not be read
   or marked, so the sampler withheld the readings before any history write
   rather than store them unmarked. For the second cause, check
   `~/.local/state/minsky/conductor/promotions.sqlite` against the storage
