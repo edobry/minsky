@@ -18,7 +18,7 @@ across three separate signals; mem#1206 records the full sequence.
 - `interceptor-descriptions.ts` — description + failureClasses + provenance + stratum.
 - `interceptor-coordinates.ts` — required for every DESCRIBED interceptor, so describing a module
   CREATES this obligation.
-- `docs/architecture/hook-module-inventory.md` — a classified row plus the count bumps.
+- `docs/architecture/hook-module-inventory.md` — a classified row. No counts to change.
 
 **The fast gate now selects the tree's census tests for any `.minsky/hooks/` change (mt#4508).**
 `hook-module-inventory.test.ts` fires on the mere ADDITION of a module; `interceptor-coordinates.test.ts`
