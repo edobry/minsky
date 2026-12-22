@@ -7,7 +7,7 @@
  * hooks into a fresh project via `minsky init`.
  *
  * This is the hooks analog of `scripts/smoke-cold-start-migrate.ts` (mt#2369,
- * the Phase 0 portability floor): bundler-emits-assets (`build:copy-hooks`) +
+ * the Phase 0 portability floor): bundler-emits-assets (`scripts/build-copy-hooks.ts`) +
  * ordered-candidate resolver (`resolveHookSourceDir`, mt#3499) + this
  * cold-start test. Until mt#3578, the resolver's bundled-layout candidate
  * (`./hooks` beside the module) was UNVERIFIED — nothing emitted it, and
@@ -59,7 +59,7 @@ if (!existsSync(bundlePath)) {
 }
 if (!existsSync(join(distDir, "hooks", OBSERVABILITY_BASELINE_HOOKS[0]))) {
   console.error("ERROR: dist/hooks/ is missing or incomplete.");
-  console.error("Run 'bun run build' (which includes build:copy-hooks) first.");
+  console.error("Run 'bun run build' first.");
   process.exit(1);
 }
 

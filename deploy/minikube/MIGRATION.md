@@ -51,11 +51,12 @@ Do not routinely reapply preparation. It sets all replicas to zero.
   Require a different pod UID and confirm a persisted marker before proceeding.
   Give each Mac and pod client a separate certificate whose CN equals
   its login, matching CA and a distinct SCRAM password. Keep CA signing keys off
-  the node. Protect and rotate client files. Grant ordinary logins membership in
-  minsky_clients and only the object access they require. Keep maintenance roles
-  separate. No app superuser, broad CREATE permission or automatic migration.
-  Provision minsky_backup for physical replication, with pg_read_all_settings and
-  nothing else, as [the backup](BACKUP.md) needs it. Restrict its credential
+  the node. Protect and rotate client files. Run [logins.sql](logins.sql) as postgres
+  on the local socket to create the logins with only the rights each program needs,
+  then set the passwords. Run it again after a change to that file. Only
+  minsky_migrate can change tables. No app superuser or automatic migration.
+  minsky_backup can replicate and read the server's settings, and nothing else, as
+  [the backup](BACKUP.md) needs it. Restrict its credential
   like a complete database copy. Audit the actual HBA parse and privileges.
 - For reviewer and ops supply separate reviewer-db-tls and ops-db-tls Secrets
   with the same three filenames. Check read access as 10001 and effective key

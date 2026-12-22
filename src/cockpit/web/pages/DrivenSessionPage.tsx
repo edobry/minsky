@@ -90,6 +90,8 @@ export function DrivenSessionPage() {
         status={driven.status}
         resultSummary={driven.resultSummary}
         errorMessage={driven.errorMessage}
+        askedModel={driven.askedModel}
+        reportedModel={driven.reportedModel}
       />
 
       {channelFailed ? (

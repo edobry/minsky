@@ -205,6 +205,7 @@ test("Reviewer pins subscription auth, runs the live jobs and separates readines
     FINDINGS_AGGREGATION_ENABLED: "false",
     TIMEOUT_REGIME_WATCH_ENABLED: "false",
     REVIEWER_DRAIN_TIMEOUT_MS: "280000",
+    REVIEWER_STOP_LIMIT_SECONDS: "280",
     [dbUrl]: ref("reviewer", dbUrl),
     ...Object.fromEntries(keys.map((key) => [key, ref("reviewer", key)])),
   });
@@ -238,6 +239,7 @@ test("Ops preserves due state on the private non-default path and enables only t
     TOIL_MINER_ENABLED: "false",
     REMAINDER_EXPIRY_ENABLED: "false",
     REMAINDER_EXPIRY_EXECUTE: "false",
+    TABLE_WRITES_ENABLED: "false",
   });
   expect(c.readinessProbe.exec.command[2]).toContain("dry-run");
 });

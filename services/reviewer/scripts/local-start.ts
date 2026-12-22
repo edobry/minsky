@@ -233,6 +233,9 @@ async function startCommand(args: string[]): Promise<void> {
   if (!isSet("REVIEWER_PROVIDER")) {
     fail("REVIEWER_PROVIDER is unset — copy .env.local.example to .env.local first");
   }
+  // After SIGTERM: 30 minutes for the running reviews, as long as one Claude run may take, and then
+  // the usual drain of 280 seconds. The tray reads the sum from /health and waits that long.
+  if (!isSet("REVIEWER_STOP_LIMIT_SECONDS")) env["REVIEWER_STOP_LIMIT_SECONDS"] = "2080";
   const port = env["PORT"] || "3000";
   env["PORT"] = port;
   if (args.includes("--funnel")) startFunnel(port);
