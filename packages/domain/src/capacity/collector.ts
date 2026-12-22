@@ -33,6 +33,7 @@ import {
   type CachedReading,
   type CapacitySnapshotStore,
 } from "./snapshot-cache";
+import type { PlanType } from "./plan-evidence";
 import type { AccountRef, Provider, ProviderFrame } from "./types";
 
 export const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -89,6 +90,8 @@ export type ClaudeEvidenceFailure =
 export interface CollectorDeps {
   /** More specific local evidence when the public snapshot says missing or malformed. */
   readonly onClaudeRefusal?: (reason: ClaudeEvidenceFailure) => void;
+  /** The plan noted for one account's usage reading (claude-plan.ts); absent means unknown. */
+  readonly claudePlan?: (accountId: string, observedAt: number) => PlanType | null;
   /** True only when the Claude config read is the file the refresh worker reads. */
   readonly claudeReadsWorkerPath?: boolean;
   readonly now: () => number;
@@ -229,6 +232,21 @@ async function verifyCodex(
   };
 }
 
+function withClaudePlan(
+  frame: ProviderFrame,
+  accountId: string,
+  planOf: CollectorDeps["claudePlan"]
+): ProviderFrame {
+  if (planOf === undefined) return frame;
+  return {
+    ...frame,
+    readings: frame.readings.map((reading) => {
+      const planType = reading.observedAt == null ? null : planOf(accountId, reading.observedAt);
+      return planType === null ? reading : { ...reading, planType };
+    }),
+  };
+}
+
 async function verifyClaude(
   version: string,
   deps: CollectorDeps,
@@ -258,7 +276,7 @@ async function verifyClaude(
         identity: { accountUuid: accountId, accountRef },
         receivedAt: deps.now(),
       });
-      if (result.kind === "frame") return result.frame;
+      if (result.kind === "frame") return withClaudePlan(result.frame, accountId, deps.claudePlan);
       if (result.reason === "identity-mismatch") throw new Stop("identity-conflict");
       const { reason } = result;
       if (

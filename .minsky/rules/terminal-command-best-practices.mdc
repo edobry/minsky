@@ -74,7 +74,7 @@ railway variable list --json | jq -r 'keys[]'        # safe: key names only
 V=$(railway variable list --json | jq -r '.SOME_KEY') # safe: assigned, not printed
 ```
 
-**When a safe probe FAILS, the diagnostic re-run inherits the safety requirement.** Showing stderr again and dropping the filter are two steps; only the first is what you wanted. Keep the filter on the re-run, or fix the invocation with `--help`/`status` and never re-run the value-bearing form at all.
+**When a safe probe FAILS, the diagnostic re-run inherits the safety requirement.** Showing stderr again and dropping the filter are two steps; only the first is what you wanted. Keep the filter on the re-run, or better, fix the invocation with `--help`/`status` and never re-run the value-bearing form at all.
 
 **A redaction filter is not a mitigation.** A `sed`/`cut` pattern matching nothing emits its input
 UNCHANGED, indistinguishable from a redaction that fired — `postgres://` vs `postgresql://` leaked

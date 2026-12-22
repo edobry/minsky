@@ -1,7 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { UUID_SHAPE } from "./collector";
 import { z } from "zod";
-import { PLAN_TYPES, type PlanType } from "./plan-evidence";
+import { parsePlanType, PLAN_TYPES, type PlanType } from "./plan-evidence";
 import { ACCOUNT_REF_KEY_BYTES, keyRefusal, type CachedReading } from "./snapshot-cache";
 
 /** No synthetic receipt or epoch for a historical reading. */
@@ -56,7 +56,8 @@ export const quotaSchema = z
   .refine(
     (r) =>
       keyRefusal(r.provider, r.source, r.limitId, r.scope) === null &&
-      (r.provider === "openai" || r.sessionRef === null)
+      (r.provider === "openai" || r.sessionRef === null) &&
+      (r.planType == null || parsePlanType(r.planType, r.provider) !== null)
   );
 
 const consumptionSchema = z.strictObject({

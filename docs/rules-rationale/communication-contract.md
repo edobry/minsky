@@ -95,8 +95,7 @@ the altitude register's default-derivation, override, continuity, and severity m
 deliberately does **not** ship:
 
 - **Persisted per-conversation/task register state** (a session-record field or a cockpit
-  control — file only if rule-tier proves insufficient; see the rule's `§Altitude register
-§Override`).
+  control — file only if rule-tier proves insufficient; see the rule's `§Altitude register`).
 - **Trust-accrual register input** (successor to the model-tier proxy).
 - **A Tier-2 digest** (RFC Phase 3, a separate deliverable that depends on the Tier-1 contract:
   ambient-cockpit push discipline with a pull-only-widget fallback). It has since shipped, as

@@ -85,5 +85,6 @@ dry-run had been run before merge, so it failed the first time the operator used
 The output-tools smoke script and the cluster replay script are the two verification-gap cases
 that step names. The third former regression example, the check-run permission gap, is told in the
 step's external-system subsection.
+
 No unit test could have caught a misconfigured tool-call schema, and none covers the full corpus
 distribution.

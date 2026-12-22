@@ -960,7 +960,7 @@ railway variable list --json | jq -r 'keys[]'        # safe: key names only
 V=$(railway variable list --json | jq -r '.SOME_KEY') # safe: assigned, not printed
 ```
 
-**When a safe probe FAILS, the diagnostic re-run inherits the safety requirement.** Showing stderr again and dropping the filter are two steps; only the first is what you wanted. Keep the filter on the re-run, or fix the invocation with `--help`/`status` and never re-run the value-bearing form at all.
+**When a safe probe FAILS, the diagnostic re-run inherits the safety requirement.** Showing stderr again and dropping the filter are two steps; only the first is what you wanted. Keep the filter on the re-run, or better, fix the invocation with `--help`/`status` and never re-run the value-bearing form at all.
 
 **A redaction filter is not a mitigation.** A `sed`/`cut` pattern matching nothing emits its input
 UNCHANGED, indistinguishable from a redaction that fired — `postgres://` vs `postgresql://` leaked
@@ -1216,7 +1216,7 @@ links it by itself; the terminal does not, so prefer the linked form when the UU
 - **Keep the label free of markdown-link metacharacters.** No `]`, `(`, or `)` in the label — those break the `[label](url)` syntax. A clean entity ref (`mt#2370`, a short id, a short name) never contains them. The id in the target is percent-encoded by the codec, so the URL side is always safe to close at the first `)`.
 - **No host or port in the link.** Never `http://localhost:<port>/…`. The custom `minsky://` scheme is port-independent and keeps the stored transcript clean across cockpit restarts. This governs terminal/chat/cockpit emission; the one sanctioned host-carrying form is the `link` a tool returns (below), for surfaces that reject the scheme outright.
 - **Always emit; degrade gracefully.** Terminals without OSC-8 support show the plain label text — which is why the label must be a readable ref, not the URL.
-- **Task and PR refs linkify themselves on Claude Code (mt#2565) — write the clean bare ref.** A hook turns every bare `mt#NNNN` and `PR #N` into a deeplink as the message is displayed; a ref you linked by hand is left alone, and refs inside code or quotes are never touched. The hook is **Claude Code only**: hand-link when the output is bound elsewhere. **For `ask#N` / `mem#N` / `ws#N` write the linked form when you hold the UUID**: the hook links these from a cached list, and an id missing from it stays bare. Detail: `docs/rules-rationale/cockpit-deeplinks.md §The one-link-per-entity ration is provisional`.
+- **Task and PR refs linkify themselves on Claude Code (mt#2565) — write the clean bare ref.** A hook turns every bare `mt#NNNN` and `PR #N` into a deeplink as the message is displayed; a ref you linked by hand is left alone, and refs inside code or blockquotes are never touched. The hook is **Claude Code only**: hand-link when the output is bound elsewhere. **For `ask#N` / `mem#N` / `ws#N` write the linked form when you hold the UUID**: the hook links these from a cached list, and an id missing from it stays bare. Detail: `docs/rules-rationale/cockpit-deeplinks.md §The one-link-per-entity ration is provisional`.
 
 - **Link the first mention of an entity in EVERY message where it appears (mt#3286)**, not once per conversation; one link per entity per message is plenty. A turn's **closing or action message additionally links every pending-decision entity**, even when an earlier message in the same turn already linked it: the closing message is where the operator acts.
 - **PR / changeset references use the `changeset` type.** Emit `[PR #<n>](minsky://changeset/<n>)` when referencing a PR by number. The label should be the human-readable form (`PR #1234`); the id in the URI is the plain PR number (`1234`). Bare `#1234` without the `PR` prefix stays plain text.
@@ -1227,7 +1227,7 @@ links it by itself; the terminal does not, so prefer the linked form when the UU
 
 ## The https bridge form for https-only surfaces (mt#4604)
 
-Notion, GitHub-rendered bodies, Slack, and email accept only http(s) targets and strip a `minsky://` link. On such a surface use the ready `link` that `refs_status`, `tasks_get` / `tasks_list`, `asks_get` / `asks_list` and the changeset reads return (set when `mcp.entityLinks` is configured), under the same clean label. Do not compose a host by hand. Without a `link`, leave the ref bare: a row with none means no origin is configured. A returned link is the cockpit page or the bridge form `/r/<type>/<id>`. `minsky://` stays canonical everywhere else.
+Surfaces such as Notion, GitHub-rendered bodies, Slack, and email accept only http(s) targets and strip a `minsky://` link. On such a surface use the ready `link` that `refs_status`, `tasks_get` / `tasks_list`, `asks_get` / `asks_list` and the changeset reads return (set when `mcp.entityLinks` is configured), under the same clean label. Do not compose a host by hand. Without a `link`, leave the ref bare: a row with none means no origin is configured. A returned link is the cockpit page or the bridge form `/r/<type>/<id>`. `minsky://` stays canonical everywhere else.
 
 ## Terminal caveats
 
@@ -1296,7 +1296,7 @@ happened" — chat is deliberately the thinnest:
 in full in the task record (or after the plain-language lead, `user-preferences.mdc
 §Plain-language first`) — never as the chat opening.
 
-The table classifies channels for reporting, not what a surface is for (`/check-premise` cue (k)).
+The table classifies channels for reporting, not what a surface is for (`/check-premise` cue (k)): the cockpit is to become the principal's primary live point of contact, so its `Pull` is not what it is.
 
 ## The four report tiers
 
@@ -1351,7 +1351,7 @@ record on `mt#5862`. `mem#664`'s six prior fixes are engaged, not dismissed:
 
 ## Altitude register
 
-The **register** sets how much a report shows: **receipts** (narrated checkpoints, verification evidence inline, report before a consequential move), **standard** (the Tier-1 shape above), **executive** (outcome, judgment calls and needed decisions only; report after the action). Default, from model tier plus dispatch context: Fable/Opus facing the principal → executive; Sonnet working session → standard; Haiku or unproven → receipts. An escalation dispatch reports at **receipts regardless of tier** (`subagent-routing.mdc §Escalation to Opus`). An explicit principal instruction ("walk me through everything", "background this") re-registers the conversation for its remainder; before taking the default, honor a standing override recorded in the task record or a handoff note. In executive, every 5th turn-end report goes one register lower (standard), and every task-closeout report carries the pointers to its verification evidence, whatever the count. Wrong-register budget: 2 incidents in 14 days. Detail: `docs/rules-rationale/communication-contract.md §Default derivation`.
+The **register** sets how much a report shows: **receipts** (narrated checkpoints, verification evidence inline, report before a consequential move), **standard** (the Tier-1 shape above), **executive** (outcome, judgment calls and needed decisions only; report after the action). Default, from model tier plus dispatch context: Fable/Opus facing the principal → executive; Sonnet working session → standard; Haiku or unproven → receipts. An escalation dispatch reports at **receipts regardless of tier** (`subagent-routing.mdc §Escalation to Opus`). An explicit principal instruction ("walk me through everything", "background this") re-registers the conversation for its remainder; before taking the default, honor a standing override recorded in the task record or a handoff note. In executive, every 5th turn-end report goes one register lower (standard), and every task-closeout report carries the pointers to its verification evidence, whatever the count. Wrong-register escalation budget: 2 incidents in 14 days. Detail: `docs/rules-rationale/communication-contract.md`.
 
 ### Severity pierces the register
 
@@ -1379,7 +1379,7 @@ separate `principal_notify` call for it** — that second remembered call is exa
 was dropped in both recorded occurrences, once three days after this rule shipped as
 always-loaded text with the text verbatim in context.
 
-**What the substrate guarantees:** one notification per ask, at most 3 per 24h (a suppression is logged), and a failed delivery is recorded as an `ask.page_failed` event and never fails ask creation. Do not repeat it yourself.
+**What the substrate guarantees:** one notification per ask, also after an edit or a repeated create, at most 3 per 24h (a suppression is logged), and a failed delivery is recorded as an `ask.page_failed` event and never fails ask creation. Do not send a second one yourself.
 
 **Both halves are required for the marker.** A severity event you can fix yourself does not
 warrant it, and an operator-only chore that is not a severity event belongs in the ordinary
@@ -1803,7 +1803,7 @@ Memory is stored in the Minsky DB, the canonical store. Do **NOT** write to file
 
 ## Bridge mechanism (Claude Code only)
 
-A hook adds the best `memory_search` matches to non-trivial prompts (50 characters or more, not a single-word affirmative). Other harnesses don't have it: search yourself. The hook stays (mt#1588).
+A hook adds the best `memory_search` matches to non-trivial prompts (50 characters or more, not a single-word affirmative). Other harnesses don't have it. The hook stays (mt#1588): `docs/rules-rationale/memory-usage.md`.
 
 # Principal Context
 
@@ -1951,11 +1951,11 @@ When spawning subagents, use the appropriate model and type:
 
 **Capacity:** Subagents have limited context/tool budgets with no graceful degradation. Scope to 8–12 files per wave. Instruct to commit incrementally. For multi-phase work, use subtasks (`tasks_create` with `parent`). If a subagent returns incomplete work, check session `git diff`/`git status` and finish from main agent.
 
-**Dispatch exploratory or search-heavy work instead of reading widely in the parent (mt#3842).** What the parent reads is re-sent with every later request; what a subagent reads ends with the subagent. Numbers: `docs/context-bandwidth.md`.
+**Bandwidth: dispatch exploratory or search-heavy work instead of reading widely in the parent (mt#3842).** What the parent reads is re-sent with every later request; what a subagent reads ends with the subagent. Numbers: `docs/context-bandwidth.md`.
 
 **Continuation.** `SendMessage` resumes a **COMPLETED** subagent with full context — prefer it over a fresh dispatch for review-fix rounds. It also steers a still-RUNNING agent, at its next tool round: redirect the REMAINING work rather than kill + re-dispatch. Mid-flight steering is a recovery path, not a substitute for a well-specified initial dispatch. Mechanics: `docs/rules-rationale/subagent-routing.md §Continuation`.
 
-**Never fork for bounded lookups from an active implementation context (mt#2865).** A `fork` subagent inherits the FULL conversation context, and a prompt does not hold it back. For a bounded read-only lookup (memory search, code investigation, review) use a fresh minimal-context agent — `Explore` or `general-purpose` — NOT a fork. If a fork genuinely is the right shape, declare `intent: "read-only"` on `session_generate_prompt`/`tasks_dispatch` before dispatching it: a guard then denies that subagent every session tool that changes files, commits, the session or its PR, except posting a review; not shell, `session_exec`, git, task or memory changes.
+**Never fork for bounded lookups from an active implementation context (mt#2865).** A `fork` subagent inherits the FULL conversation context, and a prompt does not hold it back. For a bounded read-only lookup (memory search, code investigation, review) use a fresh minimal-context agent — `Explore` or `general-purpose` — NOT a fork. If a fork genuinely is the right shape, declare `intent: "read-only"` on `session_generate_prompt`/`tasks_dispatch` before dispatching it: a guard then denies every subagent in the declared session, while the declaration lasts, every session tool that changes files, commits, the session or its PR, except posting a review; not shell, `session_exec`, git, task or memory changes.
 
 **A subagent may not dispatch a `fork` without a live dispatch-intent declaration covering its session (mt#3045):** a guard denies it. Override: `MINSKY_ALLOW_NESTED_FORK=1`. A top-level fork from the main agent is unaffected. Incidents: `docs/rules-rationale/subagent-routing.md`.
 
@@ -1992,7 +1992,7 @@ rename the existing `session_*` tool/API surface (stage 2, mt#2527, separately s
 | **workspace** | The Minsky per-task isolated git-clone + branch (`SessionRecord`, the `session_*` tools); cockpit `/agents/:id` |
 | **conversation** | A harness chat (`agent_session_id`, transcripts, `claude --resume`, the `transcripts_*` tools); cockpit `/conversation/:id` |
 | **drive** | The cockpit surface that runs a harness process across a series of conversations (`DrivenSessionRecord`) |
-| **transport session** | The MCP client↔server connection (`Mcp-Session-Id`; disconnect tracker, `processRole`). Legacy: do not use it in new text; frozen pending mt#4608 |
+| **transport session** | The MCP client↔server connection (`Mcp-Session-Id`; disconnect tracker, `processRole`). Legacy: do not use it in new text or code; frozen pending mt#4608 |
 
 Use **workspace**, **conversation**, and **drive** in new prose, comments, variable/type names, and UI copy. Bare **session** is not a Minsky word for any sense. It survives only where the name is foreign or frozen: harness field names (`agent_session_id`, stream-json `session_id`), the `minsky://session/<uuid>` URI type, historical migrations, and the MCP transport artifact (`mcp-session-id`, `McpSessionId`). See ADR-022 §Amendment (2026-09-04).
 

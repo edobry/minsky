@@ -69,7 +69,7 @@ function parseArgs(argv: readonly string[]) {
 
 async function readHistory(
   sql: Sql,
-  provider: string,
+  provider: "openai" | "anthropic",
   subscription: string,
   now: number
 ): Promise<readonly HistoryReading[]> {
@@ -84,7 +84,7 @@ async function readHistory(
     limit ${MAX_HISTORY_ROWS + 1}`.cursor(4096);
   for await (const batch of cursor) {
     for (const r of batch) {
-      out.push({ ...r, planType: parsePlanType(r.planType) } as HistoryReading);
+      out.push({ ...r, planType: parsePlanType(r.planType, provider) } as HistoryReading);
     }
     if (out.length > MAX_HISTORY_ROWS) fail("row-limit");
   }

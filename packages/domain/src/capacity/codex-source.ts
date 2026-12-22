@@ -193,7 +193,7 @@ function toReadings(event: unknown, receivedAt: number): readonly RawReading[] {
   if (observedAt > receivedAt) throw new Refusal("future-observation");
 
   // Only the allowlisted value survives; a new or malformed plan reads as unknown, never a refusal.
-  const planType = parsePlanType(limits.get("plan_type"));
+  const planType = parsePlanType(limits.get("plan_type"), "openai");
   const readings = present.map((slot) =>
     toReading(slot, limits.get(slot), limitId, observedAt, planType)
   );

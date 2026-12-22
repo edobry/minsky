@@ -1,8 +1,8 @@
 /**
  * Observed subscription plan evidence (mt#5623). Pure: no I/O, no clock.
  *
- * - **Allowlisted only.** `rate_limits.plan_type` is free text from a vendor
- *   payload; only the closed set below survives, everything else is unknown.
+ * - **Allowlisted only, per provider.** A plan name is free text from a vendor
+ *   payload; only that provider's closed set below survives, everything else is unknown.
  * - **Unknown stays unknown.** An unreadable or unrecognized plan never counts
  *   as a plan, never creates a change and never bounds a transition interval.
  * - **No inferred upgrade time.** A transition is reported as the interval
@@ -12,25 +12,27 @@
  *   estimate demand or capacity (that is mt#5586).
  */
 
-export const PLAN_TYPES = [
-  "free",
-  "go",
-  "plus",
-  "pro",
-  "prolite",
-  "team",
-  "business",
-  "enterprise",
-  "edu",
-] as const;
+export const PLAN_TYPES_BY_PROVIDER = {
+  openai: ["free", "go", "plus", "pro", "prolite", "team", "business", "enterprise", "edu"],
+  // `other`: the client reported a tier we do not map (mt#5630). It is a plan we cannot
+  // name, so it ends the period before it and never matches another observation.
+  anthropic: ["pro", "max", "ultra", "other"],
+} as const;
+
+/** Every name storage accepts; which provider may use which is checked above this. */
+export const PLAN_TYPES = [...PLAN_TYPES_BY_PROVIDER.openai, "max", "ultra", "other"] as const;
 
 export type PlanType = (typeof PLAN_TYPES)[number];
 
-/** The plan named by `value`, or null when it is absent, malformed or not allowlisted. */
-export function parsePlanType(value: unknown): PlanType | null {
+/** The plan named by `value`, or null when absent, malformed or not that provider's. */
+export function parsePlanType(
+  value: unknown,
+  provider: keyof typeof PLAN_TYPES_BY_PROVIDER
+): PlanType | null {
   if (typeof value !== "string") return null;
   const normalized = value.trim().toLowerCase();
-  return (PLAN_TYPES as readonly string[]).includes(normalized) ? (normalized as PlanType) : null;
+  const allowed: readonly string[] = PLAN_TYPES_BY_PROVIDER[provider];
+  return allowed.includes(normalized) ? (normalized as PlanType) : null;
 }
 
 /** Two readings disagree about the plan only when both are known and differ. */
@@ -155,7 +157,9 @@ export function planTimeline(
   entries.forEach((entry, i) => {
     const prev = entries[i - 1];
     runs.push(
-      prev === undefined ? 0 : (runs[i - 1] as number) + (prev.plan === entry.plan ? 0 : 1)
+      prev === undefined
+        ? 0
+        : (runs[i - 1] as number) + (prev.plan === entry.plan && entry.plan !== "other" ? 0 : 1)
     );
   });
   return { entries, runs };
@@ -200,7 +204,8 @@ export function placeInPlanTimeline(timeline: PlanTimeline, at: number): PlanPla
   if (entry.at !== at && next !== undefined && (runs[lo] as number) !== run) {
     return { key: `gap${run}`, plan: null };
   }
-  return { key: `run${run}`, plan: entry.plan === "conflict" ? null : entry.plan };
+  const plan = entry.plan === "conflict" || entry.plan === "other" ? null : entry.plan;
+  return { key: `run${run}`, plan };
 }
 
 /** One timeline per account, from every allowance's readings on the given clock. */

@@ -303,7 +303,7 @@ export async function migrateIdentity(
           {
             ...fields,
             // A stored plan is a closed set by CHECK; re-validated rather than trusted.
-            planType: parsePlanType(fields.planType),
+            planType: parsePlanType(fields.planType, provider),
             epoch: null,
             provider,
             accountRef: account,
