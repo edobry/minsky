@@ -533,11 +533,13 @@ describe("--diagnose: one budgeted check while halted with unexpected-command", 
   });
 });
 
-// The usage deadline must leave room for the fake client to start and print under a loaded
-// parallel suite (300 ms did not); each linger is still past that deadline, so the exit-grace
-// phase is what decides every case below.
-const SLOW_USAGE_MS = 2_500;
-const LINGER_INSIDE_MS = 3_500;
+// The usage deadline must leave room for the fake client to start and print while the other
+// early runs start too, under a loaded parallel suite. Measured on 16 cores, that took up to
+// 0.25 s with one copy of this file and 0.87 s with four; CI has four cores. Each linger starts
+// after the output and is still past that deadline, so the exit-grace phase is what decides
+// every case that uses these: the first ends inside the wide grace, the second after the narrow.
+const SLOW_USAGE_MS = 5_000;
+const LINGER_INSIDE_MS = 5_250;
 const WIDE_GRACE_MS = 6_000;
 const LINGER_PAST_MS = 9_000;
 const NARROW_GRACE_MS = 500;
