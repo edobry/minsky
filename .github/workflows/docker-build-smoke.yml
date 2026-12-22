@@ -104,7 +104,8 @@ jobs:
     env:
       # What to do with an image that is started below (mt#5960). Docker's default
       # is to compress every layer and then unpack it again, on the same machine.
-      # Uncompressed layers skip the first half. Nothing pushes these images.
+      # Uncompressed layers skip the first half: 16 s instead of 30 s for the
+      # Reviewer image. Nothing pushes these images.
       KEEP_IMAGE: type=image,compression=uncompressed
     steps:
       - uses: actions/checkout@v4

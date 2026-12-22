@@ -64,4 +64,4 @@ ENV PORT=3000
 EXPOSE 3000
 
 # Bun runs TypeScript directly; no separate build step needed.
-CMD ["bun", "run", "services/reviewer/src/no-such-server.ts"]
+CMD ["bun", "run", "services/reviewer/src/server.ts"]
