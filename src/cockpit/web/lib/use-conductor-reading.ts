@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { parseAssessment, type Snapshot } from "./conductor";
-import type { ReadingReason, ReadingResult } from "./conductor-claude";
+import type { BoostNotice, ReadingReason, ReadingResult } from "./conductor-claude";
 
 type Source = "Claude" | "Codex";
 type Receipt = {
@@ -8,6 +8,8 @@ type Receipt = {
   snapshot: (Snapshot & { revision: number }) | null;
   reason: ReadingReason | null;
   checksStopped?: boolean;
+  // Only a successful read carries one, so it never outlives the reading beside it.
+  notice?: BoostNotice;
 };
 
 export function useConductorReading(
@@ -45,6 +47,7 @@ export function useConductorReading(
           snapshot: { ...parsed, revision: 0 },
           reason: null,
           checksStopped: source === "Claude" && result.checksStopped === true,
+          ...(source === "Claude" && result.notice && { notice: result.notice }),
         };
       } catch {
         // intentional-swallow: a malformed response cannot supply display fields.
@@ -62,6 +65,7 @@ export function useConductorReading(
   });
   return {
     checksStopped: query.data?.checksStopped === true,
+    notice: query.data?.notice ?? null,
     loading: load !== null && query.isPending,
     at: query.data?.at ?? 0,
     snapshot: load && !query.isError ? (query.data?.snapshot ?? null) : null,

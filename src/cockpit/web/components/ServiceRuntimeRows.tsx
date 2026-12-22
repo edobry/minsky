@@ -29,6 +29,7 @@ export interface ServiceRuntimePayload {
     state: "current" | "behind";
     head: string;
     behindForMs: number | null;
+    waiting: "request" | "running-work" | null;
     restartExpectedWithinSeconds: number | null;
     restartCommand: string | null;
   } | null;
@@ -41,6 +42,12 @@ export interface ServiceRuntimePayload {
 }
 
 const SHORT_SHA_LENGTH = 7;
+
+/** What a behind service that is not yet expected to have restarted is waiting for. */
+const WAITING_TEXT = {
+  request: "waiting for a request to restart",
+  "running-work": "waiting for running work to finish",
+} as const;
 
 export function formatElapsed(ms: number): string {
   const sec = Math.floor(ms / 1000);
@@ -189,6 +196,7 @@ export function ServiceRuntimeRows({
             <span className="text-amber-500" title={`checkout at ${checkout.head}`}>
               behind
               {checkout.behindForMs !== null ? ` for ${formatElapsed(checkout.behindForMs)}` : ""}
+              {checkout.waiting ? `, ${WAITING_TEXT[checkout.waiting]}` : ""}
             </span>
           )}
         </Row>

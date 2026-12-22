@@ -1350,3 +1350,19 @@ describe("createApp inflightCount", () => {
     }
   });
 });
+
+test("/health reports what is holding a restart, only while something is (mt#5830)", async () => {
+  const app = createApp(BASE_CONFIG, async () => STUB_REVIEW_RESULT);
+  const health = async () =>
+    (await (await fetch(`http://localhost:${app.server.port}/health`)).json()) as {
+      restartWait?: unknown;
+    };
+  const wait = { waitsFor: "running-work", waitedSeconds: 3, maxWaitSeconds: 2080 } as const;
+  try {
+    expect(await health()).not.toHaveProperty("restartWait");
+    app.reportRestartWait(() => wait);
+    expect((await health()).restartWait).toEqual(wait);
+  } finally {
+    app.server.stop(true);
+  }
+});

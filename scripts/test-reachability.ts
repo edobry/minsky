@@ -595,7 +595,13 @@ export function resolveCommandScopes(
  */
 export type ConditionVerdict = "runs-on-pr" | "never-on-pr" | "conditional";
 
-export function classifyCondition(raw: string | undefined): ConditionVerdict {
+/** The values of a job's `strategy.matrix`, by key. Every one of them runs as a job of its own. */
+type JobMatrix = ReadonlyMap<string, readonly string[]>;
+
+export function classifyCondition(
+  raw: string | undefined,
+  matrix: JobMatrix = new Map()
+): ConditionVerdict {
   if (raw === undefined) return "runs-on-pr";
   const expr = raw
     .replace(/\$\{\{|\}\}/g, "")
@@ -616,6 +622,12 @@ export function classifyCondition(raw: string | undefined): ConditionVerdict {
   if (notEvent?.[1] !== undefined) {
     return notEvent[1] === "pull_request" ? "never-on-pr" : "runs-on-pr";
   }
+
+  // A step for one value of the job's matrix runs exactly when that value is in
+  // the matrix (mt#5882). Any other value is a typo or a leftover, and never runs.
+  const forMatrixValue = expr.match(/^matrix\.([\w-]+)\s*==\s*'([^']*)'$/);
+  const values = matrix.get(forMatrixValue?.[1] ?? "");
+  if (values) return values.includes(forMatrixValue?.[2] ?? "") ? "runs-on-pr" : "never-on-pr";
 
   // An expression that requires some event and never names pull_request cannot
   // fire on one — e.g. the nightly docker suite's
@@ -656,11 +668,13 @@ export function extractPullRequestRunSteps(yaml: string): WorkflowStep[] {
   const lines = yaml.split("\n");
   let jobIf: string | undefined;
   let stepIf: string | undefined;
+  let matrix = new Map<string, string[]>();
+  let inMatrix = false;
   let inJobs = false;
 
   const record = (command: string): void => {
     const jobVerdict = classifyCondition(jobIf);
-    const stepVerdict = classifyCondition(stepIf);
+    const stepVerdict = classifyCondition(stepIf, matrix);
     const verdict: ConditionVerdict =
       jobVerdict === "never-on-pr" || stepVerdict === "never-on-pr"
         ? "never-on-pr"
@@ -668,7 +682,7 @@ export function extractPullRequestRunSteps(yaml: string): WorkflowStep[] {
           ? "conditional"
           : "runs-on-pr";
     const guard = [jobIf, stepIf].filter(
-      (c) => c !== undefined && classifyCondition(c) !== "runs-on-pr"
+      (c) => c !== undefined && classifyCondition(c, matrix) !== "runs-on-pr"
     );
     steps.push({ command, verdict, guard: guard.join(" && ") });
   };
@@ -685,6 +699,17 @@ export function extractPullRequestRunSteps(yaml: string): WorkflowStep[] {
     if (indentOf(line) === 2 && /^\s{2}[A-Za-z0-9_-]+:\s*$/.test(line)) {
       jobIf = undefined;
       stepIf = undefined;
+      matrix = new Map();
+      continue;
+    }
+    // Only lists on one line are read. A step for a value of any other matrix
+    // stays "conditional".
+    if (indentOf(line) <= 6 && line.trim() !== "") inMatrix = /^\s{6}matrix:\s*$/.test(line);
+    // `classifyCondition` compares in lower case, as GitHub does.
+    const list = inMatrix ? line.toLowerCase().match(/^\s{8}([\w-]+):\s*\[(.*)\]\s*$/) : null;
+    if (list?.[1] !== undefined && list[2] !== undefined) {
+      const values = list[2].split(",").map((v) => v.trim().replace(/^(["'])(.*)\1$/, "$2"));
+      matrix.set(list[1], values);
       continue;
     }
     const jobCond = line.match(/^\s{4}if:\s*(\S.*)$/);

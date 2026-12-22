@@ -188,7 +188,7 @@ and found nothing" for a case that was never checked.
 
 - **Decides:** the `Config key / schema field` row of gate (h)'s consumer table — the only row whose
   prescribed set includes `docs/`, and the omission every recorded failure shares.
-- **Asserts:** `docs` only. The row also prescribes `src`, `tests`, `services` and `.github`; those
+- **Asserts:** `docs` only. The row also prescribes `src`, `packages`, `.minsky/hooks`, `tests`, `services` and `.github`; those
   are listed in `CONFIG_KEY_ROW_DIRECTORIES` but not asserted, because `src` is swept by
   essentially every session (measured 92.1%) so requiring it adds fires carrying no information,
   and `services`/`.github` are legitimately irrelevant to many serialized changes.

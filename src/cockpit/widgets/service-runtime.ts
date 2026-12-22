@@ -9,7 +9,9 @@
  *   - The commit the process started from and when it started, as the service
  *     reports them on its own health body.
  *   - Whether the process is behind the checkout it runs from, and for how
- *     long, against the restart bound its deploy config declares.
+ *     long, against the restart bound its deploy config declares. A service
+ *     that says it is still waiting for its moment (`restartWait` on its health
+ *     body) is not held to that bound until the wait is over (mt#5830).
  *   - The state of its database schema, when it reports one.
  *
  * Nothing here is tagged with a platform. A row exists when the service (or
@@ -17,7 +19,7 @@
  */
 
 import type { CheckoutStaleness, ReportedSchema } from "@minsky/domain/deployment";
-import { readReportedRuntime } from "@minsky/domain/deployment/reported-runtime";
+import { readReportedRuntime, type RestartWait } from "@minsky/domain/deployment/reported-runtime";
 import { discoverSourceRoots } from "../../mcp/staleness-detector";
 import { localRestartRule } from "./restart-rules";
 
@@ -62,6 +64,11 @@ export interface ServiceRuntimePayload {
     head: string;
     /** How long this cockpit has seen the service behind; null when it is current. */
     behindForMs: number | null;
+    /**
+     * Why a behind service has nothing to answer for yet: no request has had it
+     * look for new code, or running work is holding the restart. Null otherwise.
+     */
+    waiting: RestartWait["waitsFor"] | null;
     /** The service's declared restart bound, or null when it declares none. */
     restartExpectedWithinSeconds: number | null;
     /** The command that restarts the service by hand, when its config declares one. */
@@ -72,7 +79,10 @@ export interface ServiceRuntimePayload {
   anomalies: {
     /** The process answers and the public URL does not. */
     publicUnreachable: boolean;
-    /** Behind the checkout for longer than the declared restart bound plus one poll. */
+    /**
+     * Behind the checkout, with nothing left to wait for, for longer than the
+     * declared restart bound plus one poll.
+     */
     restartOverdue: boolean;
     /** Schema `behind`, or `unknown` for at least one poll interval. */
     schemaNotCurrent: boolean;
@@ -123,11 +133,70 @@ async function probeNeverRejecting(
   }
 }
 
+/** What the reader remembers about a restart between polls. All are this cockpit's clock. */
+interface RestartClock {
+  /** When the service was first seen behind. */
+  behindSinceMs: number;
+  /** The instance (`startedAt`) being watched, and since when it has been seen behind. */
+  instance: string | null;
+  instanceSinceMs: number;
+  /** The last poll that found running work holding the restart. */
+  heldUntilMs: number | null;
+  /** The first request, after the checkout could be seen to have moved, that had it look. */
+  askedAtMs: number | null;
+}
+
 /**
- * Build the per-service reader. It holds two timestamps between polls: when
- * the service was first seen behind, and when its schema was first seen
- * `unknown`. Both are this cockpit's own observations, so a cockpit restart
- * starts them again; that delays an anomaly by one bound and never invents one.
+ * Advance the clock by one poll of a behind service, and say since when it has
+ * had no reason to wait (`dueSinceMs`, null while it still has one).
+ */
+function observeRestart(
+  previous: RestartClock | null,
+  wait: RestartWait | null,
+  instance: string | null,
+  now: number
+): { clock: RestartClock; dueSinceMs: number | null; waiting: RestartWait["waitsFor"] | null } {
+  const clock: RestartClock = previous
+    ? { ...previous }
+    : { behindSinceMs: now, instance, instanceSinceMs: now, heldUntilMs: null, askedAtMs: null };
+  if (clock.instance !== instance) {
+    // A replacement has not been asked anything yet.
+    Object.assign(clock, { instance, instanceSinceMs: now, askedAtMs: null });
+  }
+
+  if (wait?.waitsFor === "request") {
+    // A request one check interval or more after this instance was seen behind
+    // has had it compare the new HEAD: either that request or one inside the
+    // interval before it ran the check.
+    const lookedAtMs = wait.secondsSinceCheck === null ? null : now - wait.secondsSinceCheck * 1000;
+    if (
+      clock.askedAtMs === null &&
+      lookedAtMs !== null &&
+      lookedAtMs >= clock.instanceSinceMs + wait.checkIntervalSeconds * 1000
+    ) {
+      clock.askedAtMs = lookedAtMs;
+    }
+    const dueSinceMs = clock.askedAtMs;
+    return { clock, dueSinceMs, waiting: dueSinceMs === null ? "request" : null };
+  }
+
+  // Past the limit the service itself declares, holding is no longer a reason.
+  if (wait?.waitsFor === "running-work" && wait.waitedSeconds < wait.maxWaitSeconds) {
+    clock.heldUntilMs = now;
+    return { clock, dueSinceMs: null, waiting: "running-work" };
+  }
+  return {
+    clock,
+    dueSinceMs: Math.max(clock.behindSinceMs, clock.heldUntilMs ?? 0),
+    waiting: null,
+  };
+}
+
+/**
+ * Build the per-service reader. It holds timestamps between polls: the restart
+ * clock of a behind service, and when its schema was first seen `unknown`. They
+ * are this cockpit's own observations, so a cockpit restart starts them again;
+ * that delays an anomaly by one bound and never invents one.
  *
  * Reads run one at a time, in the order they were asked for. Two fetches can
  * overlap (the card's poll and a second consumer of the same widget), and a
@@ -137,7 +206,7 @@ async function probeNeverRejecting(
 export function createServiceRuntimeReader(deps: ServiceRuntimeDeps): {
   read(target: ServiceRuntimeTarget): Promise<ServiceRuntimeReading>;
 } {
-  let behindSinceMs: number | null = null;
+  let restartClock: RestartClock | null = null;
   let schemaUnknownSinceMs: number | null = null;
   /** The instance (`startedAt`) whose schema the unknown-since clock is timing. */
   let schemaUnknownInstance: string | null = null;
@@ -187,17 +256,18 @@ export function createServiceRuntimeReader(deps: ServiceRuntimeDeps): {
       }
     }
 
-    if (staleness.state === "behind") {
-      behindSinceMs ??= now;
-    } else {
-      behindSinceMs = null;
-    }
-    const behindForMs = behindSinceMs === null ? null : now - behindSinceMs;
+    const restart =
+      staleness.state === "behind"
+        ? observeRestart(restartClock, reported.restartWait, reported.startedAt, now)
+        : null;
+    restartClock = restart?.clock ?? null;
+    const behindForMs = restartClock === null ? null : now - restartClock.behindSinceMs;
     const boundSeconds = target.restartExpectedWithinSeconds;
+    const dueSinceMs = restart?.dueSinceMs ?? null;
     const restartOverdue =
-      behindForMs !== null &&
+      dueSinceMs !== null &&
       boundSeconds !== null &&
-      behindForMs > boundSeconds * 1000 + deps.pollIntervalMs;
+      now - dueSinceMs > boundSeconds * 1000 + deps.pollIntervalMs;
 
     const schema = reported.schema;
     if (schema?.state === "unknown") {
@@ -241,6 +311,8 @@ export function createServiceRuntimeReader(deps: ServiceRuntimeDeps): {
               state: staleness.state,
               head: staleness.head,
               behindForMs,
+              // A service that declares no bound is promised no restart to wait for.
+              waiting: boundSeconds === null ? null : (restart?.waiting ?? null),
               restartExpectedWithinSeconds: boundSeconds,
               restartCommand: target.restartCommand,
             },

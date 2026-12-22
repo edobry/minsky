@@ -65,6 +65,7 @@ function payload(over: Record<string, unknown> = {}) {
         state: "current",
         head: COMMIT,
         behindForMs: null,
+        waiting: null,
         restartExpectedWithinSeconds: 120,
         restartCommand: "the tray menu's Ops daemon → Restart",
       },

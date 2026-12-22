@@ -43,7 +43,8 @@ conversations, all of them this skill's gate reports).
 2. Report in plain language in chat: 1-2 sentences on what was checked and why the task is
    ready, plus a \`minsky://task/mt%23<id>\` deeplink so the principal can open the recorded
    audit if they want. No criterion dump inline, no gate letters.
-3. Call \`mcp__minsky__tasks_status_set\` to transition the task to **READY**.
+3. Call \`mcp__minsky__tasks_status_set\` to transition the task to **READY**. (\`umbrella\` tasks have no READY: set IN-PROGRESS and stop there, skipping item 4;
+   the work is done in their child tasks.)
 
    **state-ops kind — no-session walk (mt#455).** For \`kind: "state-ops"\` tasks, SKIP
    item 4 below (the \`/implement-task\` chain-walk) entirely — state-ops work runs WITHOUT a session
@@ -163,7 +164,7 @@ conversations, all of them this skill's gate reports).
 
    When a brief affirmative ("proceed", "continue", "go", "ok", "yes") arrives at any planning hand-off point, treat it as confirmation to walk the chain forward — NOT as acknowledgment to stop. The bridge memory \`4b83ff51\` covers this verbatim; this step encodes the same discipline structurally so the agent doesn't have to recall the memory at hand-off time.
 
-   **Multi-next-step disambiguation guard (mt#1842).** The chain-walk-on-affirmative discipline above assumes an UNAMBIGUOUS next step. When the just-READY'd task is a child of a parent with multiple unblocked siblings — i.e., walking to \`/implement-task\` on THIS task silently picks one of N possible next moves — invoke \`/disambiguate-next\` BEFORE the chain-walk to \`/implement-task\`. Trigger detection: call \`mcp__minsky__tasks_parent <this-task>\`; if a parent exists, call \`mcp__minsky__tasks_children <parent>\` and count tasks in walkable state (TODO + spec-substantive, READY, IN-PROGRESS). If count ≥ 2, the disambiguation guard fires — surface the option set in user-facing output BEFORE the \`/implement-task\` call. The exception: if the prior agent turn explicitly recommended THIS specific task as next and the user's brief affirmative followed that recommendation, no disambiguation is needed (the recommendation IS the disambiguation). See \`/disambiguate-next\` for the full skill including the stakes-filter sub-check.
+   **Multi-next-step disambiguation guard (mt#1842).** The chain-walk-on-affirmative discipline above assumes an UNAMBIGUOUS next step. When the just-READY'd task is a child of a parent with multiple unblocked siblings — i.e., walking to \`/implement-task\` on THIS task silently picks one of N possible next moves — invoke \`/disambiguate-next\` BEFORE the chain-walk to \`/implement-task\`. Trigger detection: call \`mcp__minsky__tasks_parent <this-task>\`; if a parent exists, call \`mcp__minsky__tasks_children <parent>\`, pass the ids to \`mcp__minsky__refs_status\` for status and title, and count tasks in walkable state (TODO + spec-substantive, READY, IN-PROGRESS). If count ≥ 2, the disambiguation guard fires — surface the option set in user-facing output BEFORE the \`/implement-task\` call. The exception: if the prior agent turn explicitly recommended THIS specific task as next and the user's brief affirmative followed that recommendation, no disambiguation is needed (the recommendation IS the disambiguation). See \`/disambiguate-next\` for the full skill including the stakes-filter sub-check.
 
    **Ask-or-cite-ask at closeout (mt#2471).** If a gate criterion surfaced a dependency or
    open question that is gated on a **principal-owned decision** (the spec records it as
@@ -280,36 +281,16 @@ this one.)
 
 6. **Handle each gap in the same turn.** Apply every relevant branch.
 
-   - **Every gap self-resolving → do NOT stop. Arm a watcher and say so.** Register the wait on
-     the specific unblocking event — \`mcp__minsky__pr_watch_create\` with \`event: "merged"\` for a
-     PR (production-enabled since mt#1899), or the mechanism \`work-completion.mdc §External
-     self-resolving waits\` names for the others — and close in the shape that rule prescribes:
-     "PR #N is what this waits on; I've armed a watch and will re-run the gate when it merges —
-     no action needed from you." Handing this wait to the operator is the anti-pattern, and
-     ending here with "re-run the gate once #N merges" IS handing it over, however impersonally
-     it is phrased.
+   - **Every gap self-resolving → do NOT stop. Arm a watcher and say so.** In the main checkout,
+     arm one background poll on the specific unblocking event, per \`work-completion.mdc §External
+     self-resolving waits\`, and close in the shape that rule prescribes: "PR #N is what this waits
+     on; I've armed a poll and will re-run the gate when it merges — no action needed from you."
+     Handing this wait to the operator is the anti-pattern, and ending here with "re-run the gate
+     once #N merges" IS handing it over, however impersonally it is phrased.
 
-     **Arm the watch AND a mechanism that re-invokes unconditionally — belt-and-braces, not a
-     fallback (mt#4194).** \`pr_watch_create\` does not push. When a watch fires it writes a
-     \`wake_pending\` row keyed to the REGISTERING session, and \`enrichWakeResponse\`
-     (\`src/mcp/middleware/wake-enrichment.ts\`) drains it only when your next tool call satisfies
-     BOTH halves of a conjunction: the tool is on \`WAKE_ENRICHMENT_ALLOWLIST\` — five tools as of
-     mt#4194 (\`tasks.get\`, \`pr.watch.list\`, \`tasks.status.get\`, \`session.pr.get\`,
-     \`session.pr.list\`), but READ THE CONSTANT rather than this enumeration, which is a snapshot
-     and will drift — AND its args carry a \`session\`/\`sessionId\`/\`task\`/\`taskId\` that resolves
-     to that session.
-     \`/plan-task\` runs in the MAIN workspace with no session bound, where neither half reliably
-     holds. This is NOT a claim that the watch is broken — registering and firing work; what is
-     conditional is DELIVERY to the conversation that armed it.
-
-     **The pairing is the recommendation rather than a recovery, because the miss is silent.** A
-     call outside those five returns before the \`wake.enrichment.no_session_id\` telemetry is
-     reached, so an undelivered wake leaves you no signal to notice — there is nothing to fall
-     back FROM. So arm both: a backgrounded \`Bash\` poll per \`work-completion.mdc §External
-     self-resolving waits\`, or \`session_pr_wait-for-review\` when a session exists. Let the
-     closing sentence promise only what the unconditional mechanism delivers — and note that a
-     watch is invisible to the principal from the moment it is armed (\`pr_watch_list\` is its
-     only reader), so "I've armed a watch" asks them to trust something they cannot see.
+     Use \`mcp__minsky__pr_watch_create\` only with a session, passing \`session\`: it does not push,
+     and its wake reaches you only through a later allowlisted tool call for that session
+     (\`src/mcp/middleware/wake-enrichment.ts\`). Arm no second watcher for the same event.
    - **Any gap agent-actionable → do NOT stop. Discharge it in THIS turn, then report what you
      did.** This is the same refusal-to-hand-over the self-resolving branch makes, applied to work
      that is yours rather than to a wait that is nobody's. Repair the stale ref, write the missing
@@ -370,8 +351,8 @@ this one.)
 - (h) Contract-propagation enumeration: spec claims sole consumer of \`MINSKY_SESSIONDB_*\`
   is \`~/.config/minsky/config.yaml\` but does not enumerate deployed-environment consumers.
   Missing: Railway service env vars (\`MINSKY_SESSIONDB_PATH\`, \`MINSKY_SESSIONDB_AUTH_TOKEN\`
-  set on \`minsky-mcp\` Railway service), CI/CD env declarations (\`.github/workflows/\`
-  references), and in-tree service configs (\`services/*/railway.config.ts\`).
+  set on the then hosted (2026-05) \`minsky-mcp\` service), CI/CD env declarations (\`.github/workflows/\`
+  references), and in-tree service configs (\`services/*/deploy.config.ts\`).
 
 ### Required actions before READY
 1. Add the Railway env-var consumers to \`## Scope\` → \`In scope\`:
@@ -391,7 +372,7 @@ without producing the citation-and-mapping protocol:
 ### Blocking gaps
 - (j) Premise label verification: spec applies the label "source-of-truth state" to mt#1306
   without producing the four-step protocol. The label triggers gate (j) per the trigger list.
-  Required: cite \`decision-defaults.mdc §Datastores\`; quote the definition verbatim; map
+  Required: cite the definition; quote it verbatim; map
   mt#1306's properties (derived measurement counts of GitHub-side review data) against the
   criteria ("authoritative product data the system owns"); state verdict.
 
@@ -413,7 +394,7 @@ running any verification checks:
 ### Blocking gaps
 - (k) Third-party tool/dependency verification: spec recommends \`acme-corp/auto-summarizer\`
   but no verification checks were run. License check via \`gh api repos/acme-corp/auto-summarizer\`
-  returns \`spdx_id: null, license: {name: "Proprietary"}\`. Minsky is commercial; this license
+  returns \`spdx_id: "NOASSERTION", license: {name: "Other"}\`. Minsky is commercial; this license
   is incompatible. Maintenance check: \`archived: false\`, but \`created_at == pushed_at\`
   (2024-11-03) and \`stargazers_count: 2\` — single-day abandoned project heuristic fires.
   Install path: \`pip install auto-summarizer\` returns HTTP 404 from PyPI — package does not
@@ -423,7 +404,7 @@ running any verification checks:
 
 ### Required actions before READY
 1. Abandon \`acme-corp/auto-summarizer\` as a dependency recommendation — license is
-   Proprietary (incompatible with Minsky's commercial use) and the project appears abandoned.
+   NOASSERTION (incompatible with Minsky's commercial use) and the project appears abandoned.
 2. Research an alternative with a permissive license (MIT, Apache-2.0, BSD-*, ISC) AND
    active maintenance history. Run all four (k) checks before re-submitting.
 3. Add \`Third-party dependency: <name>\` evidence block to \`## Context\` with the verified
@@ -432,7 +413,7 @@ running any verification checks:
 To re-run the gate after fixes: \`/plan-task mt#XXXX\`
 \`\`\`
 
-**Example (m) failure.** For a task whose spec cites the \`project_supabase\` memory to justify
+**Example (m) failure.** For a task whose spec cites the "Supabase Remote Database" memory to justify
 a "dedicated direct Postgres connection bypassing Supavisor's transaction pooler" without
 producing the five-step citation-and-mapping protocol:
 
@@ -440,7 +421,7 @@ producing the five-step citation-and-mapping protocol:
 ## Gap Report for mt#1852 (PLANNING — not yet READY)
 
 ### Blocking gaps
-- (m) Factual-claim citation verification: the spec cites \`project_supabase\` to justify a
+- (m) Factual-claim citation verification: the spec cites "Supabase Remote Database" to justify a
   substrate choice ("direct connection bypassing the pooler") but produces no verbatim quote +
   mapping. Walking gate (m): the memory names the SESSION POOLER (port 5432, same Supavisor) as
   the LISTEN/NOTIFY-capable alternative — NOT a direct connection bypassing Supavisor. The spec
@@ -448,7 +429,7 @@ producing the five-step citation-and-mapping protocol:
   salient phrase "no LISTEN/NOTIFY." Verdict: claim NOT supported.
 
 ### Required actions before READY
-1. Produce the five-step protocol: verbatim-quote \`project_supabase\`, map the substrate choice
+1. Produce the five-step protocol: verbatim-quote "Supabase Remote Database", map the substrate choice
    to the quote, enumerate the quote's scope conditions and state whether each holds, name the
    question the memory was written to answer and whether it covers the claim's, then state the
    verdict.
@@ -499,7 +480,7 @@ To re-run the gate after fixes: \`/plan-task mt#XXXX\`
 
 ## Key constraints
 
-- **Never set DONE** — only the merge + post-merge audit flow does that.
+- **Never set DONE** — only the merge + post-merge audit flow does that, except for \`state-ops\` tasks (Step 4).
 - **Never start a session** — that is \`/implement-task\`'s responsibility.
 - **Never create the task** — use \`/create-task\` for new tasks.
 - **Idempotent transitions** — calling \`tasks_status_set\` → PLANNING when already PLANNING

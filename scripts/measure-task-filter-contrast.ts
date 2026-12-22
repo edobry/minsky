@@ -162,7 +162,7 @@ type Tab = Awaited<ReturnType<typeof openTab>>;
 
 const pillSelector = (status: string) => `button[aria-label="Filter by ${status}"]`;
 
-/** Wait until all pills are present; a first DONE/CLOSED selection refetches and remounts them. */
+/** Wait until all pills are present, then let the toggle settle. */
 async function ready(tab: Tab) {
   const ok = await pollUntil(
     tab.ws,

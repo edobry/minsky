@@ -8,9 +8,11 @@
  * Ask types, the /api/asks fetch/mutate helpers, the kind styling, and the
  * detail panel component.
  */
+import { useEffect } from "react";
 import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { PendingButton } from "../components/PendingButton";
+import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
 import { ErrorState } from "../components/ErrorState";
 import { Prose } from "../components/Prose";
 import { CopyId } from "../components/CopyId";
@@ -566,6 +568,12 @@ export function AskDetail(props: AskDetailProps) {
   const { ask, onClose } = props;
   /** Non-null exactly when the action row should render; carries its handlers. */
   const actions = props.readOnly === true ? null : props;
+  // The option chosen but not yet sent (mt#5804). Dropped if the panel moves to
+  // another ask or this one's options change.
+  const choices = useAnswerChoices();
+  const pruneChoices = choices.prune;
+  useEffect(() => pruneChoices([ask]), [ask, pruneChoices]);
+  const pendingChoice = choices.chosen(ask);
   const ks = kindStyle(ask.kind);
   const deadlineStr = formatDeadlineRemaining(ask.deadline);
   const isOverdue = deadlineStr === "overdue";
@@ -739,7 +747,7 @@ export function AskDetail(props: AskDetailProps) {
                       >
                         {letter})
                       </span>
-                      <div>
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
                         <span className="text-foreground font-medium">
                           {/* The letter is rendered above by this surface, so a
                               producer-supplied "B — " / "[b] " prefix would
@@ -816,48 +824,55 @@ export function AskDetail(props: AskDetailProps) {
             )}
 
             {actions && (
-              <>
-                <div className="flex flex-wrap gap-2 pt-2">
-                  {Array.from({ length: optionCount }, (_, i) => {
-                    const letter = letters[i] ?? "?";
-                    const rawLabel = ask.options?.[i]?.label ?? (i === 0 ? "Approve" : "Deny");
-                    const optLabel = stripOptionLetterPrefix(rawLabel);
-                    return (
-                      <PendingButton
-                        key={letter}
-                        variant="outline"
-                        size="sm"
-                        pending={isResolvingOption(actions.acting, letter)}
-                        disabled={actions.acting !== null}
-                        onClick={() => actions.onResolve(ask, letter)}
-                      >
-                        {letter}) {optLabel}
-                      </PendingButton>
-                    );
-                  })}
-                  <PendingButton
-                    variant="outline"
-                    size="sm"
-                    pending={actions.acting?.kind === "defer"}
-                    disabled={actions.acting !== null}
-                    onClick={() => actions.onDefer(ask)}
-                    className="text-muted-foreground"
-                  >
-                    Defer
-                  </PendingButton>
-                  <PendingButton
-                    variant="outline"
-                    size="sm"
-                    pending={actions.acting?.kind === "escalate"}
-                    disabled={actions.acting !== null}
-                    onClick={() => actions.onEscalate(ask)}
-                    className="text-muted-foreground"
-                  >
-                    Escalate
-                  </PendingButton>
-                </div>
-                <AskActionStatus acting={actions.acting} error={actions.actionError} />
-              </>
+              <AnswerChoice
+                options={Array.from({ length: optionCount }, (_, i) => {
+                  const letter = letters[i] ?? "?";
+                  const rawLabel = ask.options?.[i]?.label ?? (i === 0 ? "Approve" : "Deny");
+                  const name = `${letter}) ${stripOptionLetterPrefix(rawLabel)}`;
+                  return {
+                    letter,
+                    name,
+                    content: <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>,
+                  };
+                })}
+                question={ask.title}
+                chosen={pendingChoice}
+                onChoose={(letter) => choices.choose(ask, letter)}
+                onCancel={() => choices.clear(ask.id)}
+                onSend={(letter) => actions.onResolve(ask, letter)}
+                busy={actions.acting !== null}
+                sending={pendingChoice !== null && isResolvingOption(actions.acting, pendingChoice)}
+                sendClassName="pt-1"
+                layout={(group) => (
+                  <div className="flex flex-wrap items-center gap-2 pt-2">
+                    {optionCount > 0 && group}
+                    <PendingButton
+                      variant="outline"
+                      size="sm"
+                      pending={actions.acting?.kind === "defer"}
+                      disabled={actions.acting !== null}
+                      onClick={() => actions.onDefer(ask)}
+                      className="text-muted-foreground"
+                    >
+                      Defer
+                    </PendingButton>
+                    <PendingButton
+                      variant="outline"
+                      size="sm"
+                      pending={actions.acting?.kind === "escalate"}
+                      disabled={actions.acting !== null}
+                      onClick={() => actions.onEscalate(ask)}
+                      className="text-muted-foreground"
+                    >
+                      Escalate
+                    </PendingButton>
+                  </div>
+                )}
+              >
+                {(actions.acting !== null || actions.actionError != null) && (
+                  <AskActionStatus acting={actions.acting} error={actions.actionError} />
+                )}
+              </AnswerChoice>
             )}
           </div>
         )}

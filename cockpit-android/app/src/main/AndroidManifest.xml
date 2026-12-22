@@ -29,6 +29,8 @@
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
         </intent>
+        <!-- Lets the "Can't reach the Cockpit" screen offer to open Tailscale (mt#5898). -->
+        <package android:name="com.tailscale.ipn" />
     </queries>
 
     <application
