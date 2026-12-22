@@ -8,7 +8,7 @@
  * filter pill is rendered.
  */
 import { describe, test, expect, afterEach } from "bun:test";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProjectProvider } from "../lib/project-context";
@@ -188,6 +188,86 @@ describe("TaskList component", () => {
     renderList();
     await waitFor(() => expect(screen.getByText("Task mt#100")).toBeDefined());
     expect(screen.queryByLabelText("Filter by COMPLETED")).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Component — status filter pills (mt#5660)
+//
+// happy-dom does not resolve the theme's colors, so the contrast ratios
+// themselves are measured in a real browser
+// (scripts/measure-task-filter-contrast.ts). These pin the two things that
+// made the labels unreadable, plus the cue for the pressed state.
+// ---------------------------------------------------------------------------
+
+describe("TaskList status filter pills (mt#5660)", () => {
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    window.history.replaceState(null, "", "/");
+    cleanup();
+  });
+
+  const pill = (status: string) => screen.getByRole("button", { name: `Filter by ${status}` });
+
+  async function renderPills() {
+    stubTasks([
+      task({ id: "mt#100", status: "TODO", title: "Backlog item" }),
+      task({ id: "mt#300", status: "IN-REVIEW", title: "Needs review" }),
+    ]);
+    renderList();
+    await waitFor(() => expect(screen.getByText("Needs review")).toBeDefined());
+  }
+
+  function expectUnselectedReadable(status: string) {
+    const button = pill(status);
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(button.className).toContain("text-muted-foreground");
+    expect(button.className).toContain("text-small");
+    expect(button.style.color).toBe("");
+    expect(button.style.opacity).toBe("");
+    expect(button.className).not.toContain("transition");
+    expect(button.querySelector("svg")).toBeNull();
+  }
+
+  test("unselected pills use the readable text token and are never faded", async () => {
+    await renderPills();
+    for (const status of ALL_STATUSES) expectUnselectedReadable(status);
+
+    fireEvent.click(pill("TODO"));
+
+    for (const status of ALL_STATUSES.filter((s) => s !== "TODO")) {
+      expectUnselectedReadable(status);
+    }
+  });
+
+  test("selected pills carry a check mark, and multi-select toggles and clears", async () => {
+    await renderPills();
+
+    fireEvent.click(pill("TODO"));
+    fireEvent.click(pill("IN-REVIEW"));
+    for (const status of ["TODO", "IN-REVIEW"]) {
+      expect(pill(status).getAttribute("aria-pressed")).toBe("true");
+      expect(pill(status).querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+      expect(pill(status).className).toContain("text-small");
+      expect(pill(status).textContent).toBe(status);
+    }
+
+    fireEvent.click(pill("TODO"));
+    expectUnselectedReadable("TODO");
+    expect(screen.queryByText("Backlog item")).toBeNull();
+    expect(screen.getByText("Needs review")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    for (const status of ALL_STATUSES) expectUnselectedReadable(status);
+  });
+
+  test("a selection matching nothing keeps the pills and reports zero results", async () => {
+    await renderPills();
+
+    fireEvent.click(pill("BLOCKED"));
+
+    expect(screen.getByText("No tasks match these filters")).toBeDefined();
+    expect(pill("BLOCKED").getAttribute("aria-pressed")).toBe("true");
   });
 });
 

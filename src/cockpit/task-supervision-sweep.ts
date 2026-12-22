@@ -27,6 +27,7 @@
  * @see ./driven-session-host.ts — `startDrivenSession` / `sendDrivenSessionInput`
  */
 import { log } from "@minsky/shared/logger";
+import type { GeneratePromptParams } from "@minsky/domain/session/prompt-generation";
 import { runSupervisionTick } from "@minsky/domain/supervision/supervision-tick";
 import { DrizzleSupervisionStore } from "@minsky/domain/supervision/supervision-store";
 import type {
@@ -123,6 +124,29 @@ export function buildSupervisedChildInstructions(input: {
   ].join("\n");
 }
 
+/** The prompt parameters for a supervised child. */
+export function supervisedChildPromptParams(
+  input: DispatchChildInput,
+  workspace: { sessionDir: string; minskySessionId: string }
+): GeneratePromptParams {
+  return {
+    sessionDir: workspace.sessionDir,
+    sessionId: workspace.minskySessionId,
+    // `generateSubagentPrompt` expects the plain id, matching tasks_dispatch.
+    taskId: input.taskId.replace(/^mt#/, "").replace(/^#/, ""),
+    type: "implementation",
+    // The child is always `claude` (mt#5784). Left unset, the generator detects
+    // the harness from the cockpit daemon's environment, which describes the
+    // daemon's spawner and not the child.
+    harness: "claude-code",
+    instructions: buildSupervisedChildInstructions({
+      taskId: input.taskId,
+      umbrellaTaskId: input.umbrellaTaskId,
+    }),
+    ...(input.model ? { model: input.model } : {}),
+  };
+}
+
 /**
  * Spawn a `claude` child on a task and hand it its prompt.
  *
@@ -136,18 +160,7 @@ export async function dispatchSupervisedChild(
   const workspace = await resolveTaskWorkspace(input.taskId);
 
   const { generateSubagentPrompt } = await import("@minsky/domain/session/prompt-generation");
-  const promptResult = generateSubagentPrompt({
-    sessionDir: workspace.sessionDir,
-    sessionId: workspace.minskySessionId,
-    // `generateSubagentPrompt` expects the plain id, matching tasks_dispatch.
-    taskId: input.taskId.replace(/^mt#/, "").replace(/^#/, ""),
-    type: "implementation",
-    instructions: buildSupervisedChildInstructions({
-      taskId: input.taskId,
-      umbrellaTaskId: input.umbrellaTaskId,
-    }),
-    ...(input.model ? { model: input.model } : {}),
-  });
+  const promptResult = generateSubagentPrompt(supervisedChildPromptParams(input, workspace));
 
   const { record } = startDrivenSession({
     mcpServerNames: drivenSessionMcpServerNames(),

@@ -605,3 +605,11 @@ describe("schema and provenance", () => {
     expect(run().evidence?.provenance).toBe("operator-supplied");
   });
 });
+
+test("an undated reading without a redemption is stale", () => {
+  const observations = [{ ...SHARED, observedAt: null, freshness: "stale" as const }, FABLE];
+  expect(run({ observations, demand: DEMAND }).comparison).toEqual({
+    status: "unavailable",
+    reason: "readings-stale",
+  });
+});

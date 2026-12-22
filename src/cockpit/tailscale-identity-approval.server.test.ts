@@ -12,6 +12,12 @@ import type { Server } from "http";
 import WebSocket from "ws";
 import { createCockpitServer, getResolvedTailscaleIdentityApproval } from "./server";
 import { listenForTailscaleIdentity } from "./tailscale-identity-approval";
+import {
+  closeServer,
+  listenOnLoopback,
+  MAX_IDENTITY_PORT_ATTEMPTS,
+  startIdentityListeners,
+} from "./tailscale-identity-listeners.test-helpers";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import type { Ask } from "@minsky/domain/ask/types";
 import { attachDrivenSessionWebSocket } from "./driven-session-ws";
@@ -66,53 +72,32 @@ async function seedAsk(repo: FakeAskRepository): Promise<Ask> {
 
 async function start(identity: boolean | unknown, extra: { host?: string } = {}): Promise<Started> {
   const repo = new FakeAskRepository();
-  const backendPort = await freePort();
-  const approval =
-    identity === true
-      ? { ownerLogin: OWNER, origin: ORIGIN, backendPort }
-      : identity === false
-        ? null
-        : identity;
-  const app = createCockpitServer({
-    overrideToken: TOKEN,
-    overrideAskRepository: repo,
-    extraAllowedHosts: [NODE],
-    trustedHttpsOrigins: [ORIGIN],
-    // Malformed blocks are passed deliberately to exercise the fail-closed path.
-    tailscaleIdentityApproval: approval as TailscaleIdentityApprovalConfig | null,
-    ...extra,
-  });
-  const server = createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const addr = server.address();
-  if (!addr || typeof addr === "string") throw new Error("unexpected address");
   // The dedicated listener exactly as the daemon opens it when enabled. When
   // the policy is disabled the harness STILL listens on the same port, so a
   // disabled/revoked/malformed policy is proven to deny on the right listener.
-  const policy = getResolvedTailscaleIdentityApproval(app);
-  const identityServer = policy
-    ? await listenForTailscaleIdentity(app, policy, addr.port)
-    : await new Promise<Server>((resolve) => {
-        const s = app.listen(backendPort, "127.0.0.1", () => resolve(s));
+  const { server, identityServer, port, identityPort, close } = await startIdentityListeners({
+    listenWhenDisabled: true,
+    buildApp: (backendPort) => {
+      const approval =
+        identity === true
+          ? { ownerLogin: OWNER, origin: ORIGIN, backendPort }
+          : identity === false
+            ? null
+            : identity;
+      return createCockpitServer({
+        overrideToken: TOKEN,
+        overrideAskRepository: repo,
+        extraAllowedHosts: [NODE],
+        trustedHttpsOrigins: [ORIGIN],
+        // Malformed blocks are passed deliberately to exercise the fail-closed path.
+        tailscaleIdentityApproval: approval as TailscaleIdentityApprovalConfig | null,
+        ...extra,
       });
-  const closeOne = (srv: Server) =>
-    new Promise<void>((resolve, reject) => srv.close((e) => (e ? reject(e) : resolve())));
-  const close = async () => {
-    await closeOne(identityServer);
-    await closeOne(server);
-  };
+    },
+  });
   closers.push(close);
-  return { server, identityServer, port: addr.port, identityPort: backendPort, repo, close };
-}
-
-/** An ephemeral loopback port that is free right now. */
-async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const addr = probe.address();
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  if (!addr || typeof addr === "string") throw new Error("unexpected address");
-  return addr.port;
+  if (!identityServer) throw new Error("identity listener expected");
+  return { server, identityServer, port, identityPort, repo, close };
 }
 
 /** Headers Serve delivers for the owner's phone browser on the HTTPS port. */
@@ -221,7 +206,9 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
     // port itself. The listener must refuse to start, and the main server —
     // which never marks requests — must not honor identity on that port.
     const repo = new FakeAskRepository();
-    const mainPort = await freePort();
+    const server = createServer();
+    const mainPort = await listenOnLoopback(server, 0);
+    closers.push(() => closeServer(server));
     const app = createCockpitServer({
       overrideToken: TOKEN,
       overrideAskRepository: repo,
@@ -229,9 +216,7 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
       trustedHttpsOrigins: [ORIGIN],
       tailscaleIdentityApproval: { ownerLogin: OWNER, origin: ORIGIN, backendPort: mainPort },
     });
-    const server = createServer(app);
-    await new Promise<void>((resolve) => server.listen(mainPort, "127.0.0.1", resolve));
-    closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    server.on("request", app);
     const policy = getResolvedTailscaleIdentityApproval(app);
     expect(policy?.backendPort).toBe(mainPort);
     if (!policy) throw new Error("policy expected");
@@ -381,5 +366,106 @@ describe("Tailscale Serve identity approval (mt#5618)", () => {
     const bearer = { Authorization: `Bearer ${TOKEN}` };
     expect(await tryOpen(s.identityPort, bearer)).toBe("opened");
     expect(await tryOpen(s.port, bearer)).toBe("opened");
+  });
+});
+
+describe("identity listener test setup (mt#5785)", () => {
+  const buildApp = (backendPort: number) =>
+    createCockpitServer({
+      overrideToken: TOKEN,
+      overrideAskRepository: new FakeAskRepository(),
+      extraAllowedHosts: [NODE],
+      trustedHttpsOrigins: [ORIGIN],
+      tailscaleIdentityApproval: { ownerLogin: OWNER, origin: ORIGIN, backendPort },
+    });
+
+  const portOf = (server: Server): number => {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("unexpected address");
+    return addr.port;
+  };
+
+  /** A port held by another listener for the rest of the test. */
+  async function occupiedPort(): Promise<number> {
+    const holder = createServer();
+    const port = await listenOnLoopback(holder, 0);
+    closers.push(() => closeServer(holder));
+    return port;
+  }
+
+  /** A chooser that yields `unusable(main)` first, then asks the OS. */
+  function failingFirst(unusable: (main: Server) => number) {
+    const mains: Server[] = [];
+    const choosePort = async (main: Server) => {
+      mains.push(main);
+      if (mains.length === 1) return unusable(main);
+      const probe = createServer();
+      const port = await listenOnLoopback(probe, 0);
+      await closeServer(probe);
+      return port;
+    };
+    return { mains, choosePort };
+  }
+
+  test("a choice equal to the main port is replaced by the next one", async () => {
+    const { mains, choosePort } = failingFirst(portOf);
+    const s = await startIdentityListeners({ buildApp, choosePort });
+    closers.push(s.close);
+    expect(mains.length).toBe(2);
+    expect(mains[0]?.listening).toBe(false);
+    expect(s.identityPort).not.toBe(s.port);
+    expect(s.identityServer?.listening).toBe(true);
+  });
+
+  for (const listenWhenDisabled of [false, true]) {
+    const enabled = !listenWhenDisabled;
+    test(`a port held by another listener is retried (policy ${enabled ? "on" : "off"})`, async () => {
+      const held = await occupiedPort();
+      const { mains, choosePort } = failingFirst(() => held);
+      const s = await startIdentityListeners({
+        buildApp: enabled
+          ? buildApp
+          : () => createCockpitServer({ overrideToken: TOKEN, tailscaleIdentityApproval: null }),
+        listenWhenDisabled,
+        choosePort,
+      });
+      closers.push(s.close);
+      expect(mains.length).toBe(2);
+      expect(mains[0]?.listening).toBe(false);
+      expect(s.identityPort).not.toBe(held);
+      expect(s.identityServer?.listening).toBe(true);
+    });
+  }
+
+  test("a port that stays occupied rejects with the bind error and leaves nothing open", async () => {
+    const held = await occupiedPort();
+    const mains: Server[] = [];
+    await expect(
+      startIdentityListeners({
+        buildApp,
+        choosePort: async (main) => {
+          mains.push(main);
+          return held;
+        },
+      })
+    ).rejects.toMatchObject({ code: "EADDRINUSE" });
+    expect(mains.length).toBe(MAX_IDENTITY_PORT_ATTEMPTS);
+    expect(mains.map((m) => m.listening)).toEqual(mains.map(() => false));
+  });
+
+  test("a failure that is not a lost port is thrown at once, with the main server closed", async () => {
+    const mains: Server[] = [];
+    await expect(
+      startIdentityListeners({
+        buildApp: () => {
+          throw new Error("app build failed");
+        },
+        choosePort: async (main) => {
+          mains.push(main);
+          return 1;
+        },
+      })
+    ).rejects.toThrow("app build failed");
+    expect(mains.map((m) => m.listening)).toEqual([false]);
   });
 });

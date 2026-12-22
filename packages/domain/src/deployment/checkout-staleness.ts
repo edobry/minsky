@@ -1,22 +1,21 @@
 /**
  * Whether a running service is behind the checkout it runs from: the checkout
- * holds a change to the service's deploy surface that the running process
- * does not.
+ * holds a change the running process would pick up and has not.
  *
- * "Touches the service's deploy surface" is `findAffectedServices`, the
- * predicate the post-merge deploy check uses to decide that a merge must be
- * verified against the service, and the one the reviewer's own restart rule
- * uses. A process on an older commit with no such change in between is not
- * behind: restarting it would run the same code.
+ * Which changes count depends on how the service takes on new code, so the
+ * caller says (`restartFiles`). A daemon restarted from the checkout counts
+ * what restarts that daemon; a hosted service, rebuilt by a deploy, counts its
+ * deploy surface (`findAffectedServices`, the default). A process on an older
+ * commit with no such change in between is not behind.
  */
 
 import type { CommitContainmentCheck } from "./build-identity";
 import { findAffectedServices } from "./deploy-surface";
 
 export type CheckoutStaleness =
-  /** Nothing the service is built from differs between the two commits. */
+  /** Nothing that counts for the service differs between the two commits. */
   | { state: "current" }
-  /** `files` are the deploy-surface files that differ. */
+  /** `files` are the differing files that count. */
   | { state: "behind"; files: string[] }
   /** The comparison could not be made; `reason` says which half was missing. */
   | { state: "unknown"; reason: string };
@@ -31,6 +30,11 @@ export interface CheckoutStalenessInput {
   contains: CommitContainmentCheck;
   /** Files differing between two commits, or null when git could not say. */
   changedFiles: (from: string, to: string) => Promise<string[] | null>;
+  /**
+   * The subset of the changed files that leaves the running process behind.
+   * Absent: the service's deploy surface.
+   */
+  restartFiles?: (changedFiles: readonly string[]) => string[];
 }
 
 /** Same commit, allowing either side to be an abbreviated SHA. */
@@ -63,12 +67,9 @@ export async function assessCheckoutStaleness(
       reason: `git could not compare ${runningCommit} with ${checkoutHead} in this checkout`,
     };
   }
-  const affected = findAffectedServices(files, [service]);
-  if (!affected.services.includes(service)) return { state: "current" };
-  return {
-    state: "behind",
-    files: affected.matchedFiles.filter(
-      (file) => findAffectedServices([file], [service]).services.length > 0
-    ),
-  };
+  const counted = input.restartFiles
+    ? input.restartFiles(files)
+    : files.filter((file) => findAffectedServices([file], [service]).services.length > 0);
+  if (counted.length === 0) return { state: "current" };
+  return { state: "behind", files: counted };
 }

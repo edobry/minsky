@@ -46,6 +46,13 @@ arms. The TypeScript diagnostic sequence targets the historical 5447 review assi
 The Python sequence exercises ordinary edits and generated-file protection without
 TypeScript diagnostics.
 
+Pass `exact_task=True` for the frozen study path. The native task argument is then exactly
+`prompt` on both arms. The treatment arm receives its workspace ID in the staged overlay
+document (`CLAUDE.md` or `AGENTS.md`, removed with the other overlays) instead of an
+appended line, and a Codex document that would exceed its size limit is rejected. The
+default (`exact_task=False`) keeps the earlier behavior of appending the ID to the task
+argument. The caller must still compare the argument it observed with its pinned bytes.
+
 The CLI and child commands inherit a single outer file and network boundary. Do not
 run the generated command outside that profile. Treatment additionally uses isolated
 hooks and a disposable MCP service restricted to rule listing, rule lookup, workspace
