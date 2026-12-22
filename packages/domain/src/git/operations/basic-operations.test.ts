@@ -27,6 +27,28 @@ function makeDeps(fakeGitService: FakeGitService): GitOperationDependencies {
 }
 
 describe("CommitOperation against FakeGitService (parity)", () => {
+  test("an empty file list preserves the request to stage all changes", async () => {
+    const staged: string[] = [];
+    class StagingGitService extends FakeGitService {
+      async stageAll(): Promise<void> {
+        staged.push("all");
+      }
+      async stageFiles(): Promise<void> {
+        staged.push("files");
+      }
+    }
+    const operation = createCommitOperation(makeDeps(new StagingGitService()));
+
+    await operation.execute({
+      message: WAKE_WEBHOOK_MESSAGE,
+      repo: "/mock/workdir",
+      files: [],
+      all: true,
+    });
+
+    expect(staged).toEqual(["all"]);
+  });
+
   test("allowEmpty=true, noStage=true (the noFiles/allow-empty shape) reaches gitService.commit with allowEmpty", async () => {
     const fakeGitService = new FakeGitService();
     const commitOperation = createCommitOperation(makeDeps(fakeGitService));

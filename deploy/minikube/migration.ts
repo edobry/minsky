@@ -69,11 +69,12 @@ function parse(args: readonly string[]) {
   }
   if (get("mode") !== "prepare" || (values.size !== 6 && values.size !== 7)) invalid();
   const guarded = values.size === 7;
-  if (guarded && get("admission") !== "protected") invalid();
+  const supervised = guarded && get("admission") === "supervised";
+  if (guarded && !supervised && get("admission") !== "protected") invalid();
   const images = { db: get("db-image"), reviewer: get("reviewer-image"), ops: get("ops-image") };
   const names = Object.values(images);
   if (!names.every(validImage) || new Set(names.map(localName)).size !== names.length) invalid();
-  return { images, guarded };
+  return { images, guarded, supervised };
 }
 
 function route(chart: Chart, gateway: string) {
@@ -100,7 +101,7 @@ function route(chart: Chart, gateway: string) {
   });
 }
 
-function server(chart: Chart, image: string, guarded: boolean) {
+function server(chart: Chart, image: string, guarded: boolean, supervised: boolean) {
   const options = [
     "listen_addresses=*",
     "port=5432",
@@ -115,7 +116,7 @@ function server(chart: Chart, image: string, guarded: boolean) {
     "password_encryption=scram-sha-256",
   ];
   const gate = guarded
-    ? protectedGate({ auth, data: `${mount}/pgdata`, run, uid, options })
+    ? protectedGate({ auth, data: `${mount}/pgdata`, run, uid, options, supervised })
     : undefined;
   for (const name of [db, headless])
     new ApiObject(chart, `${name}-svc`, {
@@ -302,7 +303,7 @@ export function migration(args: readonly string[]) {
       metadata: { name: account },
       automountServiceAccountToken: false,
     });
-    server(chart, input.images.db, input.guarded);
+    server(chart, input.images.db, input.guarded, input.supervised);
     for (const role of ["reviewer", "ops"] as const)
       workload(chart, role, input.images[role], { host, port }, true, input.guarded);
   } else route(chart, input.gateway);
