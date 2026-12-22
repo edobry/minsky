@@ -257,6 +257,37 @@ change `status` or `ready`. Two limits:
 - A stdio client keeps the instructions it received at its handshake. Only sessions opened after
   recovery get the bundle.
 
+### What a restart for new code does to running calls
+
+The daemon notices new code on a tool call, at most once a minute, after the checkout's HEAD has
+moved and a server source file changed. From then on:
+
+- **Calls that are already running** finish, and their callers get the real reply.
+- **Calls that start in the meantime** are answered from the old code, and the daemon waits for them
+  too. Commits and pull request work (`session_commit`, `session_update`, `session_pr_*`) are
+  accepted. Other commands that cannot be undone, such as deletes and migrations, are refused with
+  an error that says nothing was done.
+- **The daemon exits** at the first moment no call is running, and the tray starts it again on the
+  new code. With one call after another there may be no such moment, so it exits after 31 minutes at
+  the latest. That is the longest wait a tool accepts, plus a minute. If a call that was running at
+  the start asked for more, for example by waiting for a review and then for the checks, the limit
+  is higher, up to 61 minutes.
+- **A call still running at that limit** gets an error that says it may have taken effect. Check the
+  state before repeating it.
+
+While it waits, `/health` reports how long it has waited and the longest it will:
+
+```bash
+curl -s 127.0.0.1:48765/health | jq '.restartWait'
+# { "waitsFor": "running-work", "waitedSeconds": 312, "maxWaitSeconds": 1859.9 }
+```
+
+Not handled: on a busy machine, new code can take those 31 minutes to go live. A module the old
+process loads for the first time during the wait comes from the new checkout, so such a call can fail
+with an error about a missing function.
+
+`minsky mcp restart --execute` does not wait like this. It gives running calls five seconds.
+
 ### Migrations are not applied automatically
 
 Nothing applies database migrations for the daemon. No Minsky process migrates on boot (every
@@ -464,6 +495,18 @@ Restart the conversation.
 
 **Revert reports a stale discovery record.** The recorded pid's live command line is no longer a
 local daemon — it already exited, or the number has been reused. Nothing was killed, deliberately.
+
+**Calls hang for seconds, then everything is quick again.** One thread answers every conversation, so
+synchronous work on it stops them all. Each stall of a second or more leaves one line in
+`~/.local/state/minsky/logs/mcp-daemon-stderr.log`:
+
+```
+[event-loop-stall] <time> no call was answered for 26.1 s (CPU used: 0.1 s). Running: session.start (41.3 s), ...
+```
+
+CPU time close to the length of the stall means that the server was computing. Close to zero means
+that it waited, for a synchronous child process or for a free CPU. The names are what ran meanwhile,
+most recently started first: the cause is usually near the front, and long waits stand at the end.
 
 ## Related
 

@@ -18,18 +18,28 @@ on:
 # stretched CI from its uncontended 7-10 min to 15-33 min of mostly queueing.
 #
 # Only the HEAD of a PR can be merged or reviewed, so a superseded run's result
-# is consumed by nothing. Runs on `main` are NEVER cancelled: the group falls
-# back to the commit SHA for non-PR events, so each main push is alone in its
-# group, and `cancel-in-progress` is false for every event but `pull_request`
-# (main-watch.yml reads those conclusions). `github.event_name` is in the group
-# so a manual `workflow_dispatch` on a SHA cannot queue behind that SHA's push run.
+# is consumed by nothing.
+#
+# mt#5936: pushes to `main` share one group. The run that has started is never
+# cancelled (`cancel-in-progress` is true only for `pull_request`), and of the
+# runs that wait for it GitHub keeps the newest and cancels the others. The
+# newest commit contains all the earlier ones, so what they changed is still
+# tested in full. The price: a red run on `main` can come from any commit since
+# the last run that finished, not only from its own. A run cancelled while it
+# waited has started no job. It leaves no check on its commit, and main-watch.yml
+# does not report it. (site-build-smoke.yml keeps a group per commit: it is one
+# job of about 20 seconds.)
+#
+# Everything else falls back to the commit SHA, and `github.event_name` is in the
+# group: a manual `workflow_dispatch` never waits for, or replaces, a push run,
+# and repeating an old run of `main` cannot replace the newest one.
 #
 # Cancellation only frees the runner if no step insists on running anyway, which
 # is why the step conditions below are `!cancelled()` and not `always()`:
 # `always()` is true on a cancelled run too, so every such step would still
 # execute after the cancel. The two are identical on a run that is not cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && github.ref) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # mt#5346: SHA-256 of the ripgrep .deb the CI legs may install from the Actions
@@ -64,7 +74,8 @@ jobs:
   #
   #   static-checks   typechecks, the two coverage invariants
   #   lint            format check and ESLint (split from static-checks, mt#5330)
-  #   test-unit-part  the main unit suite, in parts on separate runners (mt#5882)
+  #   test-unit-part  the main unit suite, whole or in parts on separate runners
+  #                   (mt#5882; its matrix says which)
   #   test-suites     reviewer, src/mcp, hooks, cockpit components, eslint-rules,
   #                   the interceptor audit, the bundle build
   #
@@ -471,8 +482,19 @@ jobs:
     strategy:
       # One failing part must not hide the failures of the other.
       fail-fast: false
-      matrix:
-        part: ["1/2", "2/2"]
+      # The one place that says in how many parts the main suite runs, here and
+      # in `test-forced-tz-part` (with the hook suite there): ["1/1"] for the whole
+      # suite on one runner, ["1/2", "2/2"] for two.
+      #
+      # One, since mt#5936. Two parts end this workflow about 14s earlier while
+      # runners are free (medians 93s and 107s, mt#5882), but they need two more
+      # runners and 1.2 more runner minutes per push, and about 20 jobs run at
+      # once for this account. In a simulation of the 23 pushes of 2026-12-22,
+      # 18:21 to 18:40 UTC, one part makes the median PR green on every check 28s
+      # earlier and the slowest tenth 59s earlier. From about 26 runners on, the
+      # two are level, because a PR then waits for the Docker builds.
+      matrix: &suite-parts
+        part: ["1/1"]
     # What each part planned and ran. `test-unit` and `build` compare them. A
     # part whose line is missing here counts as not run.
     outputs:
@@ -660,11 +682,10 @@ jobs:
           path: ~/rg-deb
           key: ripgrep-deb-${{ runner.os }}-${{ runner.arch }}-${{ env.RG_DEB_SHA256 }}-${{ steps.rg-week.outputs.week }}
 
-      # Not part of the main suite, so only one part runs it.
-      # scripts/test-reachability.ts reads this condition: it fails when the
-      # matrix above no longer has this part.
+      # Not part of the main suite, so only the first part runs it.
+      # scripts/test-reachability.ts reads this condition.
       - name: Test ops readiness and shutdown with private PostgreSQL
-        if: ${{ matrix.part == '1/2' }}
+        if: ${{ strategy.job-index == 0 }}
         run: |
           pg_bin="$(pg_config --bindir)"
           export PATH="$pg_bin:$PATH"
@@ -1415,7 +1436,7 @@ jobs:
   # this leg's cost is additive/parallel rather than serializing onto the
   # critical path.
   #
-  # Both suites run in parts, like the main suite in `test-unit-part` (mt#5882).
+  # Both suites run in as many parts as the main suite in `test-unit-part`.
   # The check `test-forced-tz` is the job below this one.
   test-forced-tz-part:
     runs-on: ubuntu-latest
@@ -1430,8 +1451,7 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      matrix:
-        part: ["1/2", "2/2"]
+      matrix: *suite-parts
     outputs:
       main-1: ${{ steps.test.outputs.main-1 }}
       main-2: ${{ steps.test.outputs.main-2 }}

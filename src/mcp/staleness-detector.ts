@@ -11,6 +11,7 @@ import { execSync } from "child_process";
 import { readdirSync, statSync } from "fs";
 import { join } from "path";
 import { log } from "@minsky/shared/logger";
+import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
 
 /** How often to re-check git HEAD (milliseconds) */
 const CHECK_INTERVAL_MS = 60_000; // 60 seconds
@@ -162,6 +163,7 @@ export class StalenessDetector {
   private isStale = false;
   private staleMessage: string | null = null;
   private lastCheckTime = 0;
+  private lastAskedAtMs: number | null = null;
   private exec: ExecFn;
   private discoverRoots: SourceRootsFn;
 
@@ -238,10 +240,27 @@ export class StalenessDetector {
   }
 
   /**
+   * What `/health` says about the wait for a restart (mt#5830): nothing looks
+   * for new code until a request does, so report when one last did.
+   */
+  restartWait(nowMs: number = Date.now()): RestartWait {
+    return {
+      waitsFor: "request",
+      checkIntervalSeconds: CHECK_INTERVAL_MS / 1000,
+      secondsSinceCheck:
+        this.lastAskedAtMs === null ? null : Math.max(0, nowMs - this.lastAskedAtMs) / 1000,
+    };
+  }
+
+  /**
    * Check for staleness (debounced). Call on each tool invocation.
    * Returns a warning string if stale, or null if current.
    */
-  getStaleWarning(): string | null {
+  getStaleWarning(nowMs: number = Date.now()): string | null {
+    // Before every early return, so a detector that cannot detect still counts
+    // as asked and its missing restart shows.
+    this.lastAskedAtMs = nowMs;
+
     // Already detected as stale — return cached message
     if (this.isStale) {
       return this.staleMessage;
@@ -253,11 +272,10 @@ export class StalenessDetector {
     }
 
     // Debounce: only check every CHECK_INTERVAL_MS
-    const now = Date.now();
-    if (now - this.lastCheckTime < CHECK_INTERVAL_MS) {
+    if (nowMs - this.lastCheckTime < CHECK_INTERVAL_MS) {
       return null;
     }
-    this.lastCheckTime = now;
+    this.lastCheckTime = nowMs;
 
     // Check current HEAD
     const currentHead = this.getGitHead();
@@ -281,4 +299,40 @@ export class StalenessDetector {
 
     return null;
   }
+}
+
+/**
+ * The detector of this process's MCP server, for the `/health` body.
+ * `MinskyMCPServer` sets it on construction.
+ */
+let processDetector: StalenessDetector | null = null;
+
+export function setProcessStalenessDetector(detector: StalenessDetector | null): void {
+  processDetector = detector;
+  processHold = null;
+}
+
+/** Since when this process knows it must restart, and when it does so at the latest (mt#5927). */
+export interface RestartHold {
+  sinceMs: number;
+  latestExitMs: number;
+}
+
+let processHold: RestartHold | null = null;
+
+/** Called once the server has seen new code and is letting its running calls finish. */
+export function setProcessRestartHold(hold: RestartHold): void {
+  processHold = hold;
+}
+
+/** Undefined in a process that runs no MCP server, so the body omits the field. */
+export function processRestartWait(nowMs: number = Date.now()): RestartWait | undefined {
+  if (processHold !== null) {
+    return {
+      waitsFor: "running-work",
+      waitedSeconds: Math.max(0, nowMs - processHold.sinceMs) / 1000,
+      maxWaitSeconds: (processHold.latestExitMs - processHold.sinceMs) / 1000,
+    };
+  }
+  return processDetector?.restartWait(nowMs);
 }

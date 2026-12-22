@@ -21,6 +21,7 @@
  * an id the shared codec does not accept, yields NO link. A wrong target is never
  * emitted.
  */
+import { UUID_RE } from "@minsky/shared/constants";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
@@ -101,6 +102,88 @@ export function buildEntityLink(
   if (bridgeBase) return `${bridgeBase}/r/${type}/${encodeURIComponent(id)}`;
 
   return undefined;
+}
+
+/** An entity named by a web link, with the id segment exactly as the URL carries it. */
+export interface ParsedEntityLink {
+  type: RoutableEntityType;
+  /** Still percent-encoded, and not validated: a short or truncated id arrives as written. */
+  rawId: string;
+}
+
+/** A one-character id every entity type accepts, used to read back the builder's prefix. */
+const PROBE_ID = "1";
+
+/** The part before the id in each link `buildEntityLink` can produce for one base. */
+function entityLinkPrefixes(
+  bases: EntityLinkBases
+): Array<{ type: RoutableEntityType; prefix: string }> {
+  // One base at a time: with both set the builder emits only the cockpit form, while
+  // links of either form are links.
+  const single: EntityLinkBases[] = [
+    { cockpitUrl: bases.cockpitUrl },
+    { bridgeUrl: bases.bridgeUrl },
+  ];
+  return single.flatMap((base) =>
+    ROUTABLE_ENTITY_TYPES.flatMap((type) => {
+      const link = buildEntityLink(type, PROBE_ID, base);
+      return link ? [{ type, prefix: link.slice(0, -PROBE_ID.length) }] : [];
+    })
+  );
+}
+
+/**
+ * The inverse of `buildEntityLink` (mt#5919): which entity a web address opens, or `null`.
+ *
+ * With a configured base, only addresses under it count, and the id is returned as
+ * written so a caller can report a wrong one. With none configured the origin cannot
+ * be checked, so the address is matched on the path shape alone and only when its id
+ * is one the builder accepts (a full UUID for the uuid-keyed types): an unrelated
+ * `/memory/overview` page is then not mistaken for an entity.
+ */
+export function parseEntityLink(url: string, bases: EntityLinkBases = {}): ParsedEntityLink | null {
+  const configured = entityLinkPrefixes(bases);
+  let prefixes = configured;
+  if (configured.length === 0) {
+    let origin: string;
+    try {
+      origin = new URL(url).origin;
+    } catch {
+      // intentional-swallow: not a URL, so not an entity link.
+      return null;
+    }
+    prefixes = entityLinkPrefixes({ cockpitUrl: origin, bridgeUrl: origin });
+  }
+  for (const { type, prefix } of prefixes) {
+    if (!url.startsWith(prefix) || url.length === prefix.length) continue;
+    const rawId = url.slice(prefix.length);
+    if (configured.length === 0 && !isAcceptableId(type, rawId)) continue;
+    return { type, rawId };
+  }
+  return null;
+}
+
+const UUID_KEYED_TYPES: readonly string[] = ["ask", "memory", "session", "conversation"];
+
+function isAcceptableId(type: RoutableEntityType, rawId: string): boolean {
+  if (UUID_KEYED_TYPES.includes(type)) return UUID_RE.test(rawId);
+  const parsed = parseMinskyUri(`minsky://${type}/${rawId}`);
+  if (!parsed) return false;
+  return type !== "task" || /^[a-z]+#\d+$/i.test(parsed.id);
+}
+
+/** Every entity web link in a piece of text, markdown or bare. */
+export function findEntityWebLinks(
+  text: string,
+  bases: EntityLinkBases = {}
+): Array<ParsedEntityLink & { url: string; index: number }> {
+  const found: Array<ParsedEntityLink & { url: string; index: number }> = [];
+  for (const match of text.matchAll(/https?:\/\/[^\s<>()[\]"'`]+/gi)) {
+    const url = match[0].replace(/[.,;:!?*]+$/, "");
+    const parsed = parseEntityLink(url, bases);
+    if (parsed) found.push({ ...parsed, url, index: match.index ?? 0 });
+  }
+  return found;
 }
 
 /**

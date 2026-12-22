@@ -259,6 +259,7 @@ function makeNoopToolCallProjector(): ToolCallProjector {
     runForSession: async () => ({
       turnsScanned: 0,
       toolCallsProjected: 0,
+      rowsWritten: 0,
       turnsErrored: 0,
       skippedNonArray: 0,
       orphansDeleted: 0,
@@ -1303,6 +1304,39 @@ describe("AgentTranscriptIngestService", () => {
       const persisted = JSON.stringify(row?.transcript ?? []);
       expect(persisted).toContain("no secrets here, just output");
       expect(persisted).not.toContain("[REDACTED:");
+    });
+
+    test("reads the content of a line that is already stored no second time (mt#5909)", async () => {
+      let contentReads = 0;
+      const stored: RawTurnLine = {
+        type: "user",
+        timestamp: TS1,
+        uuid: "uuid-stored",
+        get message() {
+          contentReads++;
+          return { role: "user", content: `aws key present: ${FAKE_AWS_KEY}` };
+        },
+      };
+      const source = new FakeTranscriptSource();
+      source.addSession(SESSION_A, [stored]);
+      const state = new Map<string, FakeRow>();
+      const db = makeDb(state);
+      const svc = makeSvc(db, source);
+      db._primeSession(SESSION_A);
+      await svc.ingestSession(makeDiscovered(SESSION_A));
+      expect(contentReads).toBeGreaterThan(0);
+
+      contentReads = 0;
+      source.addSession(SESSION_A, [stored, makeToolResultLine(TS2, `also ${FAKE_AWS_KEY}`)]);
+      db._primeSession(SESSION_A);
+      const result = await svc.ingestSession(makeDiscovered(SESSION_A));
+
+      expect(contentReads).toBe(0);
+      expect(result).toEqual({ ingested: 1, error: undefined });
+      expect(db._capturedLines).toHaveLength(2);
+      expect(JSON.stringify([state.get(SESSION_A)?.transcript, db._capturedLines])).not.toContain(
+        FAKE_AWS_KEY
+      );
     });
   });
 });

@@ -16,11 +16,12 @@
  */
 import { jsonResponse } from "../test-utils/query-client";
 import { describe, test, expect, afterEach, mock } from "bun:test";
-import { render, cleanup, waitFor, screen } from "@testing-library/react";
+import { render, cleanup, waitFor, screen, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ENTITY_REF_ATTR } from "../lib/peek-dismiss";
 import { AskDetail, type AskItem, type AskActionInFlight } from "./AskDetail";
+import { inlineActionsFor } from "../lib/ask-groups";
 
 const originalFetch = global.fetch;
 
@@ -190,7 +191,7 @@ describe("AskDetail — option letter prefixes are not doubled (mt#3253)", () =>
     expect(container.textContent).not.toContain("[a]");
   });
 
-  test("the resolve BUTTON also renders one letter, not two", () => {
+  test("the resolve OPTION also renders one letter, not two", () => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
     const ask = baseAsk({
       options: [
@@ -200,8 +201,8 @@ describe("AskDetail — option letter prefixes are not doubled (mt#3253)", () =>
     });
     renderAsk(ask);
     // The button composes its own "A)" prefix; the label must not add another.
-    expect(screen.getByRole("button", { name: "A) enroll now" })).toBeDefined();
-    expect(screen.queryByRole("button", { name: "A) A: enroll now" })).toBeNull();
+    expect(screen.getByRole("radio", { name: "A) enroll now" })).toBeDefined();
+    expect(screen.queryByRole("radio", { name: "A) A: enroll now" })).toBeNull();
   });
 
   test("a label with no marker is left exactly as authored, em dash included", () => {
@@ -267,8 +268,8 @@ describe("AskDetail — credential-request render mode (mt#4030)", () => {
     // The lettered pair must be gone: an "A) Approve" here would settle the ask
     // without a credential ever being entered, which the presence-based resolver
     // would then never reconcile.
-    expect(screen.queryByRole("button", { name: /^A\) Approve/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^B\) Deny/ })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /^A\) Approve/ })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /^B\) Deny/ })).toBeNull();
   });
 
   test("negative control: a plain authorization.approve ask still renders approve/deny and no form", async () => {
@@ -276,8 +277,8 @@ describe("AskDetail — credential-request render mode (mt#4030)", () => {
     renderAsk(baseAsk({ kind: "authorization.approve", state: "routed", metadata: {} }));
 
     expect(screen.queryByTestId("credential-request-form")).toBeNull();
-    expect(screen.getByRole("button", { name: /^A\) Approve/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^B\) Deny/ })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /^A\) Approve/ })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /^B\) Deny/ })).toBeTruthy();
   });
 
   test("defer and escalate survive the render-mode switch", async () => {
@@ -319,8 +320,8 @@ describe("AskDetail — app-grant-request render mode (mt#4693)", () => {
 
     // An "A) Approve" here would settle the ask without the grant ever being
     // made, and the presence-based resolver would never reconcile it.
-    expect(screen.queryByRole("button", { name: /^A\) Approve/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: /^B\) Deny/ })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /^A\) Approve/ })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /^B\) Deny/ })).toBeNull();
   });
 
   test("keeps Decline, so a refusal stays distinguishable from silence", () => {
@@ -346,7 +347,7 @@ describe("AskDetail — app-grant-request render mode (mt#4693)", () => {
     renderAsk(baseAsk({ kind: "authorization.approve", state: "routed", metadata: {} }));
 
     expect(screen.queryByTestId("app-grant-request")).toBeNull();
-    expect(screen.getByRole("button", { name: /^A\) Approve/ })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /^A\) Approve/ })).toBeTruthy();
   });
 
   test("negative control: a credential request does NOT render the grant panel", () => {
@@ -376,33 +377,58 @@ describe("AskDetail — the in-flight action is visible and named (mt#4503)", ()
     return screen.getByRole("button", { name: label }) as HTMLButtonElement;
   }
 
+  function option(label: RegExp): HTMLInputElement {
+    return screen.getByRole("radio", { name: label }) as HTMLInputElement;
+  }
+
   test("at rest, no control claims to be working", () => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
     renderAsk(baseAsk(TWO_OPTIONS));
 
     expect(screen.queryByTestId("ask-action-status")).toBeNull();
     expect(screen.queryByTestId("pending-spinner")).toBeNull();
-    expect(optionButton(/Run it/).disabled).toBe(false);
+    expect(option(/Run it/).disabled).toBe(false);
   });
 
-  test("the spinner lands on the clicked option, and only on it", () => {
+  test("the spinner lands on the send control for the chosen option, and only there", () => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
     // The whole point of replacing the old `resolving: boolean`. A boolean could
     // say the panel was busy; it could not say WHICH of these two answers is the
     // one being saved, and that is the question an operator mid-click has.
-    renderAsk(baseAsk(TWO_OPTIONS), { acting: { kind: "resolve", optionLetter: "B" } });
+    const ask = baseAsk(TWO_OPTIONS);
+    const sent: string[] = [];
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const panel = (acting: AskActionInFlight | null) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AskDetail
+            ask={ask}
+            onResolve={(_, letter) => sent.push(letter)}
+            onDefer={() => {}}
+            onEscalate={() => {}}
+            acting={acting}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(panel(null));
+    fireEvent.click(option(/Hold off/));
+    expect(sent).toEqual([]);
+    fireEvent.click(optionButton(/^Send: B\) Hold off$/));
+    expect(sent).toEqual(["B"]);
+    rerender(panel({ kind: "resolve", optionLetter: "B" }));
 
-    const chosen = optionButton(/Hold off/);
-    const sibling = optionButton(/Run it/);
+    const send = optionButton(/^Send: B\) Hold off$/);
+    expect(send.querySelector('[data-testid="pending-spinner"]')).not.toBeNull();
+    expect(send.getAttribute("aria-busy")).toBe("true");
+    expect(screen.getAllByTestId("pending-spinner").length).toBe(1);
 
-    expect(chosen.querySelector('[data-testid="pending-spinner"]')).not.toBeNull();
-    expect(chosen.getAttribute("aria-busy")).toBe("true");
-
-    // The sibling is disabled — a second answer must not be sendable — but it
-    // does NOT claim to be saving. Before mt#4503 both rendered identically.
-    expect(sibling.disabled).toBe(true);
-    expect(sibling.querySelector('[data-testid="pending-spinner"]')).toBeNull();
-    expect(sibling.getAttribute("aria-busy")).toBeNull();
+    // Neither option can be changed, and the send control cannot be used twice.
+    expect(option(/Run it/).disabled).toBe(true);
+    expect(option(/Hold off/).disabled).toBe(true);
+    expect(option(/Hold off/).checked).toBe(true);
+    expect(send.disabled).toBe(true);
+    expect(optionButton(/Cancel/).disabled).toBe(true);
   });
 
   test("the status line says what is happening, and is announced", () => {
@@ -458,5 +484,96 @@ describe("AskDetail — the in-flight action is visible and named (mt#4503)", ()
 
     expect(screen.getByTestId("ask-action-status").textContent).toBe("Saving your response…");
     expect(screen.queryByTestId("ask-action-error")).toBeNull();
+  });
+});
+
+describe("AskDetail — default option labels match the Asks list (mt#5925)", () => {
+  /** The list's words for an ask's answers, without its trailing Defer. */
+  function listLabels(ask: AskItem): string[] {
+    return inlineActionsFor(ask)
+      .filter((a) => a.action === "resolve")
+      .map((a) => a.label);
+  }
+
+  function radioNames(container: HTMLElement): string[] {
+    return Array.from(container.querySelectorAll("label")).map((l) => l.textContent ?? "");
+  }
+
+  test("a review ask without options reads Request changes in the text, choice and send", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    const ask = baseAsk({ kind: "quality.review" });
+    const { container } = renderAsk(ask);
+
+    expect(radioNames(container)).toEqual(["A) Approve", "B) Request changes"]);
+    expect(radioNames(container)).toEqual(
+      listLabels(ask).map((label, i) => `${"AB"[i]}) ${label}`)
+    );
+    expect(container.textContent).not.toContain("Deny");
+
+    fireEvent.click(screen.getByRole("radio", { name: "B) Request changes" }));
+    expect(screen.getByRole("button", { name: "Send: B) Request changes" })).toBeTruthy();
+  });
+
+  test("an authorization ask without options still reads Approve and Deny", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    const ask = baseAsk({ kind: "authorization.approve" });
+    const { container } = renderAsk(ask);
+
+    expect(radioNames(container)).toEqual(["A) Approve", "B) Deny"]);
+    expect(container.textContent).not.toContain("Request changes");
+    fireEvent.click(screen.getByRole("radio", { name: "B) Deny" }));
+    expect(screen.getByRole("button", { name: "Send: B) Deny" })).toBeTruthy();
+  });
+
+  test("a review ask with its own options keeps them", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    const { container } = renderAsk(
+      baseAsk({
+        kind: "quality.review",
+        options: [
+          { label: "Ship it", value: "ship" },
+          { label: "Hold it", value: "hold" },
+        ],
+      })
+    );
+
+    expect(radioNames(container)).toEqual(["A) Ship it", "B) Hold it"]);
+    expect(container.textContent).not.toContain("Request changes");
+  });
+});
+
+describe("AskDetail — a failed send keeps the choice (mt#5925)", () => {
+  test("the chosen answer and its send control survive the failure, and can be sent again", () => {
+    global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
+    const ask = baseAsk({ kind: "quality.review" });
+    const sent: string[] = [];
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const panel = (acting: AskActionInFlight | null, actionError?: unknown) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <AskDetail
+            ask={ask}
+            onResolve={(_, letter) => sent.push(letter)}
+            onDefer={() => {}}
+            onEscalate={() => {}}
+            acting={acting}
+            actionError={actionError}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(panel(null));
+    fireEvent.click(screen.getByRole("radio", { name: "B) Request changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send: B) Request changes" }));
+    rerender(panel({ kind: "resolve", optionLetter: "B" }));
+    rerender(panel(null, new Error("resolve failed (503): unavailable")));
+
+    const option = screen.getByRole("radio", {
+      name: "B) Request changes",
+    }) as HTMLInputElement;
+    expect(option.checked).toBe(true);
+    expect(screen.getByTestId("ask-action-error").textContent).toContain("503");
+    fireEvent.click(screen.getByRole("button", { name: "Send: B) Request changes" }));
+    expect(sent).toEqual(["B", "B"]);
   });
 });

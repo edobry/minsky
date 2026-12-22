@@ -29,7 +29,7 @@
 import { jsonResponse } from "../test-utils/query-client";
 import { describe, test, expect, beforeAll, beforeEach, afterAll, afterEach, mock } from "bun:test";
 import { render, cleanup, waitFor, fireEvent } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoriesList, formatMemoryDisplayName, parseHandoffName } from "./MemoriesList";
 import type { MemoryRecord } from "@minsky/domain/memory/types";
@@ -95,6 +95,11 @@ function baseRecord(overrides: Partial<MemoryRecord> = {}): MemoryRecord {
   } as MemoryRecord;
 }
 
+/** Shows the router's current path, so a test can see whether a memory was opened. */
+function RouterPath() {
+  return <output data-testid="router-path">{useLocation().pathname}</output>;
+}
+
 interface RenderOptions {
   records?: MemoryRecord[];
   total?: number;
@@ -128,9 +133,10 @@ function renderList({ records = [baseRecord()], total }: RenderOptions = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const result = render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={["/memories"]}>
         <ProjectProvider>
           <MemoriesList />
+          <RouterPath />
         </ProjectProvider>
       </MemoryRouter>
     </QueryClientProvider>
@@ -148,9 +154,9 @@ describe("MemoriesList — Shape 2: rec.description (mt#3175 / mt#4762)", () => 
 
     // Layout preserved: the truncate/title wrapper is unchanged, just moved
     // from a <td> to a <div> beneath the name (mt#4762).
-    const snippet = container.querySelector(".text-small.text-muted-foreground.truncate");
+    const snippet = container.querySelector('[title="See mt#77 for context"]');
     expect(snippet).not.toBeNull();
-    expect(snippet?.getAttribute("title")).toBe("See mt#77 for context");
+    expect(snippet?.querySelector('a[href="/tasks/mt%2377"]')).not.toBeNull();
   });
 
   test("a description with no entity refs renders as plain truncated text (unchanged)", async () => {
@@ -158,7 +164,7 @@ describe("MemoriesList — Shape 2: rec.description (mt#3175 / mt#4762)", () => 
     await waitFor(() => {
       expect(container.textContent).toContain("no refs here");
     });
-    expect(container.querySelector(".text-small.text-muted-foreground.truncate a")).toBeNull();
+    expect(container.querySelector('[title="no refs here"] a')).toBeNull();
   });
 });
 
@@ -395,5 +401,135 @@ describe("MemoriesList — clickable tags (mt#4763 AT6)", () => {
       expect(latestListCall).toContain("tags=cockpit");
       expect(latestListCall).not.toContain("tags=handoff");
     });
+  });
+});
+
+// happy-dom has no layout, so these pin the class contract; widths are measured
+// in a real browser by scripts/measure-cockpit-narrow-titles.ts (mt#5833).
+describe("MemoriesList — narrow layout (mt#5833)", () => {
+  const WIDE = "[@container_(min-width:56rem)]:";
+  const classes = (el: Element | null | undefined) =>
+    (el?.getAttribute("class") ?? "").split(/\s+/);
+
+  test("the name and description truncate only when the list is wide", async () => {
+    const { container } = renderList({
+      records: [baseRecord({ name: "A long memory name", description: "A long description" })],
+    });
+    await waitFor(() => expect(container.textContent).toContain("A long memory name"));
+
+    for (const title of ["A long memory name", "A long description"]) {
+      const el = container.querySelector(`[title="${title}"]`);
+      expect(classes(el)).toContain(`${WIDE}truncate`);
+      expect(classes(el)).not.toContain("truncate");
+    }
+    expect(container.querySelector('[class*="container-type:inline-size"]')).not.toBeNull();
+  });
+
+  test("select-all and every sort control stay shown at every width", async () => {
+    const { container } = renderList();
+    await waitFor(() => expect(container.textContent).toContain("A memory"));
+
+    expect(container.querySelector('[aria-label="Select all on page"]')).not.toBeNull();
+    for (const label of ["ID", "Name", "Accesses", "Created"]) {
+      const button = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.startsWith(label)
+      );
+      expect(button).toBeTruthy();
+      // Any variant of hiding counts, not only the bare class.
+      expect(classes(button).filter((c) => /(^|:)(hidden|invisible|sr-only)$/.test(c))).toEqual([]);
+    }
+  });
+
+  test("tag cells show whenever the list is wide enough for the Tags header", async () => {
+    const { container } = renderList({ records: [baseRecord({ tags: ["handoff"] })] });
+    await waitFor(() => expect(container.textContent).toContain("handoff"));
+
+    const header = Array.from(container.querySelectorAll("span")).find(
+      (el) => el.textContent === "Tags"
+    );
+    expect(classes(header)).toContain(`${WIDE}block`);
+    expect(classes(container.querySelector('[data-col="tags"]'))).toContain(`${WIDE}flex`);
+  });
+});
+
+describe("MemoriesList — keys and clicks on the controls inside a row (mt#5924, mt#5938)", () => {
+  const OPENED = "/memory/mem-1";
+  const CLOSED = "/memories";
+
+  async function renderRow() {
+    const view = renderList({ records: [baseRecord({ tags: ["handoff"] })] });
+    await waitFor(() =>
+      expect(view.container.querySelector('a[href="/tasks/mt%2377"]')).not.toBeNull()
+    );
+    const find = (selector: string) => view.container.querySelector(selector) as HTMLElement;
+    return {
+      row: find('[data-testid="memories-row"]'),
+      checkbox: find('[aria-label="Select A memory"]'),
+      tag: find('[aria-label="Filter by handoff"]'),
+      link: find('a[href="/tasks/mt%2377"]'),
+      path: () => find('[data-testid="router-path"]').textContent,
+    };
+  }
+
+  // happy-dom does not turn a key press into a click, so these assert that the
+  // key press is left alone for the browser to act on: not cancelled, not opening.
+  for (const control of ["checkbox", "tag", "link"] as const) {
+    for (const key of ["Enter", " "]) {
+      // Enter does nothing on a checkbox: the Radix one cancels it itself.
+      if (control === "checkbox" && key === "Enter") continue;
+      test(`${JSON.stringify(key)} on the ${control} is left to it and opens nothing`, async () => {
+        const view = await renderRow();
+        const notCancelled = fireEvent.keyDown(view[control], { key });
+        expect(notCancelled).toBe(true);
+        expect(view.path()).toBe(CLOSED);
+      });
+    }
+  }
+
+  test("Enter on the checkbox opens nothing", async () => {
+    const view = await renderRow();
+    fireEvent.keyDown(view.checkbox, { key: "Enter" });
+    expect(view.path()).toBe(CLOSED);
+  });
+
+  for (const key of ["Enter", " "]) {
+    test(`${JSON.stringify(key)} on the row itself opens the memory`, async () => {
+      const view = await renderRow();
+      fireEvent.keyDown(view.row, { key });
+      expect(view.path()).toBe(OPENED);
+    });
+  }
+
+  // A click made from the keyboard carries a click count of 0; a mouse click or
+  // a tap carries 1 or more.
+  for (const [source, detail] of [
+    ["from Enter", 0],
+    ["from a mouse or a tap", 1],
+  ] as const) {
+    test(`a click ${source} on a description link does not open the row`, async () => {
+      const view = await renderRow();
+      fireEvent.click(view.link, { detail });
+      expect(view.path()).toBe(CLOSED);
+    });
+  }
+
+  test("a mouse click on the description beside its link opens the memory", async () => {
+    const view = await renderRow();
+    fireEvent.click(view.link.parentElement as Element, { detail: 1 });
+    expect(view.path()).toBe(OPENED);
+  });
+
+  test("the click from Space on the checkbox selects the row and does not open it", async () => {
+    const view = await renderRow();
+    fireEvent.click(view.checkbox, { detail: 0 });
+    await waitFor(() => expect(view.checkbox.getAttribute("aria-checked")).toBe("true"));
+    expect(view.path()).toBe(CLOSED);
+  });
+
+  test("the click from Enter on a tag filters by it and does not open the row", async () => {
+    const view = await renderRow();
+    fireEvent.click(view.tag, { detail: 0 });
+    await waitFor(() => expect(window.location.search).toContain("tags=handoff"));
+    expect(view.path()).toBe(CLOSED);
   });
 });

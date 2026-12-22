@@ -55,8 +55,9 @@ export default defineDeployment({
     selfRestart: {
       how:
         "on a tool call after the checkout's HEAD has moved and a server source file changed " +
-        "(checked at most once a minute), it finishes the calls in flight and exits; the tray " +
-        "respawns it",
+        "(checked at most once a minute), it exits as soon as no call is running, and the tray " +
+        "respawns it. While calls keep running it serves on from the old code, usually for at most " +
+        "31 minutes; `restartWait` on its health endpoint says how long it has waited",
       expectWithinSeconds: 120,
     },
   },

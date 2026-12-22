@@ -10,30 +10,20 @@ import { resolveNativeAssetDir } from "@minsky/shared/native-distribution";
 import { existsSync, readFileSync } from "fs";
 import { createHash } from "crypto";
 import { log } from "@minsky/shared/logger";
+import { getErrorMessage } from "../errors/index";
 import { logPostgresNotice } from "./postgres-notice-handler";
 import { maskConnectionString } from "./connection-string";
 import { createPostgresClientForTarget, createPostgresClientWithOptionalTls } from "./postgres-tls";
 import { assertPgvectorAvailableForMigration } from "./pgvector-preflight";
+import {
+  MINSKY_MIGRATIONS,
+  refuseUnmergedMigrationsOnLiveDatabase,
+} from "./unmerged-migration-guard";
 // mt#4515: the drain budget for every teardown. These `end()` calls sit in
 // `finally` blocks on the migration path, which runs at boot under auto-migrate
 // and in the deploy-keyed runner — an unbounded one there stalls startup rather
 // than merely leaking, since nothing downstream of the `finally` executes.
 import { CLOSE_TIMEOUT_SECONDS } from "./providers/postgres-provider";
-import { isTruthyEnvValue } from "@minsky/shared/env-flag";
-
-/**
- * Where migration SQL lives in the repository, relative to the repo root.
- *
- * POSIX separators: this is used both as a path segment and as a `git <tree>:<path>`
- * tree-ish, and git tree paths require forward slashes on every platform.
- *
- * Single definition on purpose (PR #2378 R1). It is consumed by BOTH
- * `resolvePgMigrationsFolder`'s cwd-relative fallback and the unmerged-migration
- * guard's origin/main lookup; two copies could drift apart, and the guard
- * failing to find a file the resolver happily loaded is exactly the class of bug
- * mt#3296 fixes.
- */
-const CANONICAL_MIGRATIONS_SOURCE_DIR = "packages/domain/src/storage/migrations/pg";
 
 /**
  * Resolve the absolute path of the Postgres migrations folder.
@@ -90,7 +80,7 @@ export function resolvePgMigrationsFolder(): string {
 
     // (c) Legacy cwd-relative fallback: preserves the behaviour that existed
     //     before mt#2369 when run from the Minsky repo root.
-    join(process.cwd(), CANONICAL_MIGRATIONS_SOURCE_DIR),
+    join(process.cwd(), MINSKY_MIGRATIONS.sourceDir),
   ];
 
   for (const candidate of candidates) {
@@ -105,290 +95,6 @@ export function resolvePgMigrationsFolder(): string {
       .join("\n")}\n\nEnsure the migrations folder exists at one of the above paths. ` +
       `If running the bundled dist/minsky.js, verify that 'bun run build' ` +
       `completed successfully (it copies migrations to dist/storage/migrations/pg).`
-  );
-}
-
-/**
- * Override env-var name for the unmerged-migration guard.
- * Exported so the guard, tests, and documentation cannot drift.
- * Registered in HOOK_ONLY_ENV_VARS (packages/domain/src/configuration/sources/environment.ts).
- */
-export const UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV = "MINSKY_SKIP_UNMERGED_MIGRATION_CHECK";
-
-/**
- * Classify whether a Postgres connection string targets a shared production
- * database. The classifier is intentionally conservative: any connection whose
- * host is NOT a known local/test pattern is treated as a shared remote DB.
- *
- * **Assumption (documented per spec):**  the only "local" Postgres hosts are
- * `localhost`, `127.0.0.1`, and Docker/testcontainer aliases
- * (`host.docker.internal`, `postgres`, `db`). Everything else — Supabase
- * pooler hosts (*.pooler.supabase.com), direct Supabase hosts (*.supabase.co),
- * Neon hosts (*.neon.tech), AWS RDS hosts (*.amazonaws.com), and any other
- * remote hostname — is classified as prod.
- *
- * The conservative choice (remote ⇒ prod) is intentional: applying an
- * unmerged migration to ANY remote Postgres is dangerous because you can't
- * easily undo it if the migration is later abandoned.
- */
-export function isProdPostgresConnection(connectionString: string): boolean {
-  let host: string;
-  try {
-    const url = new URL(connectionString);
-    host = url.hostname.toLowerCase();
-  } catch {
-    // Unparseable connection string — treat as prod (fail-closed)
-    return true;
-  }
-
-  // Known local/test hostnames — NOT prod.
-  // IPv6 loopback is matched in BOTH bracketed and unbracketed forms: Bun's
-  // `URL.hostname` keeps the brackets (`[::1]`) while Node's WHATWG URL strips
-  // them (`::1`). Matching both makes the classifier runtime-agnostic.
-  const localPatterns: Array<string | RegExp> = [
-    "localhost",
-    "127.0.0.1",
-    "[::1]", // IPv6 loopback (Bun's URL.hostname form)
-    "::1", // IPv6 loopback (Node's URL.hostname form)
-    "host.docker.internal",
-    // Common Docker service aliases used in docker-compose and testcontainers
-    "postgres",
-    "db",
-    "database",
-  ];
-
-  for (const pattern of localPatterns) {
-    if (typeof pattern === "string" ? host === pattern : pattern.test(host)) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-/**
- * Result of the unmerged-migration check.
- */
-export interface UnmergedMigrationCheckResult {
-  /** Whether any pending migration is absent from origin/main */
-  blocked: boolean;
-  /** Tags of migrations that are pending but NOT on origin/main */
-  unmergedTags: string[];
-  /**
-   * Set when the check could NOT be performed (e.g. `origin/main` does not
-   * resolve locally — no remote, different remote name, or not fetched). When
-   * present, the guard FAILS OPEN: it does not block, but the operator is warned
-   * so an infra/setup issue is never silently conflated with a true unmerged
-   * migration. Distinguishing this from per-file absence is the mt#2277 review fix.
-   */
-  skippedReason?: string;
-  /**
-   * Repo-relative paths the guard looked for on `origin/main`, per unmerged tag
-   * (mt#3296). Surfaced so a block names what was actually checked: the previous
-   * message asserted a migration was "NOT present on origin/main" without
-   * saying at which path, which is what made a false positive take a hand-run
-   * `git cat-file` to diagnose.
-   */
-  checkedPaths?: Record<string, string[]>;
-}
-
-/**
- * Injectable `execFile`-as-promise seam (mt#3622). `promisify(execFile)`
- * resolves to `{ stdout, stderr }` in normal runtime (`execFile` carries the
- * custom-promisify symbol) — the real default below preserves that shape, and
- * an injected fake is expected to match it too.
- */
-export type ExecFileAsync = (
-  command: string,
-  args: string[],
-  options: { cwd: string }
-) => Promise<{ stdout: string; stderr: string }>;
-
-export interface CheckUnmergedMigrationsDeps {
-  execFileAsync: ExecFileAsync;
-}
-
-async function getDefaultExecFileAsync(): Promise<ExecFileAsync> {
-  const { execFile } = await import("child_process");
-  const { promisify } = await import("util");
-  const execFileP = promisify(execFile);
-  // Force `encoding: "utf8"` explicitly rather than relying on the default.
-  // `ExecFileAsync`'s contract is `{ stdout: string; stderr: string }`; Node's
-  // documented default encoding for `execFile` IS 'utf8' (not Buffer) and this
-  // is also what's observed on Bun's `child_process` shim, but pinning it here
-  // removes any ambiguity across runtimes rather than depending on an
-  // unstated default. The cast remains for the same overload-shape reason as
-  // before — `promisify(execFile)`'s inferred type doesn't structurally
-  // collapse to this file's narrower `ExecFileAsync` signature.
-  return ((cmd, args, opts) =>
-    execFileP(cmd, args, { ...opts, encoding: "utf8" })) as ExecFileAsync;
-}
-
-/**
- * For each pending migration file (journal entries beyond `appliedCount`),
- * verify that the file is present on `origin/main` via
- * `git cat-file -e origin/main:<path>`. Returns `blocked: true` if any
- * pending migration is absent from origin/main.
- *
- * @param migrationsFolder  Absolute or CWD-relative path to the migrations folder
- * @param journalEntries    All journal entries (in order)
- * @param appliedCount      Number already applied in the DB (may be 0 on fresh DB)
- * @param cwd               Working directory for git commands (default: process.cwd())
- * @param deps              Injectable `execFileAsync` (default: real `child_process.execFile`,
- *   promisified). Tests inject a fake directly instead of `spyOn`-patching the
- *   `child_process` module namespace object.
- */
-export async function checkUnmergedMigrations(
-  migrationsFolder: string,
-  journalEntries: JournalEntry[],
-  appliedCount: number,
-  cwd: string = process.cwd(),
-  deps?: Partial<CheckUnmergedMigrationsDeps>
-): Promise<UnmergedMigrationCheckResult> {
-  const execFileAsync = deps?.execFileAsync ?? (await getDefaultExecFileAsync());
-
-  const pendingEntries = journalEntries.slice(appliedCount);
-  if (pendingEntries.length === 0) {
-    return { blocked: false, unmergedTags: [] };
-  }
-
-  // Verify origin/main resolves locally BEFORE interpreting per-file absence.
-  // Without this, a missing/unfetched/differently-named remote makes every
-  // `git cat-file` fail and falsely blocks (mt#2277 review). If the ref can't be
-  // resolved, fail OPEN with a reason so the operator sees it's an infra issue,
-  // not a real unmerged migration.
-  try {
-    await execFileAsync("git", ["rev-parse", "--verify", "--quiet", "origin/main"], { cwd });
-  } catch {
-    return {
-      blocked: false,
-      unmergedTags: [],
-      skippedReason:
-        "`origin/main` does not resolve locally (no remote, different remote/branch name, " +
-        "or not fetched). Run `git fetch origin main` to enable the unmerged-migration guard.",
-    };
-  }
-
-  // Resolve the repository root so migration paths are computed relative to it,
-  // NOT to `cwd` (mt#2278). `git <tree>:<path>` interprets <path> relative to the
-  // repo top-level; if the CLI is invoked from a subdirectory, a cwd-relative path
-  // (with `../` segments) would not resolve and a merged migration would be
-  // falsely reported absent → false block. Fail OPEN if the root can't be found.
-  const { resolve, relative, sep } = await import("path");
-  let repoRoot: string;
-  try {
-    const top = await execFileAsync("git", ["rev-parse", "--show-toplevel"], { cwd });
-    repoRoot = top.stdout.trim();
-  } catch {
-    return {
-      blocked: false,
-      unmergedTags: [],
-      skippedReason:
-        "could not determine the git repository root (`git rev-parse --show-toplevel` failed); " +
-        "skipping the unmerged-migration guard.",
-    };
-  }
-
-  const unmergedTags: string[] = [];
-  const checkedPaths: Record<string, string[]> = {};
-
-  /** True when `<repoRelPath>` exists in the `origin/main` tree. */
-  const existsOnOriginMain = async (repoRelPath: string): Promise<boolean> => {
-    try {
-      // `git cat-file -e origin/main:<path>` exits 0 if the object exists,
-      // non-zero if it doesn't (file not on origin/main)
-      await execFileAsync("git", ["cat-file", "-e", `origin/main:${repoRelPath}`], { cwd });
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  for (const entry of pendingEntries) {
-    const sqlFileName = `${entry.tag}.sql`;
-    // Absolute path of the migration file. `resolve` honours an absolute
-    // `migrationsFolder` and otherwise resolves a relative one against `cwd`.
-    const absSqlPath = resolve(cwd, migrationsFolder, sqlFileName);
-    // Path relative to the REPO ROOT — what `git <tree>:<path>` expects. This is
-    // correct regardless of the directory the CLI was invoked from. Normalize to
-    // POSIX separators: git tree-ish paths require forward slashes, but
-    // `path.relative` yields backslashes on Windows (mt#2278 review). The path is
-    // derived from a controlled migration filename under the repo root, so it has
-    // no `..` segments, no leading `-`, and no `:` — safe to interpolate.
-    const repoRelPath = relative(repoRoot, absSqlPath).split(sep).join("/");
-
-    // Look for the migration where it was resolved from AND at its canonical
-    // source location (mt#3296). Both, not just the latter, because a migration
-    // applied from the source tree must still be checked at the path it was
-    // actually read from — narrowing to the canonical path alone would stop
-    // verifying the file in front of us.
-    //
-    // Checking both cannot weaken the guard: a genuinely unmerged migration is
-    // absent from origin/main at EVERY path, so it still blocks. What it fixes
-    // is the case where the file is merged but was resolved from a build-output
-    // copy that is gitignored by design.
-    const canonicalRelPath = `${CANONICAL_MIGRATIONS_SOURCE_DIR}/${sqlFileName}`;
-    const candidates =
-      repoRelPath === canonicalRelPath ? [repoRelPath] : [repoRelPath, canonicalRelPath];
-
-    let present = false;
-    for (const candidate of candidates) {
-      if (await existsOnOriginMain(candidate)) {
-        present = true;
-        break;
-      }
-    }
-
-    if (!present) {
-      unmergedTags.push(entry.tag);
-      checkedPaths[entry.tag] = candidates;
-    }
-  }
-
-  return {
-    blocked: unmergedTags.length > 0,
-    unmergedTags,
-    ...(Object.keys(checkedPaths).length > 0 ? { checkedPaths } : {}),
-  };
-}
-
-/**
- * Build the operator-facing message for a blocked apply.
- *
- * Extracted so the message itself is testable (PR #2378 R1): it was previously
- * inline in `runPgMigrate`, which needs a live connection, so nothing asserted
- * that the searched paths actually reach the operator — only that the check
- * returned them. The whole point of mt#3296's message change is what the person
- * reading the failure sees, so that is what the test should pin.
- *
- * @param check   A blocked result from {@link checkUnmergedMigrations}
- * @param masked  The connection string with credentials already redacted
- */
-export function formatUnmergedMigrationBlockMessage(
-  check: UnmergedMigrationCheckResult,
-  masked: string
-): string {
-  // Name the paths actually searched. The previous message asserted absence
-  // without saying where it looked, so diagnosing a false positive meant
-  // hand-running `git cat-file` to discover the guard had checked a gitignored
-  // build-output path.
-  const tagList = check.unmergedTags
-    .map((tag) => {
-      const paths = check.checkedPaths?.[tag] ?? [];
-      const where = paths.map((p) => `\n      looked at: ${p}`).join("");
-      return `  - ${tag}.sql${where}`;
-    })
-    .join("\n");
-
-  return (
-    `\n🚫 Unmerged-migration guard blocked apply to shared production DB (${masked})\n\n` +
-    `The following pending migration(s) are NOT present on origin/main:\n` +
-    `${tagList}\n\n` +
-    `Merge the originating branch to main FIRST, then re-run:\n` +
-    `  minsky persistence migrate --execute\n\n` +
-    `Break-glass override (use only when the migration IS intentionally\n` +
-    `applied ahead of merge — will be audit-logged):\n` +
-    `  ${UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV}=1 minsky persistence migrate --execute`
   );
 }
 
@@ -546,6 +252,31 @@ export function validateJournalTimestamps(journal: Journal): void {
 }
 
 /**
+ * Stop while the database is still unchanged when the journal lists a migration
+ * whose file is not in the folder, as in a folder that is half copied (mt#5890).
+ *
+ * drizzle notices this too, but on an empty database only after the bootstrap
+ * below has filled it.
+ */
+export function assertMigrationFilesExist(migrationsFolder: string, journal: Journal): void {
+  const missing = journal.entries
+    .map((entry) => `${entry.tag}.sql`)
+    .filter((file) => !existsSync(join(migrationsFolder, file)));
+  if (missing.length === 0) return;
+  const which =
+    missing.length === 1
+      ? `${missing[0]} is listed in ${migrationsFolder} but is not there`
+      : `${missing[0]} and ${missing.length - 1} more are listed in ${migrationsFolder} but are not there`;
+  throw new Error(
+    `Nothing was applied: ${which}.\n\n` +
+      `Missing:\n${missing.map((file) => `  - ${file}`).join("\n")}\n\n` +
+      `If Minsky is being rebuilt right now, run the command again when that is done. ` +
+      `Otherwise the copy is damaged: run \`bun run build\` in the Minsky checkout, or ` +
+      `install Minsky again.`
+  );
+}
+
+/**
  * Assert that the DB migration count matches the journal entry count.
  * A mismatch means drizzle silently skipped one or more migrations.
  */
@@ -596,7 +327,10 @@ export interface PostgresMigrationResult {
 /**
  * Compute Postgres migration status (reused by dry-run and execute paths)
  */
-export async function getPostgresMigrationsStatus(connectionString: string): Promise<{
+export async function getPostgresMigrationsStatus(
+  connectionString: string,
+  migrationsFolder: string = resolvePgMigrationsFolder()
+): Promise<{
   schemaExists: boolean;
   metaExists: boolean;
   appliedCount: number;
@@ -608,7 +342,6 @@ export async function getPostgresMigrationsStatus(connectionString: string): Pro
   migrationsFolder: string;
   maskedConn: string;
 }> {
-  const migrationsFolder = resolvePgMigrationsFolder();
   const { readdirSync } = await import("fs");
 
   // Validate journal timestamps before doing anything else
@@ -708,16 +441,15 @@ export async function getPostgresMigrationsStatus(connectionString: string): Pro
  */
 export async function runPostgresSchemaMigrations(
   connectionString: string,
-  options: { dryRun: boolean }
+  options: { dryRun: boolean; migrationsFolder?: string }
 ): Promise<PostgresMigrationPlan | PostgresMigrationResult> {
-  const { dryRun } = options;
+  const { dryRun, migrationsFolder = resolvePgMigrationsFolder() } = options;
   const backend = "postgres";
 
   if (dryRun) {
     // Build preview plan
-    const status = await getPostgresMigrationsStatus(connectionString);
+    const status = await getPostgresMigrationsStatus(connectionString, migrationsFolder);
     const maskedConn = status.maskedConn;
-    const migrationsFolder = status.migrationsFolder;
     let fileNames: string[] = [];
     try {
       const { readdirSync } = await import("fs");
@@ -834,14 +566,13 @@ export async function runPostgresSchemaMigrations(
       }
     })();
 
-    const migrationsFolder = resolvePgMigrationsFolder();
-
     // Read and validate journal timestamps before executing
     const journalRawExec = readFileSync(join(migrationsFolder, "meta", "_journal.json"), {
       encoding: "utf8",
     }) as string;
     const journal: Journal = JSON.parse(journalRawExec);
     validateJournalTimestamps(journal);
+    assertMigrationFilesExist(migrationsFolder, journal);
 
     const files = (() => {
       try {
@@ -941,6 +672,23 @@ export async function runPostgresSchemaMigrations(
       log.cli("");
     }
 
+    // Before the bootstrap below, which already changes the database and whose
+    // snapshot can include a branch's own migration.
+    try {
+      await refuseUnmergedMigrationsOnLiveDatabase(
+        sql,
+        migrationsFolder,
+        pendingEntries,
+        masked,
+        (line) => log.cli(line)
+      );
+    } catch (error) {
+      // The CLI error handler shows the first line only, so print all of it here.
+      log.cli(getErrorMessage(error));
+      log.cli("");
+      throw error;
+    }
+
     // ── Fresh-DB bootstrap (mt#2439) ────────────────────────────────────────
     // The migration tree starts at an empty baseline (0000) that assumes the
     // pre-baseline schema already exists, so a truly empty database cannot be
@@ -968,46 +716,6 @@ export async function runPostgresSchemaMigrations(
       // bootstrap === null → no snapshot artifact (older bundle); fall through
       // to the plain migrate path, which preserves pre-mt#2439 behavior.
     }
-
-    // ── Unmerged-migration guard (mt#2277) ─────────────────────────────────
-    // When targeting a shared production database, refuse to apply any pending
-    // migration whose .sql file is not committed AND present on origin/main.
-    // This prevents the mt#2229 class: applying a feature-branch-only migration
-    // to prod, then closing the branch without merging, leaving the DB and the
-    // repo in a diverged state.
-    if (isProdPostgresConnection(connectionString)) {
-      const override = process.env[UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV];
-      const isOverrideActive = isTruthyEnvValue(override);
-
-      if (isOverrideActive) {
-        log.cli(
-          `[unmerged-migration-guard] override active (${UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV}=${override}) — ` +
-            `skipping origin/main presence check. Applied to: ${masked} at ${new Date().toISOString()}`
-        );
-      } else {
-        const check = await checkUnmergedMigrations(
-          migrationsFolder,
-          journal.entries,
-          appliedCount,
-          process.cwd(),
-          undefined // deps: production always uses the real execFileAsync default; the
-          // seam is threaded through here explicitly so this call site names the
-          // parameter rather than silently relying on the function's own default.
-        );
-        if (check.skippedReason) {
-          // Fail-open: the guard could not run (origin/main unresolvable). Warn
-          // loudly so an infra issue is never silently treated as "all merged".
-          log.cli(
-            `[unmerged-migration-guard] could not verify against origin/main — ` +
-              `${check.skippedReason} Proceeding WITHOUT the guard.`
-          );
-        }
-        if (check.blocked) {
-          throw new Error(formatUnmergedMigrationBlockMessage(check, masked));
-        }
-      }
-    }
-    // ── end unmerged-migration guard ────────────────────────────────────────
 
     const start = Date.now();
     if (files.length > 0 && pendingEntries.length > 0) {
@@ -1039,7 +747,7 @@ export async function runPostgresSchemaMigrations(
     success: true,
     applied: true,
     backend,
-    migrationsFolder: resolvePgMigrationsFolder(),
+    migrationsFolder,
   };
   {
     appliedPg.printed = true;

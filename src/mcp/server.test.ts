@@ -10,6 +10,7 @@ import express from "express";
 import type { AddressInfo } from "net";
 import { log } from "@minsky/shared/logger";
 import { createTestServer } from "./test-support/create-test-server";
+import { processRestartWait, setProcessStalenessDetector } from "./staleness-detector";
 import { getToolsCallHandler } from "./test-support/tools-call-handler";
 
 // Shared HTTP content-type constants used across integration tests
@@ -968,9 +969,9 @@ describe("MCP Server", () => {
     await server.close();
   });
 
-  test("staleness drain: hard cap force-exits when a request is wedged (mt#2701)", async () => {
-    // A request that never completes must not keep a stale server alive forever;
-    // the drain cap force-exits. Shrinks staleDrainCapMs so the test runs fast.
+  test("staleness drain: a wedged request holds the exit only to its own limit (mt#2701)", async () => {
+    // A request that never completes must not keep a stale server alive forever.
+    // Its limit is short here so the test runs fast.
     const exitCalls: number[] = [];
     const server = createTestServer({
       exit: (code) => exitCalls.push(code),
@@ -991,28 +992,35 @@ describe("MCP Server", () => {
     const sdkServer = (server as unknown as { server: { sendLoggingMessage: unknown } }).server;
     sdkServer.sendLoggingMessage = mock(async () => {});
 
-    // Shrink the drain cap and seed a wedged (never-clearing) in-flight request.
-    (server as unknown as { staleDrainCapMs: number }).staleDrainCapMs = 150;
-    const inFlight = (server as unknown as { inFlightRequests: Map<number, number> })
+    // Seed a wedged (never-clearing) in-flight request.
+    const inFlight = (server as unknown as { inFlightRequests: Map<number, object> })
       .inFlightRequests;
-    inFlight.set(1, Date.now());
+    inFlight.set(1, { toolName: "wedged", startedAtMs: Date.now(), limitMs: 150 });
 
     const triggerStaleSignal = (
       server as unknown as { triggerStaleSignal: (s: typeof sdkServer) => void }
     ).triggerStaleSignal.bind(server);
     triggerStaleSignal(sdkServer as any);
 
-    // Before the cap elapses, no exit yet.
+    // Before the limit elapses, no exit yet.
     await new Promise<void>((resolve) => setTimeout(resolve, 80));
     expect(exitCalls.length).toBe(0);
 
-    // After cap (150ms) + flush buffer (200ms), the exit fires despite the wedge.
+    // After the limit (150ms) + flush buffer (200ms), the exit fires despite the wedge.
     await new Promise<void>((resolve) => setTimeout(resolve, 450));
     expect(exitCalls.length).toBe(1);
     expect(exitCalls[0]).toBe(0);
 
     inFlight.delete(1);
     await server.close();
+  });
+
+  test("a constructed server is the one /health asks about its restart wait (mt#5830)", async () => {
+    const { MinskyMCPServer } = await import("./server");
+    setProcessStalenessDetector(null);
+    new MinskyMCPServer({ projectContext: { repositoryPath: "/mock/test-repo" } });
+    expect(processRestartWait()?.waitsFor).toBe("request");
+    setProcessStalenessDetector(null);
   });
 
   test("without an `exit` option, an out-of-date server ends its own process (mt#5856)", async () => {
