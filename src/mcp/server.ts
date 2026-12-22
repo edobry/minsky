@@ -12,6 +12,8 @@ import {
   getLoggableErrorSummary,
 } from "@minsky/domain/errors/index";
 import { setProcessStalenessDetector, StalenessDetector } from "./staleness-detector";
+import { callLimitMs } from "./call-limits";
+import { waitForRunningCalls, type RunningCall } from "./restart-wait";
 // mt#4938 PR #3615 R2 (CI): a VALUE import here (`createProdStateTouchRefresherForProvider`)
 // made this a static edge, so loading `server.ts` — deliberately kept SDK-light for cold-start
 // (see the dynamic `await import("../../mcp/server")` in `start-command.ts` and its own
@@ -87,6 +89,13 @@ import {
  * Transport type for MCP server
  */
 export type MCPTransportType = "stdio" | "http";
+
+/**
+ * Everyday work on a session and its pull request, which a stale server still accepts (mt#5927).
+ * Refusing it was cheap while a stale server lived for seconds. It now lives until its running
+ * calls are done, and refusing commits for that long would stop everyone who is working.
+ */
+const SESSION_WORK = /^session\.(commit|update|pr\.)/;
 
 /**
  * HTTP transport configuration
@@ -724,7 +733,7 @@ export class MinskyMCPServer {
   // value. The tool name is what makes a resident-memory capture actionable:
   // "this process was at 40 GB" is an observation, "this process was at 40 GB
   // 90 seconds into transcripts_search-text" is a lead (mt#3885).
-  private inFlightRequests = new Map<number, { toolName: string; startedAtMs: number }>();
+  private inFlightRequests = new Map<number, RunningCall & { toolName: string }>();
   /** Tool calls and background jobs, for the log line a frozen event loop leaves (mt#5905). */
   readonly activity = new ActivityLedger();
   // True ONLY during a genuine graceful shutdown initiated by `drain()`
@@ -763,9 +772,9 @@ export class MinskyMCPServer {
   // tool calls in the meantime — new requests arriving during this window are
   // served normally (on the currently-loaded, "old" code; the freshness
   // guarantee only applies to calls made AFTER the process actually exits and
-  // is respawned by the stdio proxy). `scheduleStaleExitAfterDrain` polls
-  // `inFlightRequests` for the first idle gap; `staleDrainCapMs` bounds how
-  // long a continuously-busy server can postpone the exit.
+  // is respawned by its supervisor). `scheduleStaleExitAfterDrain` polls
+  // `inFlightRequests` for the first idle gap, and bounds how long a
+  // continuously-busy server can postpone the exit.
   private pendingStaleExit = false;
   // mt#2830 R1 fix: set the MOMENT the exit decision is taken (the poll
   // observes `inFlightRequests.size === 0`, or the hard cap elapses) —
@@ -783,11 +792,6 @@ export class MinskyMCPServer {
   // FLUSH_BUFFER_MS gap exists solely to let the transport flush already-
   // sent bytes, not to accept new requests.
   private exitCommitted = false;
-
-  // mt#2701: max time to wait for in-flight tool calls to drain before a
-  // staleness exit force-terminates. Overridable in tests. A wedged request
-  // cannot keep a stale server alive past this cap.
-  private staleDrainCapMs = 30_000;
 
   /**
    * Disconnect/reconnect event tracker for cadence measurement (mt#1645).
@@ -919,18 +923,17 @@ export class MinskyMCPServer {
    *
    * **This gate is a race-window backstop, not the primary staleness mechanism
    * (mt#3924).** Detecting staleness already makes the server remove itself:
-   * `triggerStaleSignal` records a `staleness_exit`, sets `pendingStaleExit` and
-   * schedules the process to exit at the first idle gap (mt#2830), after which the
-   * stdio proxy respawns it on the current build (mt#1714 + mt#1740). What this
-   * gate covers is the span between the flag latching and that exit landing —
-   * calls keep being served normally in the meantime, by design.
+   * `triggerStaleSignal` sets `pendingStaleExit` and schedules the process to exit
+   * at the first idle gap (mt#2830), after which its supervisor starts it again on
+   * the current build. What this gate covers is the span between the flag latching
+   * and that exit landing — calls keep being served normally in the meantime, by
+   * design.
    *
-   * That window is why the measured numbers look mismatched and are not: 2,492
-   * staleness exits in the 30 days to 2026-08-11 (89/day) produced 3 gate refusals
-   * in ~70 days of transcripts. Both sides of the refusal set's scope are priced
-   * against the window, not against the exit rate — see mt#3924's `## Outcome` for
-   * the decision and `CommandDefinition.mutating`'s docblock for what the set
-   * covers and what it deliberately leaves out.
+   * mt#3924 chose the refusal set when that span was seconds and a refusal cost one
+   * retry; see its `## Outcome` and `CommandDefinition.mutating`'s docblock. Since
+   * mt#5927 the span lasts until the running calls are done, which can be half an
+   * hour, so {@link SESSION_WORK} passes. The rest (deletes, discards, bulk edits,
+   * migrations) stays refused: those are rare and cannot be undone.
    *
    * Public so unit tests can exercise the real check without going through the
    * full MCP transport. The dispatcher in createConfiguredServer's
@@ -941,8 +944,9 @@ export class MinskyMCPServer {
    *
    * @throws Error with the loaded vs workspace commits and reconnect guidance
    */
-  public checkDriftGate(tool: { mutating?: boolean }): void {
+  public checkDriftGate(tool: { name?: string; mutating?: boolean }): void {
     if (!tool.mutating || !this.stalenessDetector.isCurrentlyStale()) return;
+    if (SESSION_WORK.test(tool.name ?? "")) return;
     const staleMessage = this.stalenessDetector.getStaleWarning() ?? "";
     const loadedMatch = /commit ([0-9a-f]{7,8})/i.exec(staleMessage);
     const headMatch = /now at ([0-9a-f]{7,8})/i.exec(staleMessage);
@@ -951,9 +955,11 @@ export class MinskyMCPServer {
     throw new Error(
       `MCP server is stale relative to workspace (loaded ${loaded}, workspace ${head}). ` +
         `This call is refused because its effect is irreversible, bulk, or schema-migrating ` +
-        `and this build predates the workspace. Retry in ~30s: the server schedules its own ` +
-        `exit at the next idle gap and the stdio proxy respawns it on the current build. ` +
-        `Only if minsky runs WITHOUT the proxy does this need a manual /mcp reconnect.`
+        `and this build predates the workspace. Nothing was done. Retry later: the server ` +
+        `restarts on the current build once its running calls are done, at the latest about ` +
+        `${Math.ceil(callLimitMs(undefined, undefined) / 60_000)} minutes after it noticed. The ` +
+        `\`minsky\` CLI runs the current code now. Only if nothing supervises this server does ` +
+        `it need a manual /mcp reconnect.`
     );
   }
 
@@ -1056,6 +1062,12 @@ export class MinskyMCPServer {
    * This handles both GET and POST requests on a single endpoint
    */
   async handleHttpRequest(req: Request, res: Response): Promise<void> {
+    if (this.exitCommitted) {
+      // Dropped before anything runs, so a client can safely send it again. The shim does, until
+      // the next server answers (mt#5927). An error reply would be passed on as the call's result.
+      req.socket.destroy();
+      return;
+    }
     if (this.options.transportType !== "http") {
       res.status(400).json({ error: "Server not configured for HTTP transport" });
       return;
@@ -1562,6 +1574,10 @@ export class MinskyMCPServer {
       this.inFlightRequests.set(trackingId, {
         toolName: request.params.name,
         startedAtMs: Date.now(),
+        limitMs: callLimitMs(
+          this.tools.get(request.params.name)?.inputSchema,
+          request.params.arguments
+        ),
       });
       const endActivity = this.activity.begin(request.params.name);
 
@@ -2655,27 +2671,11 @@ export class MinskyMCPServer {
   }
 
   /**
-   * Begin a staleness-driven shutdown (mt#1315 mechanism, mt#2701 drain, mt#2830
-   * idle-gap sequencing): emit a notifications/message at level=alert, tag the
-   * upcoming exit as `staleness_exit`, set `pendingStaleExit` (NOT `draining` —
-   * see the field comment), then wait for the first IDLE GAP — the moment
-   * `inFlightRequests` reaches 0 — before scheduling `process.exit(0)` after a
-   * 200ms flush buffer. A hard cap (`staleDrainCapMs`) force-exits if the server
-   * is never idle for that long.
+   * Begin a staleness-driven shutdown (mt#1315): tell the client, then exit as
+   * soon as no tool call is running. New calls are still served meanwhile, on the
+   * loaded (old) code, because `draining` stays false (mt#2830).
    *
    * Only fires once per process lifetime (guarded by hasTriggeredStaleSignal).
-   *
-   * mt#2830: requests already in flight when staleness is detected are waited
-   * on (mt#2701's original guarantee — the detecting call is itself in flight
-   * until its `finally` runs, so the drain waits for it and every concurrent
-   * sibling to respond first). NEW requests that arrive DURING the drain window
-   * are also served normally — they are NOT rejected — because `draining`
-   * (the flag the `tools/call` handler gates on) is intentionally left false.
-   * This closes the -32603 "Server is shutting down" gap: a caller issuing a
-   * tool call while a staleness exit is pending gets a normal response on the
-   * still-loaded ("old") code, exactly as it would have moments earlier. The
-   * freshness guarantee is unchanged for the POST-exit world — the next call
-   * after the process actually exits and is respawned gets the new HEAD.
    *
    * See scheduleStaleExitAfterDrain.
    */
@@ -2709,87 +2709,58 @@ export class MinskyMCPServer {
         });
       });
 
-    // mt#1682: tag the upcoming exit as `staleness_exit` BEFORE process.exit
-    // fires. Without this, the SDK's onclose handler (chained via
-    // wireDisconnectHooks) records `stdin_close` during stdio teardown,
-    // conflating the by-design staleness exit with harness-initiated
-    // closures. Append-only persistence (mt#1682) guarantees the event hits
-    // disk before the 200ms timeout completes.
-    this.disconnectTracker.recordDisconnect("staleness_exit", {
-      sessionKey: STDIO_SESSION_KEY,
-      errorMessage: staleMessage || undefined,
-    });
-
     // mt#2830: set pendingStaleExit (NOT draining) so the exit is sequenced
     // into the first idle gap while new tool calls keep being served normally
     // in the meantime. See the field comments and this method's docstring.
     this.pendingStaleExit = true;
-    this.scheduleStaleExitAfterDrain();
+    this.scheduleStaleExitAfterDrain(staleMessage);
   }
 
   /**
-   * Poll until no tool call is in flight (or `staleDrainCapMs` elapses), then
-   * schedule the process exit after a short flush buffer so the final response
-   * reaches the transport before the process dies (mt#2701).
+   * Exit once no tool call is running or their time is up ({@link waitForRunningCalls}),
+   * after a short flush buffer so the final response reaches the transport before
+   * the process dies (mt#2701). A call still open then is told that it may have
+   * taken effect.
    *
-   * mt#2830: `inFlightRequests` counts BOTH requests that were already
-   * executing when staleness was detected AND new requests that arrive while
-   * `pendingStaleExit` is true (the `tools/call` handler does not reject them
-   * — see `pendingStaleExit`'s field comment). So a steady trickle of new
-   * calls naturally extends the drain past a single request's lifetime; this
-   * is intentional ("first idle gap", not "first response"). `staleDrainCapMs`
-   * is the backstop: if the server is never idle for that long, the exit
-   * fires anyway so staleness cannot be starved indefinitely by continuous
-   * traffic.
-   *
-   * mt#2830 R1 fix: the exit DECISION (idle gap observed, or hard cap
-   * elapsed) and marking `exitCommitted = true` happen in the same
-   * synchronous section — `poll()` calls `scheduleExit()` as a plain,
-   * unawaited function call, and `scheduleExit()`'s first statement is the
-   * flip. No request-handler code can run between the counter check and the
-   * flip (the event loop cannot interleave within a synchronous call chain),
-   * so a request cannot be admitted "in between" the decision and its
-   * enforcement. From that flip onward the `tools/call` handler's gate
-   * rejects new admissions (mt#2830 field comment on `exitCommitted`) for
-   * the remaining `FLUSH_BUFFER_MS` gap before `process.exit(0)` actually
-   * fires — closing the window where an admitted-then-orphaned request would
-   * be killed mid-execution instead of cleanly rejected.
+   * mt#2830 R1 fix: the exit DECISION and marking `exitCommitted = true` happen
+   * in the same synchronous section, so no request can be admitted "in between"
+   * the decision and its enforcement. From that flip onward the `tools/call`
+   * handler's gate rejects new admissions for the short time until the exit,
+   * instead of starting a call the exit would kill.
    */
-  private scheduleStaleExitAfterDrain(): void {
-    const POLL_INTERVAL_MS = 50;
+  private scheduleStaleExitAfterDrain(staleMessage: string): void {
     const FLUSH_BUFFER_MS = 200;
-    const start = Date.now();
-
-    const scheduleExit = (wedgedRequests: number): void => {
-      // mt#2830 R1 fix: flip BEFORE any logging/async work below — this is
-      // the exit-commitment point. See this method's docstring.
+    waitForRunningCalls(this.inFlightRequests, async (waitedMs) => {
       this.exitCommitted = true;
-      if (wedgedRequests > 0) {
-        log.warn("MCP staleness drain cap reached — exiting with requests still in flight", {
-          wedgedRequests,
-          capMs: this.staleDrainCapMs,
-        });
-      } else {
-        log.debug("MCP staleness drain complete — all in-flight requests finished", {
-          drainMs: Date.now() - start,
-        });
+      try {
+        await this.closeForStaleExit(staleMessage, waitedMs);
+      } finally {
+        // Whatever went wrong above: from here on the server answers nobody.
+        setTimeout(() => this.exit(0), FLUSH_BUFFER_MS);
       }
-      setTimeout(() => this.exit(0), FLUSH_BUFFER_MS);
-    };
+    });
+  }
 
-    const poll = (): void => {
-      const inFlight = this.inFlightRequests.size;
-      if (inFlight === 0) {
-        scheduleExit(0);
-        return;
-      }
-      if (Date.now() - start >= this.staleDrainCapMs) {
-        scheduleExit(inFlight);
-        return;
-      }
-      setTimeout(poll, POLL_INTERVAL_MS);
-    };
-    poll();
+  /** Record why the process ends, and answer the callers whose calls it cuts off. */
+  private async closeForStaleExit(staleMessage: string, waitedMs: number): Promise<void> {
+    // mt#1682: tag the exit as `staleness_exit` BEFORE process.exit fires.
+    // Without this, the SDK's onclose handler (chained via
+    // wireDisconnectHooks) records `stdin_close` during stdio teardown,
+    // conflating the by-design staleness exit with harness-initiated
+    // closures. Append-only persistence (mt#1682) guarantees the event hits
+    // disk before the flush buffer has passed. Not earlier: a recorded exit
+    // makes the tracker ignore the disconnects that follow it.
+    this.disconnectTracker.recordDisconnect("staleness_exit", {
+      sessionKey: STDIO_SESSION_KEY,
+      errorMessage: staleMessage || undefined,
+    });
+    const running = this.getInFlightToolCalls();
+    if (running.length > 0) {
+      log.warn("Restart for new code: closing the calls that still run", { waitedMs, running });
+      await Promise.all(
+        Array.from(this.httpSessions, ([id, session]) => this.failOpenCalls(id, session))
+      );
+    }
   }
 
   /**

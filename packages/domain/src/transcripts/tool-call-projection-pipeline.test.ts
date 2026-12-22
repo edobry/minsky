@@ -189,6 +189,10 @@ interface FakeDbOptions {
    * protected from the DELETE (PR #2887 R1).
    */
   unreadableTurnIndexes?: readonly number[];
+  /** Make the read of the stored rows reject. */
+  failStoredRowsQuery?: boolean;
+  /** Appends one entry per statement; an insert's entry is its number of rows. */
+  statementLog?: Array<number | "select" | "delete">;
 }
 
 /**
@@ -204,7 +208,9 @@ interface FakeDbOptions {
  *       zero-yield safety probe (mt#3978), answered from `turnRows` itself.
  *       It is distinguishable from (2) only by its projection alias, which is
  *       why production names that field for what it counts.
- *   (4) insert(projection).values(...).onConflictDoUpdate(...)
+ *   (4) select({..., argFingerprint}).from(projection).where(...) — the stored
+ *       rows the derivation is compared with, answered from the store.
+ *   (4b) insert(projection).values(...).onConflictDoUpdate(...)
  *   (5) delete(projection).where(...).returning(...) — orphan removal (mt#3978),
  *       simulated per `deleteOrphansFromStore` above.
  *
@@ -224,10 +230,17 @@ function makeDb(
       const isTurnsQuery = !!fields && "toolCalls" in fields;
       const isSkippedCountQuery = !!fields && "n" in fields;
       const isTurnRowCountQuery = !!fields && "turnRowCount" in fields;
+      const isStoredRowsQuery = !!fields && "argFingerprint" in fields;
+      options.statementLog?.push("select");
       return {
         from: (_table: unknown) => ({
           where: (_cond: unknown): Promise<unknown[]> => {
             if (isTurnsQuery) return Promise.resolve(turnRows);
+            if (isStoredRowsQuery) {
+              return options.failStoredRowsQuery
+                ? Promise.reject(new Error("simulated stored-rows read failure"))
+                : Promise.resolve([...projectionStore.values()].map((row) => ({ ...row })));
+            }
             if (isSkippedCountQuery) return Promise.resolve([{ n: skippedNonArrayCount }]);
             if (isTurnRowCountQuery) {
               return options.failTurnRowCountQuery
@@ -243,6 +256,7 @@ function makeDb(
       return {
         values(values: FakeProjectionRow | FakeProjectionRow[]) {
           const rows = Array.isArray(values) ? values : [values];
+          options.statementLog?.push(rows.length);
           return {
             onConflictDoUpdate(_opts: unknown): Promise<void> {
               if (
@@ -265,6 +279,7 @@ function makeDb(
         where: (_cond: unknown) => ({
           returning: (_fields: unknown): Promise<Array<{ turnIndex: number }>> => {
             options.deleteLog?.push(sessionId);
+            options.statementLog?.push("delete");
             if (options.failDelete) {
               return Promise.reject(new Error("simulated orphan delete failure"));
             }
@@ -326,7 +341,7 @@ describe("ToolCallProjectionPipeline", () => {
       projectionKey({ agentSessionId: SESSION_A, turnIndex: 1, ordinal: 1 })
     );
     expect(row1_0?.toolName).toBe("Bash");
-    expect(row1_0?.server).toBeUndefined(); // non-MCP tool: no server column value
+    expect(row1_0?.server).toBeNull(); // non-MCP tool: no server column value
     expect(row1_1?.toolName).toBe("validate_typecheck");
     expect(row1_1?.server).toBe("minsky");
 
@@ -611,7 +626,8 @@ describe("orphan removal (mt#3978)", () => {
 
     const result = await pipeline.runForSession(SESSION_A);
 
-    expect(result.turnsErrored).toBe(1);
+    // Both turns are in the one statement that failed.
+    expect(result.turnsErrored).toBe(2);
     // The degraded write is not compounded by a delete...
     expect(deleteLog).toEqual([]);
     expect(result.orphansDeleted).toBe(0);
@@ -748,6 +764,134 @@ describe("orphan removal (mt#3978)", () => {
     // indistinguishable from "the delete ran and found nothing".
     expect(result.orphanDeleteFailed).toBe(true);
     expect(result.orphansDeleted).toBe(0);
+  });
+});
+
+describe("writes only what differs from the stored rows (mt#5941)", () => {
+  type StatementLog = NonNullable<FakeDbOptions["statementLog"]>;
+  const T0 = Date.parse("2026-01-01T10:00:00.000Z");
+
+  /** One turn with `calls` tool calls; `label` makes its content its own. */
+  const turn = (turnIndex: number, label: string, calls = 1): FakeTurnRow => ({
+    turnIndex,
+    toolCalls: Array.from({ length: calls }, (_, i) => ({
+      type: "tool_use",
+      name: "mcp__made_up__read",
+      input: { path: `${label}-${i}` },
+    })),
+    startedAt: new Date(T0),
+    endedAt: new Date(T0 + turnIndex * 1_000),
+  });
+  const chat = (labels: string[]): FakeTurnRow[] => labels.map((label, i) => turn(i, label));
+
+  const project = async (
+    store: Map<string, FakeProjectionRow>,
+    turnRows: FakeTurnRow[],
+    statementLog: StatementLog = []
+  ) =>
+    new ToolCallProjectionPipeline(
+      asDb(makeDb(turnRows, store, 0, { statementLog }))
+    ).runForSession(SESSION_A);
+
+  const sorted = (store: Map<string, FakeProjectionRow>) =>
+    [...store.entries()].sort(([a], [b]) => a.localeCompare(b));
+
+  const inserts = (log: StatementLog) =>
+    log.filter((entry): entry is number => typeof entry === "number");
+
+  test("one more turn in a chat of 2,000 writes one row, in as many statements as in a short chat", async () => {
+    const run = async (turns: number) => {
+      const store = new Map<string, FakeProjectionRow>();
+      const turnRows = chat(Array.from({ length: turns }, (_, i) => `t${i}`));
+      await project(store, turnRows);
+      const log: StatementLog = [];
+      const result = await project(store, [...turnRows, turn(turns, "new")], log);
+      return { log, result, size: store.size };
+    };
+
+    const long = await run(2_000);
+    const short = await run(3);
+
+    expect(inserts(long.log)).toEqual([1]);
+    expect(long.log).toEqual(short.log);
+    expect(long.size).toBe(2_001);
+    expect(long.result).toMatchObject({ toolCallsProjected: 2_001, rowsWritten: 1 });
+  });
+
+  test("a run with nothing new writes nothing", async () => {
+    const store = new Map<string, FakeProjectionRow>();
+    const turnRows = chat(["a", "b", "c"]);
+    await project(store, turnRows);
+    const log: StatementLog = [];
+    await project(store, turnRows, log);
+
+    expect(inserts(log)).toEqual([]);
+  });
+
+  test("a first import is written in bulk", async () => {
+    const log: StatementLog = [];
+    await project(new Map(), chat(Array.from({ length: 1_200 }, (_, i) => `t${i}`)), log);
+
+    expect(inserts(log)).toEqual([500, 500, 200]);
+  });
+
+  const before = chat(["a", "b", "c", "d"]);
+  const cases: Array<[string, FakeTurnRow[]]> = [
+    ["lines were appended", [...before, turn(4, "e", 3)]],
+    [
+      "a tool result arrived after its call and moved the turn's end",
+      before.map((t) => (t.turnIndex === 3 ? { ...t, endedAt: new Date(T0 + 99_000) } : t)),
+    ],
+    ["the turns lost their times", before.map((t) => ({ ...t, endedAt: null, startedAt: null }))],
+    ["the chat was rewritten", chat(["w", "x", "y", "z"])],
+    ["the chat was cut short", before.slice(0, 2)],
+    [
+      "an early turn was inserted and later turns got new numbers",
+      chat(["a", "new", "b", "c", "d"]),
+    ],
+    ["a turn lost a call", [turn(0, "a", 2), ...before.slice(1)]],
+  ];
+  for (const [what, after] of cases) {
+    test(`the table equals a full rebuild after ${what}`, async () => {
+      const store = new Map<string, FakeProjectionRow>();
+      await project(store, [turn(0, "a", 3), ...before.slice(1)]);
+      await project(store, after);
+
+      const rebuilt = new Map<string, FakeProjectionRow>();
+      await project(rebuilt, after);
+
+      expect(sorted(store)).toEqual(sorted(rebuilt));
+    });
+  }
+
+  test("a stored row that describes another turn's call is put right (mt#4892)", async () => {
+    const store = new Map<string, FakeProjectionRow>();
+    const turnRows = chat(["a", "b", "c"]);
+    await project(store, turnRows);
+    const correct = sorted(store);
+    const at = (turnIndex: number) =>
+      projectionKey({ agentSessionId: SESSION_A, turnIndex, ordinal: 0 });
+    const neighbour = store.get(at(2));
+    if (!neighbour) throw new Error("the fixture has no turn 2");
+    store.set(at(1), { ...neighbour, turnIndex: 1 });
+
+    const log: StatementLog = [];
+    await project(store, turnRows, log);
+
+    expect(sorted(store)).toEqual(correct);
+    expect(inserts(log)).toEqual([1]);
+  });
+
+  test("when the stored rows cannot be read, nothing is written or deleted, and the run says so", async () => {
+    const store = new Map<string, FakeProjectionRow>();
+    const log: StatementLog = [];
+    const db = makeDb(chat(["a", "b"]), store, 0, { failStoredRowsQuery: true, statementLog: log });
+
+    const result = await new ToolCallProjectionPipeline(asDb(db)).runForSession(SESSION_A);
+
+    expect(result).toMatchObject({ turnsErrored: 2, toolCallsProjected: 0, rowsWritten: 0 });
+    expect(log).not.toContain("delete");
+    expect(inserts(log)).toEqual([]);
   });
 });
 
