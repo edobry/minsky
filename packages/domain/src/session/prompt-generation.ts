@@ -100,6 +100,11 @@ export interface GeneratePromptParams {
    */
   harness?: AgentHarness;
   /**
+   * Name the type's skills in a Claude Code prompt too (mt#5989). For a caller
+   * that may start the worker some other way than as that agent type.
+   */
+  nameSkills?: boolean;
+  /**
    * Workspace root used to resolve `.claude/agents/<type>.md` and
    * `.claude/skills/<name>/SKILL.md` on the standalone path. Defaults to
    * `process.cwd()`.
@@ -551,10 +556,12 @@ function planSkillSection(
   type: PromptType,
   harness: AgentHarness,
   workspacePath: string,
-  loader: SkillLoader
+  loader: SkillLoader,
+  nameSkills: boolean = false
 ): SkillSectionPlan {
   if (harness === "claude-code") {
-    return { skillsEmbedded: [], rendered: "" };
+    const rendered = nameSkills ? renderSkillReferences(SKILL_REFERENCES[type]) : "";
+    return { skillsEmbedded: [], rendered };
   }
 
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[type];
@@ -712,7 +719,8 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
   const skillLoader = params.skillLoader ?? defaultSkillLoader;
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[type];
 
-  const skillPlan = planSkillSection(type, harness, workspacePath, skillLoader);
+  const { nameSkills } = params;
+  const skillPlan = planSkillSection(type, harness, workspacePath, skillLoader, nameSkills);
   const resolvedParams = { ...params, harness };
 
   const needsBatching = scope && scope.length > SCOPE_WARNING_THRESHOLD;
