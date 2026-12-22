@@ -78,6 +78,19 @@ let repoPath: string;
 let gitDir: string;
 let lockPath: string;
 
+/** The shell creates the file by opening it: wait for that, however long it takes (mt#6012). */
+async function createdByShell(shell: ChildProcess, path: string): Promise<void> {
+  while (!existsSync(path)) {
+    if (shell.exitCode !== null || shell.signalCode !== null) {
+      throw new Error(
+        `The shell ended (exit code ${shell.exitCode}, signal ${shell.signalCode}) ` +
+          `without creating ${path}`
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 beforeAll(async () => {
   tmpBase = await mkdtemp(join(tmpdir(), "minsky-mt2820-lock-"));
   repoPath = join(tmpBase, "repo");
@@ -205,8 +218,7 @@ describe("detectIndexLock / repairIndexLock — lock held by a LIVE process", ()
     const holderPid = holder.pid;
     expect(holderPid).toBeDefined();
 
-    // The shell creates the file by opening it: wait for that, however long it takes (mt#6012).
-    while (!existsSync(lockPath)) await new Promise((resolve) => setTimeout(resolve, 10));
+    await createdByShell(holder, lockPath);
 
     try {
       const info = await detectIndexLock({ repoPath }, realDeps);
@@ -504,8 +516,7 @@ describe("runGitCommandWithLockHandling", () => {
         cwd: repoPath,
         stdio: "ignore",
       });
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      expect(existsSync(lockPath)).toBe(true);
+      await createdByShell(holder, lockPath);
 
       try {
         const deps = {

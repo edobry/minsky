@@ -25,6 +25,7 @@ export const FILE_KIND_SAMPLES = {
   "test-tsx": "src/cockpit/web/components/ConversationDisclosure.test.tsx",
   hook: ".minsky/hooks/check-branch-fresh.ts",
   cockpit: "src/cockpit/db-providers.ts",
+  script: "scripts/smoke-staleness-drain.ts",
 } as const;
 
 type FileKind = keyof typeof FILE_KIND_SAMPLES;

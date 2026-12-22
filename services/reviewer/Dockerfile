@@ -58,10 +58,16 @@ COPY packages/domain/tsconfig.json ./packages/domain/tsconfig.json
 COPY services/reviewer/src ./services/reviewer/src
 COPY services/reviewer/migrations ./services/reviewer/migrations
 COPY services/reviewer/tsconfig.json ./services/reviewer/tsconfig.json
+# In Minikube an init container applies the migrations with this (deploy/minikube/chart.ts).
+COPY services/reviewer/scripts/migrate.ts ./services/reviewer/scripts/migrate.ts
 
 # Railway provides PORT; we default to 3000 for local.
 ENV PORT=3000
 EXPOSE 3000
+
+# A container has no checkout, so the build says which commit it holds. /health reports it.
+ARG MINSKY_BUILD_COMMIT=""
+ENV MINSKY_BUILD_COMMIT=$MINSKY_BUILD_COMMIT
 
 # Bun runs TypeScript directly; no separate build step needed.
 CMD ["bun", "run", "services/reviewer/src/server.ts"]

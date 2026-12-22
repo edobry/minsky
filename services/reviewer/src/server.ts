@@ -42,7 +42,7 @@ import {
 } from "./findings-aggregation";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { runAtMergeStateSync, type AtMergeSyncDeps } from "./at-merge-sync";
-import { captureRuntimeIdentity } from "./runtime-identity";
+import { captureRuntimeIdentity, readGitHead } from "./runtime-identity";
 import { reportAiRoutes } from "./ai-routes-report";
 import { StalenessExit, exitForRestart } from "./staleness-exit";
 import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
@@ -259,7 +259,8 @@ export type TerminalCheckRunPublisher = (p: TerminalCheckRunPublication) => Prom
  * loads new code and so should re-capture). A later `git pull` in the checkout
  * must not change what /health reports, because the running code is unchanged.
  */
-const RUNTIME_IDENTITY = captureRuntimeIdentity();
+const CHECKOUT_COMMIT = readGitHead(import.meta.dir);
+const RUNTIME_IDENTITY = captureRuntimeIdentity({ readHead: () => CHECKOUT_COMMIT });
 
 export function createApp(
   cfg: ReviewerConfig,
@@ -288,7 +289,9 @@ export function createApp(
   reconcileCheck = reconcileApprovalCheck,
   // The longest this process may take to exit after SIGTERM (mt#5914). Whoever sends the signal
   // decides that, so there is no wait before the drain unless the setting says so.
-  stopLimitMs = parsePositiveIntEnv("REVIEWER_STOP_LIMIT_SECONDS", 0) * 1000 || drainTimeoutMs
+  stopLimitMs = parsePositiveIntEnv("REVIEWER_STOP_LIMIT_SECONDS", 0) * 1000 || drainTimeoutMs,
+  // Injected only by tests: the GitHub client of `/retrigger`.
+  retriggerOctokit: typeof createOctokit = createOctokit
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
@@ -733,12 +736,16 @@ export function createApp(
     work.follow(promise);
   }
 
+  /** Webhook deliveries whose record failed, while their handlers run. */
+  const unrecordedDeliveries = new Set<string>();
+
   /**
    * Start a requested review, or leave it to the next process while a restart is due (mt#5914).
    *
    * Boot recovery starts what it finds in the records of pull request webhooks. A webhook is
    * recorded before its handler runs. A review that somebody asked for by name has no such record
-   * (`recorded` false), so it gets one.
+   * (`recorded` false), and neither has a webhook whose record failed, so it gets one. Without a
+   * record the next process knows nothing of the request, so this one reviews it (mt#6029).
    */
   async function requestReview(
     owner: string,
@@ -756,7 +763,7 @@ export function createApp(
       return;
     }
     if (!recorded) {
-      await recordWebhookReceipt(
+      const stored = await recordWebhookReceipt(
         db,
         `held-${deliveryId}`,
         "pull_request",
@@ -771,6 +778,18 @@ export function createApp(
           repository: { owner: { login: owner }, name: repo },
         }
       );
+      if (!stored) {
+        log.warn("held_request_not_stored", {
+          event: "held_request_not_stored",
+          delivery_id: deliveryId,
+          pr: prNumber,
+          owner,
+          repo,
+          sha: headSha,
+        });
+        startDetachedReview(owner, repo, prNumber, prAuthor, headSha, deliveryId);
+        return;
+      }
     }
     log.info("review_left_to_next_process", {
       event: "review_left_to_next_process",
@@ -830,7 +849,7 @@ export function createApp(
       payload.pull_request.user.login,
       payload.pull_request.head.sha,
       deliveryId,
-      true
+      !unrecordedDeliveries.has(deliveryId)
     );
   }
 
@@ -1226,7 +1245,7 @@ export function createApp(
         const deliveryId = `retrigger-${crypto.randomUUID()}`;
 
         try {
-          const octokit = await createOctokit(cfg);
+          const octokit = await retriggerOctokit(cfg);
           const { data: pr } = await octokit.pulls.get({
             owner,
             repo,
@@ -1471,13 +1490,14 @@ export function createApp(
         // throws), so awaiting it cannot turn a persistence failure into a
         // webhook-handling failure.
         if (db !== undefined) {
-          await recordWebhookReceipt(
+          const stored = await recordWebhookReceipt(
             db,
             deliveryId,
             eventName,
             extractPersistedHeaders((name) => request.headers.get(name)),
             parsedBody ?? { raw: safeTruncate(body, 1000, "head") }
           );
+          if (!stored) unrecordedDeliveries.add(deliveryId);
         }
 
         try {
@@ -1519,8 +1539,9 @@ export function createApp(
           }
 
           // Persist failure outcome and surface as operator-visible alert (mt#1372).
-          // A row now definitely exists at this point (persisted above, after
-          // verification succeeded), so this update always has a target row.
+          // The row was inserted above, after verification succeeded. If that
+          // insert failed (`webhook_event_record_failed`), there is no row and
+          // this update changes nothing.
           if (db !== undefined) {
             work.follow(
               updateOutcome(
@@ -1545,6 +1566,8 @@ export function createApp(
           return new Response(isSignatureError ? "invalid signature" : "internal error", {
             status: isSignatureError ? 401 : 500,
           });
+        } finally {
+          unrecordedDeliveries.delete(deliveryId);
         }
       }
 
@@ -1644,14 +1667,19 @@ if (import.meta.main) {
   try {
     const rawMode = process.env[REVIEWER_MIGRATIONS_ENV_VAR];
     db = getDb();
-    const mode = await prepareReviewerDatabase(
+    const { mode, pending, newer } = await prepareReviewerDatabase(
       db,
       rawMode,
       undefined,
       process.env.MINSKY_AUTO_MIGRATE
     );
-    const event = mode === "verify" ? "migrations_verified" : "migrations_applied";
-    log.info(event, { event });
+    const events = {
+      apply: "migrations_applied",
+      verify: "migrations_verified",
+      report: "migrations_reported",
+    };
+    const event = events[mode];
+    log.info(event, { event, pending, newer });
   } catch (err: unknown) {
     log.error("migration_error", {
       event: "migration_error",
@@ -1843,7 +1871,8 @@ if (import.meta.main) {
   // process did not start from a git checkout (a container image). See
   // staleness-exit.ts.
   const staleness = new StalenessExit({
-    startCommit: RUNTIME_IDENTITY.commit,
+    // Not the commit in /health: in an image that is the build's, and there is nothing to watch.
+    startCommit: CHECKOUT_COMMIT,
     inflightCount,
     drainTimeoutMs: app.drainTimeoutMs,
     onPending: () => work.hold(),
