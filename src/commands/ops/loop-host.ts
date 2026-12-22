@@ -144,7 +144,16 @@ export interface HostedLoopDefinition {
    * absent for a loop with no dry-run mode: whenever it runs, it writes.
    */
   executeFlag?: string | null;
-  tick: (container: AppContainerInterface) => Promise<void>;
+  tick: (container: AppContainerInterface, context?: LoopTickContext) => Promise<void>;
+}
+
+/** What the host tells a tick about the attempt it is running in. */
+export interface LoopTickContext {
+  /**
+   * When the host claimed this tick, on the host's clock, before any setup such as
+   * building the container. A loop with a wall-clock budget measures it from here.
+   */
+  claimedAtMs: number;
 }
 
 /** Whether a loop's tick writes (`execute`) or only logs what it would do (`dry-run`). */
@@ -881,7 +890,7 @@ export function createOpsLoopHost(options: OpsLoopHostOptions): OpsLoopHost {
       // required state synchronously, with no yield before invoking the tick.
       if (digest === undefined || (slot.inFlight === flight && !flight.abandoned)) {
         if (digest !== undefined) stateStore.load();
-        await definition.tick(container);
+        await definition.tick(container, { claimedAtMs: startedMs });
       }
     } catch (error) {
       failure = { error };
