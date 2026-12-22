@@ -1,6 +1,7 @@
 """The trusted side's own code, on this machine and without its container."""
 import io
 import json
+import os
 import subprocess as sp
 import sys
 import tarfile
@@ -63,6 +64,15 @@ assert all(m.__file__.startswith({str(self.d)!r}) for n, m in sys.modules.items(
         got = trusted.tree_listing(self.d, ["egg/PKG"])
         self.assertEqual(sorted(got), ["a", "l", "p/CLAUDE.md"])
         self.assertEqual(got["l"][0], "link:/etc/passwd")
+
+    def test_a_special_file_or_too_much_data_is_refused_before_it_is_read(self):
+        os.mkfifo(self.d / "pipe")
+        with self.assertRaisesRegex(Invalid, "special file"):
+            trusted.tree_listing(self.d, [])
+        (self.d / "pipe").unlink()
+        (self.d / "big").write_bytes(b"x" * 100)
+        with mock.patch.object(trusted, "TREE_LIMIT", 99), self.assertRaisesRegex(Invalid, "size limit"):
+            trusted.tree_listing(self.d, [])
 
     def test_a_failure_is_reported_without_quoting_service_output(self):
         for error, reason in ((Invalid("MCP round trip"), "MCP round trip"), (RuntimeError("password=x"), "RuntimeError")):

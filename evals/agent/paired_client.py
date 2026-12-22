@@ -100,7 +100,8 @@ def execute(w, root, prompt, dev, provider, model, effort, arm, ev, exact_task=F
         mcp, sid, ports = None, None, []
         if full:
             stage(w, claude)
-            svc = stack.enter_context(service(root, w, ev))
+            ours = {path.split("/")[0] for path in reserved} - {".git", MARKER, GUARD}
+            svc = stack.enter_context(service(root, w, ev, protected=ours))
             sid = svc.sid
             port, mcp = stack.enter_context(bridge(root, w, svc, ev, claude, app))
             ports.append(port)

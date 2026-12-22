@@ -14,23 +14,36 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import subprocess as sp
 import sys
 
 MODULES = Path(__file__).resolve().parent
+TREE_LIMIT = 128 << 20
 
 
 def tree_listing(w, skip):
-    """path -> [sha256, mode, uid] of the task's files. A link is listed by its target and never followed."""
+    """path -> [sha256, mode, uid] of the task's files. A link is listed by its target and never followed. The worker made
+    this tree, so anything else that is not a plain file, or too much of it, is refused before it is read."""
+    from paired_client_boundary import open_beneath, require
     from paired_client_layout import ignored
-    out = {}
+    out, left = {}, TREE_LIMIT
     for base, dirs, files in os.walk(w):
         rel = Path(base).relative_to(w)
         dirs[:] = [d for d in dirs if not ignored(str(rel / d), skip)]
         for name in (str(rel / f) for f in files if not ignored(str(rel / f), skip)):
-            p, st = w / name, (w / name).lstat()
-            content = "link:" + os.readlink(p) if p.is_symlink() else hashlib.sha256(p.read_bytes()).hexdigest()
-            out[name] = [content, oct(st.st_mode & 0o7777), st.st_uid]
+            st = (w / name).lstat()
+            if stat.S_ISLNK(st.st_mode):
+                out[name] = ["link:" + os.readlink(w / name), oct(st.st_mode & 0o7777), st.st_uid]
+                continue
+            with os.fdopen(open_beneath(w, name, os.O_RDONLY), "rb") as f:
+                st, content = os.fstat(f.fileno()), hashlib.sha256()
+                require(stat.S_ISREG(st.st_mode), "the task tree holds a special file")
+                while chunk := f.read(1 << 20):
+                    left -= len(chunk)
+                    require(left >= 0, "the worker's files are over the size limit")
+                    content.update(chunk)
+            out[name] = [content.hexdigest(), oct(st.st_mode & 0o7777), st.st_uid]
     return out
 
 
@@ -125,7 +138,7 @@ class Trial:
         from paired_client_service import service
         from paired_client_split import SplitRelay
         svc = self.stack.enter_context(service(self.root, self.w, self.ev, db=database, confine=lambda *a: [], config=config,
-                                               sid=self.sid, protected=self.mounts, private=True))
+                                               sid=self.sid, protected=self.mounts))
         self.relay = SplitRelay(self.root, self.w, svc, self.ev, config=config, sample=self.case["readme"])
         self.stack.callback(self.relay.release)
         _, mcp = self.stack.enter_context(hooks.serving(self.relay, self.claude, APP))
@@ -199,25 +212,28 @@ class Trial:
     def compare_hooks(self, reported):
         """Record both accounts of the hook calls. In the stock arm both must be empty."""
         from collections import Counter
-        from paired_client_reports import problems
+        from paired_client_reports import codex_limits, possible_timeouts, problems
         served = self.relay.served if self.relay else Counter()
         configured = Counter(event for event, _ in self.relay.hooks) if self.relay else Counter()
 
         def rows(calls):
             return sorted([event, str(result), n] for (event, result), n in calls.items())
-        self.ev.update(hook_calls=dict(client=rows(reported), relay=rows(served)),
-                       hook_problems=problems(self.claude, reported, served, configured, self.metrics.errors if self.metrics else ()))
+        found = problems(self.claude, reported, served, configured, self.metrics.errors if self.metrics else ())
+        if self.metrics:
+            found += possible_timeouts(reported, self.metrics.slowest, codex_limits(self.relay.limits if self.relay else ()))
+            self.ev["slowest_hook_ms"] = rows(self.metrics.slowest)
+        self.ev.update(hook_calls=dict(client=rows(reported), relay=rows(served)), hook_problems=found)
 
     def verify_edits(self, changed):
         """Exactly the scripted edits, including the one the generated-file hook must have stopped."""
-        from paired_client_boundary import require
+        from paired_client_boundary import read_beneath, require
         from paired_client_script import BANNER, probe_files
         new, generated = probe_files(self.case)
         readme, title = self.case["readme"]
         require(changed == sorted([readme, new, generated]), "unexpected change in the tree")
-        require((self.w / new).read_text() == "value = 3\n" and f"{title} (probe)\n" in (self.w / readme).read_text(),
-                "ordinary edit failed")
-        require((self.w / generated).read_text() == BANNER + f"value = {1 if self.full else 2}\n", "generated edit")
+        got = {name: read_beneath(self.w, name).decode(errors="replace") for name in changed}
+        require(got[new] == "value = 3\n" and f"{title} (probe)\n" in got[readme], "ordinary edit failed")
+        require(got[generated] == BANNER + f"value = {1 if self.full else 2}\n", "generated edit")
 
 
 def serve(job, send, receive):

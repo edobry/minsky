@@ -96,7 +96,7 @@ class ClientTests(unittest.TestCase):
                                                     output="Process running with session ID 9")]}))
 
     def test_optional_discovery_does_not_advertise_unfiltered_service(self):
-        svc = Service(None, Path("."), "local", "synthetic", {})
+        svc = Service(None, Path("."), "local", "synthetic", {}, Path("private"))
         def ask(method):
             return svc.forward(dict(id=7, method=method))
         self.assertEqual(ask("server/discover")["error"]["code"], -32601)

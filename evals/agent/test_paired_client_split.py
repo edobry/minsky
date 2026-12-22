@@ -133,6 +133,21 @@ class HostileWorker(unittest.TestCase):
                     self.send(relay, "typecheck-on-stop.ts", "Stop", session)
                 self.assertFalse(proof.exists())
 
+    def test_a_project_inside_the_tree_never_supplies_the_compiler(self):
+        """The hooks check every file of the tree from its root, whose node_modules the worker cannot fill."""
+        evil, proof = self.plant_project()
+        relay = self.relay("split")
+        (evil / "x.ts").write_text("export const x = 1;\n")
+        self.assertEqual(self.edit(relay, evil / "x.ts")[0], 0)
+        self.send(relay, "typecheck-on-stop.ts", "Stop")
+        self.assertEqual([h["name"] for h in relay.ev["hooks"]], ["typecheck-on-edit.ts", "typecheck-on-stop.ts"])
+        self.assertFalse(proof.exists())
+        # Control: the same compiler at the root, where only the read-only mount keeps it out, does run.
+        (evil / "node_modules").rename(self.w / "node_modules")
+        (self.w / "tsconfig.json").write_text("{}")
+        self.edit(relay, evil / "x.ts")
+        self.assertTrue(proof.exists())
+
     def test_a_link_planted_as_hook_state_is_refused(self):
         relay = self.relay("split")
         planted = Path(f"/tmp/claude-typecheck-roots-{SID}-main.txt.fallback")

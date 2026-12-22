@@ -14,9 +14,10 @@ import threading
 
 from paired_client_hooks import MAX_REQUEST, Server
 
-METRIC = "codex.hooks.run"
+METRIC, DURATION = "codex.hooks.run", "codex.hooks.run.duration_ms"
 ANSWERED = ("completed", "blocked", "stopped")  # Codex's words for a hook that ran and was listened to
 UNREPORTED = "SessionEnd"  # by Claude Code
+CODEX_LIMIT, CODEX_SESSION_END_LIMIT = 600, 3  # seconds: its default, and what it cuts a SessionEnd limit to
 
 
 def claude_calls(events):
@@ -38,6 +39,7 @@ class HookMetrics:
 
     def __init__(self, admit=None):
         self.lock, self.added, self.totals, self.errors = threading.Lock(), Counter(), {}, []
+        self.slowest = {}  # (event, status) -> longest call in milliseconds
         reports = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -78,6 +80,11 @@ class HookMetrics:
     def receive(self, body):
         with self.lock:
             for metric in (m for r in body.get("resourceMetrics", []) for s in r.get("scopeMetrics", []) for m in s.get("metrics", [])):
+                if metric.get("name") == DURATION:
+                    for point in metric["histogram"]["dataPoints"]:
+                        labels = {a["key"]: a["value"].get("stringValue") for a in point["attributes"]}
+                        call = labels["hook_name"], labels["status"]
+                        self.slowest[call] = max(self.slowest.get(call, 0), float(point["max"]))
                 if metric.get("name") != METRIC:
                     continue
                 running_total = metric["sum"].get("aggregationTemporality") in (2, "AGGREGATION_TEMPORALITY_CUMULATIVE")
@@ -103,6 +110,22 @@ def per_event(calls):
     for (event, _), count in calls.items():
         out[event] += count
     return out
+
+
+def codex_limits(hooks):
+    """The shortest time Codex gives a hook of each event. `hooks`: (event, configured seconds or None)."""
+    limits = {}
+    for event, seconds in hooks:
+        most = CODEX_SESSION_END_LIMIT if event == "SessionEnd" else CODEX_LIMIT
+        limits[event] = min(limits.get(event, most), seconds or most, most)
+    return limits
+
+
+def possible_timeouts(reported, slowest, limits):
+    """Codex calls a hook that exited with an error and one that ran out of time both `failed`. Only a failure that was
+    shorter than every limit of its event is certainly not a timeout. Anything else counts as one."""
+    return [f"{event}: a failed hook call may have been a timeout" for (event, status), n in sorted(reported.items())
+            if n and status == "failed" and not slowest.get((event, status), float("inf")) < limits.get(event, 0) * 1000]
 
 
 def problems(claude, reported, served, configured, unread=()):

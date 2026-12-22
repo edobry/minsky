@@ -14,10 +14,13 @@ uses no Docker and checks that the two arms of each client differ in nothing but
 import argparse
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import secrets
 import shutil
+import stat
 import sys
+import tempfile
 
 from agent import paired_client, paired_client_options, paired_client_settings, paired_controller as pc, paired_runner as pr
 from agent import paired_featurebench as fb
@@ -56,8 +59,7 @@ def staging_record(frozen, manifest, meta, out):
 
 
 def run(args):
-    out, runs = Path(args.out).resolve(), Path(args.runs).resolve()
-    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    out, runs = private_folder(args.out), Path(args.runs).resolve()
     v2 = Path(args.v2) if args.v2 else runs / V2
     meta = next(t for t in json.loads((v2 / "manifest.json").read_text())["tasks"] if t["key"] == args.task)
     frozen = json.loads((v2 / "offline-prep/controller" / f"{args.task}.json").read_text())
@@ -78,12 +80,32 @@ def run(args):
             client=paired_client.run_client, submission=pr.real_submission, grader=not_graded, grader_writable=[],
             records={args.task: record}, public_root=runs, env={}, client_extra=dict(exact_task=True))
     result = dict(entry=entry, record={k: record[k] for k in pc.STAGING_PINS}, outcome=outcome, received=received)
-    (out / f"{args.task}-{args.provider}-{args.arm}.json").write_text(json.dumps(result, indent=1, default=str) + "\n")
+    write_private(out / f"{args.task}-{args.provider}-{args.arm}.json", json.dumps(result, indent=1, default=str) + "\n")
     evidence = (outcome.get("activation") or {}).get("evidence") or {}
     summary = {k: evidence.get(k) for k in ("requests", "tests", "hook_calls", "calls", "removed", "elapsed_s")}
     print(args.task, args.provider, args.arm, outcome["status"], outcome.get("reason"),
           (outcome.get("activation") or {}).get("reason"), json.dumps(summary), "uids", sorted(set(evidence.get("request_uids", []))))
     return 0 if outcome["status"] == "completed" else 1
+
+
+def private_folder(name):
+    """The evidence folder: ours alone, no link, and outside the checkout. Created when missing."""
+    out = Path(name).absolute()
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = out.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise SystemExit(f"--out must be a private folder of yours (mode 0700): {out}")
+    if out.resolve().is_relative_to(Path(__file__).resolve().parents[2]):
+        raise SystemExit("--out must be outside the checkout")
+    return out.resolve()
+
+
+def write_private(path, text):
+    """A new file, mode 0600, put in place of an earlier result. Never written through a link."""
+    fd, new = tempfile.mkstemp(dir=path.parent)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(new, path)
 
 
 def archive_of(record):

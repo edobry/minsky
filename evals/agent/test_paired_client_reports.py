@@ -11,7 +11,7 @@ import urllib.request
 
 import paired_client_hooks as hooks
 from paired_client_protocol import fake_models, recording_server
-from paired_client_reports import METRIC, HookMetrics, claude_calls, problems
+from paired_client_reports import DURATION, METRIC, HookMetrics, claude_calls, codex_limits, possible_timeouts, problems
 
 
 def call(event, i, code=0, outcome="success", answered=True):
@@ -93,6 +93,21 @@ class CodexAccount(unittest.TestCase):
         self.assertEqual(problems(False, Counter({("Stop", "failed"): 1}), served, {}), [])
         self.assertEqual(problems(False, Counter({("Stop", "timed_out"): 1}), served, {}),
                          ["Stop: 1 hook calls ended in the client as timed_out"])
+
+    def test_a_failed_call_counts_as_a_timeout_unless_it_was_shorter_than_every_limit(self):
+        limits = codex_limits([("Stop", 60), ("Stop", 5), ("SessionStart", None), ("SessionEnd", 45)])
+        self.assertEqual(limits, dict(Stop=5, SessionStart=600, SessionEnd=3))
+        for event, slowest, suspicious in (("Stop", 400, False), ("Stop", 5000, True), ("Stop", None, True), ("SessionEnd", 3001, True)):
+            m = HookMetrics()
+            m.server.server_close()
+            body = metrics((event, "failed", "project", 1))
+            if slowest:
+                point = body["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["sum"]["dataPoints"][0]
+                m.receive(dict(resourceMetrics=[dict(scopeMetrics=[dict(metrics=[
+                    dict(name=DURATION, histogram=dict(dataPoints=[dict(attributes=point["attributes"], count="1", max=slowest)]))])])]))
+            m.receive(body)
+            self.assertEqual(bool(possible_timeouts(m.calls(), m.slowest, limits)), suspicious, (event, slowest))
+        self.assertEqual(possible_timeouts(Counter({("Stop", "completed"): 1}), {}, limits), [])
 
     def test_a_report_that_could_not_be_read_is_a_problem_even_when_the_numbers_agree(self):
         with HookMetrics() as m:

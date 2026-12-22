@@ -83,6 +83,7 @@ class Relay:
     def __init__(self, root, w, service, evidence):
         self.w, self.service, self.ev = w, service, evidence
         self.hooks, self.errors = [], []
+        self.limits = []  # (event, the client's own limit in seconds or None), in the same order as the hooks
         self.served = Counter()  # hook calls answered in full, per (event, exit code)
         self.lock, self.counting = threading.Lock(), threading.Lock()
         self.home = root / "hooks"
@@ -195,6 +196,7 @@ class Relay:
                     require(path.resolve().parent == expected and path.is_file(), "unknown hook")
                     hook["command"] = shlex.join([*bun(config), str(script), str(len(self.hooks)), "hook"])
                     self.hooks.append((event, path))
+                    self.limits.append((event, hook.get("timeout")))
         self.ev["configured"] = len(self.hooks)
         target.write_text(json.dumps(cfg))
         command, *args = bun(config)

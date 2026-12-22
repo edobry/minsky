@@ -9,11 +9,11 @@ import tarfile
 
 from paired_client_boundary import Invalid, read_beneath, require
 from paired_client_layout import NOT_TASK, WORKER, ignored
-from paired_client_trusted import listing_digest
+from paired_client_trusted import TREE_LIMIT, listing_digest
 from paired_featurebench_data import check_name
 
 HELPERS = ("dev", ".bench")  # the case adapter's own files in the host workspace: neither task content nor offered here
-LIMIT = 128 << 20
+LIMIT = TREE_LIMIT + (8 << 20)  # of the exported archive, headers included
 
 
 def sha(data):

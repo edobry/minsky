@@ -1,6 +1,8 @@
 """The comparison of the two arms of one client. Run from evals/ with the other package tests."""
 import copy
+import tempfile
 import unittest
+from pathlib import Path
 
 from agent import paired_client_exercise as ex
 
@@ -34,6 +36,31 @@ class Arms(unittest.TestCase):
         self.assertEqual(change(1, lambda r, e: e["handed_over"].update({"README.md": ["b", False]})), ["change"])
         self.assertEqual(change(1, lambda r, e: e.update(request_uids=[10001, 20001])), ["worker"])
         self.assertEqual(change(1, lambda r, e: r["record"].update(workerImageDigest="v")), ["record"])
+
+
+class OutputFolder(unittest.TestCase):
+    def test_only_a_private_folder_outside_the_checkout_is_accepted(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d).resolve()
+            self.assertEqual(ex.private_folder(base / "new/out"), base / "new/out")
+            self.assertEqual((base / "new/out").stat().st_mode & 0o777, 0o700)
+            shared = base / "shared"
+            shared.mkdir()
+            shared.chmod(0o755)
+            (base / "link").symlink_to(base / "new/out")
+            for bad in (shared, base / "link", Path(ex.__file__).parent):
+                with self.assertRaises(SystemExit, msg=str(bad)):
+                    ex.private_folder(bad)
+
+    def test_a_result_is_private_and_never_written_through_a_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            other, result = Path(d, "other"), Path(d, "F1.json")
+            other.write_text("keep")
+            result.symlink_to(other)
+            for text in ("one", "two"):
+                ex.write_private(result, text)
+                self.assertEqual((result.read_text(), result.is_symlink(), result.stat().st_mode & 0o777), (text, False, 0o600))
+            self.assertEqual(other.read_text(), "keep")
 
 
 if __name__ == "__main__":
