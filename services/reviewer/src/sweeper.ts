@@ -109,7 +109,7 @@ import {
   submissionFailureKey,
   type OpenCircuit,
 } from "./submission-failure-tracker";
-import { log } from "./logger";
+import { log, type ReviewerLogger } from "./logger";
 import { reconcileSweptApprovals } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
 import { DomainAskEmitter, makeContainerAskRepoProvider, type AskEmitter } from "./ask-emitter";
@@ -498,6 +498,7 @@ export async function retriggerViaRunReview(
 
 /** Dependencies injectable for tests. */
 export interface SweeperDeps {
+  approvalLogger?: Pick<ReviewerLogger, "info" | "error">;
   octokit: Octokit;
   botLogin: string;
   /** Optional runReview override for tests. Defaults to the real runReview. */
@@ -711,7 +712,15 @@ export async function runSweep(
     // Refresh approvals even for drafts and tier skips. Keep the bounded
     // GitHub requests off the model dispatch path and track them for drain.
     if (!work?.closed) {
-      const refresh = reconcileSweptApprovals(octokit, config, owner, repo, openPRs);
+      const refresh = reconcileSweptApprovals(
+        octokit,
+        config,
+        owner,
+        repo,
+        openPRs,
+        startedAt,
+        deps.approvalLogger
+      );
       approvalSweeps.push(work ? work.follow(refresh) : refresh);
     }
 
