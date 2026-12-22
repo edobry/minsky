@@ -16,6 +16,8 @@ import type { FlowDeps } from "@minsky/domain/capacity/delegation-offer-flow";
 import { captureWorker } from "@minsky/domain/capacity/worker-interval-recorder";
 import { SqliteWorkerEventStore } from "@minsky/domain/capacity/sqlite-worker-interval-store";
 import { WorkerIntervalLog, parseWorkerMeta } from "@minsky/domain/capacity/worker-intervals";
+import { SqliteSurplusStore } from "@minsky/domain/capacity/surplus-claim-store";
+import type { SurplusDeps } from "@minsky/domain/capacity/surplus-opportunity-flow";
 import { main } from "../../../../scripts/offer-delegation";
 import {
   parseRecommendParams,
@@ -168,6 +170,7 @@ function harness(
     });
   };
   return {
+    flow,
     run,
     offer,
     launch,
@@ -566,5 +569,179 @@ describe("delegation offer, review regressions", () => {
     expect(out.output).toMatch(
       /note: wrapper flags only label the run; the worker command must itself select \S+\./
     );
+  });
+});
+
+/** Pre-renewal surplus through the CLI (mt#5693): real flow and store, in memory. */
+function surplusHarness(options: { telemetry?: "on" | "off" } = {}) {
+  const store = new SqliteSurplusStore(new Database(":memory:"));
+  const clock = { now: NOW };
+  let n = 0;
+  const deps: SurplusDeps = {
+    openStore: async () =>
+      options.telemetry === "off"
+        ? null
+        : { update: (d) => store.update(d), all: () => store.all(), close: () => undefined },
+    readEvents: () => store.all(),
+    now: () => clock.now,
+    newClaimId: () => `clm_${(n += 1).toString(16).padStart(16, "0")}`,
+  };
+  const flow = harness().flow;
+  const run = (...argv: string[]) => main(argv, flow, deps);
+  return { run, store, clock };
+}
+
+const RENEWS = NOW + 30 * MIN;
+const surplusJson = (job: Record<string, unknown> | null = {}, usedPercent = 79) =>
+  JSON.stringify({
+    pools: [
+      {
+        id: "shared",
+        models: ["*"],
+        plan: "max",
+        source: "provider",
+        usedPercent,
+        capturedAt: NOW - 2 * MIN,
+        validForMinutes: 15,
+        renewsAt: RENEWS,
+      },
+      {
+        id: "fable",
+        models: ["fable"],
+        plan: "max",
+        source: "provider",
+        usedPercent: 99,
+        capturedAt: NOW - 2 * MIN,
+        validForMinutes: 15,
+        renewsAt: RENEWS,
+      },
+    ],
+    demand: {
+      shared: {
+        ordinaryHigh: 5,
+        interactiveHigh: 4,
+        unreflectedCommitments: 2,
+        uncertainty: 3,
+        provenance: "operator-stated",
+      },
+    },
+    job:
+      job === null
+        ? null
+        : {
+            id: "review-5693",
+            authorized: true,
+            discretionary: true,
+            pinned: false,
+            userPriority: false,
+            alreadyCommitted: false,
+            currentModel: "sonnet",
+            suggestedModel: "opus",
+            strongerBenefit: "yes",
+            incremental: { shared: { low: 2, high: 4 } },
+            ...job,
+          },
+  });
+
+describe("pre-renewal surplus advice, end to end", () => {
+  test("preview suggests Opus for the discretionary review and records nothing", async () => {
+    const h = surplusHarness();
+    const out = await h.run("surplus-preview", "--supervisor", SUP_A, "--surplus", surplusJson());
+    expect(out.exitCode).toBe(0);
+    expect(out.output).toContain("surplus suggest for supervisor-a: Consider opus for review-5693");
+    expect(out.output).toContain("preview: nothing recorded");
+    expect(out.output).toContain("hard expiry");
+    expect(h.store.all().events).toEqual([]);
+  });
+
+  test("the pinned benchmark abstains through the same path", async () => {
+    const h = surplusHarness();
+    const out = await h.run(
+      "surplus-preview",
+      "--supervisor",
+      SUP_B,
+      "--surplus",
+      surplusJson({ id: "bench-1", pinned: true })
+    );
+    expect(out.output).toContain("surplus abstain");
+    expect(out.output).toContain("pinned");
+  });
+
+  test("advice is suppressed when identical and withdrawn on new load", async () => {
+    const h = surplusHarness();
+    const first = await h.run("surplus", "--supervisor", SUP_A, "--surplus", surplusJson());
+    expect(first.output).toContain("surplus suggest");
+    const again = await h.run("surplus", "--supervisor", SUP_A, "--surplus", surplusJson());
+    expect(again.output).toMatch(/unchanged \([0-9a-f]{16}\)$/);
+    const loaded = await h.run("surplus", "--supervisor", SUP_A, "--surplus", surplusJson({}, 92));
+    expect(loaded.output).toContain("withdrawn: the earlier suggestion no longer holds");
+  });
+
+  test("two supervisors racing for the same surplus: exactly one claim lands", async () => {
+    const h = surplusHarness();
+    const [a, b] = await Promise.all([
+      h.run("claim", "--supervisor", SUP_A, "--surplus", surplusJson()),
+      h.run("claim", "--supervisor", SUP_B, "--surplus", surplusJson({ id: "review-other" })),
+    ]);
+    expect([a?.exitCode, b?.exitCode].sort()).toEqual([0, 1]);
+    const loser = a?.exitCode === 1 ? a : b;
+    expect(loser?.output).toContain("not-claimable");
+    expect(h.store.all().events.filter((e) => e.type === "claimed")).toHaveLength(1);
+  });
+
+  test("a claim is released only by its claimer, which frees the surplus", async () => {
+    const h = surplusHarness();
+    const claimed = await h.run("claim", "--supervisor", SUP_A, "--surplus", surplusJson());
+    const id = /clm_[0-9a-f]{16}/.exec(claimed.output)?.[0] as string;
+    expect(claimed.output).toContain(`release --supervisor ${SUP_A} --claim-id ${id}`);
+    const wrong = await h.run("release", "--supervisor", SUP_B, "--claim-id", id);
+    expect(wrong.output).toBe("no-active-claim-for-this-supervisor");
+    expect((await h.run("release", "--supervisor", SUP_A, "--claim-id", id)).exitCode).toBe(0);
+    const other = await h.run(
+      "claim",
+      "--supervisor",
+      SUP_B,
+      "--surplus",
+      surplusJson({ id: "review-other" })
+    );
+    expect(other.exitCode).toBe(0);
+  });
+
+  test("with telemetry off a claim is refused rather than made non-exclusive", async () => {
+    const h = surplusHarness({ telemetry: "off" });
+    const out = await h.run("claim", "--supervisor", SUP_A, "--surplus", surplusJson());
+    expect(out).toEqual({ exitCode: 1, output: "claim not recorded: telemetry is off" });
+  });
+
+  test("an offer with --surplus appends the advice; malformed input changes nothing", async () => {
+    const h = surplusHarness();
+    const offered = await h.run(
+      "offer",
+      "--supervisor",
+      SUP_A,
+      "--kind",
+      "review",
+      "--size",
+      "s",
+      "--request",
+      JSON.stringify({ demand: DEMAND }),
+      "--surplus",
+      surplusJson()
+    );
+    expect(offered.exitCode).toBe(0);
+    expect(offered.output).toMatch(/^offer /);
+    expect(offered.output).toContain("surplus suggest for supervisor-a");
+    const bad = await h.run("offer", "--supervisor", SUP_A, "--surplus", "{not json");
+    expect(bad).toEqual({ exitCode: 2, output: "bad-surplus-input" });
+    const factor = JSON.parse(surplusJson()) as { pools: Record<string, unknown>[] };
+    (factor.pools[0] as Record<string, unknown>).multiplier = 2;
+    const refused = await h.run(
+      "surplus-preview",
+      "--supervisor",
+      SUP_A,
+      "--surplus",
+      JSON.stringify(factor)
+    );
+    expect(refused).toEqual({ exitCode: 2, output: "bad-surplus-input" });
   });
 });
