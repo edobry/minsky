@@ -12,7 +12,7 @@ import { getNativeAssetRoot } from "@minsky/shared/native-distribution";
  * resolved outside the repo and the daemon reported "Cockpit bundle not built"
  * (the mt#1763 bundle-path-drift class).
  *
- * Native installs use the executable's companion directory exclusively. For
+ * Native installs use the assets embedded in the executable exclusively. For
  * JavaScript invocations, resolution tries in order:
  *
  *   1. **Bundled-install layout** (mt#3611) — `<moduleDir>/cockpit-web`, the

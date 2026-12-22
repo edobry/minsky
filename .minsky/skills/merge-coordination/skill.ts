@@ -51,6 +51,8 @@ If the session tool fails (e.g., no session exists for this PR), fall back to fe
 
 The goal of this step is to surface: (a) whether the bot has posted a review, (b) the review state (APPROVED, CHANGES_REQUESTED, COMMENT), (c) whether CI is green, and (d) whether any BLOCKING findings remain open.
 
+**Status is not content.** The reads above are for reviewing a PR. Waiting for its state to change is a different job and reads status only. First check whether someone already owns notifying you, and if so arm nothing. Otherwise wait with \`session_pr_wait-for-review\` (review) or \`session_pr_checks\` with \`wait: true\` (CI); for a one-off look use \`session_pr_get\` without \`reviews\` or \`content\`. Keep diff and comment reads for explicit content review. Filtering a downloaded result (\`jq\`, a local projection) does not reduce what was fetched. What each call requests: \`docs/rules-rationale/work-completion.md §External self-resolving waits\`.
+
 ### 2. Identify the task
 
 Extract the task ID from the PR title or branch name (e.g., \`mt#671\` from \`task/mt-671\`). If the task spec was not already returned by step 1, fetch it with \`mcp__minsky__tasks_spec_get\`. This is needed for smoke test targeting (step 6.3) and bypass-merge audit trail (step 8).
