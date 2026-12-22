@@ -141,6 +141,7 @@ describe("buildOpsDaemonHealthBody", () => {
       pid: 4242,
       processStartedAtMs: START_MS,
       restartPending: false,
+      localSettings: { file: null, problems: [] },
       loops: [],
     });
     // The tray and the deployment check identify the daemon from this body.

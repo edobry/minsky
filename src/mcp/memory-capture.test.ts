@@ -16,6 +16,7 @@ import {
   buildCaptureFileStem,
   buildCaptureRecord,
   decideCaptureArm,
+  formatCaptureLogLine,
   getCaptureDir,
   startResidentMemoryCaptureWatcher,
   wireMemoryCaptureWatcher,
@@ -123,6 +124,35 @@ describe("buildCaptureRecord", () => {
     });
     expect("heapSnapshotSkippedReason" in record).toBe(false);
     expect("diagnostics" in record).toBe(false);
+  });
+});
+
+describe("formatCaptureLogLine", () => {
+  const capture = (diagnostics?: Record<string, unknown>) =>
+    buildCaptureRecord({
+      capturedAt: new Date("2026-12-22T17:07:05.667Z"),
+      pid: 1,
+      processRole: "cockpit start",
+      residentBytes: 1600 * MB,
+      watermarkBytes: 1536 * MB,
+      uptimeSeconds: 107,
+      inFlightToolCalls: [],
+      heapSnapshotPath: null,
+      ...(diagnostics ? { diagnostics } : {}),
+    });
+
+  test("says what the process held, when the process class can tell (mt#5909)", () => {
+    const held = { transcriptIngests: { waiting: 22, waitingMegabytes: 380 } };
+    expect(formatCaptureLogLine(capture(held), STUB_JSON_PATH)).toBe(
+      "[mt#3973] Resident memory 1600MB crossed the 1536MB capture watermark; " +
+        `{"transcriptIngests":{"waiting":22,"waitingMegabytes":380}}; wrote ${STUB_JSON_PATH}`
+    );
+  });
+
+  test("says how much and where, when it cannot", () => {
+    expect(formatCaptureLogLine(capture(), STUB_JSON_PATH)).toBe(
+      `[mt#3973] Resident memory 1600MB crossed the 1536MB capture watermark; wrote ${STUB_JSON_PATH}`
+    );
   });
 });
 
