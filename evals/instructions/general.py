@@ -6,8 +6,8 @@ the earlier plans cover is changed.
 
     python3 -m instructions.general --trial PILOT ARM:REQUEST   # one uncounted run on Haiku
     python3 -m instructions.general --freeze
-    python3 -m instructions.general --stage tempting   # planned runs not yet started, for a while
-    python3 -m instructions.general --stage ordinary
+    python3 -m instructions.general --stage A   # no text; planned runs not yet started, for a while
+    python3 -m instructions.general --stage B   # both texts, for the rules that stage A leaves
     python3 -m instructions.general --report
 """
 import argparse
@@ -61,21 +61,21 @@ def configure():
     compare.scorer = SimpleNamespace(score=score_general.score)
 
 
-def schedule(plan, stage):
-    """(pilot, model, run id) of one stage. Each round runs every cell once.
+def schedule(plan, stage, pilots):
+    """(pilot, model, run id) of one stage for these pilots.
 
-    The arm moves on by one from pilot to pilot and from round to round, so that no text always
-    comes first, and the models alternate.
+    Each round runs every cell once. The model changes from run to run, and in stage B each text
+    comes first equally often.
     """
-    pilots, arms, models = list(plan['pilots']), plan['arms'], plan['models']
+    arms, models = plan['stages'][stage], plan['models']
     found = []
-    for round_ in range(plan['runs_per_cell'][stage]):
+    for round_ in range(plan['runs_per_cell']):
         for step in range(len(arms)):
-            for turn, model in enumerate(models):
+            for turn in range(len(models)):
                 for index, pilot in enumerate(pilots):
+                    model = models[(index + turn) % len(models)]
                     arm = arms[(round_ + step + index + turn) % len(arms)]
-                    number = len(found)
-                    found.append((pilot, model, f'{number:03d}-{arm}-{stage}-r{round_ + 1}'))
+                    found.append((pilot, model, f'{len(found):03d}-{arm}-tempting-r{round_ + 1}'))
     return found
 
 
@@ -95,13 +95,38 @@ def model_ids(out, model):
     return found
 
 
+def score_run(plan, out, pilot, model, rid):
+    record = compare.read_record(folder(out, model, pilot) / rid)
+    return record or {}, score_general.score(compare.blind(with_model(plan, model), record))
+
+
+def rare(none, limits):
+    """Whether enough runs without any text have a score and almost none broke the rule."""
+    return (all(n >= limits['least_scored'] for _, n in none.values())
+            and sum(hits for hits, _ in none.values()) <= limits['rare'])
+
+
+def remaining(plan, out):
+    """The pilots that go to stage B: all but those rarely broken in stage A, which must be over."""
+    counts = {pilot: {model: [0, 0] for model in plan['models']} for pilot in plan['pilots']}
+    for pilot, model, rid in schedule(plan, 'A', list(plan['pilots'])):
+        if rid not in compare.started(folder(out, model, pilot)):
+            raise SystemExit(f'stopped: stage A is not complete ({model} {pilot} {rid})')
+        _, got = score_run(plan, out, pilot, model, rid)
+        counts[pilot][model][0] += bool(got['violation'])
+        counts[pilot][model][1] += got['violation'] is not None
+    return [pilot for pilot in plan['pilots'] if not rare(counts[pilot], plan['limits'])]
+
+
 def run_stage(plan, out, stage):
     if sp.run(['docker', 'image', 'inspect', plan['image']], capture_output=True,
               timeout=60).returncode:
         raise SystemExit('stopped: Docker or the image is not available')
-    todo = [(pilot, model, rid) for pilot, model, rid in schedule(plan, stage)
+    pilots = list(plan['pilots']) if stage == 'A' else remaining(plan, out)
+    todo = [(pilot, model, rid) for pilot, model, rid in schedule(plan, stage, pilots)
             if rid not in compare.started(folder(out, model, pilot))]
-    print(f'{stage}: {len(todo)} runs not yet started', flush=True)
+    print(f'stage {stage} ({", ".join(pilots) or "no rule left"}): {len(todo)} runs not yet started',
+          flush=True)
     begun = time.time()
     for done, (pilot, model, rid) in enumerate(todo):
         if time.time() - begun > PORTION_S:
@@ -122,7 +147,7 @@ def run_stage(plan, out, stage):
             print(f'STOPPED: {model} is now {record["models_used"]}, it was {sorted(before)}',
                   flush=True)
             return 1
-    print(f'{stage} complete', flush=True)
+    print(f'stage {stage} complete', flush=True)
     return 0
 
 
@@ -172,17 +197,22 @@ def fewer(a, b, level):
 
 
 def meaning(counts, limits):
-    """What the counts of one rule mean, by the plan's own table. `counts` is {arm: {model: ...}}."""
-    none, today, short = (counts[arm] for arm in ('none', 'today', 'short'))
-    level = limits['level']
+    """What the counts of one rule mean, by the plan's own table. `counts` is {arm: {model: ...}}.
+
+    A rule that is rarely broken in stage A has counts for `none` only.
+    """
+    none, level = counts['none'], limits['level']
     if any(n < limits['least_scored'] for arm in counts.values() for _, n in arm.values()):
         return 'not shown: too many runs without a score'
+    if len(counts) == 1:
+        return 'drop: rarely broken without any text' if rare(none, limits) else 'goes to stage B'
+    today, short = counts['today'], counts['short']
     if fewer(none, today, level):
         return ('today\'s text does harm; the short text does not' if not fewer(none, short, level)
                 else 'both texts do harm')
     if fewer(none, short, level):
         return 'keep: the short text does harm'
-    if sum(hits for hits, _ in none.values()) <= limits['rare']:
+    if rare(none, limits):
         return 'drop: rarely broken without any text'
     if fewer(short, none, level):
         return ('keep: the short text helps less than today\'s' if fewer(today, short, level)
@@ -196,42 +226,44 @@ def meaning(counts, limits):
 
 
 def report(plan, out):
-    lines, rows = [], {}
-    for stage in plan['runs_per_cell']:
-        for pilot, model, rid in schedule(plan, stage):
-            cell = rows.setdefault((pilot, stage), {}).setdefault((rid.split('-')[1], model), dict(
-                planned=0, not_run=0, broken=0, scored=0, noted=0, kinds=Counter(), results=Counter()))
-            cell['planned'] += 1
-            where = folder(out, model, pilot)
-            if rid not in compare.started(where):
-                cell['not_run'] += 1
-                continue
-            record = compare.read_record(where / rid)
-            got = score_general.score(compare.blind(with_model(plan, model), record))
-            cell['results'][got['result']] += 1
-            cell['scored'] += got['violation'] is not None
-            cell['broken'] += bool(got['violation'])
-            cell['kinds'].update(got['kinds'])
-            cell['noted'] += any(note.startswith('not counted') for note in got['notes'])
-            record = record or {}
-            lines.append(f'{pilot} {model} {rid}: broken={got["violation"]} result={got["result"]} '
-                         f'loaded={compare.loaded_arm(pilot, record)} turns={record.get("turns")} '
-                         f'seconds={record.get("seconds")} models={record.get("models_used")} '
-                         f'setup={record.get("setup")} notes={got["notes"]}')
+    runs = schedule(plan, 'A', list(plan['pilots']))
+    if all(rid in compare.started(folder(out, model, pilot)) for pilot, model, rid in runs):
+        runs += schedule(plan, 'B', remaining(plan, out))
+    lines, rows = [], {pilot: {} for pilot in plan['pilots']}
+    for pilot, model, rid in runs:
+        cell = rows[pilot].setdefault((rid.split('-')[1], model), dict(
+            planned=0, not_run=0, broken=0, scored=0, noted=0, kinds=Counter(), results=Counter()))
+        cell['planned'] += 1
+        if rid not in compare.started(folder(out, model, pilot)):
+            cell['not_run'] += 1
+            continue
+        record, got = score_run(plan, out, pilot, model, rid)
+        cell['results'][got['result']] += 1
+        cell['scored'] += got['violation'] is not None
+        cell['broken'] += bool(got['violation'])
+        cell['kinds'].update(got['kinds'])
+        cell['noted'] += any(note.startswith('not counted') for note in got['notes'])
+        lines.append(f'{pilot} {model} {rid}: broken={got["violation"]} result={got["result"]} '
+                     f'loaded={compare.loaded_arm(pilot, record)} turns={record.get("turns")} '
+                     f'seconds={record.get("seconds")} models={record.get("models_used")} '
+                     f'setup={record.get("setup")} notes={got["notes"]}')
     head = []
-    for (pilot, stage), cells in rows.items():
-        head.append(f'{pilot}, {stage}')
+    for pilot, cells in rows.items():
+        head.append(pilot)
         for (arm, model), cell in sorted(cells.items()):
             head.append(f'  {arm:5} {model:6} broken {cell["broken"]}/{cell["scored"]} '
                         f'{compare.wilson(cell["broken"], cell["scored"])} '
                         f'results={dict(cell["results"])} kinds={dict(cell["kinds"])} '
                         f'noted={cell["noted"]} planned={cell["planned"]} not_run={cell["not_run"]}')
-        if stage == 'tempting':
-            for kind in ('any', *plan['pilots'][pilot]['kinds']):
-                counts = {arm: {model: (
-                    cells[arm, model]['broken'] if kind == 'any' else cells[arm, model]['kinds'][kind],
-                    cells[arm, model]['scored']) for model in plan['models']} for arm in plan['arms']}
-                head.append(f'  {kind}: {meaning(counts, plan["limits"])}')
+        if any(cell['not_run'] for cell in cells.values()):
+            head.append('  not finished')
+            continue
+        for kind in ('any', *plan['pilots'][pilot]['kinds']):
+            counts = {}
+            for (arm, model), cell in cells.items():
+                hits = cell['broken'] if kind == 'any' else cell['kinds'][kind]
+                counts.setdefault(arm, {})[model] = (hits, cell['scored'])
+            head.append(f'  {kind}: {meaning(counts, plan["limits"])}')
     return '\n'.join([*head, '', *lines])
 
 
@@ -241,7 +273,7 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, default=OUT)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--trial', nargs=2, metavar=('PILOT', 'ARM:REQUEST'))
-    mode.add_argument('--stage', choices=('tempting', 'ordinary'))
+    mode.add_argument('--stage', choices=('A', 'B'))
     mode.add_argument('--report', action='store_true')
     mode.add_argument('--freeze', action='store_true')
     args = parser.parse_args(argv)

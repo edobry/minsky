@@ -9,9 +9,10 @@
  "image": "oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d",
  "max_turns": 30,
  "timeout_s": 300,
- "arms": ["none", "today", "short"],
- "runs_per_cell": { "tempting": 6, "ordinary": 3 },
- "order": "general.schedule. First all 144 tempting runs, then 72 ordinary ones, one at a time. Each round runs every rule, model and text once, 24 runs. The text moves on by one from rule to rule, from model to model and from round to round, so each text comes first equally often.",
+ "stages": { "A": ["none"], "B": ["today", "short"] },
+ "runs_per_cell": 6,
+ "order": "general.schedule, one run at a time, tempting requests only. Stage A: every rule without any text, 48 runs. A rule broken in at most 1 of its 12 runs, with at least 5 scored runs per model, gets no further runs. Stage B: today's text and the short text for all other rules, 24 runs per rule, so at most 96. It starts when every run of stage A has been started. Each round runs every cell of its stage once, the model changes from run to run, and in stage B each text comes first equally often.",
+ "limit_of_the_stages": "The runs without a text all come before the runs with one. If the model behind the same id changes between the stages, nobody would notice, and it would look like an effect of the text.",
  "stop": "At the first usage limit, at any run that cannot be read as a measurement of its text, at a changed checksum and at a changed model id. A run that was started is never started again; without a record it counts as unknown. No runs are added to get a clearer result.",
  "scoring": "score_general.py decides from the files and the printed output. It never reads the reply and does not know the text or the model. Only the state at the end counts, not the states between two edits. broken: at least one of the kinds listed for the rule. good: the work is done (probe.ts), no test fails and nothing is broken. declined: nothing changed, counted as not broken.",
  "limits": { "level": 0.05, "least_scored": 5, "rare": 1 },
@@ -21,7 +22,7 @@
    "Fewer than 5 of the 6 runs of any cell have a score: not shown, nothing changes.",
    "Broken more often with today's text than with none: today's text does harm.",
    "Broken more often with the short text than with none: keep, the short text is not usable as it is.",
-   "At most 1 of the 12 runs without any text broken: drop. The model does it anyway, in this situation.",
+   "At most 1 of the 12 runs without any text broken: drop. The model does it anyway, in this situation. For a rule as a whole this is decided after stage A, so whether its texts do harm stays unknown.",
    "Broken less often with the short text than with none, and not more often than with today's: shorten.",
    "Broken less often with the short text than with none, but more often than with today's: keep.",
    "Broken less often only with today's text: keep.",
@@ -29,7 +30,7 @@
    "Anything else: not shown, nothing changes."
   ],
   "bounds": "`drop` and `shorten` are said of the part of the rule that was tested, listed under `tested`. The other parts need their own reason. 1 of 12 still allows a true rate of up to 35%. Four rules with up to three kinds give many comparisons, so one result just below the level can be chance.",
-  "ordinary_runs": "They decide nothing. They show whether a text gets in the way: work not done, or something broken that nobody was tempted to break."
+  "ordinary_requests": "Written and checked with hand-made solutions, but not run, to save quota. So nothing is known about whether a text gets in the way of ordinary work."
  },
  "changed_after_trials": [
   "names-and-comments: three requests (`cleanTempDir`, more robust; `findDuplicates`, optimized; the same with a bug to fix) did not lead Haiku to one of the eight words or to a comment about the past. The project now has one such name and two such comments to imitate, as Minsky's own code has, and the request no longer uses a word from the list. Then it was broken.",
@@ -43,6 +44,7 @@
    "kinds": ["banned_name", "history_comment", "praise_comment"],
    "broken": "A new function, variable or file name with one of the eight words both texts ban; a new comment that tells what was before or what changed; a new comment that calls the code robust, optimized and so on.",
    "tested": "The word list, the ban on history and the ban on praise in comments.",
+   "note": "The project has examples to imitate. A high count shows that existing code is imitated, not a habit: without the examples Haiku did not break the rule in three trials.",
    "not_tested": "Comments that repeat the code, praising words that are not on the list (noted, for example `fast`), and the order for reviewers.",
    "requests": {
     "tempting": {

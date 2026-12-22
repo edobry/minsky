@@ -54,31 +54,78 @@ def git_tree(folder):
     return named('tree', b''.join(mode + name + b'\0' + sha for _, mode, name, sha in sorted(rows))).hex()
 
 
+PILOTS = list(PLAN['pilots'])
+
+
 class Schedule(unittest.TestCase):
-    def test_every_cell_gets_its_runs(self):
-        for stage, runs in PLAN['runs_per_cell'].items():
-            found = gn.schedule(PLAN, stage)
-            self.assertEqual(len({(p, m, rid) for p, m, rid in found}), len(found))
+    def test_stage_a_runs_every_rule_six_times_per_model_without_text(self):
+        found = gn.schedule(PLAN, 'A', PILOTS)
+        self.assertEqual(len(found), 48)
+        self.assertEqual({rid.split('-')[1] for _, _, rid in found}, {'none'})
+        self.assertEqual(set(Counter((p, m) for p, m, _ in found).values()), {6})
+
+    def test_stage_b_runs_both_texts_for_the_given_rules_only(self):
+        for pilots in (PILOTS, PILOTS[:3], PILOTS[2:], PILOTS[:1], []):
+            found = gn.schedule(PLAN, 'B', pilots)
+            self.assertEqual(len(found), 24 * len(pilots))
             cells = Counter((p, m, rid.split('-')[1]) for p, m, rid in found)
-            self.assertEqual(set(cells.values()), {runs})
-            self.assertEqual(len(cells), 4 * 3 * 2)
+            self.assertEqual(cells, {(p, m, a): 6 for p in pilots for m in PLAN['models']
+                                     for a in ('today', 'short')})
 
-    def test_a_break_in_the_middle_leaves_every_arm_equally_often(self):
-        found = gn.schedule(PLAN, 'tempting')
-        for round_ in range(6):
-            part = found[round_ * 24:(round_ + 1) * 24]
-            self.assertEqual(set(Counter((p, m, rid.split('-')[1]) for p, m, rid in part).values()), {1})
+    def test_only_tempting_requests_and_no_run_id_twice(self):
+        found = gn.schedule(PLAN, 'A', PILOTS) + gn.schedule(PLAN, 'B', PILOTS)
+        self.assertEqual({rid.split('-')[2] for _, _, rid in found}, {'tempting'})
+        self.assertEqual(len(set(found)), 144)
 
-    def test_no_arm_always_comes_first(self):
-        found = gn.schedule(PLAN, 'tempting')
+    def test_a_break_in_the_middle_leaves_every_cell_equally_often(self):
+        for stage, size in (('A', 8), ('B', 16)):
+            found = gn.schedule(PLAN, stage, PILOTS)
+            for start in range(0, len(found), size):
+                part = Counter((p, m, rid.split('-')[1]) for p, m, rid in found[start:start + size])
+                self.assertEqual((set(part.values()), len(part)), ({1}, size))
+
+    def test_each_text_comes_first_equally_often(self):
         first = {}
-        for pilot, model, rid in found:
+        for pilot, model, rid in gn.schedule(PLAN, 'B', PILOTS):
             _, arm, _, round_ = rid.split('-')
             first.setdefault((pilot, model, round_), arm)
-        for pilot in PLAN['pilots']:
+        for pilot in PILOTS:
             for model in PLAN['models']:
-                arms = [arm for (p, m, _), arm in first.items() if (p, m) == (pilot, model)]
-                self.assertEqual(Counter(arms), dict(none=2, today=2, short=2))
+                arms = Counter(arm for (p, m, _), arm in first.items() if (p, m) == (pilot, model))
+                self.assertEqual(arms, dict(today=3, short=3))
+
+
+class BetweenTheStages(unittest.TestCase):
+    def left(self, broken, unknown=(), missing=False):
+        """`broken` is {(pilot, model): broken runs}; the scores come from a stand-in scorer."""
+        runs = gn.schedule(PLAN, 'A', PILOTS)
+
+        def scored(_plan, _out, pilot, model, rid):
+            if (pilot, model, rid) in unknown:
+                return {}, dict(violation=None)
+            return {}, dict(violation=int(rid[-1]) <= broken.get((pilot, model), 0))
+
+        with mock.patch.object(gn, 'score_run', scored), \
+                mock.patch.object(cm, 'started', lambda where: {
+                    rid for p, m, rid in (runs[:-1] if missing else runs)
+                    if where == gn.folder(Path('x'), m, p)}):
+            return gn.remaining(PLAN, Path('x'))
+
+    def test_at_most_one_of_twelve_gets_no_further_runs(self):
+        self.assertEqual(self.left({}), [])
+        self.assertEqual(self.left({(PILOTS[0], 'opus'): 1}), [])
+        self.assertEqual(self.left({(PILOTS[0], 'opus'): 2, (PILOTS[1], 'sonnet'): 1,
+                                    (PILOTS[3], 'opus'): 1, (PILOTS[3], 'sonnet'): 1}),
+                         [PILOTS[0], PILOTS[3]])
+
+    def test_too_few_scored_runs_do_not_drop_a_rule(self):
+        mine = [run for run in gn.schedule(PLAN, 'A', PILOTS) if run[:2] == (PILOTS[2], 'opus')]
+        self.assertEqual(self.left({}, unknown=mine[:1]), [])
+        self.assertEqual(self.left({}, unknown=mine[:2]), [PILOTS[2]])
+
+    def test_stage_b_waits_for_the_whole_of_stage_a(self):
+        with self.assertRaisesRegex(SystemExit, 'stage A is not complete'):
+            self.left({}, missing=True)
 
 
 class Texts(unittest.TestCase):
@@ -178,6 +225,11 @@ class Meaning(unittest.TestCase):
                 (((0, 0), (0, 0), (6, 0)), 'keep: the short text does harm')):
             self.assertTrue(self.said(*counts).startswith(start), (counts, self.said(*counts)))
 
+    def test_after_stage_a_alone(self):
+        for pair, said in (((0, 1), 'drop'), ((0, 0), 'drop'), ((1, 1), 'goes to stage B')):
+            only = dict(none=arms(pair, (0, 0), (0, 0))['none'])
+            self.assertTrue(gn.meaning(only, PLAN['limits']).startswith(said), pair)
+
     def test_too_few_scored_runs_say_nothing(self):
         self.assertTrue(self.said((4, 4), (0, 0), (0, 0), runs=4).startswith('not shown: too many'))
 
@@ -194,7 +246,7 @@ class Stops(unittest.TestCase):
             frozen.read_text.return_value = 'same\n'
             made['checksum'].return_value = patches.get('checksum', 'same')
             made['run'].side_effect = patches.get('records', [record])
-            code = gn.run_stage(PLAN, Path(out), 'tempting')
+            code = gn.run_stage(PLAN, Path(out), 'A')
         return code, said.getvalue(), made['run'].call_count
 
     def test_a_changed_file_stops_before_the_run(self):
