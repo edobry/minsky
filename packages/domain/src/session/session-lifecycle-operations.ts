@@ -15,7 +15,8 @@ import type { SessionProviderInterface, Session } from "./";
 import { deriveSessionLiveness, SessionStatus } from "./types";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "../errors";
-import { rmSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { directoryRemains, removeDirectory } from "../utils/directory-jobs";
 import { getSessionsDir } from "@minsky/shared/paths";
 import type { GitServiceInterface } from "../git/types";
 import { taskIdToBranchName } from "../tasks/task-id";
@@ -130,7 +131,7 @@ export async function deleteSessionImpl(
   deps: {
     sessionDB: SessionProviderInterface;
     gitService?: GitServiceInterface;
-    fs?: { existsSync: typeof existsSync; rmSync: typeof rmSync };
+    fs?: { existsSync: typeof existsSync; removeDirectory: typeof removeDirectory };
     /** mt#3021 SC2: best-effort audit-event sink for a used override. */
     persistenceProvider?: PersistenceProvider;
     /**
@@ -141,7 +142,7 @@ export async function deleteSessionImpl(
   }
 ): Promise<DeleteSessionResult> {
   const { sessionId, task, repo } = params;
-  const fsOps = deps.fs ?? { existsSync, rmSync };
+  const fsOps = deps.fs ?? { existsSync, removeDirectory };
 
   // Delete is destructive — require explicit identification, never auto-detect
   if (!sessionId && !task && !repo) {
@@ -187,7 +188,7 @@ export async function deleteSessionImpl(
   // function (not only at the `session cleanup` command layer, which is the
   // ONLY existing safety check and which this incident's actual deletion
   // path bypassed entirely by calling deleteSessionImpl directly). Gates
-  // BOTH the remote-branch deletion below AND the local rmSync — unconditional
+  // BOTH the remote-branch deletion below AND the local removal — unconditional
   // with respect to any caller-supplied `force`: an agent that has already
   // reasoned itself into "safe to force" is exactly the failure mode this
   // guard exists to stop (see the mt#3021 spec's design decision). Only the
@@ -338,9 +339,9 @@ export async function deleteSessionImpl(
 
   // Remove workspace directory from filesystem (if it exists)
   try {
-    if (fsOps.existsSync(sessionWorkspaceDir)) {
+    if (directoryRemains(sessionWorkspaceDir, fsOps.existsSync)) {
       log.debug(`Removing session workspace directory: ${sessionWorkspaceDir}`);
-      fsOps.rmSync(sessionWorkspaceDir, { recursive: true, force: true });
+      await fsOps.removeDirectory(sessionWorkspaceDir);
       log.debug(`Successfully removed session workspace directory: ${sessionWorkspaceDir}`);
     } else {
       log.debug(`Session workspace directory does not exist, skipping: ${sessionWorkspaceDir}`);
@@ -618,9 +619,9 @@ export async function cleanupSessionImpl(
     // 3. Remove session directories
     for (const directory of sessionDirectories) {
       try {
-        if (existsSync(directory)) {
+        if (directoryRemains(directory)) {
           log.debug(`Removing session directory: ${directory}`);
-          rmSync(directory, { recursive: true, force: true });
+          await removeDirectory(directory);
           directoriesRemoved.push(directory);
           log.debug(`Successfully removed directory: ${directory}`);
         } else {
@@ -699,7 +700,7 @@ async function getSessionDirectoriesToCleanup(
   const uniqueDirs = [...new Set(possibleDirs)];
 
   for (const dir of uniqueDirs) {
-    if (existsSync(dir)) {
+    if (directoryRemains(dir)) {
       directories.push(dir);
     }
   }
