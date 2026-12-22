@@ -6693,7 +6693,7 @@
                 },
                 {
                   "flags": ["--models"],
-                  "description": "Consider only these models (e.g. opus, sonnet, or a slug from the local Codex model list). Default: every known model.",
+                  "description": "Consider only these models, e.g. sonnet,opus or [\"sonnet\",\"opus\"]: Claude names or slugs from the local Codex model list. A name no model has is refused. Default: every known model.",
                   "takesValue": true
                 },
                 {
