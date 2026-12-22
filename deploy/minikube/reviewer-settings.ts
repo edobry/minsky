@@ -16,7 +16,12 @@
 /** What the pod does about one setting. */
 export type Setting =
   /** Set to this value. `differs` says why, where a documented setting has another value. */
-  | { value: string; differs?: string }
+  | {
+      value: string;
+      differs?: string;
+      /** Also reported when the Mac does not set it: this one exists only for a while. */
+      temporary?: true;
+    }
   /**
    * Read from the Secret `reviewer-env`, under the same name. The pod does not start without
    * it, unless it is `optional`.
@@ -80,7 +85,7 @@ export const REVIEWER_SETTINGS: Record<string, Setting> = {
   // A running comparison: it reviews every second pull request that ChatGPT reviews. Owned by
   // the Reviewer supervisor, ends with the report of mt#6069. Not `differs`: the Mac has the same
   // value, and a change there has to show up in the comparison before the move.
-  REVIEWER_EXPERIMENT_MODEL: { value: "gpt-6.1-terra" },
+  REVIEWER_EXPERIMENT_MODEL: { value: "gpt-6.1-terra", temporary: true },
 
   // The switches of the background jobs are written out, so that a changed default in the
   // code cannot turn one off or on. REVIEWER_JOBS below says why each is on or off.
@@ -300,7 +305,14 @@ export interface Difference {
 
 /** Where a dotenv file and the pod differ. */
 export function differences(live: Map<string, string>, settings = REVIEWER_SETTINGS): Difference[] {
-  return [...live].flatMap(([name, value]): Difference[] => {
+  // Unset is how an experiment ends. The other values are written out here on purpose, also where
+  // the Mac relies on a default, so only a temporary one is missed.
+  const ended = Object.entries(settings).flatMap(([name, setting]): Difference[] =>
+    "value" in setting && setting.temporary && !live.get(name)
+      ? [{ name, open: true, text: "set in the pod, but no longer on the Mac" }]
+      : []
+  );
+  const compared = [...live].flatMap(([name, value]): Difference[] => {
     const setting = settings[name];
     if (!setting) {
       // The end of a key can have the form of a setting, such as "AB12=". A name is shown
@@ -327,6 +339,8 @@ export function differences(live: Map<string, string>, settings = REVIEWER_SETTI
       },
     ];
   });
+  // Set to nothing is unset, and reported once.
+  return [...compared.filter(({ name }) => !ended.some((one) => one.name === name)), ...ended];
 }
 
 /** What the command prints and its exit code: 0 nothing open, 1 something open, 2 not compared. */

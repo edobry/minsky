@@ -8,6 +8,8 @@ const PROFILE = "test-move";
 const RECORD = "/mac/ops-loops.json";
 const OUT = "/mac/from-cluster.json";
 const JOB = "package-lifecycle";
+const NOBODY = "nobody listens";
+const PAGE = "reviewer-link.ts";
 const OWNERS = "/mac/state/local-service-ownership.json";
 const owners = (reviewer: string, packageLifecycle: string) =>
   `${JSON.stringify({ version: 1, reviewer, packageLifecycle })}\n`;
@@ -43,6 +45,10 @@ class TwoSides {
   port: { answer?: string } | undefined;
   changes: string[] = [];
   cut?: number;
+  /** Docker or the cluster gives no answer when somebody looks at a state. */
+  silent = false;
+  /** Names on the Reviewer's volume. */
+  volume: string[] = [];
   /** Lets one test answer some commands itself. */
   special: (text: string, input?: string) => string | undefined = () => "not special";
 
@@ -60,12 +66,17 @@ class TwoSides {
         { name: JOB, enabled: this.mac.opsJob },
       ];
       if (text.includes(":53000/"))
-        return this.mac.reviewer ? JSON.stringify({ service: "minsky-reviewer" }) : "";
-      return this.mac.ops ? JSON.stringify({ service: "minsky-ops", loops }) : "";
+        return this.mac.reviewer ? JSON.stringify({ service: "minsky-reviewer" }) : NOBODY;
+      return this.mac.ops ? JSON.stringify({ service: "minsky-ops", loops }) : NOBODY;
     }
-    if (text.includes(" cat ")) return this.state[service];
+    if (text.includes("ls -A")) return this.silent ? undefined : this.volume.join("\n");
+    if (text.includes(" cat ")) {
+      if (this.silent) return undefined;
+      const state = this.state[service];
+      return state === undefined ? "none" : `there\n${state}`;
+    }
     if (text.includes("postgres-0")) return this.database;
-    if (text.includes("secret")) return this.secret ? "secret/reviewer-env" : undefined;
+    if (text.includes("secret")) return this.secret ? "secret/reviewer-env" : "";
     if (text.includes("get pods")) return this.replicas[service] ? `pod/${service}-1` : "";
     if (text.endsWith("{.spec.replicas}")) return String(this.replicas[service]);
     if (text.includes("get deployment"))
@@ -139,6 +150,8 @@ describe("start ops", () => {
     ],
     ["may be Ops", (both: TwoSides) => (both.port = {})],
     ["may be Ops", (both: TwoSides) => (both.port = { answer: "<html>" })],
+    // Something listens and says nothing. That is not the same as nobody.
+    ["may be Ops", (both: TwoSides) => (both.port = { answer: "" })],
   ])("refuses: %s", (reason, arrange) => {
     const both = new TwoSides();
     arrange(both);
@@ -152,6 +165,19 @@ describe("start ops", () => {
     const both = new TwoSides();
     expect(both.run("start", "ops").text).toContain("Ops needs --record");
     expect(both.changes).toEqual([]);
+  });
+
+  test("stops when the schedule in the cluster cannot be read, and leaves it alone", () => {
+    const newer = JSON.stringify(job(40));
+    const both = new TwoSides();
+    both.state.ops = newer;
+    both.silent = true;
+    expect(() => both.run(...startOps)).toThrow("cannot be read");
+    both.silent = false;
+    both.state.ops = "{ damaged";
+    expect(() => both.run(...startOps)).toThrow("is damaged");
+    expect(both.changes).toEqual([]);
+    expect(both.state.ops).toBe("{ damaged");
   });
 
   test("never goes back in time", () => {
@@ -208,51 +234,91 @@ describe("start reviewer", () => {
 });
 
 describe("sign-in", () => {
-  /** Answers like a cluster in which the person signs in, or does not. */
-  function signIn(signsIn: boolean) {
+  const MARKER = "reviewer-siwc.json.renewing";
+  const LOCK = "reviewer-siwc.json.owner.sqlite";
+  /**
+   * Answers like a cluster in which the person signs in, or does not. A sign-in that breaks off
+   * leaves a marker on the volume, and the pod of the next one ends at once beside it.
+   */
+  function signIn(attempts: ("signed in" | "broken off" | "unconfirmed")[]) {
     const both = new TwoSides();
     both.state.reviewer = undefined;
     const created: { kind: string; metadata: { name: string; labels?: object } }[] = [];
-    let pod = false;
+    let pod: string | undefined;
+    let log = "";
     both.special = (text, input) => {
+      if (text.includes("replicas")) return "not special";
       if (text.includes("get deployment")) return "docker.io/library/minsky-reviewer:ab12ab12ab12";
-      if (text.includes("get pod/subscription-link --output=name")) return pod ? "pod" : undefined;
+      if (text.includes("get pod subscription-link")) return pod ? "pod/subscription-link" : "";
+      if (text.includes("{.status.phase}")) return pod;
       if (text.includes("jsonpath={.metadata.uid}")) return "uid-1";
+      if (text.includes("logs subscription-link")) return log;
+      if (text.includes("rm -f")) both.volume = both.volume.filter((name) => !text.includes(name));
       if (text.includes("create --filename=-")) {
         created.push(...JSON.parse(input ?? "").items);
-        pod = true;
+        const result = both.volume.includes(MARKER) ? "refused" : attempts.shift();
+        pod = result === "signed in" ? "Succeeded" : "Failed";
+        if (result === "signed in") both.state.reviewer = "signed in";
+        else both.volume = [LOCK, MARKER, "reviewer-registration.json"];
+        log = result === "unconfirmed" ? '{"cleanup":"unconfirmed","stage":"storage_publish"}' : "";
       }
-      if (text.includes("delete pod/subscription-link")) pod = false;
-      if (text.includes("phase}=Succeeded")) {
-        if (!signsIn) throw Error("timed out waiting for the condition");
-        both.state.reviewer = "signed in";
-      }
+      if (text.includes("delete pod/subscription-link")) pod = undefined;
       return "not special";
     };
-    return { both, created, podLeft: () => pod };
+    return { both, created, podLeft: () => pod !== undefined };
   }
 
   test("runs one pod with its own network rule, and removes both", () => {
-    const { both, created, podLeft } = signIn(true);
+    const { both, created, podLeft } = signIn(["signed in"]);
     expect(both.run("sign-in").code).toBe(0);
     expect(created.map(({ kind }) => kind)).toEqual(["CiliumNetworkPolicy", "Pod"]);
     expect(created[1].metadata.labels).toEqual({ app: "subscription-link" });
-    const page = both.changes.find((change) => change.includes("reviewer-link.ts")) ?? "";
-    expect(page).toContain("--pod subscription-link --uid uid-1 --execute");
+    const at = (part: string) => both.changes.findIndex((change) => change.includes(part));
+    expect(both.changes[at(PAGE)]).toContain("--pod subscription-link --uid uid-1 --execute");
+    // The page's helper refuses while the cluster's settings name no context.
+    expect(at(`config use-context ${PROFILE}`)).toBeGreaterThan(-1);
+    expect(at("use-context")).toBeLessThan(at(PAGE));
     expect(podLeft()).toBe(false);
     expect(both.run("sign-in").text).toContain("Nothing to do.");
   });
 
-  test("can be repeated after nobody signed in", () => {
-    const { both } = signIn(false);
-    expect(() => both.run("sign-in")).toThrow("timed out");
-    const again = signIn(true);
-    again.both.state = both.state;
-    expect(again.both.run("sign-in").code).toBe(0);
+  test("can be repeated after it broke off", () => {
+    const { both, podLeft } = signIn(["broken off", "signed in"]);
+    expect(() => both.run("sign-in")).toThrow("Run the same command again for a new page.");
+    expect(podLeft()).toBe(false);
+    expect(both.volume).toContain(MARKER);
+    expect(both.run("sign-in").code).toBe(0);
+    // The lock is not a leftover.
+    expect(both.volume).toEqual([LOCK]);
+    expect(both.state.reviewer).toBe("signed in");
+  });
+
+  test("says when ChatGPT may still know the try that broke off", () => {
+    const { both } = signIn(["unconfirmed"]);
+    expect(() => both.run("sign-in")).toThrow("may still list this try");
+  });
+
+  test("touches nothing beside a finished sign-in", () => {
+    const { both } = signIn([]);
+    both.state.reviewer = "signed in";
+    both.volume = ["reviewer-siwc.json", MARKER];
+    expect(both.run("sign-in").text).toContain("Nothing to do.");
+    expect(both.changes).toEqual([]);
+  });
+
+  test("leaves no pod when the page cannot be opened", () => {
+    const { both, podLeft } = signIn(["signed in"]);
+    const { special } = both;
+    both.special = (text, input) => {
+      if (text.includes(PAGE)) throw Error("no page");
+      return special(text, input);
+    };
+    expect(() => both.run("sign-in")).toThrow("no page");
+    expect(podLeft()).toBe(false);
   });
 
   test("refuses while the Reviewer in the cluster runs", () => {
-    const { both } = signIn(true);
+    const { both } = signIn(["signed in"]);
     both.replicas.reviewer = 1;
     expect(both.run("sign-in").code).toBe(1);
     expect(both.changes).toEqual([]);
@@ -291,6 +357,15 @@ describe("stop", () => {
     expect(both.files.get(OWNERS)).toBe(owners("external", "external"));
     both.run(...stopOps);
     expect(both.files.get(OWNERS)).toBe(owners("external", "native"));
+  });
+
+  test("does not take a schedule that cannot be read for none", () => {
+    const both = new TwoSides();
+    both.run(...startOps);
+    both.silent = true;
+    expect(() => both.run(...stopOps)).toThrow("cannot be read");
+    expect(both.changes).toEqual([]);
+    expect(both.files.get(OWNERS)).toBe(owners("native", "external"));
   });
 
   test("works when Ops never ran in the cluster", () => {

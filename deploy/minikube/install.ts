@@ -4,7 +4,8 @@
  * back. See INSTALL.md. Every command shows its plan and changes nothing. Only --execute acts.
  */
 import { homedir } from "node:os";
-import { isAbsolute } from "node:path";
+import { statSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   NAMESPACE,
@@ -66,6 +67,19 @@ export interface Request {
   state: string;
 }
 
+/** Whether this is the user's home folder or contains it, however the path is written. */
+function holdsHome(folder: string, home: string): boolean {
+  const id = (path: string) => {
+    const found = statSync(path, { throwIfNoEntry: false });
+    return found && `${found.dev}:${found.ino}`;
+  };
+  const given = id(folder);
+  for (let path = resolve(home); ; path = dirname(path)) {
+    if (path === resolve(folder) || (given && given === id(path))) return true;
+    if (path === dirname(path)) return false;
+  }
+}
+
 export function parse(argv: string[], home = homedir()): Request {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -118,6 +132,10 @@ export function parse(argv: string[], home = homedir()): Request {
     ...[values["reviewer-secrets"], values.record, values.state].map((given) => given ?? "/"),
   ])
     if (!isAbsolute(folder)) throw Error(`${folder} must be an absolute path.`);
+  if (holdsHome(values.home, home))
+    throw Error(
+      `--home ${values.home} holds your own files. Give the cluster a folder of its own.`
+    );
   const container = command === "database" ? values.from : values.to;
   if (["database", "handback"].includes(command) && !/^[\w][\w.-]{1,60}$/.test(container))
     throw Error(`${command} needs --${command === "database" ? "from" : "to"} CONTAINER.`);
@@ -129,7 +147,7 @@ export function parse(argv: string[], home = homedir()): Request {
     service: service ?? "ops",
     record: values.record,
     macPort: values["mac-port"] === undefined ? undefined : count("mac-port", 1024, 65_535),
-    state: values.state ?? `${homedir()}/.local/state/minsky`,
+    state: values.state ?? `${home}/.local/state/minsky`,
     settings: {
       home: values.home,
       profile: values.profile,

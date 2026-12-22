@@ -12,6 +12,7 @@ import {
   DATABASE_HOST,
   NAMESPACE,
   toolbox,
+  untilOver,
   type Plan,
   type Settings,
   type Step,
@@ -39,7 +40,8 @@ const HEALTH = {
 } as const;
 /** A Reviewer finishes its running reviews first. The chart gives it up to 35 minutes. */
 const STOP_SECONDS = { ops: 180, reviewer: 2400 } as const;
-const START_SECONDS = 300;
+/** A Reviewer without the Claude program downloads it first, for up to 5 minutes. */
+const START_SECONDS = { ops: 300, reviewer: 600 } as const;
 
 interface Job {
   lastStartedAt: string;
@@ -77,6 +79,9 @@ export function settledRecord(text: string | undefined): string | undefined {
   return settled ? JSON.stringify(only) : undefined;
 }
 
+/** Says "none" when the file is not there. No answer at all means that nobody knows. */
+const LOOK = 'if [ -e "$0" ]; then echo there; cat "$0"; else echo none; fi';
+
 function shared(mac: Mac, settings: Settings, service: Service) {
   const { home, profile } = settings;
   const { ours, inside } = toolbox(mac, settings);
@@ -85,8 +90,20 @@ function shared(mac: Mac, settings: Settings, service: Service) {
   return {
     found,
     inside,
-    /** The state in the cluster. Undefined when there is none. */
-    state: () => mac.read(["docker", "exec", profile, "cat", `${folder}/${file}`]),
+    /** The state in the cluster. Undefined when there is none, and an error when that is unknown. */
+    state: () => {
+      const answer = mac.read(["docker", "exec", profile, "sh", "-c", LOOK, `${folder}/${file}`]);
+      if (answer === "none") return undefined;
+      if (!answer?.startsWith("there"))
+        throw Error(`Whether ${service} has a state in the cluster cannot be read. Try again.`);
+      return answer.slice("there".length).trimStart();
+    },
+    /** Whether the cluster has this object. */
+    has: (kind: string, name: string) => {
+      const found = mac.read(inside("get", kind, name, "--ignore-not-found", "--output=name"));
+      if (found === undefined) throw Error("The cluster does not answer.");
+      return found !== "";
+    },
     pods: () => {
       const pods = [`--selector=app=${service}`, "--output=name", "--request-timeout=20s"];
       const names = mac.read(inside("get", "pods", ...pods));
@@ -108,12 +125,13 @@ function shared(mac: Mac, settings: Settings, service: Service) {
 }
 
 /** curl's exit code 7: nobody listens. Any other failure may be a service that is slow. */
-const ASK = 'curl --silent --max-time 5 "$0" || [ $? = 7 ]';
+const NOBODY = "nobody listens";
+const ASK = `curl --silent --max-time 5 "$0" || { [ $? = 7 ] && echo "${NOBODY}"; }`;
 
 /** Undefined when this service surely does not do its work on this Mac. */
 function busyHere(mac: Mac, service: Service, port: number): string | undefined {
   const answer = mac.read(["sh", "-c", ASK, `http://127.0.0.1:${port}/health`]);
-  if (answer === "") return undefined;
+  if (answer === NOBODY) return undefined;
   const { name, title } = HEALTH[service];
   const here = parsed<{ service?: string; loops?: { name: string; enabled: boolean }[] }>(answer);
   if (here?.service !== name)
@@ -160,7 +178,7 @@ export function startPlan(
   options: { record?: string; macPort?: number; state: string }
 ): Plan {
   const { profile } = settings;
-  const { found, inside, state, ready, pods } = shared(mac, settings, service);
+  const { found, inside, state, has, ready, pods } = shared(mac, settings, service);
   const { title, mac: usual } = HEALTH[service];
   const owner = ownership(mac, options.state);
   if (service === "ops") found.push(...owner.broken);
@@ -171,8 +189,14 @@ export function startPlan(
     found.push("The database in the cluster is not running.");
 
   const record = settledRecord(options.record ? mac.file(options.record) : undefined);
-  const known = () => parsed<Jobs>(state())?.[JOB];
-  if (service === "ops" && !known() && !record)
+  const known = () => {
+    const text = state();
+    const job = parsed<Jobs>(text)?.[JOB];
+    if (text !== undefined && !Number.isFinite(Date.parse(job?.lastStartedAt ?? "")))
+      throw Error("The schedule of Ops in the cluster is damaged. Look at it before you go on.");
+    return job;
+  };
+  if (service === "ops" && !found.length && !known() && !record)
     found.push(
       options.record
         ? `${options.record} has no finished ${JOB}. Wait until its job is done, then stop Ops.`
@@ -180,7 +204,7 @@ export function startPlan(
     );
   if (service === "reviewer" && !found.length) {
     if (state() === undefined) found.push("The Reviewer in the cluster is not signed in yet.");
-    if (mac.read(inside("get", "secret", "reviewer-env", "--output=name")) === undefined)
+    if (!has("secret", "reviewer-env"))
       found.push("The Reviewer has no secrets yet. Run install with --reviewer-secrets.");
   }
 
@@ -222,7 +246,12 @@ export function startPlan(
         run: () => {
           mac.act(inside("scale", `deployment/${service}`, "--replicas=1"));
           mac.act(
-            inside("rollout", "status", `deployment/${service}`, `--timeout=${START_SECONDS}s`)
+            inside(
+              "rollout",
+              "status",
+              `deployment/${service}`,
+              `--timeout=${START_SECONDS[service]}s`
+            )
           );
         },
       },
@@ -232,7 +261,21 @@ export function startPlan(
 
 const SIGN_IN = "subscription-link";
 /** The pod accepts a sign-in for eight minutes. */
-const SIGN_IN_SECONDS = 540;
+const SIGN_IN_MS = 540_000;
+/**
+ * What a sign-in leaves on the volume when it breaks off after the browser came back. The next
+ * one refuses to start beside it (`subscription-owner.ts`), so that nobody uses half a sign-in.
+ */
+const isLeftover = (name: string) =>
+  /^(reviewer-siwc\.json\.(renewing|\d+\.tmp)|reviewer-registration\.json)$/.test(name);
+
+/** What the person at the page has to know when it did not work. */
+function broken(log: string): string {
+  const again = "The Reviewer is not signed in. Run the same command again for a new page.";
+  return log.includes('"cleanup":"unconfirmed"')
+    ? `${again} ChatGPT may still list this try as a connection. You can remove it there, in the settings.`
+    : again;
+}
 
 /**
  * One sign-in to ChatGPT by a person in the browser of this Mac. It makes a new grant that
@@ -240,8 +283,15 @@ const SIGN_IN_SECONDS = 540;
  */
 export function signInPlan(mac: Mac, settings: Settings): Plan {
   const { profile } = settings;
-  const { found, inside, state, pods } = shared(mac, settings, "reviewer");
-  const { place } = toolbox(mac, settings);
+  const { found, inside, state, has, pods } = shared(mac, settings, "reviewer");
+  const { place, kubectl } = toolbox(mac, settings);
+  const { folder } = STATE.reviewer;
+  const leftovers = () => {
+    const look = 'if [ -d "$0" ]; then ls -A "$0"; fi';
+    const names = mac.read(["docker", "exec", profile, "sh", "-c", look, folder]);
+    if (names === undefined) throw Error("The Reviewer's folder in the cluster cannot be read.");
+    return names.split("\n").filter(isLeftover);
+  };
   if (!found.length && pods().length)
     found.push("The Reviewer in the cluster runs. Stop it first.");
   const clear = () => {
@@ -251,6 +301,15 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
   return {
     obstacles: found,
     steps: [
+      {
+        name: "Clear what a sign-in left behind that broke off",
+        // Never beside a finished sign-in: there the same names belong to the Reviewer's own work.
+        done: () => state() !== undefined || leftovers().length === 0,
+        run: () => {
+          const paths = leftovers().map((name) => `${folder}/${name}`);
+          mac.act(["docker", "exec", profile, "rm", "-f", ...paths]);
+        },
+      },
       {
         name: "Open the page on this Mac where you sign the Reviewer in to ChatGPT, within eight minutes",
         done: () => state() !== undefined,
@@ -277,27 +336,31 @@ export function signInPlan(mac: Mac, settings: Settings): Plan {
           };
           clear();
           const list = { apiVersion: "v1", kind: "List", items: [policy, pod] };
-          mac.act(inside("create", "--filename=-"), JSON.stringify(list));
-          mac.act(inside("wait", "--for=condition=Ready", `pod/${SIGN_IN}`, "--timeout=120s"));
-          const uid = mac.read(
-            inside("get", `pod/${SIGN_IN}`, "--output=jsonpath={.metadata.uid}")
-          );
-          mac.act([
-            ...["bun", `${import.meta.dir}/reviewer-link.ts`, "--kubeconfig", place.kubeconfig],
-            ...["--context", profile, "--namespace", NAMESPACE],
-            ...["--pod", SIGN_IN, "--uid", uid ?? "", "--execute"],
-          ]);
-          mac.act(
-            inside(
-              ...["wait", "--for=jsonpath={.status.phase}=Succeeded", `pod/${SIGN_IN}`],
-              `--timeout=${SIGN_IN_SECONDS}s`
-            )
-          );
+          let log = "";
+          try {
+            mac.act(inside("create", "--filename=-"), JSON.stringify(list));
+            mac.act(inside("wait", "--for=condition=Ready", `pod/${SIGN_IN}`, "--timeout=120s"));
+            const uid = mac.read(
+              inside("get", `pod/${SIGN_IN}`, "--output=jsonpath={.metadata.uid}")
+            );
+            // The page's helper asks for it, and Minikube left it empty (--keep-context).
+            mac.act(kubectl("config", "use-context", profile));
+            mac.act([
+              ...["bun", `${import.meta.dir}/reviewer-link.ts`, "--kubeconfig", place.kubeconfig],
+              ...["--context", profile, "--namespace", NAMESPACE],
+              ...["--pod", SIGN_IN, "--uid", uid ?? "", "--execute"],
+            ]);
+            if (untilOver(mac, inside, SIGN_IN, SIGN_IN_MS)) return;
+            log = mac.read(inside("logs", SIGN_IN, "--tail=20")) ?? "";
+          } finally {
+            clear();
+          }
+          throw Error(broken(log));
         },
       },
       {
         name: "Remove the pod that took the sign-in",
-        done: () => mac.read(inside("get", `pod/${SIGN_IN}`, "--output=name")) === undefined,
+        done: () => !has("pod", SIGN_IN),
         run: clear,
       },
     ],

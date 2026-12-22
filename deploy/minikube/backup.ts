@@ -24,6 +24,11 @@ const SLOT = "minsky_backup";
 const LOOK = 30 * SECOND;
 /** Free space to leave on Docker's own disk, which the database also uses. */
 const DOCKER_FLOOR = 20 * GIB;
+/**
+ * What must be free there for a restore test, beside the size of the database. The move looks
+ * for this much before it starts (install-data.ts), or no backup could pass its test after it.
+ */
+export const RESTORE_TEST_SPARE = DOCKER_FLOOR + 2 * GIB;
 const LIMITS = {
   every: Number(process.env.BACKUP_EVERY_HOURS ?? 24) * HOUR,
   archive: Number(process.env.BACKUP_LIMIT_GIB ?? 100) * GIB,
@@ -202,7 +207,10 @@ const gib = (bytes: number) => (bytes / GIB).toFixed(1);
 
 export function assess(before: Status | undefined, sample: Sample): Status {
   const { at, database, disk } = sample;
-  const report = database ? reportOf(sample.report, database.system) : sample.report;
+  // A database that does not answer for a moment is still the same one. Without this the report
+  // about an earlier cluster would count again, and the warning that there is no backup would go.
+  const system = database?.system ?? before?.system;
+  const report = system ? reportOf(sample.report, system) : sample.report;
   const last = database && before?.system !== database.system ? undefined : before;
   const slot = database?.slot;
   const kept = slot?.kept;
@@ -549,7 +557,7 @@ async function clearScratch() {
 
 async function testRestore(env: Env, backup: Backup, kept: number) {
   const { bavail, bsize } = await statfs(SCRATCH);
-  if (bavail * bsize - backup.restored - 2 * GIB < DOCKER_FLOOR)
+  if (bavail * bsize - backup.restored < RESTORE_TEST_SPARE)
     throw Error("Docker's disk has no room for a restore test");
   try {
     const end = await recover(env, backup.name, `${SCRATCH}/copy`, {

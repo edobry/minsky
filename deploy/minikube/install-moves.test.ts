@@ -4,8 +4,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
-import { COPY, isProtected } from "./install-data";
-import { LOGINS } from "./install-steps";
+import { COPY, DOCKER_SPARE_GIB, isProtected } from "./install-data";
+import { RESTORE_TEST_SPARE } from "./backup";
+import { GIB, LOGINS } from "./install-steps";
 import { main } from "./install";
 import type { Mac } from "./mac";
 
@@ -366,14 +367,16 @@ describe("database", () => {
     expect(docker.changes).toEqual([]);
   });
 
-  test("needs room for the copy, for a tested backup and 15 GiB to spare", () => {
-    // Twice 16 GB are 29.8 GiB.
+  test("needs room for the copy, and for the restore test of a backup beside it", () => {
     const docker = new PretendDocker();
-    docker.freeGib = 44;
+    // After the copy the restore test must still pass its own check (backup.ts).
+    expect(DOCKER_SPARE_GIB * GIB).toBeGreaterThanOrEqual(RESTORE_TEST_SPARE);
+    // Twice 16 GB are 29.8 GiB.
+    docker.freeGib = 53;
     const { code, text } = docker.run("database", "--from", OLD);
     expect(code).toBe(1);
-    expect(text).toContain("44.0 GiB free. This move needs 44.8");
-    docker.freeGib = 45;
+    expect(text).toContain("53.0 GiB free. This move needs 53.8");
+    docker.freeGib = 54;
     expect(docker.run("database", "--from", OLD).code).toBe(0);
   });
 
@@ -507,6 +510,65 @@ describe("remove", () => {
     const { code, text } = docker.run("install", "--execute");
     expect(code).toBe(1);
     expect(text).toContain("its volume is still there and may hold the database");
+    expect(docker.changes).toEqual([]);
+  });
+
+  test("deletes only what this command wrote, with a record and without one", () => {
+    const foreign = [`${HOME}/holiday.jpg`, `${HOME}/Documents/letter.txt`];
+    const docker = moved();
+    // What is left of writes that were cut off is ours too.
+    for (const name of ["install.json", "backup.key"])
+      docker.files.set(`${HOME}/${name}.4711`, "x");
+    for (const path of foreign) docker.files.set(path, "mine");
+    expect(docker.run("remove", "--with-database", "--execute").code).toBe(0);
+    const left = () => [...docker.files.keys()].filter((path) => path.startsWith(HOME)).sort();
+    expect(left()).toEqual([...foreign].sort());
+
+    // Nothing in Docker, and no record: this could be anybody's folder.
+    docker.files.set(`${HOME}/keys/house`, "mine");
+    const { code, text } = docker.run("remove", "--with-database", "--execute");
+    expect(code).toBe(1);
+    expect(text).toContain("has no install.json");
+    expect(docker.changes).toEqual([]);
+    expect(left()).toEqual([...foreign, `${HOME}/keys/house`].sort());
+  });
+
+  /** What is there when `install` stops before it has made the cluster. */
+  function cutOff() {
+    const docker = new PretendDocker();
+    docker.containers.delete(PROFILE);
+    docker.volumes.delete(PROFILE);
+    docker.cluster = undefined;
+    docker.files.delete(`${HOME}/install.json`);
+    docker.files.set(`${HOME}/backup.key`, "k");
+    return docker;
+  }
+
+  test("says what to do after an installation that stopped before its cluster existed", () => {
+    const docker = cutOff();
+    const before = docker.picture();
+    const { code, text } = docker.run("remove", "--execute");
+    expect(code).toBe(1);
+    expect(text).toContain("an installation stopped before its cluster existed. Then repeat");
+    expect(docker.changes).toEqual([]);
+    expect(docker.picture()).toEqual(before);
+  });
+
+  test("leaves a folder named backup alone when there is no record", () => {
+    const docker = cutOff();
+    for (const path of [...docker.files.keys()])
+      if (path.startsWith(`${HOME}/clients`)) docker.files.delete(path);
+    docker.files.set(`${HOME}/backup/photos`, "mine");
+    expect(docker.run("remove", "--execute").code).toBe(0);
+    expect(docker.files.has(`${HOME}/backup/photos`)).toBe(true);
+    expect(docker.files.has(`${HOME}/backup.key`)).toBe(true);
+  });
+
+  test("refuses when the folder cannot be read", () => {
+    const docker = moved();
+    docker.unreadable = HOME;
+    expect(() => docker.run("remove", "--with-database", "--execute")).toThrow("cannot be read");
+    // Before the cluster or anything else was touched.
     expect(docker.changes).toEqual([]);
   });
 
