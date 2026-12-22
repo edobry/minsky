@@ -287,6 +287,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "record-connector-call",
+    {
+      description:
+        "Before a worker-starting call through a claude.ai connector, writes a short-lived record the local server uses once. Only a Claude Code chat runs it, which is how the server tells one from a web or phone chat that reports the same client name.",
+      failureClasses: ["blind-enforcement"],
+      provenance: [hook("record-connector-call")],
+      stratum: "standalone",
+    },
+  ],
+  [
     "stamp-ask-conversation",
     {
       description:

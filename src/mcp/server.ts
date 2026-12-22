@@ -40,7 +40,7 @@ import {
 import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
 import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
-import { observeConnectorCall } from "./connector-session-probe";
+import { connectorCaller } from "./connector-caller";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
 /**
@@ -1544,8 +1544,6 @@ export class MinskyMCPServer {
     // Call tool
     server.setRequestHandler("tools/call", async (request, ctx) => {
       this.diag.captureRequest("tools/call", request, ctx);
-      // Temporary (mt#6089): logs the shape of a connector call's session metadata.
-      observeConnectorCall(server, ctx, request.params.name);
       // Only true `drain()` (SIGTERM/SIGINT graceful shutdown) sets `draining`
       // — staleness-exit sets `pendingStaleExit` instead, deliberately NOT
       // that flag, so a tool call arriving during the EARLY staleness drain
@@ -1591,7 +1589,7 @@ export class MinskyMCPServer {
         ctx as RequestExtras | undefined,
         sessionKey
       );
-      const agentId = callerIdentity.agentId;
+      let agentId = callerIdentity.agentId;
 
       // mt#1884: per-tool dispatch latency instrumentation (flat Braintrust event).
       // Start timestamp captured at dispatch entry; the event is emitted once in the
@@ -1688,7 +1686,10 @@ export class MinskyMCPServer {
           // The server overwrites any caller-supplied value, so it cannot be spoofed.
           if (CALLER_ACTOR_ID_TOOL_NAMES.has(tool.name)) {
             const injectedArgs = (request.params.arguments ?? {}) as Record<string, unknown>;
-            injectedArgs.callerActorId = agentId;
+            // mt#5989: on the claude.ai connector, throws unless a Code chat's hook vouches.
+            const clientName = server.getClientVersion()?.name;
+            const caller = { clientName, tool: tool.name, args: injectedArgs, agentId };
+            ({ agentId, callerActorId: injectedArgs.callerActorId } = connectorCaller(caller));
             request.params.arguments = injectedArgs;
           }
 

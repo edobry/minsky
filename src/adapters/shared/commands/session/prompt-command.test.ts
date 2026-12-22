@@ -21,6 +21,7 @@
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { createSessionGeneratePromptCommand } from "./prompt-command";
+import { CONNECTOR_PROMPT_CALLER_ID } from "../../../../mcp/connector-caller";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import type { SessionRecord } from "@minsky/domain/session/types";
 import { SessionStatus } from "@minsky/domain/session/types";
@@ -245,6 +246,14 @@ describe("session.generate_prompt reads the harness from the MCP caller (mt#5413
     expect(result.success).toBe(true);
     expect(result.harness).toBe("claude-code");
     expect(result.skillsEmbedded).toEqual([]);
+    expect(result.prompt ?? "").not.toContain("## Embedded Skills");
+  });
+
+  test("a connector caller gets skill names and no skill bodies (mt#5989)", async () => {
+    const result = await generateAs(CONNECTOR_PROMPT_CALLER_ID);
+    expect(result.harness).toBe("claude-code");
+    expect(result.skillsEmbedded).toEqual([]);
+    expect(result.prompt ?? "").toContain("## Recommended Skills");
     expect(result.prompt ?? "").not.toContain("## Embedded Skills");
   });
 
