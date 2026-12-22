@@ -244,6 +244,19 @@ describe("Task 223 Enhanced Error Messages", () => {
       expect(result).toContain("• github-issues (requires GitHub config)");
     });
 
+    test("should add no requirements note to a backend that lists none", () => {
+      const result = createBackendDetectionErrorMessage(
+        undefined,
+        ["minsky", "github-issues"],
+        { "github-issues": [] },
+        "/workspace",
+        []
+      );
+
+      expect(result).toContain("• minsky\n• github-issues\n");
+      expect(result).not.toContain("(requires:");
+    });
+
     test("should include workspace path in context", () => {
       const result = createBackendDetectionErrorMessage(
         "custom-backend",

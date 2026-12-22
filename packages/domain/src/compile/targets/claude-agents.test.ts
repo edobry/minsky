@@ -205,6 +205,11 @@ describe("buildAgentMd", () => {
     expect(md).not.toContain("max-turns:");
   });
 
+  it("omits skills when the list is empty", () => {
+    const md = buildAgentMd({ ...sampleAgent, skills: [] });
+    expect(md).not.toContain("skills:");
+  });
+
   it("includes skills when provided", () => {
     const md = buildAgentMd({ ...sampleAgent, skills: ["review-pr", "implement-task"] });
     expect(md).toContain("review-pr");
