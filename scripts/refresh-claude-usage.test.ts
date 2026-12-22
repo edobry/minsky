@@ -542,53 +542,6 @@ const WIDE_GRACE_MS = 6_000;
 const LINGER_PAST_MS = 9_000;
 const NARROW_GRACE_MS = 500;
 
-describe("a client that is slow to exit after its result", () => {
-  const exitsInsideGrace = ahead(() => {
-    editLedger({ attempts: [], observedAt: 0 });
-    setMode(`linger:${LINGER_INSIDE_MS}`);
-    return start(["--tick", ...pinArgs()], {
-      ops: true,
-      usageMs: SLOW_USAGE_MS,
-      exitGraceMs: WIDE_GRACE_MS,
-    });
-  });
-  test("an exit inside the grace counts: the scheduled check refreshes", async () => {
-    const tick = await exitsInsideGrace();
-    expect(tick.code).toBe(0);
-    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
-  });
-
-  const exitsPastGrace = ahead(() => {
-    editLedger({ attempts: [], observedAt: 0 });
-    setMode(`linger:${LINGER_PAST_MS}`);
-    return start(["--tick", ...pinArgs()], {
-      ops: true,
-      usageMs: SLOW_USAGE_MS,
-      exitGraceMs: NARROW_GRACE_MS,
-    });
-  });
-  test("no exit by the end of the grace halts as exit-delay, though the cache advanced", async () => {
-    const tick = await exitsPastGrace();
-    expect(tick.code).toBe(1);
-    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
-    expect(ledger()).not.toHaveProperty("clientPid");
-    expect(run(["--status"]).json).toMatchObject({
-      lastFailure: { source: "check", termination: "exit-delay", output: "local" },
-      rearm: REQUIRES_DIAGNOSIS,
-    });
-  });
-
-  const diagnosedInsideGrace = ahead(() => {
-    haltedAfterSuccess();
-    setMode(`linger:${LINGER_INSIDE_MS}`);
-    return start(["--diagnose"], { usageMs: SLOW_USAGE_MS, exitGraceMs: WIDE_GRACE_MS });
-  });
-  test("a diagnosis that exits inside the grace is verified", async () => {
-    const result = await diagnosedInsideGrace();
-    expect(result.json).toMatchObject({ termination: "exit-0", output: "local", verified: true });
-  });
-});
-
 // Scaled stand-ins for the prior first-output cutoff and the derived one: the client's first
 // output arrives after the narrow deadline and inside the wide one.
 const FIRST_OUTPUT_DELAY_MS = 1_500;
@@ -864,6 +817,54 @@ describe("the requirement survives failed, interrupted and foreign diagnoses", (
     expect(JSON.parse(readFileSync(diagPath, "utf8"))).not.toHaveProperty("pending");
     editLedger({ halted: "auth" });
     expect(run(["--rearm"]).code).toBe(0);
+  });
+});
+
+// Late in the file only so that these overlapped waits are over by now; any order passes.
+describe("a client that is slow to exit after its result", () => {
+  const exitsInsideGrace = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode(`linger:${LINGER_INSIDE_MS}`);
+    return start(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: SLOW_USAGE_MS,
+      exitGraceMs: WIDE_GRACE_MS,
+    });
+  });
+  test("an exit inside the grace counts: the scheduled check refreshes", async () => {
+    const tick = await exitsInsideGrace();
+    expect(tick.code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+  });
+
+  const exitsPastGrace = ahead(() => {
+    editLedger({ attempts: [], observedAt: 0 });
+    setMode(`linger:${LINGER_PAST_MS}`);
+    return start(["--tick", ...pinArgs()], {
+      ops: true,
+      usageMs: SLOW_USAGE_MS,
+      exitGraceMs: NARROW_GRACE_MS,
+    });
+  });
+  test("no exit by the end of the grace halts as exit-delay, though the cache advanced", async () => {
+    const tick = await exitsPastGrace();
+    expect(tick.code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: UNEXPECTED });
+    expect(ledger()).not.toHaveProperty("clientPid");
+    expect(run(["--status"]).json).toMatchObject({
+      lastFailure: { source: "check", termination: "exit-delay", output: "local" },
+      rearm: REQUIRES_DIAGNOSIS,
+    });
+  });
+
+  const diagnosedInsideGrace = ahead(() => {
+    haltedAfterSuccess();
+    setMode(`linger:${LINGER_INSIDE_MS}`);
+    return start(["--diagnose"], { usageMs: SLOW_USAGE_MS, exitGraceMs: WIDE_GRACE_MS });
+  });
+  test("a diagnosis that exits inside the grace is verified", async () => {
+    const result = await diagnosedInsideGrace();
+    expect(result.json).toMatchObject({ termination: "exit-0", output: "local", verified: true });
   });
 });
 
