@@ -308,16 +308,27 @@ import without triggering the stdin-blocking entry point. See
 - **Event**: PostToolUse (session_pr_merge, merge_pull_request)
 - **Input**: None used from stdin
 - **Env vars**: `CLAUDE_PROJECT_DIR`
-- **Output (stdout)**: Plain text warning if MCP server source changed
-- **Exit code**: Always 0
-- **Timeout**: 20s
+- **Output (stdout)**: Plain text warning if MCP server source changed. If there is something to
+  say about local edits, one JSON object instead (`systemMessage` + `additionalContext`) that also
+  carries the warning or the pull failure
+- **Output (stderr)**: The reason, if the pull failed and there is nothing to say about local edits
+- **Exit code**: 0 after a pull or with a JSON message, 1 after a failed pull without one
+- **Timeout**: 20s; the hook stops its own pull at 17s so that it can report
 
 ### Behavior
 
-1. Records HEAD before pull: `git rev-parse HEAD`
-2. Pulls: `git pull --ff-only origin main` (ignores errors)
-3. Records HEAD after pull
-4. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
+Uncommitted edits stay in the working tree throughout. The hook creates no stash entries and never
+applies, pops or drops one.
+
+1. Names any `post-merge-pull: auto-stash` entry less than a day old, left by the version of this
+   hook that stashed
+2. Records HEAD before pull: `git rev-parse HEAD`
+3. Pulls: `git pull --ff-only origin main`, which goes around edits to files the update leaves alone
+4. If git refuses because the same files changed: merges the edits onto the new main as a tree
+   object, moves the files straight to it, advances the branch, then runs the post-merge git hook.
+   If they conflict, or a file changes meanwhile, leaves everything as it was and says so
+5. Records HEAD after pull
+6. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
 
 ---
 
@@ -397,7 +408,7 @@ path is live-verified by `scripts/smoke-transcript-ingest-hook.ts`.
 5. **tsgo**: `--noEmit` for both edit and stop; edit checks each edited root once (fast feedback), stop checks all tracked roots (correctness gate)
 6. **Error filtering**: edit hook separates file-local vs cascade errors; stop hook aggregates all
 7. **Review gate**: five gates in fixed order — review presence → spec verification → documentation impact → review freshness (covers HEAD) → CI check_runs presence (mt#1309). API/parse failures on the CI gate produce a distinct deny reason from the webhook-miss case.
-8. **Post-merge pull**: ff-only, warns only if src/ changed
+8. **Post-merge pull**: ff-only, never takes local edits out of the working tree, warns if src/ changed or an edit blocks the update
 
 ## Deferred follow-ups
 
