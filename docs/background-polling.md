@@ -230,7 +230,8 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   APPROVED review, `session_pr_checks wait:true`, returning ONE terminal state:
   `READY_TO_MERGE` / `CHANGES_REQUESTED` / `COMMENT` / `CHECKS_FAILED` / `CHECKS_TIMEOUT` /
   `REVIEW_TIMEOUT` (plus `UNRECOGNIZED_REVIEW_STATE` for a forge review state neither
-  case, e.g. `DISMISSED`). `COMMENT` is never treated as approval. Reduces the ~6 manual
+  case, e.g. `DISMISSED`). `NOT_FINISHED` is no outcome: the daemon restarts and ended the wait
+  early, so make the same call again. `COMMENT` is never treated as approval. Reduces the ~6 manual
   calls an orchestrator would otherwise hand-drive per PR (wait → branch → checks wait → branch)
   to 2: `session.pr.drive`, then — on `READY_TO_MERGE` — the orchestrator's own
   `session.pr.merge` call.
