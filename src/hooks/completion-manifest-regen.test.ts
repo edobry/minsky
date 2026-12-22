@@ -100,6 +100,7 @@ describe("completion manifest commit gate", () => {
 
   for (const [reason, error, expected] of [
     ["hook timeout", markKilledByTimeout({ ...killed }), "timed out"],
+    ["output limit", { ...killed, code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }, "output limit"],
     ["external signal", { signal }, signal],
     ["generator exit", { code: 1, stderr: "invalid tree" }, "invalid tree"],
   ] as const) {

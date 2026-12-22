@@ -2409,6 +2409,12 @@ export function classifyCompletionManifestRegenError(error: unknown): {
   const detail = (execError.stderr ?? "").trim() || (execError.stdout ?? "").trim();
   const errorDetail = detail || (error instanceof Error ? error.message : String(error));
   const failure = classifyExecFailure(error);
+  if (failure.kind === "maxbuffer") {
+    const message =
+      "Completion-manifest regeneration exceeded the subprocess output limit. " +
+      "Run bun run build:completion-manifest directly to inspect the output.";
+    return { message, logLines: [message] };
+  }
   if (failure.kind === "timeout" || failure.kind === "signal" || failure.kind === "killed") {
     const cause =
       failure.kind === "timeout"
