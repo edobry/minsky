@@ -179,34 +179,13 @@ async fn wait_until_idle(
     poll: Duration,
     ceiling: Duration,
 ) -> GateOutcome {
-    wait_until_idle_with_clock(
-        client,
-        port,
-        health_path,
-        is_idle,
-        poll,
-        ceiling,
-        tokio::time::Instant::now,
-    )
-    .await
-}
-
-async fn wait_until_idle_with_clock(
-    client: &reqwest::Client,
-    port: u16,
-    health_path: &str,
-    is_idle: fn(&HealthProbe) -> bool,
-    poll: Duration,
-    ceiling: Duration,
-    mut now: impl FnMut() -> tokio::time::Instant,
-) -> GateOutcome {
-    let deadline = now() + ceiling;
+    let deadline = tokio::time::Instant::now() + ceiling;
     loop {
         let probe = probe_health(client, port, health_path).await;
         if is_idle(&probe) {
             return GateOutcome::Idle;
         }
-        if now() >= deadline {
+        if tokio::time::Instant::now() >= deadline {
             return GateOutcome::CeilingReached;
         }
         tokio::time::sleep(poll).await;
@@ -310,16 +289,27 @@ mod tests {
     /// the next in-flight count from `counts`, the last one repeating. Returns
     /// the port and a counter of requests served.
     fn fake_reviewer(counts: Vec<u32>) -> (u16, Arc<AtomicUsize>) {
+        fake_reviewer_with_start(counts, || {})
+    }
+
+    fn fake_reviewer_with_start(
+        counts: Vec<u32>,
+        before_first_reply: impl FnOnce() + Send + 'static,
+    ) -> (u16, Arc<AtomicUsize>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind an ephemeral port");
         let port = listener.local_addr().expect("local addr").port();
         let served = Arc::new(AtomicUsize::new(0));
         let served_in_thread = Arc::clone(&served);
         std::thread::spawn(move || {
+            let mut start = Some(before_first_reply);
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
                 let mut buf = [0u8; 1024];
                 let _ = stream.read(&mut buf);
                 let n = served_in_thread.fetch_add(1, Ordering::SeqCst);
+                if let Some(start) = start.take() {
+                    start();
+                }
                 let count = counts[n.min(counts.len() - 1)];
                 let body = format!(
                     r#"{{"status":"ok","service":"minsky-reviewer","inflightCount":{count}}}"#
@@ -355,38 +345,56 @@ mod tests {
         );
     }
 
-    // Only the deadline clock is scripted. Each busy answer still comes from
-    // the HTTP fixture, independent of how long the OS takes to schedule it.
-    async fn busy_reviewer_at(elapsed_ms: &[u64]) -> (GateOutcome, Arc<AtomicUsize>) {
-        let (port, served) = fake_reviewer(vec![1]);
-        let client = reqwest::Client::new();
-        let start = tokio::time::Instant::now();
-        let mut times = elapsed_ms.iter();
-        let wait = wait_until_idle_with_clock(
+    const CEILING_MS: usize = 100;
+    const POLL_MS: usize = 10;
+
+    // With no client timers or DNS fallback, the poll sleep is the only
+    // timer that can advance paused Tokio time while loopback I/O is pending.
+    async fn busy_reviewer(first_latency: Duration) -> (GateOutcome, Arc<AtomicUsize>) {
+        let (requested, first_request) = tokio::sync::oneshot::channel();
+        let (reply, release) = std::sync::mpsc::channel();
+        // Return idle on an extra request so a missing sleep fails instead of spinning.
+        let mut counts = vec![1; 1 + CEILING_MS / POLL_MS];
+        counts.push(0);
+        let (port, served) = fake_reviewer_with_start(counts, move || {
+            requested.send(()).expect("first request");
+            release.recv().expect("release first response");
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("localhost", (Ipv4Addr::LOCALHOST, port).into())
+            .pool_idle_timeout(None)
+            .build()
+            .expect("loopback client");
+        let wait = wait_until_idle(
             &client,
             port,
             REVIEWER_HEALTH_PATH,
             reviewer_is_idle,
-            Duration::from_millis(10),
-            Duration::from_millis(100),
-            || start + Duration::from_millis(*times.next().expect("polled past the deadline")),
+            Duration::from_millis(POLL_MS as u64),
+            Duration::from_millis(CEILING_MS as u64),
         );
-        let outcome = tokio::time::timeout(Duration::from_secs(10), wait)
-            .await
-            .expect("reviewer polling did not finish");
+        tokio::pin!(wait);
+        tokio::select! {
+            result = &mut wait => panic!("gate exited before first response: {result:?}"),
+            request = first_request => request.expect("first request reached the fixture"),
+        }
+        tokio::time::advance(first_latency).await;
+        reply.send(()).expect("fixture awaiting reply");
+        let outcome = wait.await;
         (outcome, served)
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_slow_first_busy_probe_can_exhaust_the_ceiling() {
-        let (outcome, served) = busy_reviewer_at(&[0, 101]).await;
+        let (outcome, served) = busy_reviewer(Duration::from_millis(CEILING_MS as u64)).await;
         assert_eq!(outcome, GateOutcome::CeilingReached);
         assert_eq!(served.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_gate_gives_up_at_the_ceiling() {
-        let (outcome, served) = busy_reviewer_at(&[0, 90, 100]).await;
+        let (outcome, served) = busy_reviewer(Duration::ZERO).await;
         assert_eq!(outcome, GateOutcome::CeilingReached);
         assert!(
             served.load(Ordering::SeqCst) >= 2,
