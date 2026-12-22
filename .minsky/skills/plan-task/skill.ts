@@ -26,10 +26,10 @@ Always the first step. Call \`mcp__minsky__tasks_status_get\`, then branch on th
 
 - **TODO** → call \`mcp__minsky__tasks_status_set\` to transition to **PLANNING**.
 - **PLANNING** → proceed without re-transitioning.
-- **READY** → already gate-passed. Confirm with the user whether to re-investigate or stop.
-  Default: stop and report it's READY.
-- **IN-PROGRESS / IN-REVIEW / DONE** → past the planning phase. Inform the user and stop; do not
-  walk the status backward.
+- **READY** → already gate-passed. Continue at Step 4, "All gate criteria pass", item 4 (for
+  \`state-ops\` the walk in item 3). Run the gate again only if the user asked for that.
+- **IN-PROGRESS / IN-REVIEW / DONE / CLOSED** → past the planning phase. Inform the user and stop;
+  do not walk the status backward.
 - **BLOCKED** → surface the blocker, do not transition.
 
 ### Step 2: Read and verify the spec
@@ -37,12 +37,9 @@ Always the first step. Call \`mcp__minsky__tasks_status_get\`, then branch on th
 1. Call \`mcp__minsky__tasks_spec_get\` to load the full task specification.
 2. Check that the spec is substantive. An empty or title-only spec is itself a blocking gap:
    surface it now.
-3. Verify every file:line reference against the current codebase: use \`Read\`, \`Grep\` or \`Bash\` in
-   the main checkout to confirm it exists and points to the right code.
-4. **Heartbeat.** During this step and the premise audit, emit one line (current activity + health
-   signal) at least every 10 minutes or 15 consecutive tool calls, whichever comes first
-   (\`user-preferences.mdc §Progress heartbeats during tool-only stretches\`). Report a genuine
-   blocking finding immediately, not at the next heartbeat.
+3. Do gate (e)'s check now, in the main checkout. Step 3 only records the result.
+4. **Heartbeat.** During this step and the premise audit, follow
+   \`user-preferences.mdc §Progress heartbeats during tool-only stretches\`.
 5. **Search BEFORE you write an ownership claim (mt#3806).** This applies when rescoping is about
    to put into the spec a claim about *who owns something* ("unowned", "no task covers this",
    "nothing handles this") or a file-level collision with named other work. Run the search that
@@ -97,8 +94,7 @@ Before recommending closure, amendment, or new tasks, run \`mcp__minsky__tasks_s
 subsystem keywords from the task being planned. Report any in-flight task that touches the same
 files, subsystem, or problem class.
 
-This fires the moment the planning flow generates such a recommendation, not only on the actual
-\`tasks_create\` call. If there is no overlap, state: "(iii) No overlapping in-flight tasks found."
+If there is no overlap, state: "(iii) No overlapping in-flight tasks found."
 
 #### Framing check (iv) — Symptom vs. structure
 

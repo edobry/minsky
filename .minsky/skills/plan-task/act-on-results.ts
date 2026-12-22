@@ -82,6 +82,9 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
    description or preview, not a PR body, not a memory. Citing your own prose as a decision record
    is self-citation (\`claim-confidence.mdc §The corpus is agent-authored\`).
 
+   **An open question in a category is the principal's even without such an act: file the Ask, and
+   its answer is the act.** A halt on a reservation that only an agent wrote down never holds.
+
    **Selecting an option endorses its LABEL, not a side-commitment buried in its preview.** To make
    such a clause binding, confirm it on its own before encoding it as a principal decision.
 
@@ -94,8 +97,8 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
 
    **Worked examples:**
 
-   - Valid: "Should this cockpit surface be called Attention or Inbox?" is **Naming**. The halt
-     stands and routes through \`asks_create\`.
+   - Valid: "Should this cockpit surface be called Attention or Inbox?" is **Naming**, and nobody has
+     decided it. The halt stands and routes through \`asks_create\`.
    - No category: the agent halted on a planned task with "re-attempting the change that took
      production down is your call". The nearest category, production state changes, covers changing
      production, not writing code that still goes through review, CI and a merge gate. The chain
@@ -129,12 +132,11 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
    "external decision the user owns"). Route it through the Ask substrate: file it via
    \`mcp__minsky__asks_create\` (kind \`direction.decide\`, packaged per
    \`humility.mdc §Escalation packaging\`, \`parentTaskId\` set) OR cite the id of an existing open ask
-   that covers it. Before filing or adopting an Ask, follow
-   \`work-completion.mdc §Blocking operator Asks\`. Pause only the gated action and keep working
-   independently when possible. If this decision gates everything, keep the turn active and renew the
-   wait on that same Ask. Do NOT refer to the decision by pointer in chat prose ("the rail-axis
-   discussion", "needs your call") and end the turn. For a NON-principal deferral (a next step that a
-   lookup or standing default resolves), use \`/classify-before-deferring\` instead of an ask.
+   that covers it. How to file, wait and keep working meanwhile:
+   \`work-completion.mdc §Blocking operator Asks\`. Do NOT refer to the decision by pointer in chat
+   prose ("the rail-axis discussion", "needs your call") and end the turn. For a NON-principal
+   deferral (a next step that a lookup or standing default resolves), use
+   \`/classify-before-deferring\` instead of an ask.
 
 **One or more gate criteria fail:**
 
@@ -147,9 +149,9 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
      criterion grounded in something that does not exist, an unreconciled overlap with another task, a
      fix-shape call that names no reserved category. This is the largest bucket.
    - **operator-actionable** — a human has to act. **Positive citation required, exactly as a HALT
-     requires one** (mt#3596): name which category from \`principal-context.mdc §Decisions Eugene
-     reserves\` applies, OR quote the principal's words deferring this specific step. A gap that can
-     cite neither is agent-actionable.
+     requires one** (mt#3596, tests above): name which category from \`principal-context.mdc
+     §Decisions Eugene reserves\` the open question falls in, OR quote the principal's words deferring
+     this specific step. A gap that can cite neither is agent-actionable.
    - **self-resolving** — an external condition clears it on its own, with no operator involvement:
      an open PR merging, a CI run finishing, a deploy completing, a rate-limit window resetting. Gate
      (g) hits are USUALLY this kind, when the blocker is someone else's open pull request. Choosing
@@ -166,14 +168,19 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
   what you checked, what came back>
 - [criterion letter] [agent-actionable | operator-actionable | self-resolving] <...>
 
+### Criteria that pass
+- [criterion letter] <verdict, and what it rests on>
+
+### Premise audit
+<the four answers in full>
+
 ### Required actions before READY
 1. <concrete action the user or agent must take: spec section, and the text to add or change>
 2. <...>
 
 To re-run the gate after fixes: \`/plan-task <task-id>\`
-(The re-run enumerates EVERY required-actions section in the spec, not only this one — see
-Step 2 item 6. If you are appending a LATER list, that is fine and expected; do not renumber
-this one.)
+(The re-run enumerates EVERY required-actions section in the spec, not only this one: Step 2
+item 6. A LATER list may be appended; do not renumber this one.)
 \`\`\`
 
    **If gate (o) is one of the failing criteria, ALSO write the falsified banner (mt#4561).** The
@@ -203,7 +210,6 @@ this one.)
    what actually blocks it, with the deeplink to the recorded gap report. If step 4 filed an ask, cite
    the ask id (\`[ask#N](minsky://ask/<uuid>)\`) so the principal knows a decision is queued for them.
    While work or a supported wait remains, send this as a progress update and keep the turn active.
-   Renew pending waits immediately.
 
 6. **Handle each gap in the same turn.** Apply every relevant branch.
 
@@ -216,27 +222,23 @@ this one.)
 
      Use \`mcp__minsky__pr_watch_create\` only with a session, passing \`session\`: it does not push, and
      its wake reaches you only through a later allowlisted tool call for that session
-     (\`src/mcp/middleware/wake-enrichment.ts\`). Arm no second watcher for the same event.
+     (\`src/mcp/middleware/wake-enrichment.ts\`).
    - **Any gap agent-actionable → do NOT stop. Discharge it in THIS turn, then report what you
      did.** Repair the stale ref, write the missing criterion, do the reconciliation, make the call.
      If discharging it changes what the task needs, re-run the gate on the repaired spec rather than
      ending on a report about it.
-   - **Any gap operator-actionable → pause the gated action** once the citation holds. Respect an
-     explicit deferral. Resolve independent gaps and arm external watchers. When only the decision
-     remains, adopt the same Ask with its id and receipt per
+   - **Any gap operator-actionable → pause the gated action** once the citation holds. When only the
+     decision remains, adopt the same Ask with its id and receipt per
      \`work-completion.mdc §Blocking operator Asks\`. Keep the turn active and renew pending waits.
      After successfully claiming the answer, honor the decision and re-run the gate if authorized. If
      the wait is unarmed, report the gap and the existing Ask without filing another.
 
-   **Why this step exists.** A skill's last step is read at the moment of the decision; the
-   always-loaded rule that already asked for the watcher was not (mem#641). The three kinds are there
-   because, with only two, agents put their own work under "operator-actionable" and stopped
-   (mt#4694).
+   **Why this step exists:** mem#641 (the watcher), mt#4694 (the three kinds).
 
 ## Key constraints
 
 - **Never set DONE** — only the merge + post-merge audit flow does that, except for \`state-ops\` tasks
   (Step 4).
 - **Never start a session** — that is \`/implement-task\`'s responsibility.
-- **Never create the task** — use \`/create-task\` for new tasks.
+- **Create tasks only through \`/create-task\`**, gate (f)'s subtasks included.
 `;

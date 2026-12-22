@@ -28,10 +28,10 @@ Always the first step. Call `mcp__minsky__tasks_status_get`, then branch on the 
 
 - **TODO** → call `mcp__minsky__tasks_status_set` to transition to **PLANNING**.
 - **PLANNING** → proceed without re-transitioning.
-- **READY** → already gate-passed. Confirm with the user whether to re-investigate or stop.
-  Default: stop and report it's READY.
-- **IN-PROGRESS / IN-REVIEW / DONE** → past the planning phase. Inform the user and stop; do not
-  walk the status backward.
+- **READY** → already gate-passed. Continue at Step 4, "All gate criteria pass", item 4 (for
+  `state-ops` the walk in item 3). Run the gate again only if the user asked for that.
+- **IN-PROGRESS / IN-REVIEW / DONE / CLOSED** → past the planning phase. Inform the user and stop;
+  do not walk the status backward.
 - **BLOCKED** → surface the blocker, do not transition.
 
 ### Step 2: Read and verify the spec
@@ -39,12 +39,9 @@ Always the first step. Call `mcp__minsky__tasks_status_get`, then branch on the 
 1. Call `mcp__minsky__tasks_spec_get` to load the full task specification.
 2. Check that the spec is substantive. An empty or title-only spec is itself a blocking gap:
    surface it now.
-3. Verify every file:line reference against the current codebase: use `Read`, `Grep` or `Bash` in
-   the main checkout to confirm it exists and points to the right code.
-4. **Heartbeat.** During this step and the premise audit, emit one line (current activity + health
-   signal) at least every 10 minutes or 15 consecutive tool calls, whichever comes first
-   (`user-preferences.mdc §Progress heartbeats during tool-only stretches`). Report a genuine
-   blocking finding immediately, not at the next heartbeat.
+3. Do gate (e)'s check now, in the main checkout. Step 3 only records the result.
+4. **Heartbeat.** During this step and the premise audit, follow
+   `user-preferences.mdc §Progress heartbeats during tool-only stretches`.
 5. **Search BEFORE you write an ownership claim (mt#3806).** This applies when rescoping is about
    to put into the spec a claim about *who owns something* ("unowned", "no task covers this",
    "nothing handles this") or a file-level collision with named other work. Run the search that
@@ -99,8 +96,7 @@ Before recommending closure, amendment, or new tasks, run `mcp__minsky__tasks_se
 subsystem keywords from the task being planned. Report any in-flight task that touches the same
 files, subsystem, or problem class.
 
-This fires the moment the planning flow generates such a recommendation, not only on the actual
-`tasks_create` call. If there is no overlap, state: "(iii) No overlapping in-flight tasks found."
+If there is no overlap, state: "(iii) No overlapping in-flight tasks found."
 
 #### Framing check (iv) — Symptom vs. structure
 
@@ -138,9 +134,13 @@ appropriate."
 
 ### Step 3: Run the PLANNING → READY gate check
 
-Evaluate each criterion in order. A single **fail** halts promotion to READY; surface all failures
-together so the user can address them in one pass. When a criterion passes because it does not
-apply, state that with the sentence it gives.
+Evaluate every criterion, in order. A single **fail** halts promotion to READY; Step 4 says who
+settles it. When a criterion passes because it does not apply, state that with the sentence it gives.
+
+- **`## Scope` names no paths** where a gate needs them: use those named elsewhere in the spec, else
+  search by subject and record that.
+- **Options are still open:** judge (l), (n) and (p) for the one you recommend. The re-run after the
+  decision judges the chosen one.
 
 **Gate letters are append-only (mt#2964).** For editors of this skill: NEVER reuse a letter for a
 different check; a new gate claims the next FREE letter. `(i)` is permanently skipped, because
@@ -187,7 +187,9 @@ implementation:
 - unresolved design decisions ("[open question: …]" patterns)
 - dependencies on unmerged PRs or incomplete tasks (check the status of listed deps)
 
-List them explicitly. They must be answered before READY.
+List them explicitly. They must be answered before READY. A criterion that has this task decide
+something is work, not an open question, unless the rest cannot start without the answer or a
+reserved category covers it (Step 4).
 
 #### Gate criterion (e) — File:line references are fresh
 
@@ -206,26 +208,28 @@ decomposition. Single-phase tasks pass automatically.
 #### Gate criterion (g) — No parallel work in flight
 
 Verify that no other in-flight work covers the same files, signatures, or symptoms (mem#252). Run
-all three checks below. **Any hit is a blocking gap** until resolved; do NOT promote to READY before then.
-Record it with the task/PR IDs and the specific overlap (file, phrase, or sibling). If no check
-hits, this criterion passes.
+all three checks below; a search this pass already made with the same words and flags counts. **Any
+hit is a blocking gap** until settled; do NOT promote to READY before then. Record it with the
+task/PR IDs and the specific overlap (file, phrase, or sibling). If no check hits, this criterion
+passes.
 
-Settle a hit yourself: wait, coordinate, reframe scope, or proceed on the non-overlapping surface.
-If another actor holds this same task, surface it to the principal. Otherwise ask only when a
-reserved category applies.
+Settle a hit yourself and write the choice into the spec. To coordinate, reframe scope, or proceed on
+the non-overlapping surface settles it; to wait leaves the gap open until the other work lands. If
+another actor holds this same task, surface it to the principal. Otherwise ask only when a reserved
+category applies.
 
-**Name the in-scope files the collision does NOT touch (mt#4184).** Check 1 already has you read
-the colliding PR's changed-file list, so record in the gap report which in-scope files it leaves
-CLEAR. Do not halt the whole task on a partial overlap.
+**Record in the gap report which in-scope files the collision leaves CLEAR (mt#4184)**, from the
+file list you read in check 1. Do not halt the whole task on a partial overlap.
 
 1. **Path/file-collision check**, for each file/path in the spec's `## Scope` → `In scope`:
 
    - **Open PRs.** Call `mcp__minsky__changeset_list` with `status: "open"` and `summary: true`,
      and inspect titles/branches. **If the result has `truncated: true`, STOP: the sweep is
      incomplete.** Do not pass this check on it; report that the open-PR sweep could not be
-     completed. Titles are a CANDIDATE FILTER only. For any candidate you would act on, call
-     `mcp__github__pull_request_read` with `method: "get_files"` to read the PR's actual
-     changed-file list; reserve `get_diff` for when the hunks themselves matter.
+     completed. Titles are a CANDIDATE FILTER only: a candidate names a file, subsystem or task that
+     this spec names. For any candidate you would act on, call `mcp__github__pull_request_read` with
+     `method: "get_files"` to read the PR's actual changed-file list; reserve `get_diff` for when the
+     hunks themselves matter.
    - **Recent merges.** Call `mcp__minsky__git_log` with the `path` filter for the last 7 days; a
      fix that just landed on `main` counts like one in flight. `path` takes ONE pathspec, so issue
      one call per path: a space-separated list is read as a single filename and never matches.
@@ -264,14 +268,14 @@ CLEAR. Do not halt the whole task on a partial overlap.
      sibling that already shipped or was closed as redundant is as much a duplicate as one in
      flight. Flag any child whose title shares **≥2 substantive tokens** (4+ char, non-stopword)
      with the task being planned.
-   - For each related task ID, call `mcp__minsky__session_pr_list` with `status: "open"` and
-     `task: "mt#X"`; surface any open PR.
+   - Surface any open PR of a related task: check 1's list has it, with the task's id in the title
+     or branch.
    - **Reconcile before READY** every flagged title-overlap or already-shipped sibling: subsume
      (close one, absorb its constraints), supersede, or confirm-orthogonal (state explicitly why the
      scopes don't actually overlap).
 
-   This reads children at planning START. Children filed after it are caught at `tasks_create` by
-   `parallel-work-guard.ts`.
+`parallel-work-guard.ts` looks again: at `tasks_create` for children filed since, at `session_start`
+for shared files that no PR title showed (within a time limit).
 
 #### Gate criterion (h) — Contract-propagation enumeration
 
@@ -286,8 +290,8 @@ without listing who reads or depends on it must not proceed to READY (memory `51
 - renaming or retiring a skill, command, or CLI subcommand
 - renaming or retiring an env-var or config key
 - changing a schema field name, type, or required-status
-- making a command/tool parameter REQUIRED, or adding a new required one (mt#3969), even when no
-  function signature changed and nothing was renamed
+- making a command/tool parameter REQUIRED, adding a new required one (mt#3969), or removing one,
+  optional ones too, even when no function signature changed and nothing was renamed
 
 If none apply, state: "(h) No contract modification — criterion passes." For a **state-ops** task
 (mt#455) report **N/A**; if a "state-ops" spec DOES describe contract changes, that is a
@@ -296,14 +300,15 @@ kind-misclassification gap: surface it and recommend `kind: "implementation"`.
 **Check steps:**
 
 1. Identify the specific artifact(s) being changed (names, paths, key names).
-2. For each, find EVERY row of this table that applies:
+2. For each, find EVERY row of this table that applies. **Code folders** are `src/`, `packages/`,
+   `tests/`, `services/`, `scripts/`, `.minsky/hooks/` and `.github/`:
 
    | Change type | Consumers to enumerate |
    | --- | --- |
-   | Function / type signature | All call sites and imports in `src/`, `packages/`, `tests/`, `services/`, `.minsky/hooks/`, `.github/` |
+   | Function / type signature | All call sites and imports in the code folders |
    | Skill text / command name | All skill files under `.claude/skills/` and `.claude/agents/`, all `CLAUDE.md` sections that reference the skill/command by name |
-   | Env-var rename | All reads in `src/`, `packages/`, `services/`, `scripts/`, `.minsky/hooks/`, `.github/` **and** deployed-environment artifacts (step 4) |
-   | Config key / schema field | All reads in `src/`, `packages/`, `tests/`, `services/`, `.minsky/hooks/`, `.github/`, `docs/` **and** deployed-environment artifacts (step 4) |
+   | Env-var rename | All reads in the code folders, all mentions in `docs/`, **and** deployed-environment artifacts (step 4) |
+   | Config key / schema field | The same as for an env var |
    | Command / tool parameter | Every INVOCATION of the command: its adapter tests (the `*.test.ts` beside the command), skill, rule and `docs/` text that shows a call, and the generated CLI/MCP surface (`src/generated/completion-manifest.json`) |
 
 3. **Take the UNION of every row that applies; never pick one (mt#4265).** Row membership follows
@@ -323,7 +328,7 @@ kind-misclassification gap: surface it and recommend `kind: "implementation"`.
      `services/` that references the key
 5. For a command or tool parameter, enumerate by INVOCATION: who calls this command? A grep for the
    function behind it finds nothing, because callers go through the shared registry. A grep for
-   reads of the parameter finds nothing either, because a caller breaks by **omitting** it.
+   reads of a newly required parameter finds nothing either: a caller breaks by **omitting** it.
 6. Verify that the `In scope` list covers every consumer class in the union, and that the audit NAMES
    every row it unioned. A missing consumer class is a blocking gap.
 
@@ -334,7 +339,7 @@ classes.
 
 When the spec or an amendment applies a categorization label that determines policy treatment,
 produce the four steps below BEFORE the label is applied (mt#1820). Without that output the spec
-fails gate (j) and must not proceed to READY.
+fails gate (j).
 
 1. **Cite the rule** that defines the label. Examples: "source-of-truth state" is defined here as
    places that hold authoritative product data the system owns, not derived analytics or
@@ -348,9 +353,9 @@ fails gate (j) and must not proceed to READY.
    not apply the label or the policy treatment it implies. If ambiguous, file an Ask rather than
    applying the label.
 
-If the mapping in step 3 cannot be cleanly produced, the label is suspect. Surface that as a
-blocking gap; the user decides whether to apply a different label, retire the categorization (its
-policy treatment goes with it), or file an Ask.
+If the mapping in step 3 cannot be cleanly produced, the label is suspect: a blocking gap, and yours
+to settle. Use a label that passes these steps, or retire the categorization; its policy treatment
+goes with it.
 
 **Trigger condition.** The spec or amendment contains such a label, or a synonym or paraphrase of
 one. They include, but are not limited to:
@@ -416,16 +421,16 @@ following BEFORE the mechanism is encoded and the task passes to READY (mt#2445)
 
 - **(sub-case 1 — security surface)** changes a CI/CD security surface: workflow trigger events,
   token scopes, secrets-exposure models, permission boundaries, credential flows, or authentication
-  mechanisms (`decision-defaults.mdc`, "Security-surface").
+  mechanisms (`decision-defaults.mdc`, "Security-surface"). It fires for purely in-repo changes too,
+  such as a check on who may merge.
 - **(sub-case 2 — mechanism on third-party internals)** designs a mechanism that operates on or
   extends a third-party system's internals or workflows: migration ledgers, ORM/CLI workflows, API
   semantics, build tooling, connection-pooler behavior, etc.
 - **(sub-case 3 — how-to-use a named tool with official docs)** recommends HOW to use a specific
   named third-party tool/framework on a decision that tool has authoritative documentation about.
 
-If none apply (a pure in-repo change such as a refactor, a logic fix, a docs edit; or a design where
-no authoritative tool-specific source exists), state: "(l) No third-party-system decision designed —
-criterion passes."
+If none apply (a refactor, a logic fix, a docs edit; or a design where no authoritative tool-specific
+source exists), state: "(l) No third-party-system decision designed — criterion passes."
 
 **A tradeoff table is not a source.** First-principles design from knowing HOW a tool works
 internally, or a polished options table, does not replace reading what its documentation says about
@@ -443,8 +448,8 @@ When the spec or an amendment **cites a memory ID, rule section, or doc passage*
 citation to justify a **structural choice** (substrate, capability, abstraction boundary, "new vs
 extended pattern"), produce the five steps below, **quote → map → scope-check → subject-check →
 verdict**, BEFORE the structural choice is encoded (memory `de54bd12`). A comment in source code
-counts as a doc passage, and a limit or timeout derived from one counts as a structural choice.
-Without that output the spec fails gate (m) and must not proceed to READY. If no cited claim drives a
+and a task's recorded outcome count as doc passages, and a limit or timeout derived from one counts
+as a structural choice. Without that output the spec fails gate (m). If no cited claim drives a
 structural choice, state: "(m) No cited factual claim drives a structural choice — criterion passes."
 
 1. **Verbatim quote** of the cited text, copied exactly from the source (`memory_get`, the rule
@@ -499,20 +504,19 @@ permission or credential: the feature deploys cleanly and does nothing.
   third-party API integration, a new outbound `fetch` target requiring auth)
 - a new webhook subscription: registering to receive a new webhook event type, or exposing a new
   webhook-receiving endpoint that a third party must be configured to call
+- a new public host of our own that needs an account, deploy token or DNS record not already set up
 
 If none apply (a refactor, a logic fix, a change to an EXISTING already-provisioned integration),
 state: "(n) No new external-system integration — criterion passes."
 
-**How to recognize one.** Grep the diff/spec by hand for these; no detector does it. They are a
-starting point, not the full list:
+**How to recognize one.** Look for these by hand in what the spec plans; no detector does it. They
+are a starting point, not the full list:
 
 - a new `octokit.rest.<resource>.<method>` call whose GitHub REST scope isn't already held by the
   calling App/token (cross-check the App's current permission set, e.g. its manifest or settings
   page)
 - a new outbound `fetch(...)` / HTTP client call whose target host doesn't appear in any existing
   outbound-call site in the codebase
-- a new webhook route registration (e.g. `app.post("/webhooks/...")`) or a new
-  `octokit.webhooks.on(...)` event subscription
 
 **For each new integration:**
 
@@ -535,9 +539,8 @@ The deploy-surface merge gate asks "can this deploy CRASH?"; this gate asks "wil
 feature actually WORK?". A change can trip one, both, or neither. The live exercise after the deploy
 is `/implement-task` §7a/§10.
 
-**Enforcement.** Gate (n) is exactly as strong as the `/plan-task` process that runs it, like its
-siblings. ADR-042 (status "Proposed") sets out which gates get a mechanical backstop and where each
-fires; read it before speccing any backstop for this battery (mt#2755's children implement it).
+Before speccing a mechanical backstop for any gate, read ADR-042 (status "Proposed"; mt#2755's
+children implement it).
 
 #### Gate criterion (o) — Problem-statement verification
 
@@ -559,8 +562,7 @@ section.
 **Trigger condition.** The spec makes a causal/behavioral claim about runtime: "X
 fails/throws/crashes/times out because Y", "the parser doesn't handle Q", "users see Y when Z", "the
 config doesn't support W", "the mechanism degrades under V", or any "reproduced" / "definitive
-diagnosis" claim whose evidence is a SIMULATION rather than an observation of the actual failing
-context. A replacement cause that the PASS writes re-triggers this gate on itself.
+diagnosis" claim whose evidence is a SIMULATION, not an observation of the actual failing context.
 
 If the spec makes no runtime causal claim AND the pass authors none (a pure refactor, a docs edit, a
 greenfield feature with no "X is broken" premise), state: "(o) No runtime causal claim to verify —
@@ -575,7 +577,9 @@ a license to object to every plan (ADR-032).
 2. **Run it against the ACTUAL failing context**, not a simulation. A simulation
    (`env PATH=... cmd`) proves a CONDITIONAL ("IF the PATH lacks X THEN it fails"), NOT the
    ANTECEDENT ("the hook's PATH lacks X"). A "reproduced (definitive)" claim whose repro is a
-   conditional is not verified.
+   conditional is not verified. If the real run would do harm (a merge, a deletion, a message), run
+   the real code on made-up input up to the harmful act, show separately that such input can occur,
+   and record what stays unproven.
 3. **When the falsifier is a QUERY, scope it to the population the CLAIM is about** (mem#1105).
    **Before summarizing over a window, bucket the events by sub-interval (day, or hour for a short
    window) and read the per-bucket counts.** No statistical test is needed: look for a large share
@@ -594,9 +598,9 @@ a license to object to every plan (ADR-032).
    - No such function → record "entity inferred" and prefer a falsifier that does not depend on the
      guess.
 5. **Record the observed result** (pass/fail, exit code, the live signal) as the evidence the fix
-   rests on, with the entity it was observed on and how that entity was established. If the observed
-   behavior contradicts the claim, the problem statement is wrong: surface the gap and re-scope
-   BEFORE designing a fix.
+   rests on. If the observed behavior contradicts the claim, the problem statement is wrong: surface
+   the gap and re-scope BEFORE designing a fix. If only a claim about its extent or limits is wrong,
+   correct that and re-check the Scope; the problem statement stands.
 
 **Discharging an AUTHORED claim: pick one, and it cannot be neither.**
 
@@ -739,6 +743,9 @@ letters, premise-audit labels, or criterion tables (`user-preferences.mdc §Plai
    description or preview, not a PR body, not a memory. Citing your own prose as a decision record
    is self-citation (`claim-confidence.mdc §The corpus is agent-authored`).
 
+   **An open question in a category is the principal's even without such an act: file the Ask, and
+   its answer is the act.** A halt on a reservation that only an agent wrote down never holds.
+
    **Selecting an option endorses its LABEL, not a side-commitment buried in its preview.** To make
    such a clause binding, confirm it on its own before encoding it as a principal decision.
 
@@ -751,8 +758,8 @@ letters, premise-audit labels, or criterion tables (`user-preferences.mdc §Plai
 
    **Worked examples:**
 
-   - Valid: "Should this cockpit surface be called Attention or Inbox?" is **Naming**. The halt
-     stands and routes through `asks_create`.
+   - Valid: "Should this cockpit surface be called Attention or Inbox?" is **Naming**, and nobody has
+     decided it. The halt stands and routes through `asks_create`.
    - No category: the agent halted on a planned task with "re-attempting the change that took
      production down is your call". The nearest category, production state changes, covers changing
      production, not writing code that still goes through review, CI and a merge gate. The chain
@@ -786,12 +793,11 @@ letters, premise-audit labels, or criterion tables (`user-preferences.mdc §Plai
    "external decision the user owns"). Route it through the Ask substrate: file it via
    `mcp__minsky__asks_create` (kind `direction.decide`, packaged per
    `humility.mdc §Escalation packaging`, `parentTaskId` set) OR cite the id of an existing open ask
-   that covers it. Before filing or adopting an Ask, follow
-   `work-completion.mdc §Blocking operator Asks`. Pause only the gated action and keep working
-   independently when possible. If this decision gates everything, keep the turn active and renew the
-   wait on that same Ask. Do NOT refer to the decision by pointer in chat prose ("the rail-axis
-   discussion", "needs your call") and end the turn. For a NON-principal deferral (a next step that a
-   lookup or standing default resolves), use `/classify-before-deferring` instead of an ask.
+   that covers it. How to file, wait and keep working meanwhile:
+   `work-completion.mdc §Blocking operator Asks`. Do NOT refer to the decision by pointer in chat
+   prose ("the rail-axis discussion", "needs your call") and end the turn. For a NON-principal
+   deferral (a next step that a lookup or standing default resolves), use
+   `/classify-before-deferring` instead of an ask.
 
 **One or more gate criteria fail:**
 
@@ -804,9 +810,9 @@ letters, premise-audit labels, or criterion tables (`user-preferences.mdc §Plai
      criterion grounded in something that does not exist, an unreconciled overlap with another task, a
      fix-shape call that names no reserved category. This is the largest bucket.
    - **operator-actionable** — a human has to act. **Positive citation required, exactly as a HALT
-     requires one** (mt#3596): name which category from `principal-context.mdc §Decisions Eugene
-     reserves` applies, OR quote the principal's words deferring this specific step. A gap that can
-     cite neither is agent-actionable.
+     requires one** (mt#3596, tests above): name which category from `principal-context.mdc
+     §Decisions Eugene reserves` the open question falls in, OR quote the principal's words deferring
+     this specific step. A gap that can cite neither is agent-actionable.
    - **self-resolving** — an external condition clears it on its own, with no operator involvement:
      an open PR merging, a CI run finishing, a deploy completing, a rate-limit window resetting. Gate
      (g) hits are USUALLY this kind, when the blocker is someone else's open pull request. Choosing
@@ -823,14 +829,19 @@ letters, premise-audit labels, or criterion tables (`user-preferences.mdc §Plai
   what you checked, what came back>
 - [criterion letter] [agent-actionable | operator-actionable | self-resolving] <...>
 
+### Criteria that pass
+- [criterion letter] <verdict, and what it rests on>
+
+### Premise audit
+<the four answers in full>
+
 ### Required actions before READY
 1. <concrete action the user or agent must take: spec section, and the text to add or change>
 2. <...>
 
 To re-run the gate after fixes: `/plan-task <task-id>`
-(The re-run enumerates EVERY required-actions section in the spec, not only this one — see
-Step 2 item 6. If you are appending a LATER list, that is fine and expected; do not renumber
-this one.)
+(The re-run enumerates EVERY required-actions section in the spec, not only this one: Step 2
+item 6. A LATER list may be appended; do not renumber this one.)
 ```
 
    **If gate (o) is one of the failing criteria, ALSO write the falsified banner (mt#4561).** The
@@ -860,7 +871,6 @@ this one.)
    what actually blocks it, with the deeplink to the recorded gap report. If step 4 filed an ask, cite
    the ask id (`[ask#N](minsky://ask/<uuid>)`) so the principal knows a decision is queued for them.
    While work or a supported wait remains, send this as a progress update and keep the turn active.
-   Renew pending waits immediately.
 
 6. **Handle each gap in the same turn.** Apply every relevant branch.
 
@@ -873,26 +883,22 @@ this one.)
 
      Use `mcp__minsky__pr_watch_create` only with a session, passing `session`: it does not push, and
      its wake reaches you only through a later allowlisted tool call for that session
-     (`src/mcp/middleware/wake-enrichment.ts`). Arm no second watcher for the same event.
+     (`src/mcp/middleware/wake-enrichment.ts`).
    - **Any gap agent-actionable → do NOT stop. Discharge it in THIS turn, then report what you
      did.** Repair the stale ref, write the missing criterion, do the reconciliation, make the call.
      If discharging it changes what the task needs, re-run the gate on the repaired spec rather than
      ending on a report about it.
-   - **Any gap operator-actionable → pause the gated action** once the citation holds. Respect an
-     explicit deferral. Resolve independent gaps and arm external watchers. When only the decision
-     remains, adopt the same Ask with its id and receipt per
+   - **Any gap operator-actionable → pause the gated action** once the citation holds. When only the
+     decision remains, adopt the same Ask with its id and receipt per
      `work-completion.mdc §Blocking operator Asks`. Keep the turn active and renew pending waits.
      After successfully claiming the answer, honor the decision and re-run the gate if authorized. If
      the wait is unarmed, report the gap and the existing Ask without filing another.
 
-   **Why this step exists.** A skill's last step is read at the moment of the decision; the
-   always-loaded rule that already asked for the watcher was not (mem#641). The three kinds are there
-   because, with only two, agents put their own work under "operator-actionable" and stopped
-   (mt#4694).
+   **Why this step exists:** mem#641 (the watcher), mt#4694 (the three kinds).
 
 ## Key constraints
 
 - **Never set DONE** — only the merge + post-merge audit flow does that, except for `state-ops` tasks
   (Step 4).
 - **Never start a session** — that is `/implement-task`'s responsibility.
-- **Never create the task** — use `/create-task` for new tasks.
+- **Create tasks only through `/create-task`**, gate (f)'s subtasks included.

@@ -24,6 +24,25 @@ transition and demand answers, but it cannot make an agent recognize a structure
 What has worked is a person asking "what exactly is this fixing?", because such questions surface
 assumptions the agent took over silently. Check (iv) puts them to the agent.
 
+## Step 3: choices that no rule settles
+
+**Options still open.** Three gates judge what will be built, and an open choice fails gate (d)
+anyway. So they look at the recommended option now, and the re-run looks at the one that was chosen.
+Judging every option would do work for options that nobody builds.
+
+**One search, three moments (gate g).** Step 2 asks for the search before a claim about who owns
+something, check (iii) before a recommendation, and gate (g) before READY. The moments differ because
+each stopped a different mistake. The search need not run twice.
+
+**Choosing pull requests by title (gate g).** The list of open pull requests carries no file names,
+and reading the files of each one takes a call per pull request. A title can hide an overlap. The
+check at session start compares the file lists themselves, as far as its time limit allows, so a miss
+here mostly costs a later stop and not a conflict.
+
+**A test that would do harm (gate o).** Proving that a merge guard lets a bad merge through must not
+end in a bad merge. Made-up input proves only what the code does with it, which is why the step also
+asks whether that input can occur.
+
 ## Gate (j): labels
 
 **A label carried through three amendments (2026-05-13).** The agent called an in-house metrics
@@ -60,7 +79,15 @@ choices and went ahead with them. did you want my input or not?"
 What's going on here?" was quoted as an explicit pause on implementation. The principal's next
 message was: "Why didn't you keep going? Help me understand."
 
+**An open question without an act.** The rule against invented reservations is about claims that the
+principal has already kept something for themselves. A question in a reserved category that nobody
+has answered is a different case: the list alone makes it theirs, and asking is how the act comes
+about.
+
 ## Step 4: sorting the gaps
+
+**Why the step names the watcher.** The always-loaded rule had asked for one, and it lost: a skill's
+last step is read at the moment of the decision, a rule is not.
 
 **Four gaps, all labelled as the principal's (2026-08-27).** The report offered only
 "operator-actionable" and "self-resolving". No outside event would clear these gaps, so the agent
