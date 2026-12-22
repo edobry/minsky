@@ -90,6 +90,7 @@ import {
 import {
   isMcpStartStdio,
   isCompletionInvocation,
+  isCapacityPlansInvocation,
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
   isCockpitInvocation,
@@ -195,6 +196,10 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     }
     if (isCapacityPromotionInvocation(actionCommand)) {
       profileCheckpoint("preaction_skipped_for_capacity_promotion");
+      return;
+    }
+    if (isCapacityPlansInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_plans");
       return;
     }
 
