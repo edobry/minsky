@@ -24,7 +24,7 @@ RESULTS = Path(__file__).with_name('claude-baseline.json')
 STUB = Path(__file__).with_name('stub_mcp.py')
 MCP_TOOL = 'mcp__stub__read_file'
 OLD_MARK, NEW_MARK = 'measure-marker-a', 'measure-marker-b'
-TRIGGERS = ('Read', 'Edit', 'Write', 'bash-cat', 'bash-sed', 'Grep', 'mcp')
+TRIGGERS = ('Read', 'Edit', 'Edit-new', 'Write', 'bash-cat', 'bash-sed', 'Grep', 'mcp')
 SCRATCH = re.compile(r'^/(private/)?tmp/claude-\d+(/|$)')
 FLAGS = ['--setting-sources', 'project', '--strict-mcp-config', '--no-session-persistence',
          '--output-format', 'json']
@@ -163,7 +163,7 @@ def uses(tool, target, checkout):
         if tool == 'mcp':
             path = name == MCP_TOOL and given.get('path')
             return bool(path) and (checkout/path).resolve() == target.resolve()
-        path = name == tool and given.get('path' if tool == 'Grep' else 'file_path')
+        path = name == tool.removesuffix('-new') and given.get('path' if tool == 'Grep' else 'file_path')
         return bool(path) and Path(path).resolve() == target.resolve()
     return used
 
@@ -297,6 +297,9 @@ def trigger_prompt(tool, path, relative):
     if tool == 'Edit':
         ask = f'Use the Edit tool on {path} to replace "{OLD_MARK}" with "{NEW_MARK}". ' \
               'Do not read the file first.'
+    elif tool == 'Edit-new':
+        ask = f'Use the Edit tool to create the new file {path}: pass an empty old_string and ' \
+              'new_string "-- measure".'
     elif tool == 'Write':
         ask = f'Use the Write tool to create the new file {path} with the content "-- measure".'
     elif tool == 'Grep':
@@ -313,6 +316,8 @@ def tool_flags(tool):
     """(built-in tools offered, tools allowed without a permission prompt, extra arguments)."""
     if tool in ('bash-cat', 'bash-sed'):
         return ['Bash'], ['Bash(cat:*)', 'Bash(sed:*)'], []
+    if tool == 'Edit-new':
+        return ['Edit'], ['Edit'], []
     if tool == 'mcp':
         return [''], [MCP_TOOL], []
     return [tool], [tool], []
@@ -338,7 +343,7 @@ def session(text, args, env, cwd):
 def run_case(case, path, checkouts, rules, events, model, home, tool=None):
     cwd_checkout, file_checkout, add_dir, subagent = CASES.get(case, CASES['checkout'])
     checkout = checkouts[file_checkout]
-    if tool == 'Write':
+    if tool in ('Write', 'Edit-new'):
         path = str(Path(path).with_name('9999_measure_probe.sql'))
     target = checkout/path
     if tool in ('Edit', 'Grep', 'bash-sed'):
@@ -362,7 +367,7 @@ def run_case(case, path, checkouts, rules, events, model, home, tool=None):
                  use=uses(tool or 'Read', target, checkout))
     if tool in ('Edit', 'bash-sed'):
         row['effect'] = NEW_MARK in target.read_text()
-    elif tool == 'Write':
+    elif tool in ('Write', 'Edit-new'):
         row['effect'] = target.is_file()
     flags = dict(tools=tools, add_dir=add_dir, subagent_model=model if subagent else None)
     return dict(case=case, cwd=cwd_checkout, file_in=file_checkout, target=path,

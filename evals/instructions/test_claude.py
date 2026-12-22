@@ -177,6 +177,7 @@ class Triggers(unittest.TestCase):
         for tool, name, given in (
                 ('Read', 'Read', dict(file_path=path)),
                 ('Edit', 'Edit', dict(file_path=path, old_string='PROMPT-BODY')),
+                ('Edit-new', 'Edit', dict(file_path=path, new_string='PROMPT-BODY')),
                 ('Write', 'Write', dict(file_path=path, content='PROMPT-BODY')),
                 ('Grep', 'Grep', dict(path=path, pattern='x')),
                 ('bash-cat', 'Bash', dict(command=cl.command('bash-cat', MAIN/TARGET))),

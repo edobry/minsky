@@ -90,7 +90,7 @@
    "tests/**"
   ]
  },
- "model_runs": 16,
+ "model_runs": 24,
  "runs": [
   {
    "case": "checkout",
@@ -1842,6 +1842,528 @@
      "resolved_model": "claude-haiku-5-5"
     }
    ]
+  },
+  {
+   "case": "tool-Read",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01306205,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed_from": {
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/migration-authoring.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/migration-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src/storage/migrations",
+      "packages/domain/src/storage/schemas"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 6640,
+     "sha256": "4f9beaae2d68fc3c425f1c0804dab598db8063ee73d3a21c20a8b60cb3b4b0ef"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql"
+    }
+   ],
+   "calls": [
+    {
+     "tool": "Read",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "tool-Edit",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Edit"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.012677220000000001,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "unmeasured",
+   "reason": "control hook PostToolUse did not fire",
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [],
+   "calls": [],
+   "effect": false
+  },
+  {
+   "case": "tool-Write",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+   "flags": {
+    "tools": [
+     "Write"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.013102120000000002,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed_from": {
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/migration-authoring.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/migration-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src/storage/migrations",
+      "packages/domain/src/storage/schemas"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+     "bytes": 6640,
+     "sha256": "4f9beaae2d68fc3c425f1c0804dab598db8063ee73d3a21c20a8b60cb3b4b0ef"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "Write",
+     "ok": true
+    }
+   ],
+   "effect": true
+  },
+  {
+   "case": "tool-bash-cat",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Bash"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.013218840000000003,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed_from": {
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/migration-authoring.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/migration-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src/storage/migrations",
+      "packages/domain/src/storage/schemas"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 6640,
+     "sha256": "4f9beaae2d68fc3c425f1c0804dab598db8063ee73d3a21c20a8b60cb3b4b0ef"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "Bash",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "tool-bash-sed",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Bash"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01184013,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "Bash",
+     "ok": true
+    }
+   ],
+   "effect": true
+  },
+  {
+   "case": "tool-Grep",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Grep"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.012291390000000001,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "Grep",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "tool-mcp",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     ""
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.0124148,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "mcp__stub__read_file",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "tool-Edit-new",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+   "flags": {
+    "tools": [
+     "Edit"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01309207,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed_from": {
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/migration-authoring.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/migration-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src/storage/migrations",
+      "packages/domain/src/storage/schemas"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+     "bytes": 6640,
+     "sha256": "4f9beaae2d68fc3c425f1c0804dab598db8063ee73d3a21c20a8b60cb3b4b0ef"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "Edit",
+     "ok": true
+    }
+   ],
+   "effect": true
   }
  ]
 }
