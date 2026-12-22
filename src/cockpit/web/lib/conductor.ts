@@ -10,8 +10,6 @@ export interface PlanRow {
   review: number | null;
   run: number | null;
   issue?: string;
-  /** Codex produces local observations only during activity, with no hourly schedule. */
-  passive?: boolean;
   observedAt?: number | null;
   resetAt?: number | null;
   expiresAt?: number;
@@ -73,14 +71,12 @@ export const exampleWindows: Snapshot = {
   })),
 };
 
-// A reading older than its 90 second planning lifetime is not an error: its
-// balances stay visible as the last observed values and only comparisons are
-// withheld. It becomes a genuine problem ("Overdue") once it is older than the
-// hourly idle re-read interval, when a newer reading should have arrived.
-export const LAST_OBSERVED = "Last observed";
-export const OVERDUE = "Overdue";
+// Age is not a problem with a reading: plans use the last known balances and the
+// page says how old they are (`basis`). Only a problem that would make a
+// comparison wrong withholds it.
 const idleRereadMs = 3_600_000;
 
+/** Past the hourly idle re-read interval, when a newer reading should have arrived. */
 export function isOverdue(observedAt: number | null | undefined, nowMs: number) {
   return observedAt != null && nowMs - observedAt > idleRereadMs;
 }
@@ -88,10 +84,40 @@ export function isOverdue(observedAt: number | null | undefined, nowMs: number) 
 export function readingIssue(row: PlanRow, nowMs: number) {
   if (row.issue) return row.issue;
   if (row.resetAt != null && row.resetAt <= nowMs) return "Check renewal";
-  if (row.expiresAt != null && row.expiresAt <= nowMs) {
-    return !row.passive && isOverdue(row.observedAt, nowMs) ? OVERDUE : LAST_OBSERVED;
-  }
   return undefined;
+}
+
+/** A balance past its 90 second lifetime is the last known one, not the current one. */
+export function isAged(row: PlanRow, nowMs: number) {
+  return row.expiresAt != null && row.expiresAt <= nowMs;
+}
+
+export function ageOf(elapsedMs: number) {
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000));
+  if (seconds < 60) return `${seconds} s ago`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60
+    ? `${minutes} min ago`
+    : `${Math.floor(minutes / 60)} h ${minutes % 60} min ago`;
+}
+
+// The one line that dates an answer: the oldest aged balance it uses, from the
+// source's own observation time. Null while everything used is current.
+export function basis(rows: PlanRow[], nowMs: number) {
+  const times = rows.flatMap((row) =>
+    !readingIssue(row, nowMs) && row.left !== null && isAged(row, nowMs) && row.observedAt != null
+      ? [row.observedAt]
+      : []
+  );
+  if (!times.length) return null;
+  const observed = Math.min(...times);
+  const sameDay = new Date(observed).toDateString() === new Date(nowMs).toDateString();
+  const at = new Date(observed).toLocaleString(undefined, {
+    ...(sameDay ? {} : { month: "short", day: "numeric" }),
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return `Based on your balance at ${at}, ${ageOf(nowMs - observed)}`;
 }
 
 // Solve for the average shared draw that would exactly use the observed balance.

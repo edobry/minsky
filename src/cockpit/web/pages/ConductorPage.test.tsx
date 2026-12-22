@@ -45,7 +45,7 @@ test("keeps final review visible when the optional work estimate is missing", ()
   expect(screen.getByRole("status").textContent).toContain("Final review alone exceeds capacity");
 });
 
-test("drops expired advice and keeps the observed evidence without an empty chart", async () => {
+test("keeps advising on an aging reading and states what it is based on", async () => {
   const origin = Date.parse("2026-12-18T16:00:00Z");
   let time = origin;
   const assessment = JSON.stringify({
@@ -78,11 +78,15 @@ test("drops expired advice and keeps the observed evidence without an empty char
   const input = await screen.findByLabelText("Codex weekly final review");
   fireEvent.change(input, { target: { value: "20" } });
   expect(screen.getByRole("status").textContent).toContain("1 run fits");
-  time += 90000;
+  expect(screen.getByRole("status").textContent).not.toContain("Based on your balance");
+  time += 141_000;
   fireEvent(document, new Event("visibilitychange"));
-  expect(screen.getByRole("status").textContent).toContain("Fit unknown");
-  expect(screen.getByText("48% last seen")).toBeDefined();
-  expect(screen.queryByText("Research runs")).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain("1 run fits");
+  expect(screen.getByRole("status").textContent).toMatch(BASIS);
+  const summary = screen.getByRole("region", { name: "Subscription capacity" });
+  expect(within(summary).getByText("48% last seen")).toBeDefined();
+  expect(screen.getByText("Research runs")).toBeDefined();
+  expect((input as HTMLInputElement).value).toBe("20");
 });
 
 test("compares renewal schedules across imports and never treats a missing session window as free", async () => {
@@ -301,25 +305,26 @@ test("an unreadable automatic reading is reported as unavailable, never shown", 
   expect(screen.getByText(/unavailable right now/)).toBeDefined();
 });
 
-// Replaces the earlier "Out of date" presentation check: normal aging is shown as
-// neutral last-observed balances, and the 90 second planning guard still holds.
-test("an aging reading shows neutral last-observed balances and withholds comparisons", async () => {
+// Age is a stated condition of an answer, never a reason to withhold it.
+const BASIS = /Based on your balance at \d{1,2}:\d{2}.*?, \d+ (s|min|h) /;
+const AGED_COMPARISON = /Fable accounted for about 5 of the 40/;
+
+test("an aging reading keeps every comparison and dates it", async () => {
   let time = CLAUDE_NOW;
   renderPage(<ConductorPage loadClaude={usable(CLAUDE_NOW)} now={() => time} />);
   await screen.findByText(/Claude: last observed/);
   expect(screen.getByText(FRESH_COMPARISON)).toBeDefined();
-  time += 90000;
+  expect(screen.queryByText(BASIS)).toBeNull();
+  time += 141_000;
   fireEvent(document, new Event("visibilitychange"));
-  expect((await screen.findAllByText("Last observed")).length).toBeGreaterThan(1);
+  expect(await screen.findByText(AGED_COMPARISON)).toBeDefined();
   expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
-  expect(screen.queryByText(/Out of date/i)).toBeNull();
-  expect(screen.queryByText(/Open a fresh assessment/)).toBeNull();
-  expect(screen.queryByText(/need a refresh|fresh reading/i)).toBeNull();
-  expect(screen.getByText(/time-based comparisons resume/)).toBeDefined();
-  // The per-row notes are neutral, not the amber warning style.
-  for (const note of screen.getAllByText("Last observed")) {
-    expect(note.className).not.toContain("text-warn-amber");
+  for (const name of ["Subscription capacity", "Renewal comparison", "Fable reset comparison"]) {
+    expect(screen.getByRole("region", { name, hidden: true }).textContent).toMatch(BASIS);
   }
+  // One dated line per surface, not a warning on every row.
+  expect(screen.queryByText("Last observed")).toBeNull();
+  expect(screen.queryByText(/90 seconds|comparisons resume/)).toBeNull();
 });
 
 test("a Codex import leaves the loaded Claude rows alone and works when Claude is unavailable", async () => {
@@ -510,12 +515,14 @@ const ok = (at: number, extra: Record<string, unknown> = {}): ClaudeFetch => ({
   text: claudeText(at, extra),
 });
 
-test("an old successful reading shows its balances and age quietly and is not used for planning", async () => {
+test("an old successful reading is used for planning with its age stated", async () => {
   const aged = CLAUDE_NOW - AGED_SECONDS * 1000;
   renderPage(<ConductorPage loadClaude={async () => ok(aged)} now={() => CLAUDE_NOW} />);
   const stamp = await screen.findByText(/Claude: last observed/);
   expect(stamp.textContent).toContain("2 min ago");
-  expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
+  expect(screen.getByText(AGED_COMPARISON)).toBeDefined();
+  expect(screen.getByRole("status").textContent).not.toContain("Fit unknown");
+  expect(screen.getByRole("status").textContent).toMatch(BASIS);
   expect(screen.queryByText(/exhausted/)).toBeNull();
   expect(screen.queryByText(/Open a newer reading/)).toBeNull();
   expect(screen.queryByText(/refresh/i)).toBeNull();
@@ -531,7 +538,7 @@ test("picks up a newer response while open, and never treats an old one as fresh
   expect(await screen.findByText(FRESH_COMPARISON)).toBeDefined();
 });
 
-test("re-reading the same old response repeatedly leaves it unusable for planning", async () => {
+test("re-reading the same old response never makes it look newer", async () => {
   const aged = CLAUDE_NOW - AGED_SECONDS * 1000;
   const { calls, load } = sequence([ok(aged)]);
   renderPage(<ConductorPage loadClaude={load} now={() => CLAUDE_NOW} refreshMs={REFRESH_MS} />);
@@ -539,16 +546,16 @@ test("re-reading the same old response repeatedly leaves it unusable for plannin
   await wait(REFRESH_MS * 5);
   expect(calls.count).toBeGreaterThanOrEqual(3);
   expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain("2 min ago");
 });
 
-test("the exact 90 second boundary withholds comparisons and 89 seconds allows them", async () => {
+test("the 90 second line changes only the wording, from 89 seconds on", async () => {
   let time = CLAUDE_NOW + 89_000;
   renderPage(<ConductorPage loadClaude={async () => ok(CLAUDE_NOW)} now={() => time} />);
   expect(await screen.findByText(FRESH_COMPARISON)).toBeDefined();
-  time = CLAUDE_NOW + 90_000;
+  time = CLAUDE_NOW + 91_000;
   fireEvent(document, new Event("visibilitychange"));
-  await wait(1100);
-  expect(screen.queryByText(FRESH_COMPARISON)).toBeNull();
+  expect(await screen.findByText(AGED_COMPARISON, {}, { timeout: 3000 })).toBeDefined();
 });
 
 test("a failed re-read keeps the last observed balances with a failure note", async () => {
@@ -589,13 +596,33 @@ test("manual imports are never polled and stay put when automatic reads are disa
   expect(load).toBeDefined();
 });
 
-test("an hour-old reading is overdue, a distinct and genuine state", async () => {
+test("an hours-old reading still plans and says no newer reading has arrived", async () => {
   const old = CLAUDE_NOW - 2 * 3_600_000;
   renderPage(<ConductorPage loadClaude={async () => ok(old)} now={() => CLAUDE_NOW} />);
-  await screen.findByText(/Claude: last observed/);
-  expect((await screen.findAllByText("Overdue")).length).toBeGreaterThan(0);
-  expect(screen.queryByText("Last observed")).toBeNull();
-  expect(screen.queryByText(/Out of date/i)).toBeNull();
+  const stamp = await screen.findByText(/Claude: last observed/);
+  expect(stamp.textContent).toContain("No newer reading has arrived in over an hour.");
+  expect(screen.getByText(AGED_COMPARISON)).toBeDefined();
+  expect(screen.getByRole("status").textContent).toContain("2 h 0 min ago");
+});
+
+test("an aged zero is last seen at zero, never exhausted now", async () => {
+  const at = CLAUDE_NOW - 141_000;
+  const reading = JSON.parse(claudeText(at)) as {
+    observations: { headroomPercent: number; usedPercent: number }[];
+  };
+  for (const obs of reading.observations) {
+    obs.headroomPercent = 0;
+    obs.usedPercent = 100;
+  }
+  renderPage(
+    <ConductorPage
+      loadClaude={async () => ({ status: "ok", text: JSON.stringify(reading) })}
+      now={() => CLAUDE_NOW}
+    />
+  );
+  expect(await screen.findByRole("heading", { name: /was last seen at zero/ })).toBeDefined();
+  expect(document.body.textContent).not.toMatch(/exhausted|Already empty|0% left/);
+  expect(screen.getAllByText("Empty when last seen").length).toBeGreaterThan(0);
 });
 
 test("a passed renewal still says to check it", async () => {
@@ -675,12 +702,11 @@ test("a fresh but incomplete reading is explained by its own issue, not by age",
   );
   await screen.findByText(/Claude: last observed/);
   expect(screen.queryByText("Showing the last observed balances.")).toBeNull();
-  expect(screen.queryByText(/Comparisons use only readings from the last 90 seconds/)).toBeNull();
   expect(screen.getByText(/can’t be compared right now/)).toBeDefined();
   expect(screen.getAllByText(/Incomplete/).length).toBeGreaterThan(0);
 });
 
-test("an aged reading with another genuine issue names both reasons", async () => {
+test("an aged reading with a genuine issue names it and dates the rest", async () => {
   const aged = CLAUDE_NOW - 141_000;
   const reading = JSON.parse(claudeText(aged)) as {
     observations: { availability: string }[];
@@ -693,9 +719,12 @@ test("an aged reading with another genuine issue names both reasons", async () =
     />
   );
   await screen.findByText(/Claude: last observed/);
-  expect(screen.getByText(/can’t be compared right now/)).toBeDefined();
-  expect(screen.getAllByText(/Unavailable/).length).toBeGreaterThan(0);
-  expect(screen.getAllByText(/last observed/).length).toBeGreaterThan(0);
+  const summary = screen.getByRole("region", { name: "Subscription capacity" }).textContent;
+  expect(summary).toContain("Some limits are unknown.");
+  expect(summary).toContain("(Unavailable)");
+  expect(summary).toMatch(BASIS);
+  expect(screen.getByRole("status").textContent).toContain("Fit unknown");
+  expect(screen.getByRole("status").textContent).toContain("Unavailable");
 });
 
 // The shape live Claude readings really have once old (mt#5632 live verification).
@@ -730,14 +759,14 @@ test("an old stale Claude observation shows quiet balances, not Incomplete or Ou
   await screen.findByText(/Claude: last observed/);
   expect(screen.queryByText(/Incomplete/)).toBeNull();
   expect(screen.queryByText(/Out of date/i)).toBeNull();
-  expect(screen.getAllByText("Last observed").length).toBeGreaterThan(1);
   // Balances stay visible as last-seen values, never as a current amount.
   expect(screen.getAllByText(/60% last seen/).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/80% last seen/).length).toBeGreaterThan(0);
-  expect(screen.queryByText(/60% left/)).toBeNull();
+  expect(screen.queryByText("60% left")).toBeNull();
+  expect(screen.queryByText(/limit has 60% left/)).toBeNull();
 });
 
-test("the normal last-observed headline carries the balances and their age", async () => {
+test("an aged headline gives the same answer as a fresh one, dated", async () => {
   const observedAt = CLAUDE_NOW - 141_000;
   renderPage(
     <ConductorPage
@@ -745,11 +774,11 @@ test("the normal last-observed headline carries the balances and their age", asy
       now={() => CLAUDE_NOW}
     />
   );
-  const heading = await screen.findByRole("heading", { name: /Last observed/ });
-  expect(heading.textContent).toMatch(/60%/);
-  expect(heading.textContent).toMatch(/80%/);
-  expect(heading.textContent).not.toMatch(/current|now/i);
-  expect(screen.queryByText("Showing the last observed balances.")).toBeNull();
+  const heading = await screen.findByRole("heading", {
+    name: "80% of the Fable allowance was left at the last reading.",
+  });
+  expect(heading.nextElementSibling?.textContent).toMatch(BASIS);
+  expect(heading.nextElementSibling?.textContent).toContain("had 60% left");
 });
 
 test("a fresh-to-stale transition of the same observation keeps the same planner", async () => {
@@ -765,7 +794,8 @@ test("a fresh-to-stale transition of the same observation keeps the same planner
   time = late + 10;
   await wait(REFRESH_MS * 4);
   expect(screen.queryByText(/Incomplete/)).toBeNull();
-  expect(screen.getAllByText("Last observed").length).toBeGreaterThan(1);
+  expect(screen.getByRole("status").textContent).toMatch(BASIS);
+  expect((screen.getByLabelText(/Fable weekly per run/) as HTMLInputElement).value).toBe("3");
 });
 
 test("the stamp does not promise comparisons when the data is incomplete", async () => {
@@ -892,7 +922,7 @@ test("a manual Codex reading overrides automatic updates until cleared", async (
   fireEvent.click(screen.getByRole("button", { name: "Clear imported readings" }));
   expect(await findBalance("83% left")).toBeDefined();
 });
-test("a quiet Claude interval leaves a current Codex balance in the headline", async () => {
+test("a quiet Claude interval still leads with its dated balances", async () => {
   renderPage(
     <ConductorPage
       loadClaude={usable(CLAUDE_NOW - 141000)}
@@ -902,11 +932,13 @@ test("a quiet Claude interval leaves a current Codex balance in the headline", a
   );
   await screen.findByText(/Claude: last observed/);
   await findBalance("83% left");
-  expect(screen.getByRole("heading", { name: "Codex weekly has 83% left." })).toBeDefined();
+  expect(
+    screen.getByRole("heading", { name: /Fable allowance was left at the last reading/ })
+  ).toBeDefined();
   expect(screen.queryByText("Some limits are unknown.")).toBeNull();
 });
 
-test("an old Codex observation remains visible and cannot support a plan", async () => {
+test("an old Codex observation remains visible and supports a dated plan", async () => {
   renderPage(
     <ConductorPage
       loadClaude={null}
@@ -916,9 +948,10 @@ test("an old Codex observation remains visible and cannot support a plan", async
   );
   await screen.findByText(/Codex: last observed/);
   expect(screen.queryByText("Overdue")).toBeNull();
-  expect(screen.getByText(/83% last seen/)).toBeDefined();
-  expect(screen.queryByLabelText("Codex weekly per run")).toBeNull();
-  expect(screen.queryByText(/need a refresh|fresh reading/i)).toBeNull();
+  expect(screen.queryByText(/No newer reading/)).toBeNull();
+  expect(screen.getByText(/83% last seen$/, { selector: "div.text-right" })).toBeDefined();
+  expect(screen.getByLabelText("Codex weekly per run")).toBeDefined();
+  expect(screen.getByRole("status").textContent).toMatch(BASIS);
 });
 
 test("a Codex outage clears the observation but restores estimates and the count on recovery", async () => {
@@ -976,6 +1009,7 @@ test("stopped checks leave dated balances visible without suggesting an automati
   );
   await screen.findByText(stoppedNotice);
   expect(screen.queryByText(/Comparisons resume with the next reading/)).toBeNull();
+  expect(screen.getByText(AGED_COMPARISON)).toBeDefined();
   expect(screen.getAllByText(/60% last seen/).length).toBeGreaterThan(0);
   expect(screen.getByText(/Claude: last observed/).textContent).not.toMatch(
     /checked in the background|comparisons resume/
