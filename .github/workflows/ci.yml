@@ -166,11 +166,6 @@ jobs:
       - name: Skill listing description budget
         run: bun run skills:budget:check
 
-      - name: TEMP plant a changed global (mt#5913)
-        run: |
-          sed -i 's/const __BUILD_COMMIT__: string | undefined;/const __BUILD_COMMIT__: number | undefined;/' src/cockpit/web/vite-env.d.ts
-          grep -n 'const __BUILD_COMMIT__' src/cockpit/web/vite-env.d.ts
-
       # mt#5913: every type check here runs in FULL, with no saved `--incremental`
       # state. `tsgo` (7.0.0-dev.20260419.1) does not recheck the users of a global
       # when only its declaration changes, so a check that started from an earlier
