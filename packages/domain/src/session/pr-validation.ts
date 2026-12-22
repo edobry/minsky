@@ -92,37 +92,20 @@ export function isDuplicateContent(content1: string, content2: string): boolean 
   return norm1.includes(norm2) || norm2.includes(norm1);
 }
 
-/**
- * Marks the lines that belong to a fenced or indented Markdown code block. An
- * unclosed fence runs to the end of the text.
- */
-function findCodeLines(lines: string[]): boolean[] {
-  let openFence: string | undefined;
-
-  return lines.map((line) => {
-    const [, marker, rest = ""] = /^\s*(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
-
-    if (openFence) {
-      // Only a bare fence of the same character, at least as long, closes.
-      if (marker?.startsWith(openFence) && !rest.trim()) openFence = undefined;
-      return true;
-    }
-
-    // A backtick fence cannot carry a backtick in its info string.
-    if (marker && !(marker.startsWith("`") && rest.includes("`"))) {
-      openFence = marker;
-      return true;
-    }
-
-    return /^(?: {4}|\t)/.test(line);
-  });
-}
+// Anything that can open a code block. The text is not parsed any further: a
+// repeated title left in place is harmless, and a deleted line is lost.
+const CODE_BLOCK_MARKER = /```|~~~|<pre/i;
+// Four spaces or a tab make an indented code block.
+const INDENTED_LINE = /^(?: {4}|\t)/;
 
 /**
  * Removes the lines that are a copy of the title, and reports which ones.
  *
  * This deletes the author's text, so it matches on equality only. The substring
- * match in isDuplicateContent is for callers that report a problem (mt#4747).
+ * match in isDuplicateContent is for callers that report a problem. When in
+ * doubt a line is kept: nothing is removed from the first code block marker to
+ * the end, nor from an indented line (mt#4747). With nothing to remove, the body
+ * comes back exactly as it was given.
  */
 function removeTitleCopies(
   title: string,
@@ -133,16 +116,20 @@ function removeTitleCopies(
 
   const normalizedTitle = normalizeTitleText(title);
   const lines = body.split("\n");
-  const isCode = findCodeLines(lines);
+  const markerAt = lines.findIndex((line) => CODE_BLOCK_MARKER.test(line));
+  const searchEnd = markerAt === -1 ? lines.length : markerAt;
 
   const keptLines = lines.filter((line, i) => {
-    if (isCode[i] || !normalizedTitle || normalizeTitleText(line) !== normalizedTitle) return true;
-
-    removed.push({ lineNumber: i + 1, text: line.trim() });
-    return false;
+    const isCopy =
+      i < searchEnd &&
+      !INDENTED_LINE.test(line) &&
+      !!normalizedTitle &&
+      normalizeTitleText(line) === normalizedTitle;
+    if (isCopy) removed.push({ lineNumber: i + 1, text: line.trim() });
+    return !isCopy;
   });
 
-  return { body: keptLines.join("\n").trim(), removed };
+  return { body: removed.length > 0 ? keptLines.join("\n").trim() : body, removed };
 }
 
 /**

@@ -278,10 +278,22 @@ This PR implements the complete minsky backend with database storage functionali
       expect(sanitizePrBody(TITLE, body)).toBe(body);
     });
 
-    test("removes a copy of the title that follows a closed code block", () => {
-      const body = `\`\`\`\ncode\n\`\`\`\n# ${TITLE}\nText`;
+    test.each([
+      ["a marker indented by four spaces", `\`\`\`\n    \`\`\`\n${TITLE}\n\`\`\``],
+      ["a closed code block", `\`\`\`\ncode\n\`\`\`\n# ${TITLE}\nText`],
+      ["a pre element", `<PRE>\n${TITLE}\n</PRE>`],
+    ])("keeps a copy of the title that follows %s", (_name, body) => {
+      expect(sanitizePrBody(TITLE, body)).toBe(body);
+    });
 
-      expect(sanitizePrBody(TITLE, body)).toBe("```\ncode\n```\nText");
+    test("removes a copy of the title that precedes a code block", () => {
+      const body = `# ${TITLE}\n\`\`\`\ncode\n\`\`\``;
+
+      expect(sanitizePrBody(TITLE, body)).toBe("```\ncode\n```");
+    });
+
+    test("returns the body as given when it removes nothing", () => {
+      expect(sanitizePrBody(TITLE, "\nText\n")).toBe("\nText\n");
     });
 
     test.each([
