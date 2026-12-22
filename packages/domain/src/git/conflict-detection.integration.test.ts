@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect } from "bun:test";
+import { createMockLogger } from "../../../../src/utils/test-utils/mock-logger";
 import {
   ConflictDetectionService,
   ConflictType,
@@ -125,29 +126,35 @@ describe("ConflictDetectionService Integration", () => {
     expect(typeof mockUpdateResult.skipped).toBe("boolean");
   });
 
-  it("should detect conflicts in real git repository", async () => {
-    // Mock git operations instead of requiring real git setup
-    const testRepoPath = "/tmp/test-conflict-detection";
-    const sessionBranch = "test-session";
-    const baseBranch = "main";
+  it("predicts no conflict when the source branch is already merged", async () => {
+    const source = "feature";
+    const target = "main";
+    // An empty source-only commit list is positive evidence of an already merged branch.
+    // A missing repository or failed comparison must not stand in for that evidence.
+    const result = await ConflictDetectionService.predictConflicts("/repo", source, target, {
+      execAsync: async (command) => {
+        if (command.endsWith(`rev-list --left-right --count ${target}...${source}`)) {
+          return { stdout: "2\t0\n", stderr: "" };
+        }
+        if (command.endsWith(`merge-base ${target} ${source}`)) {
+          return { stdout: "abcd1234\n", stderr: "" };
+        }
+        if (command.endsWith(`rev-list ${target}..${source}`)) {
+          return { stdout: "", stderr: "" };
+        }
+        throw new Error(`Unexpected Git command: ${command}`);
+      },
+      gitFetchWithTimeout: async () => {
+        throw new Error("Local conflict prediction must not fetch");
+      },
+      log: createMockLogger(),
+    });
 
-    // Since ConflictDetectionService.predictConflicts is likely not implemented yet,
-    // test that the service can be called and returns the expected structure
-    try {
-      const result = await ConflictDetectionService.predictConflicts(
-        testRepoPath,
-        sessionBranch,
-        baseBranch
-      );
-
-      expect(result).toBeDefined();
-      expect(typeof result.hasConflicts).toBe("boolean");
-    } catch (error) {
-      // If the method isn't implemented yet, test that the service exists
-      // and can be instantiated, which is the minimal requirement
-      const service = new ConflictDetectionService();
-      expect(service).toBeInstanceOf(ConflictDetectionService);
-      expect(typeof ConflictDetectionService.predictConflicts).toBe("function");
-    }
+    expect(result).toMatchObject({
+      hasConflicts: false,
+      conflictType: ConflictType.ALREADY_MERGED,
+      severity: ConflictSeverity.NONE,
+      affectedFiles: [],
+    });
   });
 });
