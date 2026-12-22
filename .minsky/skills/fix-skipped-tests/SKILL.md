@@ -13,7 +13,7 @@ Zero-tolerance enforcement for skipped and placeholder tests. Every test must pa
 
 ## Arguments
 
-Optional: file path or pattern (e.g., `/fix-skipped-tests src/domain/`). If omitted, scans the full test suite.
+Optional: file path or pattern (e.g., `/fix-skipped-tests packages/domain/src/`). If omitted, scans the full test suite.
 
 ## Process
 
@@ -46,7 +46,7 @@ For each skipped test, determine why it was skipped:
 
 ### 4. Verify
 
-- Run the specific test file: `bun test path/to/file.test.ts`
+- Run the specific test file: `bun test --preload ./tests/setup.ts --timeout=15000 <file>`
 - Run the full test suite to check for regressions
 - Confirm zero skipped tests remain
 
