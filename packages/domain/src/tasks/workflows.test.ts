@@ -636,6 +636,13 @@ describe("direct status changes in sequence", () => {
               current = status;
             } else {
               await expect(change, label).rejects.toBeInstanceOf(ValidationError);
+              if (kind === "implementation" && status === active) {
+                if (current === planning) {
+                  await expect(change, label).rejects.toThrow(/READY first.*session_start/);
+                } else if (current === ready) {
+                  await expect(change, label).rejects.toThrow(/Use session_start/);
+                }
+              }
             }
             expect(await taskService.getTaskStatus(taskId), label).toBe(current);
           }
