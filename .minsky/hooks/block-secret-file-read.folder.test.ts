@@ -57,6 +57,36 @@ describe("mt#6054 — any file under ~/.config/minsky is refused", () => {
     "pushd ~/.config/minsky; cat *",
     `bash -c 'cat ${HTTPD}'`,
     "find ~/.config/minsky -type f -exec cat {} +",
+    // Review R1: keywords and braces before the program.
+    `if [ -f ${HTTPD} ]; then cat ${HTTPD}; fi`,
+    `for i in 1; do cat ${HTTPD}; done`,
+    `{ cat ${HTTPD}; }`,
+    `( cat ${HTTPD} )`,
+    `! cat ${HTTPD}`,
+    `while cat ${HTTPD}; do break; done`,
+    `if false; then :; elif cat ${HTTPD}; then :; else cat ${HTTPD}; fi`,
+    `timeout 5 cat ${HTTPD}`,
+    // Searches that walk the current directory without a flag.
+    "cd ~/.config/minsky && rg Header",
+    "cd ~/.config/minsky && ag Header",
+    "cd ~/.config/minsky && ack Header",
+    "cd ~/.config/minsky && git grep --no-index Header",
+    "git -C ~/.config/minsky grep --no-index Header",
+    "cd ~/.config/minsky && grep --recursive Header",
+    // A script carried by a flag leaves every other word a file.
+    `sed -e's/a/b/' ${HTTPD}`,
+    `sed --expression='s/Bearer .*/x/' ${HTTPD}`,
+    `sed --expression=p ${HTTPD}`,
+    `sed -ne p ${HTTPD}`,
+    `sed -f /tmp/script.sed ${HTTPD}`,
+    `awk --file=/tmp/prog.awk ${HTTPD}`,
+    "yq ~/.config/minsky/minsky-app.json",
+    "find ~/.config/minsky -type f -exec /bin/cat {} +",
+    "find ~/.config/minsky -type f -exec base64 {} \\;",
+    "find ~/.config/minsky -type f -exec grep Header {} +",
+    // The folder outlives a subshell that did not change it.
+    "cd ~/.config/minsky; (cd /tmp; ls); cat local-mcp-token",
+    "pushd ~/.config/minsky; pushd /tmp; popd; cat local-mcp-token",
   ])("refuses %s", (command) => {
     expect(denied(command)).toBe(true);
   });
@@ -118,6 +148,16 @@ describe("mt#6054 — what was allowed stays allowed", () => {
     "cd ~/.config/minsky && ls; cd /tmp && cat httpd.conf",
     "cd ~/.config/minsky && ls; cd && cat README.md",
     "cat httpd.conf",
+    "find ~/.config/minsky -type f -exec grep -c Header {} +",
+    "find ~/.config/minsky -type f -exec grep -q Header {} \\;",
+    "find ~/.config/minsky -type f -exec grep -l Header {} +",
+    "cd ~/.config/minsky && ls | rg json",
+    "cd ~/.config/minsky && rg -c Header",
+    "cd ~/.config/minsky && rg --files",
+    "if grep -q Header ~/.config/minsky/claude-bridge/httpd.conf; then echo yes; fi",
+    "(cd ~/.config/minsky && ls); cat README.md",
+    "pushd ~/.config/minsky; ls; popd; cat README.md",
+    "minsky security check-credentials --quiet --file ~/.config/minsky/claude-bridge/httpd.conf",
     // The rest of the state folder holds the workspaces.
     "cat ~/.local/state/minsky/sessions/abc/src/cli.ts",
     "cat ~/.local/state/minsky/logs/cockpit-stderr.log",
@@ -157,6 +197,11 @@ describe("mt#6054 — the refusal and the Read tool", () => {
     "/Users/somebody/.config/minsky/claude-bridge/httpd.conf",
     "/Users/somebody/.config/minsky/config.yaml",
     "/Users/somebody/.local/state/minsky/cockpit-token",
+    "/repo/.env",
+    "/repo/.env.production",
+    "/repo/.mcp.json",
+    "/x/key.pem",
+    "/Users/somebody/.aws/credentials",
   ])("refuses Read of %s", (file_path) => {
     const out = outcome(input("Read", { file_path }));
     expect(out?.deny?.reason).toContain("security check-credentials");
@@ -165,6 +210,8 @@ describe("mt#6054 — the refusal and the Read tool", () => {
   test.each([
     "/repo/services/reviewer/httpd.conf.example",
     "/repo/.env.example",
+    "/Users/somebody/.ssh/id_rsa.pub",
+    "/repo/docs/architecture/hooks/block-secret-file-read.md",
     "/repo/.minsky/config.yaml",
     "/repo/.minsky/hooks/block-secret-file-read.ts",
   ])("allows Read of %s", (file_path) => {

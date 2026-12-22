@@ -3,7 +3,8 @@
 Denies a command that would print a secret into the transcript.
 
 - **Event / matcher:** `PreToolUse` on shell commands (`Bash`, `mcp__minsky__session_exec`) and on
-  the native `Read` tool (protected folder and key files only).
+  the native `Read` tool (protected folder, key files and the explicit list of names, examples and
+  public keys excepted).
 - **Posture:** denies. Fails open on any error.
 - **Override:** `MINSKY_ALLOW_SECRET_FILE_READ=1`, which covers all four checks.
 - **Source:** `.minsky/hooks/block-secret-file-read.ts`. Its header records the incidents.
@@ -47,15 +48,12 @@ into the folder, and:
 
 ```bash
 jq -r 'keys[]' <file.json>                        # key names only
-minsky security check-credentials --quiet < <file>
+minsky security check-credentials --quiet --file <file>   # exit 0 clean, 1 found
 ```
 
 Those last two forms are allowed for every file check 1 covers.
 
-Not covered: a program that opens the file itself and prints it; a command substitution inside an
-emitting command (`echo "$(cat ...)"`); `xargs`; a path held in a variable other than `$HOME` or
-`$XDG_CONFIG_HOME`; a recursive search from a parent of the folder (`grep -r x ~/.config`); and the
-native `Grep` tool.
+Does NOT cover: a program that opens the file itself; `echo "$(cat ...)"`; `xargs`; `sh -c` inside `find -exec`; a path held in a variable (`for f in ...; do cat "$f"`) other than `$HOME` or `$XDG_CONFIG_HOME`; a search from a parent of the folder; wrappers with options of their own (`timeout -s`, `nice`); `case` arms; the native `Grep` tool.
 
 ## Check 2: secret-emitting scripts
 

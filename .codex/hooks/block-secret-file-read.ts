@@ -63,8 +63,8 @@
 // MINSKY_ALLOW_SECRET_FILE_READ=1 (covers both the file-read and
 // script-invocation checks — one guard, one override).
 //
-// Also matches the native `Read` tool, for the protected folder and key files
-// only (mt#6054).
+// Also matches the native `Read` tool, for the protected folder, the key files
+// and the explicit list of names (mt#6054).
 //
 // @see mt#3282 — this guard
 // @see mt#4017 — the script-invocation (command-OUTPUT) extension
@@ -477,37 +477,46 @@ export function filePathCandidates(program: string, tokens: string[]): string[] 
   return [...out.slice(0, patternIdx), ...out.slice(patternIdx + 1)];
 }
 
-/**
- * The program a segment invokes, skipping leading env assignments
- * (`FOO=bar cat x`) and common prefixes (`sudo`, `command`, `time`).
- */
+/** Words that stand before a program without being one: wrappers and shell syntax. */
+const PROGRAM_PREFIXES: ReadonlySet<string> = new Set([
+  "sudo",
+  "command",
+  "time",
+  "nohup",
+  "env",
+  "timeout",
+  "if",
+  "then",
+  "elif",
+  "else",
+  "while",
+  "until",
+  "do",
+  "!",
+  "{",
+  "(",
+]);
+
+/** Where the program stands, past env assignments, wrappers, keywords and braces. */
+function programIndex(tokens: string[]): number {
+  return tokens.findIndex((t, i) => {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || PROGRAM_PREFIXES.has(t)) return false;
+    return !(tokens[i - 1] === "timeout" && /^\d+(\.\d+)?[smhd]?$/.test(t));
+  });
+}
+
+/** The program a segment invokes, without a directory prefix: /usr/bin/cat -> cat */
 export function programOf(tokens: string[]): string | null {
-  for (const t of tokens) {
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) continue; // env assignment
-    if (t === "sudo" || t === "command" || t === "time" || t === "nohup") continue;
-    // Strip any directory prefix: /usr/bin/cat -> cat
-    const base = t.slice(t.lastIndexOf("/") + 1);
-    return base;
-  }
-  return null;
+  const raw = rawProgramToken(tokens);
+  return raw === null ? null : raw.slice(raw.lastIndexOf("/") + 1);
 }
 
 /**
- * The RAW first program token — the same skip logic as {@link programOf}
- * (env assignments, `sudo`/`command`/`time`/`nohup`), but WITHOUT stripping
- * a directory prefix. `programOf` reduces `scripts/drizzle-config-loader.ts`
- * to the basename `drizzle-config-loader.ts` for identifying which READER
- * program ran; a direct shebang invocation of a secret-emitting script needs
- * the full path, since `SECRET_EMITTING_SCRIPT_PATTERNS` matches on the
- * `scripts/` directory prefix.
+ * The first program token with any directory prefix kept: a direct shebang run
+ * of a secret-emitting script is matched on its `scripts/` path.
  */
 function rawProgramToken(tokens: string[]): string | null {
-  for (const t of tokens) {
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) continue; // env assignment
-    if (t === "sudo" || t === "command" || t === "time" || t === "nohup") continue;
-    return t;
-  }
-  return null;
+  return tokens[programIndex(tokens)]?.replace(/^[({]+/, "") ?? null;
 }
 
 /**
@@ -555,6 +564,15 @@ const FOLDER_ONLY_READERS: ReadonlySet<string> = new Set([
 /** Readers whose first positional argument is a program text, not a file. */
 const SCRIPT_FIRST_READERS: ReadonlySet<string> = new Set(["sed", "awk", "gawk", "jq", "yq"]);
 
+/** Flags that carry the program text, so that no positional argument is it. */
+const SCRIPT_FLAGS: Readonly<Record<string, RegExp>> = {
+  sed: /^(-[nrEsuz]*[ef]|--(expression|file)(=|$))/,
+  awk: /^(-[fe]|--(file|source)(=|$))/,
+  gawk: /^(-[fe]|--(file|source)(=|$))/,
+  jq: /^(-f|--from-file)/,
+  yq: /^--from-file/,
+};
+
 /** Flags whose NEXT token is a value, per reader. */
 const READER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   awk: new Set(["-v", "-F"]),
@@ -562,7 +580,7 @@ const READER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   cut: new Set(["-d", "-f", "-c", "-b"]),
   head: new Set(["-n", "-c"]),
   tail: new Set(["-n", "-c"]),
-  sed: new Set(["-e", "--expression"]),
+  sed: new Set(["--expression", "--file"]),
   sort: new Set(["-k", "-t", "-o", "-S", "-T"]),
   uniq: new Set(["-f", "-s", "-w"]),
 };
@@ -686,16 +704,20 @@ function separateRedirects(tokens: string[]): { args: string[]; inputs: string[]
 function fileOperands(program: string, tokens: string[]): string[] {
   if (program === "tr") return []; // reads stdin only
   const valueFlags = READER_VALUE_FLAGS[program];
-  let scriptPending =
-    SCRIPT_FIRST_READERS.has(program) &&
-    !tokens.some((t) => t === "-e" || t === "-f" || t === "--expression" || t === "--file");
-  const out: string[] = [];
+  const scriptFlag = SCRIPT_FLAGS[program];
   const args = filePathCandidates(program, tokens);
+  let scriptPending =
+    SCRIPT_FIRST_READERS.has(program) && !args.some((t) => scriptFlag?.test(t) === true);
+  // `yq FILE` prints the whole document: a lone argument is a file.
+  if (program === "yq" && args.filter((t) => !t.startsWith("-")).length === 1) {
+    scriptPending = false;
+  }
+  const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const t = args[i] ?? "";
-    if (valueFlags?.has(t)) i++;
+    if (valueFlags?.has(t) || (program === "sed" && /^-[nrEsuz]*[ef]$/.test(t))) i++;
     else if (t.startsWith("-")) {
-      if (t.includes("=")) out.push(t.slice(t.indexOf("=") + 1));
+      if (t.includes("=") && scriptFlag?.test(t) !== true) out.push(t.slice(t.indexOf("=") + 1));
     } else if (scriptPending) scriptPending = false;
     else if (!/^\d+$/.test(t)) out.push(t);
   }
@@ -728,27 +750,73 @@ function changedDirectory(tokens: string[], from: string): string {
   return resolveFrom(from, target.replace(/\)+$/, ""));
 }
 
-/** Does this `find` hand what it finds to a reader? */
+/** Searchers that walk the current directory when given no path, without a flag. */
+const IMPLICITLY_RECURSIVE: ReadonlySet<string> = new Set(["rg", "ag", "ack"]);
+
+/** Would this command, run on a file, print it? */
+function printsContent(program: string, tokens: string[]): boolean {
+  return FOLDER_ONLY_READERS.has(program) || isEmittingInvocation(program, tokens);
+}
+
+/** Does this `find` hand what it finds to a command that prints it? */
 function findExecutesReader(tokens: string[]): boolean {
-  return tokens.some(
-    (t, i) => /^-(exec|execdir)$/.test(t) && EMITTING_READERS.includes(tokens[i + 1] ?? "")
-  );
+  return tokens.some((t, i) => {
+    if (!/^-(exec|execdir|ok|okdir)$/.test(t)) return false;
+    const rest = tokens.slice(i + 1);
+    const end = rest.findIndex((r) => r === "+" || r === ";" || r === "\\");
+    const run = end === -1 ? rest : rest.slice(0, end);
+    const program = programOf(run);
+    return program !== null && printsContent(program, run.slice(programIndex(run)));
+  });
+}
+
+/** `git [-C dir] grep …` searches like a recursive grep; `null` for any other git call. */
+function asGitGrep(tokens: string[]): { tokens: string[]; directory: string } | null {
+  let directory = "";
+  let i = 1;
+  while (tokens[i]?.startsWith("-")) {
+    if (tokens[i] === "-C") directory = tokens[i + 1] ?? "";
+    i += tokens[i] === "-C" || tokens[i] === "-c" ? 2 : 1;
+  }
+  return tokens[i] === "grep" ? { tokens: ["grep", ...tokens.slice(i + 1)], directory } : null;
+}
+
+/** Unquoted `(` and `)` in a stage: the subshells it opens and closes. */
+function subshellParens(stage: string): { opens: number; closes: number } {
+  const bare = stage.replace(/'[^']*'|"[^"]*"|\\./g, "");
+  return { opens: bare.split("(").length - 1, closes: bare.split(")").length - 1 };
 }
 
 /** Reads that would print a file from the protected folder or a key file. */
 function findProtectedReads(command: string, startDirectory: string): SecretReadHit[] {
   const hits: SecretReadHit[] = [];
   let directory = startDirectory;
+  const subshells: string[] = [];
+  const pushed: string[] = [];
+  let closing = 0;
 
   for (const stages of splitPipelines(command)) {
-    for (const stage of stages) {
+    for (const [index, stage] of stages.entries()) {
+      for (; closing > 0; closing--) directory = subshells.pop() ?? directory;
+      const parens = subshellParens(stage);
+      for (let i = 0; i < parens.opens; i++) subshells.push(directory);
+      closing = parens.closes;
+
       const { args, inputs } = separateRedirects(tokenize(spaceRedirects(stage)));
-      const first = rawProgramToken(args);
-      const tokens = first === null ? [] : args.slice(args.indexOf(first));
-      const program = (programOf(tokens) ?? "").replace(/^[({]+/, "");
+      const start = programIndex(args);
+      let tokens = start === -1 ? [] : args.slice(start);
+      let program = programOf(tokens) ?? "";
+      let from = directory;
 
       if (program === "cd" || program === "pushd") {
-        if (stages.length === 1) directory = changedDirectory(tokens, directory);
+        if (stages.length === 1) {
+          if (program === "pushd") pushed.push(directory);
+          directory = changedDirectory(tokens, directory);
+        }
+        continue;
+      }
+      if (program === "popd") {
+        directory = pushed.pop() ?? "";
         continue;
       }
       if (SHELL_DASH_C_PROGRAMS.has(program)) {
@@ -756,14 +824,24 @@ function findProtectedReads(command: string, startDirectory: string): SecretRead
         const payload = flag === -1 ? undefined : tokens[flag + 1];
         if (payload) hits.push(...findProtectedReads(payload, directory));
       }
+      const gitGrep = program === "git" ? asGitGrep(tokens) : null;
+      if (gitGrep) {
+        ({ tokens } = gitGrep);
+        program = "grep";
+        if (gitGrep.directory) from = resolveFrom(directory, gitGrep.directory);
+      }
       if (SAFE_INSPECTORS.includes(program) || isSafeProtectedRead(program, tokens)) continue;
 
       const candidates: string[] = [];
-      if (FOLDER_ONLY_READERS.has(program) || isEmittingInvocation(program, tokens)) {
+      if (printsContent(program, tokens) && !tokens.includes("--files")) {
         const operands = fileOperands(program, tokens);
         candidates.push(...operands);
-        // `grep -r pattern` with no path searches the current directory.
-        const recursive = tokens.some((t) => /^-[a-zA-Z]*[rR]/.test(t));
+        // With no path, a recursive search reads the current directory. A
+        // searcher later in a pipeline reads stdin instead.
+        const recursive =
+          gitGrep !== null ||
+          (IMPLICITLY_RECURSIVE.has(program) && index === 0) ||
+          tokens.some((t) => /^(-[a-zA-Z]*[rR]|--(dereference-)?recursive$)/.test(t));
         if (CONDITIONAL_READERS.has(program) && recursive && operands.length === 0) {
           candidates.push(".");
         }
@@ -778,7 +856,7 @@ function findProtectedReads(command: string, startDirectory: string): SecretRead
 
       const path = candidates
         .map((c) => c.replace(/\)+$/, ""))
-        .find((c) => isProtectedKeyPath(resolveFrom(directory, c)));
+        .find((c) => isProtectedKeyPath(resolveFrom(from, c)));
       if (path !== undefined) {
         hits.push({ segment: stage, reader: program, path, kind: "file-read" });
       }
@@ -1450,6 +1528,17 @@ export function findInToolInput(
 }
 
 /**
+ * The folder, the key files and the explicit list of names. The name-resemblance
+ * pattern is left out (it would refuse documents about secrets), and so are
+ * examples, templates and public keys.
+ */
+function isRefusedForRead(path: string): boolean {
+  if (isProtectedKeyPath(path)) return true;
+  if (/\.(example|sample|template|pub)$/i.test(path)) return false;
+  return EXPLICIT_SECRET_PATH_PATTERNS.some((re) => re.test(path));
+}
+
+/**
  * The hits for one tool call. The native `Read` tool names a file and runs no
  * command (mt#6054); every other matched tool carries command text.
  */
@@ -1457,7 +1546,7 @@ export function findForCall(input: ToolHookInput): SecretReadHit[] {
   const toolInput = input.tool_input ?? {};
   if (input.tool_name === "Read") {
     const path = toolInput.file_path;
-    return typeof path === "string" && isProtectedKeyPath(path)
+    return typeof path === "string" && isRefusedForRead(path)
       ? [{ segment: path, reader: "Read", path, kind: "file-read" }]
       : [];
   }
@@ -1504,7 +1593,7 @@ export function buildDenialReason(hits: SecretReadHit[]): string {
       "  grep -q connectionString <file>     # exit status only",
       "  test -f <file> && echo present",
       "  jq -r 'keys[]' <file.json>          # key names only",
-      "  minsky security check-credentials --quiet < <file>",
+      "  minsky security check-credentials --quiet --file <file>   # exit 0 clean, 1 found",
       "Every file under ~/.config/minsky/ is refused, whatever its name.",
       ""
     );
