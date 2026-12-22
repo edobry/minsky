@@ -1,0 +1,177 @@
+/**
+ * Which projects a commit type-checks, and how they run (mt#5876).
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- the step-level tests need a real git index: `runTypeCheck` reads the staged set with git, which does not go through the injected exec seam. A per-run mkdtemp keeps the rule's fixed-path race from applying. */
+import { describe, test, expect } from "bun:test";
+import { execFileSync } from "child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { dirname, join } from "path";
+import { PreCommitHook } from "./pre-commit";
+import {
+  isTypecheckInput,
+  runTypecheckTargets,
+  selectTypecheckTargets,
+  TYPECHECK_CONCURRENCY,
+  type TypecheckTarget,
+} from "./pre-commit-typecheck";
+
+type Exec = NonNullable<ConstructorParameters<typeof PreCommitHook>[1]>;
+
+const WEB = "src/cockpit/web/tsconfig.json";
+
+/** A tree that declares one project of each kind the repo has. */
+const TREE: Record<string, string> = {
+  "package.json": JSON.stringify({
+    workspaces: ["packages/*", "services/*"],
+    scripts: {
+      "typecheck:scripts": "tsgo --noEmit -p tsconfig.scripts.json",
+      "typecheck:packages":
+        "tsgo --noEmit -p packages/domain/tsconfig.json && tsgo --noEmit -p packages/shared/tsconfig.json",
+      "typecheck:minikube": "tsgo --noEmit -p deploy/minikube/tsconfig.json",
+      "typecheck:infra": "tsgo --noEmit -p infra/tsconfig.json",
+      "typecheck:cockpit-web": `tsgo --noEmit -p ${WEB}`,
+    },
+  }),
+  "tsconfig.scripts.json": "{}",
+  "packages/domain/tsconfig.json": "{}",
+  "packages/shared/tsconfig.json": "{}",
+  "deploy/minikube/tsconfig.json": "{}",
+  "infra/tsconfig.json": "{}",
+  [WEB]: "{}",
+  "services/reviewer/tsconfig.json": "{}",
+  "services/reviewer/package.json": JSON.stringify({ scripts: { typecheck: "tsc --noEmit" } }),
+};
+
+const ALWAYS = ["root", "cockpit-web"];
+const ADDED = [
+  "tsconfig.scripts.json",
+  "packages/domain/tsconfig.json",
+  "packages/shared/tsconfig.json",
+];
+
+async function withRepo<T>(staged: string[], run: (root: string) => Promise<T>): Promise<T> {
+  const root = mkdtempSync(join(tmpdir(), "mt5876-"));
+  try {
+    for (const [path, content] of Object.entries(TREE)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), content);
+    }
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root });
+    git("init", "--quiet");
+    for (const path of staged) {
+      writeFileSync(join(root, path), "x\n");
+      git("add", path);
+    }
+    return await run(root);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/** Run the real step against a staged set, recording the checker commands it spawns. */
+async function commandsFor(staged: string[]): Promise<string[]> {
+  return withRepo(staged, async (root) => {
+    const commands: string[] = [];
+    const exec = (async (command: string) => {
+      commands.push(command);
+      return { stdout: "", stderr: "" };
+    }) as unknown as Exec;
+    const hook = new PreCommitHook(root, exec, () => ({
+      kind: "resolved",
+      binaryPath: "tsgo",
+      installRoot: root,
+    })) as unknown as { runTypeCheck: () => Promise<{ success: boolean }> };
+
+    expect((await hook.runTypeCheck()).success).toBe(true);
+    return commands;
+  });
+}
+
+const project = (command: string) => command.split(" -p ")[1]?.replace(/'/g, "") ?? "root";
+
+describe("runTypeCheck: which commits run which projects (mt#5876)", () => {
+  test("a Markdown-only commit runs none of the added projects", async () => {
+    const commands = await commandsFor(["notes.md"]);
+
+    expect(commands.map(project)).toEqual(["root", WEB]);
+  });
+
+  test("a commit staging TypeScript runs every project outside services, infra, deploy", async () => {
+    const commands = await commandsFor(["notes.md", "code.ts"]);
+
+    expect(commands.map(project).sort()).toEqual(["root", WEB, ...ADDED].sort());
+  });
+});
+
+describe("selectTypecheckTargets", () => {
+  const labels = (targets: TypecheckTarget[]) => targets.map((t) => t.label);
+
+  test("checks everything when the staged files could not be read", async () => {
+    await withRepo([], async (root) => {
+      expect(labels(await selectTypecheckTargets(root, null))).toEqual([...ALWAYS, ...ADDED]);
+    });
+  });
+
+  test("fails on a package.json that does not parse, rather than finding no projects", async () => {
+    await withRepo([], async (root) => {
+      writeFileSync(join(root, "package.json"), "{{{");
+
+      await expect(selectTypecheckTargets(root, ["a.ts"])).rejects.toThrow();
+    });
+  });
+
+  test("code, JSON and the lockfile count as inputs; prose and shell do not", () => {
+    for (const path of ["a.ts", "a.tsx", "a.d.ts", "a.mjs", "data/a.json", "bun.lock"]) {
+      expect([path, isTypecheckInput(path)]).toEqual([path, true]);
+    }
+    for (const path of ["README.md", "a.sh", "a.yml", "rules/a.mdc", "a.ts.snap", "xbun.lock"]) {
+      expect([path, isTypecheckInput(path)]).toEqual([path, false]);
+    }
+  });
+});
+
+describe("runTypecheckTargets", () => {
+  const targets = ["a", "b", "c", "d", "e"].map((label) => ({ label, tsconfig: `${label}.json` }));
+
+  test("runs at most TYPECHECK_CONCURRENCY at once, and more than one", async () => {
+    let running = 0;
+    let peak = 0;
+    const exec = (async () => {
+      peak = Math.max(peak, ++running);
+      await Promise.resolve();
+      running--;
+      return { stdout: "", stderr: "" };
+    }) as unknown as Exec;
+
+    expect(await runTypecheckTargets(targets, "tsgo", "/repo", exec)).toEqual([]);
+    expect(peak).toBe(TYPECHECK_CONCURRENCY);
+  });
+
+  test("reports every failing project in order, telling a killed checker from errors", async () => {
+    const ran: string[] = [];
+    const exec = (async (command: string) => {
+      const name = project(command);
+      ran.push(name);
+      if (name === "b.json") {
+        throw Object.assign(new Error("Command failed"), {
+          killed: false,
+          stdout: "scripts/x.ts(1,7): error TS2322: nope",
+        });
+      }
+      if (name === "d.json") {
+        throw Object.assign(new Error("Command failed"), { killed: false, signal: "SIGKILL" });
+      }
+      return { stdout: "", stderr: "" };
+    }) as unknown as Exec;
+
+    const failures = await runTypecheckTargets(targets, "tsgo", "/repo", exec);
+
+    expect(ran.sort()).toEqual(targets.map((t) => t.tsconfig));
+    expect(failures.map((f) => f.label)).toEqual([
+      expect.stringContaining("(b) failed"),
+      expect.stringContaining("(d) was killed by SIGKILL"),
+    ]);
+    expect(failures[0]?.output).toContain("scripts/x.ts(1,7): error TS2322");
+  });
+});

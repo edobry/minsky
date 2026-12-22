@@ -95,8 +95,8 @@ import {
   describeSubprocessFailure,
   ESLINT_TIMEOUT_MS,
   FORMATTER_TIMEOUT_MS,
-  TYPECHECK_TIMEOUT_MS,
 } from "./pre-commit-subprocess-failure";
+import { runTypecheckTargets, selectTypecheckTargets } from "./pre-commit-typecheck";
 
 /**
  * Env var that, when truthy (`1`, `true`, `yes`), skips a size-budget-exceeded
@@ -594,7 +594,7 @@ export class PreCommitHook {
 
       // ── Medium-weight static analysis (~5s each) ──
 
-      // Step 4: TypeScript type checking (~5s)
+      // Step 4: TypeScript type checking (~4s; ~10s when the commit stages code)
       const typeCheckResult = await this.instrumented("type-check", () => this.runTypeCheck());
       if (!typeCheckResult.success) {
         return typeCheckResult;
@@ -1895,16 +1895,11 @@ export class PreCommitHook {
   }
 
   /**
-   * Run TypeScript type checking.
+   * Type-check the commit. Which projects run, and why, is in ./pre-commit-typecheck.ts.
    *
-   * Covers TWO projects: the root tsconfig.json AND src/cockpit/web/tsconfig.json
-   * (mt#2424). The root tsconfig's own `exclude` list excludes src/cockpit/web —
-   * browser-only lib/DOM settings would otherwise leak into the root Bun/Node
-   * program — and `vite build` transpiles it via esbuild WITHOUT type-checking, so
-   * without this second target the cockpit frontend has no static type coverage
-   * at all. See mt#2424 for the two production escapes this closed (an unimported
-   * `UseQueryResult` type and a missing `KIND_ICONS` union key, both of which
-   * shipped past this same pre-commit hook before this project existed).
+   * `src/cockpit/web` is checked on every commit (mt#2424): the root tsconfig excludes it and
+   * `vite build` transpiles it without type-checking, which is how two type errors once shipped
+   * past this hook.
    */
   private async runTypeCheck(): Promise<HookResult> {
     log.cli("🔎 Running TypeScript type check...");
@@ -1919,59 +1914,44 @@ export class PreCommitHook {
       log.cli(`❌ TypeScript type check skipped — ${resolution.message} Commit blocked.`);
       return { success: false, message: resolution.message, exitCode: 1 };
     }
-    const tsgo = resolution.binaryPath;
 
-    const targets: Array<{ label: string; command: string }> = [
-      { label: "root", command: `${tsgo} --noEmit` },
-      {
-        label: "cockpit-web",
-        command: `${tsgo} --noEmit -p src/cockpit/web/tsconfig.json`,
-      },
-    ];
-
-    for (const target of targets) {
-      try {
-        await this.exec(target.command, {
-          cwd: this.projectRoot,
-          timeout: TYPECHECK_TIMEOUT_MS,
-        });
-      } catch (error: unknown) {
-        const err = error as { stdout?: string; stderr?: string; message?: string };
-        // Include BOTH streams — tsgo's real type errors print to stdout, but a runner
-        // crash (missing tsconfig, spawn failure) often puts the actionable diagnostic on
-        // stderr instead; dropping it silently would hide exactly the failure this hook
-        // exists to surface (reviewer finding, PR #2057 R1).
-        const output =
-          [err.stdout, err.stderr].filter((s) => s && s.trim().length > 0).join("\n") ||
-          err.message ||
-          String(error);
-        // mt#3406: "type errors found" is a claim this catch cannot make. It
-        // was reached during mt#3406's own implementation by a tsgo child the
-        // KERNEL killed (SIGKILL, both streams empty) on a loaded host, while
-        // `validate_typecheck` reported 0 errors on the same tree minutes
-        // earlier. describeSubprocessFailure only relabels when the process
-        // demonstrably did not finish; a real type error still reads as one.
-        const label = describeSubprocessFailure(error, {
-          step: `TypeScript type check (${target.label})`,
-          timeoutMs: TYPECHECK_TIMEOUT_MS,
-        });
-        log.cli(`❌ ${label} Commit blocked.`);
-        // PR #2480 R1 (non-blocking): when the child produced no diagnostics,
-        // `output` falls back to `err.message`, which the label already quotes
-        // as its `(underlying: …)` clause — printing it again just repeats the
-        // same sentence under a heading that implies new information.
-        if (!label.includes(output)) {
-          log.cli(output);
-        }
-        return {
-          success: false,
-          message: label,
-          exitCode: 1,
-        };
-      }
+    let stagedFiles: string[] | null = null;
+    try {
+      // No --diff-filter and no rename detection: a deleted or moved file breaks its importers.
+      const names = await this.runGitArgv([
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        "-z",
+      ]);
+      stagedFiles = names.split("\0").filter((name) => name.length > 0);
+    } catch (error) {
+      log.cli(`ℹ️ Could not read the staged files (${String(error)}); checking every project.`);
     }
 
-    log.cli("✅ TypeScript compilation passed — no type errors (root + cockpit-web).");
+    const targets = await selectTypecheckTargets(this.projectRoot, stagedFiles);
+    const failures = await runTypecheckTargets(
+      targets,
+      resolution.binaryPath,
+      this.projectRoot,
+      this.exec
+    );
+
+    for (const { label, output } of failures) {
+      log.cli(`❌ ${label} Commit blocked.`);
+      // PR #2480 R1 (non-blocking): when the child produced no diagnostics, `output` falls
+      // back to `err.message`, which the label already quotes — do not print it twice.
+      if (!label.includes(output)) {
+        log.cli(output);
+      }
+    }
+    if (failures.length > 0) {
+      return { success: false, message: failures.map((f) => f.label).join("\n"), exitCode: 1 };
+    }
+
+    const checked = targets.map((t) => t.label).join(", ");
+    log.cli(`✅ TypeScript compilation passed — no type errors (${checked}).`);
     return { success: true, message: "Type check passed", exitCode: 0 };
   }
 

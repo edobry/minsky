@@ -100,6 +100,10 @@ is placed by cost, following common practice for large suites:
 
 - **Pre-commit** — fast static checks (format, type check, ESLint, secret scan,
   repo-integrity guards) plus the niche ESLint-rule tooling tests. No full suite.
+  The type check always covers the root and Cockpit web projects. A commit that
+  stages code (TypeScript, JavaScript, JSON or `bun.lock`) also covers the other
+  projects that the workspaces and the `typecheck:*` scripts name, except those
+  under `services/`, `infra` and `deploy`, which CI checks.
 - **Pre-push** (`.husky/pre-push` → `scripts/run-tests-gated.ts`) — the local test
   gate, run less often (before code is shared). Runs tests from the list CI runs
   (`scripts/run-tests-main.ts`) and judges the run **fail-closed** by its own report, so
