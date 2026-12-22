@@ -113,24 +113,6 @@ export function buildParentByUuid(lines: Iterable<unknown>): ParentByUuid {
 }
 
 /**
- * Every ancestor of `uuid`, inclusive of `uuid` itself.
- *
- * Cycle-safe: a `visited` set plus a hard depth bound means a corrupted or
- * adversarial `parentUuid` cycle terminates instead of hanging the ingest.
- */
-function ancestorsOf(uuid: string, parentByUuid: ParentByUuid): Set<string> {
-  const chain = new Set<string>();
-  let cursor: string | null | undefined = uuid;
-  let steps = 0;
-  while (typeof cursor === "string" && !chain.has(cursor) && steps < MAX_ANCESTOR_WALK) {
-    chain.add(cursor);
-    cursor = parentByUuid.get(cursor) ?? null;
-    steps++;
-  }
-  return chain;
-}
-
-/**
  * Decide whether the `last-prompt` leaves disagree about which branch is live.
  *
  * A leaf is a TIP when no other leaf is its descendant. Tips are pairwise
@@ -148,24 +130,67 @@ export function detectWriterDivergence(
   leaves: readonly string[],
   parentByUuid: ParentByUuid
 ): WriterDivergenceVerdict {
-  const known: string[] = [];
-  const unresolvedLeaves: string[] = [];
-  for (const leaf of leaves) {
-    if (parentByUuid.has(leaf)) known.push(leaf);
-    else unresolvedLeaves.push(leaf);
+  const branches = new LeafBranches(parentByUuid);
+  for (const leaf of leaves) branches.add(leaf);
+  return branches.verdict();
+}
+
+/**
+ * Sorts leaves into branches as they come (mt#6018). A chat gets a leaf with every prompt, and
+ * nearly always it continues the newest tip. So the way from a leaf up to a tip is short, and a
+ * verdict does not go through the chat again.
+ *
+ * A leaf counts from the verdict on at which its line is known.
+ */
+class LeafBranches {
+  /** Leaves that no other leaf descends from, with their place among all leaves. */
+  private readonly tips = new Map<string, number>();
+  private unplaced: Array<[leaf: string, place: number]> = [];
+  private count = 0;
+
+  constructor(private readonly parentByUuid: ParentByUuid) {}
+
+  add(leaf: string): void {
+    this.unplaced.push([leaf, this.count++]);
   }
 
-  if (known.length < 2) return { divergentTips: [], unresolvedLeaves };
+  verdict(): WriterDivergenceVerdict {
+    const unresolved = this.unplaced.filter(([leaf]) => !this.parentByUuid.has(leaf));
+    for (const [leaf, place] of this.unplaced) {
+      if (this.parentByUuid.has(leaf)) this.place(leaf, place);
+    }
+    this.unplaced = unresolved;
+    const tips = [...this.tips].sort(([, a], [, b]) => a - b).map(([leaf]) => leaf);
+    return {
+      divergentTips: tips.length >= 2 ? tips : [],
+      unresolvedLeaves: unresolved.map(([leaf]) => leaf),
+    };
+  }
 
-  const ancestry = new Map<string, Set<string>>();
-  for (const leaf of known) ancestry.set(leaf, ancestorsOf(leaf, parentByUuid));
+  private place(leaf: string, place: number): void {
+    // Tips lie on different branches, so at most one of them is above the leaf.
+    const above = this.climb(leaf, (uuid) => uuid !== leaf && this.tips.has(uuid));
+    if (above !== null) this.tips.delete(above);
+    else if ([...this.tips.keys()].some((tip) => this.climb(tip, (uuid) => uuid === leaf))) return;
+    this.tips.set(leaf, place);
+  }
 
-  const tips = known.filter(
-    (leaf) =>
-      !known.some((other) => other !== leaf && (ancestry.get(other) as Set<string>).has(leaf))
-  );
-
-  return { divergentTips: tips.length >= 2 ? tips : [], unresolvedLeaves };
+  /**
+   * The first line that matches on the way from `uuid`, itself included, to the root.
+   *
+   * Cycle-safe: a `visited` set plus a hard bound means a corrupted or adversarial
+   * `parentUuid` cycle terminates instead of hanging the ingest.
+   */
+  private climb(uuid: string, matches: (uuid: string) => boolean): string | null {
+    const visited = new Set<string>();
+    let cursor: string | null = uuid;
+    while (cursor !== null && !visited.has(cursor) && visited.size < MAX_ANCESTOR_WALK) {
+      if (matches(cursor)) return cursor;
+      visited.add(cursor);
+      cursor = this.parentByUuid.get(cursor) ?? null;
+    }
+    return null;
+  }
 }
 
 /**
@@ -184,9 +209,9 @@ export function detectWriterDivergence(
  * for storage: the verdict is a whole-file property, not an incremental one.
  */
 export class WriterDivergenceScanner {
-  private readonly leaves: string[] = [];
   private readonly seenLeaves = new Set<string>();
   private readonly parents = new Map<string, string | null>();
+  private readonly branches = new LeafBranches(this.parents);
 
   observe(line: unknown): void {
     if (line === null || typeof line !== "object") return;
@@ -196,7 +221,7 @@ export class WriterDivergenceScanner {
       const leafUuid = row["leafUuid"];
       if (typeof leafUuid === "string" && leafUuid.length > 0 && !this.seenLeaves.has(leafUuid)) {
         this.seenLeaves.add(leafUuid);
-        this.leaves.push(leafUuid);
+        this.branches.add(leafUuid);
       }
       return;
     }
@@ -213,11 +238,11 @@ export class WriterDivergenceScanner {
   }
 
   verdict(): WriterDivergenceVerdict {
-    return detectWriterDivergence(this.leaves, this.parents);
+    return this.branches.verdict();
   }
 
   /** How many distinct `last-prompt` records were seen — for observability. */
   get leafCount(): number {
-    return this.leaves.length;
+    return this.seenLeaves.size;
   }
 }

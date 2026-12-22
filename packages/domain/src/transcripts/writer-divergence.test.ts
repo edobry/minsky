@@ -185,3 +185,50 @@ describe("detectWriterDivergence — hostile input", () => {
     expect(Array.isArray(verdict.divergentTips)).toBe(true);
   });
 });
+
+describe("WriterDivergenceScanner — a verdict after every few lines", () => {
+  /** The definition: a tip is a known leaf that no other known leaf descends from. */
+  const byDefinition = (leaves: string[], parents: Map<string, string | null>) => {
+    const ancestors = (leaf: string) => {
+      const chain = new Set<string>();
+      for (let at = parents.get(leaf); at && !chain.has(at); at = parents.get(at)) chain.add(at);
+      return chain;
+    };
+    const known = leaves.filter((leaf) => parents.has(leaf));
+    const covered = new Set(known.flatMap((leaf) => [...ancestors(leaf)]));
+    const tips = known.filter((leaf) => !covered.has(leaf));
+    return {
+      divergentTips: tips.length >= 2 ? tips : [],
+      unresolvedLeaves: leaves.filter((leaf) => !parents.has(leaf)),
+    };
+  };
+
+  test("is the one that the whole file gives, for random trees", () => {
+    let seed = 6_018;
+    const random = (below: number) => (seed = (seed * 48_271) % 2_147_483_647) % below;
+    let divergent = 0;
+    for (let chat = 0; chat < 300; chat++) {
+      const scanner = new WriterDivergenceScanner();
+      const parents = new Map<string, string | null>();
+      const leaves: string[] = [];
+      for (let i = 0; i < 60; i++) {
+        if (random(4) === 0) {
+          // Mostly the newest line, sometimes an old one, one that comes later, or none.
+          const line = random(5) > 0 ? i - 1 : random(70);
+          const leafUuid = `line-${line}`;
+          if (!leaves.includes(leafUuid)) leaves.push(leafUuid);
+          scanner.observe({ type: "last-prompt", leafUuid });
+        } else {
+          const parentUuid = i === 0 ? null : `line-${random(8) > 0 ? i - 1 : random(i)}`;
+          parents.set(`line-${i}`, parentUuid);
+          scanner.observe({ type: "user", uuid: `line-${i}`, parentUuid });
+        }
+        if (random(3) === 0) expect(scanner.verdict()).toEqual(byDefinition(leaves, parents));
+      }
+      const verdict = scanner.verdict();
+      expect(verdict).toEqual(byDefinition(leaves, parents));
+      if (verdict.divergentTips.length > 0) divergent++;
+    }
+    expect(divergent).toBeGreaterThan(50);
+  });
+});
