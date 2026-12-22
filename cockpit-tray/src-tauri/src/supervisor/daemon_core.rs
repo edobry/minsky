@@ -77,12 +77,20 @@ pub(crate) const RESTART_STORM_THRESHOLD: usize = 3;
 /// the crash-and-exit case. At 5s/poll → 12 polls ≈ 1 min.
 pub(crate) const HTTP_FAILURE_POLL_THRESHOLD: u32 = 12;
 
-/// mt#2786: consecutive failed polls with NO child of ours before the supervisor
-/// TAKES OVER a dead adopted daemon (spawns its own). 2× the alert threshold
-/// (≈ 2 min at 5s/poll): the alert fires first, and an operator mid-manual-restart
-/// has a comfortable window before the tray steps in — plus the port-free check
-/// below, which is the real operator-race guard.
-pub(crate) const ADOPTED_TAKEOVER_POLL_THRESHOLD: u32 = HTTP_FAILURE_POLL_THRESHOLD * 2;
+/// mt#2786: how long an adopted daemon may be gone before the supervisor TAKES
+/// OVER (spawns its own). The wait is for a person who has stopped the daemon and
+/// is starting it again by hand: the tray should not get in between.
+///
+/// It therefore has to outlast one start, up to the moment the new process holds
+/// the port, after which the port-free check keeps the tray out. Measured from
+/// `tray.log` and the services' own start lines, 2026-12-20 to 2026-12-22, on a
+/// busy Mac: 193 starts of the reviewer and ops daemons, median under 2s, slowest
+/// 33.7s (mt#5939). A person who is slower than this loses nothing: whichever
+/// process comes second finds the port taken and leaves.
+///
+/// Time, not polls. This was 24 polls, meant as two minutes, and on 2026-12-22 a
+/// poll round took 14.6s, so it was six.
+pub(crate) const ADOPTED_TAKEOVER_AFTER: Duration = Duration::from_secs(45);
 
 /// Minimum gap between repeated toasts for the SAME ACTIVE condition.
 /// Resets when the condition clears so the NEXT episode re-alerts immediately.
@@ -211,17 +219,16 @@ pub(crate) fn throttle_ok(last_spawn: Option<Instant>, now: Instant, min: Durati
 /// operator restarting it manually") — which left the cockpit down
 /// indefinitely once an adopted daemon died (observed 2026-07-13: 9+ min dead
 /// port, manual restart required). Takeover requires ALL of:
-/// - the outage is sustained past ADOPTED_TAKEOVER_POLL_THRESHOLD (the 1-min
-///   alert has already fired by then), AND
+/// - the outage has lasted [`ADOPTED_TAKEOVER_AFTER`], AND
 /// - the port is FREE — an operator mid-restart (or any replacement daemon)
 ///   holds the port, so this preserves the original conservatism, AND
 /// - the respawn throttle permits.
 pub(crate) fn should_takeover_adopted(
-    consecutive_http_failed: u32,
+    outage: Duration,
     port_held: bool,
     throttle_ok: bool,
 ) -> bool {
-    consecutive_http_failed > ADOPTED_TAKEOVER_POLL_THRESHOLD && !port_held && throttle_ok
+    outage >= ADOPTED_TAKEOVER_AFTER && !port_held && throttle_ok
 }
 
 // ---------------------------------------------------------------------------
@@ -255,6 +262,7 @@ pub(crate) fn should_takeover_adopted(
 /// was taken from.
 pub(crate) struct NoChildCounters {
     pub(crate) consecutive_http_failed: u32,
+    pub(crate) http_failing_since: Option<Instant>,
     pub(crate) last_http_alert: Option<Instant>,
     pub(crate) last_spawn: Option<Instant>,
     pub(crate) restart_timestamps: Vec<Instant>,
@@ -321,6 +329,10 @@ pub(crate) fn handle_health_down_no_child(
     mut port_in_use: impl FnMut() -> bool,
     mut effect: impl FnMut(NoChildEffect),
 ) {
+    let outage = counters
+        .http_failing_since
+        .map_or(Duration::ZERO, |since| poll_now.duration_since(since));
+    let outage_secs = outage.as_secs();
     // Don't IMMEDIATELY spawn over an adopted daemon — but see the mt#2786
     // takeover below. Apply the same sustained-HTTP-failure alert here: an
     // expected adopted daemon that stops responding is an alert-worthy
@@ -331,9 +343,8 @@ pub(crate) fn handle_health_down_no_child(
             .map(|t| poll_now.duration_since(t) >= ALERT_COOLDOWN)
             .unwrap_or(true);
         if cooldown_elapsed {
-            let sustained_secs = counters.consecutive_http_failed as u64 * POLL_INTERVAL.as_secs();
             let reason = format!(
-                "{} health endpoint has been unreachable for {sustained_secs}s — \
+                "{} health endpoint has been unreachable for {outage_secs}s — \
                  daemon may be down. Check logs: {}",
                 labels.display_name, labels.stderr_log_hint,
             );
@@ -346,14 +357,15 @@ pub(crate) fn handle_health_down_no_child(
         }
     }
 
-    // mt#2786: takeover-respawn. Once the outage is sustained (2× the alert
-    // threshold) and nobody holds the port (an operator's replacement
-    // daemon would), convert from adopted to spawned supervision instead of
-    // staying "stopped" forever. Counts toward restart-storm accounting so
-    // a flapping takeover still alerts.
+    // mt#2786: takeover-respawn. Once the outage is sustained and nobody holds
+    // the port (an operator's replacement daemon would), convert from adopted to
+    // spawned supervision instead of staying "stopped" forever. This normally
+    // comes before the alert above, which is then left for an outage the tray
+    // cannot end itself. Counts toward restart-storm accounting so a flapping
+    // takeover still alerts.
     let port_held = port_in_use();
     if should_takeover_adopted(
-        counters.consecutive_http_failed,
+        outage,
         port_held,
         throttle_ok(counters.last_spawn, now, RESPAWN_THROTTLE),
     ) {
@@ -372,9 +384,8 @@ pub(crate) fn handle_health_down_no_child(
             // cycle.
             effect(NoChildEffect::ClearUptime);
         } else {
-            let sustained_secs = counters.consecutive_http_failed as u64 * POLL_INTERVAL.as_secs();
             tray_info!(
-                "[watchdog] adopted daemon gone for {sustained_secs}s and port {port} is free — taking over supervision (mt#2786)"
+                "[watchdog] adopted daemon gone for {outage_secs}s and port {port} is free — taking over supervision (mt#2786)"
             );
             counters.consecutive_http_failed = 0;
             counters.last_http_alert = None;
@@ -688,6 +699,42 @@ pub(crate) fn port_holder(port: u16, path: &str) -> Option<(u32, String)> {
     parse_lsof_holder(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// The process that answers a request to `localhost:<port>`, if one can be named.
+///
+/// Unlike [`pid_on_port`] this also finds a daemon that listens on every
+/// interface, as the reviewer does: `lsof` prints that listener as `*:3000`, and
+/// an address filter for `localhost` does not match it.
+pub(super) fn serving_pid(port: u16, path: &str) -> Option<u32> {
+    let out = Command::new(lsof_bin(path))
+        .args(["-nP", "-a", &format!("-iTCP:{port}"), "-sTCP:LISTEN"])
+        .args(["-F", "pn"])
+        .env("PATH", path)
+        .output()
+        .ok()?;
+    parse_serving_pid(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Pick the listener a loopback connection reaches from `lsof -F pn` output (the
+/// format [`parse_lsof_holder`] describes): one bound to loopback before one
+/// bound to every interface, and never one on another address alone.
+fn parse_serving_pid(output: &str) -> Option<u32> {
+    let mut pid = None;
+    let mut every_interface = None;
+    for line in output.lines() {
+        if let Some(rest) = line.strip_prefix('p') {
+            pid = rest.trim().parse::<u32>().ok();
+        } else if let Some(address) = line.strip_prefix('n') {
+            if address.starts_with("127.0.0.1:") || address.starts_with("[::1]:") {
+                return pid;
+            }
+            if address.starts_with("*:") {
+                every_interface = every_interface.or(pid);
+            }
+        }
+    }
+    every_interface
+}
+
 /// Whether `port` is unavailable to the daemon — the AVAILABILITY half of port
 /// detection, which is a different question from "who holds it?" above.
 ///
@@ -706,7 +753,12 @@ pub(crate) fn port_holder(port: u16, path: &str) -> Option<(u32, String)> {
 /// ADR-014 already accepts and resolves by making the daemon's own startup bind
 /// authoritative — the loser gets `EADDRINUSE` and falls back to adopt.
 pub(crate) fn port_in_use(port: u16) -> bool {
-    match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+    address_in_use(Ipv4Addr::LOCALHOST, port)
+}
+
+/// [`port_in_use`] for a daemon that binds `address`.
+pub(super) fn address_in_use(address: Ipv4Addr, port: u16) -> bool {
+    match TcpListener::bind((address, port)) {
         Ok(_) => false,
         Err(e) if bind_error_means_in_use(&e) => true,
         Err(e) => {
@@ -717,7 +769,7 @@ pub(crate) fn port_in_use(port: u16) -> bool {
             // the daemon's own bind decide -- and say so, since a probe
             // failing for an unexpected reason is worth seeing.
             tray_warn!(
-                "bind probe on 127.0.0.1:{port} failed unexpectedly ({e}); \
+                "bind probe on {address}:{port} failed unexpectedly ({e}); \
                  treating the port as available and letting the daemon's own bind decide"
             );
             false
@@ -1196,6 +1248,10 @@ pub(crate) struct SupervisedDaemon {
     /// case). Reset to 0 on the first successful health poll; also reset in the
     /// crash-exit arm (that path's alerting is owned by `restart_timestamps`).
     pub(crate) consecutive_http_failed: u32,
+    /// When the current run of failed polls began, set by [`Self::note_failed_poll`]
+    /// on the first one. Meaningful only while `consecutive_http_failed` is not
+    /// zero, so the places that reset the count need not touch it.
+    pub(crate) http_failing_since: Option<Instant>,
     /// Last time a sustained-HTTP-failure alert was fired; reset when health
     /// returns (condition cleared → next episode re-alerts immediately).
     pub(crate) last_http_alert: Option<Instant>,
@@ -1268,6 +1324,7 @@ impl SupervisedDaemon {
             last_restart_alert: None,
             last_process_started_at_ms: None,
             consecutive_http_failed: 0,
+            http_failing_since: None,
             last_http_alert: None,
             consecutive_not_ready: 0,
             last_not_ready_alert: None,
@@ -1275,6 +1332,14 @@ impl SupervisedDaemon {
             killed_for_ceiling: false,
             last_ceiling_alert: None,
         }
+    }
+
+    /// Count one more poll this daemon did not serve.
+    pub(crate) fn note_failed_poll(&mut self, now: Instant) {
+        if self.consecutive_http_failed == 0 {
+            self.http_failing_since = Some(now);
+        }
+        self.consecutive_http_failed += 1;
     }
 }
 
@@ -1289,6 +1354,7 @@ impl NoChildCounters {
     pub(crate) fn take_from(daemon: &mut SupervisedDaemon) -> Self {
         Self {
             consecutive_http_failed: daemon.consecutive_http_failed,
+            http_failing_since: daemon.http_failing_since,
             last_http_alert: daemon.last_http_alert,
             last_spawn: daemon.last_spawn,
             restart_timestamps: std::mem::take(&mut daemon.restart_timestamps),
@@ -1561,23 +1627,13 @@ mod tests {
     // mt#2786 — takeover-respawn decision for a dead adopted daemon.
     #[test]
     fn takeover_fires_when_sustained_port_free_and_throttle_ok() {
-        assert!(should_takeover_adopted(
-            ADOPTED_TAKEOVER_POLL_THRESHOLD + 1,
-            false,
-            true
-        ));
+        assert!(should_takeover_adopted(ADOPTED_TAKEOVER_AFTER, false, true));
     }
 
     #[test]
     fn takeover_waits_below_the_sustained_threshold() {
-        // At the alert threshold (half the takeover threshold) we alert but do NOT spawn.
         assert!(!should_takeover_adopted(
-            HTTP_FAILURE_POLL_THRESHOLD + 1,
-            false,
-            true
-        ));
-        assert!(!should_takeover_adopted(
-            ADOPTED_TAKEOVER_POLL_THRESHOLD,
+            ADOPTED_TAKEOVER_AFTER - Duration::from_millis(1),
             false,
             true
         ));
@@ -1588,7 +1644,7 @@ mod tests {
         // An operator's replacement daemon (or anything else) holding the port
         // suppresses takeover no matter how long the outage.
         assert!(!should_takeover_adopted(
-            ADOPTED_TAKEOVER_POLL_THRESHOLD * 10,
+            ADOPTED_TAKEOVER_AFTER * 10,
             true,
             true
         ));
@@ -1597,7 +1653,7 @@ mod tests {
     #[test]
     fn takeover_respects_the_respawn_throttle() {
         assert!(!should_takeover_adopted(
-            ADOPTED_TAKEOVER_POLL_THRESHOLD + 1,
+            ADOPTED_TAKEOVER_AFTER,
             false,
             false
         ));
@@ -1615,9 +1671,10 @@ mod tests {
         clear_uptime_calls: u32,
     }
 
-    fn base_counters(consecutive_http_failed: u32) -> NoChildCounters {
+    fn base_counters(consecutive_http_failed: u32, failing_since: Instant) -> NoChildCounters {
         NoChildCounters {
             consecutive_http_failed,
+            http_failing_since: Some(failing_since),
             last_http_alert: None,
             last_spawn: None,
             restart_timestamps: Vec::new(),
@@ -1659,8 +1716,9 @@ mod tests {
     // seam, resets the watchdog counters, and pushes a restart timestamp.
     #[test]
     fn no_child_sustained_outage_and_free_port_takes_over() {
-        let poll_now = Instant::now();
-        let mut counters = base_counters(ADOPTED_TAKEOVER_POLL_THRESHOLD + 1);
+        let since = Instant::now();
+        let poll_now = since + ADOPTED_TAKEOVER_AFTER;
+        let mut counters = base_counters(10, since);
         // Two port_in_use calls expected: the takeover gate, then the
         // pre-spawn recheck — both report the port free.
         let log = run_no_child_arm(
@@ -1670,7 +1728,10 @@ mod tests {
         );
 
         assert_eq!(log.spawn_calls, 1, "takeover should invoke the spawn seam");
-        assert_eq!(log.notifies.len(), 1, "sustained outage should also alert");
+        assert!(
+            log.notifies.is_empty(),
+            "an outage the tray ends itself needs nobody's attention"
+        );
         assert!(
             log.status_calls.is_empty(),
             "the success path doesn't set status directly (do_spawn does that live)"
@@ -1705,8 +1766,9 @@ mod tests {
     // aborted path must clear the uptime line.
     #[test]
     fn no_child_aborts_takeover_when_port_binds_between_check_and_spawn() {
-        let poll_now = Instant::now();
-        let mut counters = base_counters(ADOPTED_TAKEOVER_POLL_THRESHOLD + 1);
+        let since = Instant::now();
+        let poll_now = since + ADOPTED_TAKEOVER_AFTER;
+        let mut counters = base_counters(HTTP_FAILURE_POLL_THRESHOLD + 1, since);
         // Gate check sees the port free; the pre-spawn recheck sees it
         // bound — an operator's replacement daemon won the race.
         let log = run_no_child_arm(
@@ -1730,17 +1792,18 @@ mod tests {
         // Counters are untouched by an aborted takeover — it retries next poll.
         assert_eq!(
             counters.consecutive_http_failed,
-            ADOPTED_TAKEOVER_POLL_THRESHOLD + 1
+            HTTP_FAILURE_POLL_THRESHOLD + 1
         );
         assert!(counters.restart_timestamps.is_empty());
     }
 
-    // Scenario 3: alert fires at the 1-minute threshold without taking over.
+    // Scenario 3: the alert counts polls and the takeover measures time, so quick
+    // polls can bring the alert first. It must not start anything.
     #[test]
     fn no_child_alerts_at_threshold_without_taking_over() {
-        let poll_now = Instant::now();
-        // Above the alert threshold but below the 2x takeover threshold.
-        let mut counters = base_counters(HTTP_FAILURE_POLL_THRESHOLD + 1);
+        let since = Instant::now();
+        let poll_now = since + ADOPTED_TAKEOVER_AFTER / 2;
+        let mut counters = base_counters(HTTP_FAILURE_POLL_THRESHOLD + 1, since);
         let log = run_no_child_arm(
             &mut counters,
             poll_now,
@@ -1761,8 +1824,9 @@ mod tests {
     // how long the outage has been sustained (mt#2786's core conservatism).
     #[test]
     fn no_child_never_takes_over_while_port_is_held() {
-        let poll_now = Instant::now();
-        let mut counters = base_counters(ADOPTED_TAKEOVER_POLL_THRESHOLD * 10);
+        let since = Instant::now();
+        let poll_now = since + ADOPTED_TAKEOVER_AFTER * 10;
+        let mut counters = base_counters(HTTP_FAILURE_POLL_THRESHOLD * 10, since);
         let log = run_no_child_arm(
             &mut counters,
             poll_now,
@@ -1779,21 +1843,77 @@ mod tests {
         );
     }
 
+    /// Both outputs are from `lsof` on 2026-12-22: the reviewer on every interface,
+    /// and the cockpit on loopback beside a tailnet listener on the same port.
+    #[test]
+    fn the_serving_process_is_the_one_a_loopback_request_reaches() {
+        assert_eq!(parse_serving_pid("p53333\nf10\nn*:3000\n"), Some(53333));
+        let tailnet = "p54725\nf35\nn[fd7a:115c:a1e0::4b01:b922]:3737\nf39\nn100.84.185.34:3737\n";
+        let cockpit = "p31523\nf6\nn127.0.0.1:3737\n";
+        assert_eq!(
+            parse_serving_pid(&format!("{tailnet}{cockpit}")),
+            Some(31523)
+        );
+        assert_eq!(parse_serving_pid(tailnet), None);
+        assert_eq!(parse_serving_pid(""), None);
+        // Loopback is the more specific address, so it gets the request.
+        let both = format!("p1\nf3\nn*:3737\n{cockpit}");
+        assert_eq!(parse_serving_pid(&both), Some(31523));
+    }
+
+    /// Poll a daemon that is gone, one poll per `poll_round`, until the arm
+    /// starts it again. Returns how long that took after the first failed poll.
+    fn outage_until_takeover(poll_round: Duration) -> Duration {
+        let mut daemon = SupervisedDaemon::new(TEST_LABELS, TEST_PORT, "/health", "testd");
+        let first_failure = Instant::now();
+        for poll in 0..100 {
+            let poll_now = first_failure + poll_round * poll;
+            daemon.note_failed_poll(poll_now);
+            let mut counters = NoChildCounters::take_from(&mut daemon);
+            let log = run_no_child_arm(
+                &mut counters,
+                poll_now,
+                std::collections::VecDeque::from([false, false]),
+            );
+            counters.write_back_to(&mut daemon);
+            if log.spawn_calls > 0 {
+                return poll_now.duration_since(first_failure);
+            }
+        }
+        panic!("the daemon was never started again");
+    }
+
+    /// A poll round is 5 seconds on a quiet Mac. On 2026-12-22 it was 14.6: every
+    /// probe and `lsof` was slow, and a limit counted in polls grew from two
+    /// minutes to six.
+    #[test]
+    fn an_adopted_daemon_that_disappears_is_replaced_in_time_however_slow_the_polls() {
+        let rounds = [POLL_INTERVAL, Duration::from_millis(14_600)];
+        let outages = rounds.map(outage_until_takeover);
+        for (round, outage) in rounds.iter().zip(outages) {
+            assert!(
+                outage <= ADOPTED_TAKEOVER_AFTER + *round,
+                "polls every {rounds:?}: started again after {outages:?}"
+            );
+        }
+    }
+
     /// mt#3990: the alert prose is built from the seam, not from anything
     /// cockpit-shaped. Asserted on a daemon that does not exist, so a
     /// regression that re-hardcodes "Cockpit" fails here rather than shipping.
     #[test]
     fn the_sustained_outage_alert_names_the_supervised_daemon() {
-        let mut counters = base_counters(HTTP_FAILURE_POLL_THRESHOLD + 1);
+        let since = Instant::now();
+        let mut counters = base_counters(HTTP_FAILURE_POLL_THRESHOLD + 1, since);
         let log = run_no_child_arm(
             &mut counters,
-            Instant::now(),
+            since + Duration::from_secs(169),
             std::collections::VecDeque::from([true]),
         );
 
         let reason = log.notifies.first().expect("alert should have fired");
         assert!(
-            reason.starts_with("Testd health endpoint has been unreachable"),
+            reason.starts_with("Testd health endpoint has been unreachable for 169s"),
             "alert should name the supervised daemon, got: {reason}"
         );
         assert!(
