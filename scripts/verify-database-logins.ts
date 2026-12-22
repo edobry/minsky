@@ -257,6 +257,12 @@ async function prepare(): Promise<void> {
   const reviewerFolder = migrationsCopy(REVIEWER_TREE, join(home, "reviewer-old"), 1);
   await quietly(() => applyMigrations(reviewer, reviewerFolder));
   await reviewer.$client.end({ timeout: 5 });
+  // The real database has these two tables, and a freshly created one does not.
+  for (const tag of ["0039_agent_transcript_attachments", "0038_principal_corpus_embeddings"]) {
+    const file = `${container}:/${tag}.sql`;
+    command(["docker", "cp", join(ROOT, MINSKY_TREE, `${tag}.sql`), file]);
+    operator(`/${tag}.sql`, { file: true });
+  }
   operator("ALTER TABLE public.tasks ENABLE ROW LEVEL SECURITY");
   operator(`INSERT INTO public.tasks (id, title, status) VALUES ('mt#1', 'generated', 'TODO')`);
 
@@ -356,9 +362,11 @@ async function checkMigrations(): Promise<void> {
   const migrate = ["src/cli.ts", "persistence", "migrate"];
   const applied = () => operator("SELECT count(*) FROM drizzle.__drizzle_migrations");
 
-  await check("persistence migrate without the migration login changes nothing", () => {
+  await check("persistence migrate without the migration login only previews", () => {
     select(cli);
     const before = applied();
+    const preview = program([...migrate, "--dry-run"]);
+    assert(preview.ok && preview.output.includes("1 pending"), preview.output);
     const run = program([...migrate, "--execute"]);
     assert(!run.ok && run.output.includes('no "migrate" login'), run.output);
     assert(applied() === before, "the database changed");
@@ -448,6 +456,18 @@ async function checkMigrations(): Promise<void> {
       expectForbidden(sql, "SELECT 1 FROM public.later_table")
     );
     return `read, add, change and delete for ${users.length} logins, nothing for minsky_ops`;
+  });
+  await check("running logins.sql again narrows that table and keeps it usable", async () => {
+    operator("/logins.sql", { file: true });
+    for (const login of ["minsky_cli", "minsky_mcp", "minsky_cockpit"]) {
+      await using(connect(login), async (sql) => {
+        await sql`INSERT INTO public.later_table (note) VALUES (${login})`;
+        await expectForbidden(sql, "DELETE FROM public.later_table");
+      });
+    }
+    await using(connect("minsky_reviewer"), (sql) =>
+      expectForbidden(sql, "SELECT 1 FROM public.later_table")
+    );
   });
 }
 

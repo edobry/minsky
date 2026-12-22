@@ -1128,7 +1128,7 @@ Behavior:
 - `persistence migrate`, from the command line and through the Minsky server, and
   `bun services/reviewer/scripts/migrate.ts` connect as `minsky_migrate` when their target is the
   selected host, port and database. Every other login is refused when it changes a table. For
-  another target the entry is not used.
+  another target, and for a dry run, the configured login is used.
 - Only the TLS client receives the password. Configuration shows a passwordless URL.
   The CLI does not export the selected
   connection string to children. A child running as the same user can still read the files.

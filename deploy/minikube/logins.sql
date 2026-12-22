@@ -133,14 +133,21 @@ WHERE subscription_id IS NOT NULL
 ALTER VIEW public.recent_plan_readings OWNER TO minsky_migrate;
 
 -- Start from nothing, so that a right that was removed here is also gone there.
-REVOKE ALL ON DATABASE minsky FROM PUBLIC, minsky_clients, minsky_migrate;
-REVOKE ALL ON SCHEMA public, drizzle FROM PUBLIC, minsky_clients;
-REVOKE ALL ON ALL TABLES IN SCHEMA public, drizzle FROM PUBLIC, minsky_clients, minsky_cli,
-  minsky_mcp, minsky_cockpit, minsky_native_ops, minsky_ops, minsky_native_reviewer,
-  minsky_reviewer, minsky_backup;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA public, drizzle FROM PUBLIC, minsky_clients, minsky_cli,
-  minsky_mcp, minsky_cockpit, minsky_native_ops, minsky_ops, minsky_native_reviewer,
-  minsky_reviewer, minsky_backup;
+DO $$
+DECLARE
+  logins constant text := 'minsky_cli, minsky_mcp, minsky_cockpit, minsky_native_ops, minsky_ops, '
+    'minsky_native_reviewer, minsky_reviewer, minsky_backup';
+  everyone constant text := 'PUBLIC, minsky_clients, ' || logins;
+  kind text;
+BEGIN
+  EXECUTE format('REVOKE ALL ON DATABASE minsky FROM minsky_migrate, %s', everyone);
+  EXECUTE format('REVOKE ALL ON SCHEMA public, drizzle FROM %s', everyone);
+  FOREACH kind IN ARRAY ARRAY['TABLES', 'SEQUENCES'] LOOP
+    EXECUTE format('REVOKE ALL ON ALL %s IN SCHEMA public, drizzle FROM %s', kind, everyone);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE minsky_migrate IN SCHEMA public '
+      'REVOKE ALL ON %s FROM %s', kind, everyone);
+  END LOOP;
+END $$;
 
 GRANT CONNECT ON DATABASE minsky TO minsky_clients;
 GRANT USAGE ON SCHEMA public, drizzle TO minsky_clients;
@@ -165,6 +172,13 @@ GRANT DELETE ON
   public.tasks, public.tasks_embeddings, public.telegram_channel_topics,
   public.tool_embeddings, public.wake_pending, public.work_package_members
   TO minsky_cli, minsky_mcp, minsky_cockpit;
+-- One table more. A database that was created fresh does not have it.
+DO $$
+BEGIN
+  IF to_regclass('public.principal_corpus_embeddings') IS NOT NULL THEN
+    GRANT DELETE ON public.principal_corpus_embeddings TO minsky_cli, minsky_mcp, minsky_cockpit;
+  END IF;
+END $$;
 
 -- Ops on the Mac reads everything and writes what its jobs change.
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO minsky_native_ops;
@@ -214,6 +228,8 @@ GRANT UPDATE ON public.asks, public.pr_watches, public.sessions, public.tasks
   TO minsky_reviewer, minsky_native_reviewer;
 GRANT INSERT ON public.asks, public.system_events, public.wake_pending
   TO minsky_reviewer, minsky_native_reviewer;
+-- A message to Eugene's phone goes to the task's topic, and a topic that is gone is dropped.
+GRANT SELECT, DELETE ON public.telegram_channel_topics TO minsky_reviewer, minsky_native_reviewer;
 -- A watch that fires once is deleted before its message is sent.
 GRANT DELETE ON public.pr_watches TO minsky_reviewer, minsky_native_reviewer;
 -- Only on the Mac does the Reviewer remove a merged workspace, with its record and claims.
@@ -225,11 +241,15 @@ GRANT SELECT ON public.presence_claims, public.projects, public.tasks,
   TO minsky_ops;
 
 -- A table that a later migration creates works at once for the programs on the Mac and
--- the Reviewer. The next run of this file narrows it to the lists above.
+-- the Reviewer. The next run of this file narrows its rights to the lists above.
 ALTER DEFAULT PRIVILEGES FOR ROLE minsky_migrate IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO minsky_cli, minsky_mcp, minsky_cockpit,
   minsky_native_ops, minsky_reviewer, minsky_native_reviewer;
+-- Adding a row to a table with a serial column also takes its sequence. A sequence holds
+-- nothing but a counter, so the right goes to every program that adds rows.
 ALTER DEFAULT PRIVILEGES FOR ROLE minsky_migrate IN SCHEMA public
   GRANT USAGE ON SEQUENCES TO minsky_cli, minsky_mcp, minsky_cockpit,
+  minsky_native_ops, minsky_reviewer, minsky_native_reviewer;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO minsky_cli, minsky_mcp, minsky_cockpit,
   minsky_native_ops, minsky_reviewer, minsky_native_reviewer;
 COMMIT;

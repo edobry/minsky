@@ -556,11 +556,25 @@ describe("an address given in the environment (mt#6014)", () => {
     });
   }
 
-  test("an unreadable address is refused without printing it", () => {
-    const deps = fixture(goodSelection, { env: { MINSKY_POSTGRES_URL: `nonsense ${SECRET}` } });
-    expect(() => applyLocalCliSelection(deps)).toThrow(/MINSKY_POSTGRES_URL/);
-    expect(() => applyLocalCliSelection(deps)).not.toThrow(new RegExp(SECRET));
-  });
+  for (const [what, url] of [
+    ["not an address", `nonsense ${SECRET}`],
+    ["two hosts", `postgres://u:${SECRET}@127.0.0.1:5434,127.0.0.1:5435/test`],
+    ["an unescaped password", `postgres://u:${SECRET}#1@127.0.0.1:5434/test`],
+  ] as const) {
+    test(`an unreadable address is refused, not dropped, and not printed: ${what}`, () => {
+      const deps = fixture(goodSelection, { env: { MINSKY_POSTGRES_URL: url } });
+      const before = { ...deps.env };
+      let message = "";
+      try {
+        applyLocalCliSelection(deps);
+      } catch (error) {
+        message = String(error);
+      }
+      expect(message).toContain("MINSKY_POSTGRES_URL in the environment is not a database address");
+      expect(message).not.toContain(SECRET);
+      expect(deps.env).toEqual(before);
+    });
+  }
 
   test("names that the command line does not read never select a database", () => {
     const env = { MINSKY_SESSIONDB_POSTGRES_URL: TEST_URL, DATABASE_URL: TEST_URL };
