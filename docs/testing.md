@@ -41,8 +41,8 @@ Run `bun run test:ops`. The run prints which Postgres path it used.
   tools, listening only on a Unix socket. Run as a non-root user with those
   tools on `PATH` (`PATH="$(pg_config --bindir):$PATH" bun run test:ops`).
 
-The required `test-unit` CI job runs these checks separately from the default
-unit suite. Each run creates and removes its own private database. No database
+In CI, the first part of the main suite (`test-unit-part`) runs these checks in a
+step of its own, so the `test-unit` check covers them. Each run creates and removes its own private database. No database
 URL or credentials are needed.
 Setup failures fail the run. The tests check HTTP health, disabled loops and
 immediate SIGTERM after readiness.

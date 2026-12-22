@@ -225,7 +225,7 @@ export function isSerializedSurfacePath(path: string): boolean {
 /**
  * Directories the `Config key / schema field` row prescribes.
  *
- * v1 CHECKS ONLY `docs`. The other four are listed because the row prescribes
+ * v1 CHECKS ONLY `docs`. The others are listed because the row prescribes
  * them and a later revision will want them, but they are not asserted: `src` and
  * `tests` are swept by essentially every session (measured: `src` 92.1%), so
  * requiring them would add fires that carry no information, and `services` /
@@ -234,6 +234,8 @@ export function isSerializedSurfacePath(path: string): boolean {
  */
 export const CONFIG_KEY_ROW_DIRECTORIES: readonly string[] = [
   "src",
+  "packages",
+  ".minsky/hooks",
   "tests",
   "services",
   ".github",
@@ -532,6 +534,7 @@ export function messagePhrases(literals: readonly string[]): string[] {
 export const RENDERER_DIRECTORIES: readonly string[] = [
   "src",
   "packages",
+  ".minsky/hooks",
   "services",
   "tests",
   "docs",
@@ -555,7 +558,7 @@ export const RENDERER_DIRECTORIES: readonly string[] = [
  * because those are different facts and the caller renders them differently
  * (`skipped` vs `clean`).
  *
- * `.minsky/` is NOT in `RENDERER_DIRECTORIES` on purpose: rules, memories and
+ * Only `.minsky/hooks` (code) is searched under `.minsky/`, on purpose: rules, memories and
  * calibration logs quote old message wording as HISTORY, and a task record
  * describing what a message used to say is not a renderer that needs updating.
  * Including it would fire on every session that documented its own change.
