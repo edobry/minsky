@@ -431,24 +431,58 @@ If the diagnostic log is unreadable (corrupt, wrong mode or owner, hard-linked
 or oversized), rearm refuses and `--diagnose` refuses with `diagnostics`. Do
 not delete it or move it aside on its own: on a legacy ledger halted with
 another code, that file may be the only record of the requirement, and without
-it `--rearm` would no longer ask for a diagnosis. Instead keep a copy, then
-replace the file with a valid log that carries `pending`. That records the
-requirement again, so it fails closed for every ledger:
+it `--rearm` would no longer ask for a diagnosis. The log is also the only count
+of recent diagnoses, so a fresh log must not let a fourth diagnosis run inside
+the rolling day. Repair it only after a full quiet day, and then replace it with
+a valid log that carries `pending`.
+
+First stop every check and wait. A halted ledger is already stopped; otherwise
+disable it. From the trusted checkout:
 
 ```sh
-cd ~/.local/state/minsky/conductor
-cp -p claude-refresh-diagnostic.json claude-refresh-diagnostic.unreadable.json
-umask 077
-printf '{"records":[],"pending":%s}\n' "$(date +%s000)" > claude-refresh-diagnostic.json.new
-mv claude-refresh-diagnostic.json.new claude-refresh-diagnostic.json
+bun --no-env-file scripts/refresh-claude-usage.ts --disable   # skip if already halted
+bun --no-env-file scripts/refresh-claude-usage.ts --status    # repeat until quiet, below
 ```
 
-The copy keeps the old records for inspection; the helper never reads it. Then
-run `--diagnose`. A verified diagnosis and an explicit `--rearm` are needed
-whatever the ledger's halt code, and that diagnosis also moves a legacy halt
-back to `unexpected-command`. The new `pending` is stricter, never looser: if
-the ledger is not halted it has no effect until the next halt, and a successful
-`--enable` or `--rearm` clears it.
+Continue only when `--status` shows `checks: "stopped"` and `attempts24h: 0`.
+Every check, request or diagnosis that reaches the client is recorded as a
+ledger attempt first, so that means nothing, diagnoses included, ran in the last
+24 hours. Then, still from the trusted
+checkout, run the repair in a subshell so your shell stays where it was:
+
+```sh
+(
+  set -eu
+  bun --no-env-file scripts/refresh-claude-usage.ts --status |
+    jq -e '.checks == "stopped" and .attempts24h == 0' > /dev/null
+  dir="$HOME/.local/state/minsky/conductor"
+  [ -d "$dir" ]
+  [ ! -L "$dir" ]
+  cd "$dir"
+  backup="claude-refresh-diagnostic.unreadable.$(date +%s).json"
+  [ ! -e "$backup" ]
+  cp -p claude-refresh-diagnostic.json "$backup"
+  umask 077
+  printf '{"records":[],"pending":%s}\n' "$(date +%s000)" > claude-refresh-diagnostic.json.new
+  mv claude-refresh-diagnostic.json.new claude-refresh-diagnostic.json
+)
+```
+
+The subshell stops without changing anything if the quiet check fails, the state
+directory is missing or a symlink, or the backup name exists. It never touches
+the ledger `claude-refresh.json`: its attempts still enforce the shared
+150-per-day cap and the 15-minute spacing. The dated copy keeps the old records
+for inspection; the helper never reads it. After a quiet day, an empty record
+list undercounts nothing, because every earlier diagnosis is outside the
+three-per-day window.
+
+For a halted ledger, then run `--diagnose` from the trusted checkout. A verified
+diagnosis and an explicit `--rearm` are needed whatever the halt code, and that
+diagnosis also moves a legacy halt back to `unexpected-command`. If you disabled
+a ledger that was not halted, there is nothing to diagnose: `--enable` resumes
+it. The new `pending` is
+stricter, never looser: while the ledger is not halted it has no effect until
+the next halt, and a successful `--enable` or `--rearm` clears it.
 Enable and rearm both keep the ledger's owner and client: if the signed-in
 account or the Ops pin differs from the ledger, they print `binding-mismatch`,
 exit 1 and change nothing.
