@@ -490,6 +490,24 @@ describe("mt#5981 — neighbouring postgres addresses", () => {
     expect((JSON.parse(text) as string[])[0]).toBe(bare);
   });
 
+  test.each([",", ";", "|", "<br>", "\n", " ", `","`, `"`, "'", ")("])(
+    "an address with neither password nor port stays, and so does the text after it: %j",
+    (separator) => {
+      const start = `${PG_SCHEME}db.example.invalid${separator}`;
+      const { text, redactions } = scrubText(`${start}${pgUrl("fakesecondpw", "h2")} end`);
+      expect(text).toBe(`${start}[REDACTED:${PG_SHAPE}:postgres…] end`);
+      expect(redactions).toHaveLength(1);
+
+      const masked = `${start}${pgUrl("***", "h2", "", "***")}`;
+      expect(checkForUnmaskedCredentials(masked).hasUnmaskedCredential).toBe(false);
+    }
+  );
+
+  test("removes a password that starts with two slashes, also of the user postgres", () => {
+    const { text } = scrubText(`url=${pgUrl("//fakepw", "h", "/mydb", "postgres")} done`);
+    expect(text).toBe(`url=[REDACTED:${PG_SHAPE}:postgres…]/mydb done`);
+  });
+
   test("an email after an address is left alone and the JSON stays valid", () => {
     const input = JSON.stringify({ url: pgUrl("fakepw", "h"), email: "a@example.invalid" });
     const { text } = scrubText(input);
@@ -526,4 +544,67 @@ describe("mt#5981 — neighbouring values of every other shape", () => {
       expect(redactions.map((r) => r.shape)).toEqual([shape, shape]);
     });
   }
+});
+
+/**
+ * What the pre-commit secret scan reports: the matches of the rule in `.gitleaks.toml` that no
+ * allowlist excuses. gitleaks itself is not installed in CI. Its expressions have no lookaround,
+ * so JavaScript reads this one the same way.
+ */
+async function secretScanFindings(text: string): Promise<string[]> {
+  type Rule = { id: string; regex: string; allowlists: { regexes: string[] }[] };
+  const file = Bun.file(`${import.meta.dir}/../../../../.gitleaks.toml`);
+  const config = Bun.TOML.parse(await file.text()) as {
+    rules: Rule[];
+    allowlist: { regexes: string[] };
+  };
+  const rule = config.rules.find(({ id }) => id === "database-url-credentials");
+  if (!rule) throw new Error("the rule is gone from .gitleaks.toml");
+  const excused = [...rule.allowlists.flatMap((list) => list.regexes), ...config.allowlist.regexes];
+  return [...text.matchAll(new RegExp(rule.regex, "g"))]
+    .map(([match]) => match)
+    .filter((match) => !excused.some((regex) => new RegExp(regex).test(match)));
+}
+
+describe("mt#6065 — the secret scan's rule for database addresses", () => {
+  const masked = pgUrl("***", "h1", "", "***");
+
+  test.each([
+    ",",
+    ";",
+    "|",
+    "&",
+    "<br>",
+    ">",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "'",
+    `"`,
+    "\\",
+    "`",
+    " ",
+  ])("reports a real address after a masked one: %j", async (separator) => {
+    const real = pgUrl("fakesecondpw", "db.example.invalid");
+    expect(await secretScanFindings(`${masked}${separator}${real}`)).toEqual([real]);
+  });
+
+  test("reports nothing for a masked address and for the documented examples", async () => {
+    const examples = [
+      masked,
+      pgUrl("pass", "localhost", ":5432/db", "user"),
+      pgUrl("password", "example.com", "/db", "user"),
+      pgUrl("pass", "db.internal", "/db", "test"),
+    ];
+    expect(await secretScanFindings(examples.join("\n"))).toEqual([]);
+  });
+
+  test("reports a real address whatever its host looks like", async () => {
+    for (const host of ["[::1]:5432", "${DB_HOST}", "<db-host>", ""]) {
+      expect(await secretScanFindings(pgUrl("fakepw", host, "/mydb"))).toHaveLength(1);
+    }
+  });
 });

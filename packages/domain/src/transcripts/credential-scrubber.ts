@@ -83,6 +83,13 @@ export interface CredentialShape {
 /** Where another postgres address begins. */
 const PG_NEXT = String.raw`postgres(?:ql)?:\/\/`;
 /**
+ * The username, which may be empty. It does not run over the start of another address, so an
+ * address with neither password nor port keeps its text and the text after it. At its very
+ * start, after a slash, the guard is off: a user `postgres` whose password begins with two
+ * slashes looks like another address there.
+ */
+const PG_USERNAME = String.raw`(?:(?!(?<![A-Za-z0-9\/])${PG_NEXT})[^:\s\/@])*:`;
+/**
  * The password, up to the first `@`. It may hold quotes and commas, but does not
  * run over the start of another address (the same scheme after a non-alphanumeric),
  * so an address WITHOUT userinfo does not reach into the following one.
@@ -187,7 +194,8 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
     // 2026-07-18 scrub cutoff carried an empty-half URL this shape did not see,
     // against 0 unredacted both-halves-non-empty URLs in the same window.
     regex: new RegExp(
-      String.raw`postgres(?:ql)?:\/\/[^:\s\/@]*:` +
+      String.raw`postgres(?:ql)?:\/\/` +
+        PG_USERNAME +
         PG_PASSWORD +
         PG_PASSWORD_REST +
         PG_HOSTS +
@@ -205,8 +213,9 @@ export const CREDENTIAL_SHAPES: readonly CredentialShape[] = [
       "(mem#808 scheme spelling, mem#972 masked-form collision) and neither pass touched the " +
       "quantifiers — 'already-vetted' names the axes actually checked, not the whole regex. " +
       "mt#5981 ends the host where a host can end, so that two neighbouring addresses are two " +
-      'matches; a password holding a literal `@` followed by `",` or `"}` is redacted only up ' +
-      "to the first `@`, so that the surrounding JSON stays valid.",
+      "matches. A password that holds a literal `@` and, after it, a quote (double or single) " +
+      "followed by `,` `}` `]` or `:` is redacted only up to the last `@` before that quote, so " +
+      "that the surrounding JSON stays valid.",
   },
   {
     // LAST deliberately: every shape above is anchored on a vendor sigil that identifies the
