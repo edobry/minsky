@@ -1,39 +1,34 @@
 /**
- * `GET /r/<type>/<id>`: one web link per item that opens the Cockpit app when
- * it is clicked in the Claude desktop app on this Mac, and the normal Cockpit
- * page everywhere else (mt#5963).
+ * Opens an item in the Cockpit app when its page is loaded in the Claude desktop
+ * app on this Mac (mt#5963).
  *
  * The Claude app opens a web link in its own browser pane, and that pane blocks
  * the scripts of a page whose public-looking name leads to a private address.
  * The Cockpit is drawn by scripts, so the pane stayed white. This server runs on
  * the same Mac, so it can hand `minsky://<type>/<id>` to macOS itself and answer
- * with a page that needs no scripts.
+ * with a short page that needs no scripts.
  *
- * ## Why a separate path
+ * ## How the pane is recognised
  *
- * Nothing in the pane's requests names the Claude app. Its bundle (Claude
- * desktop 19.39161.7) removes every product name except Mozilla, AppleWebKit,
- * Chrome and Safari before a request reaches an ordinary site. A normal page
- * address therefore cannot tell the pane from a browser with certainty, and
- * opening a window on a guess is wrong there. An address that means "open this
- * item" can take the guess: the app opens unless the request is recognised as
- * coming from somewhere else.
+ * It does not name itself. Its bundle (Claude desktop 19.39161.7) removes every
+ * product name except Mozilla, AppleWebKit, Chrome and Safari before a request
+ * reaches an ordinary site. What is left is a Chromium that names no brand in
+ * `Sec-CH-UA`, loading a page through Tailscale Serve from this Mac's own
+ * Tailscale address. Chrome, Edge and Brave name themselves, and Safari and
+ * Firefox do not claim to be Chrome.
  *
- * ## Who gets what
+ * Another unnamed Chromium on this Mac that uses the Tailscale address opens the
+ * app too. One that uses `127.0.0.1`, as the Cockpit app does, never carries a
+ * forwarded address and is not affected.
  *
- *  - Another device: a redirect to the normal page.
- *  - A browser on this Mac that says which browser it is: the same redirect.
- *  - Anything that is not a person opening a page (a prefetch, a frame, an
- *    image, a script, a plain HTTP client): the same redirect.
- *  - Any other page load from this Mac: the app opens.
+ * Every other request goes on to the normal page untouched, and so does one that
+ * cannot be judged.
  *
- * After opening, the browser is sent on to `/r/<type>/<id>/opened`, which only
- * shows the short page. The Claude app keeps its tabs and loads them again
- * later; without this step, coming back to a chat would open the app again.
+ * ## Why the short page has an address of its own
  *
- * The path is the one `mcp.entityLinks.bridgeUrl` links already use
- * (`src/adapters/shared/entity-links.ts`), so that setting can point at this
- * server without a change to how links are built.
+ * The Claude app keeps its tabs and loads them again later. If the short page
+ * were the answer at the item's own address, coming back to a chat would open the
+ * app again. Loading `/opened-in-app/<type>/<id>` again opens nothing.
  */
 import { execFile } from "child_process";
 import type { IncomingHttpHeaders } from "http";
@@ -43,6 +38,7 @@ import { promisify } from "util";
 import type express from "express";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { escapeHtmlText, escapeHtmlAttribute } from "@minsky/domain/html/escape";
+import { KNOWN_TASK_ID_PREFIXES } from "@minsky/domain/session/task-correspondence";
 import { isChangesetId } from "@minsky/shared/changeset-id";
 import { UUID_RE } from "@minsky/shared/constants";
 import { log } from "@minsky/shared/logger";
@@ -50,9 +46,10 @@ import { isLoopbackPeer } from "./auth";
 import { entityToMinskyUri, entityToPath } from "./web/lib/entity-codec";
 
 // ---------------------------------------------------------------------------
-// Which item a link names
+// Which item a page shows
 // ---------------------------------------------------------------------------
 
+const TASK_ID = new RegExp(`^(?:${KNOWN_TASK_ID_PREFIXES.join("|")})#\\d+$`);
 const isUuid = (id: string): boolean => UUID_RE.test(id);
 
 /**
@@ -61,7 +58,7 @@ const isUuid = (id: string): boolean => UUID_RE.test(id);
  * here a match opens a window.
  */
 const ITEM_TYPES = {
-  task: { label: "Task", isId: (id: string) => /^[a-z]+#\d+$/.test(id) },
+  task: { label: "Task", isId: (id: string) => TASK_ID.test(id) },
   ask: { label: "Ask", isId: isUuid },
   memory: { label: "Memory", isId: isUuid },
   session: { label: "Workspace", isId: isUuid },
@@ -69,17 +66,6 @@ const ITEM_TYPES = {
 } as const;
 
 type ItemType = keyof typeof ITEM_TYPES;
-
-interface Item {
-  type: ItemType;
-  id: string;
-}
-
-function parseItem(type: string, id: string): Item | null {
-  if (!Object.hasOwn(ITEM_TYPES, type)) return null;
-  const itemType = type as ItemType;
-  return ITEM_TYPES[itemType].isId(id) ? { type: itemType, id } : null;
-}
 
 // ---------------------------------------------------------------------------
 // Where a request came from
@@ -101,7 +87,7 @@ function readOwnTailscaleAddresses(): string[] {
 }
 
 /** The parts of a request the decision reads. */
-export interface LinkRequest {
+export interface PageRequest {
   method: string;
   headers: IncomingHttpHeaders;
   socket: { remoteAddress?: string };
@@ -112,21 +98,25 @@ export interface LinkRequest {
  * replaces any `X-Forwarded-For` the client sent with the client's Tailscale
  * address, and it connects from loopback, so the header counts only from there.
  */
-function isFromThisMac(req: LinkRequest, ownAddresses: readonly string[]): boolean {
+export function isFromThisMac(
+  req: PageRequest,
+  readOwnAddresses: () => readonly string[]
+): boolean {
   const peer = req.socket.remoteAddress;
   const forwardedFor = req.headers["x-forwarded-for"];
   return (
     peer !== undefined &&
     isLoopbackPeer(peer) &&
     typeof forwardedFor === "string" &&
-    ownAddresses.includes(forwardedFor)
+    readOwnAddresses().includes(forwardedFor)
   );
 }
 
 /** True for a page opened in a tab of its own, not a prefetch or part of another page. */
-function isPageLoad({ method, headers }: LinkRequest): boolean {
+function isPageLoad({ method, headers }: PageRequest): boolean {
+  // `Sec-Purpose` is the standard header, e.g. `prefetch;prerender`. The others are older.
   const isPrefetch = [headers["sec-purpose"], headers["purpose"], headers["x-moz"]].some(
-    (value) => value !== undefined
+    (value) => typeof value === "string" && /^prefetch(;|$)/i.test(value)
   );
   return method === "GET" && headers["sec-fetch-dest"] === "document" && !isPrefetch;
 }
@@ -139,41 +129,38 @@ function readBrands(headers: IncomingHttpHeaders): string[] {
 }
 
 /**
- * True when the request says it comes from a particular browser. Safari and
- * Firefox do so by not claiming to be Chrome. Chrome, Edge, Brave and others
- * add their own name to `Sec-CH-UA`, beside `Chromium` and a made-up
- * `Not A Brand` entry. The Claude pane is an unbranded Chromium build, so it can
- * name no more than those two.
+ * True for a Chromium that names no brand of its own: only `Chromium`, and the
+ * made-up `Not A Brand` entry that every Chromium adds.
  */
-function isNamedBrowser(headers: IncomingHttpHeaders): boolean {
-  if (!/\bChrome\//.test(headers["user-agent"] ?? "")) return true;
-  return readBrands(headers).some(
-    (brand) => brand !== "Chromium" && !/^\W*Not\W?A\W?Brand$/i.test(brand)
+function isUnnamedChromium(headers: IncomingHttpHeaders): boolean {
+  return (
+    /\bChrome\//.test(headers["user-agent"] ?? "") &&
+    readBrands(headers).every(
+      (brand) => brand === "Chromium" || /^\W*Not\W?A\W?Brand$/i.test(brand)
+    )
   );
-}
-
-export type LinkTarget = "app" | "other-device" | "not-a-page-load" | "named-browser";
-
-/** Decide what a link does for one request: open the app, or why it does not. */
-export function decideLinkTarget(req: LinkRequest, ownAddresses: readonly string[]): LinkTarget {
-  if (!isFromThisMac(req, ownAddresses)) return "other-device";
-  if (!isPageLoad(req)) return "not-a-page-load";
-  if (isNamedBrowser(req.headers)) return "named-browser";
-  return "app";
 }
 
 // ---------------------------------------------------------------------------
 // The short page
 // ---------------------------------------------------------------------------
 
+/** Added to an item's address, this shows the normal page and never opens the app. */
+const STAY_IN_BROWSER = { name: "view", value: "web" } as const;
+
 /** Colors are the Cockpit's own dark theme values (`web/index.css`). */
-function renderPage(heading: string, body: string): string {
+function renderPage(heading: string, type: ItemType, id: string): string {
+  const title = escapeHtmlText(heading);
+  const item = escapeHtmlText(`${ITEM_TYPES[type].label} ${id}`);
+  const webPage = escapeHtmlAttribute(
+    `${entityToPath(type, id)}?${STAY_IN_BROWSER.name}=${STAY_IN_BROWSER.value}`
+  );
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtmlText(heading)}</title>
+<title>${title}</title>
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; padding: 2rem 1.5rem; background: oklch(0.078 0 0); color: oklch(0.946 0 0);
@@ -187,22 +174,13 @@ function renderPage(heading: string, body: string): string {
 </head>
 <body>
 <main>
-<h1>${escapeHtmlText(heading)}</h1>
-${body}
+<h1>${title}</h1>
+<p>${item}</p>
+<p class="more">In an ordinary browser you can <a href="${webPage}">open the web page</a> instead.</p>
 </main>
 </body>
 </html>
 `;
-}
-
-function renderItemPage(heading: string, { type, id }: Item): string {
-  const name = escapeHtmlText(`${ITEM_TYPES[type].label} ${id}`);
-  const page = escapeHtmlAttribute(entityToPath(type, id));
-  return renderPage(
-    heading,
-    `<p>${name}</p>
-<p class="more">In an ordinary browser you can <a href="${page}">open the web page</a> instead.</p>`
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -230,63 +208,97 @@ const MAC_OPTIONS: OpenInAppOptions = {
   readOwnAddresses: readOwnTailscaleAddresses,
 };
 
-/** No address is this machine's own, so every request goes to the normal page. */
-const REDIRECT_ONLY_OPTIONS: OpenInAppOptions = { ...MAC_OPTIONS, readOwnAddresses: () => [] };
-
-export function mountOpenInAppRoutes(
+/**
+ * Put the check in front of the five item pages. Must be mounted before the
+ * handler that serves the normal pages. Does nothing on another system than
+ * macOS, unless the caller brings its own options.
+ */
+export function mountOpenInApp(
   app: express.Express,
-  options: OpenInAppOptions = process.platform === "darwin" ? MAC_OPTIONS : REDIRECT_ONLY_OPTIONS
+  options: OpenInAppOptions | undefined = process.platform === "darwin" ? MAC_OPTIONS : undefined
 ): void {
+  if (!options) return;
+
   /**
-   * Answer every request that must not open the app. Returns the item when the
-   * request is one that opens it, and null when the answer has been sent.
+   * One line for each different browser that loads these pages from this Mac, so
+   * that the first real click shows what the pane sends and that it went on to
+   * the short page. Both could only be read from the app's code. No ids.
    */
-  const answerUnlessApp = (
-    req: express.Request,
-    res: express.Response,
-    step: "link" | "opened"
-  ): Item | null => {
-    // The answer depends on who asks, so no cache may reuse it.
-    res.setHeader("Cache-Control", "no-store");
-    const item = parseItem(req.params["type"] ?? "", req.params["id"] ?? "");
-    if (!item) {
-      const body = "<p>The type or the id in the address is not one the Cockpit knows.</p>";
-      res.status(404).type("html").send(renderPage("This link names no Cockpit item", body));
-      return null;
-    }
-    const target = decideLinkTarget(req, options.readOwnAddresses());
-    if (target !== "other-device") {
-      // Shows what the Claude pane really sends and that it went on to the short page.
-      // Both could only be read from the app's code before release. No ids.
-      log.info("[cockpit] item link followed on this Mac", {
-        step,
-        target,
-        userAgent: req.headers["user-agent"],
-        brands: readBrands(req.headers),
-      });
-    }
-    if (target === "app") return item;
-    res.redirect(302, entityToPath(item.type, item.id));
-    return null;
+  const logged = new Set<string>();
+  const logOnce = (page: "item" | "short", opensApp: boolean, req: express.Request): void => {
+    const entry = {
+      page,
+      opensApp,
+      userAgent: req.headers["user-agent"],
+      brands: readBrands(req.headers),
+    };
+    const key = JSON.stringify(entry);
+    if (logged.has(key)) return;
+    logged.add(key);
+    log.info("[cockpit] item page loaded from this Mac", entry);
   };
 
-  app.get("/r/:type/:id", async (req, res) => {
-    const item = answerUnlessApp(req, res, "link");
-    if (!item) return;
+  /** False for every request that must get the normal page, and when that is unclear. */
+  const isForApp = (page: "item" | "short", type: ItemType, req: express.Request): boolean => {
     try {
-      await options.openUri(entityToMinskyUri(item.type, item.id));
+      if (!ITEM_TYPES[type].isId(req.params["id"] ?? "") || !isPageLoad(req)) return false;
+      if (!isFromThisMac(req, options.readOwnAddresses)) return false;
+      const opensApp = isUnnamedChromium(req.headers);
+      logOnce(page, opensApp, req);
+      return opensApp;
+    } catch (err) {
+      log.warn("[cockpit] could not tell where an item page was loaded; showing the normal page", {
+        error: getLoggableErrorSummary(err),
+      });
+      return false;
+    }
+  };
+
+  const openItem = async (
+    type: ItemType,
+    req: express.Request,
+    res: express.Response
+  ): Promise<void> => {
+    const id = req.params["id"] ?? "";
+    // The answer depends on who asks, so no cache may reuse it.
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      await options.openUri(entityToMinskyUri(type, id));
     } catch (err) {
       log.warn("[cockpit] could not open an item in the Cockpit app", {
         error: getLoggableErrorSummary(err),
       });
-      res.status(500).type("html").send(renderItemPage("The Cockpit app did not open", item));
+      res
+        .status(500)
+        .type("html")
+        .send(renderPage("The Cockpit app did not open", type, id));
       return;
     }
-    res.redirect(303, `/r/${item.type}/${encodeURIComponent(item.id)}/opened`);
-  });
+    res.redirect(303, `/opened-in-app/${type}/${encodeURIComponent(id)}`);
+  };
 
-  app.get("/r/:type/:id/opened", (req, res) => {
-    const item = answerUnlessApp(req, res, "opened");
-    if (item) res.type("html").send(renderItemPage("Opened in the Cockpit app", item));
-  });
+  for (const type of Object.keys(ITEM_TYPES) as ItemType[]) {
+    app.get(`${entityToPath(type, "")}:id`, (req, res, next) => {
+      const staysInBrowser = req.query[STAY_IN_BROWSER.name] === STAY_IN_BROWSER.value;
+      if (staysInBrowser || !isForApp("item", type, req)) {
+        next();
+        return;
+      }
+      openItem(type, req, res).catch(next);
+    });
+
+    app.get(`/opened-in-app/${type}/:id`, (req, res, next) => {
+      const id = req.params["id"] ?? "";
+      if (!ITEM_TYPES[type].isId(id)) {
+        next();
+        return;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      if (isForApp("short", type, req)) {
+        res.type("html").send(renderPage("Opened in the Cockpit app", type, id));
+      } else {
+        res.redirect(302, entityToPath(type, id));
+      }
+    });
+  }
 }
