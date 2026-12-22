@@ -41,9 +41,9 @@ import { getLoggableErrorSummary } from "../errors/index";
  * 5 days, from `decision-defaults.mdc §Thresholds` ("Stall threshold (status
  * hasn't changed): 5 days for active work") — the same observed-cadence figure
  * the task graph uses, not a round number picked here. Deliberately SHORTER
- * than the 7-day TTLs in `advancement.ts` and `stale-suspended-close.ts`: those
- * decide when to RETIRE an ask and want to be conservative, this only decides
- * when to SHOW one, so it should fire first.
+ * than the 7-day TTL in `advancement.ts`: that decides when to RETIRE an ask
+ * and wants to be conservative, this only decides when to SHOW one, so it
+ * should fire first.
  */
 export const DEFAULT_ASK_STALL_THRESHOLD_MS = 5 * 24 * 60 * 60 * 1000;
 
