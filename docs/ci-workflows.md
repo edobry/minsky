@@ -50,13 +50,13 @@ image would have to change that output first.
 `bundle-boot-smoke`, installs dependencies and builds the bundle once, then runs each check as a step
 with its own name:
 
-| Step                     | What it checks                                                                                                                                                    |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bundle-boot-smoke`      | The bundle starts and `GET /health` returns 200. A second step starts it through the installed-CLI entry point.                                                   |
-| `cold-start-hooks`       | A copy of `dist/`, away from the source, can run `minsky init` and install working hooks.                                                                         |
-| `cold-start-cockpit-web` | The same kind of copy can serve the cockpit web app.                                                                                                              |
-| `cold-start-migrate`     | `minsky persistence migrate --execute` works from a temp folder outside the repo: the `tasks` table is created and a second dry run reports 0 pending migrations. |
-| `npm-pack-install-smoke` | The package that would be published installs locally and globally, runs, and can migrate an empty database.                                                       |
+| Step                     | What it checks                                                                                                                                                                                                                                                                                            |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bundle-boot-smoke`      | The bundle starts and `GET /health` returns 200. A second step starts it through the installed-CLI entry point.                                                                                                                                                                                           |
+| `cold-start-hooks`       | A copy of `dist/`, away from the source, can run `minsky init` and install working hooks.                                                                                                                                                                                                                 |
+| `cold-start-cockpit-web` | The same kind of copy can serve the cockpit web app.                                                                                                                                                                                                                                                      |
+| `cold-start-migrate`     | `minsky persistence migrate --execute` works from a temp folder outside the repo: the `tasks` table is created and a second dry run reports 0 pending migrations. `scripts/verify-bootstrap-schema.ts` then compares the schema a new installation gets with that of a database that ran every migration. |
+| `npm-pack-install-smoke` | The package that would be published installs locally and globally, runs, and can migrate an empty database.                                                                                                                                                                                               |
 
 A failing check does not stop the ones after it. The job fails if any check failed or did not run, and
 the job summary lists every result by name. To see which check failed, open the job and look at its
@@ -72,4 +72,6 @@ Two of these names are also job names, and other things depend on them:
 
 The `cold-start-migrate` check is the regression gate for the bundle-aware migration resolver (see
 [persistence-configuration.md](./persistence-configuration.md) §Schema migrations). It proves that the
-production binary can find and apply its bundled migrations from an arbitrary working directory.
+production binary can find and apply its bundled migrations from an arbitrary working directory. It
+also runs `scripts/verify-bootstrap-schema.ts`, which compares the schemas: a new installation must
+get what a database that ran every migration holds.

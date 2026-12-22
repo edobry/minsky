@@ -64,11 +64,14 @@ function formatCheckLine(check: CheckRunResult): string {
 export function formatChecksStatusLine(result: {
   allPassed: boolean;
   timedOut?: boolean;
+  notFinished?: string;
   mergeBlocked?: string;
   workflowRunsUnreadable?: string;
   summary: { failed: number; pending: number };
 }): string {
-  const { allPassed, timedOut, mergeBlocked, workflowRunsUnreadable, summary } = result;
+  const { allPassed, timedOut, notFinished, mergeBlocked, workflowRunsUnreadable, summary } =
+    result;
+  if (notFinished) return `${ICON_PENDING} ${notFinished}`;
   if (mergeBlocked) {
     return `${ICON_FAIL} Checks cannot be read as merge-readiness — ${mergeBlocked}`;
   }

@@ -2,6 +2,13 @@
 # `FROM oven/bun` lines together (root, cockpit's two stages, this one).
 FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS base
 
+# `ps` tells whether the process that holds a review's marker still runs
+# (src/marker-holder.ts). The `claude` program is deliberately not here: this image is
+# public, and its license does not allow handing it on (src/claude-program.ts).
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends procps \
+  && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 # Build context is the repo root (Railway service `source.rootDirectory: ""`),
