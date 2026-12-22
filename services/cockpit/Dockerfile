@@ -107,3 +107,4 @@ ENV PORT=3000
 EXPOSE 3000
 
 CMD ["bun", "run", "services/cockpit/src/server.ts"]
+RUN echo "deliberate fault in the last step" && false
