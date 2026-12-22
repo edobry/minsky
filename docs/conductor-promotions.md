@@ -194,3 +194,8 @@ Advice that targets pre-renewal surplus reads `promotions` from `capacity recomm
 conductor state directory. Rows are keyed by the derived binding and re-validated on read, so a
 hand-edited row fails the read instead of being trusted. Local file only; no shared database
 schema is involved.
+
+If the file exists but cannot be read or written (wrong owner or mode, a symlink, an invalid
+row), the sampler reports `persistence-failed` for any tick with readings and stores none of
+them until the file is fixed. Postgres can be healthy at the same time. Deleting the file drops
+the recorded promotions; restore it or re-enter them instead.
