@@ -77,7 +77,7 @@ This document describes all environment variables that affect test behavior, con
 bun run test           # Unit tests only
 bun run test:unit      # Unit tests only
 bun run test:integration  # Integration tests (RUN_INTEGRATION_TESTS=1)
-bun run test:all       # All tests
+bun run test:all       # Pre-push gate: tests selected by the branch's diff
 ```
 
 ### Debug Commands

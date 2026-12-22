@@ -7,26 +7,18 @@
 - **Runtime**: Bun (not Node.js)
 - **Type checking**: Automated by hooks (`tsgo`). Use `mcp__minsky__validate_typecheck` for explicit checks. **Never run `bun run tsc` manually.**
 - **Lint**: Automated by hooks. Use `mcp__minsky__validate_lint` for explicit checks.
-- **Tests**: `bun scripts/run-tests-gated.ts` — the full suite, and the ONLY local invocation that
-  fail-closes on a truncated run. Do NOT hand-type `bun test <directories>` for a broad run:
-  passing `./src` recurses into `src/mcp`, which triggers a Bun 1.2.21 defect that silently
-  stops the runner mid-stream and exits **0 with no summary at all** — a green signal backed by
-  zero executed tests (mt#2632; mechanism in `docs/testing-patterns.md`). The gated runner is
-  what `.husky/pre-push` uses (CI runs the same two file sets as separate steps, the main list
-  through `scripts/run-tests-main-sharded.ts`: one process per core, each held to the same
-  missing-summary check): it runs `scripts/run-tests-main.ts` (explicit file
-  list walked from that file's `ROOTS` — `src/`, `packages/`, the gated `tests/` subdirectories,
-  and `scripts/` since mt#1084 — with `src/mcp/**` excluded) then
-  `scripts/run-tests-mcp-isolated.ts` (each `src/mcp` file in its own process), and treats a
-  missing `Ran N tests across M files` line as a FAILURE.
-  Narrow runs are fine — `bun test --preload ./tests/setup.ts --timeout=15000 <path>` on a
-  single file or a subdirectory that is not `./src` itself is unaffected.
-- **No package script still uses a bare `bun test` (mt#3572).** `test:all` and `test:debug` run
-  the gated runner; `test:integration` and `test:debug:integration` pass an explicit
-  `tests/integration` path, which cannot reach `src/mcp` and so cannot trigger the defect. If you
-  add a script, give it either the gated runner or a path argument that is not `./src` — a bare
-  `bun test` walks `src/mcp`, because `bunfig.toml`'s `pathIgnorePatterns` deliberately omits
-  `src/mcp/**` (its own comment records that the mechanism cannot reliably prune a subdirectory).
+- **Tests**: use `bun scripts/run-tests-gated.ts` for a broad run (`.husky/pre-push` does). A plain
+  run does NOT run everything: it picks tests from the branch's diff, `src/mcp` only if touched.
+  `MINSKY_PREPUSH_FULL_SUITE=1` (or an unreadable diff) runs the whole main list plus `src/mcp`;
+  still not `test:components`, `test:hooks`, `test:integration`, `test:reviewer` or other suites.
+  CI runs main and `src/mcp` whole. Do NOT hand-type `bun test <directories>` for a broad run: on
+  Bun 1.5.0, `bun test ./src` stops partway and exits **0 with no summary** (48 of 478 files ran):
+  our MCP server's out-of-date exit, reached from an `src/mcp` test, ends the test process. The gated runner keeps `src/mcp` out of the main run, runs each
+  of its files alone, and fails a run with no `Ran N tests across M files` line. Narrow runs are
+  fine — `bun test --preload ./tests/setup.ts --timeout=15000 <path>` on a single file or a
+  subdirectory that is not `./src` itself.
+- **No package script uses a bare `bun test`, and none may**: give a new one the gated runner or a
+  path argument that is not `./src`. A bare run walks `src/mcp`; `bunfig.toml` does not ignore it.
 - **Format**: `bun run format:check` / `bun run format:all`
 - **All checks**: `bun run validate-all`
 - **Bundle**: `bun run build` (produces `dist/minsky.js`, ~32 MB).
@@ -677,8 +669,8 @@ session started in; workers in another workspace read them by path.
 - **Branch-freshness** (`branch-freshness-guard`) — commit/PR whose diff OVERLAPS main's new commits (ahead-count alone does not block; a failed overlap probe fails closed). `MINSKY_SKIP_FRESHNESS`.
 - **Bundle-boot smoke** (`bundle-boot-smoke-gate`) — merge w/o smoke pass. `MINSKY_SKIP_BUNDLE_SMOKE`.
 - **typecheck-infra red** (`bundle-boot-smoke-gate`) — merge whose HEAD has `typecheck-infra`
-  CONCLUDED non-success; absent or pending passes. Red is a type error, or setup
-  (`pulumi install`) died first and nothing was checked: read the log.
+  CONCLUDED non-success; absent or pending passes. Red is a type error, setup
+  (`pulumi install`) dying first, or a cancelled or timed-out job: read the log.
   `MINSKY_SKIP_TYPECHECK_INFRA`.
 - **Required-checks** (`required-checks-bypass-merge-gate`) — bypass w/o checks pass. `MINSKY_SKIP_REQUIRED_CHECKS`.
 - **Merge-review REQUEST_CHANGES override** (`require-review-request-changes-override`) — false-positive review finding; operator-approved D8 grant (`grant-guard-override.ts --guard require-review-before-merge --ask`), no env skip.

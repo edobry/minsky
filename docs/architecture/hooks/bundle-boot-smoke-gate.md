@@ -100,8 +100,10 @@ where the bundle gate denies on all four. The measured finding was PRs merging o
 (`infra/` silently untypechecked), not a webhook miss, so denying on absence would add a
 merge-stopper for a failure this never measured.
 
-A red X here is a type error, or setup (`pulumi install`) died first and nothing was checked:
-read the job log to tell which. The type check is its own step, after `pulumi install`.
+A red X here is not necessarily a type error. A `failure` conclusion means a step ran and failed:
+either the type check, or setup (`pulumi install`) before it, in which case nothing was checked. A
+`cancelled` or `timed_out` job was stopped, so it diagnoses neither. Read the job log to tell which.
+The type check is its own step, after `pulumi install`.
 
 Branch protection would be the more general home (`evaluateRequiredChecksStatus` already reads it)
 and is NOT used: `forge_branch_protection_get` returns `Resource not accessible by integration`

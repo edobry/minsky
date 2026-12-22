@@ -145,4 +145,7 @@ All changeset commands are also available via MCP tools for remote access and in
 - `changeset_list`, `changeset_search`, `changeset_get`, `changeset_info` (repo-scoped, backend-agnostic)
 - `session_pr_create`, `session_pr_approve`, `session_pr_merge`, etc. (workspace-scoped)
 
+The `body` that `session_pr_create` returns is the text it sent to the forge, after removing a first
+line that repeated the title. It is not a reading of what the forge stored.
+
 This enables programmatic access to changeset operations for automation and integration scenarios.

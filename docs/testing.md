@@ -6,15 +6,15 @@ Minsky has separate test suites to ensure fast, reliable development while maint
 
 ### Unit Tests (Default)
 
-**Command**: `bun test` or `bun run test`
+**Command**: `bun run test:unit` or `bun run test`
 
 - **Purpose**: Tests that run in isolation with mocked dependencies
 - **Speed**: ~2 minutes for the full suite; a single file is sub-second
 - **Dependencies**: No external APIs, no real filesystem operations
 - **CI/Pre-commit**: **Not** the full suite at commit time. Three tiers, deliberately:
   pre-commit runs only the tests _related to the staged files_
-  (`scripts/run-related-tests.ts`); `.husky/pre-push` runs the full truncation-safe suite
-  (`scripts/run-tests-gated.ts`); CI is authoritative. A ~4-minute per-commit gate is the
+  (`scripts/run-related-tests.ts`); `.husky/pre-push` runs the truncation-safe gate
+  (`scripts/run-tests-gated.ts`), which selects tests from the branch's diff; CI is authoritative. A ~4-minute per-commit gate is the
   documented "slow hook → developers `--no-verify` it" anti-pattern, which is why it was moved.
 - **Coverage**: Core business logic, utilities, mocked integrations
 - **Failure tolerance**: 0% — any failing test blocks the tier it runs in
@@ -22,8 +22,9 @@ Minsky has separate test suites to ensure fast, reliable development while maint
 **Examples**:
 
 ```bash
-bun test                    # Run all unit tests
-bun run test:unit          # Same as above
+bun run test               # Main unit list (src/mcp excluded)
+bun run test:mcp-isolated  # src/mcp, one process per file
+bun run test:unit          # Gated runner: what the branch's diff selects
 bun run test:watch         # Watch mode for development
 bun run test:coverage      # With coverage reporting
 ```
@@ -167,7 +168,7 @@ The enhanced pre-commit hook system includes multiple validation layers:
 - Fail-closed: reuses `evaluateBunTestSummary` from `scripts/run-tests-gated.ts`, so a truncated
   run counts as a failure rather than a pass
 - **Blocks the commit** if a related test fails
-- The full suite runs one tier later, in `.husky/pre-push`, because a
+- A wider, change-scoped run follows one tier later, in `.husky/pre-push`, because a
   ~4-minute per-commit gate gets bypassed wholesale. The related-tests tier at commit time closes
   the zero-signal-at-commit-time gap that move would otherwise leave.
 
@@ -201,11 +202,11 @@ The enhanced pre-commit hook system includes multiple validation layers:
 
 ```bash
 # Development (most common)
-bun test                    # Fast unit tests only
+bun scripts/run-tests-gated.ts  # Broad run: what the branch's diff selects
 bun run test:watch         # Watch mode for TDD
 
 # Before major releases
-bun run test:all           # Everything (requires API setup)
+bun run test:all           # Pre-push gate: only what the branch's diff selects
 
 # Debugging specific issues
 bun run test:integration   # Just the integration tests
@@ -257,7 +258,8 @@ path is not covered by it — hermeticity there is still the test author's respo
 
 ### "Unit tests slow"
 
-1. Ensure you're running `bun test` (not `bun run test:all`)
+1. While iterating, run only the file you are working on
+   (`bun test --preload ./tests/setup.ts --timeout=15000 <path>`), not the gated run
 2. Check for accidental real API calls in unit tests
 3. Verify proper dependency injection usage
 
@@ -287,7 +289,7 @@ If taking longer:
 - The hook reports which related tests it ran; re-run just those to iterate
 - Fix failing tests before committing — zero tolerance for failures
 - Note this tier only runs tests related to your staged files. A commit that passes here can still
-  fail the full suite at `.husky/pre-push` or in CI.
+  fail a wider run at `.husky/pre-push` or in CI.
 
 **Linting failures**:
 

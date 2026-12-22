@@ -15,8 +15,9 @@ PreToolUse hook.
 
 ## Why this exists
 
-The full unit suite (~8300 tests, ~4.3 min) runs in `.husky/pre-push` + CI
-(`scripts/run-tests-gated.ts`), not in pre-commit — a per-commit gate that slow
+The full unit suite (~8300 tests, ~4.3 min) runs in CI, not in pre-commit;
+`.husky/pre-push` (`scripts/run-tests-gated.ts`) runs the part the branch's diff
+selects. A per-commit gate that slow
 is the documented "slow hook → developers `--no-verify` it → worse than no hook"
 anti-pattern. Without a related-test gate, keeping the full suite out of
 pre-commit would leave **zero automated test signal at commit time**. The
@@ -48,8 +49,7 @@ lint-staged) — `bun test` has no native equivalent, so this gate builds one.
 2. **Fast runner** (`scripts/run-related-tests.ts`) — runs only the related
    tests found above:
    - **Zero related tests** → exit 0 (nothing to run locally; this is a fast
-     _signal_, not exhaustive coverage — the full suite at push time + CI
-     remains authoritative).
+     _signal_, not exhaustive coverage — CI remains authoritative).
    - **Bounded by WALL-CLOCK, not by a related-test count.** Each
      partition gets `RELATED_TESTS_PARTITION` (60s) and the gate as a whole
      gets `RELATED_TESTS_TOTAL` (90s); both are enforced by

@@ -23,7 +23,7 @@
   "scripts/ci/railway-redeploy.test.ts": 1173,
   "scripts/find-related-tests.test.ts": 13400,
   "scripts/rationalization-review.test.ts": 9951,
-  "scripts/refresh-claude-usage.test.ts": 37865,
+  "scripts/refresh-claude-usage.test.ts": 20700,
   "scripts/run-tests-nested-summary.test.ts": 5565,
   "scripts/spawn-with-watchdog.test.ts": 9953,
   "scripts/tab-watcher/session-resolution.test.ts": 1805,
