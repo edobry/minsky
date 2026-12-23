@@ -77,6 +77,14 @@ export const dequeued = (minute: number): Line => ({
   sessionId: "chat",
 });
 
+/** The record of the waiting messages going back into the input field: the queue is cleared. */
+export const poppedAll = (minute: number): Line => ({
+  type: "queue-operation",
+  operation: "popAll",
+  timestamp: minuteAt(minute),
+  sessionId: "chat",
+});
+
 /** The record of a message that leaves the queue in the middle of a turn; its line follows. */
 export const takenMidTurn = (text: string, minute: number): Line => ({
   type: "queue-operation",

@@ -323,8 +323,8 @@ export function judgeTypedAnswer(
   if (search.message.overtaken && !namesTheAsk(ask, search.message.surelyShown)) {
     return refuse(
       "question-not-shown-when-typed",
-      `He typed this message at ${search.message.at}, and the chat wrote on before it was handed ` +
-        "over. Nothing that was shown to him for certain before he typed names this ask, so his " +
+      `He typed this message at ${search.message.at}, and the chat went on before it was handed ` +
+        "over (a tool call counts too). Nothing that was shown to him for certain before he typed names this ask, so his " +
         `message may answer something else. Nothing is stored. ${ASK_AGAIN}`
     );
   }

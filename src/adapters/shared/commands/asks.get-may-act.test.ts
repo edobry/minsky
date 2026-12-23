@@ -89,6 +89,16 @@ describe("asks.get: may this chat act on the answer it shows", () => {
     );
   });
 
+  test("an ask moved to another task with asks.repair can no longer be claimed either", async () => {
+    const ask = await fileAsk({ receipt: true });
+    const current = await ask.repo.getById(ask.id);
+    await ask.repo.updateContent(ask.id, {
+      metadata: { ...current?.metadata, editHistory: [{ fields: ["parentTaskId"] }] },
+    });
+    await ask.answer();
+    expect((await ask.get()).mayAct).toStartWith("The Ask was edited:");
+  });
+
   test("an answer that is not the operator's", async () => {
     const ask = await fileAsk({ receipt: true });
     await ask.answer("timeout");
