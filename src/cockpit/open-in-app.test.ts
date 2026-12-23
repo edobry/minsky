@@ -31,6 +31,10 @@ const NORMAL_PAGE = '<!doctype html><html><body><div id="root"></div></body></ht
 const CHROME_NAME =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) " +
   "Chrome/156.0.0.0 Safari/537.36";
+/** What the pane of Claude desktop 19.39161.7 sent on 2026-12-22, with no `Sec-CH-UA`. */
+const CLAUDE_NAME =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) " +
+  "Claude/19.39161.7 Chrome/156.0.8078.129 Safari/537.36";
 const SAFARI_NAME =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) " +
   "Version/27.0 Safari/605.1.15";
@@ -42,8 +46,7 @@ const UNNAMED = '"Chromium";v="156", "Not)A;Brand";v="24"';
 /** A page load as the Claude pane sends it, passed on by Tailscale Serve. */
 const PANE_HEADERS = {
   "x-forwarded-for": OWN_IPV4,
-  "user-agent": CHROME_NAME,
-  "sec-ch-ua": UNNAMED,
+  "user-agent": CLAUDE_NAME,
   "sec-fetch-dest": "document",
 };
 
@@ -138,8 +141,8 @@ describe("an item page loaded in the Claude app on this Mac", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
 
-  test("works over the Mac's IPv6 address, and when the browser sends no brand list", async () => {
-    await get(TASK_PAGE, paneHeaders({ "x-forwarded-for": OWN_IPV6, "sec-ch-ua": undefined }));
+  test("works over the Mac's IPv6 address, and whatever brand list the pane sends", async () => {
+    await get(TASK_PAGE, paneHeaders({ "x-forwarded-for": OWN_IPV6, "sec-ch-ua": UNNAMED }));
 
     expect(opened).toEqual([TASK_URI]);
   });
@@ -195,8 +198,14 @@ describe("every other request gets the normal page, as before", () => {
     ],
     ["Safari on this Mac", { "user-agent": SAFARI_NAME, "sec-ch-ua": undefined }],
     ["Firefox on this Mac", { "user-agent": FIREFOX_NAME, "sec-ch-ua": undefined }],
-    ["Chrome on this Mac", { "sec-ch-ua": `${UNNAMED}, "Google Chrome";v="156"` }],
-    ["Edge on this Mac", { "sec-ch-ua": `"Microsoft Edge";v="156", ${UNNAMED}` }],
+    [
+      "Chrome on this Mac",
+      { "user-agent": CHROME_NAME, "sec-ch-ua": `${UNNAMED}, "Google Chrome";v="156"` },
+    ],
+    ["an unnamed Chromium, such as a headless check", { "user-agent": CHROME_NAME }],
+    ["a Chromium that names no brand", { "user-agent": CHROME_NAME, "sec-ch-ua": UNNAMED }],
+    ["a browser whose name only starts like Claude's", { "user-agent": "ClaudeBot/1.0" }],
+    ["a browser that names no product at all", { "user-agent": undefined }],
     ["a prefetch", { "sec-purpose": "prefetch" }],
     ["a page loaded ahead of a click", { "sec-purpose": "prefetch;prerender" }],
     ["an older form of prefetch", { purpose: "prefetch" }],
