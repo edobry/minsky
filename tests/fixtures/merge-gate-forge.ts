@@ -40,6 +40,16 @@ function cleanPullRequest(number: number, headSha: string): FixturePullRequest {
   };
 }
 
+/** A base branch that requires FAILING_CHECK, which did not pass on the heads below. */
+const GUARDED_BRANCH = "guarded";
+const FAILING_CHECK = "fixture-required";
+/** `gh` cannot read the CI results of this head, so only the minsky CLI can. */
+const GH_OUTAGE_SHA = "ffff5555";
+
+function redPullRequest(number: number, headSha: string): FixturePullRequest {
+  return { ...cleanPullRequest(number, headSha), baseBranch: GUARDED_BRANCH };
+}
+
 /** GitHub does not answer for this branch. */
 const UNREACHABLE_BRANCH = "task/mt-503";
 
@@ -47,6 +57,8 @@ const UNREACHABLE_BRANCH = "task/mt-503";
 const OPEN_PULL_REQUESTS: Record<string, FixturePullRequest> = {
   "task/mt-1": cleanPullRequest(1, "aaaa1111"),
   "codex/mt-8-clean": cleanPullRequest(8, "dddd8888"),
+  "task/mt-4": redPullRequest(4, "eeee4444"),
+  "task/mt-5": redPullRequest(5, GH_OUTAGE_SHA),
   "task/mt-2": {
     number: 2,
     title: "Blocking fixture",
@@ -92,16 +104,52 @@ const CHECK_RUNS = {
   check_runs: [{ name: "bundle-boot-smoke", status: "completed", conclusion: "success" }],
 };
 
+const CHECKS_WITH_A_FAILURE = [
+  ...CHECK_RUNS.check_runs,
+  { name: FAILING_CHECK, status: "completed", conclusion: "failure" },
+];
+
+/** Numbers that only `gh pr view <n> --json state,title` knows: one merged PR. */
+const MERGED_PR_NUMBER = "7";
+
 const success = (value: unknown) => ({ exitCode: 0, stdout: JSON.stringify(value), stderr: "" });
 const failure = (stderr: string) => ({ exitCode: 1, stdout: "", stderr });
 const UNEXPECTED_REQUEST = failure("Unexpected fixture request");
+const text = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
+const jsonFields = (cmd: string[]) => cmd[cmd.indexOf("--json") + 1];
+
+function answerPrView(cmd: string[]) {
+  const fields = jsonFields(cmd);
+  if (fields === "state,title") {
+    return cmd[3] === MERGED_PR_NUMBER ? text("MERGED\tMerged fixture") : UNEXPECTED_REQUEST;
+  }
+  const pr = Object.values(OPEN_PULL_REQUESTS).find((p) => String(p.number) === cmd[3]);
+  if (!pr || !cmd.includes(REPO)) return UNEXPECTED_REQUEST;
+  if (fields === "body") return text(pr.body);
+  if (fields === "files") return text(pr.files.map((f) => f.filename).join("\n"));
+  if (fields === "headRefOid,baseRefName") {
+    return success({ headRefOid: pr.headSha, baseRefName: pr.baseBranch });
+  }
+  return UNEXPECTED_REQUEST;
+}
 
 function answerPrCommand(cmd: string[]) {
   if (cmd[2] === "view" && !/^\d+$/.test(cmd[3] ?? "")) {
     // What gh 2.108.0 answers, whatever branch the folder is on: `--repo` needs a number.
     return failure("argument required when using the --repo flag");
   }
+  if (cmd[2] === "view") return answerPrView(cmd);
   const head = cmd.indexOf("--head");
+  if (cmd[2] === "list" && head < 0 && cmd.includes(REPO)) {
+    return success(
+      Object.entries(OPEN_PULL_REQUESTS).map(([headRefName, pr]) => ({
+        number: pr.number,
+        title: pr.title,
+        headRefName,
+        baseRefName: pr.baseBranch,
+      }))
+    );
+  }
   if (cmd[2] === "list" && head >= 0) {
     const branch = cmd[head + 1] ?? "";
     process.stderr.write(`[fixture-forge] head=${branch}\n`);
@@ -125,8 +173,11 @@ function answerApiCall(cmd: string[]) {
   for (const pr of Object.values(OPEN_PULL_REQUESTS)) {
     if (path === `repos/${REPO}/pulls/${pr.number}/reviews`) return success(pr.reviews);
     if (path === `repos/${REPO}/pulls/${pr.number}/files`) return success(pr.files);
-    if (path.startsWith(`repos/${REPO}/commits/${pr.headSha}/check-runs`))
-      return success(CHECK_RUNS);
+    if (path.startsWith(`repos/${REPO}/commits/${pr.headSha}/check-runs`)) {
+      if (pr.headSha === GH_OUTAGE_SHA) return failure("gh: Service Unavailable (HTTP 503)");
+      if (pr.baseBranch !== GUARDED_BRANCH) return success(CHECK_RUNS);
+      return success({ total_count: 2, check_runs: CHECKS_WITH_A_FAILURE });
+    }
     if (path === `repos/${REPO}/compare/main...${pr.headSha}`)
       return { exitCode: 0, stdout: "base0000", stderr: "" };
     if (path === `repos/${REPO}/contents/CLAUDE.md?ref=${pr.headSha}`)
@@ -135,6 +186,8 @@ function answerApiCall(cmd: string[]) {
   if (path === `repos/${REPO}/contents/CLAUDE.md?ref=base0000`) return success(1000);
   if (path === `repos/${REPO}/branches/main/protection`)
     return success({ required_status_checks: { contexts: [] } });
+  if (path === `repos/${REPO}/branches/${GUARDED_BRANCH}/protection`)
+    return success({ required_status_checks: { contexts: [FAILING_CHECK] } });
   return UNEXPECTED_REQUEST;
 }
 
@@ -145,15 +198,21 @@ const execWithPath: typeof hooks.execWithPath = (cmd, options) => {
   if (started.exitCode !== 0) return started;
   if (cmd[0] === "gh" && cmd[1] === "pr") return answerPrCommand(cmd);
   if (cmd[0] === "gh" && cmd[1] === "api") return answerApiCall(cmd);
+  if (cmd[0] === "minsky" && cmd[2] === "check_runs_list" && cmd[3] === GH_OUTAGE_SHA) {
+    return success({ checks: CHECKS_WITH_A_FAILURE });
+  }
   return UNEXPECTED_REQUEST;
 };
+
+// Some hooks call the plain wrapper, which must not reach the real `gh` either.
+const execSync: typeof hooks.execSync = (cmd, options) => execWithPath(cmd, options);
 
 Bun.plugin({
   name: "merge-gate-forge",
   setup(build) {
     build.onResolve({ filter: /^\.\/types$/ }, () => ({ path: "types", namespace: "fixture" }));
     build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
-      exports: { ...hooks, execWithPath },
+      exports: { ...hooks, execWithPath, execSync },
       loader: "object",
     }));
   },

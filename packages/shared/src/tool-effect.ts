@@ -260,6 +260,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "pr.watch.cancel": "mutates",
   "pr.watch.run": "mutates", // fires notifications and updates watch state
   "pr.watch.list": "reads",
+  "principal.compose": "reads", // returns a text; sends and stores nothing
   "principal.notify": "mutates", // sends the principal a message
 
   // --- refs / repo ----------------------------------------------------------

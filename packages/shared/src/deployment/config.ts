@@ -127,6 +127,30 @@ export interface LocalDeploymentConfig {
    * reported as unknown.
    */
   trayDaemon?: string;
+  /**
+   * Declared when a new version does not come from the checkout at all: it is
+   * built elsewhere and someone has to bring it in (an image in a local
+   * cluster). Tools then say that instead of "update the checkout and restart".
+   */
+  rollout?: LocalRollout;
+}
+
+/** How a new version gets into a service that no checkout update or restart can change. */
+export interface LocalRollout {
+  /** The command that brings a new version in, as a path from the repository's root. */
+  command: string;
+  /** Who runs it, as a noun phrase; may end with a parenthesis of conditions. */
+  runBy: string;
+  /**
+   * Repo-relative files that change what gets built although no process loads
+   * them, so a merge that changes only these still concerns the service.
+   */
+  imageFiles: readonly string[];
+}
+
+/** The one sentence every tool prints for a service with a {@link LocalRollout}. */
+export function describeRollout({ command, runBy }: LocalRollout): string {
+  return `a new version comes in only through \`${command}\`, run by ${runBy}: tell them.`;
 }
 
 /** How a local service picks up new code without a person restarting it. */

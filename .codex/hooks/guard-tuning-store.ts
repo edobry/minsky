@@ -190,13 +190,43 @@ export function readGuardTuningStore(
   } catch {
     return {};
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  return isStoreObject(parsed) ? usableEntries(parsed) : {};
+}
 
+function isStoreObject(parsed: unknown): parsed is Record<string, unknown> {
+  return !!parsed && typeof parsed === "object" && !Array.isArray(parsed);
+}
+
+function usableEntries(parsed: Record<string, unknown>): GuardTuningStore {
   const store: GuardTuningStore = {};
-  for (const [key, entry] of Object.entries(parsed as Record<string, unknown>)) {
+  for (const [key, entry] of Object.entries(parsed)) {
     if (isUsableEntry(entry)) store[key] = entry;
   }
   return store;
+}
+
+/**
+ * The read that a write starts from. The fail-open `{}` of
+ * `readGuardTuningStore` would replace every stored tune, so a file that is
+ * there and cannot be read or holds no store stops the write (mt#6005).
+ */
+function readStoreToChange(storePath: string, fsDeps: GuardTuningStoreFsDeps): GuardTuningStore {
+  let code: string | undefined;
+  try {
+    const text = fsDeps.readFileSync(storePath, "utf-8");
+    // An empty file has nothing to lose, as after a write that was cut off.
+    if (text.trim() === "") return {};
+    const parsed: unknown = JSON.parse(text);
+    if (isStoreObject(parsed)) return usableEntries(parsed);
+  } catch (error) {
+    ({ code } = error as NodeJS.ErrnoException);
+    if (code === "ENOENT") return {};
+  }
+  // No parser message: it can quote the file.
+  const problem = code ?? "it does not hold a JSON object";
+  throw new Error(
+    `${storePath} was not changed: ${problem}. Fix or delete the file and try again.`
+  );
 }
 
 /** Read one tuned value, or undefined when none is in force. */
@@ -240,7 +270,7 @@ export function writeTunedValue(
   return withGuardTuningStoreLock(
     storePath,
     () => {
-      const store = readGuardTuningStore(storePath, fsDeps);
+      const store = readStoreToChange(storePath, fsDeps);
       const previousValue = store[thresholdKey]?.value;
 
       const entry: TunedThreshold = {
@@ -284,7 +314,7 @@ export function revertTunedValue(
   return withGuardTuningStoreLock(
     storePath,
     () => {
-      const store = readGuardTuningStore(storePath, fsDeps);
+      const store = readStoreToChange(storePath, fsDeps);
       const existing = store[thresholdKey];
       if (!existing) return undefined;
 
