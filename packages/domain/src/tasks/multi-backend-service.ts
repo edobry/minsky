@@ -8,6 +8,17 @@ import type {
   StatusWriteOutcome,
 } from "./types";
 export type { TaskBackend } from "./types";
+
+/**
+ * The backend of a task keeps no task text, so nothing was saved. Callers that
+ * can go on without the text recognise it by its name.
+ */
+export class TaskTextNotSavedError extends Error {
+  constructor(backendName: string) {
+    super(`The ${backendName} backend cannot save a task text; nothing was saved.`);
+    this.name = "TaskTextNotSavedError";
+  }
+}
 import type { TaskServiceInterface, TaskSpecContentResult } from "../tasks";
 import { log } from "@minsky/shared/logger";
 import { MultiBackendError, TaskBackendUnavailableError } from "./multi-backend-errors";
@@ -327,6 +338,10 @@ export class TaskServiceImpl implements TaskService {
     }
     if (typeof backend.replaceTaskSpec === "function") {
       return backend.replaceTaskSpec(taskId, expected, next);
+    }
+    if (typeof backend.setTaskMetadata !== "function") {
+      // `updateTask` would drop the text for such a backend and report success.
+      throw new TaskTextNotSavedError(backend.name);
     }
     await this.updateTask(taskId, { spec: next });
     return { replaced: true };

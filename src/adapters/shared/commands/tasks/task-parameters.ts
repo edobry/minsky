@@ -347,7 +347,8 @@ export const tasksStatusSetParams = {
     description:
       "Only after a refusal: DONE or CLOSED with open boxes is refused and lists each box with a short id; BLOCKED asks for one line. " +
       'Repeat the call with {"rest": "delivered: <where>"} when everything open was delivered, and name dropped or moved boxes by id: {"a1b2": "dropped: <why>", "c3d4": "moved: <open task id>"}. ' +
-      'A duplicate: {"rest": "duplicate: <task id>"}. BLOCKED: {"blocked": "<what it waits for>; <who picks it up>"}.',
+      "An id that names no open box is refused. " +
+      'A duplicate, and nothing else: {"rest": "duplicate: <task id>"}. BLOCKED, both parts: {"blocked": "<what it waits for>; <who picks it up>"}.',
     required: false,
   },
   ...taskContextParams,

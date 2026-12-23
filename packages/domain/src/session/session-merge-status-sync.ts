@@ -12,7 +12,7 @@
 import { log } from "@minsky/shared/logger";
 import { type SessionProviderInterface } from "./types";
 import type { TaskServiceInterface } from "../tasks/taskService";
-import { noteOpenBoxesAtMerge } from "../tasks/closing-gate";
+import { noteOpenBoxesAtMerge, type TaskTextAccess } from "../tasks/closing-gate";
 import { TASK_STATUS } from "../tasks/taskConstants";
 import { getErrorMessage, getLoggableErrorSummary } from "../errors";
 import { SessionStatus } from "./types";
@@ -49,6 +49,12 @@ export interface PostMergeStateSyncParams {
    * One of: "session_pr_merge" | "webhook" | "sweeper" | "repair_pass"
    */
   trigger?: string;
+  /**
+   * The task of the session, when the caller knows it. Used only when the
+   * session record is already gone (another sync of the same merge removed
+   * it), to show the caller the open boxes of the task all the same.
+   */
+  taskId?: string;
 }
 
 /** Dependencies for applyPostMergeStateSync — same interface as SessionMergeDependencies. */
@@ -114,9 +120,11 @@ export interface PostMergeStateSyncResult {
    */
   partialFailure: boolean;
   /**
-   * Boxes of the task that were open when this merge set it to DONE. Shown to
-   * whoever merges; a merge is never refused for them. Absent when the task
-   * was already DONE (a repeated sync) or has none.
+   * Open boxes of the task this merge closed. Shown to whoever merges; a merge
+   * is never refused for them. Listed also when the task was already DONE,
+   * because another sync of the same merge (the webhook) was first: the line
+   * in the task is written only by the sync that set DONE. Absent when the
+   * task has none.
    */
   openBoxes?: Array<{ id: string; text: string }>;
   /**
@@ -150,6 +158,31 @@ export interface PostMergeStateSyncResult {
     directoriesRemoved: string[];
     errors: string[];
   };
+}
+
+/**
+ * Put the open boxes of the task into the result. `write` is true only for
+ * the sync that set the task to DONE: it also writes the one line into the
+ * task. `noteOpenBoxesAtMerge` reports a failure and never throws, so nothing
+ * here can undo or fail the merge.
+ */
+async function showOpenBoxes(
+  result: PostMergeStateSyncResult,
+  args: { taskId: string; taskService: TaskTextAccess; write: boolean; trigger: string }
+): Promise<void> {
+  const { taskId, taskService, write, trigger } = args;
+  const note = await noteOpenBoxesAtMerge({ taskId, taskService, write });
+  if (note.openBoxes.length > 0) result.openBoxes = note.openBoxes;
+  if (note.noteError !== undefined) {
+    result.openBoxesNoteError = note.noteError;
+    log.warn("apply_post_merge_state_sync.open_boxes_note_failed", {
+      event: "apply_post_merge_state_sync.open_boxes_note_failed",
+      sessionId: result.sessionId,
+      taskId,
+      trigger,
+      error: note.noteError,
+    });
+  }
 }
 
 /**
@@ -256,7 +289,7 @@ export async function applyPostMergeStateSync(
 
     // Return an all-false result: DB effects are no-ops (record gone), but
     // sessionCleanup reflects what happened to the workspace dir.
-    return {
+    const missingResult: PostMergeStateSyncResult = {
       sessionId,
       taskId: undefined,
       taskStatusUpdated: false,
@@ -274,6 +307,17 @@ export async function applyPostMergeStateSync(
           }
         : {}),
     };
+    // The sync that removed the record also set the task to DONE and wrote the
+    // line. This caller still has to see the open boxes: read them, write nothing.
+    if (params.taskId) {
+      await showOpenBoxes(missingResult, {
+        taskId: params.taskId,
+        taskService,
+        write: false,
+        trigger,
+      });
+    }
+    return missingResult;
   }
 
   const taskId = sessionRecord.taskId;
@@ -304,23 +348,16 @@ export async function applyPostMergeStateSync(
         });
         await taskService.setTaskStatus(taskId, targetStatus);
         result.taskStatusUpdated = true;
-
-        // The task is DONE now, whatever follows. Open boxes are shown and
-        // noted in the task; `noteOpenBoxesAtMerge` reports a failure and
-        // never throws, so nothing here can undo or fail the merge.
-        const note = await noteOpenBoxesAtMerge({ taskId, taskService });
-        if (note.openBoxes.length > 0) result.openBoxes = note.openBoxes;
-        if (note.noteError !== undefined) {
-          result.openBoxesNoteError = note.noteError;
-          log.warn("apply_post_merge_state_sync.open_boxes_note_failed", {
-            event: "apply_post_merge_state_sync.open_boxes_note_failed",
-            sessionId,
-            taskId,
-            trigger,
-            error: note.noteError,
-          });
-        }
       }
+
+      // The task is DONE now, whichever sync set it. Open boxes are shown to
+      // every caller; the line in the task is written by the one that set DONE.
+      await showOpenBoxes(result, {
+        taskId,
+        taskService,
+        write: result.taskStatusUpdated,
+        trigger,
+      });
     } catch (error) {
       // Non-fatal: log and continue so remaining effects still apply.
       // mt#1841: surface the error to the caller via result.taskUpdateError so

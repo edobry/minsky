@@ -10,7 +10,9 @@
  * - `rest: "duplicate: <task>"` closes a duplicate: only the other task is
  *   needed, and it must exist.
  * A delivered box is ticked. A dropped or moved one stays as it is and gets
- * its line under "Removed from the plan". BLOCKED asks for one line.
+ * its line under "Removed from the plan". An entry whose id names no open box
+ * is refused and named, so that a mistyped id is never covered by `rest`.
+ * BLOCKED asks for one line with two parts.
  *
  * At a merge nothing is refused and nothing here can fail the merge:
  * `noteOpenBoxesAtMerge` lists the open boxes and tries to write one line with
@@ -19,7 +21,7 @@
 import { ValidationError } from "../errors/index";
 import { getLoggableErrorSummary } from "../errors/index";
 import type { TaskServiceInterface } from "./taskService";
-import { type Criterion, openBoxes, withRemovedEntries } from "./plan-loss";
+import { type Criterion, openBoxes, parsePlan, withRemovedEntries } from "./plan-loss";
 import {
   type Accounting,
   type TaskState,
@@ -34,6 +36,8 @@ export { localDate };
 
 export const CLOSING_SECTION_TITLE = "Closing record";
 export const BLOCKED_SECTION_TITLE = "Blocked";
+/** The name of the error a task service throws for a backend that keeps no task text. */
+const TEXT_NOT_SAVED = "TaskTextNotSavedError";
 const TASK_ID = /^[a-z]{2,}#\d+$/i;
 const SHOWN_LENGTH = 120;
 
@@ -129,18 +133,30 @@ export function decideClosing(args: {
   taskStates: ReadonlyMap<string, TaskState>;
 }): ClosingDecision {
   const { taskId, status, spec, accounting, today, taskStates } = args;
+  const plan = parsePlan(spec);
   const open = openBoxes(spec);
-  if (open.length === 0) return { ok: true, spec, ticked: [], removedFromPlan: [], record: null };
+  const openIds = new Set(open.map((box) => box.id));
+  const named = [...accounting.keys()].filter((key) => key !== "rest");
+  const refuse = (problems: string[]): ClosingDecision => ({
+    ok: false,
+    message: renderRefusal(taskId, status, open, problems),
+  });
 
   const rest = parseRest(accounting.get("rest"));
   if (rest?.verb === "duplicate") {
+    // Checked and recorded whether or not the task has open boxes.
+    const problems = named.map(
+      (id) => `${id}  a duplicate takes no other entry: the other task answers for every box`
+    );
     const problem = targetProblem(rest.detail, taskId, taskStates, false);
-    if (problem)
-      return { ok: false, message: renderRefusal(taskId, status, open, [`rest  ${problem}`]) };
-    const record = `- ${today}, ${status} by hand as a duplicate of ${rest.detail}; its ${boxes(open.length)} are answered there.`;
+    if (problem) problems.push(`rest  ${problem}`);
+    if (problems.length > 0) return refuse(problems);
+    const answered = open.length > 0 ? `; its ${boxes(open.length)} are answered there` : "";
+    const record = `- ${today}, ${status} by hand as a duplicate of ${rest.detail}${answered}.`;
+    const written = spec.split("\n").some((line) => line.trim() === record);
     return {
       ok: true,
-      spec: withSectionLine(spec, CLOSING_SECTION_TITLE, record),
+      spec: written ? spec : withSectionLine(spec, CLOSING_SECTION_TITLE, record),
       ticked: [],
       removedFromPlan: [],
       record,
@@ -156,6 +172,19 @@ export function decideClosing(args: {
       );
     } else if (rest.detail === "") problems.push("rest  delivered: needs where");
     else restWhere = rest.detail;
+  }
+
+  // An id that names no open box is refused: a mistyped id would otherwise let
+  // "rest" tick the box it was meant for. The one exception is the same call
+  // sent again after its ticks and entries were saved.
+  for (const id of named) {
+    if (openIds.has(id)) continue;
+    const verb = parseEntry(accounting.get(id) ?? "")?.verb;
+    const isTicked = plan.criteria.some((c) => c.id === id && c.boxed && !c.open);
+    const settled =
+      (verb === "delivered" && isTicked) ||
+      ((verb === "dropped" || verb === "moved") && plan.accountedIds.has(id));
+    if (!settled) problems.push(`${id}  is not an open box of this task`);
   }
 
   const ticked: Criterion[] = [];
@@ -188,8 +217,9 @@ export function decideClosing(args: {
       else entries.push(`- [${box.id}] moved to ${entry.detail}, ${today}: "${box.text}"`);
     }
   }
-  if (problems.length > 0) {
-    return { ok: false, message: renderRefusal(taskId, status, open, problems) };
+  if (problems.length > 0) return refuse(problems);
+  if (ticked.length === 0 && entries.length === 0) {
+    return { ok: true, spec, ticked: [], removedFromPlan: [], record: null };
   }
 
   const parts = [
@@ -216,39 +246,63 @@ function renderRefusal(
   problems: string[]
 ): string {
   const wrong = problems.filter((p) => !p.endsWith("  no entry"));
+  const doesNotHold =
+    wrong.length > 0 ? ["Entries that do not hold:", ...wrong.map((p) => `  ${p}`)] : [];
+  const duplicate = 'A duplicate needs only the other task: {"rest": "duplicate: <task id>"}.';
+  if (open.length === 0) {
+    return [
+      `Not set to ${status}. Nothing in ${taskId} was changed.`,
+      ...doesNotHold,
+      "Send the same call again without these entries, or with entries that hold.",
+      duplicate,
+    ].join("\n");
+  }
   return [
     `Not set to ${status}. Nothing in ${taskId} was changed.`,
     `It has ${boxes(open.length)}. Say what became of each:`,
     ...open.map((b) => `  ${b.id}  "${shorten(b.text)}"`),
-    ...(wrong.length > 0 ? ["Entries that do not hold:", ...wrong.map((p) => `  ${p}`)] : []),
+    ...doesNotHold,
     "Send the same call again with accounting. If everything open was delivered, one entry is enough:",
     '  accounting: {"rest": "delivered: <where>"}',
     'Name each box that was dropped or moved by its id; "rest" covers the delivered ones:',
     `  accounting: {"${open[0]?.id}": "dropped: <why>", "rest": "delivered: <where>"}`,
     'Entries by id: "delivered: <where>", "dropped: <why>", "moved: <open task id>".',
-    'A duplicate needs only the other task: {"rest": "duplicate: <task id>"}.',
+    duplicate,
     'Delivered boxes are ticked; the others are listed under "Removed from the plan".',
   ].join("\n");
 }
 
-/** Decide BLOCKED by hand: one line that says what it waits for and who picks it up. */
+/**
+ * Decide BLOCKED by hand: one line with two parts, separated by ";": what the
+ * task waits for, and who picks it up. Whether the parts mean anything cannot
+ * be checked; that both are there can.
+ */
 export function decideBlocked(args: {
   spec: string;
   accounting: Accounting;
   today: string;
 }): { ok: true; spec: string; record: string } | { ok: false; message: string } {
   const line = oneLine(args.accounting.get("blocked") ?? "");
-  if (line !== "") {
-    const record = `- ${args.today}: ${line}`;
+  const cut = line.indexOf(";");
+  const waitsFor = cut < 0 ? line : line.slice(0, cut).trim();
+  const pickedUpBy = cut < 0 ? "" : line.slice(cut + 1).trim();
+  if (waitsFor !== "" && pickedUpBy !== "") {
+    const record = `- ${args.today}: ${waitsFor}; ${pickedUpBy}`;
     return { ok: true, spec: withSectionLine(args.spec, BLOCKED_SECTION_TITLE, record), record };
   }
+  const missing = waitsFor === "" ? "what it waits for" : "who picks it up";
   const open = openBoxes(args.spec);
   return {
     ok: false,
     message: [
       "Not set to BLOCKED. Nothing was changed.",
-      "A blocked task needs one line: what it waits for, and who picks it up. Send the same call with:",
+      ...(line === ""
+        ? []
+        : [`"${line}" does not say ${missing}: the two parts are separated by ";".`]),
+      "A blocked task needs one line with two parts: what it waits for, and who picks it up. Send the same call with:",
       '  accounting: {"blocked": "<what it waits for>; <who picks it up>"}',
+      "for example:",
+      '  accounting: {"blocked": "the answer to the open pricing question; the chat that planned this task"}',
       ...(open.length > 0
         ? [
             `Still open in this task (${boxes(open.length)}):`,
@@ -263,6 +317,11 @@ export interface ByHandOutcome {
   ticked: string[];
   removedFromPlan: string[];
   record: string | null;
+  /**
+   * Set when the answer was accepted but the backend of the task keeps no task
+   * text: no box was ticked and no line was written. The status change goes on.
+   */
+  notSaved?: string;
 }
 
 /**
@@ -315,13 +374,23 @@ export async function accountForStatusByHand(args: {
   if (after !== before) {
     // Through the gate: nothing here removes a criterion, and a text that
     // somebody else changed meanwhile is not overwritten.
-    await writeTaskSpecThroughGate({
-      taskId,
-      spec: after,
-      basedOn: before,
-      taskService,
-      now: args.now,
-    });
+    try {
+      await writeTaskSpecThroughGate({
+        taskId,
+        spec: after,
+        basedOn: before,
+        taskService,
+        now: args.now,
+      });
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== TEXT_NOT_SAVED) throw error;
+      // The answer was given; a backend without a task text cannot keep it.
+      // Reporting ticks and a record here would describe text that is nowhere.
+      return {
+        ...nothing,
+        notSaved: `${error.message} The answer was accepted, but no box was ticked and no line was written.`,
+      };
+    }
   }
   return outcome;
 }
@@ -332,7 +401,7 @@ export type TaskTextAccess = Partial<
 >;
 
 export interface MergeBoxesNote {
-  /** Boxes that were open when the merge set the task to DONE. */
+  /** Boxes that are open in the task the merge closed. */
   openBoxes: Array<{ id: string; text: string }>;
   /** Why the line could not be written. The merge is not affected. */
   noteError?: string;
@@ -340,13 +409,16 @@ export interface MergeBoxesNote {
 
 /**
  * After a merge has set the task to DONE: list its open boxes and write one
- * line with their number into the task. Never throws: a merge must not fail
- * or be reported as failed because of this.
+ * line with their number into the task. With `write: false` it only lists
+ * them: for a caller that found the task already DONE, because another sync of
+ * the same merge was first and wrote the line. Never throws: a merge must not
+ * fail or be reported as failed because of this.
  */
 export async function noteOpenBoxesAtMerge(args: {
   taskId: string;
   taskService: TaskTextAccess;
   now?: () => Date;
+  write?: boolean;
 }): Promise<MergeBoxesNote> {
   const { taskId, taskService } = args;
   let found: MergeBoxesNote = { openBoxes: [] };
@@ -356,6 +428,7 @@ export async function noteOpenBoxesAtMerge(args: {
     const open = openBoxes(before);
     if (open.length === 0) return found;
     found = { openBoxes: open.map((b) => ({ id: b.id, text: b.text })) };
+    if (args.write === false) return found;
 
     const n = open.length;
     const line = `- ${localDate((args.now ?? (() => new Date()))())}, DONE at a merge: ${

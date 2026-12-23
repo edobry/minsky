@@ -74,6 +74,28 @@ export function classifyTaskSyncOutcome(result: PostMergeStateSyncResult): TaskS
 }
 
 /**
+ * The lines that show the open boxes of a task a merge closed: their number,
+ * each box with its id, and why the line in the task was not written. A failed
+ * read is shown as well, since it leaves no boxes to list. Pure.
+ */
+export function openBoxesLines(
+  openBoxes: Array<{ id: string; text: string }> | undefined,
+  noteError: string | undefined
+): string[] {
+  const n = openBoxes?.length ?? 0;
+  if (n === 0) {
+    return noteError === undefined
+      ? []
+      : [`ℹ️  The open boxes of the task could not be read: ${noteError}`];
+  }
+  return [
+    `ℹ️  ${n === 1 ? "1 box of the task is" : `${n} boxes of the task are`} open and not accounted for:`,
+    ...(openBoxes ?? []).map((box) => `   ${box.id}  ${box.text}`),
+    ...(noteError === undefined ? [] : [`   (not noted in the task: ${noteError})`]),
+  ];
+}
+
+/**
  * Build the caller-facing report for a post-merge sync result.
  *
  * Pure: no IO, no clock, no logging. The caller decides whether to print `lines`.
@@ -100,16 +122,7 @@ export function buildMergeSyncReport(result: PostMergeStateSyncResult): MergeSyn
       break;
   }
 
-  if (result.openBoxes?.length) {
-    const n = result.openBoxes.length;
-    lines.push(
-      `ℹ️  ${n === 1 ? "1 box of the task is" : `${n} boxes of the task are`} open and not accounted for:`
-    );
-    for (const box of result.openBoxes) lines.push(`   ${box.id}  ${box.text}`);
-    if (result.openBoxesNoteError !== undefined) {
-      lines.push(`   (not noted in the task: ${result.openBoxesNoteError})`);
-    }
-  }
+  lines.push(...openBoxesLines(result.openBoxes, result.openBoxesNoteError));
 
   if (result.sessionUpdateError !== undefined) {
     lines.push(`⚠️  Session record NOT updated: ${result.sessionUpdateError}`);

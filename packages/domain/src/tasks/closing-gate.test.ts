@@ -31,6 +31,9 @@ const GARDEN = [
 ].join("\n");
 const DELIVERED = "delivered: PR #12";
 const TODAY = "2026-03-10";
+const NO_SUCH_TASK = "mt#9 does not exist";
+const ITSELF = "is the task being closed";
+const NOT_NEEDED = "dropped: not needed";
 
 const close = (
   accounting: unknown,
@@ -112,7 +115,7 @@ describe("closing by hand with open boxes", () => {
   });
 
   test("rest may not drop or move: those are named one by one", () => {
-    expect(refusal(close({ rest: "dropped: not needed" }))).toContain("one by one");
+    expect(refusal(close({ rest: NOT_NEEDED }))).toContain("one by one");
     expect(refusal(close({ rest: "moved: mt#7" }, { states: [["mt#7", "open"]] }))).toContain(
       "one by one"
     );
@@ -124,10 +127,10 @@ describe("closing by hand with open boxes", () => {
     expect(
       refusal(close({ [id]: "moved: mt#8", rest }, { states: [["mt#8", "finished"]] }))
     ).toContain("mt#8 is finished");
-    expect(refusal(close({ [id]: "moved: mt#9", rest }))).toContain("mt#9 does not exist");
+    expect(refusal(close({ [id]: "moved: mt#9", rest }))).toContain(NO_SUCH_TASK);
     expect(
       refusal(close({ [id]: "moved: mt#42", rest }, { states: [["mt#42", "open"]] }))
-    ).toContain("is the task being closed");
+    ).toContain(ITSELF);
     expect(refusal(close({ [id]: "dropped:", rest }))).toContain("dropped: needs why");
     expect(refusal(close({ rest: "delivered:" }))).toContain("delivered: needs where");
     expect(refusal(close({ [id]: "dropped: no longer wanted" }))).toContain(lineId(OVEN));
@@ -143,13 +146,13 @@ describe("closing by hand with open boxes", () => {
     );
     expect(decision.ok && decision.ticked).toEqual([]);
     expect(refusal(close({ rest: "duplicate: mt#9" }, { status: "CLOSED" }))).toContain(
-      "mt#9 does not exist"
+      NO_SUCH_TASK
     );
     expect(
       refusal(
         close({ rest: "duplicate: mt#42" }, { status: "CLOSED", states: [["mt#42", "open"]] })
       )
-    ).toContain("is the task being closed");
+    ).toContain(ITSELF);
   });
 
   test("a box that already has an entry is not asked about again", () => {
@@ -161,7 +164,91 @@ describe("closing by hand with open boxes", () => {
   });
 });
 
+describe("an entry that names no open box", () => {
+  const DROPPED = "dropped: supplier prints them";
+  const NOT_OPEN = "is not an open box of this task";
+
+  test("a mistyped id is refused and named, and rest does not cover its box", () => {
+    const message = refusal(close({ zzzz: NOT_NEEDED, rest: DELIVERED }));
+    expect(message).toContain(`zzzz  ${NOT_OPEN}`);
+    expect(message).toContain("Not set to DONE");
+  });
+
+  test("it is refused in a task without open boxes as well", () => {
+    const spec = GARDEN.replaceAll("- [ ]", "- [x]");
+    expect(refusal(close({ zzzz: NOT_NEEDED }, { spec }))).toContain(`zzzz  ${NOT_OPEN}`);
+  });
+
+  test("entries by id next to a duplicate are refused", () => {
+    const message = refusal(
+      close(
+        { [lineId(LABEL)]: DROPPED, rest: "duplicate: mt#7" },
+        { status: "CLOSED", states: [["mt#7", "open"]] }
+      )
+    );
+    expect(message).toContain(`${lineId(LABEL)}  a duplicate takes no other entry`);
+  });
+
+  test("the same call again, after its ticks and entries were saved, changes nothing", () => {
+    const accounting = { [lineId(LABEL)]: DROPPED, rest: DELIVERED };
+    const first = close(accounting);
+    const saved = first.ok ? first.spec : "";
+    expect(close(accounting, { spec: saved })).toEqual({
+      ok: true,
+      spec: saved,
+      ticked: [],
+      removedFromPlan: [],
+      record: null,
+    });
+    // An entry that says something else than what was saved is refused.
+    expect(refusal(close({ [lineId(LABEL)]: DELIVERED }, { spec: saved }))).toContain(NOT_OPEN);
+    expect(refusal(close({ [lineId(OVEN)]: DROPPED }, { spec: saved }))).toContain(NOT_OPEN);
+  });
+});
+
+describe("a duplicate without open boxes", () => {
+  const spec = GARDEN.replaceAll("- [ ]", "- [x]");
+
+  test("the other task must exist and is not the task itself", () => {
+    const missing = refusal(close({ rest: "duplicate: mt#9" }, { spec, status: "CLOSED" }));
+    expect(missing).toContain(NO_SUCH_TASK);
+    expect(missing).toContain("Not set to CLOSED");
+    expect(missing).not.toContain("open box");
+    expect(
+      refusal(
+        close({ rest: "duplicate: mt#42" }, { spec, status: "CLOSED", states: [["mt#42", "open"]] })
+      )
+    ).toContain(ITSELF);
+  });
+
+  test("the other task is written into the closing record, once", () => {
+    const states: Array<[string, TaskState]> = [["mt#7", "open"]];
+    const twin = { rest: "duplicate: mt#7" };
+    const decision = close(twin, { spec, status: "CLOSED", states });
+    const record = "- 2026-03-10, CLOSED by hand as a duplicate of mt#7.";
+    expect(decision.ok && decision.record).toBe(record);
+    const saved = decision.ok ? decision.spec : "";
+    expect(saved).toContain(`## Closing record\n\n${record}`);
+    const again = close(twin, { spec: saved, status: "CLOSED", states });
+    expect(again.ok && again.spec).toBe(saved);
+  });
+});
+
 describe("BLOCKED", () => {
+  test("needs both parts: what it waits for, and who picks it up", () => {
+    for (const blocked of ["later", "waits for the new oven;", "; the night shift"]) {
+      const decision = decideBlocked({
+        spec: GARDEN,
+        accounting: readAccounting({ blocked }),
+        today: TODAY,
+      });
+      const message = decision.ok ? "accepted" : decision.message;
+      expect(message).toContain("Not set to BLOCKED");
+      expect(message).toContain("for example");
+      expect(message).toContain(`"${blocked}"`);
+    }
+  });
+
   test("needs one line, and the refusal shows the open boxes once", () => {
     const decision = decideBlocked({
       spec: GARDEN,
@@ -226,6 +313,15 @@ describe("a merge with open boxes", () => {
     expect(state.spec).toContain(
       "## Closing record\n\n- 2026-03-10, DONE at a merge: 3 boxes were open and are not accounted for."
     );
+  });
+
+  test("asked only to read, it lists them and writes nothing", async () => {
+    const { state, taskService } = service({});
+    const result = await noteOpenBoxesAtMerge({ taskId: "mt#42", taskService, now, write: false });
+    expect(result).toEqual({
+      openBoxes: [OVEN, LABEL, PRICE].map((text) => ({ id: lineId(text), text })),
+    });
+    expect(state.spec).toBe(GARDEN);
   });
 
   test("a failing write is reported and never thrown", async () => {

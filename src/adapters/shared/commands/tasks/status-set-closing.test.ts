@@ -11,12 +11,15 @@ import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { Task } from "@minsky/domain/tasks/types";
 
 const TASK = "mt#42";
+const DELIVERED = "delivered: PR #12";
 const NOW = new Date(2026, 2, 10, 12, 0);
 const OVEN = "The oven log shows every batch of the day.";
 const LABEL = "Each loaf carries a label with its baking time.";
 const SPEC = `## Success Criteria\n\n- [ ] ${OVEN}\n- [ ] ${LABEL}\n- [x] The door sign is up.\n`;
 
-function buildSetup(options: { kind?: string; status?: string; others?: Task[] } = {}) {
+function buildSetup(
+  options: { kind?: string; status?: string; others?: Task[]; cannotSave?: boolean } = {}
+) {
   const state = { spec: SPEC, status: options.status ?? "IN-PROGRESS" };
   const others = new Map((options.others ?? []).map((t) => [t.id, t]));
   const current = (): Task =>
@@ -32,6 +35,12 @@ function buildSetup(options: { kind?: string; status?: string; others?: Task[] }
     },
     getTaskSpecContent: async () => ({ task: current(), specPath: "", content: state.spec }),
     replaceTaskSpec: async (_id: string, expected: string, next: string) => {
+      if (options.cannotSave) {
+        // What the task service throws for a backend that keeps no task text.
+        throw Object.assign(new Error("The fake backend cannot save a task text."), {
+          name: "TaskTextNotSavedError",
+        });
+      }
       if (state.spec !== expected) return { replaced: false };
       state.spec = next;
       return { replaced: true };
@@ -81,7 +90,7 @@ describe("DONE and CLOSED by hand", () => {
       status: "DONE",
       accounting: {
         [lineId(LABEL)]: "dropped: the supplier labels them",
-        rest: "delivered: PR #12",
+        rest: DELIVERED,
       },
     });
 
@@ -114,6 +123,41 @@ describe("DONE and CLOSED by hand", () => {
     expect(s.state.spec).toContain("as a duplicate of mt#7");
   });
 
+  test("a mistyped id is refused and named, and nothing changes", async () => {
+    const s = buildSetup();
+    const reply = await s.set({
+      status: "CLOSED",
+      accounting: { zzzz: "dropped: not needed", rest: DELIVERED },
+    });
+
+    expect(reply.success).toBe(false);
+    expect(reply.error).toContain("zzzz  is not an open box of this task");
+    expect(s.state).toEqual({ spec: SPEC, status: "IN-PROGRESS" });
+  });
+
+  test("a duplicate of a missing task is refused for a task without open boxes", async () => {
+    const s = buildSetup();
+    s.state.spec = SPEC.replaceAll("- [ ]", "- [x]");
+    const reply = await s.set({ status: "CLOSED", accounting: { rest: "duplicate: mt#9" } });
+
+    expect(reply.success).toBe(false);
+    expect(reply.error).toContain("mt#9 does not exist");
+    expect(s.state.status).toBe("IN-PROGRESS");
+  });
+
+  test("a backend that keeps no task text: the reply says that nothing was saved", async () => {
+    const s = buildSetup({ cannotSave: true });
+    expect((await s.set({ status: "CLOSED" })).success).toBe(false);
+
+    const reply = await s.set({ status: "CLOSED", accounting: { rest: DELIVERED } });
+
+    expect(reply.success).toBe(true);
+    expect(s.state).toEqual({ spec: SPEC, status: "CLOSED" });
+    expect(String(reply.closingNotSaved)).toContain("cannot save a task text");
+    expect(reply.ticked).toBeUndefined();
+    expect(reply.closingRecord).toBeUndefined();
+  });
+
   test("other statuses are not asked about", async () => {
     const s = buildSetup();
     expect((await s.set({ status: "IN-REVIEW" })).success).toBe(true);
@@ -128,6 +172,11 @@ describe("BLOCKED by hand", () => {
     expect(refused.success).toBe(false);
     expect(refused.error).toContain('"blocked"');
     expect(s.state.status).toBe("IN-PROGRESS");
+
+    const half = await s.set({ status: "BLOCKED", accounting: { blocked: "waits for the oven" } });
+    expect(half.success).toBe(false);
+    expect(half.error).toContain("who picks it up");
+    expect(s.state).toEqual({ spec: SPEC, status: "IN-PROGRESS" });
 
     const reply = await s.set({
       status: "BLOCKED",
@@ -146,7 +195,7 @@ describe("a chat with the old tool list", () => {
     const schema = tasksStatusSetParams.accounting.schema;
     expect(tasksStatusSetParams.accounting.required).toBe(false);
     expect(schema.safeParse(undefined).success).toBe(true);
-    expect(schema.safeParse({ rest: "delivered: PR #12" }).success).toBe(true);
+    expect(schema.safeParse({ rest: DELIVERED }).success).toBe(true);
     expect(schema.safeParse(["rest=delivered: PR #12"]).success).toBe(true);
   });
 });

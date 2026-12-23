@@ -37,6 +37,7 @@ import { createGitService } from "../git";
 import { TASK_STATUS } from "../tasks";
 import type { Task, StatusWriteOutcome } from "../tasks/types";
 import { noteOpenBoxesAtMerge, type TaskTextAccess } from "../tasks/closing-gate";
+import { openBoxesLines } from "./session-merge-sync-report";
 import { execAsync } from "@minsky/shared/exec";
 import { type WorkspaceUtilsInterface, getCurrentSession } from "../workspace";
 import * as WorkspaceUtils from "../workspace";
@@ -84,6 +85,10 @@ export async function approveSessionImpl(
   prBranch: string;
   taskId?: string;
   isNewlyApproved: boolean;
+  /** Open boxes of the task this approval set to DONE. */
+  openBoxes?: Array<{ id: string; text: string }>;
+  /** Why the one line about them could not be written into the task. */
+  openBoxesNoteError?: string;
 }> {
   // Provide immediate user feedback - don't wait for operations to start
   if (!params.json) {
@@ -306,7 +311,18 @@ The task exists but has no associated session to approve.
     // Continue with existing cleanup and task status logic...
 
     // Create merge info
-    const mergeInfo = {
+    const mergeInfo: {
+      session: string;
+      commitHash: string;
+      mergeDate: string;
+      mergedBy: string;
+      baseBranch: string;
+      prBranch: string;
+      taskId?: string;
+      isNewlyApproved: boolean;
+      openBoxes?: Array<{ id: string; text: string }>;
+      openBoxesNoteError?: string;
+    } = {
       session: sessionIdToUse,
       commitHash,
       mergeDate,
@@ -332,8 +348,13 @@ The task exists but has no associated session to approve.
             taskId,
             taskService: deps.taskService as TaskTextAccess,
           });
-          if (note.openBoxes.length > 0 && !params.json) {
-            log.cli(`ℹ️  ${note.openBoxes.length} open boxes of the task are not accounted for`);
+          if (note.openBoxes.length > 0) mergeInfo.openBoxes = note.openBoxes;
+          if (note.noteError !== undefined) {
+            mergeInfo.openBoxesNoteError = note.noteError;
+            log.warn("session_approve.open_boxes_note_failed", { taskId, error: note.noteError });
+          }
+          if (!params.json) {
+            for (const line of openBoxesLines(note.openBoxes, note.noteError)) log.cli(line);
           }
           // Do not perform git commits here; persistence is handled by the task backend
           if (!params.json) {

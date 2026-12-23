@@ -258,6 +258,7 @@ export class TasksStatusSetCommand extends BaseTaskCommand<typeof tasksStatusSet
           ? { removedFromPlan: closing.removedFromPlan }
           : {}),
         ...(closing?.record ? { closingRecord: closing.record } : {}),
+        ...(closing?.notSaved ? { closingNotSaved: closing.notSaved } : {}),
       }),
       params.json
     );

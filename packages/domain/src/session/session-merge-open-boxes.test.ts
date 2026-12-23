@@ -14,11 +14,13 @@ import type { Task } from "../tasks/types";
 const SESSION_ID = "open-boxes-session";
 const TASK_ID = "mt#9998";
 const TITLE = "Bakery log";
+const OVEN_BOX = "The oven log shows every batch of the day.";
+const LABEL_BOX = "Each loaf carries a label with its baking time.";
 const SPEC = [
   "## Success Criteria",
   "",
-  "- [ ] The oven log shows every batch of the day.",
-  "- [ ] Each loaf carries a label with its baking time.",
+  `- [ ] ${OVEN_BOX}`,
+  `- [ ] ${LABEL_BOX}`,
   "- [x] The door sign shows the opening hours.",
   "",
 ].join("\n");
@@ -64,10 +66,7 @@ describe("applyPostMergeStateSync with open boxes", () => {
     const result = await applyPostMergeStateSync(params, deps);
 
     expect(await taskService.getTaskStatus(TASK_ID)).toBe(TASK_STATUS.DONE);
-    expect(result.openBoxes?.map((b) => b.text)).toEqual([
-      "The oven log shows every batch of the day.",
-      "Each loaf carries a label with its baking time.",
-    ]);
+    expect(result.openBoxes?.map((b) => b.text)).toEqual([OVEN_BOX, LABEL_BOX]);
     expect(written).toHaveLength(1);
     expect(written[0]).toContain("DONE at a merge: 2 boxes were open and are not accounted for.");
     expect(result.partialFailure).toBe(false);
@@ -91,7 +90,7 @@ describe("applyPostMergeStateSync with open boxes", () => {
     expect(result.openBoxesNoteError).toContain("database is away");
   });
 
-  it("a second sync of the same merge writes nothing more", async () => {
+  it("a second sync of the same merge writes nothing more, and still lists the boxes", async () => {
     let writes = 0;
     const { deps } = makeDeps(async () => {
       writes++;
@@ -102,6 +101,55 @@ describe("applyPostMergeStateSync with open boxes", () => {
     const again = await applyPostMergeStateSync(params, deps);
 
     expect(writes).toBe(1);
-    expect(again.openBoxes).toBeUndefined();
+    expect(again.taskStatusUpdated).toBe(false);
+    expect(again.openBoxes).toHaveLength(2);
+    expect(buildMergeSyncReport(again).lines.join("\n")).toContain("2 boxes of the task are open");
+  });
+
+  it("lists the boxes when another sync set the task to DONE first", async () => {
+    let writes = 0;
+    const { deps, taskService } = makeDeps(async () => {
+      writes++;
+      return done();
+    });
+    await taskService.setTaskStatus(TASK_ID, TASK_STATUS.DONE);
+
+    const result = await applyPostMergeStateSync(params, deps);
+
+    expect(result.taskStatusUpdated).toBe(false);
+    expect(result.openBoxes?.map((b) => b.text)).toEqual([OVEN_BOX, LABEL_BOX]);
+    expect(writes).toBe(0);
+  });
+
+  it("lists the boxes when the other sync also removed the session record", async () => {
+    let writes = 0;
+    const { deps, taskService } = makeDeps(async () => {
+      writes++;
+      return done();
+    });
+    await taskService.setTaskStatus(TASK_ID, TASK_STATUS.DONE);
+    deps.sessionDB = new FakeSessionProvider();
+
+    const result = await applyPostMergeStateSync({ ...params, taskId: TASK_ID }, deps);
+
+    expect(result.openBoxes?.map((b) => b.text)).toEqual([OVEN_BOX, LABEL_BOX]);
+    expect(result.partialFailure).toBe(false);
+    expect(writes).toBe(0);
+  });
+
+  it("a failing read never fails a sync that found the record gone", async () => {
+    const { deps, taskService } = makeDeps(async () => done());
+    Object.assign(taskService, {
+      getTaskSpecContent: async () => {
+        throw new Error("no such row");
+      },
+    });
+    deps.sessionDB = new FakeSessionProvider();
+
+    const result = await applyPostMergeStateSync({ ...params, taskId: TASK_ID }, deps);
+
+    expect(result.partialFailure).toBe(false);
+    expect(result.openBoxes).toBeUndefined();
+    expect(result.openBoxesNoteError).toContain("no such row");
   });
 });
