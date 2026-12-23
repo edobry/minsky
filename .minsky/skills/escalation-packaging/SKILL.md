@@ -100,6 +100,12 @@ The word budget will not catch this. R4 (below) fired `over-word-budget`, the au
 
 Originating incident: ask#9864 (2026-08-24) — R4 of the form family. `/escalation-packaging` had been invoked earlier in the SAME session with its full text in context; the trigger list above named only `asks_create`, so by the skill's own terms it did not apply to the rewrite. The principal: _"i dont really understand that ask, help me out, simplify and properly contextualize."_ Near-verbatim R3. Family record: mem#760; the generalization is that **a checklist ported into a skill inherits that skill's trigger list, and nothing in a porting step re-examines it.**
 
+**When the answer gates all remaining work**, check the ask tools before you file: `waiterId` on
+create, wait and list, and `claim` on wait. If a field is missing, reconnect Minsky and check again.
+If it is still missing, pause the gated action and report the missing support. If the ask is already
+filed, or you are not sure, keep the first id and receipt and never file again. The rest is in
+`work-completion` §Blocking operator Asks.
+
 ## Related
 
 - `humility.mdc` — the parent principle this operationalizes; it keeps the policy statement and points here for the checklists.
