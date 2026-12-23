@@ -171,17 +171,10 @@ the package's synthetic fixtures. These checks read no active state or runtime U
 bun test ./preflight.test.ts
 ```
 
-Every launch hashes the exact Ops bytes just read and exports OPS_REQUIRED_STATE_SHA256
-to that process only. Never pin a digest in the Deployment. The startup wrapper
-rejects malformed or blank projections and passes plausible interruptions to the
-locked validator. It cannot authorize a tick. Require the mt#5581 application to
-acquire SQLite ownership, match the digest against the bytes consumed, require
-successful settlement for cold transfer and validate its private loops.json.handoff
-receipt for recovery of its own later interrupted work. A missing or changed snapshot
-must prevent startup. Keep receipt and schedule together during steady operation.
-Never manufacture or delete a receipt to override a failure. This contract is absent
-from disposable staging. Verify loss, replacement, PID reuse and recovery controls
-with the integrated app before any handoff.
+The first transfer is done (2026-12-22), and Ops in the cluster runs more than one job.
+So the start of the pod only waits for the database. It no longer hashes the schedule or
+exports OPS_REQUIRED_STATE_SHA256, which admits `package-lifecycle` alone. A
+`loops.json.handoff` receipt that is still on the volume is not read.
 
 ## Enrollment contract for the runtime supervisor
 

@@ -76,3 +76,25 @@ that applies manifests from Git can use the same output. It does not include the
 - After a way back the old version runs on the newer schema. So a Reviewer migration must leave
   everything in place that the version before it uses.
 - Minsky's own migrations are not applied here. Run `minsky persistence migrate` as before.
+
+## Ops and its jobs
+
+The Ops pod runs `package-lifecycle` in dry-run and `table-writes` live. `deploy.ts` brings in the
+settings of `chart.ts` with the image, but not database rights. When [logins.sql](logins.sql) has
+changed, run it first. It is one transaction and can run again on the live database. It sets no
+password:
+
+```bash
+"${K[@]}" --namespace local-minsky exec -i postgres-0 -c postgres -- \
+  psql -X -U postgres -d minsky -v ON_ERROR_STOP=1 -f - < logins.sql
+```
+
+`table-writes` keeps the reading of the day before in `/state/ops/ops-table-writes.json`, beside
+the schedule. A reading that names another database is not compared.
+
+A version from before the pod ran two jobs cannot start on a schedule that a later one has written,
+so a way back to it, also the automatic one of `deploy.ts`, ends in a pod that does not come up.
+Deploy a fixed newer version instead.
+
+[The way back](MOVE.md#the-way-back) to the Mac does not take this job along. Turn it on there
+again with `minsky config set ops.jobs.table-writes live` and restart Ops.

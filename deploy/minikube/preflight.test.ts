@@ -67,22 +67,51 @@ test("reject mismatched URL, multiple hosts, TLS downgrades and extra options", 
   }
 });
 
-// Exercise the emitted shell, serialized Bun validator, digest export and exec.
-// Inject only the two file reads in the child. No test touches a grant or PVC.
-for (const role of ["reviewer", "ops"] as const)
-  test(`the emitted ${role} command only execs for a valid private snapshot and DSN`, () => {
-    const args =
-      "--mode inactive --profile minsky-handoff --namespace minsky-handoff --egress cilium --db-host db.example.test --db-port 6543 --db-tls verify-full --ops-image ops:fixture --reviewer-image reviewer:fixture".split(
-        " "
-      );
-    const deployment = handoff(args).items.find(
-      (i) => i.kind === "Deployment" && i.metadata.name === role
+function emitted(role: "reviewer" | "ops"): string[] {
+  const args =
+    "--mode inactive --profile minsky-handoff --namespace minsky-handoff --egress cilium --db-host db.example.test --db-port 6543 --db-tls verify-full --ops-image ops:fixture --reviewer-image reviewer:fixture".split(
+      " "
     );
-    if (!deployment) throw new Error("Missing deployment");
-    const command: string[] = deployment.spec.template.spec.containers[0].command;
-    const raw = `${JSON.stringify(role === "ops" ? schedule(settled) : grant)}\n`;
-    const expected =
-      role === "ops" ? new Bun.CryptoHasher("sha256").update(raw).digest("hex") : "absent";
+  const deployment = handoff(args).items.find(
+    (i) => i.kind === "Deployment" && i.metadata.name === role
+  );
+  if (!deployment) throw new Error("Missing deployment");
+  return deployment.spec.template.spec.containers[0].command;
+}
+
+// The first transfer is done. Ops now runs two jobs, and its file holds a record for each.
+test("the Ops command waits for the database and then execs, whatever its schedule holds", () => {
+  const command = emitted("ops");
+  expect(guardedCommand("ops", { host: db, port: 6543 }, command.slice(4))).toEqual(command);
+  expect(command[3]).toBe(`\n import {connect} from "node:net";${waitProgram()}`);
+  expect(command[2]).not.toContain("OPS_REQUIRED_STATE_SHA256");
+  const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const script = command[2]?.replace(`${db} 6543`, `127.0.0.1 ${listener.port}`) ?? "";
+  const payload = 'process.exit(Bun.argv.at(-1)==="last argument"?42:9)';
+  const run = Bun.spawnSync({
+    // The stand-in database only has to accept, which it does while this call blocks.
+    cmd: [
+      ...command.slice(0, 2),
+      script,
+      command[3] ?? "",
+      process.execPath,
+      "-e",
+      payload,
+      "last argument",
+    ],
+    env: { PATH: process.env.PATH },
+    timeout: 10000,
+  });
+  listener.stop(true);
+  expect(run.exitCode).toBe(42);
+});
+
+// Exercise the emitted shell, serialized Bun validator and exec.
+// Inject only the two file reads in the child. No test touches a grant or PVC.
+for (const role of ["reviewer"] as const)
+  test(`the emitted ${role} command only execs for a valid private snapshot and DSN`, () => {
+    const command = emitted(role);
+    const raw = `${JSON.stringify(grant)}\n`;
     const fixture = `
    const readFileSync=()=>process.env.FIXTURE;
    const lstatSync=path=>{
@@ -96,14 +125,13 @@ for (const role of ["reviewer", "ops"] as const)
     const database = { host: db, port: 6543 };
     const launch = command.slice(4);
     expect(guardedCommand(role, database, launch)).toEqual(command);
-    const body = validatorProgram(role);
+    const body = validatorProgram();
     expect(command[3]).toBe(
       `\n import {connect} from "node:net";\n import {lstatSync,readFileSync} from "node:fs";${waitProgram()}${body}`
     );
     const program = `${fixture}${body}`;
     expect(program).not.toBe(command[3]);
-    const payload =
-      'if ((process.env.OPS_REQUIRED_STATE_SHA256??"absent")!==process.env.EXPECTED||Bun.argv.at(-1)!=="last argument")process.exit(9);process.exit(42)';
+    const payload = 'process.exit(Bun.argv.at(-1)==="last argument"?42:9)';
     for (const fault of [
       "none",
       "missing",
@@ -118,7 +146,6 @@ for (const role of ["reviewer", "ops"] as const)
         cmd: [...command.slice(0, 3), program, process.execPath, "-e", payload, "last argument"],
         env: {
           PATH: process.env.PATH,
-          EXPECTED: expected,
           FAULT: fault,
           FIXTURE: fault === "empty" ? "{}" : raw,
           MINSKY_PERSISTENCE_POSTGRES_URL:
@@ -127,23 +154,6 @@ for (const role of ["reviewer", "ops"] as const)
         timeout: 10000,
       });
       expect(run.exitCode).toBe(fault === "none" ? 42 : 1);
-    }
-    if (role === "ops") {
-      // Launching the locked validator is distinct from authorizing a tick.
-      for (const prior of [null, "2025-12-31T23:45:00.000Z"]) {
-        const current = JSON.stringify(schedule({ ...settled, lastRunAt: prior }));
-        const child = Bun.spawnSync({
-          cmd: [...command.slice(0, 3), program, process.execPath, "-e", payload, "last argument"],
-          env: {
-            PATH: process.env.PATH,
-            EXPECTED: new Bun.CryptoHasher("sha256").update(current).digest("hex"),
-            FIXTURE: current,
-            MINSKY_PERSISTENCE_POSTGRES_URL: dsn,
-          },
-          timeout: 10000,
-        });
-        expect(child.exitCode).toBe(42);
-      }
     }
   });
 
