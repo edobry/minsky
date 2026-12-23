@@ -36,6 +36,7 @@ import {
   deferAsk,
   escalateAsk,
   AskNotFoundError,
+  AskActionError,
   AskActionFailure,
   isReplyLost,
   mayHaveBeenRecorded,
@@ -57,20 +58,36 @@ import {
   resolveProposalOption,
 } from "../components/ResolveProposalCard";
 
-/** How often an ask whose last action got no reply is read again. */
+/** How often an ask is read again while an answer to it may have been recorded. */
 const LOST_REPLY_REREAD_MS = 5_000;
 
-export function AskPage() {
+interface AskPageProps {
+  /** Tests shorten the repeat read. */
+  rereadMs?: number;
+}
+
+/**
+ * One page per ask: moving to another ask starts afresh, so what failed on one
+ * is never shown, or read again, on the next (mt#6051).
+ */
+export function AskPage({ rereadMs = LOST_REPLY_REREAD_MS }: AskPageProps) {
   const { id } = useParams<{ id: string }>();
-  const askId = id ?? "";
+  return <AskPageForId key={id} askId={id ?? ""} rereadMs={rereadMs} />;
+}
+
+function AskPageForId({ askId, rereadMs }: { askId: string; rereadMs: number }) {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { closeTab } = useTabs();
   const queryClient = useQueryClient();
 
-  // True from a request that got no reply until the next action starts. While
-  // it holds, an open ask is read again until what happened shows (mt#6051).
-  const [replyLost, setReplyLost] = useState(false);
+  // Set when a request fails and the server may have acted all the same, until
+  // the next action starts.
+  const [unsettled, setUnsettled] = useState<Error | null>(null);
+  const replyLost = isReplyLost(unsettled);
+  // Only an answer changes what a read returns: Defer and Escalate change
+  // nothing on the server, so reading again could not show what became of them.
+  const awaitingAnswer = unsettled instanceof AskActionError && unsettled.action === "resolve";
 
   const query = useQuery<AskItem, Error>({
     queryKey: ["asks", askId],
@@ -80,7 +97,7 @@ export function AskPage() {
       queryClient.getQueryData<AsksListResponse>(["asks"])?.asks.find((a) => a.id === askId),
     initialDataUpdatedAt: () => queryClient.getQueryState(["asks"])?.dataUpdatedAt,
     refetchInterval: ({ state }) =>
-      replyLost && !(state.data && isTerminal(state.data.state)) ? LOST_REPLY_REREAD_MS : false,
+      awaitingAnswer && !(state.data && isTerminal(state.data.state)) ? rereadMs : false,
   });
 
   const ask = query.data ?? null;
@@ -121,7 +138,7 @@ export function AskPage() {
   /** When the server may have acted all the same, read the ask again (mt#6051). */
   function onFailure(error: Error): void {
     if (!mayHaveBeenRecorded(error)) return;
-    setReplyLost(isReplyLost(error));
+    setUnsettled(error);
     void queryClient.invalidateQueries({ queryKey: ["asks"] });
     void queryClient.invalidateQueries({ queryKey: ["attention"] });
   }
@@ -133,7 +150,7 @@ export function AskPage() {
   function sendOnce(send: () => void): void {
     if (sendingRef.current) return;
     sendingRef.current = true;
-    setReplyLost(false);
+    setUnsettled(null);
     resolveMutation.reset();
     deferMutation.reset();
     escalateMutation.reset();

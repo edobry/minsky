@@ -20,7 +20,13 @@ import { render, cleanup, waitFor, screen, fireEvent } from "@testing-library/re
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ENTITY_REF_ATTR } from "../lib/peek-dismiss";
-import { AskDetail, type AskItem, type AskActionInFlight, AskActionError } from "./AskDetail";
+import {
+  AskDetail,
+  type AskItem,
+  type AskActionInFlight,
+  AskActionError,
+  deferAsk,
+} from "./AskDetail";
 import { inlineActionsFor } from "../lib/ask-groups";
 
 const originalFetch = global.fetch;
@@ -618,5 +624,23 @@ describe("AskDetail names the action that failed (mt#6051)", () => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
     renderAsk(baseAsk(TWO_OPTIONS), { actionError: new Error("x".repeat(60)) });
     expect(screen.getByRole("alert").className).toContain("[overflow-wrap:anywhere]");
+  });
+});
+
+describe("an error whose text never arrives (mt#6051)", () => {
+  test("still carries the action and the status", async () => {
+    global.fetch = mock(async () => {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError("network error"));
+        },
+      });
+      return new Response(body, { status: 409 });
+    }) as unknown as typeof fetch;
+
+    const error = await deferAsk("ask-1").catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(AskActionError);
+    expect(error).toMatchObject({ action: "defer", status: 409 });
   });
 });

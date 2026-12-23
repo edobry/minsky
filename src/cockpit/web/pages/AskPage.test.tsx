@@ -22,7 +22,7 @@ import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Glob } from "bun";
@@ -51,14 +51,15 @@ function makeAsk(overrides: Partial<AskItem> = {}): AskItem {
 
 function renderAskPage(
   askId: string,
-  queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true })
+  queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true }),
+  rereadMs?: number
 ) {
   return render(
     <MemoryRouter initialEntries={[`/ask/${askId}`]}>
       <QueryClientProvider client={queryClient}>
         <TabsProvider>
           <Routes>
-            <Route path="/ask/:id" element={<AskPage />} />
+            <Route path="/ask/:id" element={<AskPage rereadMs={rereadMs} />} />
           </Routes>
         </TabsProvider>
       </QueryClientProvider>
@@ -1175,7 +1176,7 @@ describe("AskPage says what failed, or that it is not known (mt#6051)", () => {
    */
   function standIn(
     act: (action: string, record: () => void) => Response,
-    reads: { failing: boolean } = { failing: false }
+    reads: { failing: boolean; count?: number } = { failing: false }
   ): { sent: string[] } {
     const sent: string[] = [];
     let recorded = false;
@@ -1224,6 +1225,7 @@ describe("AskPage says what failed, or that it is not known (mt#6051)", () => {
         });
       }
       if (url.includes(`/api/asks/${ID}`)) {
+        reads.count = (reads.count ?? 0) + 1;
         if (reads.failing && sent.length > 0) throw new TypeError("Failed to fetch");
         return jsonResponse({ ask: ask() });
       }
@@ -1316,5 +1318,72 @@ describe("AskPage says what failed, or that it is not known (mt#6051)", () => {
     expect(screen.getByRole("heading", { name: "Calibration-review disposition" })).toBeDefined();
     expect((screen.getByRole("radio", { name: /Run it/ }) as HTMLInputElement).checked).toBe(true);
     expect(await shownError()).toContain(NO_REPLY);
+  });
+
+  const quick = () => createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
+  const pause = () => new Promise((r) => setTimeout(r, 250));
+
+  test.each([
+    ["no reply", drop],
+    ["a 409", () => jsonResponse({ error: 'Ask is in "closed" state' }, 409)],
+  ])("after %s, the ask is read again until the answer shows", async (_, reply) => {
+    const reads = { failing: true };
+    standIn((_action, record) => {
+      record();
+      return reply();
+    }, reads);
+    renderAskPage(ID, quick(), 40);
+
+    await chooseAndSend(/Run it/);
+    await screen.findByText(/Could not read the ask again/);
+    reads.failing = false;
+
+    await waitFor(() => expect(screen.getByText(/This ask was resolved/)).toBeDefined());
+  });
+
+  test("after a lost Defer the ask is read once, not over and over", async () => {
+    const reads = { failing: false, count: 0 };
+    standIn(drop, reads);
+    renderAskPage(ID, quick(), 40);
+    await confirmButton();
+    const before = reads.count;
+
+    fireEvent.click(button("Defer"));
+    await shownError();
+    await pause();
+
+    expect(reads.count).toBe(before + 1);
+  });
+
+  test("a lost reply on one ask does not follow to the next (mt#6051)", async () => {
+    const other = "0147caa5-e208-4fac-9b1c-0479787a9a52";
+    standIn(drop);
+    const answered = globalThis.fetch;
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith(`/api/asks/${other}`)) {
+        return jsonResponse({ ask: makeAsk({ id: other, title: "The next question" }) });
+      }
+      return answered(input, init);
+    }) as unknown as typeof globalThis.fetch;
+
+    render(
+      <MemoryRouter initialEntries={[`/ask/${ID}`]}>
+        <QueryClientProvider client={quick()}>
+          <TabsProvider>
+            <Link to={`/ask/${other}`}>go to the next</Link>
+            <Routes>
+              <Route path="/ask/:id" element={<AskPage />} />
+            </Routes>
+          </TabsProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    await chooseAndSend(/Run it/);
+    expect(await shownError()).toContain(NO_REPLY);
+    fireEvent.click(screen.getByRole("link", { name: "go to the next" }));
+
+    await screen.findByRole("heading", { name: "The next question" });
+    expect(screen.queryByTestId("ask-action-error")).toBeNull();
   });
 });

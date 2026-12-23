@@ -365,11 +365,9 @@ async function postAction(action: AskActionKind, id: string, body: unknown = {})
     throw new AskActionError(action, `no reply from the server (${detail})`);
   }
   if (!res.ok) {
-    throw new AskActionError(
-      action,
-      `${action} failed (${res.status}): ${await readErrorBody(res)}`,
-      res.status
-    );
+    // The connection can drop after the status arrives. The status still counts.
+    const detail = await readErrorBody(res).catch(() => "the error text did not arrive");
+    throw new AskActionError(action, `${action} failed (${res.status}): ${detail}`, res.status);
   }
 }
 
