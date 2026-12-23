@@ -28,12 +28,16 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 export const CLAIMS_NOTE =
   "A claim is a signal, not proof: it says when to look closer, never who holds the task. " +
   'An unfamiliar actorId may be your own, and an empty result is not "nobody": only a write ' +
-  "claims. A fresh claim outranks a stale transcript: the claim shows a running process, while " +
-  "its id only names a conversation and can go stale. An id you cannot confirm means " +
-  '"unknown actor", never "no actor": do not dispatch the work again on it. A worker you ' +
-  "dispatched writes to <session-dir>/subagents/agent-<id>.jsonl, not to the parent's " +
-  "transcript: look there, or message it. Confirm any hit with events_list (relatedTaskId), " +
-  "session_list, the open pull requests and the recent commits.";
+  "claims, and reading or previewing a task does not. A fresh claim outranks a stale " +
+  "transcript: the claim shows a running process, while its id only names a conversation and " +
+  "can go stale, so that transcript's mtime tests the id, never whether a peer exists. An id " +
+  'you cannot confirm means "unknown actor", never "no actor": do not dispatch the work again ' +
+  "on it. A worker you dispatched writes to <session-dir>/subagents/agent-<id>.jsonl, not to " +
+  "the parent's transcript: look there, or message it. Confirm any hit with events_list " +
+  "(relatedTaskId), session_list, the open pull requests and the recent commits; a clean " +
+  "pull-request or commit search is silence, not absence. If another actor is here, do not " +
+  "recommend the same action: surface which actor and what evidence to the principal, and let " +
+  "the principal resolve who continues.";
 
 // ---------------------------------------------------------------------------
 // Parameter map

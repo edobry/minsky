@@ -79,7 +79,7 @@ import {
 import { routeResultToOutcomeWrite } from "@minsky/domain/ask/advancement";
 import { repairAskGraph } from "@minsky/domain/ask/repair";
 import { asksRepairParams, buildRepairDeps } from "./asks-repair";
-import { PACKAGING_REMINDER } from "./asks-packaging-reminder";
+import { PACKAGING_REMINDER, packagingReminderFor } from "./asks-packaging-reminder";
 import {
   ASKS_WAIT_DESCRIPTION,
   asksWaitParams,
@@ -2494,7 +2494,7 @@ export function registerAsksCommands(
         return {
           ...result,
           formWarnings,
-          packagingReminder: PACKAGING_REMINDER,
+          packagingReminder: packagingReminderFor(result),
           ...(waiterId ? { waiterId } : {}),
           ...(waitCommand ? { waitCommand } : {}),
           ...(wait ? { wait } : {}),
@@ -2645,7 +2645,7 @@ export function registerAsksCommands(
             severity: edited.ask.severity,
             title: edited.ask.title,
           }),
-          packagingReminder: PACKAGING_REMINDER,
+          packagingReminder: packagingReminderFor(edited.ask),
         };
       },
     })

@@ -371,6 +371,7 @@ export function createSessionStartCommand(
             taskId: session.taskId,
             callerActorId: resolveCallerActorId(params.callerActorId as string | undefined),
             resolveSources: seams.peerSources ?? peerSourcesFrom(getPersistenceProvider),
+            sessionRecords: (taskId) => deps.sessionProvider.listSessions({ taskId }),
             ownSessionId: session.sessionId,
           })
         : undefined;

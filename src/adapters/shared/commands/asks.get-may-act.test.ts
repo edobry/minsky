@@ -77,6 +77,18 @@ describe("asks.get: may this chat act on the answer it shows", () => {
     expect("mayAct" in got).toBe(false);
   });
 
+  test("an ask edited after filing can no longer be claimed, and says so", async () => {
+    const ask = await fileAsk({ receipt: true });
+    const current = await ask.repo.getById(ask.id);
+    await ask.repo.updateContent(ask.id, {
+      metadata: { ...current?.metadata, editHistory: [{ fields: ["question"] }] },
+    });
+    await ask.answer();
+    expect((await ask.get()).mayAct).toBe(
+      "The Ask was edited: do not act or refile. Read it by id only to report; go on only if the operator confirms separately."
+    );
+  });
+
   test("an answer that is not the operator's", async () => {
     const ask = await fileAsk({ receipt: true });
     await ask.answer("timeout");

@@ -593,6 +593,12 @@ export class TasksGetCommand extends BaseTaskCommand<typeof tasksGetParams> {
         taskId: task?.id ?? validatedTaskId,
         callerActorId: resolveCallerActorId(params.callerActorId),
         resolveSources: this.peerSources,
+        sessionRecords: async (taskId) => {
+          const provider = this.getSessionProvider?.();
+          if (!provider) throw new Error("the session records are not available");
+          return provider.listSessions({ taskId });
+        },
+        taskStatus: task?.status,
       });
       if (peerActivity) extras.peerActivity = peerActivity;
 
