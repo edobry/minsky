@@ -43,6 +43,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   "key-workflows": [
     "1216dad15efd6850137749f87dad15544852c4f178977f5c791faacab7d9c745",
     "2c31ccefce2345289cc053e8b64261d57845c1b7e3c9a7dbe100acd417a1ec04",
+    "471c8e912ca6287c17c4cb538076d40949263ca1a2b8f32045e19d0253b5ad20",
     "701ad5322f9f55a6c2e982330cacd9fdc164a32feb6b84e198bd588a48ca1503",
     "8a9d14701e1d948b0a6247e0e74d30d6e80ceb373dc3eb02307b78073e5bcb3e",
     "9315e11d2d14ebcc86398d99bcc295669eeeffc9a768f62eb2c40689003fdc7f",
@@ -67,6 +68,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   ],
   "task-lifecycle-external-deliverable": [
     "4cc26f9632929f83b6935bf6048150c57e4b36751e0f1a32778f066bea7c33e9",
+    "4cecd9f3121425b392b333561f8c79eec907ff1b253550a122f40399b03ebca0",
     "5af477f30fb1543709666c5067a0cfecfaa85678c6a93e9f7a9f0a4efc8a401a",
   ],
   "task-status-workflow-protocol": [
@@ -74,10 +76,12 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
     "53a1e13c032373028eca514a5403247778f8eba2f3356433bffe48ff7f441c0c",
     "57140e401e2eb4663bfe25a6fd4ccb1f07f5a60f393d4d64105f4f2d09a77a44",
     "c7355e0b98a8a12328f386c8f9f3bb2d1c7bbbec362578286fa1fda6f61a00f4",
+    "d347b1f3464dc658366b10c7444ea06f70adad0a70b216f9f0053fc9282c72e0",
   ],
   "test-expectations": [
     "0e64d5f362519f595efff4253c817befb50c86910535199605c9c6c0d4cd4ace",
     "23fdf46c1fdca070f7d4a8da675eaf9cef9d63ab61b0bf5c1b0e6ed12b5a2816",
+    "bd3547bd4fc86d440cf19947e3a801c0ff8b994f5f4cbe5f9ebc8fb4aecb2d48",
   ],
   "verification-checklist": [
     "28f069c5d58d7dec4ab28b9abc5dd5431f7f7c87a240ca51472897a200efc5a0",

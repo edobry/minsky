@@ -71,7 +71,8 @@ item 1. Do not retry in a loop, and do not ask the principal to arrange a reader
    no READY: set IN-PROGRESS and stop there, skipping item 4; the work is done in their child tasks.)
 
    **state-ops kind — no-session walk (mt#455).** For \`kind: "state-ops"\` tasks, skip item 4
-   except its halt conditions: check those first, and stop if one holds. Do not invoke
+   except its request check and halt conditions: check those first, and stop if the request was for
+   a plan or a halt holds. Do not invoke
    \`/implement-task\`: \`session_start\` refuses the kind. Walk the task in main-agent context instead:
    (i) \`tasks_status_set\` READY → IN-PROGRESS (a legal direct transition for this kind);
    (ii) do the investigation / state operation; (iii) record the deliverable in the spec via
@@ -81,7 +82,13 @@ item 1. Do not retry in a loop, and do not ask the principal to arrange a reader
    \`accounting\` (\`{"rest": "delivered: <where>"}\`, dropped or moved boxes by id) passes. Then
    continue the conversation's next step as usual.
 
-4. **Continue the lifecycle: invoke \`/implement-task mt#X\` directly.** Do NOT stop and hand the
+4. **Check what the request that started this work asked for.** A request for a plan (plan,
+   investigate, look into, what is the gap, bring to ready, research, analyze the spec) ends here:
+   report the plan, name \`/implement-task mt#X\` as the next step, and do not start building. A
+   request to work (build, implement, fix, do, work on; a worker's brief, \`/implement-task\`,
+   \`/orchestrate\`) goes on.
+
+   **Continue the lifecycle: invoke \`/implement-task mt#X\` directly.** Do NOT stop and hand the
    next-step instruction back to the user (memory \`4b83ff51\`).
 
    **Only halt before \`/implement-task\` if** one of these explicit halt conditions holds:
@@ -89,6 +96,8 @@ item 1. Do not retry in a loop, and do not ask the principal to arrange a reader
    - The user said something during planning that explicitly defers implementation ("don't implement yet", "just plan it", "I'll handle the impl").
    - The READY transition itself surfaced a new blocking signal (e.g., dependency status check failed mid-transition).
    - The task is gated on a principal-owned decision — and you can NAME which reserved category from \`principal-context.mdc §Decisions Eugene reserves\` it falls under.
+   - The plan needs input from the principal, is uncertain, or is sensitive, each as
+     \`key-workflows.mdc §Skill-chain semantics\` defines it.
 
    **The third condition is a positive citation test, not a judgment call (mt#3596).** Name the
    category out loud before halting on it. The closed list:
@@ -160,6 +169,8 @@ item 1. Do not retry in a loop, and do not ask the principal to arrange a reader
    - "Planning is the skill's scope; implementation is a separate skill."
    - "User might want to review the gate report before I proceed."
    - "The next move is user-driven."
+
+   A request for a plan is not one of these: the check at the top of this item ends it.
 
    When a brief affirmative ("proceed", "continue", "go", "ok", "yes") arrives at any planning
    hand-off point, treat it as confirmation to walk the chain forward, NOT as acknowledgment to stop.

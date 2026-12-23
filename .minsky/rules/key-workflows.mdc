@@ -23,7 +23,7 @@ The canonical Minsky lifecycle chain is:
 
 The `minsky-reviewer[bot]` reviews automatically on every PR push; no manual `/review-pr` invocation is needed. Use `/merge-coordination` when you need to check bot review status, diagnose reviewer-bot silence, or handle a reviewer that does not converge.
 
-Transitions between adjacent skills are **chain-walked by default**, NOT ceded to the user. When a skill reaches a successful hand-off point (e.g., `/plan-task` transitions a task to READY), the agent's default behavior is to invoke the next skill in the chain immediately. Stopping at the hand-off with "Use `/<next-skill>` to continue" wording is a failure mode (originating incident: mt#1725).
+Transitions between adjacent skills are **chain-walked by default**, NOT ceded to the user. When a skill reaches a successful hand-off point (e.g., `/plan-task` transitions a task to READY), the agent's default behavior is to invoke the next skill in the chain immediately. Stopping at the hand-off with "Use `/<next-skill>` to continue" wording is a failure mode (originating incident: mt#1725), except after a request for a plan (below).
 
 **Brief affirmatives at hand-off points** ("proceed", "continue", "go", "ok", "yes") mean: walk the chain forward, NOT acknowledge and stop. Per CLAUDE.md User Preferences ("Take direct action without asking: When the next step is clear, proceed immediately") this is the default in all modes.
 
@@ -45,7 +45,15 @@ Transitions between adjacent skills are **chain-walked by default**, NOT ceded t
 
   Conversely, an ask answered in this conversation that authorized the work is evidence to WALK:
   its "file tasks for X" phrasing names the record-keeping step, not a scope ceiling.
-- `/plan-task` → `/implement-task` on successful gate-pass (READY transition)
+- `/plan-task` → `/implement-task` on successful gate-pass (READY transition), by the words of the
+  request that started the work:
+  - **For a plan** (plan, investigate, look into, what is the gap, bring to ready, research, analyze
+    the spec): it ends with the plan. Report it, say the next step, do not start building.
+  - **To work** (build, implement, fix, do, work on; a worker's brief, `/implement-task`,
+    `/orchestrate`): plan, then build. Besides the halt conditions below, stop only when the plan
+    needs input from the principal (a reserved decision, or an open question only they can answer),
+    is uncertain (it names an open question or unverified premise it cannot settle, not a general
+    lack of confidence), or is sensitive (`humility.mdc §Stakes filter`, "Still a question").
 - `/implement-task` §8 → §9 internally (PR created → drive to convergence)
 - `/implement-task` §9 reviewer-bot APPROVED → `session_pr_merge` (atomic DONE)
 - `/prepare-pr` → drive convergence (bot reviews automatically; watch via `session_pr_wait-for-review`)

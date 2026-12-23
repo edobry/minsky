@@ -3,9 +3,11 @@
 // Source: .minsky/hooks/drive-ready-to-implementation.ts
 
 // PostToolUse hook on `mcp__minsky__tasks_status_set`: when a task transitions
-// INTO READY, inject an `additionalContext` reminder that the agent's required
-// next action is to invoke `/implement-task` — NOT to end the turn asking the
-// principal whether to proceed.
+// INTO READY, inject an `additionalContext` note about what comes next, by what
+// the request asked for (mt#6231). A request to work on the task: invoke
+// `/implement-task`, NOT end the turn asking the principal whether to proceed.
+// A request for a plan: report the plan and end the turn. A request the hook
+// cannot read: both cases in two lines.
 //
 // This is the READY-handoff sibling of `drive-pr-to-convergence.ts`. The PR
 // boundary had the identical failure mode and got a hook; the
@@ -43,6 +45,9 @@
 // @see .minsky/hooks/drive-pr-to-convergence.ts — architectural precedent
 // @see CLAUDE.md §Skill-chain semantics — the rule this hook enforces at the moment of transition
 
+import { classifyPrompt, stripReminders } from "./inject-turn-starter";
+import { isRealUserPrompt, parseTranscript } from "./transcript";
+import type { TranscriptLine } from "./transcript";
 import { execWithPath, readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
 
@@ -94,25 +99,138 @@ export function readTaskKindViaCLI(taskId: string): string | null {
   }
 }
 
-export interface DecideDeps {
-  /** Returns the task's kind, or null when the kind cannot be read. */
-  readTaskKind: (taskId: string) => string | null;
+/** What the words of the request that started the work asked for. */
+export type RequestKind = "plan" | "work" | "unknown";
+
+/** Where an order can start: the text, a clause, or after "and"/"then", with its politeness. */
+const ORDER_START =
+  "(?:^|[.!?;:,\\n]\\s*|\\b(?:and|then)\\s+)" +
+  "(?:(?:please|ok|okay|yes|now|so|also|just|first|go ahead and|let'?s|can you|could you|" +
+  "would you|will you|i want you to|i need you to)[,]?\\s+)*";
+
+const PLAN_ORDER = new RegExp(
+  `${ORDER_START}(?:plan|investigate|look\\s+into|research|analy[sz]e|bring\\s+\\S+\\s+to\\s+ready|` +
+    `what(?:'s|’s|\\s+is)\\s+the\\s+gap)\\b`,
+  "i"
+);
+
+const WORK_ORDER = new RegExp(
+  `${ORDER_START}(?:build|implement|fix|work\\s+on|` +
+    `do\\s+(?:it|this|that|the|both|all|mt#\\d+))(?![\\w-])`,
+  "i"
+);
+
+const COMMAND_NAME = /<command-name>\/?([\w:-]+)<\/command-name>/;
+const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/;
+
+/**
+ * Reads one message for what it orders. Only a verb that opens a clause counts, so
+ * "investigate why the fix fails" is a plan and "build the plan page" is work. A message that
+ * orders both, or neither, is "unknown": the agent applies the rule to it.
+ */
+export function classifyRequest(message: string): RequestKind {
+  const command = COMMAND_NAME.exec(message)?.[1];
+  if (command !== undefined) {
+    if (command === "implement-task" || command === "orchestrate") return "work";
+    if (command !== "plan-task") return "unknown";
+    return WORK_ORDER.test(COMMAND_ARGS.exec(message)?.[1] ?? "") ? "unknown" : "plan";
+  }
+  // Code and quoted lines are material, not orders.
+  const text = stripReminders(message)
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/^\s*>.*$/gm, " ");
+  if (/(?:^|\s)\/(?:implement-task|orchestrate)\b/.test(text)) return "work";
+  const plan = PLAN_ORDER.test(text) || /(?:^|\s)\/plan-task\b/.test(text);
+  const work = WORK_ORDER.test(text);
+  if (plan === work) return "unknown";
+  return plan ? "plan" : "work";
+}
+
+/** The fields of a transcript line that say who sent a message, beyond the shared shape. */
+type SentLine = TranscriptLine & {
+  origin?: { kind?: string };
+  attachment?: { type?: string; origin?: { kind?: string }; prompt?: unknown };
+};
+
+function messageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return (content as Array<{ type?: string; text?: unknown } | null>)
+    .map((block) => (block?.type === "text" && typeof block.text === "string" ? block.text : ""))
+    .join("\n");
 }
 
 /**
- * The reminder injected into the agent's next context after a task enters
- * READY. Encodes the discipline at three levels, mirroring its PR-boundary
- * sibling:
+ * What the newest message from a person asked for. Messages from the harness or another agent
+ * are passed over. A message typed while the turn ran decides only when it orders something.
+ */
+export function requestKindFromLines(lines: TranscriptLine[]): RequestKind {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i] as SentLine | undefined;
+    if (!line) continue;
+    if (line.type === "attachment") {
+      const queued = line.attachment;
+      if (queued?.type !== "queued_command" || queued.origin?.kind !== "human") continue;
+      const kind = classifyRequest(messageText(queued.prompt));
+      if (kind !== "unknown") return kind;
+      continue;
+    }
+    if (!isRealUserPrompt(line)) continue;
+    const text = messageText(line.message?.content);
+    const sender = line.origin?.kind;
+    if (sender !== undefined ? sender !== "human" : classifyPrompt(text) === "machine") continue;
+    return classifyRequest(text);
+  }
+  return "unknown";
+}
+
+/** A subagent's request is its brief, which is a request to work. */
+export function readRequestKind(
+  input: ToolHookInput,
+  readLines: (path: string) => TranscriptLine[] = parseTranscript
+): RequestKind {
+  if (input.agent_id) return "work";
+  if (!input.transcript_path) return "unknown";
+  return requestKindFromLines(readLines(input.transcript_path));
+}
+
+export interface DecideDeps {
+  /** Returns the task's kind, or null when the kind cannot be read. */
+  readTaskKind: (taskId: string) => string | null;
+  /** Returns what the request that started the work asked for. */
+  readRequestKind: (input: ToolHookInput) => RequestKind;
+}
+
+/**
+ * The note injected into the agent's next context after a task enters READY, by what the
+ * request asked for. The note for a request to work encodes the discipline at three levels,
+ * mirroring its PR-boundary sibling:
  *
  *   1. Required next action (positive): invoke `/implement-task`.
- *   2. Legitimate halts (bounded): the three documented halt conditions, so a
+ *   2. Legitimate halts (bounded): the documented halt conditions, so a
  *      real gate is still available and the hook never pushes past one.
  *   3. Forbidden behavior (negative): the turn-closers that hand the decision
  *      back to the principal.
+ *
+ * A request the hook cannot read never gets an order to build (mt#6231).
  */
-export function buildReadyChainWalkReminder(taskId: string | null): string {
+export function buildReadyChainWalkReminder(taskId: string | null, request: RequestKind): string {
   const target = taskId === null ? "the task" : taskId;
   const invocation = taskId === null ? "/implement-task" : `/implement-task ${taskId}`;
+  if (request === "plan") {
+    return [
+      `${target} is now READY. The request that started this work asked for a plan, so it ends with`,
+      `the plan: report it, name \`${invocation}\` as the next step, and do not start building`,
+      "(`CLAUDE.md §Skill-chain semantics`). If those words also asked you to work on it, invoke",
+      `\`${invocation}\` instead.`,
+    ].join("\n");
+  }
+  if (request === "unknown") {
+    return [
+      `${target} is now READY. If the request that started this work asked for a plan, report the plan, name the next step and end the turn.`,
+      `If it asked you to work on it, invoke \`${invocation}\` now unless a halt in \`CLAUDE.md §Skill-chain semantics\` holds.`,
+    ].join("\n");
+  }
   return [
     `${target} is now READY. Walk the chain forward per \`CLAUDE.md §Skill-chain semantics\` —`,
     "the principal is NOT the next actor, and READY is not a hand-off point.",
@@ -125,6 +243,8 @@ export function buildReadyChainWalkReminder(taskId: string | null): string {
     '  "don\'t implement yet", "I\'ll handle the impl"). Quote their words AND',
     "  name which step the quote defers — a request to EXPLAIN defers nothing",
     "  (mt#3855 R8).",
+    "- The request that started this work asked only for a plan. Then report the plan,",
+    "  name the next step and end the turn.",
     "- The READY transition itself surfaced a NEW blocking signal.",
     "- The task is gated on a decision the principal owns. Name the",
     "  reserved category AND cite the reserving ACT — a principal message, an ask",
@@ -221,7 +341,7 @@ export function decideReminder(input: ToolHookInput, deps: DecideDeps): string |
   // firing — see readTaskKindViaCLI's fail-open rationale.
   if (taskId !== null && deps.readTaskKind(taskId) === EXEMPT_KIND) return null;
 
-  return buildReadyChainWalkReminder(taskId);
+  return buildReadyChainWalkReminder(taskId, deps.readRequestKind(input));
 }
 
 /** True when the override env var is set to an affirmative value. */
@@ -246,7 +366,10 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
-  const reminder = decideReminder(input, { readTaskKind: readTaskKindViaCLI });
+  const reminder = decideReminder(input, {
+    readTaskKind: readTaskKindViaCLI,
+    readRequestKind,
+  });
   if (reminder === null) process.exit(0);
 
   if (isOverridden(process.env)) process.exit(0);

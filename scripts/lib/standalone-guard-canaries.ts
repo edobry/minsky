@@ -243,7 +243,7 @@ export const STANDALONE_GUARD_CANARIES: StandaloneGuardCanary[] = [
           },
         },
         // Injected so the canary never shells out to the CLI (mt#0000 does not exist).
-        { readTaskKind: () => "implementation" }
+        { readRequestKind: () => "work", readTaskKind: () => "implementation" }
       );
       return typeof reminder === "string" && reminder.length > 0;
     },

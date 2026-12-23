@@ -1,22 +1,30 @@
 import { describe, test, expect } from "bun:test";
 import {
   buildReadyChainWalkReminder,
+  classifyRequest,
   decideReminder,
   EXEMPT_KIND,
   isOverridden,
   OVERRIDE_ENV_VAR,
+  readRequestKind,
+  requestKindFromLines,
   resolveNewStatus,
   resolveTaskId,
   TARGET_TOOL_NAME,
 } from "./drive-ready-to-implementation";
+import type { TranscriptLine } from "./transcript";
 import type { ToolHookInput } from "./types";
 
 const TASK_ID = "mt#3373";
 
-/** Deps that never claim a task is state-ops. */
-const IMPLEMENTATION_KIND = { readTaskKind: () => "implementation" };
+const WORK = () => "work" as const;
+/** The words that order the agent to keep building. */
+const ORDER_TO_GO_ON = "do not end the turn here";
+
+/** Deps that never claim a task is state-ops, in a request to work. */
+const IMPLEMENTATION_KIND = { readTaskKind: () => "implementation", readRequestKind: WORK };
 /** Deps whose kind read is degraded (CLI failure) — the fail-open path. */
-const UNREADABLE_KIND = { readTaskKind: () => null };
+const UNREADABLE_KIND = { readTaskKind: () => null, readRequestKind: WORK };
 
 /** Build a minimal `ToolHookInput` for tests. */
 function makeInput(overrides: Partial<ToolHookInput> = {}): ToolHookInput {
@@ -49,7 +57,7 @@ describe("drive-ready-to-implementation hook (mt#3373)", () => {
   describe("decideReminder — fires on the READY transition", () => {
     test("emits the reminder on a successful PLANNING -> READY transition", () => {
       const result = decideReminder(makeInput({ tool_result: readyResult() }), IMPLEMENTATION_KIND);
-      expect(result).toBe(buildReadyChainWalkReminder(TASK_ID));
+      expect(result).toBe(buildReadyChainWalkReminder(TASK_ID, "work"));
     });
 
     test("emits when the kind read is degraded (fails open toward firing)", () => {
@@ -70,6 +78,119 @@ describe("drive-ready-to-implementation hook (mt#3373)", () => {
     test("names the task in the reminder so the next action is directly invocable", () => {
       const result = decideReminder(makeInput({ tool_result: readyResult() }), IMPLEMENTATION_KIND);
       expect(result).toContain(`/implement-task ${TASK_ID}`);
+    });
+  });
+
+  describe("decideReminder — what the request asked for (mt#6231)", () => {
+    function noteFor(kind: "plan" | "work" | "unknown"): string {
+      const deps = { readTaskKind: () => "implementation", readRequestKind: () => kind };
+      return decideReminder(makeInput({ tool_result: readyResult() }), deps) ?? "";
+    }
+
+    test("a request for a plan gets a note that allows the stop", () => {
+      const note = noteFor("plan");
+      expect(note).toContain("do not start building");
+      expect(note).not.toContain(ORDER_TO_GO_ON);
+    });
+
+    test("a request to work gets the walk note, naming the plan request as a halt", () => {
+      const note = noteFor("work");
+      expect(note).toContain(ORDER_TO_GO_ON);
+      expect(note).toContain("asked only for a plan");
+    });
+
+    test("an unreadable request gets both cases in two lines and no order to build", () => {
+      const note = noteFor("unknown");
+      expect(note.split("\n")).toHaveLength(2);
+      expect(note).toContain("asked for a plan");
+      expect(note).toContain("asked you to work on it");
+      expect(note).not.toContain(ORDER_TO_GO_ON);
+    });
+  });
+
+  describe("classifyRequest (mt#6231)", () => {
+    const cases: Array<["plan" | "work" | "unknown", string]> = [
+      ["plan", "plan mt#12"],
+      ["plan", "Can you investigate why the fix fails?"],
+      ["plan", "look into mt#12"],
+      ["plan", "what's the gap for mt#12"],
+      ["plan", "bring mt#12 to ready"],
+      ["plan", "research mt#12"],
+      ["plan", "please analyze the spec of mt#12"],
+      ["plan", "plan mt#12, don't build it yet"],
+      ["plan", "<command-name>/plan-task</command-name><command-args>mt#12</command-args>"],
+      ["work", "implement mt#12"],
+      ["work", "build the plan page"],
+      ["work", "ok, work on mt#12"],
+      ["work", "this is broken, fix it"],
+      ["work", "do mt#12"],
+      ["work", "<command-name>/implement-task</command-name>"],
+      ["work", "<command-name>/orchestrate</command-name>"],
+      ["unknown", "plan mt#12 and then build it"],
+      ["unknown", "go"],
+      ["unknown", "do you know why this happens"],
+      ["unknown", "> implement mt#12"],
+      ["unknown", "<command-name>/catch-up</command-name>"],
+    ];
+    for (const [kind, message] of cases) {
+      test(`${kind}: ${message}`, () => {
+        expect(classifyRequest(message)).toBe(kind);
+      });
+    }
+  });
+
+  describe("requestKindFromLines (mt#6231)", () => {
+    const prompt = (content: string): TranscriptLine => ({
+      type: "user",
+      message: { role: "user", content },
+    });
+    const queued = (text: string) =>
+      ({
+        type: "attachment",
+        attachment: { type: "queued_command", origin: { kind: "human" }, prompt: text },
+      }) as TranscriptLine;
+
+    test("reads the newest message from a person", () => {
+      expect(requestKindFromLines([prompt("build mt#1"), prompt("plan mt#2")])).toBe("plan");
+    });
+
+    test("does not borrow an older order when the newest message has none", () => {
+      expect(requestKindFromLines([prompt("build mt#1"), prompt("what about mt#2?")])).toBe(
+        "unknown"
+      );
+    });
+
+    test("passes over a notice from the harness", () => {
+      const lines = [prompt("plan mt#2"), prompt("<task-notification>fix it</task-notification>")];
+      expect(requestKindFromLines(lines)).toBe("plan");
+    });
+
+    test("an order typed while the turn ran wins", () => {
+      expect(requestKindFromLines([prompt("plan mt#2"), queued("then build it")])).toBe("work");
+    });
+
+    test("a remark typed while the turn ran changes nothing", () => {
+      expect(requestKindFromLines([prompt("plan mt#2"), queued("use opus")])).toBe("plan");
+    });
+  });
+
+  describe("readRequestKind (mt#6231)", () => {
+    const planLines = (): TranscriptLine[] => [
+      { type: "user", message: { role: "user", content: "plan mt#2" } },
+    ];
+
+    test("reads the transcript the hook was given", () => {
+      const input = makeInput({ transcript_path: "/t.jsonl" });
+      expect(readRequestKind(input, planLines)).toBe("plan");
+    });
+
+    test("is unknown with no transcript", () => {
+      expect(readRequestKind(makeInput(), planLines)).toBe("unknown");
+    });
+
+    test("takes a subagent's brief as a request to work", () => {
+      const input = makeInput({ agent_id: "a1", transcript_path: "/t.jsonl" });
+      expect(readRequestKind(input, planLines)).toBe("work");
     });
   });
 
@@ -102,13 +223,14 @@ describe("drive-ready-to-implementation hook (mt#3373)", () => {
     // /plan-task Step 4 walks that kind READY -> IN-PROGRESS in main-agent
     // context rather than via /implement-task.
     test("silent for a state-ops task reaching READY", () => {
-      const deps = { readTaskKind: () => EXEMPT_KIND };
+      const deps = { readTaskKind: () => EXEMPT_KIND, readRequestKind: WORK };
       expect(decideReminder(makeInput({ tool_result: readyResult() }), deps)).toBeNull();
     });
 
     test("reads the kind for the task the result names", () => {
       const seen: string[] = [];
       const deps = {
+        readRequestKind: WORK,
         readTaskKind: (id: string) => {
           seen.push(id);
           return "implementation";
@@ -121,6 +243,7 @@ describe("drive-ready-to-implementation hook (mt#3373)", () => {
     test("does not attempt a kind read when no task id is resolvable", () => {
       let called = false;
       const deps = {
+        readRequestKind: WORK,
         readTaskKind: () => {
           called = true;
           return EXEMPT_KIND;
@@ -215,11 +338,11 @@ describe("drive-ready-to-implementation hook (mt#3373)", () => {
   });
 
   describe("reminder content", () => {
-    const reminder = buildReadyChainWalkReminder(TASK_ID);
+    const reminder = buildReadyChainWalkReminder(TASK_ID, "work");
 
     test("names the required next action explicitly", () => {
       expect(reminder).toContain(`/implement-task ${TASK_ID}`);
-      expect(reminder).toContain("do not end the turn here");
+      expect(reminder).toContain(ORDER_TO_GO_ON);
     });
 
     test("cites the corpus rule for traceability", () => {
@@ -252,7 +375,7 @@ describe("drive-ready-to-implementation hook (mt#3373)", () => {
     });
 
     test("degrades to a task-agnostic instruction when the id is unknown", () => {
-      const generic = buildReadyChainWalkReminder(null);
+      const generic = buildReadyChainWalkReminder(null, "work");
       expect(generic).toContain("/implement-task");
       expect(generic).not.toContain("null");
     });

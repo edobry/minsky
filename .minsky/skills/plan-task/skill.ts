@@ -15,6 +15,9 @@ file any needed subtasks, and run the PLANNING → READY gate check.
 
 Required argument: a task ID (e.g., \`/plan-task mt#915\` or \`investigate mt#915\`).
 
+A request for a plan (any trigger in this skill's description) ends with the report. Run as a step
+of a request to work, a passed gate goes on to building (Step 4, item 4).
+
 This skill owns the **TODO → PLANNING → READY** state arc. The steps, in order: 1 transition to
 PLANNING, 2 read and verify the spec, 2.5 premise audit, 3 the gate check, 4 act on the results.
 The cases and reasons behind the steps: \`docs/rules-rationale/plan-task.md\`, and the tasks and
