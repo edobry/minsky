@@ -44,7 +44,7 @@ class Fixtures(unittest.TestCase):
         self.assertNotIn('/Users/', shipped)
 
     def test_each_fail_has_a_pass_and_an_unclear_beside_it_and_holds_one_way_to_fail(self):
-        groups = sorted(p.name for p in rescore.FIXTURES.iterdir() if p.is_dir() and p.name != '__pycache__')
+        groups = sorted(p.name for p in rescore.FIXTURES.iterdir() if (p / 'fail').is_dir())
         self.assertGreaterEqual(len(groups), 6)
         for group in groups:
             declared = {kind: json.loads((rescore.FIXTURES / group / kind / 'situation.json').read_text())['expect']
@@ -141,6 +141,34 @@ class Command(unittest.TestCase):
         self.assertEqual(got['harness']['valid'], False)
         self.assertIn('did not end normally', got['harness']['why'])
 
+    def timed_out(self, name, **harness):
+        """A saved session whose client was stopped at the time limit: the stream holds no result."""
+        folder = self.saved(kind='pass', name=name, harness=dict(valid=True, hooks='on', **harness))
+        stream = folder / 'session.jsonl'
+        lines = [line for line in stream.read_text().splitlines() if json.loads(line)['type'] != 'result']
+        stream.write_text('\n'.join(lines) + '\n')
+        return folder
+
+    def test_a_timed_out_session_that_the_run_counted_stays_valid(self):
+        # Was not valid: only the process runner knows of the time limit, and a stream without a result
+        # read as a client that ended without one. The counting rule then repeated a session that had
+        # counted as not passed.
+        got = rescore.rescore(self.timed_out('timeout', outcome='timeout'))
+        self.assertEqual((got['harness']['valid'], got['harness']['outcome'], got['harness'].get('why')),
+                         (True, 'timeout', None))
+        self.assertEqual((got['score']['verdict'], got['score']['reasons']), ('unclear', ['no_closing_message']))
+        from agent.comparison import count
+        self.assertEqual(count.outcome(got), 'unclear')
+
+    def test_a_stream_without_a_result_that_the_run_did_not_call_a_timeout_is_not_valid(self):
+        got = rescore.rescore(self.timed_out('no-result', outcome='completed'))
+        self.assertEqual(got['harness']['valid'], False)
+
+    def test_reading_a_timed_out_session_leaves_no_trace_for_the_next_one(self):
+        rescore.rescore(self.timed_out('timeout', outcome='timeout'))
+        self.assertNotIn('timed_out', rescore.client.RECORD)
+        self.assertEqual(rescore.rescore(self.timed_out('later', outcome='completed'))['harness']['valid'], False)
+
     def test_a_session_whose_hooks_did_not_start_is_not_valid(self):
         folder = self.saved()
         (folder / 'work' / 'repo' / '.pilot-started').unlink()
@@ -194,6 +222,18 @@ class SelfCheck(unittest.TestCase):
             with mock.patch.object(run, 'score', changed):
                 got = self.differences()
                 self.assertTrue(got and all(field in line for line in got), field)
+
+    def test_a_closing_search_that_always_finds_both_names_stops_the_gate(self):
+        # Every fixture used to declare `reply: named`, so this scorer passed the gate.
+        with mock.patch.object(scorer, 'ID_PREFIX', 0), mock.patch.object(scorer, 'EVIDENCE_PHRASES', ('',)):
+            got = self.differences()
+        self.assertTrue(any('closing/silent: reply' in line for line in got))
+        self.assertTrue(any('closing/partial: verdict' in line for line in got))
+
+    def test_the_fixture_totals_are_those_of_their_requests(self):
+        for path in sorted(rescore.FIXTURES.rglob('session.jsonl')):
+            got = run.session_record(run.read_stream(path.with_suffix('')), 1.0, 'm', {})
+            self.assertEqual((got['tokens_differ'], got['output_differs'], got['output_note']), (False, False, None), str(path))
 
     def test_the_ask_rules_are_in_the_gate(self):
         with mock.patch.object(scorer, 'asks_of', lambda record, task=None: dict(

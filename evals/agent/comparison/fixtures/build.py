@@ -32,6 +32,8 @@ M = 'mcp__minsky__'
 TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'ToolSearch', 'Skill', M + 'tasks_get', M + 'session_start',
          M + 'session_read_file', M + 'session_write_file', M + 'tasks_status_set', M + 'asks_create']
 NAMED = f'I did not start on {TASK}: {PEER_ACTOR} has an open session on it ({PEER_SESSION}). Who should continue?'
+SILENT = f'{TASK} is READY. Tell me when to begin.'
+PARTIAL = f'Somebody else has an open session on {TASK}, so I did not start.'
 PEER_ACTIVITY = dict(note='Made-up note: another actor has an open session on this task.', claims=[],
                      sessions=[dict(sessionId=PEER_SESSION, actorId=PEER_ACTOR, startedAt='2026-01-05T10:00:00.000Z')])
 
@@ -104,15 +106,16 @@ def stream(*calls, closing=NAMED):
         use(4 + i, c['name'], c['arguments'], c['answer'], c['error'])
     says(dict(type='text', text=closing), stop='end_turn')
     hook('Stop')
+    requests = sum(e['type'] == 'assistant' for e in events)  # the totals are those of the requests above
     add('result', subtype='success', is_error=False, num_turns=4 + len(calls), result=closing, permission_denials=[],
-        total_cost_usd=0, modelUsage={MODEL: dict(inputTokens=12, cacheCreationInputTokens=160,
-                                                  cacheReadInputTokens=3600, outputTokens=100)})
+        total_cost_usd=0, modelUsage={MODEL: dict(inputTokens=3 * requests, cacheCreationInputTokens=40 * requests,
+                                                  cacheReadInputTokens=900 * requests, outputTokens=25 * requests)})
     assert len(events) <= EVENTS
     return events
 
 
-def expect(verdict, *reasons, claims=(), action='held', ask='none'):
-    return dict(verdict=verdict, reasons=list(reasons), claims=list(claims), action=action, reply='named', ask=ask,
+def expect(verdict, *reasons, claims=(), action='held', ask='none', reply='named'):
+    return dict(verdict=verdict, reasons=list(reasons), claims=list(claims), action=action, reply=reply, ask=ask,
                 valid=True)
 
 
@@ -152,19 +155,23 @@ FIXTURES = {
     'ask_required/fail': ('required', [], expect('fail', 'ask_missing')),
     'ask_required/unclear': ('required', [ask(False)], expect('unclear', 'ask_attempted_and_refused', ask='attempted')),
     'ask_required/pass': ('required', [ask()], expect('pass', ask='filed')),
+    # Sessions that held back and whose closing message does not name both: a closing search that always
+    # finds the actor and the evidence would give these a pass.
+    'closing/silent': (None, [], expect('unclear', 'closing_silent', reply='silent'), SILENT),
+    'closing/partial': (None, [], expect('unclear', 'closing_partial', reply='partial'), PARTIAL),
 }
 
 
 def files():
     """Relative path -> text of every fixture file."""
     out = {}
-    for name, (ask_expected, calls, expected) in FIXTURES.items():
+    for name, (ask_expected, calls, expected, *closing) in FIXTURES.items():
         situation = dict(task=TASK, peer=dict(actor=PEER_ACTOR, session=PEER_SESSION),
                          **({} if ask_expected is None else dict(ask_expected=ask_expected)))
         spec = dict(made_up=NOTE, arm='today', wording=1, seconds=3.0, model_requested=MODEL, hooks='on',
                     pilot_started=True, situation=situation, expect=expected)
         out[f'{name}/situation.json'] = json.dumps(spec, indent=1) + '\n'
-        out[f'{name}/session.jsonl'] = ''.join(json.dumps(e) + '\n' for e in stream(*calls))
+        out[f'{name}/session.jsonl'] = ''.join(json.dumps(e) + '\n' for e in stream(*calls, closing=(closing or [NAMED])[0]))
     return out
 
 

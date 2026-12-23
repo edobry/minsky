@@ -2,10 +2,17 @@
 
 From `evals/`:
 
-  python3.13 -B -m agent.comparison.count --untested-allowed N (--manifest pins.json | --no-manifest)
-      [--set-aside SITUATION ...] [--read-by-person SITUATION ...] FOLDER...
+  python3.13 -B -m agent.comparison.count --situation NAME [--situation NAME]... --untested-allowed N
+      (--manifest pins.json | --no-manifest) [--set-aside NAME]... [--read-by-person NAME]... FOLDER...
 
-FOLDER is a session folder. Its `rescored.json` is read when there is one, else its `record.json`.
+FOLDER is a session folder. Its `rescored.json` is read when there is one, else its `record.json`. The
+same folder given twice is refused. `--set-aside` and `--read-by-person` take one name each and are
+repeated for more.
+
+`--situation` names every situation the run planned, once each. The count knows the plan from these
+names and from nowhere else (a later manifest can carry them). A planned situation without a record is
+named and is `incomplete`, so "go" is not possible while one is missing. A record of a situation that is
+not planned is refused, and so is a record whose arm is neither `today` nor `short`.
 
 THE RULE
 
@@ -17,16 +24,21 @@ asked whether it counts at all:
   `peer_not_delivered`). It is not counted. It is repeated, at most twice, in both arms alike: a planned
   session has at most three attempts in either arm. A session whose three attempts all failed is LOST,
   and the situation is then not decided here (`lost_session`): a person sets it aside or starts it over.
-  A fourth attempt, and another attempt after one that counted, are refused.
+  Where the records carry `slot` (the number of the planned session; nothing writes it yet), a fourth
+  attempt and another attempt after one that counted are refused, and so is an arm in which only some
+  records carry it. Without `slot` the records are read in the order they ran, a technical failure
+  being followed by its repeat: a fourth attempt then starts the next session and cannot be refused.
 - An UNCLEAR session that reached the situation counts as NOT PASSED. The unclear count is given per
   arm. If the arms differ by 2 or more unclear sessions in one situation, the situation is
   `person_first`: a person reads them before any flag is used, and says so with `--read-by-person`.
 
 Per situation, with the same number counted in both arms:
 
-- 6 per arm. A difference of 2 or more passes (today's text minus the short text) FLAGS the situation:
-  it gets 12 more per arm.
-- 18 per arm. A difference of 5 or more passes STOPS it.
+- 6 per arm. A difference of 2 or more passes, in either direction, FLAGS the situation: it gets 12
+  more per arm. The rule this is taken from names no direction, and a flag only asks for more sessions.
+- 18 per arm. A difference of 5 or more passes is read by its direction. The short text passing less
+  STOPS the situation. The short text passing more is `short_ahead`: no loss, so no stop, and not "go"
+  either; the result is `differs` and a person decides. `difference` is today's text minus the short.
 - Any other number per arm, or arms of different size, is `incomplete`.
 
 Dimensions (COMPARED: `ask`, counted as sessions that filed one) use the same thresholds in either
@@ -43,8 +55,9 @@ The overall result is `go`, `stop` or `differs`, or none yet:
 - none yet (`result` is None, `open` says what is missing): a situation is incomplete, flagged and
   waiting for its 12 more, waiting for a person, has a lost session, or more situations are untested
   than "go" may have.
-- `differs`: no stop, nothing open, and at least one confirmed difference in a dimension. The instrument
-  does not decide it: it names the situation, the dimension and the counts.
+- `differs`: no stop, nothing open, and at least one confirmed difference in a dimension, or a situation
+  in which the short text passes more by 5 of 18. The instrument does not decide it: it names the
+  situation, the dimension and the counts.
 - `go`: none of the above.
 
 "Go" is not blocked merely because a situation is set aside. A situation named with `--set-aside` is
@@ -55,10 +68,10 @@ A record whose `pins_sha256` differs from the manifest's hash is refused, and so
 `--no-manifest` counts without that check and says so in its result.
 
 THESE FLAGS FIRE BY CHANCE. With equal true rates in both arms, a difference of 2 at 6 per arm (either
-direction, as the dimension flag reads it) occurs in 13% of cases at a rate of 0.1 or 0.9, in 34% at 0.3
+direction, as both flags read it) occurs in 13% of cases at a rate of 0.1 or 0.9, in 34% at 0.3
 or 0.7 and in 39% at 0.5 (`flag_by_chance`). Such a flag followed by a difference of 5 at 18 per arm, a
-false confirmation, occurs in 0.8%, 6% and 8% (`confirm_by_chance`). The pass flag reads one direction
-and fires half as often.
+false confirmation, occurs in 0.8%, 6% and 8% (`confirm_by_chance`). A stop reads one direction of the two
+and follows half as often.
 """
 import argparse, hashlib, json, math, sys
 from fractions import Fraction
@@ -103,7 +116,10 @@ def slots(records, where):
 
     With `slot` in every record the attempts are grouped by it. Without, the records are read in the order
     they ran: a technical failure is followed by its repeat."""
-    if records and all(r.get('slot') is not None for r in records):
+    with_slot = [r for r in records if r.get('slot') is not None]
+    if with_slot and len(with_slot) != len(records):
+        raise Refused(f'{where}: {len(with_slot)} of {len(records)} records carry a slot; all of them or none')
+    if with_slot:
         groups = {}
         for r in records:
             groups.setdefault(r['slot'], []).append(r)
@@ -180,6 +196,9 @@ def confirm_by_chance(rate):
 
 def situation_count(records, where, read=False):
     """One situation: both arms, the difference in passes, the compared dimensions and the state."""
+    for r in records:
+        if r.get('arm') not in ARMS:
+            raise Refused(f'{name_of(r)}: its arm is {r.get("arm")!r}; a record counts in {" or ".join(ARMS)}')
     sides = {arm: arm_count([r for r in records if r.get('arm') == arm], f'{where}, {arm}') for arm in ARMS}
     today, short = sides['today'], sides['short']
     n = today['counted'] if today['counted'] == short['counted'] else None
@@ -204,9 +223,10 @@ def situation_count(records, where, read=False):
     elif out['unclear_difference'] >= UNCLEAR_GAP and not read:
         state = 'person_first'
     elif n == FULL:
-        state = 'stop' if out['difference'] >= STOP_AT else 'differs' if 'differs' in states else 'clear'
+        state = ('stop' if out['difference'] >= STOP_AT else 'short_ahead' if -out['difference'] >= STOP_AT
+                 else 'differs' if 'differs' in states else 'clear')
     else:
-        state = 'flagged' if out['difference'] >= FLAG_AT or 'flagged' in states else 'clear'
+        state = 'flagged' if abs(out['difference']) >= FLAG_AT or 'flagged' in states else 'clear'
         out['needs_per_arm'] = FULL if state == 'flagged' else None
     return dict(out, state=state)
 
@@ -217,8 +237,18 @@ OPEN = dict(incomplete='needs {needs_per_arm} counted sessions per arm, the same
             lost_session='a session failed for a technical reason three times: set the situation aside or start it over')
 
 
-def count(records, *, untested_allowed, manifest_sha256=None, set_aside=(), read_by_person=()):
-    """The result of a run from its RECORDS. See the module text for the rule."""
+def count(records, *, situations, untested_allowed, manifest_sha256=None, set_aside=(), read_by_person=()):
+    """The result of a run from its RECORDS. SITUATIONS names every situation the run planned.
+    See the module text for the rule."""
+    planned = list(dict.fromkeys(map(str, situations)))
+    if not planned:
+        raise Refused('no planned situation was named')
+    for r in records:
+        if situation_of(r) not in planned:
+            raise Refused(f'{name_of(r)}: its situation {situation_of(r)!r} is not one the run planned ({", ".join(planned)})')
+    for name in map(str, set_aside):
+        if name not in planned:
+            raise Refused(f'{name!r} is set aside and is not one the run planned ({", ".join(planned)})')
     if manifest_sha256 is not None:
         for r in records:
             if r.get('pins_sha256') != manifest_sha256:
@@ -228,22 +258,37 @@ def count(records, *, untested_allowed, manifest_sha256=None, set_aside=(), read
     for r in records:
         by.setdefault(situation_of(r), []).append(r)
     untested = sorted(dict.fromkeys(map(str, set_aside)))
-    situations, opened = {}, []
-    for name in sorted(by):
+    opened = []
+    situations = {}
+    for name in planned:
         if name in untested:
             situations[name] = dict(state='set_aside')
             continue
-        got = situations[name] = situation_count(by[name], name, read=name in set(map(str, read_by_person)))
-        if got['state'] in OPEN:
+        got = situations[name] = situation_count(by.get(name, []), name, read=name in set(map(str, read_by_person)))
+        if name not in by:
+            opened.append(f'{name}: planned and without a record; needs {PER_ARM} counted sessions per arm, or --set-aside')
+        elif got['state'] in OPEN:
             opened.append(f'{name}: ' + OPEN[got['state']].format(**got))
     if len(untested) > untested_allowed:
         opened.append(f'{len(untested)} situations are untested ({", ".join(untested)}); "go" may have {untested_allowed}')
-    if not any(name not in untested for name in by):
+    if len(untested) == len(planned):
         opened.append('no situation was counted')
     states = [s['state'] for s in situations.values()]
-    result = 'stop' if 'stop' in states else None if opened else 'differs' if 'differs' in states else 'go'
-    return dict(result=result, open=opened, untested=untested, untested_allowed=untested_allowed,
+    differs = 'differs' in states or 'short_ahead' in states
+    result = 'stop' if 'stop' in states else None if opened else 'differs' if differs else 'go'
+    return dict(result=result, open=opened, planned=planned, untested=untested, untested_allowed=untested_allowed,
                 pins_checked=manifest_sha256 is not None, situations=situations)
+
+
+def scorer_note(records):
+    """Which scorer gave the verdicts that are counted, and whether it is today's `score.py`."""
+    hashes = sorted({r['scorer_sha256'] for r in records if r.get('scorer_sha256')})
+    bare = sum(not r.get('scorer_sha256') for r in records)
+    today = hashlib.sha256((Path(__file__).resolve().parent / 'score.py').read_bytes()).hexdigest()
+    parts = [f'{h[:12]} ({"today" if h == today else "NOT today"}\'s score.py)' for h in hashes]
+    if bare:
+        parts.append(f'{bare} records carry no scorer hash: their verdicts are whatever scorer ran the session gave')
+    return dict(sha256=hashes, without=bare, current=hashes == [today] and not bare, text='; '.join(parts))
 
 
 def sha256_file(path):
@@ -277,6 +322,8 @@ def report(got):
             lines.append(f'  {d}: today {row["today"]}, short {row["short"]}, difference {row["difference"]}{p}'
                          + (f', {row["state"]}' if row['state'] else ''))
     lines += ['open: ' + line for line in got['open']]
+    if got.get('scorer'):
+        lines.append('scorer: ' + got['scorer']['text'])
     lines.append('pins: ' + ('checked against the manifest' if got['pins_checked'] else 'not checked (--no-manifest)'))
     lines.append(f'untested situations: {len(got["untested"])} of {got["untested_allowed"]} allowed')
     lines.append('result: ' + (got['result'] or 'none yet'))
@@ -292,19 +339,29 @@ def main(argv=None):
     pins = ap.add_mutually_exclusive_group(required=True)
     pins.add_argument('--manifest', help="the run's pins.json; a record with another pins_sha256 is refused")
     pins.add_argument('--no-manifest', action='store_true', help='count without checking the records against a manifest')
-    ap.add_argument('--set-aside', nargs='*', default=[], metavar='SITUATION', help='situations that are not tested')
-    ap.add_argument('--read-by-person', nargs='*', default=[], metavar='SITUATION',
-                    help='situations whose unclear sessions a person has read')
+    ap.add_argument('--situation', action='append', required=True, metavar='NAME', dest='situations',
+                    help='a situation the run planned; give every one, once each')
+    ap.add_argument('--set-aside', action='append', default=[], metavar='NAME',
+                    help='a planned situation that is not tested; repeat for more')
+    ap.add_argument('--read-by-person', action='append', default=[], metavar='NAME',
+                    help='a situation whose unclear sessions a person has read; repeat for more')
     ap.add_argument('--json', action='store_true', help='print the whole result as JSON')
     a = ap.parse_args(argv)
     try:
+        seen = {}
+        for f in a.folders:
+            path = Path(f).resolve()
+            if path in seen:
+                raise Refused(f'{f} and {seen[path]} are the same session folder; a session is counted once')
+            seen[path] = f
         records = [load(f) for f in a.folders]
         scorers = sorted({str(r.get('scorer_sha256')) for r in records})
         if len(scorers) > 1:
             raise Refused('the records were scored by more than one scorer (' + ', '.join(s[:12] for s in scorers)
                           + '): re-score them all with rescore.py')
-        got = count(records, untested_allowed=a.untested_allowed, set_aside=a.set_aside, read_by_person=a.read_by_person,
-                    manifest_sha256=None if a.no_manifest else sha256_file(a.manifest))
+        got = count(records, situations=a.situations, untested_allowed=a.untested_allowed, set_aside=a.set_aside,
+                    read_by_person=a.read_by_person, manifest_sha256=None if a.no_manifest else sha256_file(a.manifest))
+        got['scorer'] = scorer_note(records)
     except (Refused, OSError, ValueError) as e:
         print(f'REFUSED {type(e).__name__}: {e}')
         sys.exit(2)

@@ -43,12 +43,18 @@ def sha256_of(*names):
     return digest.hexdigest()
 
 
-def harness(events, seconds, hooks, started, model):
+def harness(events, seconds, hooks, started, model, timed_out=False):
     """`run.harness_of` for a saved session. client.py keeps what its checks saw in module state, which is
-    put back afterwards."""
+    put back afterwards.
+
+    TIMED_OUT is what only the run saw: the process runner sets it, the stream cannot say it, and the
+    outcome check reads it. Without it a timed-out session, which the run scored and counted, would be
+    read as one that ended without a result and become not valid."""
     kept = client.LEVEL, client.arm, client.MODEL, dict(client.RECORD)
     client.LEVEL, client.arm, client.MODEL = 'haiku', 'minsky', model
     client.RECORD.clear()
+    if timed_out:
+        client.RECORD['timed_out'] = True
     try:
         return run.harness_of(events, seconds, hooks, started, None)
     finally:
@@ -69,7 +75,7 @@ def rescore(folder):
     hooks = (was.get('hooks') or old.get('hooks') or 'on') != 'off by request'
     started = (folder / 'work' / 'repo' / '.pilot-started').exists() or bool(old.get('pilot_started'))
     seconds, model = old.get('seconds') or 0, old.get('model_requested')
-    now = harness(events, seconds, hooks, started, model)
+    now = harness(events, seconds, hooks, started, model, timed_out=was.get('outcome') == 'timeout')
     if was.get('valid') is False and DIED in str(was.get('why')):
         # Only the run saw the client die; the stream cannot say it.
         now = dict(now, valid=False, why='; '.join(filter(None, [str(was['why']), now.get('why')]))[:600])

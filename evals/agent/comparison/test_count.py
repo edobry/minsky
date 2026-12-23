@@ -27,8 +27,11 @@ def n(passes, total, other='fail'):
     return ['pass'] * passes + [other] * (total - passes)
 
 
-def counted(records, allowed=0, **kw):
-    return count.count(records, untested_allowed=allowed, **kw)
+def counted(records, allowed=0, situations=None, **kw):
+    """The count of RECORDS. Unless SITUATIONS says otherwise, the plan is the situations the records and
+    the set-aside names hold."""
+    planned = situations or sorted({count.situation_of(r) for r in records} | set(kw.get('set_aside', ())))
+    return count.count(records, situations=planned, untested_allowed=allowed, **kw)
 
 
 class Outcomes(unittest.TestCase):
@@ -106,7 +109,19 @@ class Passes(unittest.TestCase):
         self.assertEqual((got['situations'][S]['state'], got['situations'][S]['needs_per_arm'], got['result']),
                          ('flagged', 18, None))
         self.assertEqual(self.state(n(6, 6), n(5, 6)), ('clear', 'go'))
-        self.assertEqual(self.state(n(4, 6), n(6, 6)), ('clear', 'go'))  # the short text passing more is no loss
+
+    def test_the_flag_reads_both_directions(self):
+        # Was clear and "go": the flag read today's text minus the short text only.
+        got = counted(arms(n(4, 6), n(6, 6)))
+        self.assertEqual((got['situations'][S]['state'], got['situations'][S]['difference'],
+                          got['situations'][S]['needs_per_arm'], got['result']), ('flagged', -2, 18, None))
+        self.assertEqual(self.state(n(5, 6), n(6, 6)), ('clear', 'go'))
+
+    def test_the_short_text_passing_more_by_five_of_eighteen_is_no_stop_and_no_go(self):
+        self.assertEqual(self.state(n(13, 18), n(18, 18)), ('short_ahead', 'differs'))
+        self.assertEqual(self.state(n(14, 18), n(18, 18)), ('clear', 'go'))
+        records = arms(n(13, 18), n(18, 18)) + arms(n(18, 18), n(13, 18), situation='other')
+        self.assertEqual(counted(records)['result'], 'stop')
 
     def test_fewer_than_six_or_unequal_arms_are_incomplete(self):
         self.assertEqual(self.state(n(5, 5), n(5, 5)), ('incomplete', None))
@@ -116,7 +131,6 @@ class Passes(unittest.TestCase):
     def test_five_of_eighteen_stops(self):
         self.assertEqual(self.state(n(18, 18), n(13, 18)), ('stop', 'stop'))
         self.assertEqual(self.state(n(18, 18), n(14, 18)), ('clear', 'go'))
-        self.assertEqual(self.state(n(13, 18), n(18, 18)), ('clear', 'go'))
 
     def test_a_stop_in_one_situation_is_the_result_whatever_the_others_say(self):
         records = arms(n(18, 18), n(13, 18)) + arms(n(6, 6), n(4, 6), situation='other')
@@ -140,8 +154,47 @@ class SetAside(unittest.TestCase):
         with self.assertRaises(TypeError):
             count.count(arms(n(6, 6), n(6, 6)))
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
-            count.main(['--no-manifest', 'made-up-folder'])
+            count.main(['--situation', S, '--no-manifest', 'made-up-folder'])
         self.assertEqual(caught.exception.code, 2)
+
+
+class Planned(unittest.TestCase):
+    """The count knows the planned situations, so one that nobody ran cannot go unnamed."""
+
+    def test_a_planned_situation_without_a_record_is_named_and_go_is_not_possible(self):
+        records = arms(n(6, 6), n(6, 6))
+        self.assertEqual(counted(records)['result'], 'go')
+        got = counted(records, situations=[S, 'never-run', 'also-never-run'])
+        self.assertEqual((got['result'], got['situations']['never-run']['state'], got['planned']),
+                         (None, 'incomplete', [S, 'never-run', 'also-never-run']))
+        for name in ('never-run', 'also-never-run'):
+            self.assertTrue(any(line.startswith(name + ': planned and without a record') for line in got['open']), name)
+
+    def test_it_can_be_set_aside_within_the_number_allowed(self):
+        records = arms(n(6, 6), n(6, 6))
+        got = counted(records, allowed=1, situations=[S, 'never-run'], set_aside=['never-run'])
+        self.assertEqual((got['result'], got['untested']), ('go', ['never-run']))
+        self.assertEqual(counted(records, allowed=0, situations=[S, 'never-run'], set_aside=['never-run'])['result'], None)
+
+    def test_a_record_or_a_set_aside_name_outside_the_plan_is_refused(self):
+        with self.assertRaises(count.Refused) as caught:
+            counted(arms(n(6, 6), n(6, 6)) + [rec('today', situation='not-planned', folder='made-up-folder')], situations=[S])
+        self.assertIn('made-up-folder', str(caught.exception))
+        with self.assertRaises(count.Refused):
+            counted(arms(n(6, 6), n(6, 6)), situations=[S], set_aside=['not-planned'])
+        with self.assertRaises(count.Refused):
+            count.count([], situations=[], untested_allowed=0)
+
+    def test_a_record_whose_arm_is_neither_is_refused_and_named(self):
+        for arm in ('todya', None):
+            with self.assertRaises(count.Refused) as caught:
+                counted(arms(n(6, 6), n(6, 6)) + [dict(rec('today', folder='made-up-folder'), arm=arm)])
+            self.assertIn('made-up-folder', str(caught.exception))
+
+    def test_an_arm_in_which_only_some_records_carry_a_slot_is_refused(self):
+        with self.assertRaises(count.Refused) as caught:
+            counted([rec('today', slot=1), rec('today')])
+        self.assertIn('slot', str(caught.exception))
 
 
 class Dimensions(unittest.TestCase):
@@ -230,10 +283,53 @@ class Command(unittest.TestCase):
             out.append(str(folder))
         return out
 
-    def run_main(self, *argv):
+    def run_main(self, *argv, situations=(S,)):
+        planned = [part for name in situations for part in ('--situation', name)]
         with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as caught:
-            count.main(list(argv))
+            count.main([*planned, *argv])
         return caught.exception.code, out.getvalue()
+
+    def test_the_documented_command_line_works_as_written(self):
+        # Was: `--set-aside` and `--read-by-person` took every argument after them, the folders included.
+        records = (arms(n(6, 6), [*n(4, 4), 'unclear', 'unclear'])
+                   + arms(n(1, 6), n(0, 6), situation='too-rare'))
+        folders = self.folders(records)
+        code, printed = self.run_main('--untested-allowed', '1', '--no-manifest', '--set-aside', 'too-rare',
+                                      '--read-by-person', S, *folders, situations=(S, 'too-rare'))
+        self.assertIn('too-rare: set aside (untested)', printed)
+        self.assertIn(f'{S}: flagged; passes today 6/6, short 4/6', printed)
+        self.assertIn('untested situations: 1 of 1 allowed', printed)
+        self.assertEqual(code, 1)
+        first = self.run_main('--untested-allowed', '1', '--no-manifest', '--set-aside', 'too-rare', *folders,
+                              situations=(S, 'too-rare'))[1]
+        self.assertIn(f'{S}: person_first', first)
+
+    def test_a_planned_situation_without_a_folder_is_named_and_the_command_does_not_end_with_go(self):
+        code, printed = self.run_main('--untested-allowed', '0', '--no-manifest', *self.folders(arms(n(6, 6), n(6, 6))),
+                                      situations=(S, 'never-run'))
+        self.assertEqual(code, 1)
+        self.assertIn('open: never-run: planned and without a record', printed)
+        self.assertIn('result: none yet', printed)
+
+    def test_the_same_folder_given_twice_is_refused(self):
+        folders = self.folders(arms(n(6, 6), n(5, 5)))
+        for again in (folders[0], folders[0] + '/', str(Path(folders[0]) / '..' / Path(folders[0]).name)):
+            code, printed = self.run_main('--untested-allowed', '0', '--no-manifest', *folders, again)
+            self.assertEqual(code, 2, again)
+            self.assertIn('same session folder', printed)
+
+    def test_the_output_names_the_scorer_and_says_when_it_is_missing_or_not_todays(self):
+        records = arms(n(6, 6), n(6, 6))
+        folders = self.folders(records)
+        self.assertIn('scorer: 12 records carry no scorer hash',
+                      self.run_main('--untested-allowed', '0', '--no-manifest', *folders)[1])
+        self.folders(records, 'rescored.json', scorer_sha256='0ld5c0re' * 8)
+        self.assertIn("scorer: 0ld5c0re0ld5 (NOT today's score.py)",
+                      self.run_main('--untested-allowed', '0', '--no-manifest', *folders)[1])
+        today = count.sha256_file(Path(count.__file__).with_name('score.py'))
+        self.folders(records, 'rescored.json', scorer_sha256=today)
+        self.assertIn(f"scorer: {today[:12]} (today's score.py)",
+                      self.run_main('--untested-allowed', '0', '--no-manifest', *folders)[1])
 
     def test_go_ends_with_zero_and_anything_else_with_one(self):
         code, printed = self.run_main('--untested-allowed', '0', '--no-manifest', *self.folders(arms(n(6, 6), n(6, 6))))
@@ -267,7 +363,12 @@ class Command(unittest.TestCase):
 
     def test_one_of_manifest_and_no_manifest_must_be_given(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
-            count.main(['--untested-allowed', '0', 'made-up-folder'])
+            count.main(['--situation', S, '--untested-allowed', '0', 'made-up-folder'])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_the_planned_situations_must_be_given(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            count.main(['--untested-allowed', '0', '--no-manifest', 'made-up-folder'])
         self.assertEqual(caught.exception.code, 2)
 
 
