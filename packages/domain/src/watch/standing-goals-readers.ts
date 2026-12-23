@@ -531,6 +531,10 @@ export async function queryGoalRows(
  * Six get those ids as values, so the events, workers, asks and claims are found through the
  * index on their task column. The last two ask by chat, within hours. What a look costs then
  * follows the tasks of the goals, not the events and workers on record.
+ *
+ * One part does not keep to that: workers that name no task are found by their start, from the
+ * oldest workspace of these tasks on. The older that workspace, the more workers that part
+ * reads before it keeps those of these workspaces.
  */
 async function queryRowsOf(
   tx: Queryable,
