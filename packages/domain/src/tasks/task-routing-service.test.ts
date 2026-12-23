@@ -11,6 +11,7 @@
  */
 import { describe, test, expect, mock } from "bun:test";
 import { TaskRoutingService } from "./task-routing-service";
+import { isHiddenByDefaultStatus } from "./workflows";
 import type { TaskGraphService } from "./task-graph-service";
 import type { TaskServiceInterface } from "./taskService";
 import type { Task } from "./types";
@@ -79,15 +80,19 @@ describe("TaskRoutingService.findAvailableTasks kind filter (mt#2762)", () => {
     );
   });
 
-  test('a single status is left to listTasks to apply, so "all" serves every status', async () => {
+  test('a single status is left to listTasks, so "all" serves all that is not hidden', async () => {
     const tasks: Task[] = [
       { id: "mt#10", title: "Not started", status: "TODO" },
       { id: "mt#11", title: "Ready to start", status: "READY" },
+      { id: "mt#12", title: "Finished", status: "DONE" },
     ];
-    // Like the real backend: "all" is a request for every status, not a status name.
+    // Like the real backend: "all" is not a status name, and without `all: true` the
+    // hidden-by-default statuses (DONE, CLOSED) still stay out (mt#6055).
     const taskService = {
       listTasks: async ({ status }: { status?: string }) =>
-        status === "all" ? tasks : tasks.filter((t) => t.status === status),
+        status === "all"
+          ? tasks.filter((t) => !isHiddenByDefaultStatus(t.status))
+          : tasks.filter((t) => t.status === status),
       getTask: async () => null,
     } as unknown as TaskServiceInterface;
 

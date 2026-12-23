@@ -28,8 +28,8 @@
  * mt#3172 update: the staleness computation now ALSO consults presence-claim
  * (session-scoped MCP tool-call) activity — the SAME signal
  * `tasks.dispatch-recover`'s healthy-classification check has consulted
- * since mt#3086, via the shared `resolveLastPresenceActivityAtMs` helper
- * (`@minsky/domain/session/presence-activity`). Before this, a dispatch that
+ * since mt#3086, through the shared module
+ * `@minsky/domain/session/presence-activity`. Before this, a dispatch that
  * was genuinely alive but quiet (reading code, running tests, no commit yet)
  * could be flagged HERE (this injection fires every turn) even though
  * `tasks.dispatch-recover` would immediately classify it `healthy` on
@@ -87,6 +87,7 @@ import * as path from "path";
 import { getStateDir, atomicWriteJSON } from "./lifecycle";
 import { getSessionsDir } from "@minsky/shared/paths";
 import { log } from "@minsky/shared/logger";
+import { buildPresenceQuery } from "@minsky/domain/session/presence-activity";
 import { resolveLastWorkspaceMtimeAtMs } from "@minsky/domain/session/workspace-activity";
 import { isDispatchOwnerGone } from "@minsky/domain/session/dispatch-ownership";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
@@ -262,7 +263,7 @@ export interface ActivitySources {
    * activity for the subagent's session, or null if unknown/unavailable
    * (mt#3172 — parity with `tasks.dispatch-recover`'s mt#3086 presence-claim
    * liveness signal; see `resolveLastPresenceActivityAtMs`,
-   * `@minsky/domain/session/presence-activity`, for the query both share).
+   * `@minsky/domain/session/presence-activity`, which holds both queries).
    * Optional so existing fakes/tests that predate this check keep compiling;
    * omitting it is equivalent to always returning `null` (unknown, does not
    * suppress a flag but also does not clear the activity clock).
@@ -800,14 +801,6 @@ export function buildLatestEventsQuery(taskCount: number, sessionCount: number):
     halves.push(half("session", "related_session_id", sessionCount, taskCount + 1));
   }
   return halves.join("\n         UNION ALL\n         ");
-}
-
-/** Freshest session-grain presence claim per session, in epoch-milliseconds. */
-export function buildPresenceQuery(sessionCount: number): string {
-  return `SELECT subject_id, floor(extract(epoch from max(last_refreshed_at)) * 1000)::bigint AS latest_at
-         FROM presence_claims
-         WHERE subject_kind = 'session' AND subject_id IN (${placeholders(sessionCount)})
-         GROUP BY subject_id`;
 }
 
 /**

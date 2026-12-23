@@ -237,7 +237,7 @@ export interface ReviewPrecondition {
   prNumber: number;
   headSha: string;
   /** Present only after the corresponding operator override passed its own validation. */
-  exception?: { kind: "forceBypass"; reviewIds: string[] } | { kind: "acceptStaleReviewerSilence" };
+  exception?: { kind: "forceBypass"; reviewIds: string[] };
 }
 
 /** What a merge would bring together: a pull request's head commit and its base branch, as of now. */

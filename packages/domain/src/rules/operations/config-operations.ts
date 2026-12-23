@@ -7,8 +7,9 @@
 
 import fs from "fs/promises";
 import { join } from "path";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
+import { stringify as stringifyYaml } from "yaml";
 import { log } from "@minsky/shared/logger";
+import { parseYamlText } from "../../configuration/parse-config-text";
 import { RuleService } from "../../rules";
 import { deriveRulePresets, resolveActiveRules, type RuleTierInfo } from "../rule-selection";
 import { readRuleSelectionConfig } from "../selection-resolution";
@@ -41,12 +42,23 @@ export async function writeRulesSelectionConfig(
   const minskyDir = join(workspacePath, ".minsky");
   const configPath = join(minskyDir, "config.yaml");
 
-  let raw: Record<string, unknown> = {};
+  // Only a missing file is created fresh. Writing over one that cannot be read
+  // or parsed would drop every other setting in it (mt#6055).
+  let content = "";
   try {
-    const content = String(await fs.readFile(configPath, "utf8"));
-    raw = parseYaml(content) || {};
-  } catch {
-    // File doesn't exist — create fresh
+    content = String(await fs.readFile(configPath, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  let raw: Record<string, unknown>;
+  try {
+    raw = (parseYamlText(content) || {}) as Record<string, unknown>;
+  } catch (error) {
+    // `parseYamlText` errors carry a code and a position, never the file's text.
+    throw new ValidationError(
+      `${configPath} could not be parsed, so it was not changed. ` +
+        `Fix the file and try again: ${getLoggableErrorSummary(error)}`
+    );
   }
 
   if (!raw.rules) raw.rules = {};

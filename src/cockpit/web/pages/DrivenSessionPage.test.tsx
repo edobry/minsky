@@ -10,7 +10,7 @@
  *   bun run test:components
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { DrivenSessionPage } from "./DrivenSessionPage";
@@ -356,5 +356,68 @@ describe("DrivenSessionPage — the model that runs (mt#5990)", () => {
       expect(screen.getByTestId("driven-model-mismatch").textContent).toBe("asked for Opus 5.6")
     );
     expect(screen.getByTestId("driven-model").textContent).toBe("Opus 5.5");
+  });
+
+  test("says so for a chat resumed after a restart of the Cockpit, as for a new one", async () => {
+    // Until the channel opens, the registry holds the placeholder loaded at
+    // boot, with no argv. Opening the channel is what resumes the chat.
+    let resumed = false;
+    globalThis.fetch = (async () =>
+      Response.json({
+        sessions: [
+          {
+            sessionId: "model-page-3",
+            harnessSessionId: "h1",
+            status: resumed ? "running" : "reconnecting",
+            argv: resumed ? ["--model", "claude-opus-5-6"] : [],
+          },
+        ],
+      })) as unknown as typeof fetch;
+
+    renderPage("model-page-3");
+    await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
+    // Let the read made at mount answer first, as it does before a resume ends.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+    resumed = true;
+    firstWs().simulateOpen();
+    firstWs().simulateMessage({
+      type: "system",
+      subtype: "init",
+      session_id: "h1",
+      model: "claude-opus-5-5",
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("driven-model-mismatch").textContent).toBe("asked for Opus 5.6")
+    );
+  });
+
+  test("keeps what it knows when the read made at channel open fails", async () => {
+    let down = false;
+    let failedReads = 0;
+    globalThis.fetch = (async () =>
+      !down
+        ? Response.json({
+            sessions: [
+              { sessionId: "model-page-4", harnessSessionId: "h1", argv: ["--model", "opus"] },
+            ],
+          })
+        : (failedReads++, new Response("down", { status: 503 }))) as unknown as typeof fetch;
+
+    renderPage("model-page-4");
+    await waitFor(() => expect(StubWebSocket.instances).toHaveLength(1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+    down = true;
+    firstWs().simulateOpen();
+    firstWs().simulateMessage({
+      type: "system",
+      subtype: "init",
+      session_id: "h1",
+      model: "claude-opus-5-5",
+    });
+    await waitFor(() => expect(failedReads).toBeGreaterThan(0));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+
+    expect(screen.getByTestId("driven-model-mismatch").textContent).toBe("asked for Opus 5.6");
   });
 });

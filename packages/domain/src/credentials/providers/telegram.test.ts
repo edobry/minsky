@@ -4,7 +4,13 @@
  * the resolver level only (no real pulumi subprocess in unit tests).
  */
 import { describe, it, expect, afterEach, mock } from "bun:test";
-import { telegramProvider, resolveInfraDir } from "./telegram";
+import {
+  readTokenFromPulumi,
+  resolveInfraDir,
+  TELEGRAM_PULUMI_SECRET_KEY,
+  telegramProvider,
+  type PulumiConfigRun,
+} from "./telegram";
 import { join } from "path";
 
 /** Shared fixture bot username (extracted per no-magic-string-duplication). */
@@ -143,5 +149,33 @@ describe("resolveInfraDir (hermetic — injected exists)", () => {
 
   it("returns null when no Pulumi project exists above cwd (bounded walk)", () => {
     expect(resolveInfraDir("/fake/elsewhere/x/y", () => false)).toBeNull();
+  });
+});
+
+describe("readTokenFromPulumi", () => {
+  const ran = (exitCode: number, stdout: string) => ({ exitCode, stdout, stderr: "" });
+
+  it("returns the stored token without the line end", async () => {
+    const asked: unknown[] = [];
+    const run: PulumiConfigRun = async (...args) => {
+      asked.push(args);
+      return ran(0, "tok\n");
+    };
+    expect(await readTokenFromPulumi("/repo/infra", run)).toBe("tok");
+    expect(asked).toEqual([["/repo/infra", ["get", TELEGRAM_PULUMI_SECRET_KEY]]]);
+  });
+
+  it("is null when the value is not set or there is no Pulumi project", async () => {
+    expect(await readTokenFromPulumi("/repo/infra", async () => ran(255, ""))).toBeNull();
+    const never: PulumiConfigRun = () => Promise.reject(new Error("must not run"));
+    expect(await readTokenFromPulumi(null, never)).toBeNull();
+  });
+
+  it("rejects when the read was cut off, which is not the same as not set", async () => {
+    const cutOff: PulumiConfigRun = () =>
+      Promise.reject(new Error("pulumi did not finish in time"));
+    await expect(readTokenFromPulumi("/repo/infra", cutOff)).rejects.toThrow(
+      "did not finish in time"
+    );
   });
 });

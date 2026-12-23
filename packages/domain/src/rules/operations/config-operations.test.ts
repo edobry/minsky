@@ -186,3 +186,39 @@ describe("rules selection id validation (mt#4866 SC1)", () => {
     expect(result.disabled).toContain(SCAFFOLDED_RULE_ID);
   });
 });
+
+/** The second writer of `.minsky/config.yaml`, which may hold `mcp.auth.token` (mt#6055). */
+describe("rules selection: what the writer does with the settings file", () => {
+  const SECRET = "zz-secret-value-zz";
+
+  it("prints no warning that quotes the file", async () => {
+    const dir = await makeWorkspace();
+    await writeFile(join(dir, ".minsky", "config.yaml"), `token: !${SECRET} value\n`, "utf8");
+    const printed: string[] = [];
+    const listen = (warning: Error) => printed.push(String(warning));
+    process.on("warning", listen);
+    try {
+      await disableRule(dir, REAL_RULE_ID);
+      // `emitWarning` delivers on a later tick.
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      process.off("warning", listen);
+    }
+    expect(printed.join("\n")).not.toContain(SECRET);
+  });
+
+  it("refuses to overwrite a file it cannot parse, and quotes none of it", async () => {
+    const dir = await makeWorkspace();
+    const broken = `tasks:\n  backend: minsky\ntoken: ${SECRET}: oops\n`;
+    await writeFile(join(dir, ".minsky", "config.yaml"), broken, "utf8");
+
+    const refusal = await disableRule(dir, REAL_RULE_ID).then(
+      () => "",
+      (error: unknown) => String(error)
+    );
+
+    expect(refusal).toContain("was not changed");
+    expect(refusal).not.toContain(SECRET);
+    expect(await readConfigYaml(dir)).toBe(broken);
+  });
+});

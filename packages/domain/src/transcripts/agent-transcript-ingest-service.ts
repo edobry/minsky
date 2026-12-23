@@ -73,6 +73,7 @@ import { getLoggableErrorSummary } from "../errors/index";
 import {
   classifyConnectionFailure,
   databaseConditionSqlStateClass,
+  sqlStateClass,
   type ConnectionFailureKind,
 } from "../persistence/connection-failure";
 import type { DiscoveredSession, RawTurnLine, TranscriptSource } from "./transcript-source";
@@ -304,6 +305,41 @@ export async function resolveIngestProjectId(
  */
 const UNFINISHED = "the turns of this chat are not written yet";
 
+/**
+ * The divergence last warned about, by chat: once per change in a process, not per ingest.
+ * By database handle, which the Cockpit keeps across the service it builds for every ingest.
+ */
+const warnedDivergence = new WeakMap<PostgresJsDatabase, Map<string, string>>();
+
+/** How many of the divergent line ids the warning names. */
+const DIVERGENCE_SAMPLE_SIZE = 3;
+
+/**
+ * Failed attempts in a row to write a chat's turns, spawns and tool calls, by database handle
+ * and chat. In memory, and not in `ingest_failure_count`: that column belongs to quarantine,
+ * which stops storing a chat's lines. A new process tries three times again.
+ */
+const failedAttempts = new WeakMap<PostgresJsDatabase, Map<string, number>>();
+
+/** SQLSTATE classes that are about the written values: cardinality, data, constraint, size. */
+const CONTENT_SQLSTATE_CLASSES = new Set(["21", "22", "23", "54"]);
+
+/**
+ * True only when the failure is certainly not the database's: it refused the values
+ * themselves. Anything else, also an unknown cause, is not held against the chat.
+ */
+function failedOnContent(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 8 && current !== null && typeof current === "object"; depth++) {
+    const { code, cause } = current as { code?: unknown; cause?: unknown };
+    if (typeof code === "string") {
+      return CONTENT_SQLSTATE_CLASSES.has(sqlStateClass(code) ?? "");
+    }
+    current = cause;
+  }
+  return false;
+}
+
 /** The stored transcript with those inserted lines whose `uuid` it does not hold yet. */
 const appendNewByUuid = sql`COALESCE(${agentTranscriptsTable.transcript}, '[]'::jsonb) || (
   SELECT COALESCE(jsonb_agg(new_elem ORDER BY ord), '[]'::jsonb)
@@ -407,6 +443,9 @@ export class AgentTranscriptIngestService {
     let capturedOrdinalHighWater: number;
     // The lines are stored, but their turns may not be. See `UNFINISHED`.
     let isUnfinished = false;
+    // An error stands on the row. `isUnfinished` is false all the same once this process has
+    // tried often enough (`failedAttempts`): then nothing is redone without new lines.
+    let hasError = false;
     try {
       const rows = await this.db
         .select({
@@ -435,7 +474,10 @@ export class AgentTranscriptIngestService {
       }
 
       highWaterMark = rows[0]?.lastIngestedJsonlTimestamp ?? null;
-      isUnfinished = typeof rows[0]?.ingestLastError === "string";
+      hasError = typeof rows[0]?.ingestLastError === "string";
+      isUnfinished =
+        hasError &&
+        (failedAttempts.get(this.db)?.get(agentSessionId) ?? 0) < INGEST_QUARANTINE_THRESHOLD;
       capturedOrdinalHighWater = await readCapturedOrdinalHighWater(this.db, agentSessionId);
     } catch (err) {
       const hwmReadError = err instanceof Error ? err : new Error(String(err));
@@ -476,7 +518,7 @@ export class AgentTranscriptIngestService {
     // the raw pass below, so a two-writer fork is detected where the raw bytes
     // are read — the only place the signal exists.
     const kept = this.tails?.take(agentSessionId, capturedOrdinalHighWater) ?? null;
-    if (opts?.onlyNewLines && (!kept || isUnfinished)) return NEEDS_WHOLE_CHAT;
+    if (opts?.onlyNewLines && (!kept || hasError)) return NEEDS_WHOLE_CHAT;
     const reading = kept?.reading;
     const divergenceScanner = reading ? reading.scanner : new WriterDivergenceScanner();
     const newAttachmentRows: AttachmentRow[] = [];
@@ -673,10 +715,15 @@ export class AgentTranscriptIngestService {
     // silently orphaned — the failure mode has no other error surface anywhere
     // in the system, which is the whole reason this exists.
     const divergenceVerdict = divergenceScanner.verdict();
-    if (divergenceVerdict.divergentTips.length > 0) {
+    const { divergentTips } = divergenceVerdict;
+    const verdictKey = [...divergentTips].sort().join();
+    const warned = warnedDivergence.get(this.db) ?? new Map<string, string>();
+    warnedDivergence.set(this.db, warned);
+    if (divergentTips.length > 0 && warned.get(agentSessionId) !== verdictKey) {
+      warned.set(agentSessionId, verdictKey);
       this.logWarn(
-        `[transcripts] Writer divergence in session ${agentSessionId}: ${divergenceVerdict.divergentTips.length} last-prompt records name leaves on different branches — two writers each held the tip`,
-        { agentSessionId, divergentTips: divergenceVerdict.divergentTips }
+        `[transcripts] Writer divergence in session ${agentSessionId}: ${divergentTips.length} last-prompt records name leaves on different branches — two writers each held the tip`,
+        { agentSessionId, sampleTips: divergentTips.slice(0, DIVERGENCE_SAMPLE_SIZE) }
       );
     }
     if (divergenceVerdict.unresolvedLeaves.length > 0) {
@@ -877,7 +924,7 @@ export class AgentTranscriptIngestService {
       latest: latestTs,
       reading: nextReading,
     };
-    const tail = fileWasCut || isUnfinished ? null : kept;
+    const tail = fileWasCut || hasError ? null : kept;
     let changedFromTurn: number | null = null;
     // Whether the row says `UNFINISHED` now, so that it has to be taken back at the end.
     let hasNote = true;
@@ -1189,6 +1236,7 @@ export class AgentTranscriptIngestService {
     agentSessionId: ConversationId,
     reason?: Error
   ): Promise<Error | undefined> {
+    this.countAttempt(agentSessionId, reason);
     const summary = reason && getLoggableErrorSummary(reason);
     const text = safeTruncate(sanitizeForPostgres(String(summary ?? "")), INGEST_ERROR_TEXT_LIMIT);
     const note = reason ? text || UNFINISHED : null;
@@ -1203,6 +1251,25 @@ export class AgentTranscriptIngestService {
         error: getLoggableErrorSummary(err),
       });
       return err instanceof Error ? err : new Error(String(err));
+    }
+  }
+
+  /** Counts towards leaving a chat alone, see `failedAttempts`. */
+  private countAttempt(agentSessionId: ConversationId, reason?: Error): void {
+    const attempts = failedAttempts.get(this.db) ?? new Map<string, number>();
+    failedAttempts.set(this.db, attempts);
+    if (!reason) {
+      attempts.delete(agentSessionId);
+      return;
+    }
+    if (!failedOnContent(reason)) return;
+    const count = (attempts.get(agentSessionId) ?? 0) + 1;
+    attempts.set(agentSessionId, count);
+    if (count === INGEST_QUARANTINE_THRESHOLD) {
+      log.error(
+        `Giving up on the turns, spawns and tool calls of session ${agentSessionId} until it has new lines`,
+        { error: getLoggableErrorSummary(reason) }
+      );
     }
   }
 

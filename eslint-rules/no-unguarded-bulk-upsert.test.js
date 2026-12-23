@@ -62,6 +62,25 @@ tester.run("no-unguarded-bulk-upsert", rule, {
   ],
   invalid: [
     { code: turnWriter(""), errors },
+    // One row per round of one batch, and through an inline retry callback (mt#6068).
+    {
+      code: `async function f(db, batch) { for (const row of batch) await ${upsert("{ id: row.id }", TAKES_INCOMING)}; }`,
+      errors,
+    },
+    {
+      code: `async function f(db, ids) { for (const id of ids.slice(0, 9)) await ${upsert("{ id }", TAKES_INCOMING)}; }`,
+      errors,
+    },
+    {
+      code: `async function f(db, items) { for (const i of items) await withPgPoolRetry(() => ${upsert("{ id: i }", TAKES_INCOMING)}); }`,
+      errors,
+    },
+    {
+      code: `
+        async function write(db, id) { await ${upsert("{ id }", TAKES_INCOMING)}; }
+        async function all(db, items) { for (const i of items) await limit(() => write(db, i)); }`,
+      errors,
+    },
     // `tool-call-projection-pipeline.ts` as merged with mt#3329.
     {
       code: `

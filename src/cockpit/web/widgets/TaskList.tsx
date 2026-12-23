@@ -30,6 +30,7 @@ import { Link } from "react-router-dom";
 import { Check } from "lucide-react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Button } from "../components/ui/button";
+import { ErrorState } from "../components/ErrorState";
 import { PaginationBar, formatCountLabel } from "../components/PaginationBar";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
@@ -578,12 +579,15 @@ type ResultsState =
 function TaskListInner({
   tasks,
   results,
+  selectedSlug,
   showProjectBadge,
   projects,
   onIncludeTerminalChange,
 }: {
   tasks: TaskListItem[];
   results: ResultsState;
+  /** The project `tasks` belongs to, or `null` for all projects. */
+  selectedSlug: string | null;
   showProjectBadge: boolean;
   projects: ProjectSummary[];
   onIncludeTerminalChange: (needed: boolean) => void;
@@ -636,17 +640,19 @@ function TaskListInner({
 
   // The rows last shown for data that answered its filters. A filter that is
   // still loading keeps these on screen: applying it to the older payload
-  // would empty the list for DONE or CLOSED, which that payload omits.
+  // would empty the list for DONE or CLOSED, which that payload omits. They are
+  // tagged with their project: the list stays mounted through a switch to a
+  // project that is already cached, and they must not show under it (mt#6058).
   const view = { pageItems, page, pageCount, filteredCount, totalCount };
-  const settledView = useRef<typeof view | null>(null);
+  const settledView = useRef<{ slug: string | null; view: typeof view } | null>(null);
   useEffect(() => {
-    if (results.kind === "ready") settledView.current = view;
+    if (results.kind === "ready") settledView.current = { slug: selectedSlug, view };
   });
   const shown =
     results.kind === "ready"
       ? view
-      : results.kind === "loading" && results.keepRows
-        ? settledView.current
+      : results.kind === "loading" && results.keepRows && settledView.current?.slug === selectedSlug
+        ? settledView.current.view
         : null;
 
   // A project whose only tasks are finished has none in the default payload;
@@ -706,11 +712,7 @@ function TaskListInner({
       <p role="status" className="text-body text-muted-foreground">
         {results.kind === "loading" ? "Loading tasks…" : ""}
       </p>
-      {results.kind === "failed" && (
-        <p role="alert" className="text-body text-muted-foreground">
-          {results.message}
-        </p>
-      )}
+      {results.kind === "failed" && <ErrorState message={results.message} className="text-body" />}
 
       {shown === null ? null : shown.totalCount === 0 ? (
         results.kind === "ready" && <p className="text-body text-muted-foreground">No tasks</p>
@@ -798,7 +800,11 @@ function TaskListBody({
         : undefined;
 
   if (!tasks) {
-    return <p className="text-muted-foreground text-body">{failure ?? "Loading…"}</p>;
+    return failure ? (
+      <ErrorState message={failure} className="text-body" />
+    ) : (
+      <p className="text-muted-foreground text-body">Loading…</p>
+    );
   }
 
   // A retry of a load that already failed does not bring the older rows back,
@@ -813,6 +819,7 @@ function TaskListBody({
     <TaskListInner
       tasks={tasks}
       results={results}
+      selectedSlug={selectedSlug}
       showProjectBadge={showProjectBadge}
       projects={projects}
       onIncludeTerminalChange={onIncludeTerminalChange}

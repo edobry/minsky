@@ -393,8 +393,13 @@ export interface InterceptorDetailResult {
    * snapshot row when one exists, purely to avoid a second round trip.
    */
   row: InterceptorAggregateRow | null;
-  /** True when the guard has no live window rows AND no snapshot row — unknown to the fire log. */
+  /** True when the guard has no live window rows AND no lifetime record — unknown to the fire log. */
   unknownToFireLog: boolean;
+  /**
+   * `null` when there was no snapshot (its refresh failed or is slow): the
+   * override figures and the health, calibration and registry sections of
+   * `row` are then MISSING, not empty.
+   */
   snapshotComputedAt: string | null;
 }
 
@@ -430,7 +435,9 @@ export async function fetchGuardDetail(
   const snapshotRow = snapshot?.rows.find((r) => r.guardName === guardName);
   const declaredOnlyRow = snapshot?.declaredOnlyRows.find((r) => r.guardName === guardName);
 
-  if (decisionCounts.length === 0 && !snapshotRow) {
+  // Without a snapshot, neither "no window rows" nor "not declared" says the
+  // guard never fired: fall through and read its lifetime row live (mt#6058).
+  if (snapshot && decisionCounts.length === 0 && !snapshotRow) {
     // Declared but never fired (mt#4057). Still unknown to the FIRE LOG — the
     // flag stays true and the zero counts stay zero — but not unknown to the
     // system: its canary state is what makes the dormant verdict possible, so
@@ -440,7 +447,7 @@ export async function fetchGuardDetail(
       windowDays: CATALOG_WINDOW_DAYS,
       row: declaredOnlyRow ? { ...declaredOnlyRow, canary } : null,
       unknownToFireLog: true,
-      snapshotComputedAt: snapshot?.computedAt ?? null,
+      snapshotComputedAt: snapshot.computedAt,
     };
   }
 
@@ -482,7 +489,7 @@ export async function fetchGuardDetail(
     guardName,
     windowDays: CATALOG_WINDOW_DAYS,
     row,
-    unknownToFireLog: false,
+    unknownToFireLog: decisionCounts.length === 0 && lifetime.totalFires === 0,
     snapshotComputedAt: snapshot?.computedAt ?? null,
   };
 }

@@ -42,7 +42,7 @@ session started in; workers in another workspace read them by path.
 - **Required-checks** (`required-checks-bypass-merge-gate`) — bypass w/o checks pass. `MINSKY_SKIP_REQUIRED_CHECKS`.
 - **Merge-review REQUEST_CHANGES override** (`require-review-request-changes-override`) — false-positive review finding; operator-approved D8 grant (`grant-guard-override.ts --guard require-review-before-merge --ask`), no env skip.
 - **Execution-evidence** (`execution-evidence-merge-gate`) — new tests/scripts w/o evid (BLOCKS),
-  `.test.tsx`/`.spec.tsx` included. `[unverified-tests]`. Five log-only surfaces ride along:
+  `.test.tsx`/`.spec.tsx` included. `[unverified-tests]`. Five warn-only surfaces ride along:
   per-AT `MINSKY_SKIP_AT_COVERAGE`; per-criterion `MINSKY_SKIP_SC_COVERAGE`; test-first
   `MINSKY_SKIP_TEST_FIRST_EVIDENCE` (a bugfix PR MODIFYING a test records it observed FAILING
   pre-fix); render-path `MINSKY_SKIP_RENDER_PATH_EVIDENCE` (a render change carries a URL or

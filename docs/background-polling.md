@@ -206,6 +206,12 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   `pull_request_read get_reviews` round-trip. Backends that don't implement
   `ReviewOperations.getPullRequestCreatedAt` fall back to call-start
   for the `since` threshold.
+- **Setup, rate limit and progress:** `timeoutSeconds` covers the whole call, and a progress
+  message is sent before the lookups that precede the first poll. If the time runs out there,
+  the result names the unanswered lookup in `setupStalledAt`, with `pollCount: 0` and, without an
+  explicit `since`, `sinceUsed: "unresolved"`; no review was read, so this is not the reviewer's
+  silence. If GitHub's rate limit stopped the final re-read, `githubRateLimit` carries its
+  headline. A rate limit during an earlier poll ends the wait with that error.
 - **Which review it returns:** when several reviews pass the filters, the tool
   returns the reviewer's **standing verdict** — their latest decision-bearing review
   (APPROVED / CHANGES_REQUESTED / DISMISSED) — not the first in listing order. Since
@@ -322,7 +328,7 @@ mechanism (Claude Code only)`, a `UserPromptSubmit` hook invokes `memory_search`
   state (`cancelled` / `expired` — returns immediately without blocking to timeout), or
   the timeout elapses (returns the still-pending state). Polls `AskRepository.getById`
   server-side; clamps mirror `session_pr_wait-for-review` (timeout default 600s / [1, 1800];
-  interval default 15s / [5, 60]). The agent-side analogue of `session_pr_wait-for-review`
+  interval [5, 60]), but the interval default here is 15s, where the review wait's is 30s. The agent-side analogue of `session_pr_wait-for-review`
   for the Ask system — supersedes the `/loop` + `asks_list` poll workaround
   for the "Ask responded" case.
 - **Gating semantics:** caller-managed — the tool does the wait only; it does NOT mutate
@@ -463,6 +469,19 @@ simulated minutes of renewals and the local Cockpit response endpoint.
   chats with the wrong work. Questions that stand only in a chat. Chats outside the desktop app.
   Chats that have been idle for more than 24 hours, because the list of running chats drops them.
 - **Production status:** **available (Claude desktop app).**
+
+### 2.16 `capacity-notices` — the Ops loop that messages the principal about the Claude plan
+
+- **Class:** A (push), but pushed to the **principal's phone**, NOT agent context.
+- **Shape:** local Ops runs it every five minutes on a Mac enrolled for Conductor sampling
+  (`src/commands/ops/conductor.ts`). A child process decides from stored readings and files each
+  event once in a local file; Ops sends what is waiting with `notifyPrincipal`. No model and no
+  provider request.
+- **What it tells:** a renewed week, stopped readings, a reset that is due, a shared week at 95%.
+- **Limits:** one message per event, at most three in 24 hours.
+- **Not covered:** Ops not running, or the Mac off or asleep. No chat is told.
+- **Details:** [conductor-notices.md](conductor-notices.md).
+- **Production status:** **wired.**
 
 ---
 
@@ -681,8 +700,7 @@ Use `mcp__minsky__session_pr_wait-for-review`. This is the canonical answer cite
 mcp__minsky__session_pr_wait-for-review({
   task: "mt#NNNN",
   reviewer: "minsky-reviewer[bot]",
-  timeoutSeconds: 1200,
-  intervalSeconds: 15
+  timeoutSeconds: 1200
 })
 ```
 

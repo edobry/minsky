@@ -21,6 +21,7 @@ import type { TokenProvider } from "../../auth/token-provider";
 import { GitHubApiError } from "../../repository/github-error-handler";
 
 const SESSION_ID = "test-session";
+const REVIEWER_LOGIN = "minsky-reviewer[bot]";
 /** The smallest budget the subcommand accepts (it clamps to at least 1s). */
 const TIMEOUT_SECONDS = 1;
 /** Real-time allowance over that budget before a call counts as unbounded. */
@@ -245,7 +246,7 @@ describe("sessionPrWaitForReview — GitHub requests (mt#4021)", () => {
       reviewId: 1,
       state: "APPROVED",
       submittedAt: "2026-04-24T01:00:00Z",
-      reviewerLogin: "minsky-reviewer[bot]",
+      reviewerLogin: REVIEWER_LOGIN,
       commitId: "b".repeat(40),
       body: "",
     };
@@ -266,7 +267,7 @@ describe("sessionPrWaitForReview — GitHub requests (mt#4021)", () => {
         reviewId: 2,
         state: "APPROVED",
         submittedAt: "2026-04-24T01:00:00Z",
-        reviewerLogin: "minsky-reviewer[bot]",
+        reviewerLogin: REVIEWER_LOGIN,
         commitId: "a".repeat(40),
         body: "",
       },
@@ -310,6 +311,43 @@ describe("sessionPrWaitForReview — GitHub requests (mt#4021)", () => {
     expect(result).toMatchObject({
       matched: false,
       finalCheckPerformed: false,
+      githubRateLimit: RATE_LIMIT_HEADLINE,
+    });
+  });
+
+  test("a rate limit on the final head-time lookup is reported too (mt#6055)", async () => {
+    const clock = fakeClock();
+    const { review } = countingReview([]);
+    const candidate = {
+      reviewId: 3,
+      state: "APPROVED",
+      submittedAt: "2026-04-24T01:00:00Z",
+      reviewerLogin: REVIEWER_LOGIN,
+      commitId: "a".repeat(40),
+      body: "",
+    };
+    const startedAt = clock.now();
+    const result = await sessionPrWaitForReview(
+      { sessionId: SESSION_ID, timeoutSeconds: 30, since: "2026-04-24T00:00:00Z" },
+      {
+        ...makeDeps(
+          {},
+          {
+            ...review,
+            // Posted as the wait ran out, so only the final re-read lists it.
+            listReviews: async () => (clock.now() - startedAt >= 30_000 ? [candidate] : []),
+            getPullRequestHeadSince: async () => {
+              throw rateLimitError();
+            },
+          }
+        ),
+        ...clock,
+      }
+    );
+
+    expect(result).toMatchObject({
+      matched: false,
+      finalCheckPerformed: true,
       githubRateLimit: RATE_LIMIT_HEADLINE,
     });
   });

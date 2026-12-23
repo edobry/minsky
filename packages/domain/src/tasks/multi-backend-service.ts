@@ -312,6 +312,26 @@ export class TaskServiceImpl implements TaskService {
     return this.listTasks();
   }
 
+  /**
+   * Compare-and-replace of a task's text (see `TaskServiceInterface`). A
+   * backend that cannot do it gets a plain write, as before the gate existed.
+   */
+  async replaceTaskSpec(
+    taskId: string,
+    expected: string,
+    next: string
+  ): Promise<{ replaced: boolean }> {
+    const backend = this.getBackendByPrefix(this.parsePrefixFromId(taskId));
+    if (!backend) {
+      throw new Error(`Backend not found for id: ${taskId}`);
+    }
+    if (typeof backend.replaceTaskSpec === "function") {
+      return backend.replaceTaskSpec(taskId, expected, next);
+    }
+    await this.updateTask(taskId, { spec: next });
+    return { replaced: true };
+  }
+
   async updateTask(taskId: string, updates: Partial<Task>): Promise<Task> {
     const backend = this.getBackendByPrefix(this.parsePrefixFromId(taskId));
     if (!backend) {

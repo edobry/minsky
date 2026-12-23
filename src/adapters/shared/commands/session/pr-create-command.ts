@@ -338,7 +338,10 @@ async function composePrTitle(
     );
   }
 
-  let taskId: string | undefined;
+  // The caller's own `task` needs no lookup to be known, so a failed lookup
+  // must not drop it, and with it the check of the title's prefix (mt#6055).
+  let resolvedTaskId: string | undefined;
+  let lookupWarning: [string, Record<string, unknown>] | undefined;
   try {
     const { resolveSessionContextWithFeedback } = await import(
       "@minsky/domain/session/session-context-resolver"
@@ -350,17 +353,19 @@ async function composePrTitle(
       sessionProvider: deps.sessionProvider,
       allowAutoDetection: true,
     });
-    taskId = resolved.taskId || params.task;
-    if (!taskId) {
-      logger.warn("PR title built without a task: the session has none", {
-        sessionId: resolved.sessionId,
-      });
-    }
+    resolvedTaskId = resolved.taskId;
+    lookupWarning = [
+      "PR title built without a task: the session has none",
+      { sessionId: resolved.sessionId },
+    ];
   } catch (error) {
-    logger.warn("PR title built without a task: the session could not be resolved", {
-      error: getLoggableErrorSummary(error),
-    });
+    lookupWarning = [
+      "PR title built without a task: the session could not be resolved",
+      { error: getLoggableErrorSummary(error) },
+    ];
   }
+  const taskId = resolvedTaskId || params.task;
+  if (!taskId && lookupWarning) logger.warn(...lookupWarning);
 
   const { formatTaskIdForDisplay } = await import("@minsky/domain/tasks/task-id-utils");
   return composeConventionalTitle({

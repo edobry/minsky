@@ -799,7 +799,6 @@ export function createSessionPrMergeCommand(getDeps: LazySessionDeps): CommandDe
               repo: params.repo as string | undefined,
               json: params.json as boolean | undefined,
               cleanupSession: shouldCleanup,
-              acceptStaleReviewerSilence: params.acceptStaleReviewerSilence as boolean | undefined,
               forceBypass: params.forceBypass as boolean | undefined,
               bypassReason: params.bypassReason as string | undefined,
             },
