@@ -585,7 +585,9 @@ export function registerSessionWorkspaceTools(
         // Search `.` relative to the workspace, NOT the absolute workspace path
         // — this is what makes a repo-relative include/exclude glob match at
         // all (mt#3163; see rgPathToAbsolute).
-        rgArgs.push(typedArgs.query, RG_SEARCH_TARGET);
+        // `-e` makes the query the pattern even when it starts with a dash.
+        // Bare, `-uuu` was read as an option and `.` as the pattern (mt#6281).
+        rgArgs.push("-e", typedArgs.query, RG_SEARCH_TARGET);
 
         // Execute ripgrep
         const proc = Bun.spawn(["rg", ...rgArgs], {
