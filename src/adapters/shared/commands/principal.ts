@@ -270,7 +270,8 @@ export function registerPrincipalCommands(
       "returns the message. Post `message` unchanged as your closing message. If the result " +
       "says it was not composed, post your own message. Sends nothing by itself and can take " +
       `up to ${COMPOSE_TIMEOUT_SECONDS} seconds. Not for a direct question that needs a direct ` +
-      "answer, and not while the work is unfinished.",
+      "answer, and not while you go on working in the same turn. A turn that ends while " +
+      "workers or background jobs still run ends with a closing message: compose it.",
     category: CommandCategory.PRINCIPAL,
     parameters: principalComposeParams,
     execute: async (params, ctx?: CommandExecutionContext) => {

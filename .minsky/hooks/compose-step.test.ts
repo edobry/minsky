@@ -19,6 +19,10 @@ import { emptyCounts, tallyTranscript } from "../../scripts/replay-compose-step"
 // All examples are made up. No text of a real chat belongs in this file.
 
 const CHAT = "chat-1";
+const UNREADABLE = "transcript-unreadable";
+// Names of two result shapes, used by several tables.
+const KEY_VALUE = "key and value lines";
+const ALONE = "the message alone";
 const HELP_COMMAND = "minsky principal compose --help";
 const REQUEST = "Please fix the export.";
 const COMPOSE_TOOL = "mcp__minsky__principal_compose";
@@ -32,6 +36,8 @@ interface Fake extends ComposeStepDeps {
   noted: Set<string>;
   logs: Array<Record<string, unknown>>;
   transcript: string | Error;
+  /** The byte each read of the chat started at. */
+  reads: number[];
 }
 
 function fake(env: NodeJS.ProcessEnv = {}): Fake {
@@ -43,6 +49,7 @@ function fake(env: NodeJS.ProcessEnv = {}): Fake {
     noted,
     logs,
     transcript: "",
+    reads: [],
     env,
     now: () => NOW,
     io: {
@@ -57,9 +64,10 @@ function fake(env: NodeJS.ProcessEnv = {}): Fake {
         noted.add(id);
         return true;
       },
-      readTranscript() {
+      readTranscript(_path, fromByte = 0) {
         if (self.transcript instanceof Error) throw self.transcript;
-        return self.transcript;
+        self.reads.push(fromByte);
+        return Buffer.from(self.transcript).subarray(fromByte).toString("utf8");
       },
       appendLog: (record) => void logs.push(record),
     },
@@ -175,6 +183,8 @@ describe("isComposeDue", () => {
     calls: MIN_CALLS,
     composeCalls: 0,
     closed: false,
+    withheldTo: null,
+    noted: false,
   };
 
   test("a turn of Eugene's with 15 calls is due", () => {
@@ -205,6 +215,13 @@ describe("the state file", () => {
       calls: 3,
       composeCalls: 1,
       closed: false,
+      withheldTo: null,
+      noted: false,
+    });
+    expect(parseTurnState('{"starter":"eugene"}\nc\nw120\nc\nw300\nn\n')).toMatchObject({
+      calls: 2,
+      withheldTo: 300,
+      noted: true,
     });
     expect(parseTurnState('{"starter":"machine"}\nc\ns\n')).toMatchObject({
       startedAt: null,
@@ -272,11 +289,18 @@ describe("the note", () => {
     expect(note.startsWith("[compose-step] ")).toBe(true);
     expect(note).toContain("`principal_compose`");
     expect(note).toContain("unchanged, as your only closing message");
-    expect(note).toContain('minsky principal compose --json --true-now=… -- "<asked>"');
-    expect(note).not.toContain("--name=text");
+    // The option form in full, so that no `--help` call is needed.
+    expect(note).toContain(
+      "minsky principal compose --json --true-now=… --decisions=… --needed=… --problems=… " +
+        '--words=… --last-messages=… -- "<asked>"'
+    );
     expect(note).toContain("a direct question that needs a direct answer");
-    expect(note).toContain("not finished");
-    expect(note.length).toBeLessThan(700);
+    // Was "the work is not finished": a supervisor's work is almost always running.
+    expect(note).not.toContain("not finished");
+    expect(note).toContain("you go on working in this same turn");
+    expect(note).toContain("workers or background jobs still run");
+    // Was 700: the option names and the sentence about running workers were added.
+    expect(note.length).toBeLessThan(800);
   });
 
   test("comes again in the next turn", () => {
@@ -506,6 +530,227 @@ describe("the check at the end of the turn", () => {
     expect(composeResultsSince(chat, NOW + 65_000)).toEqual([]);
     expect(composeResultsSince(chat, NOW + 3_600_000)).toEqual([]);
     expect(composeResultsSince(chat, Number.POSITIVE_INFINITY)).toEqual([]);
+  });
+});
+
+describe("a compose run in the shell", () => {
+  const message =
+    "The export works again, and the two old files are renamed.\n\n" +
+    "Nothing is needed from you now. One check is still open and runs tonight.";
+  const edited = `${message.split("\n\n")[0]}\n\nI added a line of my own.`;
+  // Three ways an agent printed the answer of `--json`, none of them plain JSON.
+  const keyValue = `composed: true\ninputTokens: 10\nmessage: ${message}\nmodel: m\nsuccess: true`;
+  const filtered = `exit 0\ncomposed,message,success\ntrue\n${message}`;
+  const cut = JSON.stringify({ composed: true, message }, null, 2)
+    .split("\n")
+    .slice(0, 3)
+    .join("\n");
+
+  test.each([
+    [KEY_VALUE, keyValue],
+    ["filtered output", filtered],
+    ["JSON with its end cut off", cut],
+    [ALONE, message],
+  ])("posted as returned, printed as %s, is composed", (_name, result) => {
+    expect(classifyClosing(message, [result])).toBe("composed");
+  });
+
+  test.each([
+    [KEY_VALUE, keyValue],
+    [ALONE, message],
+  ])("posted edited, printed as %s, is changed", (_name, result) => {
+    expect(classifyClosing(edited, [result])).toBe("changed");
+  });
+
+  const short = "Done. Nothing is needed.";
+  test.each([
+    [KEY_VALUE, `composed: true\nmessage: ${short}\nmodel: m\nsuccess: true`],
+    [ALONE, `${short}\n`],
+    ["JSON with its end cut off", `{\n  "composed": true,\n  "message": "${short}",\n  "seco`],
+  ])("a short message posted as returned, printed as %s, is composed", (_name, result) => {
+    expect(classifyClosing(short, [result])).toBe("composed");
+  });
+
+  test("a short line that only occurs inside the printed text is not the message", () => {
+    expect(classifyClosing("Done.", ["composed: true\nmessage: Done. And more."])).toBe("changed");
+  });
+
+  test.each([
+    ["a refusal as JSON", wireNotComposed],
+    ["a refusal as key and value lines", `composed: false\nerror: ${NOT_COMPOSED}`],
+    ["a shell error", "Exit code 1\nerror: unknown option '--true'"],
+    ["only an exit status", "exit 0"],
+    ["nothing", ""],
+  ])("%s is failed", (_name, result) => {
+    expect(classifyClosing(message, [result])).toBe("failed");
+  });
+});
+
+describe("a turn no person started", () => {
+  /** A stored prompt line, as the harness writes it: who started the turn is `turnOrigin`. */
+  const startedBy = (turnOrigin: string, seconds: number, text: string) => ({
+    type: "user",
+    timestamp: after(seconds),
+    turnOrigin,
+    isMeta: true,
+    message: { content: text },
+  });
+  // No envelope and no leading tag, so the text alone reads like a typed message.
+  const TIMER = "Daily check, set by this chat. Read the list and report.";
+  const atCall = (deps: Fake): string[] => calls(deps, 15, { transcript_path: "/made-up/c.jsonl" });
+
+  test.each(["scheduled", "peer", "task_notification"])(
+    "gets no note and no missed line when the chat stores it as %s",
+    (turnOrigin) => {
+      const deps = fake();
+      deps.transcript = stored(startedBy(turnOrigin, 0, TIMER));
+      run(prompt(TIMER), deps);
+      expect(atCall(deps)).toEqual([]);
+      run(stop("All checked."), deps);
+      expect(deps.logs).toEqual([
+        { timestamp: after(0), event: "no-note", conversationId: CHAT, calls: 15, turnOrigin },
+      ]);
+    }
+  );
+
+  test("a compaction summary does not decide who started the turn", () => {
+    const deps = fake();
+    const summary = { ...startedBy("human", 30, "A summary."), isCompactSummary: true };
+    deps.transcript = stored(startedBy("scheduled", 0, TIMER), summary);
+    run(prompt(TIMER), deps);
+    expect(atCall(deps)).toEqual([]);
+  });
+
+  test("a typed turn with a compaction in it keeps its note", () => {
+    const deps = fake();
+    const summary = { ...startedBy("peer", 30, "A summary."), isCompactSummary: true };
+    deps.transcript = stored({ ...startedBy("human", 0, REQUEST), isMeta: false }, summary);
+    run(prompt(REQUEST), deps);
+    expect(atCall(deps)).toEqual([formatNote(15)]);
+  });
+
+  test("a message Eugene sent into such a turn brings the note back", () => {
+    const deps = fake();
+    deps.transcript = stored(startedBy("scheduled", 0, TIMER), queued(30, "human", REQUEST));
+    run(prompt(REQUEST), deps);
+    expect(atCall(deps)).toEqual([formatNote(15)]);
+  });
+
+  const events = (deps: Fake): unknown[] => deps.logs.map((l) => [l["event"], l["outcome"]]);
+  const withPath = { transcript_path: "/made-up/c.jsonl" };
+
+  /** A timer turn that reached its 15th call, so the note was withheld. */
+  function withheldTurn(): Fake {
+    const deps = fake();
+    deps.transcript = `${stored(startedBy("scheduled", 0, TIMER))}\n`;
+    run(prompt(TIMER), deps);
+    expect(atCall(deps)).toEqual([]);
+    return deps;
+  }
+
+  test("a message Eugene sends after the 15th call still brings the note, once", () => {
+    const deps = withheldTurn();
+    expect(calls(deps, 3, withPath)).toEqual([]);
+    deps.transcript += `${stored(queued(30, "human", REQUEST))}\n`;
+    expect(calls(deps, 3, withPath)).toEqual([formatNote(19)]);
+    run(stop("All checked."), deps);
+    expect(events(deps)).toEqual([
+      ["no-note", undefined],
+      ["note", undefined],
+      ["closing", "missed"],
+    ]);
+  });
+
+  test("a withheld turn reads only what was added since the last look", () => {
+    const deps = withheldTurn();
+    const length = Buffer.byteLength(String(deps.transcript));
+    calls(deps, 2, withPath);
+    expect(deps.reads).toEqual([0, length, length]);
+  });
+
+  test("a typed turn reads the chat once, for its note, and not on later calls", () => {
+    const deps = fake();
+    deps.transcript = stored({ ...startedBy("human", 0, REQUEST), isMeta: false });
+    run(prompt(REQUEST), deps);
+    expect(calls(deps, 30, withPath)).toEqual([formatNote(15)]);
+    expect(deps.reads).toEqual([0]);
+  });
+
+  test("a withheld turn reads nothing more once it has had its note", () => {
+    const deps = withheldTurn();
+    deps.transcript += `${stored(queued(30, "human", REQUEST))}\n`;
+    expect(calls(deps, 1, withPath)).toEqual([formatNote(16)]);
+    const reads = [...deps.reads];
+    deps.transcript += `${stored(startedBy("peer", 60, TIMER))}\n`;
+    expect(calls(deps, 10, withPath)).toEqual([]);
+    expect(deps.reads).toEqual(reads);
+    expect(events(deps).map((e) => (e as unknown[])[0])).toEqual(["no-note", "note"]);
+  });
+
+  test("an unreadable chat is logged once when the note is given anyway", () => {
+    const deps = fake();
+    deps.transcript = new Error("no such file");
+    run(prompt(REQUEST), deps);
+    calls(deps, 30, withPath);
+    expect(deps.logs.map((l) => l["event"])).toEqual([UNREADABLE, "note"]);
+  });
+
+  test("a message after the last tool call leaves no missed line: no note was given", () => {
+    const deps = withheldTurn();
+    deps.transcript += `${stored(queued(30, "human", REQUEST))}\n`;
+    run(stop("All checked."), deps);
+    expect(events(deps)).toEqual([["no-note", undefined]]);
+  });
+
+  test.each([
+    ["typed just after it", -30, [typedAt(0, REQUEST)]],
+    ["long before this turn", -600, []],
+  ] as Array<[string, number, unknown[]]>)(
+    "an earlier timer turn does not count for Eugene's next one: %s",
+    (_name, seconds, rest) => {
+      const deps = fake();
+      deps.transcript = stored(startedBy("scheduled", seconds, TIMER), ...rest);
+      run(prompt(REQUEST), deps);
+      expect(atCall(deps)).toEqual([formatNote(15)]);
+    }
+  );
+
+  test("a prompt line stored a few seconds before the hook ran still counts", () => {
+    const deps = fake();
+    deps.transcript = stored(startedBy("scheduled", -5, TIMER));
+    run(prompt(TIMER), deps);
+    expect(atCall(deps)).toEqual([]);
+  });
+
+  test("an unreadable chat leaves the decision to the prompt, and says so", () => {
+    const deps = fake();
+    deps.transcript = new Error("no such file");
+    run(prompt(REQUEST), deps);
+    expect(atCall(deps)).toEqual([formatNote(15)]);
+    expect(deps.logs.map((l) => l["event"])).toEqual([UNREADABLE, "note"]);
+  });
+
+  test("the continuation text after a compaction starts no turn of Eugene's", () => {
+    const deps = fake();
+    run(prompt("This session is being continued from a previous conversation."), deps);
+    expect(calls(deps, 20)).toEqual([]);
+  });
+
+  test("the replay counts it as started by a machine", () => {
+    const counts = emptyCounts();
+    const closing = {
+      type: "assistant",
+      timestamp: after(60),
+      message: { id: "m1", stop_reason: "end_turn", content: [{ type: "text", text: "Done." }] },
+    };
+    const typedFirst = { ...typedAt(-60, REQUEST), entrypoint: "cli" };
+    tallyTranscript(
+      stored(typedFirst, startedBy("scheduled", 0, TIMER), closing),
+      NOW - 3_600_000,
+      NOW + 3_600_000,
+      counts
+    );
+    expect(counts).toMatchObject({ closing: 1, machineStarted: 1, eugeneStarted: 0 });
   });
 });
 

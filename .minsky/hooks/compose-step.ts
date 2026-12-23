@@ -5,6 +5,8 @@
 // One module on three events, all registered in `.claude/settings.json`:
 //
 //   - UserPromptSubmit: a new turn. Stores who started it and sets the count to 0.
+//     A timer's prompt reads like a typed one, so the note and the end-of-turn
+//     check also read the stored chat's `turnOrigin`.
 //   - PreToolUse, every tool: counts the call. At the 15th call of a turn Eugene
 //     started, with nothing composed yet, the agent gets one note.
 //   - Stop: logs composed, changed, missed or failed. It writes nothing to
@@ -22,8 +24,11 @@
 // A tool call appends one character to a file of a few hundred bytes and reads
 // that file. Tool calls sent together run this hook at the same time, so the
 // count is the number of appended marks, not a number that is read and written
-// back, and the note is claimed by creating a marker file exclusively. The
-// transcript is read once, at the end of a turn that was due.
+// back, and the note is claimed by creating a marker file exclusively. A tool call
+// reads the transcript in full once, when the note is due. A turn whose note was
+// withheld then reads only the bytes added since, until the note is given. After
+// that no tool call reads it. The end of a turn that was due, or that composed,
+// reads it in full.
 //
 // Off: `MINSKY_HOOK_OVERRIDE=compose-step` (or `all`), read here.
 //
@@ -31,8 +36,12 @@
 
 import {
   appendFileSync,
+  closeSync,
+  fstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   statSync,
   unlinkSync,
@@ -45,7 +54,14 @@ import {
   stripEnvVarAssignments,
   stripSurroundingQuotes,
 } from "./command-shape";
-import { classifyPrompt, parseLines, textOf, type Starter } from "./inject-turn-starter";
+import {
+  classifyPrompt,
+  incoming,
+  parseLines,
+  textOf,
+  type Line,
+  type Starter,
+} from "./inject-turn-starter";
 
 const GUARD_NAME = "compose-step";
 
@@ -81,6 +97,13 @@ export interface TurnState {
   composeCalls: number;
   /** The turn already had a closing message. */
   closed: boolean;
+  /**
+   * Set when the note was withheld because no person started the turn: the byte of the stored
+   * chat up to which it holds no message of Eugene's.
+   */
+  withheldTo: number | null;
+  /** The turn was given its note. */
+  noted: boolean;
 }
 
 export interface DueInput extends TurnState {
@@ -101,6 +124,9 @@ export function isComposeDue(input: DueInput): boolean {
 const MARK_CALL = "c";
 const MARK_COMPOSE = "k";
 const MARK_CLOSED = "s";
+const MARK_NOTED = "n";
+/** Followed by the byte of the stored chat that has been looked at. */
+const MARK_WITHHELD = "w";
 
 /** The state file: one JSON line for the start of the turn, then one mark per line. */
 export function parseTurnState(raw: string | null): TurnState | null {
@@ -123,6 +149,11 @@ export function parseTurnState(raw: string | null): TurnState | null {
     calls: count(MARK_CALL) + composeCalls,
     composeCalls,
     closed: count(MARK_CLOSED) > 0,
+    withheldTo: marks.reduce<number | null>(
+      (to, m) => (m.startsWith(MARK_WITHHELD) ? Math.max(to ?? 0, Number(m.slice(1)) || 0) : to),
+      null
+    ),
+    noted: count(MARK_NOTED) > 0,
   };
 }
 
@@ -166,13 +197,13 @@ export function formatNote(calls: number): string {
     `[${GUARD_NAME}] This turn has made ${calls} tool calls since Eugene's message, so its ` +
     "closing message is to be composed.\n\n" +
     "Before your final message, write the sheet and call the Minsky tool `principal_compose` " +
-    "with it. Post the returned `message` unchanged, as your only closing message. If this " +
-    "chat's tool list does not have the tool, run it in the shell: `minsky principal compose " +
-    '--json --true-now=… -- "<asked>"`, with the other parts as options too (`--help` lists ' +
-    "them).\n\n" +
-    "Do not compose if Eugene asked a direct question that needs a direct answer, or if the " +
-    "work is not finished and you go on. If the answer says it was not composed, post your " +
-    "own message."
+    "with it. Post the returned `message` unchanged, as your only closing message. No such " +
+    "tool in this chat: run `minsky principal compose --json --true-now=… --decisions=… " +
+    '--needed=… --problems=… --words=… --last-messages=… -- "<asked>"`.\n\n' +
+    "Do not compose if Eugene asked a direct question that needs a direct answer, or if you " +
+    "go on working in this same turn. A message that ends your turn while workers or " +
+    "background jobs still run is a closing message: compose it. If the answer says it was " +
+    "not composed, post your own message."
   );
 }
 
@@ -208,6 +239,57 @@ export function extractComposedMessage(resultText: string): string | null {
 
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 
+/** A line of a result that says the call returned no message. */
+const REFUSED_LINE = /^\s*"?composed"?\s*:\s*false\b|^\s*(?:"error"\s*:\s*")?Not composed \(/m;
+/** A line of a printed result that says it did. `true` alone is `jq -r .composed`. */
+const COMPOSED_LINE = /^\s*"?composed"?\s*:\s*true\b|^true$/m;
+/** A shorter text found in a result says nothing about where it came from. */
+const MIN_FOUND_TEXT = 40;
+
+/** The `message` value of a key and value listing, up to the next key. */
+const LISTED_MESSAGE =
+  /^message: ([\s\S]*?)(?=\n(?:composed|inputTokens|model|outputTokens|seconds|success): |$(?![\s\S]))/m;
+/** The `message` string of a JSON answer, also when the JSON around it is cut off. */
+const JSON_MESSAGE = /"message"\s*:\s*("(?:[^"\\]|\\.)*")/;
+
+/** The texts in a printed result that can be a whole message. */
+function wholeMessages(result: string): string[] {
+  const found = [result];
+  const listed = LISTED_MESSAGE.exec(result)?.[1];
+  if (listed !== undefined) found.push(listed);
+  const quoted = JSON_MESSAGE.exec(result)?.[1];
+  if (quoted !== undefined) {
+    try {
+      found.push(String(JSON.parse(quoted)));
+    } catch {
+      // intentional-swallow: a broken escape means this is not the JSON answer
+    }
+  }
+  return found;
+}
+
+/**
+ * What one compose result says about the closing message. A shell run can print the answer in
+ * any shape (key and value lines, a filtered or cut-off JSON), so when no JSON parses the
+ * closing message is looked for in the printed text.
+ */
+function outcomeOfResult(closingText: string, result: string): ClosingOutcome {
+  const parsed = extractComposedMessage(result);
+  if (parsed !== null) return squash(parsed) === squash(closingText) ? "composed" : "changed";
+  if (REFUSED_LINE.test(result)) return "failed";
+  // A cut-off JSON still holds its line breaks and quotes as escapes.
+  const printed = [result, result.replace(/\\n/g, "\n").replace(/\\"/g, '"')].map(squash);
+  const shows = (text: string): boolean =>
+    text.length >= MIN_FOUND_TEXT && printed.some((p) => p.includes(text));
+  const closing = squash(closingText);
+  // A short message counts only as the whole printed text or the whole `message` value.
+  const isWhole = closing !== "" && wholeMessages(result).some((m) => squash(m) === closing);
+  if (isWhole || shows(closing)) return "composed";
+  if (COMPOSED_LINE.test(result)) return "changed";
+  const kept = closingText.split("\n").some((line) => shows(squash(line)));
+  return kept ? "changed" : "failed";
+}
+
 /**
  * `composeResults`: the result text of each compose call found in the stored chat, in order.
  * `composeCalls`: how many compose calls the hook itself counted in this turn. A turn that
@@ -219,12 +301,8 @@ export function classifyClosing(
   composeCalls = composeResults.length
 ): ClosingOutcome {
   if (composeResults.length === 0) return composeCalls > 0 ? "failed" : "missed";
-  const composed = composeResults
-    .map(extractComposedMessage)
-    .filter((m): m is string => m !== null);
-  const last = composed.at(-1);
-  if (last === undefined) return "failed";
-  return squash(last) === squash(closingText) ? "composed" : "changed";
+  const outcomes = composeResults.map((result) => outcomeOfResult(closingText, result));
+  return outcomes.filter((outcome) => outcome !== "failed").at(-1) ?? "failed";
 }
 
 interface Block {
@@ -265,6 +343,65 @@ export function composeResultsSince(rawTranscript: string, sinceMs: number): str
   return callIds.map((id) => results.get(id) ?? "");
 }
 
+/**
+ * Values of a stored prompt line's `turnOrigin` that mean no person started the turn. A timer's
+ * prompt has no envelope, so its text reads like a typed one and only this field tells.
+ */
+const MACHINE_ORIGINS = new Set([
+  "scheduled",
+  "peer",
+  "task_notification",
+  "system",
+  "auto_continuation",
+]);
+
+interface OriginLine {
+  turnOrigin?: unknown;
+  isCompactSummary?: boolean;
+}
+
+/** The `turnOrigin` of a line that starts a turn no person started, else null. */
+export function machineOriginOf(line: Line): string | null {
+  const { turnOrigin, isCompactSummary } = line as Line & OriginLine;
+  // A compaction summary carries an origin of its own, which is not the turn's.
+  if (line.type !== "user" || line.isSidechain === true || isCompactSummary) return null;
+  return typeof turnOrigin === "string" && MACHINE_ORIGINS.has(turnOrigin) ? turnOrigin : null;
+}
+
+/** A message Eugene sent: typed, or queued while the agent worked. */
+function isFromEugene(line: Line): boolean {
+  return !(line as Line & OriginLine).isCompactSummary && incoming(line)?.origin === "human";
+}
+
+/** The harness stores a turn's prompt line a little before the prompt hook runs. */
+const PROMPT_LINE_LEAD_MS = 60_000;
+
+/**
+ * Who started the turn that began at `startedAt`, when the stored chat says it was no person:
+ * the last prompt line with a `turnOrigin`, unless a message of Eugene's came after it.
+ */
+export function machineTurnOrigin(
+  rawTranscript: string,
+  startedAt: number | null = null
+): string | null {
+  const since = startedAt === null ? null : startedAt - PROMPT_LINE_LEAD_MS;
+  let origin: string | null = null;
+  for (const line of parseLines(rawTranscript)) {
+    const { turnOrigin, isCompactSummary } = line as Line & OriginLine;
+    if (line.isSidechain === true || isCompactSummary) continue;
+    if (since !== null && !(Date.parse(line.timestamp ?? "") >= since)) continue;
+    if (isFromEugene(line)) origin = null;
+    else if (line.type === "user" && typeof turnOrigin === "string") {
+      origin = machineOriginOf(line);
+    }
+  }
+  return origin;
+}
+
+/** The byte after the last whole line of a text that starts at `fromByte`. */
+const wholeLinesEnd = (text: string, fromByte: number): number =>
+  fromByte + Buffer.from(text).lastIndexOf("\n") + 1;
+
 // ---------------------------------------------------------------------------
 // State and log on disk
 // ---------------------------------------------------------------------------
@@ -277,8 +414,8 @@ export interface ComposeStepIo {
   appendMark(conversationId: string, mark: string): void;
   /** True for exactly one caller per turn. */
   claimNote(conversationId: string): boolean;
-  /** THROWS when it cannot be read. */
-  readTranscript(path: string): string;
+  /** The chat from `fromByte` on. THROWS when it cannot be read. */
+  readTranscript(path: string, fromByte?: number): string;
   appendLog(record: Record<string, unknown>): void;
 }
 
@@ -338,7 +475,17 @@ export const realIo: ComposeStepIo = {
       return false;
     }
   },
-  readTranscript: (path) => readFileSync(path, "utf8"),
+  readTranscript(path, fromByte = 0) {
+    if (fromByte === 0) return readFileSync(path, "utf8");
+    const file = openSync(path, "r");
+    try {
+      const buffer = Buffer.alloc(Math.max(0, fstatSync(file).size - fromByte));
+      const read = readSync(file, buffer, 0, buffer.length, fromByte);
+      return buffer.toString("utf8", 0, read);
+    } finally {
+      closeSync(file);
+    }
+  },
   appendLog(record) {
     mkdirSync(stateRoot(), { recursive: true });
     appendFileSync(join(stateRoot(), "compose-step-log.jsonl"), `${JSON.stringify(record)}\n`);
@@ -387,8 +534,37 @@ export function run(
     const composing = isComposeCall(input.tool_name ?? "", input.tool_input);
     io.appendMark(id, composing ? MARK_COMPOSE : MARK_CALL);
     const state = parseTurnState(io.readTurn(id));
-    if (!state || !isComposeDue({ ...state, worker: false, headless: false })) return null;
+    // Once the note is given, a later call has nothing to decide and reads no chat.
+    if (!state || state.noted || !isComposeDue({ ...state, worker: false, headless: false })) {
+      return null;
+    }
+    if (input.transcript_path) {
+      try {
+        const from = state.withheldTo ?? 0;
+        const raw = io.readTranscript(input.transcript_path, from);
+        if (state.withheldTo === null) {
+          const turnOrigin = machineTurnOrigin(raw, state.startedAt);
+          if (turnOrigin !== null) {
+            io.appendMark(id, `${MARK_WITHHELD}${wholeLinesEnd(raw, from)}`);
+            log("no-note", { calls: state.calls, turnOrigin });
+            return null;
+          }
+        } else if (!parseLines(raw).some(isFromEugene)) {
+          const end = wholeLinesEnd(raw, from);
+          if (end > from) io.appendMark(id, `${MARK_WITHHELD}${end}`);
+          return null;
+        }
+      } catch (error) {
+        // A withheld turn stays withheld. Otherwise the prompt's own classification stands.
+        // Either way the log says the chat was not read.
+        log("transcript-unreadable", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        if (state.withheldTo !== null) return null;
+      }
+    }
     if (!io.claimNote(id)) return null;
+    io.appendMark(id, MARK_NOTED);
     log("note", { calls: state.calls });
     return formatNote(state.calls);
   }
@@ -401,19 +577,24 @@ export function run(
     const state = parseTurnState(io.readTurn(id));
     if (!state || (state.closed && !sentBack)) return null;
     if (!state.closed) io.appendMark(id, MARK_CLOSED);
-    const reached = state.starter === "eugene" && state.calls >= MIN_CALLS;
+    let reached = state.starter === "eugene" && state.calls >= MIN_CALLS;
     if (!reached && state.composeCalls === 0) return null;
     let results: string[];
     try {
       if (!input.transcript_path) throw new Error("the hook input has no transcript_path");
       const raw = io.readTranscript(input.transcript_path);
       results = composeResultsSince(raw, state.startedAt ?? Number.POSITIVE_INFINITY);
+      // A withheld turn that never got its note cannot have missed it.
+      reached &&=
+        (state.withheldTo === null || state.noted) &&
+        machineTurnOrigin(raw, state.startedAt) === null;
     } catch (error) {
       log("transcript-unreadable", {
         error: error instanceof Error ? error.message : String(error),
       });
       return null;
     }
+    if (!reached && state.composeCalls === 0) return null;
     log("closing", {
       outcome: classifyClosing(input.last_assistant_message ?? "", results, state.composeCalls),
       calls: state.calls,
