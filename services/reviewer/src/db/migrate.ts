@@ -39,9 +39,11 @@
  */
 
 import { join } from "node:path";
-import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { sql, type SQL } from "drizzle-orm";
+import { applyMigrationsGuarded } from "@minsky/domain/persistence/guarded-migrate";
+import type { StatementKind } from "@minsky/domain/persistence/migration-rule";
+import { log } from "@minsky/shared/logger";
 import {
   refuseUnmergedMigrationsAtStart,
   type MigrationTree,
@@ -123,18 +125,29 @@ export function buildExpectedTablesQuery(
  * non-zero (fail-fast semantics). An unmerged migration on a live database is
  * such an error, and nothing has been changed when it is thrown (mt#5911).
  *
+ * So is a migration that needs the operator's yes on a live database and has
+ * none: the same rule and the same code as for Minsky's own migrations
+ * (`docs/local-migration-workflow.md`). A pod that calls this at its start then
+ * does not start its new version, and the previous one keeps running.
+ *
  * @param db - Drizzle DB instance to run migrations against
  * @param migrationsFolder - Where the migrations are; injected by tests
+ * @param approvalFreeKinds - For tests of another rule; production never passes it
  */
 export async function applyMigrations(
   db: ReviewerDb,
-  migrationsFolder: string = MIGRATIONS_FOLDER
+  migrationsFolder: string = MIGRATIONS_FOLDER,
+  approvalFreeKinds?: readonly StatementKind[]
 ): Promise<void> {
   await refuseUnmergedMigrationsAtStart(db.$client, migrationsFolder, REVIEWER_MIGRATIONS);
-  await migrate(db, {
+  const { host, port, database } = db.$client.options;
+  await applyMigrationsGuarded(db.$client, {
     migrationsFolder,
-    migrationsTable: REVIEWER_MIGRATIONS_TABLE,
-    migrationsSchema: REVIEWER_MIGRATIONS_SCHEMA,
+    tree: REVIEWER_MIGRATIONS,
+    target: `${host[0]}:${port[0]}/${database}`,
+    // Error output, like the guard above: it is shown in a one-shot command and in a pod.
+    say: (line) => log.cliError(`[reviewer migrate] ${line}`),
+    approvalFreeKinds,
   });
 
   // SC#4 — Post-migration self-check.

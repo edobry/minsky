@@ -1,0 +1,357 @@
+/**
+ * The migrate path on a database that nothing marks as a throwaway (mt#6081):
+ * the rule, the operator's yes, the run lock, the limits, a skipped migration,
+ * going back to an older version, and the Reviewer's tree through the same code.
+ *
+ * A real server, because locks, time limits and transactions are the facts under
+ * test. It is a container from `scripts/lib/throwaway-postgres.ts` that is left
+ * unmarked, so it stands in for a live database.
+ *
+ * Gate: RUN_INTEGRATION_TESTS=1 and RUN_TESTCONTAINER_TESTS=1.
+ *
+ *   RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1 \
+ *     bun test --preload ./tests/setup.ts --timeout=120000 \
+ *       tests/integration/guarded-migrate.testcontainer.integration.test.ts
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- the command reads real migration files */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import {
+  applyMigrationsGuarded,
+  formatApprovalMetadata,
+  MigrationRefusedError,
+  readMigrationTree,
+  type GuardedMigrateOptions,
+} from "../../packages/domain/src/persistence/guarded-migrate";
+import type { StatementKind } from "../../packages/domain/src/persistence/migration-rule";
+import { MINSKY_MIGRATIONS } from "../../packages/domain/src/persistence/unmerged-migration-guard";
+import { createReviewerSql } from "../../services/reviewer/src/db/client";
+import { applyMigrations } from "../../services/reviewer/src/db/migrate";
+import { reviewerSchema } from "../../services/reviewer/src/db/schema";
+import {
+  newHandle,
+  removeThrowawayPostgres,
+  startThrowawayPostgres,
+} from "../../scripts/lib/throwaway-postgres";
+
+const GATED =
+  process.env.RUN_INTEGRATION_TESTS === "1" && process.env.RUN_TESTCONTAINER_TESTS === "1";
+const USER = "guarded";
+/** The rule recommended in ask#15581. Not in force: only these tests pass it in. */
+const RECOMMENDED: readonly StatementKind[] = ["adds", "changes-limit"];
+const BASE = { tag: "0000_base", sql: "CREATE TABLE t (a int, b int);" };
+const NULLABLE = { tag: "0001_nullable", sql: "ALTER TABLE t ADD COLUMN c text;" };
+const DROP = { tag: "0001_drop", sql: "ALTER TABLE t DROP COLUMN b;" };
+const ASKS =
+  "CREATE TABLE asks (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), kind text, state text, " +
+  "response jsonb, metadata jsonb)";
+
+interface Migration {
+  tag: string;
+  sql: string;
+  when?: number;
+}
+
+let root: string;
+let folders = 0;
+
+/** A migrations folder with exactly these files. Dates rise with the position unless given. */
+function folderOf(...migrations: Migration[]): string {
+  const folder = join(root, `tree-${++folders}`);
+  mkdirSync(join(folder, "meta"), { recursive: true });
+  for (const { tag, sql } of migrations) writeFileSync(join(folder, `${tag}.sql`), sql);
+  const entries = migrations.map(({ tag, when }, idx) => ({
+    idx,
+    version: "7",
+    when: when ?? 1_700_000_000_000 + idx,
+    tag,
+    breakpoints: true,
+  }));
+  writeFileSync(
+    join(folder, "meta", "_journal.json"),
+    JSON.stringify({ version: "7", dialect: "postgresql", entries })
+  );
+  return folder;
+}
+
+describe.skipIf(!GATED)("migrating a database that counts as live", () => {
+  const handle = newHandle("guarded-migrate");
+  let admin: ReturnType<typeof postgres>;
+  let base: string;
+  let count = 0;
+
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), "minsky-guarded-migrate-"));
+    const { port } = await startThrowawayPostgres(handle, "guarded-migrate", USER, undefined, {
+      marked: false,
+    });
+    base = `postgresql://${USER}@127.0.0.1:${port}`;
+    admin = postgres(`${base}/${USER}`, { max: 1, onnotice: () => {} });
+  });
+  afterAll(async () => {
+    await admin?.end({ timeout: 5 });
+    removeThrowawayPostgres(handle);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  /** A database that already has the base migration and an `asks` table, so it is not fresh. */
+  async function newDatabase() {
+    const name = `db_${++count}`;
+    await admin.unsafe(`CREATE DATABASE ${name}`);
+    const url = `${base}/${name}`;
+    const sql = postgres(url, { max: 4, onnotice: () => {} });
+    const said: string[] = [];
+    const run = (folder: string, options: Partial<GuardedMigrateOptions> = {}) =>
+      applyMigrationsGuarded(sql, {
+        migrationsFolder: folder,
+        tree: MINSKY_MIGRATIONS,
+        target: name,
+        say: (line) => said.push(line),
+        ...options,
+      });
+    const columns = async () =>
+      (
+        await sql.unsafe(
+          "SELECT column_name FROM information_schema.columns WHERE table_name = 't' ORDER BY 1"
+        )
+      ).map((row) => row.column_name);
+    const ledger = async () =>
+      Number((await sql.unsafe('SELECT count(*) FROM "drizzle"."__drizzle_migrations"'))[0]?.count);
+    /** File an ask for `folder`'s migration `tag`, answered as given. */
+    const ask = async (
+      folder: string,
+      tag: string,
+      answer: { state?: string; responder?: string; payload?: unknown; hash?: string } = {}
+    ) => {
+      const files = readMigrationTree(folder).filter((file) => file.tag === tag);
+      const metadata = JSON.parse(formatApprovalMetadata(files));
+      if (answer.hash) metadata.migrationApproval.migrations[0].hash = answer.hash;
+      const response =
+        answer.state === "pending"
+          ? null
+          : {
+              responder: answer.responder ?? "operator",
+              payload: answer.payload ?? { chosen: "approve" },
+            };
+      await sql`INSERT INTO asks (kind, state, response, metadata) VALUES
+        ('authorization.approve', ${answer.state ?? "closed"},
+         ${JSON.stringify(response)}::text::jsonb, ${JSON.stringify(metadata)}::text::jsonb)`;
+    };
+    await sql.unsafe(ASKS);
+    await run(folderOf(BASE));
+    return { sql, url, run, columns, ledger, ask, said, close: () => sql.end({ timeout: 5 }) };
+  }
+
+  test("AT1: with the recommended rule a nullable column goes in, and a DROP COLUMN, an UPDATE and a DO block are refused with the statement named", async () => {
+    const db = await newDatabase();
+    try {
+      await db.run(folderOf(BASE, NULLABLE), { approvalFreeKinds: RECOMMENDED });
+      expect(await db.columns()).toEqual(["a", "b", "c"]);
+
+      for (const sql of [
+        "ALTER TABLE t DROP COLUMN b;",
+        "UPDATE t SET a = 1;",
+        "DO $$ BEGIN DELETE FROM t; END $$;",
+      ]) {
+        const refused = db.run(folderOf(BASE, NULLABLE, { tag: "0002_harm", sql }), {
+          approvalFreeKinds: RECOMMENDED,
+        });
+        await expect(refused).rejects.toThrow(MigrationRefusedError);
+        await expect(refused).rejects.toThrow(sql.replace(/;$/, ""));
+      }
+      expect(await db.columns()).toEqual(["a", "b", "c"]);
+      expect(await db.ledger()).toBe(2);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("AT2: a harmless and a harmful migration pending together are refused as a whole", async () => {
+    const db = await newDatabase();
+    try {
+      const folder = folderOf(BASE, NULLABLE, { tag: "0002_drop", sql: DROP.sql });
+      await expect(db.run(folder, { approvalFreeKinds: RECOMMENDED })).rejects.toThrow(
+        "migration 0002_drop needs the operator's yes"
+      );
+      expect(await db.columns()).toEqual(["a", "b"]);
+      expect(await db.ledger()).toBe(1);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("AT3: with the rule in force a nullable column is refused too, and applied with the operator's yes", async () => {
+    const db = await newDatabase();
+    try {
+      const folder = folderOf(BASE, NULLABLE);
+      await expect(db.run(folder)).rejects.toThrow("needs the operator's yes");
+      expect(await db.columns()).toEqual(["a", "b"]);
+
+      await db.ask(folder, NULLABLE.tag);
+      const result = await db.run(folder);
+      expect(result.applied).toEqual([NULLABLE.tag]);
+      expect(await db.columns()).toEqual(["a", "b", "c"]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("AT4: an ask that is open, declined, answered by an agent, or that names another file hash does not count; the right one does", async () => {
+    const db = await newDatabase();
+    try {
+      const folder = folderOf(BASE, DROP);
+      await db.ask(folder, DROP.tag, { state: "pending" });
+      await db.ask(folder, DROP.tag, { payload: { chosen: "decline" } });
+      await db.ask(folder, DROP.tag, { responder: "com.anthropic.claude-code:conv:x" });
+      await db.ask(folder, DROP.tag, { hash: "0".repeat(64) });
+      await db.ask(folder, DROP.tag, { state: "cancelled" });
+      await expect(db.run(folder)).rejects.toThrow("needs the operator's yes");
+      expect(await db.columns()).toEqual(["a", "b"]);
+
+      await db.ask(folder, DROP.tag);
+      await db.run(folder);
+      expect(await db.columns()).toEqual(["a"]);
+      expect(db.said.join("\n")).toContain("The operator's yes was found");
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("AT5: of two runs at the same moment one applies, the other finds nothing to do, and the ledger has one row for it", async () => {
+    const db = await newDatabase();
+    try {
+      const folder = folderOf(BASE, {
+        tag: "0001_slow",
+        sql: "SELECT pg_sleep(1); ALTER TABLE t ADD COLUMN c text;",
+      });
+      const options = { approvalFreeKinds: ["adds", "unknown"] as StatementKind[] };
+      const results = await Promise.all([db.run(folder, options), db.run(folder, options)]);
+      expect(results.map((result) => result.applied.length).sort()).toEqual([0, 1]);
+      expect(await db.ledger()).toBe(2);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("AT6: while another session holds the table the run gives up after its tries and changes nothing", async () => {
+    const db = await newDatabase();
+    const holder = postgres(db.url, { max: 1, onnotice: () => {} });
+    try {
+      const folder = folderOf(BASE, NULLABLE);
+      let release = () => {};
+      const held = holder.begin(async (tx) => {
+        await tx.unsafe("LOCK TABLE t IN ACCESS EXCLUSIVE MODE");
+        await new Promise<void>((resolve) => (release = resolve));
+      });
+      await Bun.sleep(200);
+      const started = performance.now();
+      const refused = db.run(folder, {
+        approvalFreeKinds: RECOMMENDED,
+        limits: { tableWaitMs: 400, tableWaitPauseMs: 50 },
+      });
+      await expect(refused).rejects.toThrow("stayed in use by another session");
+      expect(performance.now() - started).toBeGreaterThan(3 * 400);
+      release();
+      await held;
+      expect(await db.columns()).toEqual(["a", "b"]);
+      expect(await db.ledger()).toBe(1);
+      expect(db.said.filter((line) => line.includes("Trying again"))).toHaveLength(2);
+    } finally {
+      await holder.end({ timeout: 5 });
+      await db.close();
+    }
+  });
+
+  test("the whole run stops at its limit and nothing stays changed", async () => {
+    const db = await newDatabase();
+    try {
+      const folder = folderOf(BASE, {
+        tag: "0001_long",
+        sql: "ALTER TABLE t ADD COLUMN c text;--> statement-breakpoint\nSELECT pg_sleep(5);",
+      });
+      const refused = db.run(folder, {
+        approvalFreeKinds: ["adds", "unknown"],
+        limits: { totalMs: 500 },
+      });
+      await expect(refused).rejects.toThrow("longer than its limit of 0.5 seconds");
+      expect(await db.columns()).toEqual(["a", "b"]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("a migration that the ledger's order would skip is refused with its name", async () => {
+    const db = await newDatabase();
+    try {
+      await db.run(folderOf(BASE, { ...NULLABLE, when: 1_800_000_000_000 }), {
+        approvalFreeKinds: RECOMMENDED,
+      });
+      const folder = folderOf(
+        BASE,
+        { tag: "0001_late", sql: "ALTER TABLE t ADD COLUMN d text;", when: 1_750_000_000_000 },
+        { ...NULLABLE, when: 1_800_000_000_000 }
+      );
+      await expect(db.run(folder, { approvalFreeKinds: RECOMMENDED })).rejects.toThrow(
+        "migration 0001_late would be passed over"
+      );
+      expect(await db.columns()).toEqual(["a", "b", "c"]);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("going back: an older version against a ledger with newer entries has nothing to do and succeeds", async () => {
+    const db = await newDatabase();
+    try {
+      await db.run(folderOf(BASE, NULLABLE), { approvalFreeKinds: RECOMMENDED });
+      const result = await db.run(folderOf(BASE));
+      expect(result).toMatchObject({ applied: [], newerInLedger: 1 });
+      expect(result.comparison).toContain("Ledger and files agree");
+      expect(result.comparison).toContain("1 newer one(s) that this version does not know");
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("the Reviewer's tree: a first start applies everything, a later migration waits for the yes, and going back succeeds", async () => {
+    const db = await newDatabase();
+    const reviewerFolder = join(root, "reviewer");
+    const source = join(import.meta.dir, "../../services/reviewer/migrations/pg");
+    const start = async (folder: string) => {
+      const reviewer = drizzle(createReviewerSql(db.url), { schema: reviewerSchema });
+      try {
+        await applyMigrations(reviewer, folder);
+      } finally {
+        await reviewer.$client.end({ timeout: 5 });
+      }
+    };
+    try {
+      await start(source);
+
+      cpSync(source, reviewerFolder, { recursive: true });
+      const path = join(reviewerFolder, "meta", "_journal.json");
+      const journal = JSON.parse(String(readFileSync(path, "utf8")));
+      const last = journal.entries.at(-1);
+      journal.entries.push({ ...last, idx: last.idx + 1, when: last.when + 1, tag: "9999_more" });
+      writeFileSync(path, JSON.stringify(journal));
+      writeFileSync(join(reviewerFolder, "9999_more.sql"), "CREATE TABLE reviewer_more ();");
+
+      await expect(start(reviewerFolder)).rejects.toThrow(
+        "migration 9999_more needs the operator's yes"
+      );
+      await db.ask(reviewerFolder, "9999_more");
+      await start(reviewerFolder);
+      expect((await db.sql.unsafe("SELECT to_regclass('reviewer_more') AS t"))[0]?.t).toBe(
+        "reviewer_more"
+      );
+
+      await start(source);
+    } finally {
+      await db.close();
+    }
+  });
+});

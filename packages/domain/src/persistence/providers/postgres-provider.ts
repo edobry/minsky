@@ -986,6 +986,7 @@ export class PostgresPersistenceProvider
 
     try {
       log.info(`Running migrations from ${migrationsFolder}`);
+      let freshAtStart = false;
 
       // Fresh-DB bootstrap (mt#2439): a database with an absent-or-empty
       // drizzle ledger cannot replay the migration tree — `0000` is an empty
@@ -1022,6 +1023,7 @@ export class PostgresPersistenceProvider
             JSON.parse(journalRaw)
           );
           if (bootstrap) {
+            freshAtStart = true;
             log.info(
               `Bootstrapped fresh database through ${bootstrap.throughTag} ` +
                 `(${bootstrap.stampedCount} journal entries stamped)`
@@ -1030,7 +1032,20 @@ export class PostgresPersistenceProvider
         }
       }
 
-      await migrate(this.db, { migrationsFolder });
+      if (this.sql) {
+        // Lock, limits and the operator's yes, as for `persistence migrate` (mt#6081).
+        const { applyMigrationsGuarded } = await import("../guarded-migrate");
+        const { MINSKY_MIGRATIONS } = await import("../unmerged-migration-guard");
+        await applyMigrationsGuarded(this.sql, {
+          migrationsFolder,
+          tree: MINSKY_MIGRATIONS,
+          target: "the configured database",
+          say: (line) => log.info(line),
+          freshAtStart,
+        });
+      } else {
+        await migrate(this.db, { migrationsFolder });
+      }
       log.info("Migrations completed successfully");
     } catch (error) {
       log.error(

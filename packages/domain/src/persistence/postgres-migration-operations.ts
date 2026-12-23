@@ -20,6 +20,15 @@ import {
 } from "./postgres-tls";
 import { assertPgvectorAvailableForMigration } from "./pgvector-preflight";
 import {
+  applyMigrationsGuarded,
+  formatHowToApprove,
+  formatJudgedMigrations,
+  judgeMigrationFiles,
+  MigrationRefusedError,
+  readMigrationTree,
+} from "./guarded-migrate";
+import type { StatementFact, StatementKind } from "./migration-rule";
+import {
   MINSKY_MIGRATIONS,
   refuseUnmergedMigrationsOnLiveDatabase,
 } from "./unmerged-migration-guard";
@@ -328,6 +337,8 @@ export interface PostgresMigrationPlan {
     appliedCount: number;
     pendingCount: number;
     pendingFiles?: string[];
+    /** For each pending file: whether a live database takes it without the operator's yes. */
+    pendingJudgments?: { file: string; needsApproval: boolean; reasons: StatementFact[] }[];
     latestHash?: string;
     latestAt?: string;
   };
@@ -465,7 +476,13 @@ export async function getPostgresMigrationsStatus(
  */
 export async function runPostgresSchemaMigrations(
   connectionString: string,
-  options: { dryRun: boolean; migrationsFolder?: string; tlsDir?: string }
+  options: {
+    dryRun: boolean;
+    migrationsFolder?: string;
+    tlsDir?: string;
+    /** For tests of another rule than the one in force. Production never passes it. */
+    approvalFreeKinds?: readonly StatementKind[];
+  }
 ): Promise<PostgresMigrationPlan | PostgresMigrationResult> {
   const { dryRun, migrationsFolder = resolvePgMigrationsFolder(), tlsDir } = options;
   const backend = "postgres";
@@ -504,6 +521,18 @@ export async function runPostgresSchemaMigrations(
         latestAt: status.latestAt,
       },
     };
+
+    // The same judgment that --execute makes (mt#6081).
+    const tree = readMigrationTree(migrationsFolder);
+    const judged = await judgeMigrationFiles(
+      tree,
+      tree.filter((file) => status.pendingTags.includes(file.tag)),
+      options.approvalFreeKinds
+    );
+    plan.plan.pendingJudgments = judged.map(({ file, judgment }) => ({
+      file: `${file.tag}.sql`,
+      ...judgment,
+    }));
 
     {
       plan.printed = true;
@@ -557,6 +586,19 @@ export async function runPostgresSchemaMigrations(
           log.cli(line);
         }
         log.cli("");
+        log.cli("On a live database:");
+        for (const line of formatJudgedMigrations(judged)) log.cli(line);
+        const needing = judged.filter((entry) => entry.judgment.needsApproval);
+        if (needing.length > 0) {
+          log.cli("");
+          for (const line of formatHowToApprove(
+            needing.map((entry) => entry.file),
+            MINSKY_MIGRATIONS.applyCommand
+          )) {
+            log.cli(line);
+          }
+        }
+        log.cli("");
         log.cli("(use --execute to apply)");
       } else {
         log.cli("✅ No pending migrations.");
@@ -568,8 +610,6 @@ export async function runPostgresSchemaMigrations(
   }
 
   // Execute mode
-  const { drizzle } = await import("drizzle-orm/postgres-js");
-  const { migrate } = await import("drizzle-orm/postgres-js/migrator");
   const postgres = (await import("postgres")).default;
   const { readdirSync } = await import("fs");
 
@@ -580,8 +620,6 @@ export async function runPostgresSchemaMigrations(
     tlsDirectoryDeps(tlsDir)
   );
   try {
-    const db = drizzle(sql, { logger: true });
-
     const masked = (() => {
       try {
         const u = new URL(connectionString);
@@ -754,18 +792,30 @@ export async function runPostgresSchemaMigrations(
       }
       log.cli("");
     }
-    await migrate(db, { migrationsFolder });
-    {
-      const ms = Date.now() - start;
-      // Post-flight: verify that DB count matches journal entries (catches silent skips)
-      const cnt2 = await sql<{ count: string }[]>`
-        SELECT COUNT(*)::text as count FROM "drizzle"."__drizzle_migrations";
-      `;
-      const applied2 = parseInt(cnt2?.[0]?.count || "0", 10);
-      assertMigrationCountMatch(applied2, journal.entries.length);
+    // Lock, limits, the operator's yes and the comparison afterwards: guarded-migrate.ts.
+    try {
+      const result = await applyMigrationsGuarded(sql, {
+        migrationsFolder,
+        tree: MINSKY_MIGRATIONS,
+        target: masked,
+        say: (line) => log.cli(line),
+        freshAtStart: fromSnapshot > 0,
+        approvalFreeKinds: options.approvalFreeKinds,
+      });
       log.cli(
-        formatMigrationSummary({ fromSnapshot, ran: Math.max(applied2 - appliedCount, 0), ms })
+        formatMigrationSummary({
+          fromSnapshot,
+          ran: result.applied.length,
+          ms: Date.now() - start,
+        })
       );
+    } catch (error) {
+      // The CLI error handler shows the first line only, so print all of it here.
+      if (error instanceof MigrationRefusedError) {
+        log.cli(error.message);
+        log.cli("");
+      }
+      throw error;
     }
   } finally {
     // Bounded (mt#4515, PR #3308 R1) — see CLOSE_TIMEOUT_SECONDS.
