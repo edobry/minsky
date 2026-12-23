@@ -83,13 +83,13 @@ async function checkTree(exec: Exec, root: string, tests: string[], files: strin
 }
 
 /** Runs the test files again, each in a process of its own. */
-async function repeatAlone(exec: Exec, root: string, files: string[]): Promise<Finding[]> {
+export async function repeatAlone(exec: Exec, root: string, files: string[]): Promise<Finding[]> {
   const jobs = files.map((file) => async () => (await runTests(exec, root, [file])).failed);
   return (await runJobs(jobs, MOST_PROCESSES)).flat();
 }
 
 /** The same faults, looked for in the base branch alone. */
-async function lookInBase(
+export async function lookInBase(
   exec: Exec,
   root: string,
   folder: string,

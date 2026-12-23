@@ -1,0 +1,264 @@
+/** Which tests a push gets, and when the selection gives up and takes all of them. */
+/* eslint-disable custom/no-real-fs-in-tests -- one list is about files of the real repository, and
+   the cache is asked through the same `readFileSync` that the map uses */
+import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
+import { hasUnresolvedIdentifierImport, type FsLike } from "../find-related-tests";
+import { Dependencies } from "../merge-combination/dependencies";
+import { runsAlways } from "../merge-combination/selection";
+import { FactsCache } from "./facts";
+import { readDependencies } from "./run";
+import { COMPUTED_IMPORTS, selectForPush, type PushSelection } from "./selection";
+
+const ROOT = "/repo";
+const CORE = "packages/domain/src/core.ts";
+const USES_CORE = "src/uses-core.test.ts";
+const DISTANT = "src/far/distant.test.ts";
+const UNRELATED = "src/unrelated.test.ts";
+const FOLDERS = "tests/architecture/everything.test.ts";
+const LOADER = "packages/domain/src/compile/targets/rule-loader.ts";
+const LOADS = "src/loads-rules.test.ts";
+const READS = "src/reads.test.ts";
+
+const FILES: Record<string, string> = {
+  "package.json": '{ "workspaces": ["packages/*"] }',
+  "packages/domain/package.json":
+    '{ "name": "@minsky/domain", "exports": { "./*": "./src/*.ts" } }',
+  "bun.lock": "",
+  "bunfig.toml": "",
+  "tsconfig.json": "{}",
+  "infra/package.json": "{}",
+  [CORE]: "export const core = 1;",
+  "src/middle.ts": 'import { core } from "@minsky/domain/core";\nexport const middle = core;',
+  "src/far/edge.ts": 'import { middle } from "../middle";\nexport const edge = middle;',
+  [USES_CORE]: 'import { core } from "@minsky/domain/core";\ncore;',
+  [DISTANT]: 'import { edge } from "./edge";\nedge;',
+  [UNRELATED]: 'test("nothing to do with it", () => {});',
+  [FOLDERS]: 'readdirSync("src");',
+  "tests/setup.ts": 'import "./isolation";',
+  "tests/isolation.ts": 'import "./deep";',
+  "tests/deep.ts": 'import "./deeper";',
+  "tests/deeper.ts": "export {};",
+  [READS]: 'read("docs/guide.md", "../old/gone.md", "./fixtures/data.json");',
+  "docs/guide.md": "# Guide",
+  "src/fixtures/data.json": "{}",
+  "src/starts.test.ts": 'spawn(["bun", "scripts/tool.ts"]);',
+  "scripts/tool.ts": 'import { helper } from "./tool-helper";\nhelper;',
+  "scripts/tool-helper.ts": "export const helper = 1;",
+  // Code that names code without importing it does not depend on it.
+  "src/lists.ts": 'export const scripts = ["scripts/tool-helper.ts"];',
+  "src/lists.test.ts": 'import { scripts } from "./lists";\nscripts;',
+  "src/weights.ts": 'export const weights = () => readFileSync("data/weights.json");',
+  "src/weights.test.ts": 'import { weights } from "./weights";\nweights;',
+  "data/weights.json": "{}",
+  "data/unnamed.yaml": "",
+  "src/logo.png": "",
+  "src/__snapshots__/unrelated.test.ts.snap": "",
+  [LOADER]: "export const load = (path: string) => import(path);",
+  [LOADS]: 'import { load } from "@minsky/domain/compile/targets/rule-loader";\nload;',
+  ".minsky/rules/one.ts": "export default {};",
+  "src/imports-gone.test.ts": 'import { gone } from "./gone";\ngone;',
+  "tests/integration/core.test.ts": 'import "../../packages/domain/src/core";',
+};
+
+function select(
+  changed: string[],
+  { removed = [] as string[], files = FILES } = {}
+): PushSelection {
+  const names = Object.keys(files).filter((name) => !removed.includes(name));
+  const tree = names.map((name) => [join(ROOT, name), files[name] ?? ""]);
+  const fs = createMockFilesystem(Object.fromEntries(tree)) as unknown as FsLike;
+  const state = { changed, removed, files: names, contentOf: () => undefined };
+  const dependencies = readDependencies(
+    ROOT,
+    state,
+    new FactsCache(undefined, () => undefined),
+    fs
+  );
+  return selectForPush(names, state, dependencies, (file) => runsAlways(file, files[file] ?? ""));
+}
+
+describe("the tests that a change reaches", () => {
+  test("over any number of imports, and those that look at whole folders", () => {
+    const selection = select([CORE]);
+    expect(selection.everything).toEqual([]);
+    expect(selection.tests.toSorted()).toEqual([DISTANT, USES_CORE, FOLDERS].toSorted());
+    expect(selection).toMatchObject({ reached: 2, always: 1 });
+  });
+
+  test("and it says over how many imports each of them reaches it", () => {
+    const selection = select([CORE, UNRELATED]);
+    // The changed test itself, the test that imports the file, and one three imports away.
+    expect(selection.bySteps).toEqual([1, 1, 0, 1, 0, 0, 0]);
+    expect(selection.stepsTo(DISTANT)).toBe(3);
+    expect(selection.stepsTo(FOLDERS)).toBeUndefined();
+  });
+
+  test("not the tests of folders that need more than this check has", () => {
+    expect(select([CORE]).tests).not.toContain("tests/integration/core.test.ts");
+  });
+
+  test("a file that a test reads from disk, by its path or from its own folder", () => {
+    expect(select(["docs/guide.md"]).tests).toEqual([READS, FOLDERS]);
+    expect(select(["src/fixtures/data.json"]).tests).toEqual([READS, FOLDERS]);
+  });
+
+  test("a file that the tested code reads from disk", () => {
+    const selection = select(["data/weights.json"]);
+    expect(selection.everything).toEqual([]);
+    expect(selection.tests).toEqual(["src/weights.test.ts", FOLDERS]);
+  });
+
+  test("a script that a test starts, and what the script imports", () => {
+    expect(select(["scripts/tool-helper.ts"]).tests).toEqual(["src/starts.test.ts", FOLDERS]);
+  });
+
+  test("a deleted file that a test reads", () => {
+    const selection = select(["old/gone.md"], { removed: ["old/gone.md"] });
+    expect(selection.everything).toEqual([]);
+    expect(selection.tests).toEqual([READS, FOLDERS]);
+  });
+
+  test("a deleted file that a test still imports", () => {
+    const selection = select(["src/gone.ts"], { removed: ["src/gone.ts"] });
+    expect(selection.tests).toEqual(["src/imports-gone.test.ts", FOLDERS]);
+  });
+
+  test("a renamed file counts as deleted under its old name", () => {
+    const files = { ...FILES, "src/far/border.ts": FILES["src/far/edge.ts"] ?? "" };
+    const selection = select(["src/far/edge.ts", "src/far/border.ts"], {
+      removed: ["src/far/edge.ts"],
+      files,
+    });
+    // The test still imports the old name, so it has to run and fail.
+    expect(selection.tests).toEqual([DISTANT, FOLDERS]);
+  });
+
+  test("a changed snapshot belongs to the test beside its folder", () => {
+    const selection = select(["src/__snapshots__/unrelated.test.ts.snap"]);
+    expect(selection.everything).toEqual([]);
+    expect(selection.tests).toEqual([UNRELATED, FOLDERS]);
+  });
+
+  test("what a known computed import can load", () => {
+    expect(select([".minsky/rules/one.ts"]).tests).toEqual([LOADS, FOLDERS]);
+  });
+});
+
+describe("every test runs when the selection cannot be sure", () => {
+  const all = Object.keys(FILES).filter(
+    (name) => name.endsWith(".test.ts") && !name.startsWith("tests/integration/")
+  );
+
+  test.each([
+    ["bun.lock", "the packages"],
+    ["package.json", "the packages"],
+    ["packages/domain/package.json", "the packages"],
+    ["bunfig.toml", "the settings of the test runner"],
+    ["tsconfig.json", "how imports are resolved"],
+    [".env.test", "variables that Bun loads"],
+  ])("%s changed", (file, why) => {
+    const selection = select([file], { files: { ...FILES, [file]: "" } });
+    expect(selection.everything).toHaveLength(1);
+    expect(selection.everything[0]).toContain(why);
+    expect(selection.tests.toSorted()).toEqual(all.toSorted());
+  });
+
+  test("a file that is loaded before every test, or something near that it imports", () => {
+    expect(select(["tests/setup.ts"]).everything[0]).toContain("loaded before every test");
+    expect(select(["tests/isolation.ts"]).everything[0]).toContain("tests/isolation.ts changed");
+    expect(select(["tests/deep.ts"]).tests.toSorted()).toEqual(all.toSorted());
+  });
+
+  test("not for a file that the preload reaches only over more imports", () => {
+    expect(select(["tests/deeper.ts"]).everything).toEqual([]);
+  });
+
+  test("not for a document that nothing names: the tests of whole folders read those", () => {
+    const files = { ...FILES, "docs/other.md": "", "docs/rules/one.mdc": "" };
+    expect(select(["docs/other.md", "docs/rules/one.mdc"], { files })).toMatchObject({
+      everything: [],
+      tests: [FOLDERS],
+    });
+  });
+
+  test("a file that is no code and that nothing names", () => {
+    const selection = select(["data/unnamed.yaml"]);
+    expect(selection.everything).toEqual([
+      "data/unnamed.yaml changed, and no code names it: a test may still read it",
+    ]);
+    expect(selection.tests.toSorted()).toEqual(all.toSorted());
+  });
+
+  test("the same for one that was deleted", () => {
+    const selection = select(["data/old.yaml"], { removed: ["data/old.yaml"] });
+    expect(selection.everything[0]).toContain("data/old.yaml changed, and no code names it");
+  });
+
+  test("a computed import that tests reach and nobody has described", () => {
+    const files = {
+      ...FILES,
+      "src/plugins.ts": "export const plug = (name: string) => import(name);",
+      "src/plugins.test.ts": 'import { plug } from "./plugins";\nplug;',
+    };
+    // Whatever changed: the file that it loads may be any.
+    const selection = select([UNRELATED], { files });
+    expect(selection.everything).toEqual([
+      "src/plugins.ts imports a path that it computes, and nobody has said what that can be",
+    ]);
+  });
+
+  test("not for a picture, and not for packages of a folder with its own checks", () => {
+    expect(select(["src/logo.png"]).everything).toEqual([]);
+    expect(select(["infra/package.json"]).everything).toEqual([]);
+  });
+
+  test("not for code that no test reaches", () => {
+    const files = { ...FILES, "scripts/new-tool.ts": "export {};" };
+    const selection = select(["scripts/new-tool.ts"], { files });
+    expect(selection.everything).toEqual([]);
+    expect(selection.tests).toEqual([FOLDERS]);
+  });
+});
+
+describe("the list of computed imports", () => {
+  // In the workspace this test runs from, not in a tree that a test made.
+  const root = join(import.meta.dir, "../..");
+
+  test.each(Object.keys(COMPUTED_IMPORTS))("%s is still there and still has one", (file) => {
+    expect(existsSync(join(root, file))).toBe(true);
+    expect(hasUnresolvedIdentifierImport(String(readFileSync(join(root, file))))).toBe(true);
+  });
+});
+
+describe("facts are kept by the content of a file", () => {
+  test("a file with known content is not read again, a changed one is", () => {
+    const contents: Record<string, string> = { [CORE]: "1", [USES_CORE]: "2" };
+    let reads: string[] = [];
+    const fs = {
+      ...(createMockFilesystem(
+        Object.fromEntries(Object.entries(FILES).map(([name, text]) => [join(ROOT, name), text]))
+      ) as unknown as FsLike),
+    };
+    const reading: FsLike = {
+      ...fs,
+      readFileSync: (path) => {
+        reads.push(String(path).replace(`${ROOT}/`, ""));
+        return fs.readFileSync(path);
+      },
+    };
+    const cache = new FactsCache(undefined, (file) => contents[file], "reader");
+    const read = (): Dependencies =>
+      Dependencies.read(ROOT, [CORE, USES_CORE], [], reading, { factsOf: cache.factsOf });
+
+    expect([...read().reachedFrom([CORE])]).toEqual([CORE, USES_CORE]);
+    expect(reads.filter((file) => file.endsWith(".ts")).toSorted()).toEqual([CORE, USES_CORE]);
+
+    reads = [];
+    contents[USES_CORE] = "3";
+    expect([...read().reachedFrom([CORE])]).toEqual([CORE, USES_CORE]);
+    expect(reads.filter((file) => file.endsWith(".ts"))).toEqual([USES_CORE]);
+  });
+});

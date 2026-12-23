@@ -8,6 +8,7 @@
 import {
   extractImportSpecifiers,
   extractPathLiterals,
+  hasUnresolvedIdentifierImport,
   loadPackageExportsMaps,
   realFs,
   resolveIdentifierImports,
@@ -45,6 +46,40 @@ export function readImports(file: string, text: string): string[] {
   }
 }
 
+/** What the text of one file says about its dependencies. The same text gives the same facts. */
+export interface FileFacts {
+  /** What it imports, as written in it. */
+  imports: string[];
+  /** In a test: the words in quotes that may name a file it reads. Elsewhere: paths in quotes. */
+  names: string[];
+  computedImport: boolean;
+}
+
+export type FactsOf = (file: string, work: () => FileFacts) => FileFacts;
+
+export interface ReadOptions {
+  /** Lets a caller keep the facts of a file that has not changed since it last asked. */
+  factsOf?: FactsOf;
+  /**
+   * Also follow the paths of files that are no code and that code other than tests names in
+   * quotes: a function that reads `"docs/guide.md"` depends on that file, and so does every test of
+   * the function. Not for code: one widely imported file that lists the names of scripts would
+   * make everything depend on everything.
+   */
+  dataPathsInAllCode?: boolean;
+}
+
+export function readFacts(file: string, text: string): FileFacts {
+  const bare = TEST_FILE.test(file)
+    ? [...text.matchAll(BARE_NAME)].map(([, name = ""]) => name)
+    : [];
+  return {
+    imports: readImports(file, text),
+    names: [...new Set([...extractPathLiterals(text), ...bare])],
+    computedImport: hasUnresolvedIdentifierImport(text),
+  };
+}
+
 type Edges = Map<string, Set<string>>;
 
 /** `start` and everything that the edges lead to from there, over any number of steps. */
@@ -68,6 +103,9 @@ export class Dependencies {
     this.used.set(user, (this.used.get(user) ?? new Set()).add(used));
   }
 
+  /** Files with an `import()` whose target nobody can read from the text. */
+  readonly withComputedImport = new Set<string>();
+
   /**
    * @param files Every file of the repository, relative to `root`.
    * @param removed Files that one side has deleted: a test that names one still depends on it.
@@ -76,7 +114,8 @@ export class Dependencies {
     root: string,
     files: readonly string[],
     removed: readonly string[] = [],
-    fs: FsLike = realFs
+    fs: FsLike = realFs,
+    { factsOf = (_file, work) => work(), dataPathsInAllCode = false }: ReadOptions = {}
   ): Dependencies {
     const known = new Set([...files, ...removed]);
     const packages = loadPackageExportsMaps(root, fs);
@@ -84,22 +123,26 @@ export class Dependencies {
 
     for (const file of files) {
       if (!CODE.test(file)) continue;
-      const text = String(fs.readFileSync(`${root}/${file}`));
-      for (const specifier of readImports(file, text)) {
+      const facts = factsOf(file, () =>
+        readFacts(file, String(fs.readFileSync(`${root}/${file}`)))
+      );
+      if (facts.computedImport) all.withComputedImport.add(file);
+      for (const specifier of facts.imports) {
         const used = specifier.startsWith(WEB_ALIAS)
           ? resolveSpecifier(`${WEB_ROOT}x.ts`, `./${specifier.slice(2)}`, root, packages, fs)
           : resolveSpecifier(file, specifier, root, packages, fs);
         if (used) all.add(file, used);
       }
-      if (!TEST_FILE.test(file)) continue;
+      const isTest = TEST_FILE.test(file);
+      if (!dataPathsInAllCode && !isTest) continue;
       // A test that reads a file names its path, from the root or from its own folder.
       const folder = file.slice(0, file.lastIndexOf("/") + 1);
       // Most words in quotes are no files. Those that are not `known` make no edge.
-      const names = [...text.matchAll(BARE_NAME)].map(([, name = ""]) => name);
-      for (const literal of new Set([...extractPathLiterals(text), ...names])) {
+      for (const literal of facts.names) {
         for (const path of [literal, `${folder}${literal}`]) {
           const used = toRepoRelative(path);
-          if (used && used !== file && known.has(used)) all.add(file, used);
+          if (!used || used === file || !known.has(used)) continue;
+          if (isTest || !CODE.test(used)) all.add(file, used);
         }
       }
     }
@@ -109,6 +152,27 @@ export class Dependencies {
   /** `changed` and everything that depends on it. */
   reachedFrom(changed: Iterable<string>): Set<string> {
     return follow(this.users, changed);
+  }
+
+  /** For everything that depends on `changed`: over how many steps at least. */
+  stepsFrom(changed: Iterable<string>): Map<string, number> {
+    const steps = new Map<string, number>([...changed].map((file) => [file, 0]));
+    // A map visits what is added during the loop too, in the order it was added: nearest first.
+    for (const [file, distance] of steps) {
+      for (const user of this.users.get(file) ?? []) {
+        if (!steps.has(user)) steps.set(user, distance + 1);
+      }
+    }
+    return steps;
+  }
+
+  /** `file` and what it uses over at most `steps` imports. */
+  near(file: string, steps: number): Set<string> {
+    let found = new Set([file]);
+    for (let step = 0; step < steps; step += 1) {
+      found = new Set([...found].flatMap((one) => [one, ...(this.used.get(one) ?? [])]));
+    }
+    return found;
   }
 
   /** Those of `candidates` that `file` depends on, itself included. */

@@ -37,10 +37,24 @@ function byFile(check: Finding["check"], found: Iterable<[string, Detail]>): Fin
 // Type check, lint, format
 // ---------------------------------------------------------------------------
 
+/**
+ * `tsgo` is what CI runs. `bun` is Bun's own checker with saved results, which is faster and has
+ * not been compared with `tsgo` on every error: see docs/push-check.md.
+ */
+export type TypeChecker = "tsgo" | "bun";
+
 /** `tsconfig` relative to the root; without one the root's own project. */
-export async function checkTypes(run: Exec, root: string, tsconfig?: string): Promise<Outcome> {
+export async function checkTypes(
+  run: Exec,
+  root: string,
+  tsconfig?: string,
+  checker: TypeChecker = "tsgo"
+): Promise<Outcome> {
   const project = tsconfig ? ["-p", tsconfig] : [];
-  const command = ["node_modules/.bin/tsgo", "--noEmit", "--pretty", "false", ...project];
+  const command =
+    checker === "tsgo"
+      ? ["node_modules/.bin/tsgo", "--noEmit", "--pretty", "false", ...project]
+      : ["bun", "check", "--incremental", "--no-pretty", "--all", "--no-script", ...project];
   const { exitCode, stdout, stderr } = await run(command, root);
   if (exitCode === 0) return { findings: [] };
   const errors = stdout.matchAll(/^(\S.*?)\((\d+),\d+\): error (TS\d+: .*)$/gm);
