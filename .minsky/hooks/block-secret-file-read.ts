@@ -480,14 +480,37 @@ export function filePathCandidates(program: string, tokens: string[]): string[] 
   return [...out.slice(0, patternIdx), ...out.slice(patternIdx + 1)];
 }
 
+/** `env` options whose NEXT token is their value. */
+const ENV_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  "-u",
+  "--unset",
+  "-C",
+  "--chdir",
+  "-P",
+  "-S",
+  "--split-string",
+]);
+
+/**
+ * Wrapper words that run the program named after them, each with those of its
+ * own options that take the NEXT token as a value. A wrapper's options are
+ * skipped on the way to the program: `sudo -u root env`, `timeout -s KILL 5 env`.
+ */
+const WRAPPER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  sudo: new Set(["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t"]),
+  command: new Set(),
+  exec: new Set(["-a"]),
+  time: new Set(["-o", "-f"]),
+  nohup: new Set(),
+  nice: new Set(["-n"]),
+  env: ENV_VALUE_FLAGS,
+  timeout: new Set(["-s", "-k"]),
+  xargs: new Set(["-n", "-I", "-L", "-P", "-s", "-E", "-d", "-a", "-J", "-R", "-S"]),
+};
+
 /** Words that stand before a program without being one: wrappers and shell syntax. */
 const PROGRAM_PREFIXES: ReadonlySet<string> = new Set([
-  "sudo",
-  "command",
-  "time",
-  "nohup",
-  "env",
-  "timeout",
+  ...Object.keys(WRAPPER_VALUE_FLAGS),
   "if",
   "then",
   "elif",
@@ -500,12 +523,47 @@ const PROGRAM_PREFIXES: ReadonlySet<string> = new Set([
   "(",
 ]);
 
-/** Where the program stands, past env assignments, wrappers, keywords and braces. */
-function programIndex(tokens: string[]): number {
-  return tokens.findIndex((t, i) => {
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || PROGRAM_PREFIXES.has(t)) return false;
-    return !(tokens[i - 1] === "timeout" && /^\d+(\.\d+)?[smhd]?$/.test(t));
-  });
+const SHELL_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/** A word that may be a wrapper, by its name: `/usr/bin/time` is `time`. */
+function wrapperName(token: string): string {
+  return token.startsWith("/") ? token.slice(token.lastIndexOf("/") + 1) : token;
+}
+
+/**
+ * Where the program stands, past env assignments, wrappers with their options,
+ * keywords and braces. `stopAt` names wrapper words the caller judges as the
+ * program itself (the environment check stops at `env`).
+ */
+function programIndex(tokens: string[], stopAt?: ReadonlySet<string>): number {
+  let wrapper = "";
+  let wrapperAt = -1;
+  let owesDuration = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i] ?? "";
+    if (SHELL_ASSIGNMENT.test(t)) continue;
+    const word = wrapperName(t);
+    if (stopAt?.has(word)) return i;
+    if (PROGRAM_PREFIXES.has(word)) {
+      wrapper = word;
+      wrapperAt = i;
+      owesDuration = word === "timeout";
+      continue;
+    }
+    const valueFlags = WRAPPER_VALUE_FLAGS[wrapper];
+    if (valueFlags && t.startsWith("-")) {
+      // `command -v name` looks a name up and runs nothing.
+      if (wrapper === "command" && /^-p?[vV]p?$/.test(t)) return wrapperAt;
+      if (valueFlags.has(t)) i++;
+      continue;
+    }
+    if (owesDuration && /^\d+(\.\d+)?[smhd]?$/.test(t)) {
+      owesDuration = false;
+      continue;
+    }
+    return i;
+  }
+  return -1;
 }
 
 /** The program a segment invokes, without a directory prefix: /usr/bin/cat -> cat */
@@ -880,8 +938,11 @@ export function findSecretReads(command: string, startDirectory = ""): SecretRea
   if (!command) return hits;
 
   for (const segment of splitSegments(command)) {
-    const tokens = tokenize(segment);
-    if (tokens.length === 0) continue;
+    const words = tokenize(segment);
+    const start = programIndex(words);
+    if (start === -1) continue;
+    // From the program on: a wrapper's own words are not the reader's arguments.
+    const tokens = words.slice(start);
 
     const program = programOf(tokens);
     if (!program) continue;
@@ -1219,8 +1280,19 @@ function pgrepListsFullArguments(args: string[]): boolean {
   return full && list;
 }
 
+/**
+ * Does this stage hand its input to its program as ARGUMENTS? Behind `xargs` a
+ * counting program takes each word for a file name and names it in its errors.
+ */
+function takesInputAsArguments(tokens: string[]): boolean {
+  const end = programIndex(tokens);
+  const before = end === -1 ? tokens : tokens.slice(0, end);
+  return before.some((t) => wrapperName(t) === "xargs");
+}
+
 /** Does this final stage reduce its input to a count or an exit status? */
 export function isNonEmittingSink(program: string, tokens: string[]): boolean {
+  if (takesInputAsArguments(tokens)) return false;
   if (COUNTING_SINKS.has(program)) return true;
   if (CONDITIONAL_READERS.has(program)) return !isEmittingInvocation(program, tokens);
   return false;
@@ -1243,13 +1315,17 @@ export function findProcessListingReads(command: string): SecretReadHit[] {
   const hits: SecretReadHit[] = [];
   if (!command) return hits;
 
-  for (const stages of splitPipelines(command)) {
+  // Without comments: a sink written after `#` is never run.
+  for (const stages of splitPipelines(withoutComments(command))) {
     for (const [index, stage] of stages.entries()) {
-      const tokens = tokenize(stage);
-      if (tokens.length === 0) continue;
+      const words = tokenize(stage);
+      const start = programIndex(words);
+      if (start === -1) continue;
+      const tokens = words.slice(start);
       const program = programOf(tokens);
       if (!program) continue;
-      if (!isArgvBearingProcessListing(program, tokens)) continue;
+      const payload = shellPayloadOf(program, tokens);
+      if (payload === null && !isArgvBearingProcessListing(program, tokens)) continue;
 
       const reducedDownstream = stages.slice(index + 1).some((later) => {
         const laterTokens = tokenize(later);
@@ -1257,6 +1333,12 @@ export function findProcessListingReads(command: string): SecretReadHit[] {
         return laterProgram !== null && isNonEmittingSink(laterProgram, laterTokens);
       });
       if (reducedDownstream) continue;
+
+      // A listing inside `bash -c '…'` prints the same rows.
+      if (payload !== null) {
+        hits.push(...findProcessListingReads(payload));
+        continue;
+      }
 
       const detail =
         program === "ps"
@@ -1461,6 +1543,7 @@ export function isKeyOnlyJqStage(program: string, tokens: string[]): boolean {
 
 /** Does this stage consume its input without rendering any variable VALUE? */
 export function isValueSuppressingStage(program: string, tokens: string[]): boolean {
+  if (takesInputAsArguments(tokens)) return false;
   return isNonEmittingSink(program, tokens) || isKeyOnlyJqStage(program, tokens);
 }
 
@@ -1560,37 +1643,45 @@ export function findSecretDumpingCliReads(command: string): SecretReadHit[] {
 // wrapper (`env NAME=value program`), which is why {@link PROGRAM_PREFIXES}
 // skips it; this check is the one place that looks at what `env` itself does.
 
-/** `env` options whose NEXT token is their value. */
-const ENV_VALUE_FLAGS: ReadonlySet<string> = new Set([
-  "-u",
-  "--unset",
-  "-C",
-  "--chdir",
-  "-P",
-  "-S",
-  "--split-string",
-]);
+/** Programs whose own job is to print the environment. */
+const ENV_DUMP_PROGRAMS: ReadonlySet<string> = new Set(["env", "printenv"]);
 
 /** `env` options after which nothing of the inherited environment is printed. */
 const ENV_PRINTS_NOTHING = /^(-[0v]*i[0v]*|-|--ignore-environment|--help|--version)$/;
 
-/** A part of a variable name, between underscores, that marks a credential. */
+/**
+ * A part of a variable name, between underscores, that marks a credential.
+ * `TOKENS` is left out on purpose: `MAX_OUTPUT_TOKENS` is a count.
+ */
 const CREDENTIAL_NAME_PART =
-  /^(.*(PASSWORD|PASSWD|SECRET|TOKEN|APIKEY|CREDENTIAL)S?|KEYS?|PAT|DSN|BEARER|AUTHORIZATION)$/;
+  /^(.*(PASSWORD|PASSWD|SECRET|APIKEY|CREDENTIAL)S?|.*TOKEN|KEYS?|PAT|DSN|BEARER|AUTHORIZATION)$/;
+
+/** Parts that mark a password only beside another part: `MYSQL_PWD`, not the shell's own `PWD`. */
+const PASSWORD_ABBREVIATION = /^(PWD|PASS)$/;
 
 /** Variable names that hold a connection string, which embeds a password. */
 const CONNECTION_STRING_NAME =
-  /(DATABASE|POSTGRES|PG|DB|REDIS|MONGO|MONGODB|SUPABASE|AMQP)_(URL|URI)$|CONNECTION_?STRING/;
+  /DATABASE_UR[LI]|(POSTGRES|PG|DB|REDIS|MONGO|MONGODB|SUPABASE|AMQP)_(URL|URI)$|CONNECTION_?STRING/;
 
-const SHELL_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+/** Flags of a later stage that reads a secret from its input and prints none of it. */
+const SECRET_FROM_INPUT_FLAGS: ReadonlySet<string> = new Set(["--password-stdin", "--with-token"]);
 
 /** Is this the name of a variable that would hold a credential? */
 export function isCredentialVariableName(name: string): boolean {
   const upper = name.toUpperCase();
+  const parts = upper.split("_");
   return (
     CONNECTION_STRING_NAME.test(upper) ||
-    upper.split("_").some((part) => CREDENTIAL_NAME_PART.test(part))
+    parts.some((part) => CREDENTIAL_NAME_PART.test(part)) ||
+    (parts.length > 1 && parts.some((part) => PASSWORD_ABBREVIATION.test(part)))
   );
+}
+
+/** The command string given to `env -S` / `--split-string`, when `option` is that option. */
+function splitStringOf(option: string, following: string | undefined): string | null {
+  if (option === "-S" || option === "--split-string") return following ?? "";
+  const attached = /^(?:--split-string=|-S)(.+)$/.exec(option);
+  return attached ? (attached[1] ?? "").replace(/^['"]|['"]$/g, "") : null;
 }
 
 /**
@@ -1599,46 +1690,42 @@ export function isCredentialVariableName(name: string): boolean {
  * `printenv` of variables whose names are not a credential's.
  */
 export function environmentDumpOf(tokens: string[]): string | null {
-  let i = 0;
-  while (i < tokens.length) {
-    const word = (tokens[i] ?? "").replace(/^[({]+/, "").replace(/\)+$/, "");
-    if (word.startsWith("#")) return null; // a comment, or a shebang line of a file's text
-    const afterTimeout = tokens[i - 1] === "timeout" && /^\d+(\.\d+)?[smhd]?$/.test(word);
-    if (
-      afterTimeout ||
-      SHELL_ASSIGNMENT.test(word) ||
-      (PROGRAM_PREFIXES.has(word) && word !== "env")
-    ) {
-      i++;
-      continue;
-    }
-    const program = word.slice(word.lastIndexOf("/") + 1);
-    const rest = tokens.slice(i + 1);
-    if (program === "printenv") {
-      if (rest.includes("--help") || rest.includes("--version")) return null;
-      const names = rest.filter((t) => !t.startsWith("-"));
-      if (names.length === 0) return "printenv (every variable)";
-      const named = names.find(isCredentialVariableName);
-      return named === undefined ? null : `printenv ${named} (a credential-named variable)`;
-    }
-    if (program !== "env") return null;
-
-    let printsNothing = false;
-    let next = i + 1;
-    for (; next < tokens.length; next++) {
-      const t = tokens[next] ?? "";
-      if (t === "--") {
-        next++;
-        break;
-      }
-      if (ENV_PRINTS_NOTHING.test(t)) printsNothing = true;
-      else if (ENV_VALUE_FLAGS.has(t)) next++;
-      else if (!t.startsWith("-") && !SHELL_ASSIGNMENT.test(t)) break;
-    }
-    if (next >= tokens.length) return printsNothing ? null : "env (every variable)";
-    i = next; // `env` wraps a program: look at that program in turn
+  const at = programIndex(tokens, ENV_DUMP_PROGRAMS);
+  if (at === -1) return null;
+  const word = (tokens[at] ?? "").replace(/^[({]+/, "").replace(/\)+$/, "");
+  const program = word.slice(word.lastIndexOf("/") + 1);
+  const rest = tokens.slice(at + 1);
+  if (program === "printenv") {
+    if (rest.includes("--help") || rest.includes("--version")) return null;
+    const names = rest.filter((t) => !t.startsWith("-"));
+    if (names.length === 0) return "printenv (every variable)";
+    const named = names.find(isCredentialVariableName);
+    return named === undefined ? null : `printenv ${named} (a credential-named variable)`;
   }
-  return null;
+  if (program !== "env") return null;
+
+  let next = 0;
+  for (; next < rest.length; next++) {
+    const t = rest[next] ?? "";
+    if (t === "--") {
+      next++;
+      break;
+    }
+    // After `-i` nothing inherited is left to print, whatever runs next.
+    if (ENV_PRINTS_NOTHING.test(t)) return null;
+    const split = splitStringOf(t, rest[next + 1]);
+    if (split !== null) {
+      // The value of `-S` is the command line `env` goes on to run.
+      const apart = t === "-S" || t === "--split-string";
+      const after = rest.slice(next + (apart ? 2 : 1));
+      return environmentDumpOf(["env", ...tokenize(split), ...after]);
+    }
+    if (ENV_VALUE_FLAGS.has(t)) next++;
+    else if (!t.startsWith("-") && !SHELL_ASSIGNMENT.test(t)) break;
+  }
+  if (next >= rest.length) return "env (every variable)";
+  // `env` wraps a program: look at that program, and its own wrappers, in turn.
+  return environmentDumpOf(rest.slice(next));
 }
 
 /** Targets that are the terminal, so a redirect to one still prints. */
@@ -1649,6 +1736,63 @@ function stdoutGoesToFile(tokens: string[]): boolean {
   return tokens.some(
     (t, i) => /^(1|&)?>{1,2}\|?$/.test(t) && !TERMINAL_TARGETS.has(tokens[i + 1] ?? "")
   );
+}
+
+/** A stage's words with redirect operators as words of their own, and no trailing `&`. */
+function stageWords(stage: string): string[] {
+  return tokenize(spaceRedirects(stage)).filter((t) => t !== "&");
+}
+
+/**
+ * Can what stage `index` prints reach the transcript? Not when it, or a later
+ * stage, sends stdout to a file; nor when a later stage only counts, or is a
+ * login that reads the secret from its input (`docker login --password-stdin`).
+ *
+ * A later stage that keeps names by a filter (`| cut -d= -f1`) is NOT taken as
+ * safe: a line of a multi-line value that holds no `=` is printed whole.
+ */
+function dumpReachesTranscript(stages: string[], index: number): boolean {
+  return !stages.slice(index).some((stage, offset) => {
+    const words = stageWords(stage);
+    if (stdoutGoesToFile(words)) return true;
+    if (offset === 0) return false;
+    const program = programOf(words);
+    if (program === null || takesInputAsArguments(words)) return false;
+    const loginReadsItsInput =
+      words.includes("login") && words.some((t) => SECRET_FROM_INPUT_FLAGS.has(t));
+    return isNonEmittingSink(program, words) || loginReadsItsInput;
+  });
+}
+
+/** The command string a `bash -c '…'` stage hands to its shell, or `null`. */
+function shellPayloadOf(program: string, tokens: string[]): string | null {
+  if (!SHELL_DASH_C_PROGRAMS.has(program)) return null;
+  const flag = tokens.findIndex((t) => isDashCFlag(t));
+  return (flag === -1 ? undefined : tokens[flag + 1]) ?? null;
+}
+
+/**
+ * A command without its `#` comments: an unquoted `#` at the start of a word,
+ * to the end of the line. `env # show all` is `env`.
+ */
+function withoutComments(command: string): string {
+  let out = "";
+  let quote: string | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command.charAt(i);
+    if (quote) {
+      out += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+    } else if (ch === "#" && (i === 0 || /[\s;&|(]/.test(command.charAt(i - 1)))) {
+      while (i + 1 < command.length && command.charAt(i + 1) !== "\n") i++;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
 }
 
 /**
@@ -1675,38 +1819,30 @@ function withoutHeredocBodies(command: string): string {
  * Find `env` / `printenv` invocations whose values would reach the transcript.
  *
  * Pipeline-scoped like {@link findProcessListingReads}: a dump that reaches a
- * counting sink (`| wc -l`, `| grep -c`, `| grep -q`) renders no value, and is
- * the form the refusal recommends.
+ * counting sink (`| wc -l`, `| grep -c`, `| grep -q`) or a file renders no
+ * value. The same holds for a dump inside a `bash -c '…'` payload, whose sink
+ * or redirect stands outside the payload.
  */
 export function findEnvironmentDumps(command: string): SecretReadHit[] {
   const hits: SecretReadHit[] = [];
   if (!command) return hits;
 
-  for (const stages of splitPipelines(withoutHeredocBodies(command))) {
+  for (const stages of splitPipelines(withoutComments(withoutHeredocBodies(command)))) {
     for (const [index, stage] of stages.entries()) {
-      const spaced = tokenize(spaceRedirects(stage)).filter((t) => t !== "&");
-      const { args } = separateRedirects(spaced);
+      const { args } = separateRedirects(stageWords(stage));
+      const start = programIndex(args);
+      const payload =
+        start === -1 ? null : shellPayloadOf(programOf(args) ?? "", args.slice(start));
+      const dump = payload === null ? environmentDumpOf(args) : null;
+      if (payload === null && dump === null) continue;
+      if (!dumpReachesTranscript(stages, index)) continue;
 
-      const shell = programOf(args) ?? "";
-      if (SHELL_DASH_C_PROGRAMS.has(shell)) {
-        const flag = args.findIndex((t) => isDashCFlag(t));
-        const payload = flag === -1 ? undefined : args[flag + 1];
-        if (payload) hits.push(...findEnvironmentDumps(payload));
-        continue;
+      if (payload !== null) {
+        hits.push(...findEnvironmentDumps(payload));
+      } else if (dump !== null) {
+        const reader = dump.slice(0, dump.indexOf(" "));
+        hits.push({ segment: stage, reader, path: dump, kind: "env-dump" });
       }
-
-      const dump = environmentDumpOf(args);
-      if (dump === null || stdoutGoesToFile(spaced)) continue;
-
-      const reducedDownstream = stages.slice(index + 1).some((later) => {
-        const laterTokens = tokenize(later);
-        const laterProgram = programOf(laterTokens);
-        return laterProgram !== null && isNonEmittingSink(laterProgram, laterTokens);
-      });
-      if (reducedDownstream) continue;
-
-      const reader = dump.slice(0, dump.indexOf(" "));
-      hits.push({ segment: stage, reader, path: dump, kind: "env-dump" });
     }
   }
   return hits;
@@ -1762,9 +1898,13 @@ export function findGrepToolReads(toolInput: Record<string, unknown>, cwd = ""):
   if (toolInput.output_mode !== "content") return [];
   const path = typeof toolInput.path === "string" ? toolInput.path : "";
   const glob = typeof toolInput.glob === "string" ? toolInput.glob : "";
-  const named = [path, glob, path && glob ? `${path}/${glob}` : ""].filter((c) => c !== "");
+  // A glob that starts with `!` EXCLUDES what it names; a brace list names each alternative.
+  const globs = glob === "" || glob.startsWith("!") ? [] : expandBraces(glob);
+  const named = [path, ...globs, ...(path ? globs.map((g) => `${path}/${g}`) : [])];
   const searchRoot = resolveFrom(cwd, path || ".");
-  const hit = named.find(isRefusedForRead) ?? (isProtectedKeyPath(searchRoot) ? searchRoot : null);
+  const hit =
+    named.filter((c) => c !== "").find(isRefusedForRead) ??
+    (isProtectedKeyPath(searchRoot) ? searchRoot : null);
   return hit ? [{ segment: hit, reader: GREP_TOOL, path: hit, kind: "file-read" }] : [];
 }
 

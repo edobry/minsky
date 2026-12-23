@@ -276,3 +276,174 @@ describe("one override covers the new shapes", () => {
     }
   });
 });
+
+describe("fix round: holes closed", () => {
+  test.each([
+    // A trailing comment is not a program and not a variable name.
+    "env # show all",
+    "printenv # all variables",
+    "env # | wc -l",
+    // Wrapper words, with options of their own, before the dump.
+    "exec env",
+    "exec printenv",
+    "nice env",
+    "nice -n 10 env",
+    "sudo -E env",
+    "sudo -u root env",
+    "command -p env",
+    "timeout -s KILL 5 env",
+    "/usr/bin/time env",
+    "xargs env",
+    "env -S 'env'",
+    "env -u FOO bash -c 'env'",
+    // The same wrappers before the process listing, and a shell payload.
+    "exec pgrep -fl name",
+    "nice pgrep -fl name",
+    "sudo -E pgrep -lf name",
+    "timeout -s KILL 5 pgrep -fl name",
+    "bash -c 'pgrep -fl name'",
+    'sh -c "pgrep -lf name"',
+    // Names of a password or a connection string.
+    "printenv MYSQL_PWD",
+    "printenv DB_PASS",
+    "printenv SMTP_PASS",
+    "printenv EXAMPLE_DATABASE_URL_UNPOOLED",
+  ])("refuses %s", (command) => {
+    expect(shell(command)?.deny).toBeDefined();
+  });
+
+  test("refuses a Grep content search whose brace glob names a protected file", () => {
+    const out = outcome(
+      input("Grep", {
+        pattern: "API_TOKEN",
+        path: "/throwaway",
+        glob: "{.env,.env.local}",
+        output_mode: "content",
+      })
+    );
+    expect(out?.deny).toBeDefined();
+  });
+
+  test.each([
+    // Names-only by a filter prints every line of a multi-line value that holds
+    // no `=`, a private key for one. Only a form that never reads values passes.
+    "env | cut -d= -f1",
+    "env | sed 's/=.*//'",
+  ])("still refuses %s", (command) => {
+    expect(shell(command)?.deny).toBeDefined();
+  });
+});
+
+describe("fix round: wrong refusals removed", () => {
+  test.each([
+    // The dump cannot reach the screen: a later stage writes to a file.
+    "env | sort > /tmp/environment.txt",
+    "env | grep EXAMPLE > /tmp/found.txt",
+    "printenv | sort >> /tmp/environment.txt",
+    // A named secret piped into a login that reads it from its input.
+    "printenv EXAMPLE_API_TOKEN | docker login -u someone --password-stdin",
+    "printenv EXAMPLE_API_TOKEN | gh auth login --with-token",
+    // `env -S` runs the command in its value.
+    "env -S 'bun --version'",
+    "env --split-string='bun run scripts/example.ts'",
+    // After `-i` there is no inherited environment left to print.
+    "env -i env",
+    "env -i FOO=bar env",
+    "env -i printenv",
+    // The sink or the redirect stands outside the shell payload.
+    "bash -c 'env' | wc -l",
+    "bash -c 'env' | grep -c '^NAME='",
+    "bash -c 'env' > /tmp/environment.txt",
+    "bash -c 'pgrep -fl name' | wc -l",
+    // Counts and the shell's own directory are not credentials.
+    "printenv MAX_THINKING_TOKENS",
+    "printenv CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+    "printenv PWD",
+    "printenv OLDPWD",
+    // Wrapper words before ordinary programs, and lookups that run nothing.
+    "command -v env",
+    "command -v printenv",
+    "command -V pgrep",
+    "sudo -l",
+    "exec bun run scripts/example.ts",
+    "nice -n 10 bun test ./some.test.ts",
+    "xargs -n 1 echo",
+    "timeout -s KILL 5 bun run scripts/example.ts",
+    "sudo -u postgres psql -c 'select 1'",
+    // A comment that only mentions the word.
+    "echo done # env",
+    "ls # printenv",
+  ])("allows %s", (command) => {
+    expect(shell(command)).toBeNull();
+  });
+
+  test.each([
+    { pattern: "x", path: "/repo", glob: "!*.pem", output_mode: "content" },
+    { pattern: "x", path: "/repo", glob: "!**/.env", output_mode: "content" },
+    { pattern: "x", path: "/repo/src", glob: "*.{ts,tsx}", output_mode: "content" },
+  ])("allows a Grep content search with %j", (toolInput) => {
+    expect(outcome(input("Grep", toolInput))).toBeNull();
+  });
+});
+
+describe("fix round: the wrapper words reach the older checks too", () => {
+  test.each([
+    "timeout -s KILL 5 cat ~/.config/minsky/local-mcp-token",
+    "sudo -E cat /repo/.env",
+    "nice -n 10 head /repo/.env",
+    "bash -c 'ps aux'",
+    "exec ps aux",
+  ])("refuses %s", (command) => {
+    expect(shell(command)?.deny).toBeDefined();
+  });
+
+  test.each([
+    "nice -n 10 grep -c token ~/.config/minsky/config.yaml",
+    "exec ls ~/.config/minsky",
+    "bash -c 'ps -eo pid,etime,comm'",
+    // The reader's PATTERN is not a path, also behind a wrapper word.
+    "git ls-files | xargs grep -n secret",
+    "git ls-files | xargs grep -n credentials",
+    "sudo grep -n secret src/example.ts",
+    "git ls-files | xargs wc -l",
+  ])("allows %s", (command) => {
+    expect(shell(command)).toBeNull();
+  });
+});
+
+describe("fix round: a later stage behind xargs is not a sink", () => {
+  test.each([
+    // Behind `xargs` the dump becomes arguments, which the program names in its errors.
+    "env | xargs wc -l",
+    "env | xargs grep -c EXAMPLE",
+    "printenv EXAMPLE_API_TOKEN | xargs docker login --password-stdin",
+    "ps aux | xargs wc -l",
+    // The flag alone does not make a stage a login.
+    "env | xargs echo --with-token",
+    "printenv EXAMPLE_API_TOKEN | tee --password-stdin",
+  ])("refuses %s", (command) => {
+    expect(shell(command)?.deny).toBeDefined();
+  });
+
+  test.each([
+    "env -S'bun --version'",
+    "command -pv env",
+    "env | sudo wc -l",
+    "printenv EXAMPLE_API_TOKEN | helm registry login example.test -u someone --password-stdin",
+  ])("allows %s", (command) => {
+    expect(shell(command)).toBeNull();
+  });
+});
+
+describe("fix round: a sink inside a comment is no sink for a process listing", () => {
+  test.each(["pgrep -fl name # | wc -l", "ps aux # | grep -c name"])("refuses %s", (command) => {
+    expect(shell(command)?.deny).toBeDefined();
+  });
+
+  test.each(["pgrep -fl name | wc -l # a count", "ps aux | grep -c name # a count"])(
+    "allows %s",
+    (command) => {
+      expect(shell(command)).toBeNull();
+    }
+  );
+});

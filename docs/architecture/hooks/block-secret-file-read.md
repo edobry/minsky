@@ -12,6 +12,12 @@ Denies a command that would print a secret into the transcript.
 Do not answer a denial with a redaction filter
 (`.minsky/rules/terminal-command-best-practices.mdc`).
 
+For every check on a shell command, wrapper words (`sudo`, `command`, `exec`, `time`, `nohup`,
+`nice`, `env`, `timeout`, `xargs`) and their own options are skipped on the way to the program:
+`timeout -s KILL 5 cat <file>` is judged as `cat <file>`. `command -v name` runs nothing and passes.
+A later stage behind `xargs` is never taken as a counting sink: its input becomes arguments, which
+the program names in its error messages.
+
 ## Check 1: reading a secret-bearing file
 
 An emitting reader plus a known-secret-bearing path (`config.yaml`, `.env*`, `*.pem`,
@@ -59,9 +65,10 @@ Claude Code's own `Grep` tool is refused when it would print lines of a file tha
 for: `output_mode: "content"` with the file named by `path`, by `glob`, or by the two together, or
 with no `path` from inside the protected folder. The search `pattern` is never read as a path.
 `output_mode: "files_with_matches"` (the default) and `"count"` print no line and pass. Examples,
-templates and public keys pass as they do for `Read`.
+templates and public keys pass as they do for `Read`. A glob that starts with `!` excludes what it
+names and is not judged; a brace list (`{.env,.env.local}`) is judged by each alternative.
 
-Does NOT cover: a program that opens the file itself; `echo "$(cat ...)"`; `xargs`; `sh -c` inside `find -exec`; a path held in a variable (`for f in ...; do cat "$f"`) other than `$HOME` or `$XDG_CONFIG_HOME`; a search from a parent of the folder, through the shell or the `Grep` tool; a `Grep` glob with a wildcard in the name (`.env*`); wrappers with options of their own (`timeout -s`, `nice`); `case` arms; Minsky's own file readers and searchers (`session_read_file`, `session_grep_search`, `repo_read_file`, `repo_search`), which the guard is not called for.
+Does NOT cover: a program that opens the file itself; `echo "$(cat ...)"`; a path that reaches the reader through the input of `xargs`; `sh -c` inside `find -exec`; a path held in a variable (`for f in ...; do cat "$f"`) other than `$HOME` or `$XDG_CONFIG_HOME`; a search from a parent of the folder, through the shell or the `Grep` tool; a `Grep` glob with a wildcard in the name (`.env*`); `case` arms; Minsky's own file readers and searchers (`session_read_file`, `session_grep_search`, `repo_read_file`, `repo_search`), which the guard is not called for.
 
 ## Check 2: secret-emitting scripts
 
@@ -74,10 +81,11 @@ path does.
 
 A process listing that requests the **argv** column (`ps` with no `-o`, or `-o` naming
 `command`/`args`/`cmd`; `top -c`; `pgrep -a`; `pgrep` with both `-l` and `-f`, in any order,
-bundled or apart). argv is world-readable, so a secret any process passed as an argument lands in
-the output even though the command names no secret and no path. Keyed on the COLUMN, and
+bundled or apart), also inside a `bash -c` payload. argv is world-readable, so a secret any
+process passed as an argument lands in the output even though the command names no secret and no
+path. Keyed on the COLUMN, and
 PIPELINE-scoped: a listing whose pipeline ends in a counting sink (`| grep -c`, `| grep -q`,
-`| wc -l`) renders no row and is permitted.
+`| wc -l`) renders no row and is permitted. A sink written inside a `#` comment is not one.
 
 On macOS `pgrep -l` prints the process name, and with `-f` the full argument list; `-a` there only
 includes ancestors. `pgrep -f` alone (ids) and `pgrep -l` alone (ids and names) pass.
@@ -94,16 +102,21 @@ like check 3: a key-projecting stage (`| jq -r 'keys[]'`) or a counting sink per
 
 `env` or `printenv` with no program to run and no variable named prints every variable with its
 value. That denies, also at the head of a pipeline (`env | grep X`, `env | sort`) and inside a
-`bash -c` payload. So does `printenv NAME` when the name is a credential's: a part between
-underscores that is or ends in `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `APIKEY` or `CREDENTIAL`,
-or is `KEY`, `PAT`, `DSN`, `BEARER` or `AUTHORIZATION`, or a connection-string name such as
-`DATABASE_URL`.
+`bash -c` payload. A trailing `#` comment is not read as a program or a name. So does
+`printenv NAME` when the name is a credential's: a part between underscores that is or ends in
+`TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `APIKEY` or `CREDENTIAL`, or is `KEY`, `PAT`, `DSN`,
+`BEARER` or `AUTHORIZATION`; a part `PWD` or `PASS` beside another part (`MYSQL_PWD`, not `PWD`);
+or a connection-string name (`DATABASE_URL` anywhere in the name, `REDIS_URL`). The plural
+`TOKENS` is a count (`MAX_OUTPUT_TOKENS`) and passes.
 
 Allowed, because nothing of the environment is printed: `env` as a wrapper
-(`env NAME=value program`, `env -u NAME program`, `/usr/bin/env bun ...`), `env -i`, a pipeline
-that reaches a counting sink (`env | grep -c '^NAME='`, `env | wc -l`), output sent to a file,
-capture into a variable, `printenv NAME` for any other name, and the text `#!/usr/bin/env` in a
-file or a here-document. To look without printing a value:
+(`env NAME=value program`, `env -u NAME program`, `env -S 'program args'`, `/usr/bin/env bun ...`),
+`env -i`, a pipeline that reaches a counting sink (`env | grep -c '^NAME='`, `env | wc -l`),
+output sent to a file by the dump or by a later stage (`env | sort > file`), a later stage that is
+a login reading the secret from its input (`docker login --password-stdin`,
+`gh auth login --with-token`), a sink or a redirect outside a `bash -c` payload
+(`bash -c 'env' | wc -l`), capture into a variable, `printenv NAME` for any other name, and the
+text `#!/usr/bin/env` in a file or a here-document. To look without printing a value:
 
 ```bash
 [ -n "$NAME" ] && echo present                 # set or not
@@ -111,11 +124,19 @@ env | grep -c '^NAME='                         # count, not the line
 awk 'BEGIN { for (k in ENVIRON) print k }'     # names only
 ```
 
-Does NOT cover: `export -p`, `set` with no arguments, `declare -p`, `declare -x` and `typeset`,
-which print the same content; a dump inside a command substitution that is then printed
-(`echo "$(env)"`); a secret variable written into output (`echo "$NAME"`); another program printing
-its own environment (`docker exec ... env`, `ssh host env`); a later read of a file the dump was
-sent to.
+Does NOT cover: `export` with or without `-p`, `set` with no arguments, `declare -p`, `declare -x`
+and `typeset`, which print the same content; a dump inside a command substitution that is then
+printed (`echo "$(env)"`) or inside a process substitution (`diff <(env) file`); a secret variable
+written into output (`echo "$NAME"`); another program printing its own environment
+(`docker exec ... env`, `ssh host env`); a later read of a file the dump was sent to; `printenv` of
+a credential under a name the list does not know (`DIRECT_URL`).
+
+Refused though nothing secret is printed: a names-only filter after the dump (`env | cut -d= -f1`),
+on purpose, because a line of a multi-line value that holds no `=` is printed whole (the names-only
+form that passes is the `awk` line above); a group before a sink (`{ env; echo; } | wc -l`); a
+`case` arm `env)` alone on its line; `printenv` of a public value under a listed name
+(`SUPABASE_URL`); a named secret piped to a program that prints nothing but is not a login
+(`printenv NAME | pbcopy`).
 
 ## Why it denies rather than shipping calibration-first
 

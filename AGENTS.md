@@ -1283,7 +1283,7 @@ path.
   `.mcp.json`, …; naming the path is fine); (2) running a secret-emitting script
   (`scripts/drizzle-config-loader.ts`); (3) a process listing with argv (`ps` with no `-o` or
   `-o command/args/cmd`, `top -c`, `pgrep -a` or `-fl`); (4) `railway variable`/`variables`, any
-  form; (5) bare `env`/`printenv`, or `printenv` of a credential-named variable. For (3), (4) and
+  form; (5) `env`/`printenv` dump, or `printenv` of a credential-named variable. For (3), (4) and
   (5) a pipeline ending in `grep -c`/`grep -q`/`wc -l` passes; for (4) so does
   `jq -r 'keys[]'`. Do NOT answer it with a redaction filter
   (`terminal-command-best-practices.mdc`). `MINSKY_ALLOW_SECRET_FILE_READ` covers all five checks.
