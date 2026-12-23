@@ -1164,6 +1164,62 @@ describe("capacity.recommend Fable reset strategy (mt#5589)", () => {
     expect(paced.resetStrategy).toMatchObject({ state: "renewal-comes-first" });
   });
 
+  describe("a used reset (mt#6106)", () => {
+    type Weekly = NonNullable<RecommendCommandDeps["weekly"]>;
+    /** Both weeks nearly full 90 minutes ago; the live reading is low in the same week. */
+    const before = [70, 96].map(
+      (usedPercent, i): RecentReading => ({
+        ...history(usedPercent, 90),
+        scope: i === 0 ? "all" : "model:fable",
+        durationMinutes: 10_080,
+        resetAt: NOW + 48 * HOUR,
+      })
+    );
+    const collect = async () => claudeSnapshot(weeks(22.1, 0.4));
+
+    test("the one recorded reset looks used: it is reported and backs Fable no more", async () => {
+      const asked: unknown[] = [];
+      const weekly: Weekly = async (...args) => {
+        asked.push(args);
+        return before;
+      };
+      const answer = await ask(recorded, HARD, { collect, weekly });
+      expect(asked).toEqual([["anthropic", NATIVE, { sinceMs: SEEN, untilMs: NOW }]]);
+      expect(answer.resetStrategy).toMatchObject({
+        state: "reset-looks-used",
+        backs: [],
+        uses: [{ id: "fable-reset", expectedPointsBack: 48, observedPointsBack: 47.9 }],
+      });
+      expect(advice(answer)).toEqual(await ask(undefined, HARD, { collect }));
+      expect(answer.promotions).toMatchObject({ claude: { grants: [{ count: 1 }] } });
+      expect(JSON.stringify(answer)).not.toContain(NATIVE);
+    });
+
+    test("stored readings that cannot be read leave the use unknown and the advice as is", async () => {
+      const failing: Weekly[] = [
+        async () => null,
+        async () => {
+          throw new Error(`connect ECONNREFUSED ${NATIVE}`);
+        },
+      ];
+      const usual = await ask(recorded, HARD, { collect });
+      expect(usual.resetStrategy).toMatchObject({ state: "prefer-fable", uses: null });
+      for (const weekly of failing) {
+        expect(await ask(recorded, HARD, { collect, weekly })).toEqual(usual);
+      }
+    });
+
+    test("nothing more is read while no recorded reset counts", async () => {
+      let reads = 0;
+      const weekly: Weekly = async () => {
+        reads++;
+        return before;
+      };
+      for (const input of [{}, HARD]) await ask(nothing, input, { collect, weekly });
+      expect(reads).toBe(0);
+    });
+  });
+
   test("a recorded decision keeps the reason code", async () => {
     const store = new SqliteTelemetryStore(new Database(":memory:"));
     const capture: CaptureDeps = {

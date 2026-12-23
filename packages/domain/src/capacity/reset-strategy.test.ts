@@ -17,6 +17,7 @@ import {
   type ResetStrategyInput,
   type StrategyReading,
 } from "./reset-strategy";
+import type { WeekReading } from "./reset-use";
 
 const NOW = Date.parse("2026-12-23T12:00:00-05:00");
 const CONFIRMED = NOW - DAY;
@@ -338,6 +339,200 @@ describe("which reset first", () => {
       confirmOf(FABLE_ID)
     );
     expect(strategyOf({ shared: 40, fable: 30 }, { grants }).reset?.id).toBe(FABLE_ID);
+  });
+});
+
+describe("a used reset seen in stored readings", () => {
+  const LOOKS_USED = "reset-looks-used";
+  const RENEWS_IN = 3 * DAY;
+  /** One stored answer: both weeks, read this many hours ago. */
+  const stored = (
+    hoursAgo: number,
+    shared: number,
+    fable: number,
+    renewsIn = RENEWS_IN
+  ): WeekReading[] => {
+    const at = {
+      durationMinutes: WEEK_MINUTES,
+      resetAt: NOW + renewsIn,
+      observedAt: NOW - hoursAgo * HOUR,
+    };
+    return [
+      { ...at, scope: "all", usedPercent: shared },
+      { ...at, scope: "model:fable", usedPercent: fable },
+    ];
+  };
+  /** The strategy after these answers; the last one is also the current reading's level. */
+  const after = (
+    history: readonly WeekReading[] | null,
+    over: Partial<ResetStrategyInput> = {},
+    usage: Usage = { shared: 22.1, fable: 0.4 }
+  ) => strategyOf({ renewsIn: RENEWS_IN, ...usage }, { history, ...over });
+  const FALL = [...stored(3, 70, 96), ...stored(2, 22.1, 0.4)];
+  const fableGrant = (count: number | null) =>
+    grantsAfter(recordOf(FABLE_ID, { terms: { count } }), confirmOf(FABLE_ID));
+
+  test("reports expected and observed points, and leaves the recorded count alone", () => {
+    const s = after(FALL);
+    expect(s.uses).toEqual([
+      {
+        id: FABLE_ID,
+        seenAt: NOW - 2 * HOUR,
+        fablePercent: { before: 96, after: 0.4 },
+        sharedPercent: { before: 70, after: 22.1 },
+        expectedPointsBack: 48,
+        observedPointsBack: 47.9,
+      },
+    ]);
+    expect(s).toMatchObject({ state: PREFER, backs: ["fable"], reset: { count: 3 } });
+    expect(s.text).toStartWith(
+      "A Fable reset looks used: Fable went from 96% to 0.4% and the shared week from 70% to " +
+        "22.1% without a renewal, seen 2026-12-23 07:00 PST. Expected about 48 shared points " +
+        "back, observed 47.9. The record still says 3: record the use " +
+        "(docs/conductor-promotions.md), or confirm it again if no reset was used. A Fable " +
+        "reset is recorded (3, use by"
+    );
+  });
+
+  test("the same fall with a new renewal time is the weekly renewal: nothing", () => {
+    const history = [...stored(3, 70, 96, -2.5 * HOUR), ...stored(2, 22.1, 0.4)];
+    const s = after(history);
+    expect(s.uses).toEqual([]);
+    expect(s.text).toBe(after(null).text);
+  });
+
+  test("the current reading can be the one that shows the fall", () => {
+    expect(after(stored(3, 70, 96)).uses).toMatchObject([
+      { seenAt: NOW - 10_000, expectedPointsBack: 48, observedPointsBack: 47.9 },
+    ]);
+  });
+
+  const TWICE = [...FALL, ...stored(1.5, 60, 80), ...stored(1, 22.1, 0.4)];
+  test.each([
+    ["one of one", 1, FALL],
+    ["two of two", 2, TWICE],
+    ["one of an unknown count", null, FALL],
+  ])("%s: the grant stops backing Fable until it is recorded again", (_name, count, history) => {
+    for (const hard of [true, false]) {
+      const s = after(history, { grants: fableGrant(count), hard });
+      expect(s).toMatchObject({ state: LOOKS_USED, backs: [], reset: null });
+      expect(s.text).toEndWith("Until then hard work is ranked as usual.");
+    }
+  });
+
+  test("one of two: the other one still counts", () => {
+    expect(after(FALL, { grants: fableGrant(2) })).toMatchObject({
+      state: PREFER,
+      backs: ["fable"],
+      reset: { count: 2 },
+    });
+    expect(after(TWICE, { grants: fableGrant(3) }).text).toStartWith(
+      "2 Fable resets look used, the last one: Fable went from 80% to 0.4%"
+    );
+  });
+
+  test("once it is recorded and confirmed again, the use is no longer counted", () => {
+    const grants = grantsAfter(
+      recordOf(FABLE_ID, { terms: { count: 2 } }),
+      confirmOf(FABLE_ID),
+      recordOf(FABLE_ID, { terms: { count: 1 } }),
+      confirmOf(FABLE_ID, NOW - HOUR)
+    );
+    expect(after(FALL, { grants })).toMatchObject({
+      state: PREFER,
+      uses: [],
+      reset: { count: 1 },
+    });
+    // The reading after the confirmation is low because of a use from before it.
+    const between = grantsAfter(recordOf(FABLE_ID), confirmOf(FABLE_ID, NOW - 2.5 * HOUR));
+    expect(after(FALL, { grants: between }).uses).toEqual([]);
+  });
+
+  test("a refund that did not come is reported as it was", () => {
+    const s = after([...stored(3, 70, 96), ...stored(2, 70.4, 0.4)], {}, { shared: 71, fable: 1 });
+    expect(s.uses).toMatchObject([{ expectedPointsBack: 48, observedPointsBack: -0.4 }]);
+  });
+
+  test("with an unknown share the expected points are unknown", () => {
+    const s = after(FALL, {}, { shared: 22.1, fable: 0.4, share: null });
+    expect(s.uses).toMatchObject([{ expectedPointsBack: null, observedPointsBack: 47.9 }]);
+    expect(s.text).toContain("Expected an unknown number of shared points back, observed 47.9.");
+  });
+
+  test.each([
+    ["a fall below five points", [...stored(3, 70, 96), ...stored(2, 69, 91.1)]],
+    ["a rise", [...stored(3, 20, 30), ...stored(2, 22, 34)]],
+    ["a fall of the shared week alone", [...stored(3, 70, 40), ...stored(2, 60, 40)]],
+    ["only one of the two weeks", FALL.filter((r) => r.scope === "model:fable")],
+    ["a reading from the future", stored(-1, 0, 0)],
+    ["weeks that do not renew together", FALL.map((r, i) => (i % 2 ? r : { ...r, resetAt: NOW }))],
+  ])("nothing is reported for %s", (_name, history) => {
+    const last = history.at(-1)?.usedPercent ?? 0;
+    expect(after(history, {}, { shared: 75, fable: Math.max(last, 40) }).uses).toEqual([]);
+  });
+
+  test("unread readings leave the use unknown and the advice as it was", () => {
+    const s = after(null);
+    expect(s).toMatchObject({ state: PREFER, backs: ["fable"], uses: null });
+    expect(after([]).text).toBe(s.text);
+  });
+
+  describe("which recorded reset it was", () => {
+    const usedIds = (history: readonly WeekReading[], grants: readonly GrantView[]) =>
+      after(history, { grants }, { shared: 0.5, fable: 0 }).uses?.map((u) => u.id);
+    const CLEARED = [...stored(3, 80, 40), ...stored(2, 0.5, 0)];
+
+    test("the shared week tells a whole-week reset from a Fable reset", () => {
+      expect(usedIds(CLEARED, BOTH)).toEqual([WHOLE_WEEK_ID]);
+      const s = after(
+        [...stored(3, 80, 40), ...stored(2, 60, 0)],
+        { grants: BOTH },
+        { shared: 60, fable: 0 }
+      );
+      expect(s.uses).toMatchObject([
+        { id: FABLE_ID, expectedPointsBack: 20, observedPointsBack: 20 },
+      ]);
+      expect(s.reset?.id).toBe(WHOLE_WEEK_ID);
+    });
+
+    test("a whole-week reset is seen although Fable had hardly been used", () => {
+      const s = after(
+        [...stored(3, 83, 1.2), ...stored(2, 0.5, 0)],
+        { grants: BOTH },
+        { shared: 0.5, fable: 0 }
+      );
+      expect(s.uses).toMatchObject([
+        { id: WHOLE_WEEK_ID, expectedPointsBack: 83, observedPointsBack: 82.5 },
+      ]);
+      expect(s).toMatchObject({ state: PREFER, reset: { id: FABLE_ID } });
+      expect(s.text).toStartWith("A whole-week reset looks used: Fable went from 1.2% to 0%");
+    });
+
+    test("a whole-week reset that was withdrawn after its use is not charged to Fable's", () => {
+      const withdrawn = grantsAfter(
+        recordOf(FABLE_ID),
+        confirmOf(FABLE_ID),
+        recordOf(WHOLE_WEEK_ID),
+        confirmOf(WHOLE_WEEK_ID),
+        { action: "withdraw", id: WHOLE_WEEK_ID }
+      );
+      expect(usedIds(CLEARED, withdrawn)).toEqual([]);
+      // With no whole-week reset ever recorded, the fall is still reported.
+      expect(usedIds(CLEARED, FABLE_GRANT)).toEqual([FABLE_ID]);
+    });
+
+    test("a fall that fits both goes to the first to expire, unless one was confirmed since", () => {
+      // Fable accounts for all but two of the 50 shared points.
+      const either = [...stored(3, 50, 96), ...stored(2, 0.5, 0)];
+      expect(usedIds(either, BOTH)).toEqual([WHOLE_WEEK_ID]);
+      const since = grantsAfter(
+        recordOf(WHOLE_WEEK_ID),
+        confirmOf(WHOLE_WEEK_ID),
+        recordOf(FABLE_ID),
+        confirmOf(FABLE_ID, NOW - HOUR)
+      );
+      expect(usedIds(either, since)).toEqual([]);
+    });
   });
 });
 

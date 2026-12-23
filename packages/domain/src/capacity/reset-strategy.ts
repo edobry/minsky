@@ -15,24 +15,36 @@
  *   when the reset was last confirmed.
  * - **What comes back is an expectation.** The share is read from the Fable reading, but that the
  *   provider refunds it is the offer's stated term, not something Conductor has measured.
+ * - **A use seen in stored readings is reported, not recorded** (`reset-use.ts`). A grant whose
+ *   whole count looks used stops counting until it is recorded or confirmed again.
  */
 import { localTime, type GrantView } from "./promotions";
 import { ASSESSMENT_HORIZON_MS } from "./provider-assessment";
 import { span, type Recommendation, type RecommendationResult } from "./recommendation";
+import {
+  FABLE_SCOPE,
+  SAME_RENEWAL_MS,
+  SHARED_SCOPE,
+  WEEK_MINUTES,
+  expectedBack,
+  kindOf,
+  resetUsesSeen,
+  show,
+  unusedGrants,
+  type CountingGrant,
+  type ResetKind,
+  type ResetUse,
+  type WeekReading,
+} from "./reset-use";
 
 /** The operator's rule: at this use of either week a reset is worth naming. */
 export const RESET_AT_PERCENT = 95;
 const FULL_PERCENT = 100;
-const WEEK_MINUTES = 10_080;
 const HOUR_MS = 3_600_000;
-/** Both weekly renewals come from one answer; anything further apart is not the same week. */
-const SAME_RENEWAL_MS = 60_000;
 /** Below this many shared points a reset is not worth calling a refund. */
 const LEAST_REFUND = 1;
 
 const FABLE = "fable";
-const FABLE_SCOPE = "model:fable";
-const SHARED_SCOPE = "all";
 const weekKey = (scope: string) => `${scope}/${WEEK_MINUTES}`;
 
 /** Short on purpose: a delegation offer cuts the summary it ends at 240 characters. */
@@ -48,6 +60,7 @@ export type ResetStrategyState =
   | "use-reset-now"
   | "shared-week-nearly-full"
   | "renewal-comes-first"
+  | "reset-looks-used"
   | "no-reset-recorded";
 
 export interface ResetStrategy {
@@ -58,7 +71,7 @@ export interface ResetStrategy {
   /** The reset to use first: the one that expires first. */
   readonly reset: {
     readonly id: string;
-    readonly clears: "fable" | "whole-week";
+    readonly clears: ResetKind;
     readonly count: number | null;
     readonly expiresAt: number;
     readonly confirmedAt: number;
@@ -76,15 +89,12 @@ export interface ResetStrategy {
     readonly fableStopsAtPercent: number;
     readonly sharedPointsBackThen: number;
   } | null;
+  /** Probable uses since the last confirmation, oldest first; null = the readings are unknown. */
+  readonly uses: readonly ResetUse[] | null;
 }
 
-export interface StrategyReading {
-  readonly scope: string;
-  readonly durationMinutes: number;
-  readonly usedPercent: number | null;
+export interface StrategyReading extends WeekReading {
   readonly share: number | null;
-  readonly resetAt: number | null;
-  readonly observedAt: number | null;
 }
 
 export interface ResetStrategyInput {
@@ -92,21 +102,21 @@ export interface ResetStrategyInput {
   /** The Claude account's evaluated grants. An unreadable history is not an empty one: skip it. */
   readonly grants: readonly GrantView[];
   readonly readings: readonly StrategyReading[];
+  /** Stored weekly readings from `countingSince` until now; null or absent = unknown. */
+  readonly history?: readonly WeekReading[] | null;
   /** Recent points per hour, keyed `<scope>/<durationMinutes>`; absent = unknown. */
   readonly pacePerHour?: Readonly<Record<string, number>>;
   /** The caller marked the work as hard. */
   readonly hard: boolean;
 }
 
-type CountingGrant = GrantView & { readonly confirmedShownAt: number };
-
-const clearsWholeWeek = (g: GrantView): boolean => g.resetScope?.includes(SHARED_SCOPE) === true;
+const clearsWholeWeek = (g: GrantView): boolean => kindOf(g) === "whole-week";
 
 function counts(g: GrantView): g is CountingGrant {
   return (
     g.status === "active" &&
     g.confirmedShownAt !== null &&
-    (clearsWholeWeek(g) || g.resetScope?.includes(FABLE_SCOPE) === true) &&
+    kindOf(g) !== null &&
     (g.models === null || g.models.includes(FABLE))
   );
 }
@@ -121,6 +131,12 @@ function countingGrants(grants: readonly GrantView[]): CountingGrant[] {
         Number(clearsWholeWeek(a)) - Number(clearsWholeWeek(b)) ||
         (a.id < b.id ? -1 : 1)
     );
+}
+
+/** The earliest confirmation of a grant that counts: where to look for uses from. Null = none. */
+export function countingSince(grants: readonly GrantView[]): number | null {
+  const confirmed = grants.filter(counts).map((g) => g.confirmedShownAt);
+  return confirmed.length === 0 ? null : Math.min(...confirmed);
 }
 
 interface Week {
@@ -166,12 +182,8 @@ function weeksOf({ now, readings, pacePerHour }: ResetStrategyInput): Weeks | nu
   };
 }
 
-const show = (n: number): number => Math.round(n * 10) / 10;
-
-function pointsBack(grant: GrantView, { shared, fable }: Weeks): number | null {
-  if (clearsWholeWeek(grant)) return shared.used;
-  return fable.share === null ? null : Math.min(fable.used * fable.share, shared.used);
-}
+const pointsBack = (grant: GrantView, { shared, fable }: Weeks): number | null =>
+  expectedBack(kindOf(grant) ?? "fable", { shared: shared.used, fable: fable.used }, fable.share);
 
 /** How far Fable can still climb when the shared week, which it also draws on, fills first. */
 function ceilingOf({ shared, fable }: Weeks): ResetStrategy["ceiling"] {
@@ -331,23 +343,67 @@ function renewalText(grant: CountingGrant, weeks: Weeks, now: number): string {
   );
 }
 
+/** What the falls counted against one grant showed, and what to do about its record. */
+function usedText(grant: CountingGrant, uses: readonly ResetUse[]): string[] {
+  const own = uses.filter((u) => u.id === grant.id);
+  const last = own.at(-1);
+  if (last === undefined) return [];
+  const name = nameOf(grant);
+  const { fablePercent, sharedPercent, expectedPointsBack: expected } = last;
+  return [
+    `${own.length === 1 ? `A ${name} looks used` : `${own.length} ${name}s look used, the last one`}` +
+      `: Fable went from ${show(fablePercent.before)}% to ${show(fablePercent.after)}% and the ` +
+      `shared week from ${show(sharedPercent.before)}% to ${show(sharedPercent.after)}% without a ` +
+      `renewal, seen ${localTime(last.seenAt, grant.timezone)}.`,
+    `Expected ${expected === null ? "an unknown number of" : `about ${expected}`} shared ` +
+      `points back, observed ${last.observedPointsBack}.`,
+    `${grant.count === null ? "The record is unchanged" : `The record still says ${grant.count}`}: ` +
+      `record the use (${RECORD_DOC}), or confirm it again if no reset was used.`,
+  ];
+}
+
+const NO_ADVICE = {
+  backs: [],
+  reset: null,
+  sharedPointsBack: null,
+  sharedPercentAfter: null,
+  ceiling: null,
+} as const;
+
 /** Null when there is nothing to say: no reset counts and the work was not marked hard. */
 export function resetStrategy(input: ResetStrategyInput): ResetStrategy | null {
-  const { now } = input;
-  const grants = countingGrants(input.grants);
-  const [grant] = grants;
-  if (grant === undefined) {
+  const { now, history = null } = input;
+  const counting = countingGrants(input.grants);
+  if (counting.length === 0) {
     if (!input.hard) return null;
     return {
+      ...NO_ADVICE,
       state: "no-reset-recorded",
       text:
         "No confirmed Fable reset is recorded, so hard work is ranked as usual. If one exists, " +
         `record and confirm it: ${RECORD_DOC}.`,
-      backs: [],
-      reset: null,
-      sharedPointsBack: null,
-      sharedPercentAfter: null,
-      ceiling: null,
+      uses: [],
+    };
+  }
+  const uses =
+    history === null
+      ? null
+      : resetUsesSeen({
+          now,
+          counting,
+          recorded: input.grants,
+          readings: [...history, ...input.readings],
+          share: input.readings.find((r) => r.scope === FABLE_SCOPE)?.share ?? null,
+        });
+  const used = counting.flatMap((g) => usedText(g, uses ?? []));
+  const grants = unusedGrants(counting, uses ?? []);
+  const [grant] = grants;
+  if (grant === undefined) {
+    return {
+      ...NO_ADVICE,
+      state: "reset-looks-used",
+      text: [...used, "Until then hard work is ranked as usual."].join(" "),
+      uses,
     };
   }
   const fable = grants.find((g) => !clearsWholeWeek(g));
@@ -359,14 +415,15 @@ export function resetStrategy(input: ResetStrategyInput): ResetStrategy | null {
     fable === undefined
       ? "It clears Fable as well."
       : "It expires before any Fable reset and clears Fable as well, so use it first.";
+  const advice =
+    weeks === null || due === null
+      ? undueText(grant, fable, weeks, ceiling, order, now)
+      : due === "renewal-comes-first"
+        ? renewalText(grant, weeks, now)
+        : dueText(due, grant, weeks, back, order, now);
   return {
     state: due ?? (fable === undefined ? "whole-week-reset-only" : "prefer-fable"),
-    text:
-      weeks === null || due === null
-        ? undueText(grant, fable, weeks, ceiling, order, now)
-        : due === "renewal-comes-first"
-          ? renewalText(grant, weeks, now)
-          : dueText(due, grant, weeks, back, order, now),
+    text: [...used, advice].join(" "),
     backs: fable === undefined ? [] : [FABLE],
     reset: {
       id: grant.id,
@@ -378,6 +435,7 @@ export function resetStrategy(input: ResetStrategyInput): ResetStrategy | null {
     sharedPointsBack: back === null ? null : show(back),
     sharedPercentAfter: weeks === null || back === null ? null : show(weeks.shared.used - back),
     ceiling,
+    uses,
   };
 }
 

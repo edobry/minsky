@@ -7,7 +7,8 @@ spends, redeems and switches nothing, and it changes no setting.
 Code: `packages/domain/src/capacity/recommendation.ts` (pure builder),
 `src/adapters/shared/commands/capacity-recommend.ts` (command and local collection),
 `packages/domain/src/capacity/running-workers.ts` (Claude work already running),
-`packages/domain/src/capacity/reset-strategy.ts` (hard work and a recorded Fable reset).
+`packages/domain/src/capacity/reset-strategy.ts` (hard work and a recorded Fable reset),
+`packages/domain/src/capacity/reset-use.ts` (noticing a used reset).
 
 ```
 minsky observability capacity recommend --demand '{"all/300":{"low":2,"high":5},"all/10080":3}'
@@ -96,10 +97,14 @@ With `--difficulty hard` and a reset that counts:
 - a Fable option that fits, or is a tight fit, is ranked ahead of Opus and the rest. A tight fit is
   included because the aim is to use Fable's week faster than its sustainable pace, and that alone
   makes it tight. Its `fit` still says `tight`;
-- the option carries `resetBacked: true` and the reason `reset-backed`, and the summary ends with the
-  reason;
+- the option carries `resetBacked: true` and the reason `reset-backed`. When the reset is what put Fable
+  first, the summary ends by saying so;
 - a job that exceeds Fable's week or the shared week still goes elsewhere or waits. What a reset
   would give back is never counted as room.
+
+A whole-week reset alone changes no order: it gives back the work of every model alike, so Opus work costs
+no more than Fable work. With both recorded, the Fable reset is the reason, also when the whole-week one
+expires first.
 
 A pin, a `--models` filter and a preference work as before.
 
@@ -111,12 +116,15 @@ no block and the ranking is the usual one.
 
 | `state`                   | When                                              | What `text` says                                      |
 | ------------------------- | ------------------------------------------------- | ----------------------------------------------------- |
-| `prefer-fable`            | a reset counts and neither week is at 95%         | give hard work to Fable; what a reset would return    |
+| `prefer-fable`            | a Fable reset counts and neither week is at 95%   | give hard work to Fable; what a reset would return    |
+| `whole-week-reset-only`   | only a whole-week reset counts, neither at 95%    | what it gives back; hard work is ranked as usual      |
 | `use-reset-now`           | Fable's week is at 95% or more                    | time to use a reset, which one, what comes back       |
 | `shared-week-nearly-full` | the shared week is at 95% or more                 | what a reset gives back now, without a verdict        |
 | `renewal-comes-first`     | one is at 95%, but the week renews before it ends | when the week renews; keep the reset                  |
+| `reset-looks-used`        | every recorded reset looks used                   | what was seen; record the use                         |
 | `no-reset-recorded`       | hard work, and no reset counts                    | hard work is ranked as usual; where to record a reset |
 
+- **`backs`** lists the models to rank first for hard work: Fable while a Fable reset counts, else none.
 - **`reset`** is the one to use first: the earliest use-by time. A whole-week reset clears Fable too,
   so it counts as well. With the same use-by time the Fable reset goes first.
 - **`sharedPointsBack`** is Fable's used percent times Fable's share of the shared week, which each
@@ -125,7 +133,9 @@ no block and the ranking is the usual one.
   renewed, or when the two weeks do not renew together. In the last three cases no reset is named
   for use. `sharedPercentAfter` is what the shared week would then read.
 - **`ceiling`** appears when the shared week fills before Fable reaches 95%: how many more Fable
-  points it allows, where Fable stops, and what a reset would give back then.
+  points it allows, where Fable stops, and what a Fable reset would give back then.
+- **`uses`** lists the probable uses seen since the last confirmation; see
+  [below](#noticing-a-used-reset). It is null when the stored readings could not be read.
 - **The renewal comes first** when the recent pace of the week that reached 95%, times the hours
   left, is less than the points left, and the reset is still valid after the renewal. With no known
   pace the text gives both times instead.
@@ -136,15 +146,50 @@ Limits:
   undone. Conductor uses none, switches no model and sends no message.
 - That the shared points come back is the offer's stated term. No use of a Fable reset has been
   measured yet, so treat the number as an expectation and take a new reading afterwards.
-- A use is not noticed. Until it is
-  [recorded](conductor-promotions.md#after-a-reset-was-used), the reset still counts.
 - The recent pace covers the last few hours at most. After a quiet spell it is low, and the renewal
   can seem to come first when it will not.
-- When the reading behind "use it now" is older than the 90-second horizon, the text says so and asks
-  for a new one first.
+- When the reading behind the numbers is older than the 90-second horizon, the text says how old it is,
+  and asks for a new one before a reset is used.
 
-To repeat it with invented readings, run this in the repository. It prints the text for three weeks:
-40% shared with Fable at 30%, 70% with 96%, and 96% with 36%.
+### Noticing a used reset
+
+While a reset counts, the answer also looks at the stored weekly readings since that reset was last
+confirmed. Within one week a used percent only grows. When Fable falls by five points or more and the
+renewal time is the same, a reset was probably used. The text then says so first:
+
+> A Fable reset looks used: Fable went from 96% to 0.4% and the shared week from 70% to 22.1% without a
+> renewal, seen 2026-11-04 13:00 EST. Expected about 48 shared points back, observed 47.9. The record
+> still says 1: record the use (docs/conductor-promotions.md), or confirm it again if no reset was used.
+
+- **The record is not changed.** A Fable or whole-week reset still counts until as many uses were seen as
+  the record has resets; a record without a count has one. After that it backs nothing and is not named
+  for use until it is [recorded or confirmed again](conductor-promotions.md#after-a-reset-was-used).
+- **A fall with a new renewal time** is the weekly renewal and is not reported.
+- **Expected** is what the reset gives back by the offer's terms, from the reading before the fall.
+  **Observed** is how far the shared week really fell. Work done between the two readings makes it smaller.
+- **Which reset it was** is read from the shared week: near zero means a whole-week reset, near what a Fable
+  reset would leave means a Fable reset. A whole-week reset is also noticed when Fable had hardly been
+  used and the shared week alone fell. A fall that fits both is counted against the reset that expires
+  first.
+- `uses` gives each one with the grant's `id`, the time it was seen (`seenAt`), both weeks before and after,
+  `expectedPointsBack` and `observedPointsBack`.
+
+What is missed or mistaken:
+
+- a use with no stored reading between it and the weekly renewal, or between it and new work that brought
+  Fable back to within five points of the old level;
+- a use after which the provider also moved the renewal time: it looks like a renewal;
+- a use between the last reading and a confirmation, which is taken as already recorded;
+- one wrong low reading, or a reset the provider gave to everyone, looks like a use. Confirm the record
+  again to clear it.
+
+The five points are chosen, not measured.
+
+### Repeating it
+
+With invented readings, run this in the repository. It prints the text for three weeks: 40% shared with
+Fable at 30%, 70% with 96%, and 96% with 36%. The fourth text follows a fall from 70% and 96% one hour
+later.
 
 ```bash
 bun -e '
@@ -160,18 +205,22 @@ const events = [
   { action: "confirm", id: record.id, confirmedAt: now, availability: "shown" },
 ].map((c, i) => ({ seq: i + 1, appliedAt: now, change: promotionChangeSchema.parse(c) }));
 const { grants } = evaluatePromotions(foldPromotions(events), { now, nextRenewalAt: null });
-const week = (scope, usedPercent, share) =>
-  ({ scope, durationMinutes: 10080, usedPercent, share, resetAt: now + 3 * 86400000, observedAt: now });
+const weeks = (shared, fable, observedAt) => [["all", shared, null], ["model:fable", fable, 0.5]].map(
+  ([scope, usedPercent, share]) =>
+    ({ scope, durationMinutes: 10080, usedPercent, share, resetAt: now + 3 * 86400000, observedAt }));
 for (const [shared, fable] of [[40, 30], [70, 96], [96, 36]]) {
-  const readings = [week("all", shared, null), week("model:fable", fable, 0.5)];
-  console.log(resetStrategy({ now, grants, readings, hard: true }).text);
-}'
+  console.log(resetStrategy({ now, grants, readings: weeks(shared, fable, now), hard: true }).text);
+}
+const later = now + 3600000;
+const seen = { history: weeks(70, 96, now), readings: weeks(22.1, 0.4, later) };
+console.log(resetStrategy({ now: later, grants, ...seen, hard: true }).text);'
 ```
 
 ```
 A Fable reset is recorded (1, use by 2026-12-31 23:59 EST, last confirmed 2026-11-04). Give hard work to Fable instead of Opus: a reset gives back the shared points Fable uses, 15 so far. Routine work stays on Sonnet.
 Fable is at 96%. Time to use the Fable reset: it sets Fable to 0 and gives back about 48 shared points. Only the account owner can use it, in Claude under Settings, Usage; it cannot be undone. The week renews 2026-11-07 12:00 EST; the reset is lost if unused after 2026-12-31 23:59 EST. Afterwards record the use (docs/conductor-promotions.md) and take a new reading.
 The shared week is at 96%. A Fable reset gives back about 18 shared points now. Only the account owner can use it, in Claude under Settings, Usage; it cannot be undone. The week renews 2026-11-07 12:00 EST; the reset is lost if unused after 2026-12-31 23:59 EST. Afterwards record the use (docs/conductor-promotions.md) and take a new reading.
+A Fable reset looks used: Fable went from 96% to 0.4% and the shared week from 70% to 22.1% without a renewal, seen 2026-11-04 13:00 EST. Expected about 48 shared points back, observed 47.9. The record still says 1: record the use (docs/conductor-promotions.md), or confirm it again if no reset was used. Until then hard work is ranked as usual.
 ```
 
 ## Claude work already running
@@ -247,6 +296,9 @@ minsky observability capacity recommend --demand '{"all/300":5,"all/10080":3}' -
   the newest must be within the freshness horizon. A missing, failing, oversized or malformed
   history leaves the pace unknown and the answer is still served. The 90 seconds, 6 hours and 5000
   rows are provisional, not calibrated.
+- While a recorded reset counts, a second read-only query fetches the weekly readings since its last
+  confirmation, at most 50,000 rows (about 100 days). If it fails or finds more, a use is unknown and the
+  advice is as without it.
 - Demand ranges are as supplied. Demand inferred from history is not wired into the command; the
   builder accepts `inferred` ranges with a confidence label for a caller that has them.
 - The next check reflects evidence expiry or renewal times. It does not consult the opt-in Claude
