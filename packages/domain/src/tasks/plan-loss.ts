@@ -14,9 +14,16 @@
  * What counts as a successor of a lost line:
  * - a criterion in the new text that shares about half of its words (a
  *   rewording: it passes and is reported), or
- * - a line in its place that says what happened: a single replaced line with a
- *   word such as "moved" or "changed", or a note with such a word and a date,
- *   a task or a pull request.
+ * - a note that says what happened. A note covers ONE line: it is the only
+ *   line put in the place of the only criterion lost there. Several lines are
+ *   covered only by a note that quotes each of them. A plain sentence is a
+ *   note when it has a word such as "moved" or "dropped"; a list item, which
+ *   may be a new criterion, only when it also names a date, a task or a pull
+ *   request. Every line excused this way is reported (`excused`).
+ *
+ * An id counts as settled only when its entry is already in the OLD text. A
+ * line written into the new text under "Removed from the plan" is not an
+ * entry: entries come from the caller's accounting and are written by the gate.
  *
  * Known gaps, by design: a criterion gutted by a rewording that keeps half of
  * its words; an overruling sentence in plain prose; a box moved into another
@@ -52,6 +59,8 @@ export interface PlanCheck {
   blocks: PlanBlock[];
   /** Criteria that came back in other words. Reported, never asked about. */
   reworded: Array<{ from: string; to: string }>;
+  /** Lost criteria that a note in the new text stands for. Reported, never asked about. */
+  excused: Array<{ line: string; note: string }>;
 }
 
 export const REMOVED_SECTION_TITLE = "Removed from the plan";
@@ -87,10 +96,10 @@ const OVERRULES = [
 const PARKS = [/\bparked\b/i, /\bdo not build (?:it|this)\b/i, /\bshelved\b/i];
 const NOT_PARKED = /\bno longer (?:parked|on hold)\b|\bun-?parked\b/i;
 
-/** A line put in the place of ONE criterion that says what became of it. */
+/** A plain sentence with one of these words says what became of a criterion. */
 const SAYS_WHAT_HAPPENED =
   /\b(?:moved|changed|amended|dropped|delivered|narrowed|corrected|superseded|replaced|rescoped|split|merged into|covered by|owned by|done by|shipped|adjusted)\b/i;
-/** A note that may stand for several criteria: it names a task they moved to, */
+/** A list item is a note only when it names a task the line moved to, */
 const MOVED_TO_TASK = /\bmoved\b[^\n]{0,120}\b[a-z]{2,}#\d+/i;
 /** or says what happened together with a date, a task or a pull request. */
 const DATED_NOTE =
@@ -322,7 +331,7 @@ function findBlocks(before: ParsedPlan, after: ParsedPlan): PlanBlock[] {
       kind = "parks";
     if (!kind) continue;
     const id = lineId(line);
-    if (after.accountedIds.has(id) || blocks.some((x) => x.id === id)) continue;
+    if (before.accountedIds.has(id) || blocks.some((x) => x.id === id)) continue;
     blocks.push({ id, line, kind, openCriteria });
   }
   return blocks;
@@ -340,11 +349,13 @@ export function checkPlanEdit(before: string, after: string): PlanCheck {
   const taken = new Set<Criterion>();
 
   const gone = old.criteria.filter(
-    (c) => c.open && !kept.has(c.norm) && !next.accountedIds.has(c.id)
+    (c) => c.open && !kept.has(c.norm) && !old.accountedIds.has(c.id)
   );
   const hunks = gone.length > 0 ? changedStretches(old.lines, next.lines) : [];
   const lost: Criterion[] = [];
   const reworded: PlanCheck["reworded"] = [];
+  const excused: PlanCheck["excused"] = [];
+  const unmatched: Criterion[] = [];
 
   for (const criterion of gone) {
     const own = words(criterion.text);
@@ -363,19 +374,36 @@ export function checkPlanEdit(before: string, after: string): PlanCheck {
       continue;
     }
 
-    const hunk = hunks.find((h) => criterion.line >= h.removed[0] && criterion.line < h.removed[1]);
-    if (hunk && hunk.added.join("").trim() !== "") {
-      const alone =
-        gone.filter((g) => g.line >= hunk.removed[0] && g.line < hunk.removed[1]).length === 1;
-      const saysSo =
-        (alone && SAYS_WHAT_HAPPENED.test(hunk.added.join(" "))) ||
-        hunk.added.some((l) => MOVED_TO_TASK.test(l) || DATED_NOTE.test(l));
-      if (saysSo) continue;
-    }
-    lost.push(criterion);
+    unmatched.push(criterion);
   }
 
-  return { lost, blocks: findBlocks(old, next), reworded };
+  for (const criterion of unmatched) {
+    const hunk = hunks.find((h) => criterion.line >= h.removed[0] && criterion.line < h.removed[1]);
+    const note = hunk ? noteFor(criterion, hunk, unmatched) : undefined;
+    if (note) excused.push({ line: criterion.text, note });
+    else lost.push(criterion);
+  }
+
+  return { lost, blocks: findBlocks(old, next), reworded, excused };
+}
+
+function isNote(line: string): boolean {
+  if (MOVED_TO_TASK.test(line) || DATED_NOTE.test(line)) return true;
+  // A list item may be a new criterion; an ordinary word in it proves nothing.
+  return !LIST_ITEM.test(line) && SAYS_WHAT_HAPPENED.test(line);
+}
+
+/** The note in a changed stretch that stands for this criterion, if there is one. */
+function noteFor(criterion: Criterion, hunk: Hunk, unmatched: Criterion[]): string | undefined {
+  const added = hunk.added.map((l) => l.trim()).filter((l) => l !== "");
+  const notes = added.filter(isNote);
+  // A note that quotes the line stands for it, however many lines it quotes.
+  const naming = notes.find((l) => normalizeLine(l).includes(criterion.norm));
+  if (naming) return naming;
+  // Otherwise one note stands for one line: nothing else was put there and
+  // nothing else was lost there.
+  const lostHere = unmatched.filter((c) => c.line >= hunk.removed[0] && c.line < hunk.removed[1]);
+  return lostHere.length === 1 && added.length === 1 ? notes[0] : undefined;
 }
 
 /** Boxes that are neither ticked nor accounted for under "Removed from the plan". */

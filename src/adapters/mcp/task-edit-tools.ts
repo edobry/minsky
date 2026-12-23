@@ -199,10 +199,12 @@ const TaskIdentifierSchema = z.object({
 /** What a successful text write adds to its reply: rewordings and new entries. */
 function planNotes(outcome: {
   reworded: Array<{ from: string; to: string }>;
+  excusedByNote: Array<{ line: string; note: string }>;
   removedFromPlan: string[];
 }): Record<string, unknown> {
   return {
     ...(outcome.reworded.length > 0 ? { reworded: outcome.reworded } : {}),
+    ...(outcome.excusedByNote.length > 0 ? { excusedByNote: outcome.excusedByNote } : {}),
     ...(outcome.removedFromPlan.length > 0 ? { removedFromPlan: outcome.removedFromPlan } : {}),
   };
 }
@@ -513,6 +515,9 @@ export function registerTaskEditTools(
               taskId: typedArgs.taskId,
               spec: finalContent,
               accounting: typedArgs.accounting,
+              // A patch is merged into the text read above. If that text has
+              // changed since, the write is refused and nothing is saved.
+              basedOn: specExists ? originalContent : undefined,
               repo: typedArgs.repo,
               workspace: typedArgs.workspace,
               session: typedArgs.session,
@@ -624,25 +629,25 @@ export function registerTaskEditTools(
 
           const content = specResult.content;
 
-          // Count occurrences
-          const occurrences = countOccurrences(content, typedArgs.search);
-
-          if (occurrences === 0) {
-            throw new Error(
-              `Search text not found in task ${typedArgs.taskId}: "${typedArgs.search}"`
-            );
-          }
-
-          if (occurrences > 1) {
-            throw new Error(
-              `Search text found ${occurrences} times in task ${typedArgs.taskId}. Please provide more context to make it unique.`
-            );
-          }
-
-          // Perform replacement using function-replacer overload to avoid special $-pattern
-          // substitutions (e.g. dollar-backtick, dollar-ampersand) in the replace string.
+          // The one replacement, as a function of the text it is made on: the
+          // gate calls it again if the text has changed by the time of the write.
+          const search = typedArgs.search;
           const replaceValue = typedArgs.replace;
-          const newContent = content.replace(typedArgs.search, () => replaceValue);
+          const replaceOnce = (current: string): string => {
+            const occurrences = countOccurrences(current, search);
+            if (occurrences === 0) {
+              throw new Error(`Search text not found in task ${typedArgs.taskId}: "${search}"`);
+            }
+            if (occurrences > 1) {
+              throw new Error(
+                `Search text found ${occurrences} times in task ${typedArgs.taskId}. Please provide more context to make it unique.`
+              );
+            }
+            // Function-replacer overload: no special $-pattern substitutions
+            // (dollar-backtick, dollar-ampersand) in the replace string.
+            return current.replace(search, () => replaceValue);
+          };
+          const newContent = replaceOnce(content);
 
           // Apply the changes by updating the task
           // Through the gate, as in tasks.spec.patch above.
@@ -651,6 +656,10 @@ export function registerTaskEditTools(
               taskId: typedArgs.taskId,
               spec: newContent,
               accounting: typedArgs.accounting,
+              // If the text changed since it was read above, the one
+              // replacement is made again on the text that is there now.
+              basedOn: content,
+              rebuild: replaceOnce,
               repo: typedArgs.repo,
               workspace: typedArgs.workspace,
               session: typedArgs.session,

@@ -6,6 +6,7 @@ import { checkPlanEdit, lineId, openBoxes, parsePlan, withRemovedEntries } from 
 import { movedTargets, parseEntry, readAccounting, settlePlanEdit } from "./plan-accounting";
 import { isDraft } from "./spec-write-gate";
 
+const EXPORT_TEXT = "The export writes one file per day.";
 const RETRY = "- [ ] A failed upload is retried three times and then reported.";
 const BASE = [
   "## Summary",
@@ -57,12 +58,14 @@ describe("checkPlanEdit: nothing to ask", () => {
     expect(check.reworded).toEqual([{ from: RETRY.slice(6), to: next }]);
   });
 
-  test("several lines replaced under a dated note that says what happened", () => {
+  test("a note that names the lines it stands for covers them, and the result says so", () => {
     const after = BASE.replace(
       `- [ ] The export writes one file per day.\n${RETRY}`,
-      "Narrowed on 2026-03-10 after the review: only the nightly job stays.\n- [ ] The nightly job runs at 02:00."
+      `Dropped on 2026-03-10: "${EXPORT_TEXT}" and "${RETRY.slice(6)}"`
     );
-    expect(asks(after)).toBe(0);
+    const check = checkPlanEdit(BASE, after);
+    expect(check.lost).toEqual([]);
+    expect(check.excused.map((e) => e.line)).toEqual([EXPORT_TEXT, RETRY.slice(6)]);
   });
 });
 
@@ -87,6 +90,35 @@ describe("checkPlanEdit: asks", () => {
 
   test("a line rewritten in place into something else", () => {
     expect(asks(BASE.replace(RETRY, "- [ ] The colour of the button is blue."))).toBe(1);
+  });
+
+  test("one dated sentence does not stand for several lines", () => {
+    const after = BASE.replace(
+      `- [ ] The export writes one file per day.\n${RETRY}`,
+      "Narrowed on 2026-03-10 after the review: only the nightly job stays.\n- [ ] The nightly job runs at 02:00."
+    );
+    expect(asks(after)).toBe(2);
+  });
+
+  test("a full replacement with a dated sentence somewhere loses every criterion", () => {
+    const after = "## Summary\n\nTurned into an umbrella; the scope changed on 2026-03-10.\n";
+    expect(asks(after)).toBe(3);
+  });
+
+  test("a new criterion with an ordinary word such as changed is not a note", () => {
+    expect(asks(BASE.replace(RETRY, "- [ ] The button colour can be changed."))).toBe(1);
+  });
+
+  test("a line written by hand under Removed from the plan is not an entry", () => {
+    const id = lineId(RETRY.slice(6));
+    const after = `${BASE.replace(`${RETRY}\n`, "")}\n## Removed from the plan\n\n- [${id}]\n`;
+    expect(asks(after)).toBe(1);
+  });
+
+  test("an entry that is already in the stored text counts", () => {
+    const id = lineId(RETRY.slice(6));
+    const stored = `${BASE}\n## Removed from the plan\n\n- [${id}] dropped, 2026-03-01: "x". y\n`;
+    expect(asks(stored.replace(`${RETRY}\n`, ""), stored)).toBe(0);
   });
 
   test("several lines replaced without a note", () => {
@@ -149,7 +181,7 @@ describe("parsePlan and openBoxes", () => {
   });
 
   test("open boxes leave out ticked ones and those with an entry", () => {
-    const id = lineId("The export writes one file per day.");
+    const id = lineId(EXPORT_TEXT);
     const text = `${BASE}\n## Removed from the plan\n\n- [${id}] dropped, 2026-03-10: "x". y\n`;
     expect(openBoxes(BASE)).toHaveLength(2);
     expect(openBoxes(text).map((c) => c.text)).toEqual([RETRY.slice(6)]);
@@ -254,11 +286,25 @@ describe("accounting", () => {
     expect(refused({ [id]: "later" })).toContain("starts with none of");
   });
 
+  test("an entry is one line, whatever the reason contains", () => {
+    const result = settle({
+      [id]: "dropped: the printer was sold\nand the list is digital\n\n## Notes\n- [ ] a new box",
+    });
+    expect(result.ok && result.entries).toEqual([
+      `- [${id}] dropped, 2026-03-10: "${RETRY.slice(6)}". the printer was sold and the list is digital ## Notes - [ ] a new box`,
+    ]);
+  });
+
+  test("moved: to the task that is being edited is refused", () => {
+    const result = settle({ [id]: "moved: MT#1" }, [["mt#1", "open"]]);
+    expect(result.ok ? "accepted" : result.message).toContain("is the task being edited");
+  });
+
   test("reworded: names a line of the new text and writes no entry", () => {
     expect(settle({ [id]: "reworded: The export writes one file per day." })).toEqual({
       ok: true,
       entries: [],
-      reworded: [{ from: RETRY.slice(6), to: "The export writes one file per day." }],
+      reworded: [{ from: RETRY.slice(6), to: EXPORT_TEXT }],
     });
   });
 });

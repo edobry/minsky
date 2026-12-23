@@ -10,7 +10,7 @@ import { getErrorMessage } from "@minsky/domain/errors/index";
 import { BaseTaskCommand } from "./base-task-command";
 import { tasksEditParams } from "./task-parameters";
 import { getTaskFromParams, updateTaskSpecFromParams } from "@minsky/domain/tasks";
-import type { SpecWriteOutcome } from "@minsky/domain/tasks/spec-write-gate";
+import { PlanLossError, type SpecWriteOutcome } from "@minsky/domain/tasks/spec-write-gate";
 import type { Task } from "@minsky/domain/tasks/types";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
@@ -50,6 +50,25 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
     private readonly options?: { now?: () => Date }
   ) {
     super();
+  }
+
+  /** The gate's refusal for this new text, or nothing when it would be saved. */
+  private async refusalOf(
+    taskId: string,
+    spec: string,
+    accounting: unknown
+  ): Promise<string | undefined> {
+    if (!this.getTaskService) return undefined;
+    try {
+      await updateTaskSpecFromParams(
+        { taskId, spec, accounting, dryRun: true },
+        { taskService: this.getTaskService(), now: this.options?.now }
+      );
+      return undefined;
+    } catch (error) {
+      if (error instanceof PlanLossError) return error.message;
+      throw error;
+    }
   }
 
   async execute(params: InferParams<typeof tasksEditParams>, ctx: CommandExecutionContext) {
@@ -202,10 +221,24 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
 
     // Show preview if not executing
     if (!params.execute && (updates.title || updates.spec || updates.tags || updates.kind)) {
+      // The preview must not show as fine an edit that the real call refuses:
+      // the gate is asked, with nothing saved, and its refusal is passed on.
+      const wouldBeRefused = updates.spec
+        ? await this.refusalOf(validatedTaskId, updates.spec, params.accounting)
+        : undefined;
+      const preview = this.buildPreviewMessage(
+        currentTask,
+        updates,
+        validatedTaskId,
+        kindStatusConflict
+      );
       return this.formatResult(
         this.createSuccessResult(
           validatedTaskId,
-          this.buildPreviewMessage(currentTask, updates, validatedTaskId, kindStatusConflict)
+          wouldBeRefused
+            ? `${preview}\n\nWith --execute this would be refused:\n${wouldBeRefused}`
+            : preview,
+          wouldBeRefused ? { wouldBeRefused } : undefined
         ),
         params.json
       );
@@ -257,7 +290,7 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
         );
       }
 
-      let planNotes: Pick<SpecWriteOutcome, "reworded" | "removedFromPlan"> | undefined;
+      let planNotes: SpecWriteOutcome | undefined;
 
       // Check if backend supports setTaskKind for workflow-kind updates (mt#2661)
       if (updates.kind && !backend.setTaskKind) {
@@ -279,6 +312,9 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
           },
           { taskService: service, now: this.options?.now }
         );
+        // What was saved can differ from what was sent: the gate adds entries
+        // and puts back a "Removed from the plan" section that was left out.
+        updates.spec = planNotes.saved;
         this.debug("Updated task text through the gate");
       } else if (updates.title) {
         // Title-only update via updateTask
@@ -344,6 +380,9 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
             spec: currentTask.spec,
           },
           ...(planNotes && planNotes.reworded.length > 0 ? { reworded: planNotes.reworded } : {}),
+          ...(planNotes && planNotes.excusedByNote.length > 0
+            ? { excusedByNote: planNotes.excusedByNote }
+            : {}),
           ...(planNotes && planNotes.removedFromPlan.length > 0
             ? { removedFromPlan: planNotes.removedFromPlan }
             : {}),

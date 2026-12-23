@@ -377,37 +377,87 @@ describe("two edits at the same time", () => {
   };
   const tick = { search: OPEN_ORDER, replace: TICKED_ORDER };
 
-  test("a criterion added after the command read the text is not overwritten unseen", async () => {
-    const s = buildSetup({ afterFirstRead: addCriterion });
+  const addNote = (state: { spec: string }) => {
+    state.spec = `${state.spec}\n## Notes\n\nSeen on Monday.\n`;
+  };
 
-    const reply = await s.searchReplace(tick);
+  test("search_replace is applied again to the text that is really there", async () => {
+    for (const when of ["afterFirstRead", "beforeFirstReplace"] as const) {
+      const s = buildSetup({ [when]: addCriterion });
 
-    expect(reply.success).toBe(false);
-    expect(reply.error).toContain("The list names the day.");
-    expect(s.state.spec).toContain(DAY_LINE);
+      const reply = await s.searchReplace(tick);
+
+      expect(reply.success).toBe(true);
+      expect(s.state.spec).toContain(DAY_LINE);
+      expect(s.state.spec).toContain(TICKED_ORDER);
+    }
   });
 
-  test("a criterion added between the check and the write is compared again", async () => {
-    const s = buildSetup({ beforeFirstReplace: addCriterion });
-
-    const reply = await s.searchReplace(tick);
-
-    expect(reply.success).toBe(false);
-    expect(reply.error).toContain("The list names the day.");
-    expect(s.state.spec).toContain(DAY_LINE);
-  });
-
-  test("a note added by the other writer does not stop the edit", async () => {
-    const s = buildSetup({
-      beforeFirstReplace: (state) => {
-        state.spec = `${state.spec}\n## Notes\n\nSeen on Monday.\n`;
-      },
-    });
+  test("search_replace keeps a note the other writer added", async () => {
+    const s = buildSetup({ beforeFirstReplace: addNote });
 
     const reply = await s.searchReplace(tick);
 
     expect(reply.success).toBe(true);
+    expect(s.state.spec).toContain("Seen on Monday.");
     expect(s.state.spec).toContain(TICKED_ORDER);
+  });
+
+  test("a full replacement is not written over a text that changed meanwhile", async () => {
+    const s = buildSetup({ beforeFirstReplace: addNote });
+
+    const reply = await s.edit({ specContent: BAKERY.replace(OPEN_ORDER, TICKED_ORDER) });
+
+    expect(reply.success).toBe(false);
+    expect(reply.error).toContain("has changed");
+    expect(s.state.spec).toContain("Seen on Monday.");
+    expect(s.state.spec).not.toContain(TICKED_ORDER);
+  });
+
+  test("a patch is not written over a text that changed meanwhile", async () => {
+    const s = buildSetup({ beforeFirstReplace: addNote });
+
+    const reply = await s.patch({
+      instructions: "add a section",
+      content: "// ... existing code ...\n## Later\n\nMore.\n",
+    });
+
+    expect(reply.success).toBe(false);
+    expect(reply.error).toContain("has changed");
+    expect(s.state.spec).not.toContain("## Later");
+  });
+});
+
+describe("what tasks.edit reports", () => {
+  const REWRITTEN = BAKERY.replace(`${LIST_LINE}\n`, "");
+
+  test("the saved text, entries included", async () => {
+    const s = buildSetup();
+    const refusal = await s.edit({ specContent: REWRITTEN });
+    const reply = await s.edit({
+      specContent: REWRITTEN,
+      accounting: { [idFor(refusal, LIST_TEXT)]: "dropped: the list is digital now" },
+    });
+
+    expect(reply.success).toBe(true);
+    expect((reply.updates as { spec: string }).spec).toBe(s.state.spec);
+    expect(s.state.spec).toContain("## Removed from the plan");
+  });
+
+  test("its dry run says that the edit would be refused", async () => {
+    const s = buildSetup();
+    const reply = await s.edit({ specContent: REWRITTEN, execute: false });
+
+    expect(reply.success).toBe(true);
+    expect(String(reply.wouldBeRefused)).toContain(LIST_TEXT);
+    expect(s.state.spec).toBe(BAKERY);
+  });
+
+  test("its dry run says nothing of the kind for an ordinary edit", async () => {
+    const s = buildSetup();
+    const reply = await s.edit({ specContent: `${BAKERY}\nA note.\n`, execute: false });
+
+    expect(reply.wouldBeRefused).toBeUndefined();
   });
 });
 

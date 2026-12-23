@@ -296,6 +296,11 @@ export type UpdateTaskParams = {
    * the new `spec` loses an open criterion; see `../spec-write-gate.ts`.
    */
   accounting?: unknown;
+  /** The text `spec` was built from, and how to build it again: see the gate. */
+  basedOn?: string;
+  rebuild?: (current: string) => string;
+  /** Check only: nothing is saved. */
+  dryRun?: boolean;
   repo?: string;
   workspace?: string;
   session?: string;
@@ -331,6 +336,9 @@ export async function updateTaskSpecFromParams(
     spec: params.spec,
     title: params.title,
     accounting: params.accounting,
+    basedOn: params.basedOn,
+    rebuild: params.rebuild,
+    dryRun: params.dryRun,
     taskService,
     now: deps?.now,
   });

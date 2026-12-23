@@ -63,7 +63,9 @@ export function parseEntry(text: string): AccountingEntry | null {
   const match = text.match(/^\s*([a-z]+)\s*(?::\s*([\s\S]*))?$/i);
   const verb = match?.[1]?.toLowerCase() as EntryVerb | undefined;
   if (!verb || !VERBS.includes(verb)) return null;
-  return { verb, detail: (match?.[2] ?? "").trim() };
+  // One line per entry: a reason with line breaks would be cut off when the
+  // section is read back, and could start a heading or a box of its own.
+  return { verb, detail: (match?.[2] ?? "").replace(/\s+/g, " ").trim() };
 }
 
 /** Task ids named by `moved:` entries, so the caller can look them up in one read. */
@@ -130,7 +132,7 @@ export function settlePlanEdit(args: {
       problems.set(item.id, `"${text}" starts with none of ${VERBS.join(", ")}`);
       continue;
     }
-    const problem = entryProblem(entry, item, taskStates, newText);
+    const problem = entryProblem(entry, item, taskStates, newText, taskId);
     if (problem) {
       problems.set(item.id, problem);
       continue;
@@ -147,7 +149,8 @@ function entryProblem(
   entry: AccountingEntry,
   item: Asked,
   taskStates: ReadonlyMap<string, TaskState>,
-  newText: string
+  newText: string,
+  taskId: string
 ): string | null {
   switch (entry.verb) {
     case "kept":
@@ -160,6 +163,9 @@ function entryProblem(
         : "the new text does not contain the line given after reworded:";
     case "moved": {
       if (!TASK_ID.test(entry.detail)) return "moved: needs one task id, for example moved: mt#123";
+      if (entry.detail.toLowerCase() === taskId.trim().toLowerCase()) {
+        return `${entry.detail} is the task being edited; a line cannot move to the task it is taken from`;
+      }
       const state = taskStates.get(entry.detail) ?? "missing";
       if (state === "missing") return `${entry.detail} does not exist`;
       return state === "finished" ? `${entry.detail} is finished; name a task that is open` : null;
