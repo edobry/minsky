@@ -91,12 +91,87 @@ the next mechanism that drops the field.
 
 ## `asks_respond` — whose answer is recorded
 
-Minsky decides this from how the answer came in. Over MCP it is always the calling agent's id, also
-when the agent passes on what the operator said and whatever `responder` says; the result then carries
-a `notice`. In a terminal it is `operator`, or the agent if the shell belongs to Claude Code or Codex.
-An agent's answer still closes the ask: the operator can no longer answer it, it opens no guard, and
-a blocking wait on it ends without a decision. If the operator's decision is needed, file a new ask
-and leave it for the Cockpit. To withdraw an ask, use `asks_cancel` and not an answer.
+Minsky decides this from how the answer came in, never from what the caller says.
+
+**Without `chat` and `quote`.** Over MCP the answer is stored under the calling agent's id, also
+when the agent passes on what the operator said and whatever `responder` says; the result then
+carries a `notice`. In a terminal it is `operator`, or the agent if the shell belongs to Claude Code
+or Codex. An agent's answer still closes the ask: the operator can no longer answer it, it opens no
+guard, and a blocking wait on it ends without a decision. Do not file the question again. Read the
+closed ask by its id only to report what happened, do not act on it, and go on with the gated work
+only when the operator confirms separately. To withdraw an ask, use `asks_cancel` and not an answer.
+
+**With `chat` and `quote`: an answer the operator typed in a chat.** The agent passes `chat` (the id
+of the Claude chat), `quote` (some of his exact words, in whole words) and, when the ask has
+options, `option`. Minsky opens that chat's file itself and looks for the words among the messages a
+person sent after the ask was filed and last changed. The quote only finds the message. Whether it
+answers the ask is read from the whole message:
+
+- A message that asks something answers nothing: a question mark, or a sentence such as "can we
+  proceed".
+- Nothing is taken out of his message before it is read. Text in a code block, in quote marks or in
+  a quoted passage is read like the rest of it.
+- An approval (`authorization.approve`), and on any ask every option whose value or label says yes,
+  counts only if every part of his message is known to be harmless there: a word of agreement
+  ("yes", "ok", "go ahead", "do it", "approved"), a word of the chosen option's label or of the
+  ask's title, one of a short list of fillers ("please", "thanks", "then", "it", "as you
+  recommended"), or a plain mark between words (full stops, exclamation marks, one comma, colon or
+  semicolon, a dash). One part that is on no list and nothing is stored; the reason names it. That
+  is a word, as in "ok, shelve it", and also an emoji (a thumbs-up as much as a thumbs-down), a
+  symbol, a bracket, a quote mark, and the marks of a code block or of a quoted passage. Words that
+  say no, later or only-if ("no", "not", "later", "stop", "if", "after") stop it also when the
+  title or the label holds them. A bare "yes" picks the approving option only when the ask has at
+  most two options and one of them allows something.
+- An option says yes when its value or its label does, also when the other one starts like a
+  refusal. The value `approve` under the label "No objection, merge" is an approving option: a
+  typed "no" never picks it, and a plain "yes" picks it under the rule above.
+- A declining option, one about which nothing says yes, takes a bare "no" when the ask has at most
+  two options and one of them declines. On an approval that message, too, must hold nothing
+  unknown: "no" and "not yet" are stored, "No objection" and a no beside an emoji are not.
+- Any other option must be named by his message: its label, its number ("2", "the second one") or a
+  word that only this option has. A message that names another option is refused. Such a choice
+  holds no permission, and its rule is looser: "red, shelve that" is stored as "red", because the
+  list of refusals it checks is not complete.
+- An approval without options is stored as `{ approved: true }` on a clear yes, the form the merge
+  check, the command bridge and a blocking wait read. Anything else is refused.
+
+Accepted: the answer is stored as `operator` with `answeredVia: "chat"`, and `response.inChat`
+holds the chat, the time, his message, who recorded it and the ask as it stood. A message longer
+than 2,000 characters is kept around the quoted words and marked `messageCut`. The answer opens
+what any answer of his opens, and he need not answer on the ask again. Refused: nothing is recorded
+under any name, the ask stays open, and the result carries `recorded: false`, the `refusal` and a
+`notice` with the reason. For the last five rows below the next step is to ask him once more, in
+one line.
+
+| Refused, with nothing recorded                               | `refusal`                   |
+| ------------------------------------------------------------ | --------------------------- |
+| The chat has no Claude file (Codex, the phone channel)       | `no-chat-file`              |
+| The chat's file could not be read                            | `lookup-failed`             |
+| The words are in no message a person sent                    | `words-not-found`           |
+| The words stand only in text someone else wrote              | `words-by-other-writer`     |
+| He sent them only before the ask or its last change          | `words-too-old`             |
+| The ask was changed or closed while Minsky looked            | `ask-changed`               |
+| His message asks something                                   | `words-are-a-question`      |
+| An approval, and his message is no clear yes                 | `words-are-no-clear-yes`    |
+| His message names another option than the one given          | `words-name-another-option` |
+| His message does not name the option, or `option` is missing | `words-pick-no-option`      |
+
+`option` without `chat` and `quote`, or only one of those two, is an error and nothing is recorded.
+
+Never counted as sent by a person: what the chat wrote, tool results, summaries, hook and skill text,
+messages from other chats and connectors (also when they waited while the chat was busy, with the
+marks on either line of the record), lines without a mark that a person sent them, a helper agent's
+chat, and the first message of any chat (a chat that Minsky starts opens with a prompt an agent
+wrote). The answer covers the question as it stood and nothing it only mentions beside it. When the
+chat had not named the ask just before his message, the answer is still recorded and
+`inChat.questionShownBefore` is `false`.
+
+The file is looked at again for up to 40 seconds, because a message typed while a chat is busy
+reaches the file late; each later look reads only what was added. An older message with the same
+words does not end that wait. The ask is read again right before the answer is stored.
+
+Codex chats are refused. Their files do mark who supplied each part of a message
+(`provenance.type: user`), but whether another program can produce that mark has not been checked.
 
 What the name `operator` proves and what it does not:
 [Ask-permission bridge](architecture/hooks/ask-permission-bridge.md#what-operator-on-an-answer-proves).

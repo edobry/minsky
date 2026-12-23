@@ -107,9 +107,15 @@ import type { ClientCapabilityRegistry } from "../../../mcp/client-capabilities"
 import { makeProductionGithubReviewClient } from "./asks-github-client";
 import { emitSystemEventBestEffort } from "./system-event-emit";
 import {
+  OPERATOR,
+  TYPED_WORDS_HELP,
   describeAgentAnswer,
+  machineTypedAnswerDeps,
+  refuseStrayTypedParams,
   resolveAnswerSource,
   respondToAsk,
+  respondWithTypedWords,
+  typedWordsParams,
   type RespondToAskResult,
 } from "./asks-respond";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
@@ -509,9 +515,12 @@ const asksRespondParams = {
   },
   message: {
     schema: z.string().trim().min(1),
-    description: "Operator response message — becomes response.payload.message",
-    required: true,
+    description:
+      "The answer — becomes response.payload.message. With `chat` and `quote` it is optional " +
+      "and kept as the recorder's note, not as the operator's words.",
+    required: false,
   },
+  ...typedWordsParams,
   responder: {
     schema: z.string().trim().min(1),
     description:
@@ -2172,15 +2181,13 @@ export function registerAsksCommands(
       category: CommandCategory.TOOLS,
       name: "respond",
       description:
-        "Respond to any suspended Ask (mt#1458, ADR-008). " +
-        "An answer closes the Ask, so nobody can answer it again. " +
-        "v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. " +
-        "Pre-suspended (detected/classified/routed) and terminal " +
-        "(closed/cancelled/expired) states are rejected with a clear error. " +
-        "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-        "or an `ask#N` short id (mt#2965). " +
-        "An agent's answer is recorded under the agent's own id, never as the operator's, " +
-        "also when it passes on what the operator said. It opens no guard.",
+        `Respond to any suspended Ask (mt#1458, ADR-008). ` +
+        `An answer closes the Ask, so nobody can answer it again. ` +
+        `v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. ` +
+        `Pre-suspended (detected/classified/routed) and terminal ` +
+        `(closed/cancelled/expired) states are rejected with a clear error. ` +
+        `\`id\` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), ` +
+        `or an \`ask#N\` short id (mt#2965). ${TYPED_WORDS_HELP}`,
       // requiresSetup: false — asks.respond depends only on the persistence
       // provider, not on global Minsky configuration. The execute() closure
       // surfaces a clear "AskRepository unavailable" error if persistence
@@ -2199,11 +2206,26 @@ export function registerAsksCommands(
         // ever reaches a Postgres `uuid` column comparison.
         const id = await resolveAskIdInput(params.id as string, container);
 
-        return respondToAsk(repo, {
-          id,
-          message: params.message as string,
-          ...source,
-        }).then(async (result) => {
+        const typed = refuseStrayTypedParams(params);
+        const answered = typed
+          ? respondWithTypedWords(
+              repo,
+              {
+                id,
+                chat: params.chat ?? "",
+                quote: params.quote ?? "",
+                option: params.option,
+                note: params.message,
+                recordedBy: source.responder,
+              },
+              machineTypedAnswerDeps()
+            )
+          : respondToAsk(repo, { id, message: params.message as string, ...source });
+
+        return answered.then(async (result) => {
+          // Nothing recorded: no event, no wake, and the ask is still open (mt#6084).
+          if (result.recorded === false) return result;
+          const recordedAs = typed ? { responder: OPERATOR, answeredVia: "chat" as const } : source;
           // Best-effort system event for the plant-board activity stream (mt#2489).
           // mt#2696 R1 (reviewer finding 3): `askId` is the RESOLVED full uuid
           // (`id`, not the raw `params.id` prefix a caller may have passed).
@@ -2228,7 +2250,7 @@ export function registerAsksCommands(
             eventType: "ask.answered",
             payload: {
               askId: id,
-              ...source,
+              ...recordedAs,
             },
           });
           // mt#4476: the same event, addressed to the conversation that filed the ask
@@ -2239,6 +2261,7 @@ export function registerAsksCommands(
             () => buildCompositeWakeSink(container, "asks.reconcile"),
             result.ask
           );
+          if (typed) return result;
           const notice = describeAgentAnswer(result.ask, source);
           return notice ? { ...result, notice } : result;
         });

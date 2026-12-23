@@ -1,0 +1,169 @@
+import { describe, expect, test } from "bun:test";
+
+import { chatReader, claudeChatFiles, readClaudeChat, type ChatFileIo } from "./chat-file";
+import {
+  NOT_FROM_A_PERSON,
+  chatSaid,
+  fromApp,
+  fromTerminal,
+  minuteAt,
+  queued,
+  typedWhileBusy,
+} from "./fixtures";
+import { findTypedWords, readTypedMessages } from "./typed-messages";
+
+const WORDS = "yes, merge it";
+const OPENING = fromTerminal("Please look at the build.", 0);
+const ASKED = new Date(minuteAt(5));
+
+describe("findTypedWords", () => {
+  test.each([
+    ["in the app", fromApp(WORDS, 10)],
+    ["in a terminal", fromTerminal(WORDS, 10)],
+    ["while the chat was busy", typedWhileBusy(WORDS, 10)],
+    ["by dictation", fromApp(WORDS, 10, { textNotTyped: true })],
+    ["on the phone", fromApp(WORDS, 10, { fromConnector: true })],
+    ["while busy, by dictation", queued(WORDS, 10, { textNotTyped: true })],
+    ["while busy, on the phone", queued(WORDS, 10, {}, { fromConnector: true })],
+    ["while busy, named on both lines", queued(WORDS, 10, { origin: { kind: "human" } })],
+  ])("words a person sent %s are found", (_how, line) => {
+    const found = findTypedWords([[OPENING, line]], WORDS, ASKED);
+    expect(found).toMatchObject({ found: true, message: { at: minuteAt(10), text: WORDS } });
+  });
+
+  test.each(Object.entries(NOT_FROM_A_PERSON))("the same words %s are refused", (_how, make) => {
+    const found = findTypedWords([[OPENING, make(WORDS, 10)]], WORDS, ASKED);
+    expect(found).toMatchObject({ found: false, why: "other-writer" });
+  });
+
+  test("the first message of a chat never counts, though it is marked as typed", () => {
+    const found = findTypedWords([[fromTerminal(WORDS, 10)]], WORDS, ASKED);
+    expect(found).toMatchObject({ found: false, why: "other-writer", searched: 0 });
+  });
+
+  test("the first message does not count in any file of the chat", () => {
+    const files = [[OPENING], [fromApp(WORDS, 10)]];
+    expect(findTypedWords(files, WORDS, ASKED).found).toBe(false);
+  });
+
+  test("words sent before the given time are too old", () => {
+    const found = findTypedWords([[OPENING, fromApp(WORDS, 4)]], WORDS, ASKED);
+    expect(found).toMatchObject({ found: false, why: "too-old" });
+  });
+
+  test("a line without a time is not counted", () => {
+    const line = { ...fromApp(WORDS, 10), timestamp: undefined };
+    expect(findTypedWords([[OPENING, line]], WORDS, ASKED).found).toBe(false);
+  });
+
+  test("words that stand nowhere are not found", () => {
+    const found = findTypedWords([[OPENING, fromApp("no, wait", 10)]], WORDS, ASKED);
+    expect(found).toEqual({ found: false, why: "nowhere", writer: undefined, searched: 1 });
+  });
+
+  test("the app's own text around his words is not his", () => {
+    const line = fromApp(`<system-reminder>${WORDS}</system-reminder>\nno, wait`, 10);
+    expect(findTypedWords([[OPENING, line]], WORDS, ASKED).found).toBe(false);
+  });
+
+  test("quote marks, spaces and case do not matter; the newest message wins", () => {
+    const lines = [OPENING, fromApp("Yes,  merge it", 10), fromApp("ok \u2014 yes, merge it", 12)];
+    const found = findTypedWords([lines], " YES, merge it ", ASKED);
+    expect(found).toMatchObject({ found: true, message: { lineId: "line-12" } });
+  });
+
+  test("a quote matches whole words only", () => {
+    const lines = [OPENING, fromApp("I saw it yesterday, and the noon build too", 10)];
+    expect(findTypedWords([lines], "yes", ASKED).found).toBe(false);
+    expect(findTypedWords([lines], "no", ASKED).found).toBe(false);
+    expect(findTypedWords([lines], "yesterday, and", ASKED).found).toBe(true);
+  });
+
+  test("a quote without a letter or digit finds nothing", () => {
+    expect(findTypedWords([[OPENING, fromApp("...", 10)]], "...", ASKED).found).toBe(false);
+  });
+});
+
+describe("readTypedMessages", () => {
+  test("keeps what the chat said since his previous message and its last three replies", () => {
+    const lines = [
+      OPENING,
+      chatSaid("one", 1),
+      fromApp("go on", 2),
+      chatSaid("two", 3),
+      chatSaid("three", 4),
+      chatSaid("four", 5),
+      chatSaid("five", 6),
+      fromApp("and now?", 7),
+      fromApp(WORDS, 8),
+    ];
+    const [first, second, third] = readTypedMessages(lines);
+    expect(first?.saidBefore).toEqual(["one"]);
+    expect(second?.saidBefore).toEqual(["three", "four", "five", "two"]);
+    expect(third?.saidBefore).toEqual(["three", "four", "five"]);
+  });
+});
+
+describe("the chat's file", () => {
+  const io = (files: Record<string, string>): ChatFileIo => ({
+    list: (dir) => [
+      ...new Set(
+        Object.keys(files)
+          .filter((path) => path.startsWith(`${dir}/`))
+          .map((path) => path.slice(dir.length + 1).split("/")[0] ?? "")
+      ),
+    ],
+    read: (path) => files[path] ?? null,
+    env: {},
+    home: "/home/u",
+  });
+  const CHAT = "0a1b2c3d-chat";
+  const text = JSON.stringify(fromApp(WORDS, 10));
+
+  test("is found under any project", () => {
+    const path = `/home/u/.claude/projects/p1/${CHAT}.jsonl`;
+    expect(claudeChatFiles(CHAT, io({ [path]: text }))).toEqual([path]);
+    expect(readClaudeChat(CHAT, io({ [path]: `${text}\n\nnot json\n` }))).toEqual([
+      [JSON.parse(text), null],
+    ]);
+  });
+
+  test("a helper agent's file is never a chat", () => {
+    const helper = `/home/u/.claude/projects/p1/${CHAT}/subagents/agent-0a1b2c3d.jsonl`;
+    const files = io({ [helper]: text });
+    expect(readClaudeChat("agent-0a1b2c3d", files)).toBeNull();
+    expect(readClaudeChat(`${CHAT}/subagents/agent-0a1b2c3d`, files)).toBeNull();
+    expect(readClaudeChat("../../../etc/passwd", files)).toBeNull();
+  });
+
+  test("a second look reads only what was added to the file", () => {
+    const path = `/home/u/.claude/projects/p1/${CHAT}.jsonl`;
+    const first = JSON.stringify(fromApp("Gr\u00fc\u00dfe", 9));
+    const second = JSON.stringify(fromApp(WORDS, 10));
+    const files = { [path]: `${first}\n${second.slice(0, 20)}` };
+    const asked: number[] = [];
+    const reads: ChatFileIo = {
+      ...io(files),
+      read: (file, from = 0) => {
+        asked.push(from);
+        const text = files[file];
+        return text === undefined ? null : Buffer.from(text).subarray(from).toString();
+      },
+    };
+    const look = chatReader(CHAT, reads);
+    // The half-written last line is not a line yet.
+    expect(look()).toEqual([[JSON.parse(first)]]);
+    files[path] = `${first}\n${second}\n`;
+    expect(look()).toEqual([[JSON.parse(first), JSON.parse(second)]]);
+    expect(look()).toEqual([[JSON.parse(first), JSON.parse(second)]]);
+    const afterFirst = Buffer.byteLength(`${first}\n`);
+    expect(asked).toEqual([0, afterFirst, Buffer.byteLength(files[path] ?? "")]);
+    expect(chatReader("0a1b2c3d-none", reads)()).toBeNull();
+  });
+
+  test("a file that is there and cannot be read is an error, not an absence", () => {
+    const files = io({});
+    files.list = (dir) => (dir.endsWith("projects") ? ["p1"] : [`${CHAT}.jsonl`]);
+    expect(() => readClaudeChat(CHAT, files)).toThrow("Cannot read");
+  });
+});
