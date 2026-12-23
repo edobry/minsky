@@ -22,8 +22,9 @@ Silent messages arrive without a sound and wait. The messages look like this:
   With a reset that helps:
   `At 11:55 AM the shared Claude week was at 95%, Fable at 60%. A Fable reset would give back about 30 shared points (2 left, use by Mar 8, 2:59 AM). Claude > Settings > Usage. Week renews Tue Dec 29, 2:00 AM.`
 - `Claude capacity is back at 9:00 PM. Fable 16% to 1%, shared Claude week 100% to 1%: 99 shared points back. Good until the week renews Tue Dec 29, 2:00 AM. Waiting chats are woken; you need not tell anyone.`
-  Silent. It is read from two stored readings in a row: a week that fell by 5 points or more before
-  its renewal time, with both allowances under 95% afterwards. No reset has to be recorded for it.
+  Silent. It is read from two stored readings in a row: Fable fell by 5 points or more before
+  the renewal time, or Fable is under 5% and the shared week fell by 5 points or more. Both
+  allowances are under 95% afterwards. No reset has to be recorded for it.
 
 Every message with levels says when they were read, by the reading's own time and not the time of
 sending, with the weekday when that was not today. A message read an hour late still says what it is
