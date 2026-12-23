@@ -33,13 +33,27 @@ const STAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z /;
 const COLOR = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 const GROUP = /^##\[group\]/;
 
+/** A failing test as a log has it. */
+export interface Found {
+  file: string;
+  test: string;
+  /**
+   * Set when a program had ended between the name of `file` and the test's line. Then `file` may
+   * be the file of a program that a test started, and the test one of this file, which was named
+   * before it. Who knows the files of the commit can tell.
+   */
+  fileBefore?: string;
+}
+
 /**
  * The failing tests in the log of one job, each once, with the file that `bun test` named above
  * it. The list of failures at the end of a run names no files and is not counted again.
  */
-export function failingTests(log: string): { file: string; test: string }[] {
-  const found: { file: string; test: string }[] = [];
-  const take = failuresAsTheyHappen([], (file, test) => found.push({ file, test }));
+export function failingTests(log: string): Found[] {
+  const found: Found[] = [];
+  const take = failuresAsTheyHappen([], (file, test, { before, afterEnd }) =>
+    found.push({ file, test, ...(afterEnd && before !== undefined ? { fileBefore: before } : {}) })
+  );
   for (const line of log.split("\n")) {
     take(`${line.replace(STAMP, "").replace(COLOR, "").replace(GROUP, "").trimEnd()}\n`);
   }
@@ -125,17 +139,17 @@ export function collectFailures(
   let leftOut = 0;
   let runsWithFailingTests = 0;
   for (const run of runs) {
-    const byTest = new Map<string, { file: string; test: string; kinds: Set<string> }>();
+    const byTest = new Map<string, Found & { kinds: Set<string> }>();
     for (const job of run.jobs) {
-      for (const { file, test } of failingTests(job.log)) {
-        const key = `${file}\n${test}`;
-        const entry = byTest.get(key) ?? { file, test, kinds: new Set<string>() };
+      for (const found of failingTests(job.log)) {
+        const key = `${found.file}\n${found.test}`;
+        const entry = byTest.get(key) ?? { ...found, kinds: new Set<string>() };
         entry.kinds.add(kindOf(job.name));
         byTest.set(key, entry);
       }
     }
     let own = 0;
-    for (const { file, test, kinds } of byTest.values()) {
+    for (const { file, test, fileBefore, kinds } of byTest.values()) {
       if (isFlake(file, test, flakes)) {
         leftOut += 1;
         continue;
@@ -143,6 +157,7 @@ export function collectFailures(
       own += 1;
       failures.push({
         ...{ commit: run.commit, branch: run.branch, file, test },
+        ...(fileBefore === undefined ? {} : { fileBefore }),
         job: [...kinds].toSorted().join(" and "),
         url: run.url,
         ...(kinds.size === 1 && kinds.has(SECOND_ZONE) ? { secondZoneOnly: true } : {}),

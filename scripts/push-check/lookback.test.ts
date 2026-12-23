@@ -215,6 +215,20 @@ describe("whether step 1 would have run a test that failed in CI", () => {
     );
   });
 
+  test("a test that started `bun test` itself is judged by its own file, not by the one it wrote", () => {
+    const after = { commit: "c".repeat(40), file: "case.test.ts", test: "a > b" };
+    const judged = (failure: CiFailure) => judge(failure, files, selection, steps, ZONES, others);
+    // The line stood after the end of the program that named `case.test.ts`: a test of NEAR.
+    expect(judged({ ...after, fileBefore: NEAR })).toMatchObject({
+      ...{ file: NEAR, caught: true, why: "step 1 runs it" },
+    });
+    expect(judged({ ...after, fileBefore: LAZY })).toMatchObject({ file: LAZY, caught: false });
+    // A file of the commit is not replaced, whatever was named before it.
+    expect(judged({ ...after, file: LAZY, fileBefore: NEAR })).toMatchObject({ file: LAZY });
+    // And when neither is a file of the commit, there is no answer.
+    expect(judged({ ...after, fileBefore: "other-case.test.ts" }).noAnswer).toBe(true);
+  });
+
   test("a commit that could not be looked at is no miss: it is counted apart", () => {
     const failure = { commit: "d".repeat(40), file: NEAR, test: "a > b" };
     const text = renderFailures([ask(NEAR), ask(LAZY), unanswered(failure, "git fetch failed")]);

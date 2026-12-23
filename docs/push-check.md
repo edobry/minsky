@@ -175,7 +175,7 @@ one zone. The first verdict is not repeated alone, so each of those was a wrong 
 
 The tests of whole folders stay in step 2 too: they do not load what changed, and with them the
 first verdict of the middle commit came after 22 seconds and not after 9. That is a trade, and it
-is open. Of the tests that failed in CI (next section), step 1 would have run 49 of 272 with them
+is open. Of the tests that failed in CI (next section), step 1 would have run 49 of 288 with them
 and 31 without, and of the 120 that failed on one branch alone 27 and 18.
 
 `FIRST_STEP` in `scripts/push-check/steps.ts` is the place to change either, and `--first-with`
@@ -201,20 +201,19 @@ did in CI is not known from it.
 
 Collected on 2026-12-23: 241 runs failed since 2026-12-09, and the logs of all 241 were read. In
 177 of them a test failed that is no known flake, 297 failing tests in all; a test that failed in
-several jobs of one run counts once. 18 more were left out as the two known flakes. For 25 of the
-297 there is no answer, because the commit has no test file of that name: a test that starts `bun
-test` on a file it writes itself, whose output CI's log has too. That leaves 272 failing tests of
-170 commits.
+several jobs of one run counts once. 18 more were left out as the two known flakes. For 9 of the
+297 there is no answer: they are tests of a file that a test writes and starts `bun test` on, and
+CI's log has what that program wrote too. That leaves 288 failing tests of 177 commits.
 
-|                                                             | All 272 | The 120 that failed on one branch alone |
+|                                                             | All 288 | The 120 that failed on one branch alone |
 | ----------------------------------------------------------- | ------- | --------------------------------------- |
 | Step 1 would have run it                                    | 31      | 18                                      |
 | Step 2 runs it                                              | 155     | 71                                      |
-| The quick check does not run it for that change in any step | 86      | 31                                      |
+| The quick check does not run it for that change in any step | 102     | 31                                      |
 
 The second column is the better measure of what a push check can find. A test that failed on
-several branches, as 152 of the 272 did, points at the base branch or at chance, not at the change
-of one branch. One test file of that kind is 38 of the 86 in the last line, on 19 branches.
+several branches, as 168 of the 288 did, points at the base branch or at chance, not at the change
+of one branch. One test file of that kind is 38 of the 102 in the last line, on 19 branches.
 
 Why step 1 would not have run the others:
 
@@ -225,11 +224,11 @@ Why step 1 would not have run the others:
 | It looks at whole folders, or every test ran and the map shows no way. Step 2 runs it. | 64  | 13            |
 | An `import()` or a `require()` is on that way. Step 2 runs it.                         | 12  | 0             |
 | A known computed import is on that way. Step 2 runs it.                                | 4   | 2             |
-| The quick check does not run the test for that change at all, in either step.          | 86  | 31            |
+| The quick check does not run the test for that change at all, in either step.          | 102 | 31            |
 
 And what other choices for step 1 would have run:
 
-| Step 1                                                        | All 272 | Of the 120 |
+| Step 1                                                        | All 288 | Of the 120 |
 | ------------------------------------------------------------- | ------- | ---------- |
 | The tests that load a changed file, in `UTC` (what step 1 is) | 31      | 18         |
 | The same in both zones                                        | 52      | 39         |

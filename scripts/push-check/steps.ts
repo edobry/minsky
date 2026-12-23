@@ -18,15 +18,18 @@ export interface FirstStep {
 }
 
 /**
- * Decided by what was measured on 15 merged commits (docs/push-check.md, "The first verdict").
+ * Decided by what was measured on 15 merged commits and on the tests that failed in CI in 14
+ * days (docs/push-check.md, "The first verdict").
  *
  * The second zone stays in step 2. It would cost no time in the middle case, but step 1 then runs
  * the same test files in the same order in both zones at the same moment, and a test that uses a
  * fixed path outside its own folder fails beside its twin: one did, in every run of the commit
  * that reaches it. The first verdict is not repeated alone, so that is a wrong "fail".
  *
- * The tests of whole folders stay in step 2 as well: with them the first verdict of the middle
- * commit came after 22 seconds and not after 9, and of 32 tests that failed in CI they were none.
+ * The tests of whole folders stay in step 2 as well: they do not load what changed, and with them
+ * the first verdict of the middle commit came after 22 seconds and not after 9. That is a trade,
+ * and it is open: with them step 1 would have run more of the tests that failed in CI. The same
+ * section has the counts.
  */
 export const FIRST_STEP: FirstStep = { folderTests: false, secondZone: false };
 
@@ -101,6 +104,19 @@ const HEADER = /^(\S.*\.test\.(?:ts|tsx|js)):$/;
 const FAILED = /^\(fail\) (.*?)(?: \[[^\]]*\])?$/;
 /** `bun test` can end with a list of what failed, without the files: "2 tests failed:". */
 const LIST_AT_THE_END = /^\s*\d+ tests? failed:$/;
+const PROGRAM_ENDED = /^Ran \d+ tests? across \d+ files?\./;
+
+/** Where in the output a failing test's line stood. */
+export interface Place {
+  /** The test file that was named before the one the line stands under. */
+  before?: string;
+  /**
+   * A program had ended between the name of the file and the line. A test can start `bun test`
+   * itself and show what it wrote: then the file is that program's, and the failing test is one
+   * of the file named before.
+   */
+  afterEnd: boolean;
+}
 
 /**
  * Reads what `bun test` writes while it runs and tells of every failing test at the moment its
@@ -112,10 +128,12 @@ const LIST_AT_THE_END = /^\s*\d+ tests? failed:$/;
  */
 export function failuresAsTheyHappen(
   files: readonly string[],
-  tell: (file: string, test: string) => void
+  tell: (file: string, test: string, place: Place) => void
 ): (text: string) => void {
   let cut = "";
   let current: string | undefined;
+  let before: string | undefined;
+  let afterEnd = false;
   // The same test of the same file twice, such as in a list at the end, is told once.
   const told = new Set<string>();
   return (text) => {
@@ -125,16 +143,22 @@ export function failuresAsTheyHappen(
       const [, header] = HEADER.exec(line) ?? [];
       if (header !== undefined) {
         const exact = files.find((file) => file === header);
-        current = exact ?? files.find((file) => file.endsWith(`/${header}`)) ?? header;
+        const named = exact ?? files.find((file) => file.endsWith(`/${header}`)) ?? header;
+        // After the end of a program, the file named last was that program's: the one named
+        // before it stays the one before.
+        if (!afterEnd && named !== current) before = current ?? before;
+        current = named;
+        afterEnd = false;
         continue;
       }
+      if (PROGRAM_ENDED.test(line)) afterEnd = true;
       // What follows is said already, and does not belong to the file that ran last.
       if (LIST_AT_THE_END.test(line)) current = undefined;
       const [, name] = FAILED.exec(line) ?? [];
       const key = `${current}\n${name}`;
       if (name === undefined || current === undefined || told.has(key)) continue;
       told.add(key);
-      tell(current, name);
+      tell(current, name, { before, afterEnd });
     }
   };
 }

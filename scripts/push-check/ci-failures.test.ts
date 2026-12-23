@@ -2,6 +2,8 @@
 import { describe, expect, test } from "bun:test";
 import { collectFailures, failingTests, listFailedRuns, readForgeLogs } from "./ci-failures";
 
+/** A test file that starts `bun test` itself, on a file that it writes. */
+const OUTER = "src/outer.test.ts";
 const ESC = String.fromCharCode(27);
 const stamped = (lines: string[]): string =>
   lines.map((line) => `2026-12-23T03:41:25.1498275Z ${line}`).join("\n");
@@ -44,6 +46,42 @@ describe("the failing tests in the log of a job", () => {
     const files = failingTests(LOG).map(({ file }) => file);
     expect(files).not.toContain(".minsky/hooks/last.test.ts");
     expect(failingTests(LOG)).toHaveLength(3);
+  });
+
+  test("a test that starts `bun test` itself: what fails after that program is told apart", () => {
+    const log = stamped([
+      "src/first.test.ts:",
+      `${OUTER}:`,
+      "error: expect(received).toBe(expected)",
+      // What the program that the test started wrote, shown by the failing test.
+      "case.test.ts:",
+      "(fail) report [5001.05ms]",
+      " 0 pass",
+      " 1 fail",
+      "Ran 1 test across 1 file. [6.68s]",
+      "Expected: 0",
+      "(fail) the run > keeps the settings out [6714.64ms]",
+      // The next test of the same file starts such a program again.
+      "case.test.ts:",
+      "Ran 1 test across 1 file. [1.10s]",
+      "(fail) the run > and once more [1200.00ms]",
+      "src/next.test.ts:",
+      "(fail) next > fails [1.00ms]",
+    ]);
+    expect(failingTests(log)).toEqual([
+      // A test of the written file: the commit has no such file, and nothing says whose it is.
+      { file: "case.test.ts", test: "report" },
+      // After that program's end: a test of the file named before, for who knows the files.
+      {
+        ...{ file: "case.test.ts", test: "the run > keeps the settings out" },
+        fileBefore: OUTER,
+      },
+      {
+        ...{ file: "case.test.ts", test: "the run > and once more" },
+        fileBefore: OUTER,
+      },
+      { file: "src/next.test.ts", test: "next > fails" },
+    ]);
   });
 
   test("a log without a failing test has none", () => {
@@ -117,6 +155,17 @@ describe("one entry for each failing test of each run", () => {
       },
     ]);
     expect(runsWithFailingTests).toBe(1);
+  });
+
+  test("the file named before goes into the entry, for a test that started a program", () => {
+    const log = stamped([
+      `${OUTER}:`,
+      "case.test.ts:",
+      "Ran 1 test across 1 file. [6.68s]",
+      "(fail) the run > keeps the settings out [6714.64ms]",
+    ]);
+    const { failures } = collectFailures([run(6, [{ name: "test-unit-part (1/1)", log }])]);
+    expect(failures).toMatchObject([{ file: "case.test.ts", fileBefore: OUTER }]);
   });
 
   test("one that failed in the second zone alone says so", () => {

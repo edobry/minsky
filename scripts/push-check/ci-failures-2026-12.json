@@ -1287,6 +1287,7 @@
     "branch": "task/mt-5866",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51121024899",
     "secondZoneOnly": true
@@ -1296,6 +1297,7 @@
     "branch": "task/mt-5866",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51121024899",
     "secondZoneOnly": true
@@ -1313,6 +1315,7 @@
     "branch": "task/mt-5888",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the first zone and the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51120661506"
   },
@@ -1321,6 +1324,7 @@
     "branch": "task/mt-5888",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51120661506",
     "secondZoneOnly": true
@@ -1346,6 +1350,7 @@
     "branch": "task/mt-5833",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the first zone and the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51119100606"
   },
@@ -1354,6 +1359,7 @@
     "branch": "task/mt-5833",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the first zone and the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51119100606"
   },
@@ -1386,6 +1392,7 @@
     "branch": "task/mt-5901",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the first zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51116210858"
   },
@@ -1403,6 +1410,7 @@
     "branch": "task/mt-5831",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51115873442",
     "secondZoneOnly": true
@@ -1412,6 +1420,7 @@
     "branch": "task/mt-5831",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51115873442",
     "secondZoneOnly": true
@@ -1429,6 +1438,7 @@
     "branch": "task/mt-5891",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the first zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51113238961"
   },
@@ -1445,6 +1455,7 @@
     "branch": "task/mt-5866",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the first zone and the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51109433572"
   },
@@ -1453,6 +1464,7 @@
     "branch": "task/mt-5866",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the first zone and the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51109433572"
   },
@@ -1470,6 +1482,7 @@
     "branch": "task/mt-5876",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51101939834",
     "secondZoneOnly": true
@@ -1479,6 +1492,7 @@
     "branch": "task/mt-5876",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51101939834",
     "secondZoneOnly": true
@@ -1497,6 +1511,7 @@
     "branch": "task/mt-5876",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51097477946",
     "secondZoneOnly": true
@@ -1506,6 +1521,7 @@
     "branch": "task/mt-5876",
     "file": "case.test.ts",
     "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "fileBefore": "src/utils/test-utils/isolated-environment.test.ts",
     "job": "the second zone",
     "url": "https://github.com/edobry/minsky/actions/runs/51097477946",
     "secondZoneOnly": true

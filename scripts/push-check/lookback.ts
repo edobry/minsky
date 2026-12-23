@@ -195,6 +195,12 @@ export interface CiFailure {
   /** The branch of the pull request. */
   branch?: string;
   file: string;
+  /**
+   * The test file that the log named before `file`, when a program had ended between the name of
+   * `file` and the test's line. A test can start `bun test` itself on a file that it writes: when
+   * the commit has no file named `file`, the failing test is one of this file.
+   */
+  fileBefore?: string;
   test?: string;
   /** It failed in the job of CI's second time zone and passed in the first. */
   secondZoneOnly?: boolean;
@@ -240,19 +246,23 @@ export function judge(
   zones: readonly string[],
   otherWays: Readonly<Record<string, Steps>> = {}
 ): Judged {
-  const { file } = failure;
+  // A name that the commit has no file of came from a program that a test started. A test whose
+  // line stood after the end of that program is one of the file named before it.
+  const file = [failure.file, failure.fileBefore].find(
+    (name) => name !== undefined && files.includes(name)
+  );
+  if (file === undefined) return unanswered(failure, "the commit has no file of that name");
   const [firstZone = "", secondZone = ""] = zones;
   const zone = failure.secondZoneOnly ? secondZone : firstZone;
   const runsIt = (way: Steps): boolean => (way.first[zone] ?? []).includes(file);
   const caughtWith = Object.keys(otherWays).filter((name) => runsIt(otherWays[name] ?? steps));
   const no = (reason: string, more = ""): Judged => ({
     ...failure,
-    ...{ caught: false, why: `${reason}${more}`, reason, caughtWith },
+    ...{ file, caught: false, why: `${reason}${more}`, reason, caughtWith },
   });
-  if (!files.includes(file)) return unanswered(failure, "the commit has no file of that name");
   if (runsIt(steps)) {
     const reason = "step 1 runs it";
-    return { ...failure, caught: true, why: reason, reason, caughtWith };
+    return { ...failure, file, caught: true, why: reason, reason, caughtWith };
   }
   if (!selection.tests.includes(file)) return no(NOT_SELECTED);
   if ((steps.first[firstZone] ?? []).includes(file)) {
