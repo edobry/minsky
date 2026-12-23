@@ -36,14 +36,18 @@ export class FakeTaskService implements TaskServiceInterface {
   private readonly tasks = new Map<string, Task>();
   private readonly workspacePath: string;
   private nextTaskId = 1;
+  private readonly idPrefix: string;
 
   constructor(
     options: {
       initialTasks?: Task[];
       workspacePath?: string;
+      /** What created ids start with. Use "mt#" where the ids get normalised. */
+      idPrefix?: string;
     } = {}
   ) {
     this.workspacePath = options.workspacePath ?? "/fake/workspace";
+    this.idPrefix = options.idPrefix ?? "#fake-";
     for (const task of options.initialTasks ?? []) {
       this.tasks.set(task.id, task);
     }
@@ -83,7 +87,7 @@ export class FakeTaskService implements TaskServiceInterface {
     _spec: string,
     _options?: CreateTaskOptions
   ): Promise<Task> {
-    const id = `#fake-${this.nextTaskId++}`;
+    const id = `${this.idPrefix}${this.nextTaskId++}`;
     const task: Task = { id, title, status: "TODO" };
     this.tasks.set(id, task);
     return task;

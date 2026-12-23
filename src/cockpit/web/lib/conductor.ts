@@ -177,6 +177,9 @@ const precision = 1e8;
 const round = (n: number) => Math.round(n * precision) / precision || 0;
 // Two decimals, never up: a stated amount must not be more than there is.
 const roundDown = (n: number) => Math.floor(round(n * 100)) / 100;
+// A budget per run below a hundredth keeps eight decimals, so it is not shown as none.
+const roundBudget = (n: number) =>
+  n < 0.01 ? Math.floor(round(n * precision)) / precision : roundDown(n);
 // Far below any estimate that can be typed usefully, far above binary rounding.
 const floatNoise = 1e-12;
 // What is left after a workload. Binary noise counts as an exact fit; any real
@@ -215,7 +218,7 @@ export function project(rows: PlanRow[], count: number, reset = false, nowMs = D
       return low;
     };
     const limit = base === null || run === null ? null : base < 0 ? -1 : lastFit();
-    const ceiling = base === null || base < 0 || !count ? null : roundDown(base / count);
+    const ceiling = base === null || base < 0 || !count ? null : roundBudget(base / count);
     return {
       ...row,
       issue,
