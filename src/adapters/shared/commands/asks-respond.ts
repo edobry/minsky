@@ -13,12 +13,28 @@
  * - **From any other terminal**: the operator, or the other name the caller gave.
  *   A weaker name is never raised to `operator`.
  *
+ * - **Typed by the operator in a chat** (mt#6084): the caller names the chat and
+ *   his exact words. Minsky finds the words itself in the chat's file, in a
+ *   message a person sent after the ask and its last change, and only then
+ *   records the answer as `operator`, path `chat`, with the proof beside it.
+ *   When the words are not found, for whatever reason, nothing is recorded and
+ *   the ask stays open. It never falls back to another name.
+ *
  * This ends mistaken attribution, not forgery: a program on the operator's
- * machine can clear the variables or use the local Cockpit.
+ * machine can clear the variables, use the local Cockpit or write into a
+ * chat's file.
  */
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/caller";
 import { respondAndCloseAsk, type AskRepository } from "@minsky/domain/ask/repository";
+import {
+  checkTheWords,
+  judgeTypedAnswer,
+  type TypedAnswerRefusal,
+  type TypedAnswerRequest,
+  type TypedAnswerVerdict,
+} from "@minsky/domain/ask/typed-answer";
 import type { AnswerPath, Ask } from "@minsky/domain/ask/types";
+import { machineChatFileIo, readClaudeChat } from "@minsky/domain/principal-words/chat-file";
 import { detectAgentHarness } from "@minsky/domain/runtime/harness-detection";
 
 export const OPERATOR = "operator";
@@ -89,6 +105,10 @@ export type RespondToAskResult = {
   ask: Ask;
   /** Set when an agent answered: whose answer was recorded, and what it does not do. */
   notice?: string;
+  /** `false` when nothing was recorded and the ask is still open. Absent otherwise. */
+  recorded?: false;
+  /** Why nothing was recorded. */
+  refusal?: TypedAnswerRefusal;
 };
 
 /**
@@ -172,4 +192,119 @@ export async function respondToAsk(
   });
 
   return { ask };
+}
+
+/** What the lookup of typed words needs from outside. Injected, so a test reads no real chat. */
+export interface TypedAnswerDeps {
+  /** The lines of each file of a chat, or null when it has none. May throw. */
+  readChat(chat: string): readonly (readonly unknown[])[] | null;
+  sleep(ms: number): Promise<void>;
+  /** How long to keep looking for a message that is not in the file yet. */
+  waitMs?: number;
+  everyMs?: number;
+}
+
+/**
+ * A typed message reaches the chat's file within 36 s at the longest (81
+ * messages measured on 2026-12-22, median 24 ms), so the file is read again
+ * for a little longer than that before the words count as not found.
+ */
+const LOOK_FOR_MS = 40_000;
+const LOOK_EVERY_MS = 2_000;
+
+export const machineTypedAnswerDeps = (): TypedAnswerDeps => ({
+  readChat: (chat) => readClaudeChat(chat, machineChatFileIo()),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+});
+
+/** A refusal that can turn into a find when the file is read again a moment later. */
+const MAY_STILL_ARRIVE: readonly TypedAnswerRefusal[] = [
+  "words-not-found",
+  "words-by-other-writer",
+];
+
+function lookUp(
+  ask: Ask,
+  request: TypedAnswerRequest,
+  recordedBy: string,
+  deps: TypedAnswerDeps
+): TypedAnswerVerdict {
+  try {
+    return judgeTypedAnswer(ask, request, deps.readChat(request.chat), recordedBy);
+  } catch (err) {
+    // Whatever went wrong, the answer is not recorded: a failed lookup proves nothing.
+    const message = err instanceof Error ? err.message : String(err);
+    return { accepted: false, refusal: "lookup-failed", why: `The lookup failed: ${message}` };
+  }
+}
+
+/**
+ * Record an answer the operator typed in a chat, if Minsky finds his words there.
+ *
+ * Found: the ask is closed with `responder: "operator"`, `answeredVia: "chat"`,
+ * a picked option as payload and the proof in `inChat`. Not found, or the
+ * lookup failed: the ask is left exactly as it was and the result says why.
+ */
+export async function respondWithTypedWords(
+  repo: AskRepository,
+  params: TypedAnswerRequest & { id: string; recordedBy: string },
+  deps: TypedAnswerDeps
+): Promise<RespondToAskResult> {
+  if (!params.chat?.trim() || !params.quote?.trim()) {
+    throw new Error("asks.respond: `chat` and `quote` must be given together and not be empty");
+  }
+  const ask = await repo.getById(params.id);
+  if (!ask) throw new Error(`asks.respond: Ask not found: ${params.id}`);
+  if (ask.state !== "suspended") {
+    throw new Error(
+      `asks.respond: Ask is in "${ask.state}" state — only "suspended" Asks can be responded to.`
+    );
+  }
+  const request = { ...params, chat: params.chat.trim() };
+  const open = (verdict: Extract<TypedAnswerVerdict, { accepted: false }>): RespondToAskResult => ({
+    ask,
+    recorded: false,
+    refusal: verdict.refusal,
+    notice: `Nothing was recorded and the ask is still open. ${verdict.why}${
+      verdict.searched === undefined
+        ? ""
+        : ` Searched: ${verdict.searched} message(s) a person sent in chat ${request.chat}.`
+    }`,
+  });
+
+  const early = checkTheWords(ask, request);
+  if ("accepted" in early) return open(early);
+
+  const everyMs = deps.everyMs ?? LOOK_EVERY_MS;
+  let waited = 0;
+  let verdict = lookUp(ask, request, params.recordedBy, deps);
+  while (
+    !verdict.accepted &&
+    MAY_STILL_ARRIVE.includes(verdict.refusal) &&
+    waited < (deps.waitMs ?? LOOK_FOR_MS)
+  ) {
+    await deps.sleep(everyMs);
+    waited += everyMs;
+    verdict = lookUp(ask, request, params.recordedBy, deps);
+  }
+  if (!verdict.accepted) return open(verdict);
+
+  const { ask: closed } = await respondAndCloseAsk(repo, {
+    id: params.id,
+    responder: OPERATOR,
+    answeredVia: "chat",
+    inChat: verdict.inChat,
+    payload: verdict.payload,
+    attentionCost: { transport: "inbox", resolvedIn: "inbox" },
+  });
+  const shown = verdict.inChat.questionShownBefore
+    ? ""
+    : ' Marked "question not shown just before": the chat had not named this ask to him ' +
+      "in its last replies.";
+  return {
+    ask: closed,
+    notice:
+      `Counted as the operator's answer, given in chat ${request.chat} at ${verdict.inChat.at}. ` +
+      `It covers the question as it stood and nothing mentioned beside it.${shown}`,
+  };
 }

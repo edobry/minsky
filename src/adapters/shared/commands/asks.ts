@@ -102,9 +102,12 @@ import type { ClientCapabilityRegistry } from "../../../mcp/client-capabilities"
 import { makeProductionGithubReviewClient } from "./asks-github-client";
 import { emitSystemEventBestEffort } from "./system-event-emit";
 import {
+  OPERATOR,
   describeAgentAnswer,
+  machineTypedAnswerDeps,
   resolveAnswerSource,
   respondToAsk,
+  respondWithTypedWords,
   type RespondToAskResult,
 } from "./asks-respond";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
@@ -503,8 +506,31 @@ const asksRespondParams = {
   },
   message: {
     schema: z.string().trim().min(1),
-    description: "Operator response message — becomes response.payload.message",
-    required: true,
+    description:
+      "The answer — becomes response.payload.message. With `chat` and `quote` it is optional " +
+      "and kept as the recorder's note, not as the operator's words.",
+    required: false,
+  },
+  chat: {
+    schema: z.string().trim().min(1),
+    description:
+      "Id of the Claude chat in which the operator typed the answer. Give it with `quote`: " +
+      "Minsky then finds his words in that chat's file and records the answer as his.",
+    required: false,
+  },
+  quote: {
+    schema: z.string().trim().min(1),
+    description:
+      "The operator's exact words from that chat, or a part of them. Must come from a message " +
+      "he sent after the ask was filed and last changed, and must not be a question.",
+    required: false,
+  },
+  option: {
+    schema: z.string().trim().min(1),
+    description:
+      "With `chat` and `quote`: the value of the option his words pick. Needed when the ask " +
+      "has options. A bare 'yes' or 'proceed' is taken only for an option that is a yes.",
+    required: false,
   },
   responder: {
     schema: z.string().trim().min(1),
@@ -2147,8 +2173,13 @@ export function registerAsksCommands(
         "(closed/cancelled/expired) states are rejected with a clear error. " +
         "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
         "or an `ask#N` short id (mt#2965). " +
-        "An agent's answer is recorded under the agent's own id, never as the operator's, " +
-        "also when it passes on what the operator said. It opens no guard.",
+        "An answer the operator typed in a chat: pass `chat` (its id), `quote` (his exact words) " +
+        "and, when the ask has options, `option`. Minsky looks the words up in the chat's file " +
+        "and, if a person sent them after the ask, records the answer as the operator's, with " +
+        "the question and his words side by side. He need not answer on the ask again. If the " +
+        "words are not found, nothing is recorded, the ask stays open and the result says why. " +
+        "Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, " +
+        "never as the operator's, and opens no guard.",
       // requiresSetup: false — asks.respond depends only on the persistence
       // provider, not on global Minsky configuration. The execute() closure
       // surfaces a clear "AskRepository unavailable" error if persistence
@@ -2167,11 +2198,29 @@ export function registerAsksCommands(
         // ever reaches a Postgres `uuid` column comparison.
         const id = await resolveAskIdInput(params.id as string, container);
 
-        return respondToAsk(repo, {
-          id,
-          message: params.message as string,
-          ...source,
-        }).then(async (result) => {
+        const typed = params.chat !== undefined || params.quote !== undefined;
+        if (!typed && !params.message) {
+          throw new Error("asks.respond: give `message`, or `chat` and `quote`");
+        }
+        const answered = typed
+          ? respondWithTypedWords(
+              repo,
+              {
+                id,
+                chat: params.chat ?? "",
+                quote: params.quote ?? "",
+                option: params.option,
+                note: params.message,
+                recordedBy: source.responder,
+              },
+              machineTypedAnswerDeps()
+            )
+          : respondToAsk(repo, { id, message: params.message as string, ...source });
+
+        return answered.then(async (result) => {
+          // Nothing recorded: no event, no wake, and the ask is still open (mt#6084).
+          if (result.recorded === false) return result;
+          const recordedAs = typed ? { responder: OPERATOR, answeredVia: "chat" as const } : source;
           // Best-effort system event for the plant-board activity stream (mt#2489).
           // mt#2696 R1 (reviewer finding 3): `askId` is the RESOLVED full uuid
           // (`id`, not the raw `params.id` prefix a caller may have passed).
@@ -2196,7 +2245,7 @@ export function registerAsksCommands(
             eventType: "ask.answered",
             payload: {
               askId: id,
-              ...source,
+              ...recordedAs,
             },
           });
           // mt#4476: the same event, addressed to the conversation that filed the ask
@@ -2207,6 +2256,7 @@ export function registerAsksCommands(
             () => buildCompositeWakeSink(container, "asks.reconcile"),
             result.ask
           );
+          if (typed) return result;
           const notice = describeAgentAnswer(result.ask, source);
           return notice ? { ...result, notice } : result;
         });

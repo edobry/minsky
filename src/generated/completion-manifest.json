@@ -5898,11 +5898,26 @@
             },
             {
               "name": "respond",
-              "description": "Respond to any suspended Ask (mt#1458, ADR-008). v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An agent's answer is recorded under the agent's own id, never as the operator's, also when it passes on what the operator said. It opens no guard.",
+              "description": "Respond to any suspended Ask (mt#1458, ADR-008). v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An answer the operator typed in a chat: pass `chat` (its id), `quote` (his exact words) and, when the ask has options, `option`. Minsky looks the words up in the chat's file and, if a person sent them after the ask, records the answer as the operator's, with the question and his words side by side. He need not answer on the ask again. If the words are not found, nothing is recorded, the ask stays open and the result says why. Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, never as the operator's, and opens no guard.",
               "options": [
                 {
                   "flags": ["--message"],
-                  "description": "Operator response message — becomes response.payload.message",
+                  "description": "The answer — becomes response.payload.message. With `chat` and `quote` it is optional and kept as the recorder's note, not as the operator's words.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--chat"],
+                  "description": "Id of the Claude chat in which the operator typed the answer. Give it with `quote`: Minsky then finds his words in that chat's file and records the answer as his.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--quote"],
+                  "description": "The operator's exact words from that chat, or a part of them. Must come from a message he sent after the ask was filed and last changed, and must not be a question.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--option"],
+                  "description": "With `chat` and `quote`: the value of the option his words pick. Needed when the ask has options. A bare 'yes' or 'proceed' is taken only for an option that is a yes.",
                   "takesValue": true
                 },
                 {
