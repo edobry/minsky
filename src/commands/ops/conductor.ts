@@ -251,8 +251,9 @@ export function conductorLoops(
       name: "capacity-notices",
       envPrefix: "CAPACITY_NOTICES",
       fixedSchedule: true,
-      // Readings come about six minutes apart at best.
-      defaultIntervalMs: 5 * MINUTE,
+      // Every minute, so a chat that waits for capacity is woken within a minute of the reading.
+      // The child connects to the database only after a new reading, or every five minutes.
+      defaultIntervalMs: MINUTE,
       tick: createNoticesTick(
         () =>
           spawnJob(command("notice-capacity.ts"), {
