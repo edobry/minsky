@@ -13,6 +13,8 @@ import {
   type RefreshTickPlan,
 } from "../../../packages/domain/src/capacity/claude-refresh";
 import { opsDatabaseEnvironment } from "../../../packages/domain/src/capacity/local-history-store";
+import { NOTICES_INCOMPLETE_EXIT } from "../../../packages/domain/src/capacity/notice-outbox";
+import { sendWaitingNotices } from "./conductor-notices";
 import { OPS_LOCAL_DAEMON_PORT, type OpsDaemonSettings } from "./local-daemon";
 import type { HostedLoopDefinition, LoopTickContext } from "./loop-host";
 
@@ -123,6 +125,38 @@ export function createCalibrationTick(
   }, 120_000);
 }
 
+const NOTICE_CHILD_MS = 30_000;
+
+/**
+ * The notices tick: a child files what is true now, then this process sends what is waiting. A
+ * child that could not read every source says so with its own exit code: what it filed is sent (a
+ * stopped sampler is seen without the database), and the tick still counts as failed. After any
+ * other failure nothing is sent.
+ */
+export function createNoticesTick(spawn: () => Child, deliver: () => Promise<void>) {
+  let exitCode: number | undefined;
+  const decide = createConductorTick(() => {
+    const child = spawn();
+    const note = (code: number) => {
+      exitCode = code;
+    };
+    void child.exited.then(note, () => {});
+    return child;
+  }, NOTICE_CHILD_MS);
+  return async () => {
+    exitCode = undefined;
+    let incomplete: unknown;
+    try {
+      await decide();
+    } catch (error) {
+      if (exitCode !== NOTICES_INCOMPLETE_EXIT) throw error;
+      incomplete = error;
+    }
+    await deliver();
+    if (incomplete !== undefined) throw incomplete;
+  };
+}
+
 type SpawnJob = (
   argv: string[],
   options: {
@@ -141,7 +175,12 @@ export function conductorLoops(
   refresh: () => boolean = read === readMarker ? refreshOptedIn : () => false,
   readDatabase: () => Record<string, string> | null = opsDatabaseEnvironment,
   spawnJob: SpawnJob = (argv, options) => Bun.spawn(argv, options),
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  // Real messages only beside the real enrollment. A caller that injects its own marker, as every
+  // test does, must inject the sending too.
+  deliver: () => Promise<void> = read === readMarker
+    ? sendWaitingNotices
+    : () => Promise.reject(new Error("no notice delivery injected"))
 ): HostedLoopDefinition[] {
   if (settings.port !== OPS_LOCAL_DAEMON_PORT || settings.statePath !== null) return [];
   const raw = read();
@@ -206,6 +245,22 @@ export function conductorLoops(
           // A dedicated channel lets the evaluator notice an abrupt parent exit.
           ipc: () => {},
         })
+      ),
+    },
+    {
+      name: "capacity-notices",
+      envPrefix: "CAPACITY_NOTICES",
+      fixedSchedule: true,
+      // Readings come about six minutes apart at best.
+      defaultIntervalMs: 5 * MINUTE,
+      tick: createNoticesTick(
+        () =>
+          spawnJob(command("notice-capacity.ts"), {
+            ...options,
+            env: capacityEnvironment(),
+            ipc: () => {},
+          }),
+        deliver
       ),
     },
   ];

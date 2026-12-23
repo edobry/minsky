@@ -25,6 +25,7 @@ import { join } from "path";
 import { parse as parseYaml } from "yaml";
 
 import { addCredential, listCredentials, recheckCredential, removeCredential } from "./lifecycle";
+import { getCredentialProvider } from "./providers";
 import {
   listInvalidations,
   __setCredentialInvalidationPersistenceProviderForTests,
@@ -256,6 +257,15 @@ describe("recheckCredential", () => {
     const result = await recheckCredential("supabase");
     expect(result.configured).toBe(false);
     expect(result.test).toBeUndefined();
+  });
+
+  it("a store that does not answer now is no crash and no invalidation", async () => {
+    const telegram = getCredentialProvider("telegram");
+    if (!telegram) throw new Error("telegram provider missing");
+    const read = () => Promise.reject(new Error("pulumi did not finish in time"));
+    const result = await recheckCredential("telegram", () => ({ ...telegram, read }));
+    expect(result).toEqual({ provider: "telegram", configured: false });
+    expect(await listInvalidations()).toEqual([]);
   });
 
   it("records invalidation when the stored token now returns 401", async () => {

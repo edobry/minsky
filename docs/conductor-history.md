@@ -235,7 +235,7 @@ reading that carries one of those is rejected and the Claude batch reports
 
 By default the sampler and calibrator use user-level Minsky configuration
 for loopback Postgres. They ignore unrelated shell URL overrides. When the
-tray selects the restricted database route, these two scheduled jobs use
+tray selects the restricted database route, these scheduled jobs use
 the Ops URL and TLS directory instead. The connection must use
 `minsky_native_ops` on `127.0.0.1`, port 10000–65535, database `minsky`
 and `sslmode=verify-full`. The provider refresh job gets neither setting.
@@ -289,7 +289,7 @@ and atomically writes only the choice and version pin or refusal reason to
 `$state/ops.json` (0600 in the existing 0700 directory). It starts nothing.
 Restart the **Ops daemon** from the tray. Only the default local daemon
 (port 48767 and machine state file) reads this marker at startup. Missing,
-unsafe or invalid markers leave both loops absent. Hosted Ops ignores them.
+unsafe or invalid markers leave all of them absent. Hosted Ops ignores them.
 
 ```sh
 curl -fsS http://127.0.0.1:48767/health |
@@ -298,7 +298,8 @@ stat -f '%Sm %Lp' "$state/calibration.json"
 ```
 
 Check the expected commit and new PID. Look for scheduled `capacity-sampler`
-(60000 ms) and `capacity-calibration` (3600000 ms). Previously recorded
+(60000 ms), `capacity-calibration` (3600000 ms) and `capacity-notices` (300000 ms),
+which [messages the account owner](conductor-notices.md). Previously recorded
 attempts survive restarts. Check `dueAt`, advancing `lastRunAt` and any
 `lastErrorAt`. A completed tick can still refuse a source. Inspect [sampling
 health](#inspect-sampling-health) and the [calibration report](conductor-calibration.md).
@@ -604,7 +605,7 @@ For disposable verification with a fake executable and isolated home run
 
 If you enabled adaptive refresh, disable it first as described above.
 
-Move `$state/ops.json` aside, restart Ops, verify both loops disappeared
+Move `$state/ops.json` aside, restart Ops, verify the loops disappeared
 and wait for any remaining sampler or calibration children to exit. This
 leaves history, identity and reports intact. To roll back, restore each saved
 plist for a migration-compatible bundle from `$backup` to its original path, run
