@@ -15,7 +15,8 @@
 export const PLAN_TYPES_BY_PROVIDER = {
   openai: ["free", "go", "plus", "pro", "prolite", "team", "business", "enterprise", "edu"],
   // `other`: the client reported a tier we do not map (mt#5630). It is a plan we cannot
-  // name, so it ends the period before it and never matches another observation.
+  // name, so it ends the period before it and labels none. Successive `other` readings are
+  // one period: splitting them would leave such an account with no series to forecast.
   anthropic: ["pro", "max", "ultra", "other"],
 } as const;
 
@@ -157,9 +158,7 @@ export function planTimeline(
   entries.forEach((entry, i) => {
     const prev = entries[i - 1];
     runs.push(
-      prev === undefined
-        ? 0
-        : (runs[i - 1] as number) + (prev.plan === entry.plan && entry.plan !== "other" ? 0 : 1)
+      prev === undefined ? 0 : (runs[i - 1] as number) + (prev.plan === entry.plan ? 0 : 1)
     );
   });
   return { entries, runs };

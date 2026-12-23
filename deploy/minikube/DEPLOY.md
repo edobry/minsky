@@ -48,8 +48,7 @@ The command ends with 0 only when the new version runs, and names its commit. If
 repeat it: it wrote down what it replaced, in `deploy-<service>.json` in the cluster's folder.
 Afterwards the cluster keeps this image and the one before it.
 
-It is for a cluster from `migration.ts --mode prepare` without `--admission`. In one with
-`--admission protected` it would remove the setting that makes commits wait for the backup.
+It is for a cluster from `migration.ts --mode prepare`.
 
 Between the end of the old pod and the start of the new one nothing answers. That is some seconds.
 It is longer when there are large migrations, and up to five and a half minutes more when the new
