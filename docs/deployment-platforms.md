@@ -360,12 +360,17 @@ export default defineDeployment({
   platform: "local",
   healthUrl: "https://<node>.ts.net/health",
   local: {
-    // Printed by the check and by the hint after a merge: the command that
-    // brings a new version in, and who runs it.
-    startCommand: "deploy/minikube/deploy.ts --service reviewer (...)",
+    startCommand: "bun deploy.ts --service reviewer",
     workingDirectory: "deploy/minikube",
     port: 51284,
     publicUrl: "https://<node>.ts.net",
+    // Printed by the check and by the hint after a merge: the command that
+    // brings a new version in, and who runs it. `imageFiles` also concern it.
+    rollout: {
+      command: "deploy/minikube/deploy.ts --service reviewer",
+      runBy: "...",
+      imageFiles: ["..."],
+    },
     // No `selfRestart` and no `trayDaemon`: a merge does not reach the
     // cluster by itself, and the tray app does not supervise it.
   },
@@ -454,8 +459,9 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
     error says what a service that has still not restarted after five times
     its declared delay means, and names the command that forces a restart.
   - A local service that does not declare it is replaced only when someone
-    restarts or redeploys it, so the error names its `startCommand` and
-    directory. The reviewer is one.
+    restarts it, so the error names the restart command and directory. One that
+    declares `local.rollout` (the reviewer) gets no restart advice: the error
+    says the deploy is pending and names the rollout command and who runs it.
 
 - `expectCommitSha` is judged by containment: a process started after later
   merges still runs the expected commit, so a running commit that contains it
@@ -475,8 +481,8 @@ onto a `DeploymentRecord`, with `createdAt` set to the process start.
 - The health URL is declared per platform in the service's config, so moving
   between `local` and `railway` switches the probed URL with the platform.
 - `deployment_logs` is not supported; the output goes wherever the process
-  writes it (for the reviewer, the cluster's log:
-  `kubectl logs deployment/reviewer`).
+  writes it (for the reviewer, the cluster's log; the command is under
+  [Deploy](../deploy/minikube/DEPLOY.md#deploy)).
 
 The scheduled post-deploy health monitor keeps probing a local service's
 health URL when that URL is reachable from elsewhere (the reviewer's tunnel
@@ -688,8 +694,9 @@ automatically once the service's `deploy.config.ts` declares `platform: "vercel"
 
 The MCP daemon, the reviewer and the ops daemon restart for a merge only when it changes a file
 they load. `packages/domain/src/deployment/restart-rule.ts` is that one rule. The services decide
-with it, their status cards use it, and so does the check after a merge. For the reviewer in the
-cluster the rule only says which merges concern it: it does not restart itself there.
+with it, their status cards use it, and so does the check after a merge. The reviewer in the cluster
+does not restart itself, and for it the check also counts the files that only change its image
+(`local.rollout.imageFiles`).
 
 - **Code** counts when the service imports it, directly or not, statically or dynamically. The
   imports are followed in the checkout each time its HEAD has moved (`loaded-files.ts`). A service

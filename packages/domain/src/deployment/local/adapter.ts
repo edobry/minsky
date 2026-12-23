@@ -42,8 +42,10 @@ import {
 import type { CommitContainmentCheck } from "../build-identity";
 import { gitCommitContains, readCheckoutHead } from "../commit-containment";
 import {
+  describeRollout,
   selfRestartOverdueMinutes,
   type DeploymentConfig,
+  type LocalRollout,
   type LocalSelfRestart,
   type LocalTargetConfig,
 } from "../config";
@@ -146,14 +148,20 @@ const defaultFetchHealth: HealthFetcher = async (url, timeoutMs) => {
  * files a merge is verified against (the MCP daemon restarts on source, not on
  * a manifest-only change), so the message also says what a restart that never
  * comes means and names the command that forces one. Any other service is
- * replaced only when someone restarts it.
+ * replaced only when someone restarts it, unless it declares a `rollout`: then
+ * neither a checkout update nor a restart brings the change, and the message
+ * names the command that does and who runs it.
  */
 export function localRestartRemedy(
   startCommand: string,
   workingDirectory: string,
   selfRestart?: LocalSelfRestart,
-  selfCheck?: { checkoutHoldsChange: boolean }
+  selfCheck?: { checkoutHoldsChange: boolean },
+  rollout?: LocalRollout
 ): string {
+  if (rollout !== undefined) {
+    return `The deploy is pending, and waiting will not help: ${describeRollout(rollout)}`;
+  }
   if (selfRestart === undefined) {
     return (
       "A merge does not reach a local deployment by itself, so waiting will not help: " +
@@ -215,10 +223,12 @@ export class LocalRestartRequiredError extends Error {
      * expected commit was given, or git could not say), never "behind", which
      * is {@link LocalCheckoutBehindError}.
      */
-    public readonly selfCheck?: { checkoutHoldsChange: boolean }
+    public readonly selfCheck?: { checkoutHoldsChange: boolean },
+    /** Present when a new version does not come from the checkout. */
+    rollout?: LocalRollout
   ) {
     super(
-      `${reason} ${localRestartRemedy(startCommand, workingDirectory, selfRestart, selfCheck)}`
+      `${reason} ${localRestartRemedy(startCommand, workingDirectory, selfRestart, selfCheck, rollout)}`
     );
     this.name = "LocalRestartRequiredError";
   }
@@ -692,7 +702,9 @@ export class LocalDeploymentAdapter implements DeploymentPlatformAdapter {
       record,
       this.config.local.startCommand,
       this.config.local.workingDirectory,
-      this.config.local.selfRestart
+      this.config.local.selfRestart,
+      undefined,
+      this.config.local.rollout
     );
   }
 

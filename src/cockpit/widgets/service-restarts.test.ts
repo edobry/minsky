@@ -164,5 +164,8 @@ describe("the tray daemon each local service declares", () => {
     // Read by the adapter and the cards as "unknown", with no restart bound.
     expect(config.local?.trayDaemon).toBeUndefined();
     expect(describeDeclaredTarget(config).restartExpectedWithinSeconds).toBeNull();
+    // No restart to offer either: a new version arrives as an image.
+    expect(describeDeclaredTarget(config).restartCommand).toBeNull();
+    expect(describeDeclaredTarget(config).remedy).toContain("Local production");
   });
 });

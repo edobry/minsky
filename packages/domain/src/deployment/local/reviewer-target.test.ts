@@ -87,7 +87,8 @@ describe("reviewer deploy target", () => {
     expect(message).toContain(MERGE_SHA);
     expect(message).toContain("deploy.ts --service reviewer");
     expect(message).toContain("Local production");
-    expect(message).not.toContain("restarts itself");
+    // Nothing is updated or restarted by hand: the version arrives as an image.
+    expect(message).not.toMatch(/restart|update the checkout/i);
     expect(message).not.toMatch(/tray|Reviewer daemon/i);
   });
 

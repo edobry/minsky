@@ -489,9 +489,12 @@ describe("platform-aware reminder (mt#5327 review)", () => {
   });
 });
 
+/** The command that brings a new Reviewer version into the cluster. */
+const CLUSTER_DEPLOY = "deploy.ts --service reviewer";
+
 test("loadLocalRestartHints reads this repository's reviewer as a local target (mt#5327)", async () => {
   const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
-  expect(hints["reviewer"]?.restart).toContain("deploy.ts --service reviewer");
+  expect(hints["reviewer"]?.restart).toContain(CLUSTER_DEPLOY);
   // minsky-mcp is the local daemon too (mt#5336), restarted with its own command.
   expect(hints["minsky-mcp"]?.restart).toContain("minsky mcp restart --execute");
 });
@@ -505,7 +508,8 @@ test("minsky-mcp and minsky-ops declare that they restart themselves", async () 
     expect(self?.overdueMinutes).toBe(10);
   }
   // The Mac's Ops restarts itself; the one in the cluster comes in like the Reviewer.
-  expect(hints["minsky-ops"]?.selfRestart?.how).toContain("deploy.ts --service ops");
+  // `how` stays a clause about this process: the timing is appended to it.
+  expect(hints["minsky-ops"]?.selfRestart?.how).not.toContain("cluster");
   expect(hints["minsky-mcp"]?.selfRestart?.forceCommand).toBe("minsky mcp restart --execute");
 });
 
@@ -517,11 +521,38 @@ test("the post-merge hint for a Reviewer file says how a new version gets in (mt
     hints
   );
   expect(reminder).toContain("does not arrive by itself");
-  expect(reminder).toContain("deploy.ts --service reviewer");
+  expect(reminder).toContain(CLUSTER_DEPLOY);
   expect(reminder).toContain("Local production");
   expect(reminder).toContain("mt#6013");
   expect(reminder).not.toContain("restarts itself");
   expect(reminder).not.toContain("that restart");
   expect(reminder).not.toContain("ask before restarting");
   expect(reminder).not.toMatch(/tray|Reviewer daemon/i);
+});
+
+test("the hint names the cluster's Ops on a line of its own, after the Mac's timing", async () => {
+  const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
+  const lines = buildDeployVerificationReminder(
+    ["src/commands/ops/loop-host.ts"],
+    ["minsky-ops"],
+    hints
+  ).split("\n");
+  const own = lines.find((line) => line.includes("deploy.ts --service ops"));
+  expect(own).toBeDefined();
+  expect(own).not.toContain("expect it within");
+});
+
+test("a change to the Reviewer's image alone still names the reviewer", async () => {
+  const hints = await loadLocalRestartHints(`${import.meta.dir}/../..`);
+  const image: PrFile = { filename: "services/reviewer/Dockerfile", status: "modified" } as PrFile;
+  const reminder = decideDeployReminder(mergeInput({ pr_url: PR_URL }), {
+    deriveRepo: () => REPO,
+    fetchPrFiles: () => ({ files: [image] }),
+    listAvailableServices: () => ["minsky-mcp", "reviewer"],
+    localRestartHint: (service) => hints[service],
+    // No process on this machine loads a Dockerfile.
+    servicesThatRestart: () => new Map(),
+  });
+  expect(reminder).toContain(CLUSTER_DEPLOY);
+  expect(reminder).not.toContain("update the checkout that holds `deploy");
 });

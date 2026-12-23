@@ -183,9 +183,7 @@ export default defineDeployment({
     selfRestart: {
       how:
         "the ops daemon checks the checkout once a minute and, when the new commits touch code " +
-        "it loads, exits as soon as no loop is mid-run; the tray respawns it. This is the Mac's Ops " +
-        "only: the Ops in the cluster does not restart, a new version of it comes in through " +
-        "deploy/minikube/deploy.ts --service ops, run by the Local production chat",
+        "it loads, exits as soon as no loop is mid-run; the tray respawns it",
       // One check interval, plus the wait for a running loop and the respawn.
       expectWithinSeconds: 120,
     },

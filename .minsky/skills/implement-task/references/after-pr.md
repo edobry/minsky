@@ -149,9 +149,9 @@ restarts the cockpit daemon when backend source changes. Do not ask for a restar
 unless the check still fails long after that. The reviewer, and the Ops in the
 local cluster, do not restart themselves: a new version comes in only through
 `deploy/minikube/deploy.ts --service reviewer` (or `ops`), so tell the Local
-production chat, which runs it (until mt#6013). The restart can fail in ways no pre-merge check
-catches — missing env var, config resolution error, unapplied migration, crash on
-start.
+production chat, which runs it (until mt#6013). A restart or a new version can
+fail in ways no pre-merge check catches — missing env var, config resolution
+error, unapplied migration, crash on start.
 
 **Which changes those are** is decided by a predicate, not by memory: `SKILL.md`
 §8 has the command.
@@ -173,8 +173,10 @@ deployment_wait-for-latest(service?: string, timeoutSeconds?: number, notBefore?
 
 The tool routes to the platform declared in `services/<svc>/deploy.config.ts`
 (today `local`). Over MCP it answers at once, and an error right after the merge
-is normal. Wait with `minsky deployment wait-for-latest --service <svc>
---not-before <iso> --expect-commit-sha <sha>`, or ask again after 2 minutes. See
+is normal. For a service that restarts itself, wait with `minsky deployment
+wait-for-latest --service <svc> --not-before <iso> --expect-commit-sha <sha>`, or
+ask again after 2 minutes. For the reviewer, asking again changes nothing until
+Local production has deployed: the answer says the deploy is pending. See
 `docs/deployment-platforms.md`.
 
 **These commands are on the CLI, so this capability does NOT vanish

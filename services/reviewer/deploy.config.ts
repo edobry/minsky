@@ -14,9 +14,9 @@
  * here: `deployment_wait-for-latest` answers at once that the deploy is
  * pending, and succeeds once the running image contains the merge.
  *
- * `startCommand` is what the hint after a merge and that error print, so it
- * names the command and who runs it. There is no `trayDaemon`: the tray app's
- * restart records are not about the cluster.
+ * `rollout` is what the hint after a merge and that error print: the command,
+ * and who runs it. There is no `trayDaemon`: the tray app's restart records are
+ * not about the cluster.
  *
  * The native reviewer under the tray app is the way back until 2027-01-05
  * (`deploy/minikube/MOVE.md`). Going back to it also means restoring its
@@ -63,13 +63,15 @@ export default defineDeployment({
   platform: PLATFORM,
   healthUrl: HEALTH_URLS[PLATFORM],
   local: {
-    startCommand:
-      "deploy/minikube/deploy.ts --service reviewer (the deploy is pending until the Local " +
-      "production chat has run it, so tell that chat; until mt#6013; options in " +
-      "deploy/minikube/DEPLOY.md)",
+    startCommand: "bun deploy.ts --service reviewer",
     workingDirectory: "deploy/minikube",
     port: 51284,
     publicUrl: LOCAL_PUBLIC_URL,
+    rollout: {
+      command: "deploy/minikube/deploy.ts --service reviewer",
+      runBy: "the Local production chat (until mt#6013; options in deploy/minikube/DEPLOY.md)",
+      imageFiles: ["services/reviewer/Dockerfile", ".dockerignore"],
+    },
   },
   railway: {
     projectId: "41e5ee9c-49e6-44ff-9bfe-7f03d0e94d4b",

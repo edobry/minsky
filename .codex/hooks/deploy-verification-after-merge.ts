@@ -56,7 +56,10 @@ import {
   servicesToVerify,
   type ServiceRestarts,
 } from "../../packages/domain/src/deployment/restart-rule";
-import { selfRestartOverdueMinutes } from "../../packages/shared/src/deployment/config";
+import {
+  describeRollout,
+  selfRestartOverdueMinutes,
+} from "../../packages/shared/src/deployment/config";
 
 /** The MCP tool this hook reacts to. */
 const TARGET_TOOL_NAME = "mcp__minsky__session_pr_merge";
@@ -160,8 +163,10 @@ export function renderAffectedServicesLine(affectedServices: readonly string[]):
  * declares a local target (mt#5327).
  */
 export interface LocalTargetHint {
-  /** How a person restarts it: the full instruction, checkout update included. */
+  /** How a change gets in: the full instruction, checkout update included. */
   restart: string;
+  /** Files that change what is built for it although no process loads them. */
+  imageFiles?: readonly string[];
   /** Present when the service restarts itself (`local.selfRestart` in its config). */
   selfRestart?: {
     /** What triggers the restart, as a clause. */
@@ -228,6 +233,13 @@ function renderLocalTargetLines(
         return `  - \`${s}\`: after ${self?.overdueMinutes} minutes; \`${self?.forceCommand}\` forces a restart`;
       })
     );
+    if (selfRestarting.includes("minsky-ops")) {
+      lines.push(
+        "That `minsky-ops` is the Mac's. The Ops in the local cluster does not restart: a new",
+        "version comes in only through `deploy/minikube/deploy.ts --service ops`, run by the Local",
+        "production chat (until mt#6013)."
+      );
+    }
   }
   if (manual.length > 0) {
     lines.push(
@@ -440,11 +452,17 @@ export function decideDeployReminder(
     const changedFiles = files.flatMap(({ filename, previous_filename }) =>
       previous_filename ? [filename, previous_filename] : [filename]
     );
+    // A file that only changes a service's image restarts nothing here, and still concerns it.
+    const restarts = new Map(deps.servicesThatRestart?.(changedFiles) ?? []);
+    for (const [svc, { imageFiles = [] }] of Object.entries(hints)) {
+      const built = changedFiles.filter((file) => imageFiles.includes(file));
+      if (built.length > 0) restarts.set(svc, [...(restarts.get(svc) ?? []), ...built]);
+    }
     const { services, attributed } = servicesToVerify({
       changedFiles,
       availableServices: available,
       localServices: Object.keys(hints),
-      restarts: deps.servicesThatRestart?.(changedFiles) ?? new Map(),
+      restarts,
     });
     // Attributed to services of which none takes the merge on: nothing will restart and nothing is
     // deployed, so there is nothing to wait for. Attributed to none at all is a gap in the
@@ -469,11 +487,13 @@ export async function loadLocalRestartHints(cwd: string): Promise<Record<string,
     try {
       const { config } = await resolveDeploymentConfig(service, cwd);
       if (config.platform === "local") {
-        const { startCommand, workingDirectory, selfRestart } = config.local;
+        const { startCommand, workingDirectory, selfRestart, rollout } = config.local;
         hints[service] = {
-          restart:
-            `update the checkout that holds \`${workingDirectory}\`, then restart with ` +
-            `\`${startCommand}\``,
+          restart: rollout
+            ? describeRollout(rollout)
+            : `update the checkout that holds \`${workingDirectory}\`, then restart with ` +
+              `\`${startCommand}\``,
+          ...(rollout ? { imageFiles: rollout.imageFiles } : {}),
           ...(selfRestart
             ? {
                 selfRestart: {
