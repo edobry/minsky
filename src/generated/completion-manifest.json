@@ -82,7 +82,7 @@
         },
         {
           "name": "check_runs_list",
-          "description": "List check-runs for an arbitrary commit SHA. Exposes the existing ci.getChecksForRef capability at the MCP surface, complementing session.pr.checks (which requires a PR context).",
+          "description": "List check-runs for an arbitrary commit SHA, plus its workflow runs that are unfinished or failed without a listed job showing it (named '<workflow> (workflow run)'). allPassed is false while a run is unfinished or failed, or when the runs or check-runs could not all be read. Complements session.pr.checks (which requires a PR context).",
           "arguments": [
             {
               "name": "sha",
@@ -1588,7 +1588,7 @@
         },
         {
           "name": "edit",
-          "description": "Edit task title and/or specification content (dry-run by default, use --execute to apply)",
+          "description": "Edit task title and/or specification content (dry-run by default, use --execute to apply). A new text that loses an open criterion is refused until `accounting` says where it went.",
           "options": [
             {
               "flags": ["--title"],
@@ -1623,6 +1623,11 @@
             {
               "flags": ["--execute"],
               "description": "Execute the changes (default is dry-run preview)"
+            },
+            {
+              "flags": ["--accounting"],
+              "description": "Only after a refusal: a new text that loses an open criterion, or adds a block that overrules the criteria or parks the task, is refused and lists each line with a short id. Repeat the call with one entry per id: {\"a1b2\": \"dropped: <why>\"}, or on the command line --accounting \"a1b2=dropped: <why>\" (can be repeated). Entries: \"delivered: <where>\", \"moved: <open task id>\", \"dropped: <why>\", \"reworded: <new line>\", \"kept\" for a block.",
+              "takesValue": true
             },
             {
               "flags": ["--repo"],
@@ -4000,7 +4005,7 @@
             },
             {
               "name": "merge",
-              "description": "Merge an approved session pull request",
+              "description": "Merge an approved session pull request. Merges run one at a time, and are checked with the newest base branch first, so this can take minutes",
               "options": [
                 {
                   "flags": ["--session-id"],
@@ -4026,12 +4031,8 @@
                   "description": "Skip session cleanup after merge (preserves session files)"
                 },
                 {
-                  "flags": ["--accept-stale-reviewer-silence"],
-                  "description": "Operator-override waiver: allow merge when the reviewer bot (reviewer.botLogin, default minsky-reviewer[bot]) is absent (webhook-miss class). All five constraints must hold: (1) PR author must be the configured bot identity (github.botIdentityLogin, default minsky-ai[bot]) -- waiver never applies to human-authored PRs; (2) at least one COMMENTED review from the same identity as the PR author must exist; (3) no non-DISMISSED CHANGES_REQUESTED review may exist (DISMISSED reviews are excluded from this check); (4) no review from the configured reviewer bot may exist -- waiver is inapplicable when the reviewer bot has already acted; (5) no other merge blockers (draft PR, merge conflicts, PR not open) may be active -- the waiver only bypasses the approval gate, not other mergeability requirements. Emits an audit log entry at INFO level when the waiver is applied. Default: false."
-                },
-                {
                   "flags": ["--force-bypass"],
-                  "description": "Audited reviewer-convergence-failure bypass (mt#2215): merge a self-authored bot PR blocked by a CHANGES_REQUESTED review that is a VERIFIED false-positive (per mt#2211), or by reviewer CoT-leakage / self-reversal / >5min webhook silence (per feedback_self_authored_pr_merge_constraints). Distinct from acceptStaleReviewerSilence, which only covers reviewer ABSENCE and refuses when CHANGES_REQUESTED exists. forceBypass requires a non-empty bypassReason, requires at least one prior review round to have occurred, refuses when a required status check is failing (CI-not-green, where status-check data is available) and when any non-approval merge blocker is active (draft / conflict / closed). It auto-dismisses every non-DISMISSED CHANGES_REQUESTED review (using bypassReason as the dismissal evidence) and writes the canonical audit-trail signature plus the reason into the merge-commit body. merge_method=merge is always enforced (never squash). Default: false."
+                  "description": "Audited reviewer-convergence-failure bypass (mt#2215): merge a self-authored bot PR blocked by a CHANGES_REQUESTED review that is a VERIFIED false-positive (per mt#2211), or by reviewer CoT-leakage / self-reversal (per feedback_self_authored_pr_merge_constraints). NEEDS AN APPROVED GRANT FROM EUGENE. A silent reviewer is not waived. forceBypass requires a non-empty bypassReason, requires at least one prior review round to have occurred, refuses when a required status check is failing (CI-not-green, where status-check data is available) and when any non-approval merge blocker is active (draft / conflict / closed). It auto-dismisses every non-DISMISSED CHANGES_REQUESTED review (using bypassReason as the dismissal evidence) and writes the canonical audit-trail signature plus the reason into the merge-commit body. merge_method=merge is always enforced (never squash). Default: false."
                 },
                 {
                   "flags": ["--bypass-reason"],
@@ -6682,7 +6683,7 @@
             },
             {
               "name": "recommend",
-              "description": "Recommend an account and model for a proposed worker from the signed-in local clients: assign, wait with a next check, or say what evidence or demand is missing. Ranks by fit, preference and renewal, not by percent alone. Advisory only; dispatches nothing. Local CLI or stdio MCP only.",
+              "description": "Recommend an account and model for a proposed worker from the signed-in local clients: assign, wait with a next check, or say what evidence is missing. Uses a reading up to 30 minutes old; with no cost estimate it ranks by the room left. Ranks by fit, preference and renewal, not by percent alone. Advisory only; dispatches nothing. Local CLI or stdio MCP only.",
               "options": [
                 {
                   "flags": ["--workers"],
@@ -6702,13 +6703,13 @@
                 },
                 {
                   "flags": ["--difficulty"],
-                  "description": "hard = design, unclear bugs, risky changes, review of important code: Fable is ranked first while it fits and a Fable reset is recorded. routine or absent changes nothing.",
+                  "description": "hard = design, unclear bugs, risky changes, review of important code: Fable is ranked first while it fits and a Fable reset is recorded. Without a cost estimate it also sets which Claude model is named first: Sonnet for routine or absent, Opus for hard.",
                   "takesValue": true,
                   "values": ["hard", "routine"]
                 },
                 {
                   "flags": ["--demand"],
-                  "description": "Percentage points ONE worker draws per allowance, keyed \"<scope>/<durationMinutes>\", e.g. {\"all/300\":{\"low\":2,\"high\":5},\"all/10080\":3}. A number is a point estimate, an object a range, null states the demand is unknown. An allowance with no entry is reported as missing demand; nothing is inferred.",
+                  "description": "Percentage points ONE worker draws per allowance, keyed \"<scope>/<durationMinutes>\", e.g. {\"all/300\":{\"low\":2,\"high\":5},\"all/10080\":3}. A number is a point estimate, an object a range, null states the demand is unknown. Optional: an allowance with no entry or null is judged by the room it has left (plenty, little, nearly full), and no cost is inferred.",
                   "takesValue": true
                 },
                 {

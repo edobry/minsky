@@ -25,6 +25,8 @@ import {
   buildTrackerUnavailableResponse,
   isLivePrState,
 } from "./dispatch-recover-command";
+import { closeDispatch } from "./dispatch-close";
+import { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
 import type {
   DispatchRecoveryGitOps,
   DispatchRecoveryActivityOps,
@@ -122,6 +124,10 @@ class FakeTracker {
     return Array.from(this.rows.values())
       .filter((r) => r.taskId === taskId)
       .sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime());
+  }
+
+  async readInvocationChainForTask(taskId: string): Promise<SubagentInvocationRecord[] | null> {
+    return this.getInvocationChainForTask(taskId);
   }
 
   /** mt#5610: mirrors the real UPDATE, which only touches rows that are still open. */
@@ -1900,6 +1906,24 @@ describe("tasks.dispatch-recover closeReason (mt#5610)", () => {
 
       expect(result).toMatchObject({ success: false, status: "not-closed", cause });
     }
+  });
+
+  test("a failed read of the records is not reported as nothing to close (mt#6055)", async () => {
+    const unreadable = new SubagentDispatchTracker({
+      select() {
+        throw new Error("connection lost");
+      },
+    } as never);
+
+    const result = await closeDispatch({
+      taskId: "mt#2831",
+      closeReason: CLOSE_REASON,
+      closer: {} as never,
+      now: NOW,
+      tracker: unreadable,
+    });
+
+    expect(result).toMatchObject({ success: false, cause: "records-unavailable" });
   });
 
   describe("from the command line, without an agent identity", () => {

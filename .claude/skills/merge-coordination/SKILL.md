@@ -122,7 +122,7 @@ After pushing a follow-up commit that addresses BLOCKING findings, `minsky-revie
    mcp__minsky__observability_reviewer-events(owner: "<owner>", repo: "<repo>", pr: <n>, json: true)
    ```
 
-   It reads `reviewer_webhook_events`, the service's per-delivery outcome record, and returns a `verdict` plus the classified rows, the repo-wide failure classes, and the coverage bounds. **`verdict.isSilence` is true for exactly two values — `no-record` and `not-a-review-trigger`, the two readings under which no reviewer-triggering delivery arrived at all. Every other verdict means the service received one and acted on it, so this section's webhook-miss class does not apply and §8's condition 3 (webhook-silence) does not hold.** Read the field rather than the kind: it defaults toward permitting the bypass on purpose, because a wrong block strands a PR the reviewer never saw with no signal attached, while a wrong pass merely leaves the ladder's remaining rungs to do their job.
+   It reads `reviewer_webhook_events`, the service's per-delivery outcome record, and returns a `verdict` plus the classified rows, the repo-wide failure classes, and the coverage bounds. **`verdict.isSilence` is true for exactly two values — `no-record` and `not-a-review-trigger`, the two readings under which no reviewer-triggering delivery arrived at all. Every other verdict means the service received one and acted on it, so this section's webhook-miss class does not apply and this ladder stops.** Read the field rather than the kind. Silence never permits a merge.
 
    | `verdict.kind` | What happened | What to do |
    | --- | --- | --- |
@@ -144,7 +144,7 @@ After pushing a follow-up commit that addresses BLOCKING findings, `minsky-revie
 **Unblock options** (in preference order):
 
 - **Empty commit to wake the webhook**: push an empty commit (`session_commit` with `noFiles: true` and `noStage: true`) and wait again. Often resolves the miss.
-- **If still silent:** leave the PR unmerged and report it with the verdict of step 5. Never record "reviewer silent" for a reviewer that ran and was rejected. `gh api PUT .../merge` is refused for agents.
+- **If still silent:** leave the PR open and report it in the chat with the verdict of step 5; nobody waives it. Never record "reviewer silent" for a reviewer that ran and was rejected. `gh api PUT .../merge` is refused for agents.
 - **Track the instance** in the agent memory store (`mcp__minsky__memory_create`) so the calibration work has data points.
 
 ### 7b. Read posted review prose before retriggering (mt#2829)
@@ -188,11 +188,11 @@ Use `mcp__minsky__session_pr_merge`. This succeeds after an APPROVED review of t
 
 **Mandatory precondition: direct reviews-list read before citing silence (mt#2777 SC#2).** Before citing reviewer-silence — even after the §7a diagnosis ladder or a `session_pr_wait-for-review` timeout — perform a DIRECT reviews-list read on the PR's current HEAD (`mcp__github__pull_request_read` method `get_reviews`, or a fresh short-`timeoutSeconds` `session_pr_wait-for-review` call) immediately before acting on it. A wait-for-review timeout alone is NOT sufficient evidence of silence — mt#2751's near-bypass timed out twice while a real review had landed mid-churn. (mt#2777 SC#1 folds a fresh re-read into the timeout payload itself — `finalCheckPerformed` / `reviewerCheckRunState` — but the decision moment is a SEPARATE point in time from when the wait returned, so this direct read is required again, not inferred from an earlier timeout.) If the direct read finds a review on the current HEAD, the silence premise is false — process the found review instead.
 
-**Numbered step: verify the condition against its definition (mt#2777 SC#2).** Name which ONE of the four documented conditions is firing and verify it against its precise definition — do not act on a name-level match alone:
+**Numbered step: verify the condition against its definition (mt#2777 SC#2).** Name which ONE of the documented conditions (1, 2 or 4) is firing and verify it against its precise definition — do not act on a name-level match alone:
 
 1. **Self-reversal** — round N's BLOCKING finding contradicts an earlier round's ACCEPTED fix ON THE SAME ARTIFACT STATE. The reviewer re-reviewing DIFFERENT commit states the agent itself created (e.g. an add-then-revert churn across rounds) is NOT self-reversal — each round reviewed genuinely different code, so there is no contradiction to resolve by bypassing.
 2. **CoT-leakage** — the reviewer emitted raw reasoning / chain-of-thought prose instead of structured findings, on the SAME HEAD, at least twice consecutively.
-3. **Webhook-silence** — the reviewer has been absent for >5 minutes AFTER completing the full §7a diagnosis ladder, which now INCLUDES the direct reviews-list read above AND §7a step 5's delivery-record read. **That read must have returned `verdict.isSilence: true` — kind `no-record` or `not-a-review-trigger` (mt#4118).** Any other verdict says the service received the delivery and ran, declined, or stalled — this condition is then false by definition, however empty the reviews list looks. An empty reviews list is the SHARED signature of silence and of submission failure; it discriminates neither.
+3. **Silence is not a condition.** A reviewer that does not answer is not waived: leave the PR open and report it in the chat.
 4. **Verified-false-positive** — the cited code, when actually re-read, does NOT contain the claimed defect. An out-of-diff, pre-existing, but FACTUALLY TRUE finding is NOT a false positive — surface and file it rather than bypassing. **Before escalating this condition, retrigger once — see §8a.**
 
 If the named condition, once checked against its definition, does not actually hold, do not bypass — continue waiting, fix the finding, or escalate instead.
@@ -227,9 +227,9 @@ mcp__minsky__session_pr_merge(task: "mt#<id>", forceBypass: true,
   bypassReason: "<evidence: which review is a verified false-positive and why>")
 ```
 
-`forceBypass` requires a non-empty `bypassReason` and a present `CHANGES_REQUESTED` review, refuses on failing status checks or other merge blockers, dismisses the blocking review, writes the canonical audit signature into the merge-commit body, and always uses `merge_method=merge`. Conditions 2 and 3 leave no verdict to override: leave the PR unmerged and report it. `gh api PUT .../merge` is refused for agents. `acceptStaleReviewerSilence` covers a reviewer that never posted (it needs a COMMENT review by the PR author). Never write that COMMENT review yourself to use it; the waiver needs the user's yes. For an outdated review use a new commit or a retrigger.
+`forceBypass` requires a non-empty `bypassReason` and a present `CHANGES_REQUESTED` review, refuses on failing status checks or other merge blockers, dismisses the blocking review, writes the canonical audit signature into the merge-commit body, and always uses `merge_method=merge`. Condition 2 leaves no verdict to override: leave the PR unmerged and report it. `gh api PUT .../merge` is refused for agents. Nobody waives a silent reviewer. For an outdated review use a new commit or a retrigger.
 
-**Reachability first — at ZERO reviews, nothing below is reachable (mt#4266).** The `R ≥ 1` precondition fails outright, so none of the four conditions can be reached either. `forceBypass` needs a present `CHANGES_REQUESTED`, `gh api PUT .../merge` is refused for agents, and `acceptStaleReviewerSilence` is an operator-override waiver, not a step of this ladder. Condition 3 reads like it covers reviewer absence and does NOT — it covers a bot that reviewed and then went quiet. If the reviewer never posted, stop here and follow `/implement-task` §9's zero-review branch: confirm via a direct `get_reviews`, retrigger once (plus the bot's own `/review` retry if its status comment names one), diagnose the service, record on mt#1697, and leave the PR unmerged. That is the terminal state, not a failure to find the right flag.
+**Reachability first — at ZERO reviews, nothing below is reachable (mt#4266).** The `R ≥ 1` precondition fails outright, so none of the conditions can be reached either. `forceBypass` needs a present `CHANGES_REQUESTED`, and `gh api PUT .../merge` is refused for agents. If the reviewer never posted, stop here and follow `/implement-task` §9's zero-review branch: confirm via a direct `get_reviews`, retrigger once (plus the bot's own `/review` retry if its status comment names one), diagnose the service, record on mt#1697, and leave the PR unmerged. That is the terminal state, not a failure to find the right flag.
 
 **Before any override** (see mem#287, mem#288): R ≥ 1 substantive review rounds have completed, and **the fired condition is verified against its precise definition** in the numbered step above — a name-level match to "self-reversal," "CoT-leakage," or "silence" is not sufficient; the mt#2477 originating incident (PR #1688 add-then-revert churn) was reviewing genuinely different commit states across rounds, which fails the same-artifact-state check and is NOT self-reversal.
 
@@ -269,7 +269,7 @@ The `minsky-reviewer[bot]` fires automatically on every push to a PR branch. The
 
 3. **Bot doesn't post** within 5 minutes after push.
 4. **Agent runs §7a diagnosis**: confirms push reached GitHub, checks CI fired, reads the status comment and the delivery record, waits 5 min, tries empty commit to wake webhook.
-5. **If still silent**: leave it unmerged and report it.
+5. **If still silent**: leave the PR open and report it in the chat; nobody waives it.
 
 ## Key principles
 

@@ -112,7 +112,7 @@ export const environmentMappings = {
   MINSKY_REVIEWER_WEBHOOK_SECRET: "reviewer.webhookSecret",
   MINSKY_REVIEWER_URL: "reviewer.url",
 
-  // Bot-identity de-hardcoding (mt#2392). The merge-gate waiver logic, the
+  // Bot-identity de-hardcoding (mt#2392). The merge gate, the
   // reviewer-watch detector, and the check-run submitter resolve bot identities
   // from these config paths (falling back to Minsky's own App logins when
   // unset) so external projects can run Minsky against their own bots.

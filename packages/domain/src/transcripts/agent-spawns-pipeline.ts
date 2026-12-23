@@ -351,7 +351,9 @@ export class AgentSpawnsPipeline {
               )`
             )
           )
-        );
+        )
+        // "The later turn counts" for a call that stands in two turns relies on this.
+        .orderBy(agentTranscriptTurnsTable.turnIndex);
     } catch (err) {
       log.error(
         `AgentSpawnsPipeline: failed to load spawn-boundary turns for session ${agentSessionId}`,
@@ -365,7 +367,7 @@ export class AgentSpawnsPipeline {
     result.spawnsScanned = rows.length;
     if (rows.length === 0) return result;
 
-    const stored = await this.loadStoredState(agentSessionId, rows);
+    const stored = await this.loadStoredState(agentSessionId, rows, result);
     if (stored === null) {
       result.spawnsErrored = rows.length;
       return result;
@@ -378,7 +380,8 @@ export class AgentSpawnsPipeline {
   /** What is stored for these calls and their links, or `null` when they could not be read. */
   private async loadStoredState(
     agentSessionId: string,
-    rows: SpawnTurn[]
+    rows: SpawnTurn[],
+    result: SpawnsPipelineRunResult
   ): Promise<StoredSpawnState | null> {
     const agentCalls = rows.flatMap((row) => findAgentToolCalls(row.toolCalls));
     try {
@@ -442,6 +445,8 @@ export class AgentSpawnsPipeline {
       log.error(`AgentSpawnsPipeline: failed to load stored spawns for session ${agentSessionId}`, {
         error: getLoggableErrorSummary(err),
       });
+      // The cause tells the watcher whether trying again soon can help.
+      result.firstError ??= err;
       return null;
     }
   }
@@ -492,6 +497,7 @@ export class AgentSpawnsPipeline {
       result.spawnLinksWritten += outcomes["written"];
       result.spawnLinksSkippedNoPromptMatch += outcomes["no-prompt-match"];
       result.spawnLinksErrored += outcomes["error"];
+      result.firstError ??= outcomes.firstError;
     } catch (err) {
       result.spawnsErrored += turns.length;
       result.firstError ??= err;

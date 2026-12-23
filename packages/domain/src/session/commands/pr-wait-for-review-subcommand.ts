@@ -1383,6 +1383,11 @@ export async function sessionPrWaitForReview(
       let finalCheckPerformed = false;
       let githubRateLimit: string | undefined;
       const finalCheckDeadline = now() + finalCheckBudgetMs;
+      // GitHub's rate-limit headline, or nothing for any other failure.
+      const rateLimitHeadline = (error: unknown): string | undefined =>
+        error instanceof GitHubApiError && error.classification.kind === "rate-limit"
+          ? error.message.split("\n")[0]
+          : undefined;
       try {
         // Reviews BEFORE the head and its time; see READ ORDER above.
         const freshReviews = await withDeadline(
@@ -1401,6 +1406,7 @@ export async function sessionPrWaitForReview(
           try {
             await refreshHeadSince(freshReviews, Math.max(0, finalCheckDeadline - now()));
           } catch (headSinceError) {
+            githubRateLimit = rateLimitHeadline(headSinceError);
             log.debug(
               `session_pr_wait_for_review: PR #${prNumber} final check could not read when ` +
                 `${headSha} became the head; no review will be matched on this read. ` +
@@ -1434,12 +1440,7 @@ export async function sessionPrWaitForReview(
       } catch (finalError) {
         // Not thrown (see above), but not dropped either: without it the
         // timeout reads as the reviewer's silence (mt#4021).
-        if (
-          finalError instanceof GitHubApiError &&
-          finalError.classification.kind === "rate-limit"
-        ) {
-          githubRateLimit = finalError.message.split("\n")[0];
-        }
+        githubRateLimit = rateLimitHeadline(finalError);
         log.debug(
           `session_pr_wait_for_review: PR #${prNumber} final authoritative reviews-list ` +
             `re-read failed (mt#2777 SC#1, best-effort); reporting timeout from the last ` +

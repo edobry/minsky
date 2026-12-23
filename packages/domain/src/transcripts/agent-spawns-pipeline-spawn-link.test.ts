@@ -92,8 +92,8 @@ function makeDb(opts: {
       return {
         from: (_table: unknown) => ({
           innerJoin: (_joinTable: unknown, _condition: unknown) => ({
-            where: (_condition2: unknown) =>
-              Promise.resolve(
+            where: (_condition2: unknown) => {
+              const joined = Promise.resolve(
                 turnRows.map((t) => ({
                   agentSessionId: t.agentSessionId,
                   turnIndex: t.turnIndex,
@@ -101,7 +101,10 @@ function makeDb(opts: {
                   endedAt: t.endedAt,
                   parentCwd: t.parentCwd,
                 }))
-              ),
+              );
+              // `runForSession` orders by turn; the full sweep does not.
+              return Object.assign(joined, { orderBy: () => joined });
+            },
           }),
           // In these fixtures the chat of every child is stored, and nothing else is.
           where: (_condition: unknown) =>

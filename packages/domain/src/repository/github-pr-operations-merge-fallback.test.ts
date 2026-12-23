@@ -12,7 +12,7 @@
 import { describe, test, expect } from "bun:test";
 import type { MergePROptions } from "./index";
 import { Octokit } from "@octokit/rest";
-import { type GitHubContext, mergePullRequest } from "./github-pr-operations";
+import { getMergeTarget, type GitHubContext, mergePullRequest } from "./github-pr-operations";
 import { MinskyError } from "../errors/index";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -95,6 +95,8 @@ function mergeFixture(
     repo?: string;
     denyFirst?: boolean;
     unreadable?: boolean;
+    /** Login GitHub records in `merged_by` once the merge happened; null fails that read. */
+    mergedByLogin?: string | null;
     precondition?: MergePROptions["reviewPrecondition"];
   } = {}
 ) {
@@ -137,12 +139,19 @@ function mergeFixture(
             }
             return Response.json(MERGE_SUCCESS);
           }
+          const merged = attempts.length > 0;
+          if (merged && options.mergedByLogin === null) {
+            return Response.json({ message: "Forbidden" }, { status: 403 });
+          }
           const current = options.subsequentReads?.[reads - 1];
           reviews = current?.reviews ?? reviews;
           const computing = !reads ? options.poll : current?.computing;
           reads++;
           return Response.json({
             ...OPEN_MERGEABLE_PR,
+            ...(merged && options.mergedByLogin
+              ? { merged_by: { login: options.mergedByLogin } }
+              : {}),
             mergeable: computing ? null : true,
             head: { ref: "feature", sha: current?.head ?? options.head ?? HEAD },
             base: {
@@ -158,7 +167,7 @@ function mergeFixture(
   return {
     attempts,
     lookups: () => lookups,
-    merge: (override?: () => Promise<string>, audit?: string) =>
+    merge: (override?: () => Promise<string>, audit?: string, checkedHead?: string) =>
       mergePullRequest(
         gh,
         PR_NUMBER,
@@ -168,10 +177,56 @@ function mergeFixture(
         audit,
         options.precondition,
         createClient,
-        async () => {}
+        async () => {},
+        checkedHead
       ),
   };
 }
+
+describe("a merge of exactly the head that was checked", () => {
+  // Another repository, where nothing else pins the head and no review is required.
+  const elsewhere = { owner: "someone", repo: "else" };
+
+  test("sends it to GitHub, and asks for no review because of it", async () => {
+    const fixture = mergeFixture(elsewhere);
+    await fixture.merge(undefined, undefined, HEAD);
+    expect(fixture.attempts).toEqual([HEAD]);
+    expect(fixture.lookups()).toBe(0);
+  });
+
+  test("merges nothing when the pull request has another head by now", async () => {
+    const fixture = mergeFixture(elsewhere);
+    await expect(fixture.merge(undefined, undefined, OLD_HEAD)).rejects.toThrow("new head commit");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("says so when GitHub sees another head at the last moment", async () => {
+    const fixture = mergeFixture({ ...elsewhere, liveHead: OLD_HEAD });
+    await expect(fixture.merge(undefined, undefined, HEAD)).rejects.toThrow("head changed");
+  });
+
+  test("is found with the newest commit of the base, not with that of the last push", async () => {
+    const seen: string[] = [];
+    const createClient = () =>
+      new Octokit({
+        request: {
+          fetch: async (url: string) => {
+            seen.push(new URL(url).pathname);
+            return url.includes("/git/ref/")
+              ? Response.json({ object: { sha: "newest" } })
+              : Response.json({ head: { sha: HEAD }, base: { ref: "main", sha: "old" } });
+          },
+        },
+      });
+    const gh: GitHubContext = { ...elsewhere, getToken: async () => "app" };
+    expect(await getMergeTarget(gh, PR_NUMBER, createClient)).toEqual({
+      baseRef: "main",
+      baseSha: "newest",
+      headSha: HEAD,
+    });
+    expect(seen).toHaveLength(2);
+  });
+});
 
 describe("mergePullRequest on edobry/minsky main", () => {
   test.each([
@@ -259,19 +314,10 @@ describe("mergePullRequest on edobry/minsky main", () => {
     expect(fixture.attempts).toEqual([]);
   });
 
-  test("a validated silence waiver preserves the head precondition", async () => {
+  test("a silent reviewer is not waived by the author's own comment", async () => {
     const fixture = mergeFixture({
-      precondition: { ...precondition, exception: { kind: "acceptStaleReviewerSilence" } },
+      precondition,
       reviews: [{ state: "COMMENTED", user: OPEN_MERGEABLE_PR.user }],
-    });
-    await fixture.merge();
-    expect(fixture.attempts).toEqual([HEAD]);
-  });
-
-  test("a reviewer response revokes a silence waiver", async () => {
-    const fixture = mergeFixture({
-      precondition: { ...precondition, exception: { kind: "acceptStaleReviewerSilence" } },
-      reviews: [REJECTION],
     });
     await expect(fixture.merge()).rejects.toThrow("minsky-reviewer");
     expect(fixture.attempts).toEqual([]);
@@ -660,5 +706,25 @@ describe("GitHubContext — getUserToken optional field", () => {
       getUserToken: async () => "user-token",
     };
     expect(typeof gh.getUserToken).toBe("function");
+  });
+});
+
+describe("mergePullRequest mergedBy", () => {
+  test("names the account GitHub records as the merger, not the PR author", async () => {
+    const fixture = mergeFixture({ reviews: [APPROVAL], mergedByLogin: "merger-account" });
+    const result = await fixture.merge();
+    expect(result.mergedBy).toBe("merger-account");
+  });
+
+  test("a read that carries no merged_by reports unknown", async () => {
+    const result = await mergeFixture({ reviews: [APPROVAL] }).merge();
+    expect(result.mergedBy).toBe("unknown");
+  });
+
+  test("a failed read after the merge reports unknown and keeps the merge result", async () => {
+    const fixture = mergeFixture({ reviews: [APPROVAL], mergedByLogin: null });
+    const result = await fixture.merge();
+    expect(result.commitHash).toBe(MERGE_SUCCESS.sha);
+    expect(result.mergedBy).toBe("unknown");
   });
 });

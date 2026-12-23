@@ -51,6 +51,7 @@ import type { AskRepository } from "../ask/repository";
 import { closeAskAsResolved, selectOpenReviewAsksForMergedPr } from "../ask/close-as-resolved";
 import { applyPostMergeStateSync } from "./session-merge-status-sync";
 import { buildMergeSyncReport } from "./session-merge-sync-report";
+import type { MergeTurn, MergeTurnReport } from "./merge-turn/merge-turn";
 import { classifyAndRecordMergeDeploySurface } from "../deployment/merge-deploy-surface-record";
 import {
   validateSessionApprovedForMerge,
@@ -92,43 +93,18 @@ export interface SessionMergeParams {
   json?: boolean;
   cleanupSession?: boolean; // Session cleanup after merge (default: true)
   /**
-   * Operator-override waiver: when true, allows merge for self-authored bot PRs
-   * blocked only by the same-App-identity self-approval rule when the reviewer
-   * bot has not fired (webhook-miss class). Bot identities resolve from config
-   * (github.botIdentityLogin / reviewer.botLogin, mt#2392) with Minsky's own
-   * App logins (minsky-ai[bot] / minsky-reviewer[bot]) as defaults.
-   *
-   * Only used by session.pr.merge -- has no effect in other contexts.
-   *
-   * Conditions that must ALL hold for the waiver to apply:
-   *   - PR author is the configured bot identity (waiver does not apply to human-authored PRs).
-   *   - No CHANGES_REQUESTED review exists on the PR (DISMISSED reviews are excluded).
-   *   - At least one COMMENTED review from the SAME identity as the PR author exists.
-   *   - No review from the configured reviewer bot exists.
-   *   - No other merge blockers are active (PR is not a draft, no merge conflicts, PR is open).
-   *     Checked via approvalStatus.hasNonApprovalMergeBlockers rather than canMerge because
-   *     canMerge is always false when isApproved=false, making it useless in this path.
-   *
-   * Default: false (safety check is enforced by default; waiver requires explicit opt-in).
-   * An audit log entry at INFO level is emitted when the waiver is used.
-   */
-  acceptStaleReviewerSilence?: boolean;
-
-  /**
    * Audited reviewer-convergence-failure bypass (mt#2215). When true, allows merge of a
    * self-authored bot PR blocked by a CHANGES_REQUESTED review that is a verified
-   * false-positive (mt#2211), or by reviewer CoT-leakage / self-reversal / webhook silence
+   * false-positive (mt#2211), or by reviewer CoT-leakage / self-reversal
    * (feedback_self_authored_pr_merge_constraints).
    *
-   * Distinct from acceptStaleReviewerSilence: that waiver only covers reviewer ABSENCE and
-   * explicitly refuses when a CHANGES_REQUESTED review exists; forceBypass is the path for the
-   * CHANGES_REQUESTED-present case.
+   * This is only for the CHANGES_REQUESTED-present case. A silent reviewer is not waived.
    *
    * Preconditions enforced (all must hold):
    *   - bypassReason is a non-empty string.
    *   - At least one prior review round occurred (rawReviews.length >= 1).
    *   - At least one present (non-DISMISSED) CHANGES_REQUESTED review exists — forceBypass is the
-   *     CHANGES_REQUESTED-present path; the reviewer-absent case is acceptStaleReviewerSilence.
+   *     CHANGES_REQUESTED-present path; the reviewer-absent case has no override.
    *   - No required status check is failing (CI-not-green), checked where status-check data is
    *     available in the approval metadata.
    *   - No non-approval merge blocker is active (draft / conflict / not-open).
@@ -157,6 +133,8 @@ export interface SessionMergeResult {
   taskId?: string;
   prBranch?: string;
   mergeInfo: MergeInfo;
+  /** How long the merge waited for its turn, and what the check of the combination said. */
+  mergeTurn?: MergeTurnReport;
 
   /**
    * Post-merge state-sync outcome, propagated from `applyPostMergeStateSync` (mt#4381).
@@ -204,6 +182,11 @@ export interface SessionMergeResult {
 export interface SessionMergeDependencies {
   sessionDB: SessionProviderInterface;
   taskService: TaskServiceInterface;
+  /** Lets one merge at a time through. Required, so that no caller can forget it. */
+  mergeTurn: Pick<MergeTurn, "run">;
+  /** Fires when the caller cancels. Ends the wait for the turn and a running check. */
+  signal?: AbortSignal;
+  onProgress?: (message: string) => void;
   gitService?: GitServiceInterface;
   createRepositoryBackend?: (config: RepositoryBackendConfig) => Promise<RepositoryBackend>;
   persistenceProvider?: PersistenceProvider;
@@ -274,7 +257,7 @@ export async function mergeSessionPr(
   const backendType = sessionRecord.backendType || detectRepositoryBackendTypeFromUrl(repoUrl);
 
   // For merge operations, we still need a working directory (session workspace)
-  const _workingDirectory = await sessionDB.getSessionWorkdir(sessionIdToUse);
+  const workingDirectory = await sessionDB.getSessionWorkdir(sessionIdToUse);
 
   const config: RepositoryBackendConfig = {
     type: backendType,
@@ -302,18 +285,26 @@ export async function mergeSessionPr(
   // Re-check PR existence for merge operation
   const _hasLocalPr = sessionRecord.prBranch;
 
+  // Read before the gates: they judge this head, and only this head may be merged. A commit that is
+  // pushed while the merge waits for its turn has passed none of them.
+  const { pr } = repositoryBackend;
+  const prNumberToMerge = sessionRecord.pullRequest?.number;
+  const readTarget =
+    prNumberToMerge === undefined ? undefined : pr.getMergeTarget?.bind(pr, prNumberToMerge);
+  const target = readTarget && { gated: await readTarget(), read: readTarget };
+
   // For GitHub backend, check approval status via API before proceeding (conflict-detection
-  // concern, extracted to session-merge-conflict-detection.ts — mt#2614). Returns the canonical
-  // bypass audit signature when an audited force-bypass (mt#2215) was applied; threaded into the
-  // merge commit body via mergeOptions further below.
-  const { bypassAuditMessage, reviewPrecondition } = await checkGitHubMergeApprovalBlockers(
+  // concern, extracted to session-merge-conflict-detection.ts — mt#2614). For an
+  // audited force-bypass (mt#2215) it returns the step that dismisses the rejecting reviews.
+  const { applyForceBypass, reviewPrecondition } = await checkGitHubMergeApprovalBlockers(
     sessionRecord,
     repositoryBackend,
     params
   );
 
   // ── quality.review Ask emission (mt#1475) ──────────────────────────────
-  // Best-effort: emit a quality.review Ask before each merge attempt.
+  // Best-effort: emit a quality.review Ask before the first merge attempt. A refused merge is
+  // asked for again, and the Ask of the first attempt is still open then.
   // Failure must never block the merge — log and continue.
   if (deps.askRepository) {
     try {
@@ -324,36 +315,40 @@ export async function mergeSessionPr(
           : undefined;
       const taskId = sessionRecord.taskId;
 
-      await deps.askRepository.create({
-        kind: QUALITY_REVIEW_KIND,
-        classifierVersion: MERGE_CLASSIFIER_VERSION,
-        // requestor: the session ID in AgentId format (session identity)
-        requestor: sessionIdToUse,
-        parentSessionId: sessionIdToUse,
-        parentTaskId: taskId,
-        title: prNumber != null ? `Review PR #${prNumber} before merge` : "Review PR before merge",
-        question:
-          prUrl != null
-            ? `Review the changes in PR ${prUrl} before merge.`
-            : "Review the session PR changes before merge.",
-        contextRefs: prUrl
-          ? [
-              {
-                kind: "github-pr",
-                ref: prUrl,
-                description: prNumber != null ? `PR #${prNumber}` : "PR",
-              },
-            ]
-          : [],
-        metadata: {},
-      });
+      const asked = taskId ? await deps.askRepository.listByParentTask(taskId) : [];
+      if (selectOpenReviewAsksForMergedPr(asked, prNumber).length === 0) {
+        await deps.askRepository.create({
+          kind: QUALITY_REVIEW_KIND,
+          classifierVersion: MERGE_CLASSIFIER_VERSION,
+          // requestor: the session ID in AgentId format (session identity)
+          requestor: sessionIdToUse,
+          parentSessionId: sessionIdToUse,
+          parentTaskId: taskId,
+          title:
+            prNumber != null ? `Review PR #${prNumber} before merge` : "Review PR before merge",
+          question:
+            prUrl != null
+              ? `Review the changes in PR ${prUrl} before merge.`
+              : "Review the session PR changes before merge.",
+          contextRefs: prUrl
+            ? [
+                {
+                  kind: "github-pr",
+                  ref: prUrl,
+                  description: prNumber != null ? `PR #${prNumber}` : "PR",
+                },
+              ]
+            : [],
+          metadata: {},
+        });
 
-      log.debug(`${QUALITY_REVIEW_KIND} Ask emitted for merge`, {
-        sessionId: sessionIdToUse,
-        taskId,
-        prNumber,
-        state: ASK_INITIAL_STATE,
-      });
+        log.debug(`${QUALITY_REVIEW_KIND} Ask emitted for merge`, {
+          sessionId: sessionIdToUse,
+          taskId,
+          prNumber,
+          state: ASK_INITIAL_STATE,
+        });
+      }
     } catch (askError) {
       // Non-fatal: log at debug and continue so the merge always proceeds.
       log.debug(
@@ -385,10 +380,6 @@ export async function mergeSessionPr(
   // default (no trailers, default token) — it must never break the merge.
   const mergeOptions: MergePROptions = {};
   if (reviewPrecondition) mergeOptions.reviewPrecondition = reviewPrecondition;
-  // mt#2215: thread the canonical audited-bypass signature into the merge commit body.
-  if (bypassAuditMessage) {
-    mergeOptions.bypassAuditMessage = bypassAuditMessage;
-  }
   try {
     const prNumber =
       sessionRecord.backendType === "github" && sessionRecord.pullRequest
@@ -553,9 +544,29 @@ export async function mergeSessionPr(
     }
   }
 
-  const mergeInfo = await repositoryBackend.pr.merge(prIdentifier, sessionIdToUse, mergeOptions);
+  // Every gate has passed. From here on one merge at a time: the turn checks what this merge
+  // would make of the base branch as it is now, and refuses it when that is broken.
+  const { result: mergeInfo, report: mergeTurn } = await deps.mergeTurn.run({
+    repository: config.github ? `${config.github.owner}/${config.github.repo}` : repoUrl,
+    pullRequest: prNumberToMerge ?? 0,
+    target,
+    source: { url: repoUrl, clone: workingDirectory },
+    merge: async (headSha) => {
+      // Not before the turn: a refused merge must leave the reviews as they are, or the next attempt
+      // finds nothing to bypass. mt#2215: its signature goes into the merge commit.
+      const bypassAuditMessage = await applyForceBypass?.();
+      return pr.merge(prIdentifier, sessionIdToUse, {
+        ...mergeOptions,
+        headSha,
+        ...(bypassAuditMessage ? { bypassAuditMessage } : {}),
+      });
+    },
+    signal: deps.signal,
+    onProgress: deps.onProgress,
+  });
 
   if (!params.json) {
+    for (const note of mergeTurn.notes) log.cli(`ℹ️  ${note}`);
     log.cli(`📝 Merge commit: ${mergeInfo.commitHash.substring(0, 8)}...`);
   }
 
@@ -874,6 +885,7 @@ export async function mergeSessionPr(
     taskId: sessionRecord.taskId,
     prBranch: sessionRecord.prBranch,
     mergeInfo,
+    mergeTurn,
     // mt#4381: propagate the post-merge sync outcome, not just its cleanup half.
     // Previously only `sessionCleanup` survived, so a failed task-status write left
     // the caller with `success: true` and no field to check. Mirrors what
