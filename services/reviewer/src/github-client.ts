@@ -24,6 +24,7 @@ import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
   isReviewedRepository,
   requiresReviewerApproval,
+  reviewedHeadFromBody,
 } from "@minsky/domain/repository/review-verdict";
 import { getErrorStatus } from "@minsky/shared/error-status";
 
@@ -37,6 +38,20 @@ import { getErrorStatus } from "@minsky/shared/error-status";
  * mt#1086.
  */
 const DEFAULT_GITHUB_TIMEOUT_MS = 30_000;
+
+/**
+ * The commit that an earlier review of the reviewer's was about, or "" when nothing says.
+ *
+ * GitHub moves a review's `commit_id` to a newer commit when a push leaves the diff unchanged
+ * (mt#6041, mt#6129). So the marker in the review's text counts first, and `commit_id` only for
+ * a review without one.
+ */
+export function reviewedCommit(review: {
+  body?: string | null;
+  commit_id?: string | null;
+}): string {
+  return reviewedHeadFromBody(review.body) ?? review.commit_id ?? "";
+}
 
 export async function createOctokit(config: ReviewerConfig): Promise<Octokit> {
   // mt#2717: install `createAppAuth` as the Octokit `authStrategy` rather than
@@ -649,7 +664,7 @@ export async function fetchPriorReviews(
         id: r.id,
         state: r.state as PriorReview["state"],
         submittedAt: r.submitted_at ?? new Date(0).toISOString(),
-        commitId: r.commit_id ?? "",
+        commitId: reviewedCommit(r),
         userLogin: r.user?.login ?? "",
         // GitHub's Reviews API returns null for empty approve/comment bodies.
         // Coalesce to "" so downstream body.includes(...) in
@@ -890,7 +905,7 @@ export interface IncrementalDiffResult {
  *
  * Used to give a re-review round (R>=2) only the delta pushed since the last
  * posted review, instead of re-sending the entire PR diff every round. `baseSha`
- * is the prior review's `commit_id` — resolving by SHA rather than by commit
+ * is the commit the prior review read (`reviewedCommit`) — resolving by SHA rather than by commit
  * date means a rebase that rewrites author/committer dates cannot silently
  * produce a wrong scope: an unreachable base yields a clean 404, which routes
  * to the caller's full-diff fallback.
