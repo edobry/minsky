@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// PostToolUse hook: pull latest main and warn if MCP server code changed
+// PostToolUse hook: pull latest main into the main checkout
 // Called by PostToolUse hook on session_pr_merge
 //
 // The main checkout is live and shared, so it can hold someone's uncommitted edit, and this
@@ -17,6 +17,12 @@
 // Several chats share the checkout, so another git process often holds a lock for a moment. The
 // hook waits for it and tries again. Whatever still fails is reported to the agent and the user
 // (mt#5840; it used to give up at once and report to stderr, which nobody sees).
+//
+// A second fetch at the same moment can write FETCH_HEAD, which `git pull` takes its commit from.
+// The hook then fetches without writing that file and merges `origin/main` by name (mt#5851).
+//
+// It says nothing about changed server code: the MCP server restarts itself. For a stdio server,
+// `mcp-daemon-staleness-detector` also tells the agent; over HTTP the client reconnects by itself.
 
 import { lastBuildProblem } from "../../packages/shared/src/last-build";
 import { execSync } from "./types";
@@ -33,6 +39,10 @@ const LOCK_HELD = /\.lock': File exists|Another git process/;
  * hook's own `update-ref` it means that the branch is no longer where the update began.
  */
 const REF_MOVED = /cannot lock ref '[^']+': is at \S+ but expected/;
+
+/** Another fetch wrote FETCH_HEAD while this pull was using it. Git has changed nothing yet. */
+const FETCH_HEAD_CLOBBERED =
+  /Cannot fast-forward to multiple branches|not something we can merge in \S*FETCH_HEAD/;
 
 /** Git moves the files before the branch, so a pull that says this has moved the files. */
 const BRANCH_NOT_MOVED = "cannot lock ref 'HEAD'";
@@ -168,6 +178,18 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
     );
   };
 
+  /** For edits that the hook staged while updating and could not unstage again. */
+  const reportStaged = (failed: GitResult, updated: boolean) => {
+    const state = updated ? "The main checkout is updated. " : "";
+    notices.push(
+      `[post-merge-pull] ${state}Your local edits are safe, but they are left staged.\n` +
+        `  - ${reason(failed)}\n` +
+        `To unstage them, run \`git reset -N\` in ${cwd} (agents: \`mcp__minsky__git_reset\` with ` +
+        "mode `mixed`, which keeps a newly added file but no longer tracks it; if it is refused, " +
+        "tell the user)."
+    );
+  };
+
   /** For a pull that failed although the checkout has the update. */
   const reportUnfinished = (failed: GitResult) => {
     notices.push(
@@ -209,12 +231,14 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
 
   /** Step 2 in the file header. True if the checkout is on the fetched main afterwards. */
   const updateUnderEdits = (base: string): boolean => {
+    let leftStaged: GitResult | undefined;
     const target = git("rev-parse", FETCHED_MAIN).stdout;
     const leaveInPlace = (failed: GitResult | string) => {
       // Another run may have finished the same update in the meantime.
-      if (head() === target) return true;
-      reportBehind(failed, true);
-      return false;
+      const updated = head() === target;
+      if (!updated) reportBehind(failed, true);
+      if (leftStaged) reportStaged(leftStaged, updated);
+      return updated;
     };
 
     // A commit of the tracked files as they are now. This changes no file and no stash entry.
@@ -258,8 +282,10 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
       }
     }
     // The edits go back to being unstaged; -N keeps newly added files tracked.
-    git("reset", "--quiet", "-N");
+    const unstaged = git("reset", "--quiet", "-N");
+    if (unstaged.exitCode !== 0) leftStaged = unstaged;
     if (!onTarget) return leaveInPlace(failed);
+    if (leftStaged) reportStaged(leftStaged, true);
 
     git("update-ref", "ORIG_HEAD", base);
     const hook = gitWithinLimit("hook", "run", "--ignore-missing", "post-merge", "--", "0");
@@ -299,40 +325,30 @@ export function runHook(exec: typeof execSync, cwd: string, deps: HookDeps = {})
   reportBuildProblem();
   const before = head();
   const movedOnlyFiles = (failed: GitResult) => failed.stderr.includes(BRANCH_NOT_MOVED);
-  const pull = patiently(
-    () => gitWithinLimit("pull", "--ff-only", "origin", "main"),
+  /** Set once another fetch got in the way: from then on the hook does not use FETCH_HEAD. */
+  let byName = false;
+  const pullOnce = () => {
+    if (!byName) return gitWithinLimit("pull", "--ff-only", "origin", "main");
+    const fetched = gitWithinLimit("fetch", "--no-write-fetch-head", "origin", "main");
+    if (fetched.exitCode !== 0) return fetched;
+    return gitWithinLimit("merge", "--ff-only", FETCHED_MAIN);
+  };
+  const pull = patiently(pullOnce, (failed) => {
+    if (FETCH_HEAD_CLOBBERED.test(failed.stderr)) return (byName = true);
     // Another pull could bring a second update, and take the files of this one for local edits.
-    (failed) => !movedOnlyFiles(failed) && (metLock(failed) || REF_MOVED.test(failed.stderr))
-  );
-  let updated = pull.exitCode === 0;
-  if (!updated) {
+    return !movedOnlyFiles(failed) && (metLock(failed) || REF_MOVED.test(failed.stderr));
+  });
+  if (pull.exitCode !== 0) {
     filesAhead = movedOnlyFiles(pull);
-    if (filesAhead) updated = finishPull(before, pull);
-    else if (pull.stderr.includes(DIRTY_TREE_STDERR_MARKER)) updated = updateUnderEdits(before);
-    else updated = settleFailedPull(before, pull);
+    if (filesAhead) finishPull(before, pull);
+    else if (pull.stderr.includes(DIRTY_TREE_STDERR_MARKER)) updateUnderEdits(before);
+    else settleFailedPull(before, pull);
   }
 
-  let report = "";
-  if (updated) {
-    // If HEAD changed, check if src/ files were modified
-    const after = head();
-    if (before !== after && before !== "unknown") {
-      if (git("diff", "--name-only", before, after, "--", "src/").stdout) {
-        report =
-          "\n⚠️  Minsky source code updated by this merge.\n" +
-          "   The running MCP server is using stale code.\n" +
-          "   Run: /mcp then reconnect minsky\n\n";
-      }
-    }
-  }
-
-  if (notices.length === 0) {
-    if (report) writeStdout(report);
-    return;
-  }
+  if (notices.length === 0) return;
   // Plain stdout, and stderr with exit code 0 or 1, never reach the agent. JSON on stdout does.
   // Exit code 0 is the documented one for it, so a failed pull is reported here and not by code.
-  const message = [...notices, report.trim()].filter(Boolean).join("\n\n");
+  const message = notices.join("\n\n");
   writeStdout(
     JSON.stringify({
       systemMessage: message,
