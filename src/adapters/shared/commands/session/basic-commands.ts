@@ -6,6 +6,8 @@
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import { sessionStartCallerDir } from "./session-start-caller-dir";
+import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
+import { directionsField } from "../tasks/direction-field";
 import type {
   PersistenceProvider,
   SqlCapablePersistenceProvider,
@@ -266,7 +268,8 @@ async function emitSessionStartedEvent(
 
 export function createSessionStartCommand(
   getDeps: LazySessionDeps,
-  getPersistenceProvider?: () => PersistenceProvider | undefined
+  getPersistenceProvider?: () => PersistenceProvider | undefined,
+  getTaskGraphService?: () => TaskGraphService
 ): CommandDefinition {
   return {
     id: "session.start",
@@ -340,9 +343,22 @@ export function createSessionStartCommand(
         resolveCallerActorId(params.callerActorId as string | undefined)
       );
 
+      // mt#6168: a workspace bound to a task shows the lines of the direction that task serves.
+      const directions = session.taskId
+        ? await directionsField(
+            session.taskId,
+            () => {
+              if (!getTaskGraphService) throw new Error("TaskGraphService not available");
+              return { taskService: deps.taskService, graph: getTaskGraphService() };
+            },
+            { conversation: params.callerActorId as string | undefined, when: "always" }
+          )
+        : undefined;
+
       return {
         success: true,
         session,
+        ...(directions && { directions }),
         quiet: params.quiet,
         json: params.json,
       };

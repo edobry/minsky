@@ -10,6 +10,7 @@ import { ValidationError } from "@minsky/domain/errors";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import { SessionStatus } from "@minsky/domain/session/types";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
+import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import { classifyTool } from "@minsky/shared/tool-effect";
 import {
   CLAUDE_HANDOFF_COMMAND_ID,
@@ -84,6 +85,109 @@ describe("tasks.prepare-claude-handoff adapter", () => {
       { interface: "mcp" } as never
     )) as { status: string; reason?: string };
     expect(result).toMatchObject({ status: "blocked", reason: "session-unverified" });
+  });
+
+  describe("the direction lines of the task (mt#6168)", () => {
+    // No day in the lines: the command reads the real clock to decide whether a year is printed.
+    const LIST = [
+      "## Direction (Eugene's words)",
+      "",
+      "### D1. Boats are painted before they are launched",
+      "> paint every boat before it goes into the water",
+      "State: decided.",
+      "### D2. One ledger for all moorings",
+      "> keep a single ledger for the moorings",
+      "State: leaning.",
+      "Carried by: nobody.",
+    ].join("\n");
+    const D1 = 'D1 [decided] "paint every boat before it goes into the water"';
+    const D2 = 'D2 [leaning] "keep a single ledger for the moorings" · nobody carries it';
+
+    /** The command with a session that is ready, and no workspace on disk to be checked. */
+    function prepared(parentSpec: string) {
+      const sessions = new FakeSessionProvider({
+        initialSessions: [
+          {
+            sessionId: "11111111-2222-4333-8444-555555555555",
+            repoName: "r",
+            repoUrl: "u",
+            createdAt: "2026-12-20T00:00:00Z",
+            taskId: "mt#9001",
+            status: SessionStatus.CREATED,
+          },
+        ],
+      });
+      const tasks = new FakeTaskService({
+        initialTasks: [
+          { id: "mt#9000", title: "Harbour", status: "IN-PROGRESS", spec: parentSpec },
+          { id: "mt#9001", title: "Paint the dinghies", status: "READY", spec: "## Summary\n" },
+        ] as never,
+      });
+      const graph = {
+        getAncestors: async (id: string) => (id === "mt#9001" ? ["mt#9000"] : []),
+        listChildren: async () => [],
+      } as unknown as TaskGraphService;
+      const cmd = createPrepareClaudeHandoffCommand(
+        async () => sessions,
+        () => tasks,
+        () => undefined,
+        () => graph,
+        {
+          resolveSessionDir: async () => "/mock/session-dir",
+          workspaceReady: async () => true,
+          dependenciesReady: async () => true,
+        }
+      );
+      return (conversation: string) =>
+        cmd.execute(
+          {
+            taskId: "mt#9001",
+            instructions: "do the work",
+            type: "implementation",
+            ...validPremise,
+            callerActorId: `com.openai.codex:conv:${conversation}`,
+          } as never,
+          { interface: "mcp" } as never
+        ) as Promise<{
+          status: string;
+          prompt?: string;
+          directions?: {
+            home: string | null;
+            lines: string[];
+            more: number;
+            couldNotLook?: string;
+          };
+        }>;
+    }
+
+    test("the answer carries them as a field, and the brief prints the same lines", async () => {
+      const prepare = prepared(LIST);
+      const result = await prepare("handoff-lines");
+      expect(result.status).toBe("prepared");
+      expect(result.directions).toEqual({ home: "mt#9000", lines: [D2, D1], more: 0 });
+      expect(result.prompt).toContain("## Direction this serves");
+      expect(result.prompt).toContain(D2);
+      expect(result.prompt).toContain(D1);
+      // A handoff is a hand-out: the same conversation is shown them again the next time.
+      expect((await prepare("handoff-lines")).directions?.lines).toEqual([D2, D1]);
+    });
+
+    test("a task that serves no list has no such field, and the brief no such section", async () => {
+      const result = await prepared("## Summary\n")("handoff-no-list");
+      expect(result.status).toBe("prepared");
+      expect("directions" in result).toBe(false);
+      expect(result.prompt).not.toContain("## Direction this serves");
+    });
+
+    test("a list that cannot be read is said in the field and in the brief", async () => {
+      const unread = ["## Direction (Eugene's words)", "", '- "paint every boat first of all"'];
+      const result = await prepared(unread.join("\n"))("handoff-unread");
+      expect(result.status).toBe("prepared");
+      expect(result.directions?.home).toBe("mt#9000");
+      expect(result.directions?.lines).toEqual([]);
+      expect(result.directions?.couldNotLook).toContain("could not be read");
+      expect(result.prompt).toContain("mt#9000 holds a direction list that could not be read");
+    });
   });
 
   test("an unrecognized MCP caller is blocked with a next step and creates nothing", async () => {

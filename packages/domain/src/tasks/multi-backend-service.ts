@@ -461,6 +461,31 @@ export class TaskServiceImpl implements TaskService {
     return results;
   }
 
+  /**
+   * The texts of several tasks, one read per backend that can do it. A backend
+   * without the bulk read is asked task by task, as `getTasks` does.
+   */
+  async getTaskSpecTexts(ids: string[]): Promise<Record<string, string>> {
+    if (ids.length === 0) return {};
+    this.assertBackendAvailable(`read the text of ${ids.length} task(s)`);
+    const byBackend = new Map<TaskBackend, string[]>();
+    for (const id of ids) {
+      const backend = this.getBackendByPrefix(this.parsePrefixFromId(id));
+      if (backend) byBackend.set(backend, [...(byBackend.get(backend) ?? []), id]);
+    }
+    const texts: Record<string, string> = {};
+    for (const [backend, backendIds] of byBackend) {
+      if (typeof backend.getTaskSpecTexts === "function") {
+        Object.assign(texts, await backend.getTaskSpecTexts(backendIds));
+      } else {
+        for (const id of backendIds) {
+          texts[id] = (await this.getTaskSpecContent(id)).content;
+        }
+      }
+    }
+    return texts;
+  }
+
   async deleteTask(taskId: string, options?: DeleteTaskOptions): Promise<boolean> {
     // `false` here means "not found", which is the same lie the read path told.
     this.assertBackendAvailable(`delete task ${taskId}`);

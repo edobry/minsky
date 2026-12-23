@@ -224,6 +224,71 @@ describe("prepareClaudeHandoff — prepared handoff", () => {
     expect(result.launchAgent).toBe("implementer");
   });
 
+  test("the prompt carries the direction lines the task serves, and is unchanged without them", async () => {
+    const line = 'D1 [decided] "paint every boat before it goes into the water" — Mar 2';
+    const asked: string[] = [];
+    const h = harness();
+    const withLines = await prepareClaudeHandoff(input(), {
+      ...h.deps,
+      directions: async (taskId) => {
+        asked.push(taskId);
+        return { home: "mt#100", lines: [line], more: 0 };
+      },
+    });
+    const without = await prepareClaudeHandoff(input(), harness().deps);
+    if (withLines.status !== "prepared" || without.status !== "prepared") {
+      throw new Error("unreachable");
+    }
+    expect(asked).toEqual([TASK]);
+    expect(withLines.prompt).toContain(`- ${line}`);
+    expect(without.prompt).not.toContain("Direction this serves");
+    const noHome = await prepareClaudeHandoff(input(), {
+      ...harness().deps,
+      directions: async () => undefined,
+    });
+    expect(noHome.status === "prepared" && noHome.prompt).toBe(without.prompt);
+  });
+
+  test("the answer carries the direction lines as a field, beside the prompt", async () => {
+    const shown = {
+      home: "mt#100",
+      lines: ['D1 [decided] "paint every boat before it goes into the water" — Mar 2'],
+      more: 2,
+      hint: "and 2 more: minsky tasks direction list mt#100",
+    };
+    const withLines = await prepareClaudeHandoff(input(), {
+      ...harness().deps,
+      directions: async () => shown,
+    });
+    if (withLines.status !== "prepared") throw new Error("unreachable");
+    // The supervisor that called reads the field; the worker reads the prompt.
+    expect(withLines.directions).toEqual(shown);
+
+    // A list that could not be read is said in the field too, not only inside the prompt.
+    const unread = {
+      home: "mt#100",
+      lines: [],
+      more: 0,
+      couldNotLook: "mt#100 holds a direction list that could not be read",
+    };
+    const couldNot = await prepareClaudeHandoff(input(), {
+      ...harness().deps,
+      directions: async () => unread,
+    });
+    if (couldNot.status !== "prepared") throw new Error("unreachable");
+    expect(couldNot.directions).toEqual(unread);
+    expect(couldNot.prompt).toContain("could not be read");
+
+    // A task that serves no recorded direction has no such field at all.
+    const without = await prepareClaudeHandoff(input(), harness().deps);
+    const noHome = await prepareClaudeHandoff(input(), {
+      ...harness().deps,
+      directions: async () => undefined,
+    });
+    expect("directions" in without).toBe(false);
+    expect("directions" in noHome).toBe(false);
+  });
+
   test("never pretends native subagent support, starts a model or marks a worker running", async () => {
     const h = harness();
     const result = await prepareClaudeHandoff(input(), h.deps);

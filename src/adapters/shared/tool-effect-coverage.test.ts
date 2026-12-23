@@ -238,6 +238,8 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "tasks.deps.list",
   "tasks.deps.rm",
   "tasks.deps.tree",
+  "tasks.direction.lines",
+  "tasks.direction.list",
   "tasks.dispatch",
   "tasks.dispatch-recover",
   "tasks.edit",
