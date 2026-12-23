@@ -31,6 +31,7 @@ import { dirname, join, resolve } from "node:path";
 import {
   REFRESH_DEADLINES,
   REFRESH_USAGE_ENV,
+  demandInterval,
 } from "../packages/domain/src/capacity/claude-refresh";
 import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity/claude-plan";
 import { clockShiftSource } from "../tests/clock-shift";
@@ -62,6 +63,14 @@ const argv = process.argv.slice(2);
 if (argv[0] === "--version") {
   let version = "2.1.353";
   try { version = readFileSync(h + "/version", "utf8").trim(); } catch {}
+  let how = "";
+  try { how = readFileSync(h + "/mode", "utf8").trim(); } catch {}
+  // "version-slow": the first start of a new file takes longer than the read waits.
+  if (how === "version-slow") await Bun.sleep(30000);
+  // "version-crash": the program ends abnormally, as a half-written file can.
+  if (how === "version-crash") process.exit(7);
+  // "version-repoint": the install changes its link once more while the version is read.
+  if (how === "version-repoint") { rmSync(h + "/claude"); symlinkSync(h + "/client-next", h + "/claude"); }
   console.log(version + " (Claude Code)");
   process.exit(0);
 }
@@ -1350,6 +1359,158 @@ describe("the check follows the program at its path", () => {
   });
 });
 
+const UPDATED = "client-updated";
+const NEXT_FILE = "client-next";
+const LATER = "2.1.358";
+const SUFFIXED = "2.1.357-beta";
+const SLOW_VERSION = "version-slow";
+const SHORT_READ_MS = 500;
+/** A scheduled pass whose version read waits `SHORT_READ_MS` at most. */
+function shortPass(pin: string[]): Run {
+  return run(["--tick", ...pin], { ops: true, usageMs: SHORT_READ_MS });
+}
+
+describe("a changed program whose version read settles nothing", () => {
+  test.each([
+    { name: "no answer in time", mode: SLOW_VERSION },
+    { name: "an abnormal end", mode: "version-crash" },
+  ])("$name ends the pass, and only the third in a row stops the checks", ({ mode }) => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    setMode(mode);
+    for (const unsettled of [1, 2]) {
+      // The pass ends without a stop, and neither record takes the program.
+      expect(shortPass(started).code).toBe(0);
+      expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled });
+      expect(ledger()).not.toHaveProperty("clientPid");
+      expect(pinArgs()).toEqual(started);
+    }
+    const status = run(["--status"]);
+    expect(status.json).toMatchObject({
+      checks: "enabled",
+      client: { version: LOWEST, unsettledReads: 2 },
+    });
+    noLeaks(status.out);
+    expect(shortPass(started).code).toBe(1);
+    expect(launches()).toBe(3);
+    expect(ledger()).toMatchObject({ halted: CLIENT_CHANGED, pin: started });
+    expect(ledger()).not.toHaveProperty("unsettled");
+    expect(pinArgs()).toEqual(started);
+  });
+
+  test("one slow start is no stop: the next pass reads the version and the checks go on", () => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    setMode(SLOW_VERSION);
+    expect(shortPass(started).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled: 1 });
+    setMode("normal");
+    expect(scheduled(started).code).toBe(0);
+    expect(pinArgs()[2]).toBe(NEWER);
+    expect(ledger()).toMatchObject({ halted: null, pin: pinArgs() });
+    expect(ledger()).not.toHaveProperty("unsettled");
+    expect(scheduled(started).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+    // Two version reads, then the sign-in check and the usage command.
+    expect(launches()).toBe(4);
+  });
+
+  test("an install that changes again while its version is read is read again next pass", () => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    installClient(NEXT_FILE, LATER);
+    setMode("version-repoint");
+    expect(scheduled(started).code).toBe(0);
+    expect(launches()).toBe(1);
+    // The answer came from a file that is no longer behind the path: nothing is recorded.
+    expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled: 1 });
+    expect(pinArgs()).toEqual(started);
+    setMode("normal");
+    expect(scheduled(started).code).toBe(0);
+    expect(launches()).toBe(2);
+    expect(pinArgs()[2]).toBe(LATER);
+    expect(ledger()).toMatchObject({ halted: null, pin: pinArgs() });
+    expect(ledger()).not.toHaveProperty("unsettled");
+  });
+
+  test("the earlier file coming back ends the row of unsettled reads", () => {
+    const started = useLinkedClient();
+    editLedger({ unsettled: 2 });
+    expect(scheduled(started).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, pin: started });
+    expect(ledger()).not.toHaveProperty("unsettled");
+  });
+
+  test("a version with a suffix stops the checks as unsupported, and status shows its text", () => {
+    const started = useLinkedClient();
+    updateClient(SUFFIXED);
+    expect(scheduled(started).code).toBe(1);
+    expect(launches()).toBe(1);
+    expect(ledger()).toMatchObject({ halted: UNSUPPORTED_HALT, pin: started });
+    expect(pinArgs()).toEqual(started);
+    const status = run(["--status"]);
+    expect(status.json).toMatchObject({
+      checks: "stopped",
+      unsupported: { version: SUFFIXED, accepted: RANGE },
+    });
+    expect((status.json.unsupported as { guidance: string }).guidance).toContain(REBIND);
+    noLeaks(status.out);
+  });
+});
+
+describe("a request that meets a changed program", () => {
+  test("the wait it reports counts the interval after the last attempt", () => {
+    useLinkedClient();
+    const attempt = Date.now() - 2 * 60_000;
+    editLedger({ attempts: [attempt] });
+    updateClient(NEWER);
+    const first = run(["--request"]);
+    expect(first.code).toBe(0);
+    expect(first.json).toMatchObject({
+      result: "waiting",
+      reason: UPDATED,
+      earliestAt: attempt + demandInterval,
+      attempts24h: 1,
+    });
+    expect(pinArgs()[2]).toBe(NEWER);
+    noLeaks(first.out);
+    // The next request is refused by that interval, and names the same time.
+    expect(run(["--request"]).json).toMatchObject({
+      result: "waiting",
+      reason: "interval",
+      earliestAt: attempt + demandInterval,
+    });
+    expect(launches()).toBe(1);
+  });
+
+  test("with no recent attempt the wait is over at once, and the next request runs", () => {
+    useLinkedClient();
+    updateClient(NEWER);
+    const before = Date.now();
+    const first = run(["--request"]);
+    expect(first.json).toMatchObject({ result: "waiting", reason: UPDATED });
+    expect(Number(first.json.earliestAt)).toBeGreaterThanOrEqual(before);
+    expect(Number(first.json.earliestAt)).toBeLessThanOrEqual(Date.now());
+    expect(run(["--request"]).json).toMatchObject({ result: "refreshed", outcome: "refreshed" });
+  });
+
+  test("an update during the sign-in check reports the interval after that attempt", () => {
+    useLinkedClient();
+    installClient(NEXT_FILE, NEWER);
+    setMode("self-update");
+    const request = run(["--request"]);
+    expect(request.code).toBe(0);
+    const attempts = ledger().attempts as number[];
+    expect(attempts).toHaveLength(1);
+    expect(request.json).toMatchObject({
+      result: "waiting",
+      reason: UPDATED,
+      earliestAt: Number(attempts[0]) + demandInterval,
+      attempts24h: 1,
+    });
+  });
+});
+
 describe("--rebind moves the check to another program and back", () => {
   test("a preview writes nothing; --execute moves both records and keeps attempts and a halt", () => {
     const started = pinArgs() as LinkedPin;
@@ -1419,6 +1580,14 @@ describe("--rebind moves the check to another program and back", () => {
       result: "refused",
       reason: UNSUPPORTED_HALT,
       version: NEXT_MAJOR,
+      accepted: RANGE,
+    });
+    // A suffixed version is refused by name as well.
+    updateClient(SUFFIXED);
+    expect(run([REBIND, join(root, LINK), EXECUTE]).json).toEqual({
+      result: "refused",
+      reason: UNSUPPORTED_HALT,
+      version: SUFFIXED,
       accepted: RANGE,
     });
     const missing = run([REBIND, join(root, "no-such-program"), EXECUTE]);

@@ -12,6 +12,7 @@ mode="${1:-}"
 [[ $# = 0 || ( $# = 1 && "$mode" = --ops ) ]]
 set --
 disabled=client-missing
+accepted=
 if [[ "$claude_bin" = /* && -x "$claude_bin" ]] &&
   fingerprint=$(stat -Lf '%d-%i-%z-%m' "$claude_bin" 2>/dev/null) &&
   version=$("$bun_bin" -e '
@@ -19,16 +20,23 @@ if [[ "$claude_bin" = /* && -x "$claude_bin" ]] &&
     const result = Bun.spawnSync([process.argv[1], "--version"], {
       timeout: 5000, killSignal: "SIGKILL", stderr: "ignore", stdin: "ignore"
     });
-    const version = result.stdout.toString().match(/^(\d+\.\d+\.\d+)(?=\s|$)/)?.[1];
+    // A suffix such as -beta is kept, so that the refusal below can name the version.
+    const version = result.stdout.toString().match(/^(\d+\.\d+\.\d+[A-Za-z0-9.+_-]*)(?=\s|$)/)?.[1];
     if (result.signalCode === "SIGKILL" && performance.now() - start >= 5000) process.exit(124);
     if (!result.success || !version) process.exit(1);
     console.log(version);
   ' "$claude_bin" 2>/dev/null) &&
   [[ "$fingerprint" = "$(stat -Lf '%d-%i-%z-%m' "$claude_bin" 2>/dev/null)" ]]; then
-  # The accepted versions are defined once, in the adapter that reads the usage cache.
-  if (cd "$repo" && "$bun_bin" --no-env-file -e '
-      import { isSupportedClaudeVersion } from "./packages/domain/src/capacity/claude-source";
-      process.exit(isSupportedClaudeVersion(process.argv[1]) ? 0 : 1);
+  # The accepted versions are defined once, in the adapter that reads the usage cache. For a
+  # refused version the check prints that definition's own wording of the range.
+  if accepted=$(cd "$repo" && "$bun_bin" --no-env-file -e '
+      import {
+        isSupportedClaudeVersion,
+        SUPPORTED_CLAUDE_RANGE,
+      } from "./packages/domain/src/capacity/claude-source";
+      if (isSupportedClaudeVersion(process.argv[1])) process.exit(0);
+      console.log(SUPPORTED_CLAUDE_RANGE);
+      process.exit(1);
     ' "$version" 2>/dev/null); then
     set -- "$claude_bin" "$fingerprint" "$version"
     disabled=
@@ -48,7 +56,7 @@ else
   echo "Claude Code client: $claude_bin, version ${version:-not read}" >&2
 fi
 if [[ "$disabled" = unsupported-version ]]; then
-  echo "Claude Code $version is outside the accepted versions: 2.1.353 or later, below 3.0.0. Set CLAUDE_BIN to the absolute path of an accepted version." >&2
+  echo "Claude Code $version is outside the accepted versions${accepted:+: $accepted}. Set CLAUDE_BIN to the absolute path of an accepted version." >&2
 fi
 if [[ "$mode" = --ops ]]; then
   # Reuse the exact same version check, without installing code or a job.

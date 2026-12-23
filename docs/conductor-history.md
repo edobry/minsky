@@ -311,8 +311,15 @@ which [messages the account owner](conductor-notices.md). Previously recorded
 attempts survive restarts. Check `dueAt`, advancing `lastRunAt` and any
 `lastErrorAt`. A completed tick can still refuse a source. Inspect [sampling
 health](#inspect-sampling-health) and the [calibration report](conductor-calibration.md).
-After a Claude executable change, verify the new version, repeat the opt-in
-and restart Ops. Ordinary checkout updates require no bundle refresh.
+A Claude executable that changes at the same path needs no step while the
+[usage check](#optional-adaptive-claude-refresh) is enabled: the check reads the
+new version and records it (see
+[Which Claude Code the check runs](#which-claude-code-the-check-runs)). Without
+that check the sampler reports `client-changed` until the opt-in is repeated.
+While the check is halted, record the change with `--rebind --execute` and the
+same path instead, which keeps the setting and the ledger together. Neither
+needs an Ops restart. A client at another path needs `--rebind --execute` and an
+Ops restart. Ordinary checkout updates require no bundle refresh.
 
 Ops checks whether the sampler is due every five seconds to avoid skipping
 a minute after a delayed timer. Each minute advances one bounded page.
@@ -402,7 +409,10 @@ a process that died holding it: that next check is then skipped, never run
 alongside.
 A fresh intervening fetch suppresses the request.
 
-The helper verifies the pinned binary, checks Claude Code's local auth status
+The helper verifies that the file at the enrolled path is the recorded one (a
+file that changed gets only its version read in that pass, see
+[Which Claude Code the check runs](#which-claude-code-the-check-runs)), checks
+Claude Code's local auth status
 and runs the built-in `/usage` command in print mode with zero model turns,
 a deliberately unavailable model, hooks disabled, no tools, no external MCP
 configuration and no session persistence. The empty working directory and
@@ -419,9 +429,12 @@ Use `--status` to check `checks`, `gate`, `outcome`, `halted` and `attempts24h`.
 `checks` is `enabled` or `stopped`. While halted, the last outcome belongs to an
 earlier check, so it appears only as `priorOutcome`, never as `outcome`.
 A successful local command with no fresh evidence backs off exponentially
-to hourly. A lost login, unsafe or mismatched identity, changed client,
+to hourly. A lost login, unsafe or mismatched identity, a client the check may
+not follow (another path, a missing or unsafe file, a version outside the
+accepted range, or three version reads in a row that settle nothing),
 backwards clock, interrupted attempt or unexpected command result stops
-automatic requests. One result is not unexpected at first: a usage command
+automatic requests. A client that changed at the same path to an accepted
+version does not stop them. One result is not unexpected at first: a usage command
 killed at its deadline without any output is a failed check with that backoff,
 and only the third in a row stops them
 ([below](#diagnosing-an-unexpected-command-result)). While enabled and halted, every scheduled Ops tick fails
@@ -504,9 +517,10 @@ bun --no-env-file scripts/refresh-claude-usage.ts --status    # repeat until qui
 ```
 
 Continue only when `--status` shows `checks: "stopped"` and `attempts24h: 0`.
-Every check, request or diagnosis that reaches the client is recorded as a
-ledger attempt first, so that means nothing, diagnoses included, ran in the last
-24 hours. Then, still from the trusted
+Every sign-in check, usage command and diagnosis is recorded as a ledger attempt
+before it starts, so that means none of them, diagnoses included, ran in the
+last 24 hours. A version read of a changed program is not an attempt and runs
+none of these. Then, still from the trusted
 checkout, run the repair in a subshell so your shell stays where it was:
 
 ```sh
@@ -597,23 +611,38 @@ What happens when the program changes:
 
 - **The file behind the path differs** (the link points elsewhere, or the file
   was replaced). The next scheduled or requested check starts only
-  `claude --version`, with the same protections as every other launch. For an
+  `claude --version`, with the same protections as every other launch, and
+  waits at most five seconds for the answer. For an
   accepted version it records the new file and version in `ops.json` and in the
   ledger, and the check after it runs as usual. `--status` shows the version,
   the version before it and the time of the change under `client`. The
   sampler never starts the program; it uses the version recorded for the file
-  that is there, and reports `client-changed` for the minute in between.
-- **The version is outside the range.** The checks stop with
-  `unsupported-version`. `--status` shows the version and what to do under
-  `unsupported`, and the sampler reports `unsupported-version`. The age of the
-  last reading keeps showing wherever readings are shown.
-- **The program updates itself during a check.** No usage command starts with
-  the new file. That check ends, and the next one reads the version.
+  that is there, and reports `client-changed` in between.
+- **The version is outside the range**, or carries a suffix such as `-beta`.
+  The checks stop with `unsupported-version`. `--status` shows the version as
+  the program printed it and what to do under `unsupported`, and the sampler
+  reports `unsupported-version`. The age of the last reading keeps showing
+  wherever readings are shown.
+- **The version read settles nothing.** The program gave no answer in time or
+  ended abnormally (the first start of a new file can be slow), or the install
+  changed the file once more while its version was read. That pass ends without
+  a stop and records neither file nor version, and the next pass reads again.
+  `--status` counts such passes as `unsettledReads` under `client`. The third
+  one in a row stops the checks with `client-changed`, because one update does
+  not explain more. A read that settles ends the row, and so does the earlier
+  file coming back.
+- **The program updates itself during the sign-in check.** No usage command
+  starts with the new file. That check ends, and the next one reads the version.
+
+A version read is not a usage request. It is not counted as an attempt, so it
+does not show in `attempts24h` and does not use the daily cap.
 
 What does not change: the path is never followed, so a setting or a ledger that
 names another path stops the checks with `client-changed`. A file that is
 missing, is not a regular file, or that group or others can write stops them
-too, whatever its version. Every launch keeps the protections described above,
+too, whatever its version, at once. So does a program that ends normally
+without printing a version, or that prints more than the output limit. Every
+launch keeps the protections described above,
 and while the checks are halted nothing is started, not even `--version`.
 
 To move the check to another program, or to record a changed program while the
@@ -626,11 +655,23 @@ bun --no-env-file scripts/refresh-claude-usage.ts --rebind "$HOME/.local/bin/cla
 
 Without `--execute` it is a preview: it reads the program's version and prints
 what would change, and writes nothing. With `--execute` it writes `ops.json`
-and the ledger together or not at all. The ledger keeps its account, its
+and then the ledger, and puts `ops.json` back if the ledger cannot be written.
+The ledger keeps its account, its
 attempt count and any halt, so a halted ledger still needs `--rearm`
 afterwards. A version outside the range, a missing or unsafe file and a path
 that is not absolute are refused with nothing written. The output names
 versions, never paths.
+
+Both forms start the program once, for `claude --version` only. That launch
+holds the same lock and has the same protections as every other one. It makes
+no reservation in the ledger, which is how a preview writes nothing, and it is
+not counted as an attempt.
+
+If the command itself is killed between its two writes, `ops.json` is ahead of
+the ledger. Run the same `--rebind --execute` again: it writes both. Until
+then, checks for another path stop with `client-changed`, which `--rearm` lifts
+afterwards. An enabled check for the same path reads the version again by
+itself.
 
 Ops reads `ops.json` once, when it starts. After `--rebind --execute` to
 another path, **restart the Ops daemon**. Until then each scheduled check
@@ -660,9 +701,14 @@ account and client pin from the same ledger and Ops enrollment as scheduled tick
 passes every check they do: enabled, not halted, account, pin, zero-turn
 attestation, the writer lock, a durable reservation before launch, failure
 backoff and the shared 150-per-day cap. It does not require `CAPACITY_OPS`.
-Assessment, Cockpit, MCP and Codex never start the client. Only three paths
-can: the scheduled tick, this command and `--diagnose` above, and all three
-share the same lock, reservation, attempt history and cap.
+Assessment, Cockpit, MCP and Codex never start the client. Only four commands
+can: the scheduled tick, this command, `--diagnose` above and `--rebind`, and
+all four hold the same lock. The first three share the reservation, attempt
+history and cap for every sign-in check and usage command. The one launch
+outside that history is a version read, which starts only `claude --version`:
+a tick or request makes one when the program at the path changed, with a
+reservation in the ledger, and `--rebind` makes one without (see
+[Which Claude Code the check runs](#which-claude-code-the-check-runs)).
 
 A request is eligible five minutes after the later of the last attempt and the
 newest cache fetch, whether or not transcripts changed. It does not loosen
@@ -680,13 +726,21 @@ applies. Output is one JSON line with a fixed `result`:
   time. `interval` means the last attempt or fetch is under five minutes old
   but the cache is past the 90-second horizon, so assessment still reads it as
   stale. A request that waits never reports a recent attempt as current evidence.
+- `waiting` with `reason` `client-updated`: the program at the path changed.
+  This request read only its version, or found the change during its sign-in
+  check, and ran no usage command. `earliestAt` is the same latest bound, and
+  never earlier than now: after a sign-in check it is five minutes later,
+  because that check counts as an attempt.
 - `in-flight`: another check holds the lock or a recorded client is still
   running. Nothing launched; re-read instead of retrying.
 - `disabled`, `not-enrolled` or `halted` (with the ledger's fixed halt code,
   exit status 1). A request never rearms.
 
 A request refused before the sign-in check does not write the ledger, so repeated
-or concurrent requests coalesce onto one attempt. The answer describes only this request: it never
+or concurrent requests coalesce onto one attempt. The one exception is a request
+that finds a changed program: it reads the version and writes the ledger,
+`ops.json` and `claude-client.json` without reaching the sign-in check and
+without counting an attempt. The answer describes only this request: it never
 carries the ledger's `gate`, and carries `outcome` only when this request ran
 a check. Once the sign-in check starts,
 the attempt counts toward the cap even if the check then finds newer evidence. Output never includes provider text, account, path
@@ -699,16 +753,20 @@ minsky observability capacity assess anthropic
 (MCP: `capacity_assess`). The strict 90-second evidence freshness is unchanged:
 a refreshed cache is a fresher input, not an extended measurement.
 
-To measure use, read `--status`: `attempts24h` counts every attempt from all
-three launch paths (the scheduled tick, `--request` and `--diagnose`), including
-failures, because they share one attempt history in the ledger. `gate`,
+To measure use, read `--status`: `attempts24h` counts every attempt from the
+three commands that make one (the scheduled tick, `--request` and `--diagnose`),
+including failures, because they share one attempt history in the ledger. A
+version read is not an attempt and is not in that count. `gate`,
 `outcome` and `checkedAt` show the last decision. The ledger is the only record
 of attempts; the private diagnostic log described above holds only the fixed
 failure and diagnosis categories, never another copy of the attempts.
 
-A changed client also requires a verified compatible version, a fresh Ops
-pin and a daemon restart. Replacing the sampler pin alone cannot authorize
-a different client. The refresh helper never enables itself on hosted Ops.
+A client at another path is never taken up by itself: it needs an accepted
+version, `--rebind --execute` and a daemon restart. A program that changed at
+the same path to an accepted version needs none of these. Replacing the sampler
+pin alone cannot authorize a client at another path: the ledger still names the
+earlier one, and the checks stop with `client-changed`. The refresh helper never
+enables itself on hosted Ops.
 For disposable verification with a fake executable and isolated home run
 `bash scripts/smoke-claude-refresh.sh`. `bash scripts/smoke-capacity-ops-setting.sh`
 checks the same way that the `--ops` opt-in records an accepted version and
@@ -815,8 +873,8 @@ Health failures leave history collection running. Check launchd above.
   `observed-after-receipt`, `malformed` and `unknown-schema` reject unsafe
   evidence. No receipt or reset is inferred.
 - `client-changed` means the Claude executable differs from the recorded one.
-  Under Ops with the usage check enabled it clears by itself within a minute
-  or two, once the check has read the new version. Otherwise record the
+  Under Ops with the usage check enabled it clears by itself, usually within a
+  minute or two, once the check has read the new version. Otherwise record the
   program with `--rebind` (Ops) or prepare the job again (independent job).
   `unsupported-version` under Ops means the program updated itself to a version
   outside the accepted range: see

@@ -8,26 +8,88 @@
  * program, so after a change it relies on what the check recorded.
  */
 import { z } from "zod";
-import { SUPPORTED_CLAUDE_RANGE } from "./claude-source";
+import { isSupportedClaudeVersion, SUPPORTED_CLAUDE_RANGE } from "./claude-source";
 
 /** The private file, beside the Ops setting, that holds the last change of the program. */
 export const CLAUDE_CLIENT_FILE = "claude-client.json";
 /** The halt and skip code for a program whose version is outside the accepted range. */
 export const UNSUPPORTED_VERSION = "unsupported-version";
+/**
+ * Passes in a row that found a changed program and could not settle its version, before the
+ * checker stops itself. An update can leave a pass unsettled without anything being wrong: the
+ * first start of a new file can be slow, and the install can change the file once more while its
+ * version is read. Such a pass ends and the next one reads again. The third in a row is more than
+ * one update explains, and stops the checker. The same count as `SILENT_TIMEOUT_HALT`, which
+ * answers the same question for a usage command that gave no answer in time.
+ */
+export const UNSETTLED_CLIENT_HALT = 3;
 
 const version = z.string().regex(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/);
+/** The start of `--version` output: three numbers, then an optional suffix such as `-beta`. */
+const REPORTED_VERSION = /^(\d{1,6}\.\d{1,6}\.\d{1,6})([A-Za-z0-9.+_-]{0,40})(?:\s|$)/;
+
+/**
+ * The version a program printed for `--version`, and whether it is three plain numbers. Null when
+ * the output does not start with a version. A suffixed version is kept as text so that it can be
+ * named when it is refused; only a plain one can be accepted.
+ */
+export function readClientVersion(output: string): { text: string; plain: boolean } | null {
+  const match = REPORTED_VERSION.exec(output.trim());
+  if (!match) return null;
+  return { text: `${match[1]}${match[2]}`, plain: match[2] === "" };
+}
+
+export type FollowDecision =
+  | { kind: "record"; version: string }
+  | { kind: "unsupported"; version: string }
+  | { kind: "retry"; unsettled: number }
+  | { kind: "stop" };
+
+/**
+ * What a pass does after it read the version of a changed program.
+ *
+ * - `record`: an accepted version from a file that is still the one that answered.
+ * - `unsupported`: a version outside the range, suffixed ones included. Stops the checks by name.
+ * - `retry`: nothing was settled, for a cause an update can produce: no answer in time, an
+ *   abnormal end, or a file that changed again meanwhile. Counted, and tried again next pass.
+ * - `stop`: what stays wrong (a file that is gone or unsafe, a clean answer without a version,
+ *   output past the limit), or the `UNSETTLED_CLIENT_HALT`th unsettled pass in a row.
+ */
+export function decideFollow(input: {
+  /** How the program ended; `exit-0` is the only clean end. */
+  termination: string;
+  /** Its output as text, or null when it was not text. */
+  output: string | null;
+  /** The file behind the path now, against the one whose version was read. */
+  file: "same" | "changed" | "unsafe";
+  /** Unsettled passes in a row before this one. */
+  unsettled: number;
+}): FollowDecision {
+  if (input.file === "unsafe" || input.termination === "output-limit") return { kind: "stop" };
+  if (input.file === "changed" || input.termination !== "exit-0") {
+    const unsettled = input.unsettled + 1;
+    return unsettled >= UNSETTLED_CLIENT_HALT ? { kind: "stop" } : { kind: "retry", unsettled };
+  }
+  const read = input.output === null ? null : readClientVersion(input.output);
+  if (read === null) return { kind: "stop" };
+  return read.plain && isSupportedClaudeVersion(read.text)
+    ? { kind: "record", version: read.text }
+    : { kind: "unsupported", version: read.text };
+}
 
 /** Written by the check that saw the change, or by `--rebind`. Never read to decide a launch. */
-export const clientRecordSchema = z.strictObject({
-  path: z.string().startsWith("/"),
-  fingerprint: z.string().regex(/^\d+-\d+-\d+-\d+$/),
-  /** What the program reported for itself. */
-  version,
-  /** False when that version is outside the accepted range. */
-  supported: z.boolean(),
-  changedAt: z.int().nonnegative(),
-  previousVersion: version.optional(),
-});
+export const clientRecordSchema = z
+  .strictObject({
+    path: z.string().startsWith("/"),
+    fingerprint: z.string().regex(/^\d+-\d+-\d+-\d+$/),
+    /** What the program reported for itself; only an unaccepted one may carry a suffix. */
+    version: z.string().regex(/^\d{1,6}\.\d{1,6}\.\d{1,6}[A-Za-z0-9.+_-]{0,40}$/),
+    /** False when that version is outside the accepted range. */
+    supported: z.boolean(),
+    changedAt: z.int().nonnegative(),
+    previousVersion: version.optional(),
+  })
+  .refine((record) => !record.supported || version.safeParse(record.version).success);
 export type ClientRecord = z.infer<typeof clientRecordSchema>;
 
 /** A missing, unreadable or malformed record reads as no record. */
@@ -95,7 +157,13 @@ export const UNSUPPORTED_GUIDANCE =
  * The time of a change is shown only when the record describes the ledger's own program, so a
  * record left by an earlier program never dates the current one.
  */
-export function clientStatus(pin: ClientPin, halted: string | null, record: ClientRecord | null) {
+export function clientStatus(
+  pin: ClientPin,
+  halted: string | null,
+  record: ClientRecord | null,
+  /** Passes in a row that could not settle a changed program's version; shown while there are any. */
+  unsettled = 0
+) {
   const own =
     record !== null &&
     record.supported &&
@@ -104,6 +172,7 @@ export function clientStatus(pin: ClientPin, halted: string | null, record: Clie
     record.version === pin[2];
   const client = {
     version: pin[2],
+    ...(unsettled > 0 ? { unsettledReads: unsettled } : {}),
     ...(own ? { changedAt: record.changedAt } : {}),
     ...(own && record.previousVersion !== undefined
       ? { previousVersion: record.previousVersion }

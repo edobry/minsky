@@ -42,10 +42,17 @@ test "$(stat -f %Lp "$state/ops.json")" = 600
 echo 'PASS the lowest accepted version and a later release of the same major version are recorded'
 
 kept=$(cat "$state/ops.json")
+range=$(bun --no-env-file -e '
+  import { SUPPORTED_CLAUDE_RANGE } from "./packages/domain/src/capacity/claude-source";
+  console.log(SUPPORTED_CLAUDE_RANGE);
+')
+test -n "$range"
 for version in 3.0.0 2.1.352 2.1.357-beta; do
   client "$version"
   refused
   test "$(cat "$state/ops.json")" = "$kept"
+  # The refusal names the version as printed and the range in the definition's own words.
+  grep -qF "Claude Code $version is outside the accepted versions: $range." "$root/err"
 done
 rm "$root/claude"
 refused
