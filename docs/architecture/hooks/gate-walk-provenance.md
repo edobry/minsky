@@ -112,10 +112,10 @@ dispatcher to enforce it):
 3. the earliest row where `related_task_id = <task>` and `payload->>'newStatus' = 'READY'`.
 
 The task id comes from `resolveMergeGateTaskId` — the shared resolver the other merge gates already
-use, which tries `tool_input.task`, then the `cwd` branch's `task/mt-N`, then the workspace named by
-`sessionId`. Its `tool_input` channel passes caller text through verbatim, so the guard normalizes
-`mtNNNN` to `mt#NNNN` before querying: an unqualified id would match no row and read as `ungated`,
-which is the false-positive direction.
+use, which goes by what the call names (`task`, the workspace in `sessionId`) and by the `cwd`
+branch's `task/mt-N` only when it names nothing. It returns `mt#NNNN` for every spelling. The guard
+normalizes once more before querying: an id in another form would match no row and read as
+`ungated`, which is the false-positive direction.
 
 **The horizon is READ, never carried.** A hardcoded date fails in the silent direction — it keeps
 parsing, keeps comparing, and quietly reclassifies tasks as the stream's real history moves.

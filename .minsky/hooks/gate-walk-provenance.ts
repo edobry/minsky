@@ -258,12 +258,15 @@ export function classifyGateWalk(facts: GateWalkFacts): GateWalkClassification {
 export function classifyMerge(args: {
   taskId: string | null;
   facts: GateWalkFacts;
+  /** The call names a task, but also something not known to match it. */
+  refused?: boolean;
 }): GateWalkClassification {
   if (!args.taskId) {
     return {
       outcome: "skipped",
-      reason:
-        "no task id resolved from tool_input.task, the cwd branch, or a sessionId workspace — not a task/mt-N merge",
+      reason: args.refused
+        ? "the call names selectors that are not known to match, so the merge checks refuse it"
+        : "no task id resolved: neither from the task or workspace that the call names nor, where it names none, from the cwd branch — not a task/mt-N merge",
     };
   }
   return classifyGateWalk(args.facts);
@@ -312,10 +315,9 @@ export function bypassMergePrNumber(command: string): number | null {
 /**
  * Normalize a task id to the `mt#N` form `system_events.related_task_id` stores.
  *
- * `resolveMergeGateTaskId` already returns `mt#N` from its branch channel, but
- * its `tool_input.task` channel passes caller text through verbatim — and a
- * `mt1880` there would match no row and read as `ungated`, which is the
- * false-positive direction. Anything that is not recognisably a task id is
+ * `resolveMergeGateTaskId` already returns `mt#N` for every spelling it knows.
+ * This keeps the query right on its own: an id in another form would match no
+ * row and read as `ungated`, which is the false-positive direction. Anything that is not recognisably a task id is
  * returned unchanged and simply matches nothing.
  */
 export function normalizeTaskId(taskId: string): string {
@@ -580,9 +582,10 @@ if (import.meta.main) {
     // channel named a task. Recorded as `skipped` — never `ungated`, and never a
     // silent early exit, because "this merge was not adjudicable" is exactly the
     // fact the calibration corpus needs in order to bound its own coverage.
-    if (!resolution.taskId) {
+    if (resolution.taskId === null) {
       const noFacts: GateWalkFacts = { readyEventAt: null, horizonAt: null, taskCreatedAt: null };
-      const classification = classifyMerge({ taskId: null, facts: noFacts });
+      const refused = resolution.conflict !== undefined;
+      const classification = classifyMerge({ taskId: null, facts: noFacts, refused });
       appendCalibrationRecord(
         buildCalibrationRecord({ ...base, taskId: null, classification, facts: noFacts }),
         repoRootDir

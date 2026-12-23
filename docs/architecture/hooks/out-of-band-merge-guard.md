@@ -15,8 +15,8 @@ that class at the merge surface.
 
 **How it works:**
 
-1. Resolves the PR number — for `session_pr_merge`, via `gh pr list --head task/<id>`; for
-   the `gh api PUT` bypass path, by extracting `<N>` from the URL pattern `/pulls/<N>/merge`.
+1. Resolves the PR number — for `session_pr_merge`, by the head branch of the target that the call
+   names (`gh pr list --head <branch>`); for the `gh api PUT` bypass path, by extracting `<N>` from the URL pattern `/pulls/<N>/merge`.
 2. Fetches the PR body via `gh pr view <N> --json body`.
 3. Scans the body for trigger phrases (case-insensitive — 2 standalone + 3 pair-required):
    `post-merge config`, `serviceInstanceUpdate` (standalone), `Railway config change`,
@@ -118,7 +118,5 @@ This hook catches the class at the actual decision point regardless of the plann
 
 ## Task-id resolution
 
-This gate resolves its task id through the shared `merge-gate-task-resolution.ts` module, which
-prefers `tool_input.task`, falls back to the `task/mt-<id>` branch in `cwd`, and WARNS rather
-than silently allowing when neither resolves. See
-[Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
+This gate gets its target from the shared `merge-gate-task-resolution.ts` module. For the order, the
+warning and the refusal see [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).

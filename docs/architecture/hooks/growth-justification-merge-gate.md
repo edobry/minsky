@@ -85,13 +85,22 @@ transport error and treated as "absent, size 0."
 
 ## Timeout
 
-Registered at `timeout: 90` in `.claude/settings.json` (the sibling
-Execution-Evidence/Deploy-Verification gates use 60s). This gate makes
-MORE sequential `gh` calls than those two siblings: `fetchPrContext` (up to 2 meta-resolution
-attempts + a files fetch, ~35s worst-case sum) PLUS `fetchMergeBaseSha` (10s) PLUS TWO
-`fetchFileSizeAtRef` calls (10s each) = ~65s theoretical worst-case sum of per-call
-timeouts. The siblings run at 60s against their own ~35s worst case (25s of slack); 90s
-gives this gate the same 25s of absolute slack over its own 65s worst case.
+Registered at `timeout: 90` in `.claude/settings.json` (seconds). The limits of the single steps, for
+a PR that touches a rule and has no justification:
+
+| Step                                                | Limit     |
+| --------------------------------------------------- | --------- |
+| `fetchPrContext`: one meta lookup and the file list | 10s + 15s |
+| Per-rule ceiling: the compiler as a subprocess      | 60s       |
+| `fetchMergeBaseSha`                                 | 10s       |
+| `fetchFileSizeAtRef`, twice                         | 2 × 10s   |
+
+Together that is ~115s, plus a few short `git` calls. So the 90s do **not** cover the case in which
+every step runs into its limit. Claude Code then ends the gate before it has answered, and no refusal
+is written. In practice the compiler takes about two seconds, and the rest fits.
+
+The compiler step is skipped when no folder has the pull request's branch checked out, and when the PR
+carries the justification.
 
 ## Marker acceptance
 
@@ -120,12 +129,22 @@ timestamp; the env var's VALUE is never echoed). Registered in `HOOK_ONLY_ENV_VA
 (`packages/domain/src/configuration/sources/environment.ts`) per the
 `custom/no-unregistered-minsky-env-var` rule.
 
-## Fail-open posture
+## When the gate cannot check
 
-Unresolvable repo/PR, an unresolvable merge-base, or a `CLAUDE.md` size fetch failure
-(genuine transport error, not a 404) all fail OPEN with a warning — the gate never blocks
-on inability to check. This mirrors every sibling `session_pr_merge` gate's posture
-(Execution-Evidence, Deploy-Verification, Out-of-Band).
+Two cases, with opposite outcomes:
+
+- **The call contradicts itself: refused.** It names two things that are not known to match: a `task`
+  and a workspace on another task or one that cannot be read, or a `repo` that is not the judged
+  repository. The gate then does not know which pull request is meant, and says how to call again. See
+  [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
+- **Something could not be looked up: allowed, with a warning.** No task or workspace can be resolved
+  and nothing contradicts it, the repository or the PR is not found, the merge-base cannot be resolved,
+  or a `CLAUDE.md` size cannot be fetched (a transport error, not a 404). When only the per-rule
+  ceiling cannot be measured, the aggregate check still decides.
+
+The sibling `session_pr_merge` gates make the same distinction, with two exceptions when the
+repository or the PR is not found: the review gate refuses, and the out-of-band gate allows without
+a warning in the answer.
 
 ## Hook file
 
@@ -149,12 +168,22 @@ on inability to check. This mirrors every sibling `session_pr_merge` gate's post
 
 ## Task-id resolution
 
-This gate resolves its task id through the shared `merge-gate-task-resolution.ts` module, which
-prefers `tool_input.task`, falls back to the `task/mt-<id>` branch in `cwd`, and WARNS rather
-than silently allowing when neither resolves. See
-[Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
+This gate gets its target from the shared `merge-gate-task-resolution.ts` module. For the order, the
+warning and the refusal see [Merge-Gate Task Resolution](./merge-gate-task-resolution.md).
 
 ## The per-rule ceiling
 
 The gate also denies a PR that pushes a rule past the 15K per-rule ceiling. The pre-commit side of
 that ceiling bills only a commit that STAGES the rule in question.
+
+Only the compiler knows a rule's compiled size, so the gate runs it in the folder that has the pull
+request's branch checked out: the named workspace, or the shell's folder when it is on that branch.
+It measures the files as they lie there, including changes that are not pushed.
+
+When a call names only `task` and the shell's folder is on another branch, no such folder is known.
+The gate then does not measure. It says so and asks for `sessionId`. Measuring the shell's folder
+would judge another task's rules. The aggregate check runs either way, because it reads both sizes
+from GitHub.
+
+A skipped check is reported in the same JSON answer as the verdict. Two answers on stdout would not
+parse as one, and a refusal would be lost with them.
