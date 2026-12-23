@@ -15,6 +15,7 @@ import { tagBlockSource } from "@minsky/shared/harness-markup";
 
 import { QUESTION_TOOL, codexRolloutLines, isCodexRollout } from "../transcripts/codex-rollout";
 import { principalAuthoredText } from "../transcripts/principal-authored-text";
+import { promptLine } from "../transcripts/queued-message";
 import { readField } from "../transcripts/transcript-line-fields";
 import { isInterruptMarker } from "../transcripts/turn-extractor";
 import {
@@ -114,26 +115,6 @@ const holdsQuestion = (text: string): boolean =>
     .replace(/```[\s\S]*?```/g, "")
     .split("\n")
     .some(endsOnQuestion);
-
-/**
- * The part of a line that carries a prompt, in the shape `classifyUserLineOrigin`
- * reads, or null for a line that carries none.
- *
- * Decided by the line's `type`, never by `message.role` alone: Claude Code also
- * writes copies of the requests it sends (`api-request-blob`), and those have a
- * `user` role too.
- */
-function promptLine(line: unknown): unknown {
-  if (readField(line, "type") === "user") return line;
-  const attachment = readField(line, "attachment");
-  if (readField(attachment, "type") !== "queued_command") return null;
-  // Older versions name the writer only in `commandMode`.
-  const mode = asText(readField(attachment, "commandMode"));
-  const origin =
-    readField(attachment, "origin") ?? (mode && mode !== "prompt" ? { kind: mode } : undefined);
-  const content = readField(attachment, "prompt");
-  return { ...(attachment as Record<string, unknown>), origin, message: { content } };
-}
 
 function cardAnswers(result: unknown): string {
   const answers = readField(result, "answers");
