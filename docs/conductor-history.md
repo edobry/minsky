@@ -287,6 +287,9 @@ bash scripts/prepare-capacity-sampler.sh --ops
 This probes the same trusted Claude executable as the legacy setup below
 and atomically writes only the choice and version pin or refusal reason to
 `$state/ops.json` (0600 in the existing 0700 directory). It starts nothing.
+Only Claude Code 2.1.353 is supported: if `claude --version` reports anything
+else, run it as `CLAUDE_BIN=/absolute/path/to/2.1.353/claude bash ...`, or a
+working pin is replaced with a Codex-only result.
 Restart the **Ops daemon** from the tray. Only the default local daemon
 (port 48767 and machine state file) reads this marker at startup. Missing,
 unsafe or invalid markers leave all of them absent. Hosted Ops ignores them.
@@ -665,6 +668,12 @@ timed-out or unsupported version probe produces a Codex-only job. Set `INTERVAL_
 to change the 60-second interval (minimum 30). A longer interval can miss
 readings. Disable any previous installation first.
 
+**Only Claude Code 2.1.353 is supported.** If `claude --version` reports anything
+else, set `CLAUDE_BIN` to the absolute path of a 2.1.353 executable every time
+you run the preparation, including the `--ops` opt-in and the upgrade below.
+Without it, running the opt-in again replaces a working 2.1.353 pin with a
+Codex-only result and still exits 0.
+
 ```bash
 bash scripts/prepare-capacity-sampler.sh &&
   mkdir -p "$HOME/Library/LaunchAgents" &&
@@ -792,7 +801,9 @@ using the [cutover procedure](#one-time-cutover-from-0122-or-0123).
 
 For an existing loaded sampler, run the definitions below from the new checkout.
 Keep the same trusted executable paths and interval overrides. The upgrade
-expects a verified Claude executable. Set `expected_args=3` only for intentional
+expects a verified Claude executable: if `claude --version` reports anything
+but 2.1.353, `export CLAUDE_BIN` with the absolute path of a 2.1.353 executable
+first, or the argument check fails and leaves the job stopped. Set `expected_args=3` only for intentional
 Codex-only operation. These commands leave the separate calibration job
 and Postgres history alone.
 

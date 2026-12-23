@@ -30,7 +30,7 @@ no real model calls, uses no credentials, and spends nothing.
 ```sh
 cd evals
 uv run --locked --offline python -m feasibility.placement.probe --out <dir> --summary feasibility/placement/summary.json
-uv run --locked --offline python -m unittest feasibility.placement.test_placement   # 14 tests, no Docker
+uv run --locked --offline python -m unittest feasibility.placement.test_placement   # 18 tests, no Docker
 ```
 
 A full run takes about 50 s. It does everything under an exclusive lock on

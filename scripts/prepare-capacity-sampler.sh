@@ -35,7 +35,9 @@ elif [[ $? = 124 ]]; then
 elif [[ "$claude_bin" = /* && -x "$claude_bin" ]]; then
   disabled=probe-failed
 fi
-if [[ "$disabled" = client-missing ]]; then
+if [[ "$disabled" = client-missing && -n "${CLAUDE_BIN:-}" ]]; then
+  echo "CLAUDE_BIN is not an absolute path to an executable: $CLAUDE_BIN" >&2
+elif [[ "$disabled" = client-missing ]]; then
   echo 'Claude Code client not found: install it so that claude is on PATH, or set CLAUDE_BIN to its absolute path.' >&2
 else
   echo "Claude Code client: $claude_bin, version ${version:-not read}" >&2

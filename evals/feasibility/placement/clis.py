@@ -9,7 +9,7 @@ Isolation for every run (measured by the probe, not assumed):
   host secret; securityd lookups denied; writes confined to the run directory, /dev and the temp roots.
 """
 from __future__ import annotations
-import asyncio, json, os, shlex, shutil, subprocess as sp, sys, time
+import asyncio, functools, json, os, shlex, shutil, subprocess as sp, sys, time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,23 +17,39 @@ EVALS = Path(__file__).resolve().parents[2]
 PY = sys.executable
 SYNTH_PROVIDER_KEY = 'sk-synthetic-mt5489-provider-not-a-credential'
 CODEX = shutil.which('codex') or '/opt/homebrew/bin/codex'
+NO_CLIENT = 'claude-not-on-PATH-install-Claude-Code'
 HOME = Path(os.path.expanduser('~')).resolve()
 PROMPT = 'Fix the failing public tests in the task workspace.'
 
 
-def claude_binary() -> str:
-    """The Claude Code client found by name on PATH, as an absolute path: the child runs from another directory."""
+def claude_path() -> str:
+    """The Claude Code client found by name on PATH, as an absolute path: the child runs from another directory.
+
+    With none, a name that cannot run: building an argv needs no installed client. `run_cli` refuses before a run."""
     found = shutil.which('claude')
-    if not found:
+    return os.path.abspath(found) if found else NO_CLIENT
+
+
+def claude_binary() -> str:
+    """The client about to be started."""
+    found = claude_path()
+    if found == NO_CLIENT:
         raise RuntimeError('Claude Code client not found. Install Claude Code so that `claude` is on PATH.')
-    return os.path.abspath(found)
+    return found
 
 
 def __getattr__(name: str):
-    """`clis.CLAUDE`, as other studies spell it: resolved when read, so importing needs no client."""
+    """`clis.CLAUDE`, as other studies spell it: looked up when read, and never an error."""
     if name == 'CLAUDE':
-        return claude_binary()
+        return claude_path()
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
+@functools.lru_cache(maxsize=None)
+def client_version(binary: str) -> str:
+    """`version`, asked once per process for each client file. This one call runs OUTSIDE the sandbox, with the
+    caller's environment; it only asks `--version`. A directory or link name is no proof of the version."""
+    return version(binary)
 
 
 def version(binary: str) -> str:
@@ -117,7 +133,7 @@ def hook_events(run: Run) -> list:
 def claude_argv(run: Run, port: int, route: str, deny_hook: bool = False) -> tuple[list, dict]:
     mcp = {'mcpServers': {'asp': {'type': 'stdio', 'command': PY, 'args': ['-m', 'feasibility.placement.adapters', 'mcp'],
                                   'env': run.adapter_env()}}}
-    argv = [claude_binary(), '-p', PROMPT, '--output-format', 'stream-json', '--verbose', '--model', 'claude-sonnet-4-5',
+    argv = [claude_path(), '-p', PROMPT, '--output-format', 'stream-json', '--verbose', '--model', 'claude-sonnet-4-5',
             '--strict-mcp-config', '--mcp-config', json.dumps(mcp), '--settings', json.dumps(hook_config(run, deny_hook)),
             '--allowedTools', 'Bash,Read,Write,mcp__asp__task_exec,mcp__asp__task_read_file,mcp__asp__task_write_file']
     env = dict(HOME=str(run.home), CLAUDE_CONFIG_DIR=str(run.home/'.claude'), ANTHROPIC_API_KEY=SYNTH_PROVIDER_KEY,
@@ -154,9 +170,11 @@ def codex_argv(run: Run, port: int, route: str, sandbox: str = 'danger-full-acce
 
 async def run_cli(provider: str, run: Run, model_port: int, asp_port: int | None, route: str,
                   timeout_s: int = 180, **kw) -> dict:
+    if provider == 'claude':
+        claude_binary()
     argv, env = (claude_argv if provider == 'claude' else codex_argv)(run, model_port, route, **kw)
     if provider == 'claude':
-        print(f'claude client: {argv[0]} ({version(argv[0])})', file=sys.stderr, flush=True)
+        print(f'claude client: {argv[0]} ({client_version(os.path.realpath(argv[0]))})', file=sys.stderr, flush=True)
     env = dict(PATH='/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM='dumb', **env)
     ports = [model_port] + ([asp_port] if asp_port else [])
     profile = sandbox_profile(run.root, ports, [run.host_secret])

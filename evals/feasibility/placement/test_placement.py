@@ -62,10 +62,21 @@ class ClientResolution(unittest.TestCase):
         self.assertEqual(self.argv()[0], p)
         self.assertEqual(clis.CLAUDE, p)
 
-    def test_without_a_client_the_error_says_what_to_install(self):
-        for start in (clis.claude_binary, self.argv):
+    def test_without_a_client_only_a_run_refuses_and_says_what_to_install(self):
+        self.assertEqual(clis.CLAUDE, clis.NO_CLIENT)
+        self.assertEqual(self.argv()[0], clis.NO_CLIENT)
+        for start in (clis.claude_binary, lambda: asyncio.run(clis.run_cli('claude', clis.Run(self.dir/'run'), 1, None, 'none'))):
             with self.assertRaisesRegex(RuntimeError, 'Install Claude Code so that `claude` is on PATH'):
                 start()
+
+    @unittest.skipUnless(Path('/usr/bin/sandbox-exec').exists(), 'needs macOS sandbox-exec')
+    def test_the_version_is_asked_once_per_process(self):
+        p, asked = self.stand_in(), self.dir/'asked'
+        Path(p).write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo asked >> "{asked}"\necho stand-in\n')
+        with contextlib.redirect_stderr(io.StringIO()):
+            for _ in range(2):
+                asyncio.run(clis.run_cli('claude', clis.Run(self.dir/'run'), 1, None, 'none'))
+        self.assertEqual(asked.read_text().splitlines(), ['asked'])
 
     @unittest.skipUnless(Path('/usr/bin/sandbox-exec').exists(), 'needs macOS sandbox-exec')
     def test_a_run_prints_the_client_path_and_version(self):
