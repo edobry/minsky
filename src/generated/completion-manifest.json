@@ -2310,14 +2310,6 @@
               "takesValue": true
             },
             {
-              "flags": ["--show-effort"],
-              "description": "Include effort estimates if available"
-            },
-            {
-              "flags": ["--show-priority"],
-              "description": "Include priority information if available"
-            },
-            {
               "flags": ["--json"],
               "description": "Output in JSON format"
             },
@@ -2923,6 +2915,46 @@
             }
           ],
           "commandId": "tasks.expire-remainder"
+        },
+        {
+          "name": "main-goal",
+          "description": "main-goal commands",
+          "subcommands": [
+            {
+              "name": "set",
+              "description": "Mark a task as the main goal of a chat, by the name the chat carries in the app. A chat has one main goal: the task that carried its mark before loses it, and the answer names it.",
+              "arguments": [
+                {
+                  "name": "taskId",
+                  "required": true,
+                  "description": "ID of the task to mark (e.g. mt#123)"
+                },
+                {
+                  "name": "chat",
+                  "required": true,
+                  "description": "Name of the chat whose main goal this is, in quotes"
+                }
+              ],
+              "commandId": "tasks.main-goal.set"
+            },
+            {
+              "name": "clear",
+              "description": "Take the main-goal mark off a task. Its chat then has no main goal.",
+              "arguments": [
+                {
+                  "name": "taskId",
+                  "required": true,
+                  "description": "The task, e.g. \"mt#123\""
+                }
+              ],
+              "commandId": "tasks.main-goal.clear"
+            },
+            {
+              "name": "list",
+              "description": "List the tasks marked as a chat's main goal, each with its chat. Whether a goal moves is shown by `bun scripts/standing-goals.ts`.",
+              "commandId": "tasks.main-goal.list"
+            }
+          ]
         }
       ]
     },
@@ -3494,7 +3526,7 @@
             },
             {
               "flags": ["--commit-timeout-ms"],
-              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 10 minutes.",
+              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 12 minutes.",
               "takesValue": true
             },
             {
@@ -3965,7 +3997,7 @@
             },
             {
               "name": "merge",
-              "description": "Merge an approved session pull request",
+              "description": "Merge an approved session pull request. Merges run one at a time, and are checked with the newest base branch first, so this can take minutes",
               "options": [
                 {
                   "flags": ["--session-id"],
@@ -5898,7 +5930,7 @@
             },
             {
               "name": "respond",
-              "description": "Respond to any suspended Ask (mt#1458, ADR-008). v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An agent's answer is recorded under the agent's own id, never as the operator's, also when it passes on what the operator said. It opens no guard.",
+              "description": "Respond to any suspended Ask (mt#1458, ADR-008). An answer closes the Ask, so nobody can answer it again. v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An agent's answer is recorded under the agent's own id, never as the operator's, also when it passes on what the operator said. It opens no guard.",
               "options": [
                 {
                   "flags": ["--message"],
@@ -8227,6 +8259,59 @@
             }
           ],
           "commandId": "principal.notify"
+        },
+        {
+          "name": "compose",
+          "description": "Write your closing message for the principal after a longer piece of work. You pass a sheet of facts in six parts and the last messages; a writer that did not do the work returns the message. Post `message` unchanged as your closing message. If the result says it was not composed, post your own message. Sends nothing by itself and can take up to 45 seconds. Not for a direct question that needs a direct answer, and not while the work is unfinished.",
+          "options": [
+            {
+              "flags": ["--true-now"],
+              "description": "Sheet part 2: What is true now (facts, with numbers and links that matter). Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--decisions"],
+              "description": "Sheet part 3: Decisions made for Eugene, each with its reason, and what else was possible. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--needed"],
+              "description": "Sheet part 4: What is needed from Eugene, with choices. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--problems"],
+              "description": "Sheet part 5: What went wrong, what is not checked, what is still open. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--words"],
+              "description": "Sheet part 6: Words Eugene may not know, each with a plain explanation. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--last-messages"],
+              "description": "The last messages between the principal and you, word for word, oldest first. Only the last 6000 characters are used.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--conversation-id"],
+              "description": "Id of the chat the message is for. Only written to the log.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--json"],
+              "description": "Output in JSON format"
+            }
+          ],
+          "arguments": [
+            {
+              "name": "asked",
+              "required": true,
+              "description": "Sheet part 1: What Eugene last asked or wanted, in their words. Short lines. Write \"None\" if empty."
+            }
+          ],
+          "commandId": "principal.compose"
         }
       ]
     },

@@ -22,7 +22,7 @@ import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Glob } from "bun";
@@ -51,14 +51,15 @@ function makeAsk(overrides: Partial<AskItem> = {}): AskItem {
 
 function renderAskPage(
   askId: string,
-  queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true })
+  queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true }),
+  rereadMs?: number
 ) {
   return render(
     <MemoryRouter initialEntries={[`/ask/${askId}`]}>
       <QueryClientProvider client={queryClient}>
         <TabsProvider>
           <Routes>
-            <Route path="/ask/:id" element={<AskPage />} />
+            <Route path="/ask/:id" element={<AskPage rereadMs={rereadMs} />} />
           </Routes>
         </TabsProvider>
       </QueryClientProvider>
@@ -1162,5 +1163,227 @@ describe("AskPage choose, then send (mt#5804)", () => {
     fireEvent.click(send);
     await new Promise((r) => setTimeout(r, 50));
     expect(sent).toEqual([`POST /api/asks/${ID}/resolve`]);
+  });
+});
+
+describe("AskPage says what failed, or that it is not known (mt#6051)", () => {
+  const ID = "0147caa5-e208-4fac-9b1c-0479787a9a51";
+  const NO_REPLY = "It is not known whether your response was saved";
+
+  /**
+   * A stand-in server. `act` decides what a POST does: answer with a status, or
+   * give no reply (throw), with or without recording the answer first.
+   */
+  function standIn(
+    act: (action: string, record: () => void) => Response,
+    reads: { failing: boolean; count?: number } = { failing: false }
+  ): { sent: string[] } {
+    const sent: string[] = [];
+    let recorded = false;
+    const record = () => {
+      recorded = true;
+    };
+    const ask = () =>
+      makeAsk({
+        id: ID,
+        options: [
+          { label: "Run it", value: "run" },
+          { label: "Hold off", value: "hold" },
+        ],
+        ...(recorded
+          ? {
+              state: "closed",
+              response: { responder: "operator", payload: { option: "run", chosen: "run" } },
+              respondedAt: "2026-07-08T05:00:00.000Z",
+              closedAt: "2026-07-08T05:00:00.000Z",
+            }
+          : {}),
+      });
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const action = /\/(resolve|defer|escalate)$/.exec(url)?.[1];
+      if (action && init?.method === "POST") {
+        sent.push(action);
+        return act(action, record);
+      }
+      if (url.includes("/api/entity-thread/")) {
+        return jsonResponse({
+          localId: `entity-thread:ask:${ID}`,
+          entityType: "ask",
+          entityId: ID,
+          live: false,
+          blocks: [
+            {
+              id: "t#1",
+              type: "assistant-text",
+              source: "observed",
+              content: `Hold off.\n\n\`\`\`${RESOLVE_PROPOSAL_FENCE}\n{"optionLetter": "B"}\n\`\`\``,
+              timestamp: "2026-07-31T06:00:00.000Z",
+              rawJsonlType: "assistant",
+            },
+          ],
+        });
+      }
+      if (url.includes(`/api/asks/${ID}`)) {
+        reads.count = (reads.count ?? 0) + 1;
+        if (reads.failing && sent.length > 0) throw new TypeError("Failed to fetch");
+        return jsonResponse({ ask: ask() });
+      }
+      return jsonResponse({ state: "degraded" });
+    }) as unknown as typeof globalThis.fetch;
+    return { sent };
+  }
+
+  const drop = (): never => {
+    throw new TypeError("Failed to fetch");
+  };
+  const button = (name: string | RegExp) =>
+    screen.getByRole("button", { name }) as HTMLButtonElement;
+  const confirmButton = () => screen.findByRole("button", { name: /confirm and answer/i });
+  const shownError = async () => (await screen.findByTestId("ask-action-error")).textContent;
+
+  test.each([
+    ["Defer", "The question was not deferred"],
+    ["Escalate", "The question was not escalated"],
+  ])("a failed %s names itself, and shows no error on the confirm card", async (name, words) => {
+    standIn(() => jsonResponse({ error: "boom" }, 503));
+    renderAskPage(ID);
+    await confirmButton();
+
+    fireEvent.click(button(name));
+
+    expect(await shownError()).toContain(words);
+    // One alert: the panel's own. The card shows nothing.
+    expect(screen.getAllByRole("alert").length).toBe(1);
+    expect(screen.queryByText(/response was not saved/)).toBeNull();
+  });
+
+  test("a recorded answer whose reply was lost is read back and shown", async () => {
+    standIn((_, record) => {
+      record();
+      return drop();
+    });
+    renderAskPage(ID);
+
+    await chooseAndSend(/Run it/);
+
+    await waitFor(() => expect(screen.getByText(/This ask was resolved/)).toBeDefined());
+    expect(screen.queryByText(/response was not saved/)).toBeNull();
+  });
+
+  test("an unrecorded answer keeps its choice, says it is not known, and can be sent again", async () => {
+    const { sent } = standIn(drop);
+    renderAskPage(ID);
+
+    await chooseAndSend(/Run it/);
+
+    expect(await shownError()).toContain(NO_REPLY);
+    expect(screen.queryByText(/response was not saved/)).toBeNull();
+    expect((screen.getByRole("radio", { name: /Run it/ }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(button(/^Send: /));
+    await waitFor(() => expect(sent).toEqual(["resolve", "resolve"]));
+  });
+
+  test("a lost reply to Confirm is said on the card too, not that it was not saved", async () => {
+    standIn(drop);
+    renderAskPage(ID);
+
+    fireEvent.click(await confirmButton());
+
+    await waitFor(() => expect(screen.getAllByRole("alert").length).toBe(2));
+    for (const alert of screen.getAllByRole("alert")) {
+      expect(alert.textContent).toContain(NO_REPLY);
+    }
+  });
+
+  test("a repeat send answered 409 reads the recorded answer", async () => {
+    standIn((_, record) => {
+      record();
+      return jsonResponse({ error: 'Ask is in "closed" state' }, 409);
+    });
+    renderAskPage(ID);
+
+    await chooseAndSend(/Run it/);
+
+    await waitFor(() => expect(screen.getByText(/This ask was resolved/)).toBeDefined());
+  });
+
+  test("a read that also fails leaves the question and the choice on screen", async () => {
+    standIn(drop, { failing: true });
+    renderAskPage(ID);
+
+    await chooseAndSend(/Run it/);
+
+    await waitFor(() => expect(screen.getByText(/Could not read the ask again/)).toBeDefined());
+    expect(screen.getByRole("heading", { name: "Calibration-review disposition" })).toBeDefined();
+    expect((screen.getByRole("radio", { name: /Run it/ }) as HTMLInputElement).checked).toBe(true);
+    expect(await shownError()).toContain(NO_REPLY);
+  });
+
+  const quick = () => createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
+  const pause = () => new Promise((r) => setTimeout(r, 250));
+
+  test.each([
+    ["no reply", drop],
+    ["a 409", () => jsonResponse({ error: 'Ask is in "closed" state' }, 409)],
+  ])("after %s, the ask is read again until the answer shows", async (_, reply) => {
+    const reads = { failing: true };
+    standIn((_action, record) => {
+      record();
+      return reply();
+    }, reads);
+    renderAskPage(ID, quick(), 40);
+
+    await chooseAndSend(/Run it/);
+    await screen.findByText(/Could not read the ask again/);
+    reads.failing = false;
+
+    await waitFor(() => expect(screen.getByText(/This ask was resolved/)).toBeDefined());
+  });
+
+  test("after a lost Defer the ask is read once, not over and over", async () => {
+    const reads = { failing: false, count: 0 };
+    standIn(drop, reads);
+    renderAskPage(ID, quick(), 40);
+    await confirmButton();
+    const before = reads.count;
+
+    fireEvent.click(button("Defer"));
+    await shownError();
+    await pause();
+
+    expect(reads.count).toBe(before + 1);
+  });
+
+  test("a lost reply on one ask does not follow to the next (mt#6051)", async () => {
+    const other = "0147caa5-e208-4fac-9b1c-0479787a9a52";
+    standIn(drop);
+    const answered = globalThis.fetch;
+    globalThis.fetch = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith(`/api/asks/${other}`)) {
+        return jsonResponse({ ask: makeAsk({ id: other, title: "The next question" }) });
+      }
+      return answered(input, init);
+    }) as unknown as typeof globalThis.fetch;
+
+    render(
+      <MemoryRouter initialEntries={[`/ask/${ID}`]}>
+        <QueryClientProvider client={quick()}>
+          <TabsProvider>
+            <Link to={`/ask/${other}`}>go to the next</Link>
+            <Routes>
+              <Route path="/ask/:id" element={<AskPage />} />
+            </Routes>
+          </TabsProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+
+    await chooseAndSend(/Run it/);
+    expect(await shownError()).toContain(NO_REPLY);
+    fireEvent.click(screen.getByRole("link", { name: "go to the next" }));
+
+    await screen.findByRole("heading", { name: "The next question" });
+    expect(screen.queryByTestId("ask-action-error")).toBeNull();
   });
 });

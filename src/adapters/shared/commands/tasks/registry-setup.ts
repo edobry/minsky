@@ -256,6 +256,11 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
     createTasksPointingsCandidatesCommand,
     createTasksExpireRemainderCommand,
   } = require("./pointing-commands");
+  const {
+    createTasksMainGoalSetCommand,
+    createTasksMainGoalClearCommand,
+    createTasksMainGoalListCommand,
+  } = require("./main-goal-commands");
 
   return [
     createTasksStatusGetCommand(getPersistenceProvider, getTaskService),
@@ -351,5 +356,9 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
     createTasksPointingsCandidatesCommand(getPersistenceProvider),
     // Remainder disposition (mt#5131): dry-run by default; the ops loop is its scheduled twin.
     createTasksExpireRemainderCommand(getPersistenceProvider),
+    // The mark that makes a task a chat's main goal (mt#6134): a tag, no table.
+    createTasksMainGoalSetCommand(getPersistenceProvider, getTaskService),
+    createTasksMainGoalClearCommand(getTaskService),
+    createTasksMainGoalListCommand(getPersistenceProvider),
   ];
 }

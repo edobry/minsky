@@ -10,13 +10,20 @@ import { baseSchemas, enumSchemas } from "./base";
 import { log } from "@minsky/shared/logger";
 import { first } from "@minsky/shared/array-safety";
 
+/** Receives the unknown-fields warning, and what it is about. */
+type UnknownFieldsWarnSink = (
+  message: string,
+  fields: { context: string; unknownKeys: string[] }
+) => void;
+
 /**
  * Detect unknown fields in an object and log warnings
  */
 const detectAndWarnUnknownFields = (
   data: unknown,
   schema: z.ZodObject<z.ZodRawShape>,
-  context: string
+  context: string,
+  logWarn: UnknownFieldsWarnSink
 ): unknown => {
   if (!data || typeof data !== "object") {
     return data;
@@ -27,8 +34,9 @@ const detectAndWarnUnknownFields = (
   const unknownKeys = dataKeys.filter((key) => !knownKeys.has(key));
 
   if (unknownKeys.length > 0) {
-    log.warn(
-      `Configuration Warning: Unknown fields in ${context}: ${unknownKeys.join(", ")}. These fields will be ignored.`
+    logWarn(
+      `Configuration Warning: Unknown fields in ${context}: ${unknownKeys.join(", ")}. These fields will be ignored.`,
+      { context, unknownKeys }
     );
   }
 
@@ -150,10 +158,18 @@ const baseAiProvidersSchema = z.object({
   morph: morphConfigSchema.optional(),
 });
 
-export const aiProvidersConfigSchema = z
-  .unknown()
-  .transform((data) => detectAndWarnUnknownFields(data, baseAiProvidersSchema, "ai.providers"))
-  .pipe(baseAiProvidersSchema);
+export function createAiProvidersConfigSchema(
+  logWarn: UnknownFieldsWarnSink = (message) => log.warn(message)
+) {
+  return z
+    .unknown()
+    .transform((data) =>
+      detectAndWarnUnknownFields(data, baseAiProvidersSchema, "ai.providers", logWarn)
+    )
+    .pipe(baseAiProvidersSchema);
+}
+
+export const aiProvidersConfigSchema = createAiProvidersConfigSchema();
 
 /**
  * Every AI provider the configuration schema can hold a credential for, derived

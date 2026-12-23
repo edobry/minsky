@@ -134,9 +134,12 @@ Every launch first asks the Cockpit for `/.well-known/assetlinks.json`, and open
 anything answers. Without that check, an address that never answers leaves Chrome on the launch logo
 with no message.
 
-- **No connection within 6 seconds**, or an immediate failure, shows **Can't reach the Cockpit**. For a
+- **No connection within 6 seconds**, or an immediate failure where nothing answered (refused,
+  unknown name, no network), shows **Can't reach the Cockpit**. For a
   `*.ts.net` address it says to check Tailscale, with an **Open Tailscale** button if that app is
   installed. For any other address it says to check the internet connection.
+- **The host answered but the exchange failed** (failed secure connection, dropped connection, or a
+  reply that is not HTTP) shows **The connection failed**, with no **Open Tailscale** button.
 - **Connected, but no reply within 6 seconds** shows **The Cockpit is slow to answer**. The app keeps
   listening for up to 30 seconds and opens the Cockpit if the reply comes.
 - **HTTP 502, 503 or 504** shows **The Cockpit isn't running**: the host answered, but nothing behind

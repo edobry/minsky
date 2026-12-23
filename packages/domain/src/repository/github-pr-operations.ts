@@ -22,7 +22,7 @@ import { sleep } from "@minsky/shared/sleep";
 import { execGitWithTimeout } from "../utils/git-exec";
 import type { TokenRole } from "../auth/token-provider";
 import type { SessionProviderInterface } from "../session";
-import type { PRInfo, MergeInfo, ReviewPrecondition } from "./index";
+import type { PRInfo, MergeInfo, MergeTarget, ReviewPrecondition } from "./index";
 import {
   hasCurrentReviewerApproval,
   MINSKY_REVIEWER_LOGIN,
@@ -820,6 +820,24 @@ async function verifyMergeReview(
   );
 }
 
+/** The head of a pull request and the newest commit of its base branch. */
+export async function getMergeTarget(
+  gh: GitHubContext,
+  prNumber: number,
+  createClient: typeof createOctokit = createOctokit
+): Promise<MergeTarget> {
+  const { owner, repo } = gh;
+  try {
+    const { rest } = createClient(await gh.getToken());
+    const { data: pr } = await rest.pulls.get({ owner, repo, pull_number: prNumber });
+    // Not `pr.base.sha`: that is the base commit of the last push to the pull request.
+    const { data: base } = await rest.git.getRef({ owner, repo, ref: `heads/${pr.base.ref}` });
+    return { baseRef: pr.base.ref, baseSha: base.object.sha, headSha: pr.head.sha };
+  } catch (error) {
+    handleOctokitError(error, { operation: "read merge target", owner, repo, prNumber });
+  }
+}
+
 /**
  * Merge a GitHub pull request.
  */
@@ -832,7 +850,8 @@ export async function mergePullRequest(
   bypassAuditMessage?: string,
   reviewPrecondition?: ReviewPrecondition,
   createClient: typeof createOctokit = createOctokit,
-  sleepFn: (ms: number) => Promise<void> = sleep
+  sleepFn: (ms: number) => Promise<void> = sleep,
+  expectedHeadSha?: string
 ): Promise<MergeInfo> {
   const prNumber = typeof prIdentifier === "string" ? parseInt(prIdentifier, 10) : prIdentifier;
   if (isNaN(prNumber)) {
@@ -861,6 +880,12 @@ export async function mergePullRequest(
     ) {
       throw new MinskyError(
         `PR #${prNumber} head or target changed or is unavailable. Recheck the PR.`
+      );
+    }
+
+    if (expectedHeadSha !== undefined && headSha !== expectedHeadSha) {
+      throw new MinskyError(
+        `PR #${prNumber} got a new head commit after its checks. Nothing was merged. Merge again.`
       );
     }
 
@@ -919,7 +944,7 @@ export async function mergePullRequest(
     const commitMessage = buildMergeCommitBody(baseMessage, mergeTrailers, bypassAuditMessage);
 
     const mergeParams = {
-      ...(protectedTarget ? { sha: headSha } : {}),
+      ...(protectedTarget || expectedHeadSha !== undefined ? { sha: headSha } : {}),
       ...coordinates,
       merge_method: "merge" as const,
       commit_title: pr.title || `Merge pull request #${prNumber} from ${pr.head.ref}`,
@@ -934,7 +959,7 @@ export async function mergePullRequest(
       await readSameTarget(client);
       await verifyMergeReview(
         client,
-        mergeParams,
+        { ...coordinates, ...(protectedTarget ? { sha: headSha } : {}) },
         reviewPrecondition?.exception,
         bypassAuditMessage
       );
@@ -945,7 +970,7 @@ export async function mergePullRequest(
       mergeResponse = await octokit.rest.pulls.merge(mergeParams);
     } catch (mergeError) {
       const mergeInfo = classifyOctokitError(mergeError);
-      if (protectedTarget && mergeInfo.status === 409) {
+      if (mergeParams.sha !== undefined && mergeInfo.status === 409) {
         throw new MinskyError(`PR #${prNumber} head changed. Verify the new head before retrying.`);
       }
       // Only attempt user-token fallback on 403 permission errors, not on 405/422 merge conflicts
@@ -1089,8 +1114,8 @@ export async function getPullRequestDetails(
   // `./index.ts`, and the two drift independently — mt#4182 added `mergeable`
   // to the interface and this literal still rejected it, which is how the
   // duplication surfaced. Keep them in step until one references the other;
-  // `domain-oriented-modules` §"avoid duplication of interfaces/types across
-  // files" is the standing rule this violates.
+  // `domain-oriented-modules` ("do not define the same type elsewhere") is the
+  // standing rule this violates.
   let prNumber: number | undefined;
   if (options.prIdentifier !== undefined) {
     prNumber =
@@ -1146,6 +1171,25 @@ export async function getPullRequestDetails(
 }
 
 /**
+ * The unified diff of one PR. Needs only an authenticated Octokit, so read paths
+ * with no repository backend or session provider can call it (mt#5678).
+ */
+export async function fetchPullRequestDiffText(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  prNumber: number
+): Promise<string> {
+  const response = await octokit.request("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
+    owner,
+    repo,
+    pull_number: prNumber,
+    headers: { accept: "application/vnd.github.v3.diff" },
+  });
+  return String((response as { data?: unknown }).data || "");
+}
+
+/**
  * Get PR diff and optional stats.
  */
 export async function getPullRequestDiff(
@@ -1194,13 +1238,7 @@ export async function getPullRequestDiff(
     },
   });
 
-  const diffResponse = await octokit.request("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
-    owner: gh.owner,
-    repo: gh.repo,
-    pull_number: prNumber,
-    headers: { accept: "application/vnd.github.v3.diff" },
-  });
-  const diff = String((diffResponse as { data?: unknown }).data || "");
+  const diff = await fetchPullRequestDiffText(octokit, gh.owner, gh.repo, prNumber);
 
   const filesResponse = await octokit.rest.pulls.listFiles({
     owner: gh.owner,

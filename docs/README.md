@@ -30,6 +30,7 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 - [**Multi-Backend User Guide**](./multi-backend-user-guide.md) — Complete guide to the multi-backend task system
 - [**Multi-Backend Quick Reference**](./multi-backend-quick-reference.md) — Command reference and cheat sheet
 - [**Tasks Dependencies**](./tasks-dependencies.md) — Task dependency model and CLI
+- [**Main Goals That Stand Still**](./standing-goals.md) — The mark that makes a task a chat's main goal, and the check whether it moves (`tasks main-goal`)
 - [**Standing Pointings**](./standing-pointings.md) — Saved-query pointings and the capped, unordered candidate set (`tasks pointings`)
 - [**Computed Autonomy Class**](./autonomy-class.md) — principal-gated / pull-only / contained, computed never stored; the consumer-side default-deny in `tasks_available`
 
@@ -43,6 +44,7 @@ For the brand foundation (locked myth, cultural code, vocabulary), see the [`min
 ### Git Workflows
 
 - [**PR Workflow**](./pr-workflow.md) — Pull request preparation and approval workflows
+- [**The check before a merge**](./merge-check.md) — why a merge was refused, what to do, and how to switch the check off
 
 ### Configuration
 

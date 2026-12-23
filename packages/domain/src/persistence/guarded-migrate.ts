@@ -454,7 +454,7 @@ export async function applyMigrationsGuarded(
                   unread.length > 0 ? `${unread.join("\n")}\n\n` : ""
                 }${formatHowToApprove(needing, tree.applyCommand).join("\n")}\n\n` +
                 `A service that applies its migrations when it starts does not start its new ` +
-                `version until then. The previous version keeps running.\n\n` +
+                `version until then.\n\n` +
                 `Only if this is a disposable test database: start its server with ` +
                 `\`-c cluster_name=minsky-throwaway\`. It then needs no yes.`
             );

@@ -27,7 +27,7 @@ import {
   type PodSpec,
   type ServiceName,
 } from "./service";
-import { trialPod, trialPolicies } from "./trial";
+import { HEALTH, trialPod, trialPolicies } from "./trial";
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -39,10 +39,6 @@ export const START_MS = 3 * MINUTE;
  * claude program with its 350 MB, which gives up after five and a half minutes.
  */
 const PREPARE_MS = 20 * MINUTE;
-const HEALTH = {
-  reviewer: { port: 3000, name: "minsky-reviewer" },
-  ops: { port: 48767, name: "minsky-ops" },
-};
 
 export interface Result {
   code: number;
@@ -156,7 +152,7 @@ export class Deploy {
     const pod = trialPod(this.target.service, manifest);
     const { name } = pod.metadata;
     const removePod = this.kubectl("delete", "pod", name, "--ignore-not-found", "--wait=true");
-    const policies = JSON.stringify(trialPolicies());
+    const policies = JSON.stringify(trialPolicies(this.target.service));
     await this.run(removePod);
     await this.run(this.kubectl("apply", "-f", "-"), policies);
     try {
@@ -253,6 +249,8 @@ export class Deploy {
     const { world, target } = this;
     const { service, image } = target;
     const manifest = renderService(service, image);
+    // Left out of the printed manifest. `replace` would fill in the same.
+    manifest.spec.replicas = 1;
     const live = await this.read<Deployment>("deployment", service);
     if (!live) throw new Error(`There is no Deployment ${service} in this cluster`);
     if (live.spec.replicas === 0)

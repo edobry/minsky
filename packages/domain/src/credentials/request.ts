@@ -116,11 +116,11 @@ export function buildCredentialRequestAsk(
   };
 
   const question = [
-    `**Enter the ${provider.displayName} credential below — the value goes straight to the credential store and never through this conversation.**`,
+    `**I need the ${provider.displayName} credential. Please enter it below; it goes straight to the credential store and never through this conversation.**`,
     "",
     reason.trim(),
     "",
-    `Get it here: ${provider.acquireUrl}`,
+    `You can get it here: ${provider.acquireUrl}`,
     "",
     provider.scopeGuidance.trim(),
     "",
@@ -129,7 +129,7 @@ export function buildCredentialRequestAsk(
 
   return {
     kind: CREDENTIAL_REQUEST_ASK_KIND,
-    title: `Add the ${provider.displayName} credential`,
+    title: `I need the ${provider.displayName} credential`,
     question,
     ...(parentTaskId ? { parentTaskId } : {}),
     metadata: { [CREDENTIAL_REQUEST_METADATA_KEY]: payload },
