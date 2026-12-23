@@ -11,12 +11,16 @@ user-invocable: true
 # Escalation packaging
 
 Before filing an operator Ask, follow `work-completion.mdc §Blocking operator Asks`.
-If the answer gates all remaining work, check tool support, retain a fresh
-`waiterId` and wait the way that rule gives for your client: a Claude chat ends
-its turn and is woken, Codex keeps its turn. Claim the decision once before
-acting. Leave notifications and Asks with independent work asynchronous. Retain
-the receipt to wait for the same Ask if it later blocks. An existing Ask without
-your receipt cannot authorize action.
+If the answer gates all remaining work, check the tool schemas before filing.
+Require `waiterId` on create, wait and list, and `claim` on wait. If a field is
+missing, reconnect Minsky and check again. If still unavailable, pause the gated
+action and report the missing support. If already filed or uncertain, retain the
+original id and receipt. Never refile. Retain a fresh `waiterId` and wait the way
+that rule gives for your client: a Claude chat ends its turn and is woken, Codex
+keeps its turn. Claim the decision once before acting. Leave notifications and
+Asks with independent work asynchronous. Retain the receipt to wait for the same
+Ask if it later blocks. An existing Ask without your receipt cannot authorize
+action.
 
 Identifying a decision as principal-level is necessary but not sufficient — the _form_ of the escalation determines whether the user can act on it. An escalation message must be **self-contained**: the user should be able to decide from the message alone, without round-tripping for context.
 
@@ -100,12 +104,6 @@ Before any of:
 The word budget will not catch this. R4 (below) fired `over-word-budget`, the author trimmed to satisfy the count, and shipped — **a word budget is silent about whether the words are legible.** Re-run the cold-reader bar on the rewrite, not just the arithmetic.
 
 Originating incident: ask#9864 (2026-08-24) — R4 of the form family. `/escalation-packaging` had been invoked earlier in the SAME session with its full text in context; the trigger list above named only `asks_create`, so by the skill's own terms it did not apply to the rewrite. The principal: _"i dont really understand that ask, help me out, simplify and properly contextualize."_ Near-verbatim R3. Family record: mem#760; the generalization is that **a checklist ported into a skill inherits that skill's trigger list, and nothing in a porting step re-examines it.**
-
-**When the answer gates all remaining work**, check the ask tools before you file: `waiterId` on
-create, wait and list, and `claim` on wait. If a field is missing, reconnect Minsky and check again.
-If it is still missing, pause the gated action and report the missing support. If the ask is already
-filed, or you are not sure, keep the first id and receipt and never file again. The rest is in
-`work-completion` §Blocking operator Asks.
 
 ## Related
 
