@@ -15,6 +15,7 @@ import {
   minuteAt,
   overAtTheEnd,
   overMidTurn,
+  poppedAll,
   queued,
   toolResult,
   typedWhileBusy,
@@ -523,6 +524,78 @@ describe("a record without a text belongs to one line, whoever wrote that line",
       numberedBefore: [LIST],
       numberedShown: [false],
     });
+  });
+});
+
+describe("the records of the queue (mt#6244)", () => {
+  const YES = "yes, paint it";
+  const at = (lines: unknown[]) => readTypedMessages(lines).at(-1);
+
+  test("a cleared queue lends no time to the message he sends after it", () => {
+    const lines = [
+      OPENING,
+      enqueued(YES, 2),
+      poppedAll(3),
+      enqueued(YES, 5),
+      ...overAtTheEnd(YES, 7, "sdk"),
+    ];
+    expect(at(lines)).toMatchObject({ at: minuteAt(5), typingTimeKnown: true });
+  });
+
+  test("two messages leave the queue before their lines: each takes its own record", () => {
+    const lines = [
+      OPENING,
+      enqueued(undefined, 2),
+      enqueued(undefined, 2),
+      dequeued(3),
+      dequeued(3),
+      inBlocks("thanks", 3),
+      appResumes(3),
+      chatSaid("Done.", 4),
+      enqueued(undefined, 7),
+      dequeued(7),
+      inBlocks(YES, 7),
+    ];
+    expect(at(lines)).toMatchObject({ at: minuteAt(7), typingTimeKnown: true, overtaken: false });
+  });
+
+  test("a line handed over in the middle of a turn is not one of those that left at its end", () => {
+    const note = typedWhileBusy("", 3, "task-notification");
+    const attachment = note["attachment"] as Record<string, unknown>;
+    const inList = { ...attachment, prompt: [{ type: "text", text: "a notice" }] };
+    const lines = [
+      OPENING,
+      enqueued(undefined, 2),
+      chatSaid("Paint the door?", 3),
+      dequeued(4),
+      enqueued(undefined, 3),
+      { ...note, attachment: inList },
+      inBlocks(YES, 4),
+    ];
+    expect(at(lines)).toMatchObject({ at: minuteAt(2), typingTimeKnown: true, overtaken: true });
+  });
+
+  test("a message that left the queue and got no line is forgotten once the chat writes", () => {
+    const lines = [
+      OPENING,
+      dequeued(2),
+      dequeued(2),
+      fromApp("go on", 2),
+      chatSaid("Done.", 3),
+      fromApp(YES, 7),
+    ];
+    expect(at(lines)).toMatchObject({ at: minuteAt(7), typingTimeKnown: true });
+  });
+
+  test("a plain text with a record of its own takes none that holds no text", () => {
+    const lines = [
+      OPENING,
+      enqueued(undefined, 2),
+      chatSaid("Working.", 3),
+      enqueued(YES, 7),
+      ...overAtTheEnd(YES, 7, "sdk"),
+    ];
+    expect(at(lines)).toMatchObject({ at: minuteAt(7), typingTimeKnown: true, overtaken: false });
   });
 });
 

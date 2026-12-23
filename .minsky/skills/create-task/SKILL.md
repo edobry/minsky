@@ -43,9 +43,10 @@ Then record the outcome in the spec's `## Context`, in one of two forms. Start t
 `Duplicate check:` in both; without it `tasks_create` is refused.
 
 - **Candidates found** — name each (`mt#NNNN`, title, status) plus a one-line reconciliation:
-  **subsume** (this is the same work — stop and add to that task instead of creating a new one),
-  **supersede** (that task is stale; say why this replaces it), or **confirm-orthogonal** (state
-  explicitly why the scopes do not actually overlap).
+  **subsume** (same outcome and one task is a subset of the other: fold the narrower into the
+  broader; when this one is the narrower, stop and add to that task instead of creating a new one),
+  **coordinate** (same outcome but independent work), **supersede** (that task is stale; say why this
+  replaces it), or **confirm-orthogonal** (state explicitly why the scopes do not actually overlap).
 - **None found** — the literal line `Duplicate check: no candidates found.`
 
 Checkable from the spec text alone: one of those two shapes is present, or the step did not run.

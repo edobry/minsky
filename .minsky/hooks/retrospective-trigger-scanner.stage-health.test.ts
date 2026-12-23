@@ -58,13 +58,23 @@ describe("Rung-3 record carries the provider's error detail (SC2)", () => {
     },
   };
 
+  const stageSwitches = [
+    "MINSKY_DISABLE_RUNG2_NOMINATION",
+    "MINSKY_RUNG2_NOMINATION_ENFORCE",
+    "MINSKY_DISABLE_RUNG3_CONFIRM",
+  ];
+  let priorSwitches: Array<[string, string | undefined]> = [];
   beforeEach(() => {
-    delete process.env.MINSKY_DISABLE_RUNG2_NOMINATION;
-    delete process.env.MINSKY_RUNG2_NOMINATION_ENFORCE;
-    delete process.env.MINSKY_DISABLE_RUNG3_CONFIRM;
+    priorSwitches = stageSwitches.map((name) => [name, process.env[name]]);
+    for (const name of stageSwitches) delete process.env[name];
   });
+  // Put back what was there: a value set here would stay for every later test
+  // file in the same process.
   afterEach(() => {
-    process.env.MINSKY_DISABLE_RUNG2_NOMINATION = "1";
+    for (const [name, value] of priorSwitches) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   });
 
   test("a forced provider failure writes rung3.degradedDetail, scrubbed", async () => {

@@ -109,7 +109,10 @@ export function hasSettingsShape(settings: unknown): boolean {
 }
 
 /** True when the hook's script is registered as a command on the event it needs. */
-function isRegistered(check: EnforcementMechanism, claudeSettings: readonly unknown[]): boolean {
+export function isRegistered(
+  check: EnforcementMechanism,
+  claudeSettings: readonly unknown[]
+): boolean {
   const script = check.configPath?.split("/").pop();
   if (!script) return false;
   const files = claudeSettings.map(objectOf);

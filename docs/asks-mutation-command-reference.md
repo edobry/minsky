@@ -107,6 +107,10 @@ operator typed is recorded with `chat`, `quote` and `option`. The server takes t
 the client's field list does not show them: a client can keep the list it read when it connected.
 Reconnecting the client to Minsky (`/mcp` in Claude Code) loads the current one.
 
+This refusal works only when Minsky stored which chat filed the ask. An ask without that, as one
+filed in a terminal, is not protected: a plain answer from the filing chat closes it under the
+agent's id.
+
 **With `chat` and `quote`: an answer the operator typed in a chat.** The agent passes `chat` (the id
 of the Claude chat), `quote` (some of his exact words, in whole words) and, when the ask has
 options, `option`. Minsky opens that chat's file itself and looks for the words among the messages a
@@ -153,9 +157,9 @@ typed, so Minsky goes by the time of typing, for a single message and for a numb
 - A text written at or after that moment is neither what he answered nor a text in between. A text
   the chat was writing at that moment may have stood there in part: it holds no questions, and it
   counts as a text in between.
-- If the chat wrote on before the message was handed over, a single message counts only when the ask
-  was named (a link, `ask#N` or its whole title) in what was shown to him for certain before he
-  typed. The chat could otherwise take it for the answer to a question he had not seen.
+- If the chat went on before the message was handed over (a tool call counts too), a single message
+  counts only when the ask was named (a link, `ask#N` or its whole title) in what was shown to him
+  for certain before he typed. The chat could otherwise take it for the answer to a question he had not seen.
 
 **A reply with numbered parts.** When the message that holds the quoted words has numbered parts
 ("1. Yes. 2. No. 3. The second one."), it is split at its numbers, and each ask is recorded with a

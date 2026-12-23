@@ -347,6 +347,7 @@ export function readTypedMessages(lines: readonly unknown[]): TypedMessage[] {
       // A time of typing after the chat had already gone on cannot be right.
       if (handedOver && at < handedOver.to) handedOver.message.typingTimeKnown = false;
       handedOver = undefined;
+      queue.chatWrote();
       if (timed) latest = Math.max(latest, at);
       chatWrote = Math.max(chatWrote, written.to);
       continue;
