@@ -463,6 +463,7 @@ describe("OpenAIEmbeddingService request timeout (mt#3444)", () => {
 
   function startStalledServer() {
     stalled = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch() {
         // Accept, then never respond.
@@ -648,6 +649,7 @@ describe("OpenAIEmbeddingService request timeout (mt#3444)", () => {
 
   it("AT4: a normal (fast) request is unaffected by the bound", async () => {
     const ok = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch() {
         return Response.json({ data: [{ embedding: [0.1, 0.2, 0.3] }] });
