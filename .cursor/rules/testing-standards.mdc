@@ -10,7 +10,7 @@ tags:
 ---
 # Testing Standards
 
-Declarative "what good tests look like." For boundaries (what to test / what NOT to test), see [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc). For centralized mocking utilities and the `src/utils/test-utils/` module, see [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) and [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc).
+Read this rule whole before you write or change a test: it says what good tests look like. For boundaries (what to test / what NOT to test), see [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc). For centralized mocking utilities and the `src/utils/test-utils/` module, see [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) and [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc).
 
 ## Random Test Order
 

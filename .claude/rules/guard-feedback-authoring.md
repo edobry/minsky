@@ -5,6 +5,8 @@ paths: ['.minsky/hooks/**']
 
 # Guard Feedback Authoring
 
+Read this rule whole before you write or change the text a guard injects or denies with.
+
 Guard feedback has **two channels with different readers**. Writing one in the other's register
 is the recurring defect.
 
