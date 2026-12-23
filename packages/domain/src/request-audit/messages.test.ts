@@ -144,7 +144,96 @@ describe("messages he typed", () => {
   });
 });
 
+describe("words of others inside a message of his", () => {
+  /** Text, his own part of it and how it came in, for the one message in these lines. */
+  function only(...lines: unknown[]) {
+    const { messages } = readChats([{ id: CHAT, lines }]);
+    expect(messages).toHaveLength(1);
+    const { text, own, how } = messages[0] ?? {};
+    return { text, own, how };
+  }
+  const paste = (text: string) => `<pasted_content id="1a2">\n${text}\n</pasted_content id="1a2">`;
+
+  test("a message he only typed carries no mark", () => {
+    expect(only(typed(PAINT))).toEqual({ text: PAINT, own: undefined, how: undefined });
+  });
+
+  test("a dictation the app inserted as a paste is kept whole and marked", () => {
+    expect(only(typed(paste("Okay, here is the plan.\nPaint first.")))).toEqual({
+      text: "Okay, here is the plan.\nPaint first.",
+      own: undefined,
+      how: "pasted",
+    });
+  });
+
+  test("a paste inside a typed message shows where it begins and ends", () => {
+    expect(only(typed(`What is this? ${paste("error 42")}`))).toEqual({
+      text: "What is this? [pasted]\nerror 42\n[end of paste]",
+      own: undefined,
+      how: "pasted",
+    });
+  });
+
+  test("a passage he replied to is not his", () => {
+    const reply = "<!-- reply 1 -->\n> Shall I sell the house?\n> It is empty.\n\nNo, paint it.\n";
+
+    expect(only(typed(reply))).toEqual({
+      text: "> Shall I sell the house?\n> It is empty.\n\nNo, paint it.",
+      own: "No, paint it.",
+      how: undefined,
+    });
+  });
+
+  test("the question on a card is not his, his answer and his note are", () => {
+    const answer = line({
+      type: "user",
+      message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "answered" }] },
+      toolUseResult: {
+        answers: { "Sell the house?": "No" },
+        annotations: { "Sell the house?": { notes: "paint it" } },
+      },
+    });
+
+    expect(only(answer)).toMatchObject({ own: "No\npaint it", how: "answer" });
+  });
+
+  test("an answer to a question the agent had sent him reads like one on a card", () => {
+    const pairs = [{ questionItemId: "q1", question: "Sell the house?", answer: "No, paint it." }];
+    const tag = "send_user_message_question_reply";
+
+    expect(only(typed(`<${tag}>\n${JSON.stringify(pairs)}\n</${tag}>`))).toEqual({
+      text: "Question: Sell the house?\nHis answer: No, paint it.",
+      own: "No, paint it.",
+      how: "answer",
+    });
+  });
+
+  test("text for /compact is left out, however it was sent: an agent drafted it", () => {
+    const command =
+      "<command-name>/compact</command-name>\n<command-args>Keep the colour.</command-args>";
+    const lines = [typed(paste("/compact Keep the colour.")), typed(command), typed("/compact")];
+
+    expect(read(lines)).toEqual([]);
+    expect(leftOut(lines)).toEqual({ compact_command: 3 });
+  });
+
+  test("a message that only mentions /compact stays", () => {
+    expect(read([typed("Write me a /compact command.")])).toEqual([
+      "him: Write me a /compact command.",
+    ]);
+  });
+});
+
 describe("text that is not his", () => {
+  test("a notice about other sessions is the app's, although nothing marks it", () => {
+    const notice = queued({
+      commandMode: "prompt",
+      prompt: "<side-sessions-event>None of the sessions is working.</side-sessions-event>",
+    });
+
+    expect(leftOut([notice])).toEqual({ app_text: 1 });
+  });
+
   test("is left out and counted by who wrote it", () => {
     const counts = leftOut([
       typed("A peer wrote this.", { origin: { kind: "peer" }, isMeta: true }),
