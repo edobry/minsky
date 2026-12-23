@@ -17,6 +17,7 @@ import {
 import { ValidationError } from "../errors/index";
 import type { SessionRecord } from "./types";
 import { SESSION_TEST_PATTERNS } from "../../../../src/utils/test-utils/test-constants";
+import { mergeTurnForTest } from "./merge-turn/testing";
 
 // Mock dependencies
 const mockSessionProvider = {
@@ -193,10 +194,18 @@ describe("Session Merge Security Validation", () => {
 
       // The merge operation should be REJECTED
       await expect(
-        mergeSessionPr(params, { sessionDB: mockSessionProvider, taskService: mockTaskService })
+        mergeSessionPr(params, {
+          sessionDB: mockSessionProvider,
+          taskService: mockTaskService,
+          mergeTurn: mergeTurnForTest(),
+        })
       ).rejects.toThrow(ValidationError);
       await expect(
-        mergeSessionPr(params, { sessionDB: mockSessionProvider, taskService: mockTaskService })
+        mergeSessionPr(params, {
+          sessionDB: mockSessionProvider,
+          taskService: mockTaskService,
+          mergeTurn: mergeTurnForTest(),
+        })
       ).rejects.toThrow(/PR must be approved/);
 
       // Repository backend should NEVER be called for unapproved sessions
@@ -225,10 +234,18 @@ describe("Session Merge Security Validation", () => {
 
       // The merge operation should be REJECTED
       await expect(
-        mergeSessionPr(params, { sessionDB: mockSessionProvider, taskService: mockTaskService })
+        mergeSessionPr(params, {
+          sessionDB: mockSessionProvider,
+          taskService: mockTaskService,
+          mergeTurn: mergeTurnForTest(),
+        })
       ).rejects.toThrow(ValidationError);
       await expect(
-        mergeSessionPr(params, { sessionDB: mockSessionProvider, taskService: mockTaskService })
+        mergeSessionPr(params, {
+          sessionDB: mockSessionProvider,
+          taskService: mockTaskService,
+          mergeTurn: mergeTurnForTest(),
+        })
       ).rejects.toThrow(/has no PR branch/);
 
       // Repository backend should NEVER be called for sessions without PR
@@ -270,6 +287,7 @@ describe("Session Merge Security Validation", () => {
         sessionDB: mockSessionProvider,
         persistenceProvider: { capabilities: { sql: false, vector: false } } as any,
         createRepositoryBackend: (_config: any) => Promise.resolve(mockRepositoryBackend as any),
+        mergeTurn: mergeTurnForTest(),
         taskService: {
           setTaskStatus: async () => ({ recordsAffected: 1 }),
           getTaskStatus: async () => "IN-REVIEW",
@@ -386,6 +404,7 @@ describe("Session Merge Security Validation", () => {
           review: { getApprovalStatus: mock(getApprovalStatusImpl) },
           getType: () => "github",
         } as any),
+      mergeTurn: mergeTurnForTest(),
       taskService: {
         setTaskStatus: async () => ({ recordsAffected: 1 }),
         getTaskStatus: async () => "IN-REVIEW",
@@ -582,6 +601,7 @@ describe("Session Merge Security Validation", () => {
             review: { getApprovalStatus: mock(() => Promise.resolve(approvalStatus)) },
             getType: () => "github",
           } as any),
+        mergeTurn: mergeTurnForTest(),
         taskService: {
           setTaskStatus: async () => ({ recordsAffected: 1 }),
           getTaskStatus: async () => "IN-REVIEW",

@@ -20,6 +20,8 @@ import {
 import { sessionCommitCommandParams } from "../session-parameters";
 import { type AIReviewResult } from "@minsky/domain/ai/review-service";
 import type { SessionMergeDependencies } from "@minsky/domain/session/session-merge-operations";
+import { createMergeTurn } from "@minsky/domain/session/merge-turn/merge-turn";
+import { MergeRefusedError } from "@minsky/domain/session/merge-turn/patience";
 import type {
   PersistenceProvider,
   SqlCapablePersistenceProvider,
@@ -716,13 +718,15 @@ export function buildSessionMergeDeps(
   container: MergeDepContainer | undefined,
   askRepository?: AskRepository
 ): SessionMergeDependencies {
+  const persistenceProvider = container?.has("persistence")
+    ? (container.get("persistence") as PersistenceProvider)
+    : undefined;
   return {
     sessionDB: deps.sessionProvider,
     taskService: deps.taskService,
     gitService: deps.gitService,
-    persistenceProvider: container?.has("persistence")
-      ? (container.get("persistence") as PersistenceProvider)
-      : undefined,
+    persistenceProvider,
+    mergeTurn: createMergeTurn(persistenceProvider),
     askRepository,
   };
 }
@@ -791,11 +795,17 @@ export function createSessionPrMergeCommand(getDeps: LazySessionDeps): CommandDe
               forceBypass: params.forceBypass as boolean | undefined,
               bypassReason: params.bypassReason as string | undefined,
             },
-            buildSessionMergeDeps(deps, context.container, askRepository)
+            {
+              ...buildSessionMergeDeps(deps, context.container, askRepository),
+              signal: context.callSignal,
+              onProgress: context.onProgress,
+            }
           );
 
           return { success: true, result, printed: true };
         } catch (err) {
+          // Says itself what happened, and may quote test names that read like a conflict.
+          if (err instanceof MergeRefusedError) throw err;
           const errorClass = classifyMergeError(err);
           if (errorClass.kind === "other") {
             throw err;

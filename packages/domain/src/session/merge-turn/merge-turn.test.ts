@@ -1,0 +1,394 @@
+/**
+ * One merge at a time, each with a check of what it makes. Time is a manual clock, the database a
+ * fake with PostgreSQL's advisory locks, and GitHub a base branch that is a string.
+ */
+import { beforeEach, describe, expect, test } from "bun:test";
+import type { CombinationCheckRequest, Verdict } from "./combination-check";
+import { LocalQueue } from "./local-queue";
+import { HOLD_LIMIT_MS, MergeTurn, WAIT_LIMIT_MS, type MergeTurnRequest } from "./merge-turn";
+import { MergeRefusedError } from "./patience";
+import type { MergeTurnRecord } from "./record";
+import { FakeLockServer, ManualClock, settle } from "./test-support";
+
+const MINUTE = 60_000;
+/** A commit that somebody merged without taking a turn. */
+const FROM_ELSEWHERE = "main-from-elsewhere";
+const PASSED: Verdict = { outcome: "passed", notes: [] };
+const FAILS = "combination-fails";
+const FAILED: Verdict = {
+  outcome: "failed",
+  failures: [
+    {
+      check: "tests",
+      what: "src/a.test.ts",
+      details: ["adds up"],
+      baseCommits: ["abc1234 feat: Subtract instead"],
+    },
+  ],
+  notes: [],
+};
+
+let clock: ManualClock;
+let server: FakeLockServer;
+let records: MergeTurnRecord[];
+/** What happened, in order. */
+let events: string[];
+/** The newest commit of the base branch. */
+let main: string;
+let checks: CombinationCheckRequest[];
+let check: (request: CombinationCheckRequest) => Promise<Verdict>;
+let restartIsDue: boolean;
+
+beforeEach(() => {
+  clock = new ManualClock();
+  server = new FakeLockServer(clock);
+  records = [];
+  events = [];
+  main = "main-0";
+  checks = [];
+  check = async () => PASSED;
+  restartIsDue = false;
+});
+
+/** A process of its own: an MCP server, or the command line. */
+function startProcess(database: FakeLockServer | undefined = server): MergeTurn {
+  return new MergeTurn({
+    clock,
+    queue: new LocalQueue(clock),
+    database: async () => database,
+    check: (request) => {
+      checks.push(request);
+      return check(request);
+    },
+    write: (record) => records.push(record),
+    restartIsDue: () => restartIsDue,
+    now: () => new Date(0),
+  });
+}
+
+function pullRequest(
+  number: number,
+  changes: Partial<MergeTurnRequest<string>> = {}
+): MergeTurnRequest<string> {
+  return {
+    repository: "edobry/minsky",
+    pullRequest: number,
+    readTarget: async () => ({ baseRef: "main", baseSha: main, headSha: `head-${number}` }),
+    source: { url: "https://example.com/minsky.git" },
+    merge: async (headSha) => {
+      events.push(`merge ${number} at ${headSha} into ${main}`);
+      main = `main-with-${number}`;
+      return main;
+    },
+    ...changes,
+  };
+}
+
+/** A check that takes two minutes and says when it starts and ends. */
+function slowCheck(name = (request: CombinationCheckRequest) => request.target.headSha) {
+  return async (request: CombinationCheckRequest): Promise<Verdict> => {
+    events.push(`check ${name(request)} with ${request.target.baseSha}`);
+    await new Promise<void>((resolve) => clock.after(2 * MINUTE, resolve));
+    return PASSED;
+  };
+}
+
+async function refusalOf(merge: Promise<unknown>): Promise<MergeRefusedError> {
+  const error = await merge.then(
+    () => undefined,
+    (reason: unknown) => reason
+  );
+  if (error instanceof MergeRefusedError) return error;
+  throw new Error(`not refused, but: ${error}`);
+}
+
+describe("two merges at once", () => {
+  const inOrder = [
+    "check head-1 with main-0",
+    "merge 1 at head-1 into main-0",
+    "check head-2 with main-with-1",
+    "merge 2 at head-2 into main-with-1",
+  ];
+
+  test("in two processes: the second waits, is checked with the first, and lands too", async () => {
+    check = slowCheck();
+    const first = startProcess().run(pullRequest(1));
+    await settle();
+    const second = startProcess().run(pullRequest(2));
+    await clock.advance(5 * MINUTE);
+
+    expect(await first).toMatchObject({ result: "main-with-1", report: { waitedMs: 0 } });
+    expect(await second).toMatchObject({ result: "main-with-2", report: { check: "passed" } });
+    expect(events).toEqual(inOrder);
+    expect(records.map(({ outcome, waitedMs }) => [outcome, waitedMs])).toEqual([
+      ["merged", 0],
+      ["merged", 2 * MINUTE],
+    ]);
+  });
+
+  test("in one process without a database, too", async () => {
+    check = slowCheck();
+    const process = new MergeTurn({
+      clock,
+      queue: new LocalQueue(clock),
+      database: async () => undefined,
+      check: (request) => check(request),
+      write: () => {},
+      restartIsDue: () => false,
+      now: () => new Date(0),
+    });
+    const both = [process.run(pullRequest(1)), process.run(pullRequest(2))];
+    await clock.advance(5 * MINUTE);
+    await Promise.all(both);
+    expect(events).toEqual(inOrder);
+  });
+
+  test("into different branches: nobody waits", async () => {
+    check = slowCheck();
+    const other = async () => ({ baseRef: "release", baseSha: "release-0", headSha: "head-2" });
+    const both = [
+      startProcess().run(pullRequest(1)),
+      startProcess().run(pullRequest(2, { readTarget: other })),
+    ];
+    await settle();
+    expect(events).toHaveLength(2);
+    await clock.advance(3 * MINUTE);
+    await Promise.all(both);
+  });
+
+  test("three in one process land in the order they came", async () => {
+    const process = startProcess();
+    await Promise.all([3, 1, 2].map((number) => process.run(pullRequest(number))));
+    expect(events.map((event) => event.split(" ")[1])).toEqual(["3", "1", "2"]);
+  });
+
+  test("one that is refused does not stop the one behind it", async () => {
+    check = async ({ target }) => (target.headSha === "head-1" ? FAILED : PASSED);
+    const refused = refusalOf(startProcess().run(pullRequest(1)));
+    const second = startProcess().run(pullRequest(2));
+    expect((await refused).kind).toBe(FAILS);
+    expect((await second).result).toBe("main-with-2");
+    expect(records.map(({ outcome }) => outcome).sort()).toEqual([FAILS, "merged"]);
+  });
+});
+
+describe("the holder of the lock", () => {
+  test("dies: the next one gets the turn, and the dead one merges nothing", async () => {
+    check = slowCheck();
+    const dying = refusalOf(startProcess().run(pullRequest(1)));
+    await settle();
+    const next = startProcess().run(pullRequest(2));
+    await clock.advance(MINUTE);
+    server.killHolder();
+    await clock.advance(5 * MINUTE);
+
+    expect((await next).result).toBe("main-with-2");
+    expect(await dying).toMatchObject({ kind: "no-lock" });
+    expect(events.filter((event) => event.startsWith("merge"))).toEqual([
+      "merge 2 at head-2 into main-0",
+    ]);
+  });
+
+  test("loses the lock without hearing of it: asks before it merges, and does not", async () => {
+    check = async () => {
+      server.forgetHolder();
+      return PASSED;
+    };
+    const refusal = await refusalOf(startProcess().run(pullRequest(1)));
+    expect(refusal).toMatchObject({ kind: "no-lock" });
+    expect(refusal.message).toContain("Nothing was merged");
+    expect(events).toEqual([]);
+  });
+
+  test("sends signs of life while the check runs, and stops with it", async () => {
+    check = slowCheck();
+    const merge = startProcess().run(pullRequest(1));
+    await clock.advance(3 * MINUTE);
+    await merge;
+    expect(server.signs).toBeGreaterThanOrEqual(11);
+    expect(server.signs).toBeLessThanOrEqual(12);
+    expect(clock.pending).toBe(0);
+  });
+
+  test("a connection that breaks after the merge does not turn it into a failure", async () => {
+    const merge = pullRequest(1);
+    const { result } = await startProcess().run({
+      ...merge,
+      merge: async (headSha) => {
+        const merged = await merge.merge(headSha);
+        server.killHolder();
+        return merged;
+      },
+    });
+    expect(result).toBe("main-with-1");
+  });
+});
+
+describe("whoever waits", () => {
+  /** Has the turn for as long as anybody waits at most, and longer. */
+  async function occupy(process: MergeTurn): Promise<void> {
+    check = () =>
+      new Promise((resolve) => clock.after(WAIT_LIMIT_MS + MINUTE, () => resolve(PASSED)));
+    // The end of this one is not what these tests are about.
+    void process.run(pullRequest(1)).catch(() => {});
+    await settle();
+  }
+
+  test("gives up after ten minutes and names the pull request in front", async () => {
+    await occupy(startProcess());
+    const inOther = refusalOf(startProcess().run(pullRequest(2)));
+    await clock.advance(WAIT_LIMIT_MS + 1);
+    const refusal = await inOther;
+    expect(refusal.kind).toBe("waited");
+    expect(refusal.message).toContain("within 10 minutes. In front of it: PR #1.");
+    expect(records).toMatchObject([{ pullRequest: 2, outcome: "waited", waitedMs: WAIT_LIMIT_MS }]);
+  });
+
+  test("the same within one process", async () => {
+    const process = startProcess();
+    await occupy(process);
+    const waiting = refusalOf(process.run(pullRequest(2)));
+    await clock.advance(WAIT_LIMIT_MS + 1);
+    expect((await waiting).message).toContain("In front of it: PR #1.");
+  });
+
+  test("leaves the line when the caller cancels", async () => {
+    const process = startProcess();
+    await occupy(process);
+    const caller = new AbortController();
+    const cancelled = refusalOf(process.run(pullRequest(2, { signal: caller.signal })));
+    const third = process.run(pullRequest(3));
+    await settle();
+    caller.abort();
+    expect((await cancelled).message).toContain("cancelled");
+    check = async () => PASSED;
+    server.killHolder();
+    await clock.advance(MINUTE);
+    void third.catch(() => {});
+    expect(events.filter((event) => event.includes(" 2 "))).toEqual([]);
+  });
+
+  test("does not join the line of a server that is about to restart", async () => {
+    const process = startProcess();
+    await occupy(process);
+    restartIsDue = true;
+    const refusal = await refusalOf(process.run(pullRequest(2)));
+    expect(refusal.message).toContain("restarts for new code");
+    expect(refusal.message).toContain("PR #1");
+  });
+
+  test("merges on such a server when nobody is in front", async () => {
+    restartIsDue = true;
+    expect((await startProcess().run(pullRequest(1))).result).toBe("main-with-1");
+  });
+});
+
+test("a database that cannot be reached refuses the merge", async () => {
+  server.unreachable = new Error("connect ECONNREFUSED");
+  const refusal = await refusalOf(startProcess().run(pullRequest(1)));
+  expect(refusal).toMatchObject({ kind: "no-lock" });
+  expect(refusal.message).toContain("ECONNREFUSED");
+  expect(events).toEqual([]);
+});
+
+describe("the check", () => {
+  test("a combination that fails is refused by name, with the commits that take part", async () => {
+    check = async () => FAILED;
+    const { message } = await refusalOf(startProcess().run(pullRequest(1)));
+    expect(message).toContain("PR #1 would break main");
+    expect(message).toContain("tests: src/a.test.ts");
+    expect(message).toContain("adds up");
+    expect(message).toContain("abc1234 feat: Subtract instead");
+    expect(events).toEqual([]);
+    expect(records[0]).toMatchObject({
+      outcome: FAILS,
+      check: { outcome: "failed", failures: [{ check: "tests", what: "src/a.test.ts" }] },
+    });
+  });
+
+  test("one without a result is no pass", async () => {
+    check = async () => ({ outcome: "did-not-run", reason: "no space left on device" });
+    const refusal = await refusalOf(startProcess().run(pullRequest(1)));
+    expect(refusal.kind).toBe("check-did-not-run");
+    expect(refusal.message).toContain("no space left on device");
+    expect(events).toEqual([]);
+  });
+
+  test("the base moves meanwhile: checked again with the new base, then merged", async () => {
+    check = async () => {
+      if (checks.length === 1) main = FROM_ELSEWHERE;
+      return PASSED;
+    };
+    await startProcess().run(pullRequest(1));
+    expect(checks.map(({ target }) => target.baseSha)).toEqual(["main-0", FROM_ELSEWHERE]);
+    expect(events).toEqual([`merge 1 at head-1 into ${FROM_ELSEWHERE}`]);
+    expect(records[0]?.rounds).toBe(2);
+  });
+
+  test("the base moves during both checks: refused, because nobody checked the last one", async () => {
+    check = async () => {
+      main = `main-from-elsewhere-${checks.length}`;
+      return PASSED;
+    };
+    expect(await refusalOf(startProcess().run(pullRequest(1)))).toMatchObject({ kind: "moved" });
+    expect(checks).toHaveLength(2);
+    expect(events).toEqual([]);
+  });
+
+  test("both checks together get no more time than one turn may take", async () => {
+    check = async () => {
+      if (checks.length === 1) main = FROM_ELSEWHERE;
+      await new Promise<void>((resolve) => clock.after(3 * MINUTE, resolve));
+      return PASSED;
+    };
+    const merge = startProcess().run(pullRequest(1));
+    await clock.advance(10 * MINUTE);
+    await merge;
+    expect(checks.map(({ limitMs }) => limitMs)).toEqual([
+      HOLD_LIMIT_MS,
+      HOLD_LIMIT_MS - 3 * MINUTE,
+    ]);
+  });
+
+  test("switched off: merges as before, whatever the base does", async () => {
+    check = async () => {
+      main = FROM_ELSEWHERE;
+      return { outcome: "not-needed", why: "switched-off" };
+    };
+    await startProcess().run(pullRequest(1));
+    expect(events).toEqual([`merge 1 at undefined into ${FROM_ELSEWHERE}`]);
+    expect(records[0]?.check).toMatchObject({ outcome: "not-needed", why: "switched-off" });
+  });
+
+  test("what it notes reaches the caller", async () => {
+    check = async () => ({ outcome: "passed", notes: ["the base branch was red already"] });
+    const { report } = await startProcess().run(pullRequest(1));
+    expect(report.notes).toEqual(["the base branch was red already"]);
+  });
+
+  test("what it leaves behind is removed after the lock is free", async () => {
+    const order: string[] = [];
+    check = async ({ afterwards }) => {
+      afterwards(async () => {
+        const next = await startProcess().run(pullRequest(2, { readTarget: undefined }));
+        order.push(`removed after ${next.result}`);
+      });
+      return PASSED;
+    };
+    await startProcess().run(pullRequest(1));
+    expect(order).toEqual(["removed after main-with-2"]);
+  });
+
+  test("a backend that cannot name the commits gets the turn without a check", async () => {
+    await startProcess().run(pullRequest(1, { readTarget: undefined }));
+    expect(checks).toEqual([]);
+    expect(events).toEqual(["merge 1 at undefined into main-0"]);
+  });
+});
+
+test("an error of the merge call itself comes through as it is", async () => {
+  const error = new Error("merge conflicts");
+  const merge = startProcess().run(pullRequest(1, { merge: () => Promise.reject(error) }));
+  expect(await merge.catch((reason: unknown) => reason)).toBe(error);
+  expect(records[0]?.outcome).toBe("error");
+});

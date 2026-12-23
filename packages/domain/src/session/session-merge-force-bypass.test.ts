@@ -17,6 +17,7 @@ import { describe, it, expect, mock } from "bun:test";
 import { mergeSessionPr, type SessionMergeParams } from "./session-merge-operations";
 import { ValidationError } from "../errors/index";
 import type { SessionRecord } from "./types";
+import { mergeTurnForTest } from "./merge-turn/testing";
 
 const TEST_SESSION_WORKDIR = "/test/session/workdir";
 const SHORT_REASON = "verified false-positive";
@@ -94,6 +95,7 @@ function buildDeps(approvalStatus: unknown): { deps: any; mocks: FakeBackendMock
         review: { getApprovalStatus, dismissReview },
         getType: () => "github",
       } as any),
+    mergeTurn: mergeTurnForTest(),
     taskService: {
       setTaskStatus: async () => ({ recordsAffected: 1 }),
       getTaskStatus: async () => "IN-REVIEW",

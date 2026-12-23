@@ -51,6 +51,7 @@ import type { AskRepository } from "../ask/repository";
 import { closeAskAsResolved, selectOpenReviewAsksForMergedPr } from "../ask/close-as-resolved";
 import { applyPostMergeStateSync } from "./session-merge-status-sync";
 import { buildMergeSyncReport } from "./session-merge-sync-report";
+import type { MergeTurn, MergeTurnReport } from "./merge-turn/merge-turn";
 import { classifyAndRecordMergeDeploySurface } from "../deployment/merge-deploy-surface-record";
 import {
   validateSessionApprovedForMerge,
@@ -157,6 +158,8 @@ export interface SessionMergeResult {
   taskId?: string;
   prBranch?: string;
   mergeInfo: MergeInfo;
+  /** How long the merge waited for its turn, and what the check of the combination said. */
+  mergeTurn?: MergeTurnReport;
 
   /**
    * Post-merge state-sync outcome, propagated from `applyPostMergeStateSync` (mt#4381).
@@ -204,6 +207,11 @@ export interface SessionMergeResult {
 export interface SessionMergeDependencies {
   sessionDB: SessionProviderInterface;
   taskService: TaskServiceInterface;
+  /** Lets one merge at a time through. Required, so that no caller can forget it. */
+  mergeTurn: Pick<MergeTurn, "run">;
+  /** Fires when the caller cancels. Ends the wait for the turn and a running check. */
+  signal?: AbortSignal;
+  onProgress?: (message: string) => void;
   gitService?: GitServiceInterface;
   createRepositoryBackend?: (config: RepositoryBackendConfig) => Promise<RepositoryBackend>;
   persistenceProvider?: PersistenceProvider;
@@ -274,7 +282,7 @@ export async function mergeSessionPr(
   const backendType = sessionRecord.backendType || detectRepositoryBackendTypeFromUrl(repoUrl);
 
   // For merge operations, we still need a working directory (session workspace)
-  const _workingDirectory = await sessionDB.getSessionWorkdir(sessionIdToUse);
+  const workingDirectory = await sessionDB.getSessionWorkdir(sessionIdToUse);
 
   const config: RepositoryBackendConfig = {
     type: backendType,
@@ -553,9 +561,23 @@ export async function mergeSessionPr(
     }
   }
 
-  const mergeInfo = await repositoryBackend.pr.merge(prIdentifier, sessionIdToUse, mergeOptions);
+  // Every gate has passed. From here on one merge at a time: the turn checks what this merge
+  // would make of the base branch as it is now, and refuses it when that is broken.
+  const { pr } = repositoryBackend;
+  const prNumberToMerge = sessionRecord.pullRequest?.number;
+  const { result: mergeInfo, report: mergeTurn } = await deps.mergeTurn.run({
+    repository: config.github ? `${config.github.owner}/${config.github.repo}` : repoUrl,
+    pullRequest: prNumberToMerge ?? 0,
+    readTarget:
+      prNumberToMerge === undefined ? undefined : pr.getMergeTarget?.bind(pr, prNumberToMerge),
+    source: { url: repoUrl, clone: workingDirectory },
+    merge: (headSha) => pr.merge(prIdentifier, sessionIdToUse, { ...mergeOptions, headSha }),
+    signal: deps.signal,
+    onProgress: deps.onProgress,
+  });
 
   if (!params.json) {
+    for (const note of mergeTurn.notes) log.cli(`ℹ️  ${note}`);
     log.cli(`📝 Merge commit: ${mergeInfo.commitHash.substring(0, 8)}...`);
   }
 
@@ -874,6 +896,7 @@ export async function mergeSessionPr(
     taskId: sessionRecord.taskId,
     prBranch: sessionRecord.prBranch,
     mergeInfo,
+    mergeTurn,
     // mt#4381: propagate the post-merge sync outcome, not just its cleanup half.
     // Previously only `sessionCleanup` survived, so a failed task-status write left
     // the caller with `success: true` and no field to check. Mirrors what
