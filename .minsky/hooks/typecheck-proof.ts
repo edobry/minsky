@@ -1,0 +1,624 @@
+// Reuse of a PASSED type check (library for typecheck-on-stop.ts and typecheck-on-edit.ts).
+//
+// A full `tsgo --noEmit` costs 1 to 2 GB and several seconds. The Stop hook ran it at the end
+// of every turn of every chat, mostly against a checkout nobody had touched. This module lets
+// a pass be reused while nothing that decides the result has changed:
+//
+//   1. `fingerprintRoot` — one hash over everything the checker reads (see the function).
+//   2. A proof file per root, OUTSIDE the repository (`<state dir>/typecheck-proofs/`), holding
+//      the fingerprint of the last tree that passed. Shared by every chat on the machine.
+//   3. A lock file per root, so that of many turns ending together one checks and the rest
+//      wait for its proof.
+//
+// Safety rules, each of which degrades to "run the check, as before":
+//   - Only a PASS is stored. A failure, a timeout, a missing/damaged proof all lead to a check.
+//   - The fingerprint is taken BEFORE the check and again AFTER it; a proof is written only
+//     when both agree, so a file edited mid-check never leaves a proof for an unchecked state.
+//   - No fingerprint (git missing, slow, not a repository, unreadable file) means no proof is
+//     read or written.
+//   - The lock only saves work. Nothing passes because of a lock; a waiter passes only on a
+//     proof whose fingerprint equals its own, and otherwise checks for itself.
+
+import { createHash, randomUUID } from "node:crypto";
+import {
+  appendFileSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { execSync } from "./types";
+import type { ExecOptions, ExecResult } from "./types";
+import { getFireLogStateDir } from "./fire-log";
+
+/** Bump when the fingerprint's meaning changes; old proofs then stop matching. */
+export const FINGERPRINT_VERSION = 1;
+
+/** Each of the two git commands gets this long; slower means "no fingerprint". */
+const GIT_TIMEOUT_MS = 3_000;
+/** Changed files up to this size are hashed; larger ones are identified by their stat. */
+const MAX_HASH_BYTES = 4 * 1024 * 1024;
+/** More changed files than this and no fingerprint is made (the check runs as before). */
+const MAX_CHANGED_FILES = 5_000;
+/** Directory entries visited inside ignored directories before giving up on a fingerprint. */
+const MAX_WALK_ENTRIES = 20_000;
+/** How often a waiter looks for the holder's proof. */
+const POLL_MS = 200;
+/** Immediate re-tries of the lock after finding it gone or stale. */
+const MAX_LOCK_RETRIES = 5;
+/** The run log is moved aside once it reaches this size. */
+const MAX_LOG_BYTES = 5 * 1024 * 1024;
+
+/** Files the checker parses as source: TypeScript and (allowJs) JavaScript, any module flavor. */
+const SCRIPT_FILE = /\.[cm]?[jt]sx?$/i;
+/**
+ * Changed or new files that count: sources, JSON (tsconfig, package.json, resolveJsonModule)
+ * and lockfiles. Nothing else is read by the checker.
+ */
+const COUNTED_FILE =
+  /(?:\.[cm]?[jt]sx?|\.json|(?:^|\/)(?:bun\.lockb?|yarn\.lock|pnpm-lock\.yaml))$/i;
+
+type Exec = (cmd: string[], options?: ExecOptions) => ExecResult;
+
+export type Fingerprint = { ok: true; value: string } | { ok: false; reason: string };
+
+function sha256(data: string | Uint8Array): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function errorCode(err: unknown): string | undefined {
+  return err && typeof err === "object" && "code" in err ? String(err.code) : undefined;
+}
+
+/** Size, both change times and inode, without following a link. Throws when unreadable. */
+function statLine(path: string): string {
+  const st = lstatSync(path, { bigint: true });
+  return `${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.ino}`;
+}
+
+/**
+ * What identifies one changed file: a hash of its content, so an edit that keeps the size and
+ * the modification time is still seen. `missing` for a deleted file. Any other read error
+ * throws, which leaves the root without a fingerprint.
+ */
+function contentLine(path: string): string {
+  try {
+    const st = statSync(path, { bigint: true });
+    if (st.isDirectory()) return "dir";
+    if (st.size > BigInt(MAX_HASH_BYTES)) return `stat:${statLine(path)}`;
+    return `sha256:${sha256(readFileSync(path))}`;
+  } catch (err) {
+    if (errorCode(err) === "ENOENT") return "missing";
+    throw err;
+  }
+}
+
+/** The text after the first `skip` space-separated fields of a porcelain v2 record. */
+function pathField(record: string, skip: number): string {
+  let at = 0;
+  for (let i = 0; i < skip; i++) {
+    at = record.indexOf(" ", at) + 1;
+    if (at === 0) throw new Error(`unparseable status record: ${record.slice(0, 40)}`);
+  }
+  return record.slice(at);
+}
+
+/**
+ * Split `git status --porcelain=v2 -z` into the paths whose working-tree content may differ
+ * from HEAD (changed, staged, renamed, unmerged, untracked) and the ignored entries.
+ */
+export function parseStatus(z: string): { changed: string[]; ignored: string[] } {
+  const changed: string[] = [];
+  const ignored: string[] = [];
+  const records = z.split("\0");
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    if (!record) continue;
+    const kind = record[0];
+    if (kind === "1") changed.push(pathField(record, 8));
+    else if (kind === "2") {
+      changed.push(pathField(record, 9));
+      // A rename/copy record is followed by its original path as a separate NUL field.
+      const original = records[++i];
+      if (original) changed.push(original);
+    } else if (kind === "u") changed.push(pathField(record, 10));
+    else if (kind === "?") changed.push(record.slice(2));
+    else if (kind === "!") ignored.push(record.slice(2));
+    else if (kind !== "#") throw new Error(`unknown status record: ${record.slice(0, 40)}`);
+  }
+  return { changed, ignored };
+}
+
+/**
+ * One line per installed package: name, inode, modification time and size of its directory
+ * (or link), one level into `@scope` directories. An installer adds, removes or replaces
+ * package directories, and each of those changes a line here; a half-finished install
+ * therefore differs from both the state before it and the state after it.
+ */
+function packageLines(dir: string, label: string): string[] {
+  const lines = [`modules ${label} ${realpathSync(dir)}`];
+  for (const name of readdirSync(dir).sort()) {
+    const path = join(dir, name);
+    const st = lstatSync(path, { bigint: true });
+    lines.push(`m ${label}/${name} ${st.ino}:${st.mtimeNs}:${st.size}`);
+    if (name.startsWith("@") && st.isDirectory()) {
+      for (const child of readdirSync(path).sort()) {
+        const cst = lstatSync(join(path, child), { bigint: true });
+        lines.push(`m ${label}/${name}/${child} ${cst.ino}:${cst.mtimeNs}:${cst.size}`);
+      }
+    }
+  }
+  return lines;
+}
+
+/** Stat lines for every source file under an ignored directory, within a shared budget. */
+function walkLines(dir: string, label: string, budget: { left: number }): string[] {
+  const lines: string[] = [];
+  const stack: Array<[string, string]> = [[dir, label.replace(/\/$/, "")]];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    const [abs, rel] = next;
+    for (const entry of readdirSync(abs, { withFileTypes: true })) {
+      if (--budget.left < 0) throw new Error("ignored directories hold too many entries");
+      const childAbs = join(abs, entry.name);
+      const childRel = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules" && entry.name !== ".git")
+          stack.push([childAbs, childRel]);
+      } else if (SCRIPT_FILE.test(entry.name)) {
+        lines.push(`i ${childRel} ${statLine(childAbs)}`);
+      }
+    }
+  }
+  return lines.sort();
+}
+
+/** The checker itself: where it really lives, its stat, and its package version. */
+function checkerLine(checker: string): string {
+  const real = realpathSync(checker);
+  let version = "";
+  try {
+    const pkg: unknown = JSON.parse(
+      readFileSync(join(dirname(real), "..", "package.json"), "utf-8")
+    );
+    if (pkg && typeof pkg === "object" && "version" in pkg) version = String(pkg.version);
+  } catch {
+    // intentional-swallow: a checker with no package.json beside it is identified by its stat
+  }
+  return `checker ${real} ${statLine(real)} ${version} --noEmit`;
+}
+
+/**
+ * A hash of everything that decides the result of `<checker> --noEmit` in `root`:
+ *
+ *   - the checker (real path, stat, package version) and its arguments;
+ *   - the commit (`HEAD`), which fixes the content of every unchanged tracked file — sources,
+ *     tsconfig files, package.json files and the lockfile included;
+ *   - every path git reports as differing from that commit or as new (staged, unstaged,
+ *     deleted, renamed, unmerged, untracked), with a hash of its content when it is a source,
+ *     JSON or lockfile. Other kinds (logs, markdown, images) are not read by the checker;
+ *   - ignored files and directories, which git does not report as changes but the checker may
+ *     read: each `node_modules` by its package list (`packageLines`), every ignored source
+ *     file by content, and source files inside other ignored directories by stat.
+ *
+ * Two short git commands, both read-only and run with `--no-optional-locks` so they neither
+ * wait for nor take the index lock. Any failure returns `ok: false` and the caller checks.
+ *
+ * Not covered, and why it cannot matter here: a file edited in place INSIDE a package
+ * directory (only an installer writes there, and it replaces directories); ignored JSON
+ * (a program that passes in CI cannot import a file a fresh clone lacks); files marked
+ * `assume-unchanged`/`skip-worktree` (git itself is told not to look).
+ */
+export function fingerprintRoot(root: string, checker: string, exec: Exec = execSync): Fingerprint {
+  try {
+    const rev = exec(["git", "--no-optional-locks", "rev-parse", "--show-toplevel", "HEAD"], {
+      cwd: root,
+      timeout: GIT_TIMEOUT_MS,
+    });
+    if (rev.timedOut) return { ok: false, reason: "git rev-parse timed out" };
+    if (rev.exitCode !== 0) return { ok: false, reason: "not a git checkout with a commit" };
+    const [top, head] = rev.stdout.split("\n");
+    if (!top || !head) return { ok: false, reason: "git rev-parse gave no commit" };
+
+    const status = exec(
+      [
+        "git",
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+      ],
+      { cwd: root, timeout: GIT_TIMEOUT_MS }
+    );
+    if (status.timedOut) return { ok: false, reason: "git status timed out" };
+    if (status.exitCode !== 0) return { ok: false, reason: "git status failed" };
+    const { changed, ignored } = parseStatus(status.stdout);
+
+    const counted = [...new Set(changed)].filter((p) => p.endsWith("/") || COUNTED_FILE.test(p));
+    if (counted.length > MAX_CHANGED_FILES) return { ok: false, reason: "too many changed files" };
+
+    const lines = [
+      `v${FINGERPRINT_VERSION}`,
+      checkerLine(checker),
+      `root ${realpathSync(root)}`,
+      `head ${head}`,
+    ];
+    const budget = { left: MAX_WALK_ENTRIES };
+    for (const path of counted.sort()) {
+      // An untracked directory is listed whole only when it is a repository of its own.
+      if (path.endsWith("/")) lines.push(...walkLines(join(top, path), path, budget));
+      else lines.push(`f ${path} ${contentLine(join(top, path))}`);
+    }
+    for (const path of ignored.sort()) {
+      const abs = join(top, path);
+      let isDir: boolean;
+      try {
+        isDir = statSync(abs).isDirectory();
+      } catch (err) {
+        if (errorCode(err) === "ENOENT") continue; // a dangling link or a file gone since
+        throw err;
+      }
+      if (isDir && basename(path) === "node_modules") lines.push(...packageLines(abs, path));
+      else if (isDir) lines.push(...walkLines(abs, path, budget));
+      else if (SCRIPT_FILE.test(path)) lines.push(`f ${path} ${contentLine(abs)}`);
+    }
+    return { ok: true, value: sha256(lines.join("\n")) };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, reason: message };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Proof and lock files
+// ---------------------------------------------------------------------------
+
+/** Where the proof and the lock of one root live. Outside the repository, keyed by its real path. */
+export function proofPaths(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env
+): { proof: string; lock: string } {
+  let real = root;
+  try {
+    real = realpathSync(root);
+  } catch {
+    // intentional-swallow: a root that cannot be resolved keeps its given name as the key
+  }
+  const base = join(getFireLogStateDir(env), "typecheck-proofs", sha256(real).slice(0, 32));
+  return { proof: `${base}.json`, lock: `${base}.lock` };
+}
+
+/** The fingerprint a proof file vouches for, or null when it is absent, damaged or foreign. */
+export function readProof(file: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf-8"));
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      "v" in parsed &&
+      parsed.v === FINGERPRINT_VERSION &&
+      "fingerprint" in parsed &&
+      typeof parsed.fingerprint === "string" &&
+      /^[0-9a-f]{64}$/.test(parsed.fingerprint)
+    ) {
+      return parsed.fingerprint;
+    }
+  } catch {
+    // intentional-swallow: no readable proof means the check runs
+  }
+  return null;
+}
+
+/** Write a proof through a temporary file and a rename, so a reader never sees half of one. */
+function writeProof(file: string, root: string, fingerprint: string, nowMs: number): boolean {
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(
+      tmp,
+      JSON.stringify({
+        v: FINGERPRINT_VERSION,
+        root,
+        fingerprint,
+        checkedAt: new Date(nowMs).toISOString(),
+      })
+    );
+    renameSync(tmp, file);
+    return true;
+  } catch {
+    // intentional-swallow: an unwritable state folder only means the next stop checks again
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // intentional-swallow: nothing was written
+    }
+    return false;
+  }
+}
+
+interface LockInfo {
+  pid: number;
+  token: string;
+  startedAt: number;
+}
+
+/**
+ * Take the lock by hard-linking a fully written file into place: creation fails when the
+ * lock exists, and a reader never sees a lock without its content.
+ */
+function acquireLock(lock: string, info: LockInfo): "held" | "busy" | "error" {
+  const tmp = `${lock}.${info.token}.tmp`;
+  try {
+    mkdirSync(dirname(lock), { recursive: true });
+    writeFileSync(tmp, JSON.stringify(info));
+  } catch {
+    // intentional-swallow: without a writable state folder the caller checks unlocked
+    return "error";
+  }
+  try {
+    linkSync(tmp, lock);
+    return "held";
+  } catch (err) {
+    return errorCode(err) === "EEXIST" ? "busy" : "error";
+  } finally {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // intentional-swallow: a leftover temporary file is never read
+    }
+  }
+}
+
+function readLock(lock: string): LockInfo | "gone" | "damaged" {
+  let raw: string;
+  try {
+    raw = readFileSync(lock, "utf-8");
+  } catch (err) {
+    return errorCode(err) === "ENOENT" ? "gone" : "damaged";
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      "pid" in parsed &&
+      typeof parsed.pid === "number" &&
+      "token" in parsed &&
+      typeof parsed.token === "string" &&
+      "startedAt" in parsed &&
+      typeof parsed.startedAt === "number"
+    ) {
+      return { pid: parsed.pid, token: parsed.token, startedAt: parsed.startedAt };
+    }
+  } catch {
+    // intentional-swallow: falls through to "damaged"
+  }
+  return "damaged";
+}
+
+/** Remove the lock only while it is still the one that was examined. */
+function removeLockIf(lock: string, token: string | "damaged"): void {
+  const current = readLock(lock);
+  const same =
+    current === "damaged" ? token === "damaged" : current !== "gone" && current.token === token;
+  if (!same) return;
+  try {
+    unlinkSync(lock);
+  } catch {
+    // intentional-swallow: a lock that cannot be removed is retried or waited out by the caller
+  }
+}
+
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return errorCode(err) === "EPERM";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The check
+// ---------------------------------------------------------------------------
+
+/** Test seams. Production passes none. */
+export interface ProofDeps {
+  exec?: Exec;
+  now?: () => number;
+  sleep?: (ms: number) => void;
+  isAlive?: (pid: number) => boolean;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface ProofCheckParams {
+  root: string;
+  /** Absolute path of the checker binary. */
+  checker: string;
+  /** The checker is killed after this long. Absent: no limit. */
+  timeoutMs?: number;
+  /** Until this moment (ms since epoch) the caller may wait for another process's proof. */
+  waitDeadlineMs: number;
+  deps?: ProofDeps;
+}
+
+export interface ProofCheckResult {
+  kind: "pass" | "fail" | "timeout";
+  /** `check`: the checker ran here. `proof`: an earlier pass was reused, at once or after waiting. */
+  via: "check" | "proof" | "proof-after-wait";
+  /** Checker output of a failure; empty otherwise. */
+  output: string;
+  /** A pass of this run was stored for others. */
+  proofWritten: boolean;
+  /** Why no proof was used or stored, when one could have been. */
+  note?: string;
+  waitedMs: number;
+}
+
+/**
+ * Type-check `root`, or reuse the stored pass for exactly this tree.
+ *
+ * With several callers at once and no proof: one takes the lock and checks; the others poll
+ * for its proof until `waitDeadlineMs`. A waiter passes only on a proof that matches its own
+ * fingerprint. When the holder fails, dies (its pid is gone or its lock is too old) or the
+ * deadline passes, a waiter takes the lock or simply checks for itself.
+ */
+export function checkRootWithProof(params: ProofCheckParams): ProofCheckResult {
+  const deps = params.deps ?? {};
+  const exec = deps.exec ?? execSync;
+  const now = deps.now ?? Date.now;
+  const sleep = deps.sleep ?? ((ms: number) => Bun.sleepSync(ms));
+  const isAlive = deps.isAlive ?? processIsAlive;
+  const { proof, lock } = proofPaths(params.root, deps.env);
+  const token = randomUUID();
+  // A holder older than its own time limit plus a margin is gone, whatever its pid says.
+  const maxLockAgeMs = (params.timeoutMs ?? 60_000) + 10_000;
+  const startedAt = now();
+  const reused = (via: "proof" | "proof-after-wait"): ProofCheckResult => ({
+    kind: "pass",
+    via,
+    output: "",
+    proofWritten: false,
+    waitedMs: now() - startedAt,
+  });
+
+  let before = fingerprintRoot(params.root, params.checker, exec);
+  let note = before.ok ? undefined : `no fingerprint: ${before.reason}`;
+  let held = false;
+  let waited = false;
+
+  if (before.ok) {
+    if (readProof(proof) === before.value) return reused("proof");
+    let retries = 0;
+    for (;;) {
+      const got = acquireLock(lock, { pid: process.pid, token, startedAt: now() });
+      if (got === "held") {
+        held = true;
+        break;
+      }
+      if (got === "error") {
+        note = "lock not available; checked without it";
+        break;
+      }
+      const other = readLock(lock);
+      const stale =
+        other === "damaged" ||
+        (other !== "gone" && (!isAlive(other.pid) || now() - other.startedAt > maxLockAgeMs));
+      if (other === "gone" || stale) {
+        if (++retries > MAX_LOCK_RETRIES) {
+          note = "lock contended; checked without it";
+          break;
+        }
+        if (other !== "gone") removeLockIf(lock, other === "damaged" ? "damaged" : other.token);
+        continue;
+      }
+      if (now() >= params.waitDeadlineMs) {
+        note = "another check held the lock past the wait limit; checked without it";
+        break;
+      }
+      sleep(POLL_MS);
+      waited = true;
+      if (readProof(proof) === before.value) return reused("proof-after-wait");
+    }
+  }
+
+  const waitedMs = waited ? now() - startedAt : 0;
+  try {
+    if (before.ok && waited) {
+      // The tree may have moved while waiting: the proof must describe what is checked now.
+      before = fingerprintRoot(params.root, params.checker, exec);
+      if (!before.ok) note = `no fingerprint: ${before.reason}`;
+    }
+    // The previous holder may have stored its proof between our look and our taking the lock.
+    if (before.ok && held && readProof(proof) === before.value) {
+      return reused(waited ? "proof-after-wait" : "proof");
+    }
+
+    const result = exec([params.checker, "--noEmit"], {
+      cwd: params.root,
+      timeout: params.timeoutMs,
+    });
+    const base = { via: "check" as const, proofWritten: false, waitedMs, note };
+    if (result.timedOut) return { ...base, kind: "timeout", output: "" };
+    if (result.exitCode !== 0) {
+      return { ...base, kind: "fail", output: result.stdout || result.stderr };
+    }
+    if (!before.ok) return { ...base, kind: "pass", output: "" };
+
+    const after = fingerprintRoot(params.root, params.checker, exec);
+    if (!after.ok || after.value !== before.value) {
+      return {
+        ...base,
+        kind: "pass",
+        output: "",
+        note: "tree changed during the check; no proof kept",
+      };
+    }
+    const proofWritten = writeProof(proof, params.root, before.value, now());
+    return {
+      ...base,
+      kind: "pass",
+      output: "",
+      proofWritten,
+      note: proofWritten ? note : "proof could not be written",
+    };
+  } finally {
+    if (held) removeLockIf(lock, token);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Run log
+// ---------------------------------------------------------------------------
+
+/** The log that says, per root and per hook run, whether the checker ran or a proof was used. */
+export function typecheckRunLogPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(getFireLogStateDir(env), "typecheck-runs.jsonl");
+}
+
+/** Append one line to the run log. Best-effort: logging never changes the hook's result. */
+export function recordTypecheckRun(
+  entry: {
+    hook: string;
+    event?: string;
+    sessionId?: string;
+    root: string;
+    result: ProofCheckResult;
+    durationMs: number;
+  },
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  try {
+    const path = typecheckRunLogPath(env);
+    mkdirSync(dirname(path), { recursive: true });
+    try {
+      if (statSync(path).size > MAX_LOG_BYTES) renameSync(path, `${path}.1`);
+    } catch {
+      // intentional-swallow: no log yet, or it could not be moved aside; append anyway
+    }
+    const { result } = entry;
+    const line = {
+      timestamp: new Date().toISOString(),
+      hook: entry.hook,
+      ...(entry.event ? { event: entry.event } : {}),
+      ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+      root: entry.root,
+      outcome: result.via === "check" ? `checked-${result.kind}` : result.via,
+      proofWritten: result.proofWritten,
+      ...(result.note ? { note: result.note } : {}),
+      waitedMs: result.waitedMs,
+      durationMs: entry.durationMs,
+    };
+    appendFileSync(path, `${JSON.stringify(line)}\n`);
+  } catch {
+    // intentional-swallow: an unwritable state folder must not fail a type check
+  }
+}

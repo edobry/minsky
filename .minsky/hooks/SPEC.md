@@ -129,7 +129,7 @@ catches fixture names reaching the real log.
 3. Keeps only `.ts` / `.tsx` paths; with none left, exits silently before any spawn
 4. **Per-file root detection** (`projectRootFor`): a file under `$HOME/.local/state/minsky/sessions/<uuid>/` roots at that session; a file inside the project dir (`$CLAUDE_PROJECT_DIR`, else the payload `cwd`) roots at the project dir, nested tsconfigs notwithstanding; any other file roots at its nearest ancestor holding a `tsconfig.json`, falling back to the project dir when there is none
 5. Groups the files by root. **State tracking**: appends each root once to `/tmp/claude-typecheck-roots-${session_id}-${agent_id}.txt` (or `-main.txt` if no agent_id)
-6. Runs the pinned `<root>/node_modules/.bin/tsgo --noEmit` once per root; a missing binary skips that root's check and says so in the output
+6. Runs the pinned `<root>/node_modules/.bin/tsgo --noEmit` once per root; a missing binary skips that root's check and says so in the output. The run goes through `typecheck-proof.ts` without waiting for other processes: a pass is stored as a proof, so the Stop after the last edit of a turn does not check the same tree again (mt#6165)
 7. On tsgo failure, filters that root's errors into two categories:
    - **File errors**: lines starting with `${relative_path}(` for each edited file in the root
    - **Cascade errors**: remaining errors in other files
@@ -181,7 +181,12 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
 1. Reads stdin JSON, determines state file path from `session_id` and `agent_id`
 2. Reads unique project roots from state file (deduplication via `Set`)
 3. Adds roots retained in `<stateFile>.fallback` (failing fallback roots and timed-out roots from an earlier Stop), and — only when no edit-tracked roots exist — the current `cwd` then `CLAUDE_PROJECT_DIR` fallback
-4. For each root: skips a missing directory or one without `tsconfig.json`; otherwise runs the local `tsgo --noEmit` and collects `error TS<n>` lines, with or without a file position. A failure that printed no TS diagnostic is identified by its whole normalized output, so two different unclassified failures never look identical
+4. For each root: skips a missing directory or one without `tsconfig.json`; otherwise type-checks it through `typecheck-proof.ts` (mt#6165) and collects the result:
+   - A **fingerprint** of everything that decides the result is taken (commit, content of changed and new sources/JSON/lockfiles, package list of each `node_modules`, ignored source files, the checker's path, stat and version). If `<state dir>/typecheck-proofs/<root key>.json` holds the same fingerprint, the root passes **without starting the checker**
+   - Otherwise one process takes `<root key>.lock` and checks; others poll for its proof until their wait limit (at most 20s, less when several roots remain), then take the lock or check for themselves. A holder whose pid is gone, or whose lock is older than its time limit plus 10s, is replaced
+   - A proof is written only for a **pass** whose fingerprint is the same before and after the check. A failure, a timeout, a damaged proof, no git, a slow git (3s per command) or an unwritable state folder all mean: check, as before, and store nothing
+   - Every root of every run appends one line to `<state dir>/typecheck-runs.jsonl` with `outcome` `proof`, `proof-after-wait`, `checked-pass`, `checked-fail` or `checked-timeout`
+   - A check runs the local `tsgo --noEmit` and collects `error TS<n>` lines, with or without a file position. A failure that printed no TS diagnostic is identified by its whole normalized output, so two different unclassified failures never look identical
    - `<stateFile>.fallback` is rewritten each Stop with the fallback-origin roots that still fail plus every root (any origin) whose check timed out — unverified is not clean. Roots now clean, or no longer checkable, are dropped. This file, never the edit-tracked roots file, carries them, because a non-empty edit-tracked file would suppress a later Stop's own `cwd` fallback
 5. If any root failed, computes a signature (sha256 over the sorted roots and their normalized diagnostics) and reads `<stateFile>.repeat.json` (`{signature, count}`):
    - `count` increments only when the signature is unchanged AND `stop_hook_active` is not `false` (a fresh user turn resets it to 1)
