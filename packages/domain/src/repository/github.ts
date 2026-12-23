@@ -34,6 +34,7 @@ import {
   createPullRequest as createPR,
   updatePullRequest as updatePR,
   closePullRequest as closePR,
+  getMergeTarget,
   mergePullRequest as mergePR,
   getPullRequestDetails as getPRDetails,
   getPullRequestDiff as getPRDiff,
@@ -726,9 +727,14 @@ Repository: https://github.com/${this.owner}/${this.repo}
           options?.mergeTrailers,
           options?.tokenOverride,
           options?.bypassAuditMessage,
-          options?.reviewPrecondition
+          options?.reviewPrecondition,
+          undefined,
+          undefined,
+          options?.headSha
         );
       },
+
+      getMergeTarget: (prNumber: number) => getMergeTarget(this.requireGitHubContext(), prNumber),
 
       get: async (options: { prIdentifier?: string | number; session?: string }) => {
         const gh = this.requireGitHubContext();
