@@ -14,6 +14,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -22,6 +23,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,6 +31,7 @@ import { dirname, join, resolve } from "node:path";
 import {
   REFRESH_DEADLINES,
   REFRESH_USAGE_ENV,
+  demandInterval,
 } from "../packages/domain/src/capacity/claude-refresh";
 import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity/claude-plan";
 import { clockShiftSource } from "../tests/clock-shift";
@@ -52,10 +55,25 @@ const LOAD_SOURCE = `const { runRefresh } = await import(${JSON.stringify(TOOL)}
 
 // The fake client: `auth status` signs in; usage behaves per the `mode` file.
 const FAKE = `
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 const h = process.env.HOME;
 appendFileSync(h + "/launches", "1\\n");
 const argv = process.argv.slice(2);
+// The version this program reports: the "version" file, or the lowest accepted one.
+if (argv[0] === "--version") {
+  let version = "2.1.353";
+  try { version = readFileSync(h + "/version", "utf8").trim(); } catch {}
+  let how = "";
+  try { how = readFileSync(h + "/mode", "utf8").trim(); } catch {}
+  // "version-slow": the first start of a new file takes longer than the read waits.
+  if (how === "version-slow") await Bun.sleep(30000);
+  // "version-crash": the program ends abnormally, as a half-written file can.
+  if (how === "version-crash") process.exit(7);
+  // "version-repoint": the install changes its link once more while the version is read.
+  if (how === "version-repoint") { rmSync(h + "/claude"); symlinkSync(h + "/client-next", h + "/claude"); }
+  console.log(version + " (Claude Code)");
+  process.exit(0);
+}
 // Optional synthetic plan tier reported by "auth status".
 let planTier;
 try { planTier = readFileSync(h + "/tier", "utf8").trim(); } catch {}
@@ -68,6 +86,8 @@ const otherClientWrites = (at) => {
   writeFileSync(path, JSON.stringify(next));
 };
 if (argv[0] === "auth") {
+  // "self-update": the install re-points its link at a newer program during the sign-in check.
+  if (mode === "self-update") { rmSync(h + "/claude"); symlinkSync(h + "/client-next", h + "/claude"); }
   if (mode === "interactive") otherClientWrites(Date.now());
   // Newer than the cache the check started from, but from before the check.
   if (mode === "interactive-before") otherClientWrites(Date.now() - 60_000);
@@ -1173,5 +1193,410 @@ describe("plan evidence from the sign-in check (mt#5630)", () => {
     expect(check("max_20x", mode).code).toBe(1);
     expect(ledger()).toMatchObject({ halted: "account-changed" });
     expect(note()).toBeNull();
+  });
+});
+
+const LOWEST = "2.1.353";
+const NEWER = "2.1.357";
+const NEXT_MAJOR = "3.0.0";
+const UNSUPPORTED_HALT = "unsupported-version";
+const CLIENT_CHANGED = "client-changed";
+const REBIND = "--rebind";
+const EXECUTE = "--execute";
+const LINK = "claude";
+const RANGE = "2.1.353 or later, below 3.0.0";
+
+function opsPath(): string {
+  return join(state, "ops.json");
+}
+/** Point the Ops setting and the ledger at a link in this HOME, as a self-updating install is one. */
+type LinkedPin = [path: string, fingerprint: string, version: string];
+function useLinkedClient(): LinkedPin {
+  const link = join(root, LINK);
+  symlinkSync(join(dirname(root), FAKE_FILE), link);
+  const [, fingerprint, version] = pinArgs();
+  const pin: LinkedPin = [link, fingerprint as string, version as string];
+  writePrivate(opsPath(), JSON.stringify({ enabled: true, pin }));
+  editLedger({ pin, attempts: [], observedAt: 0 });
+  return pin;
+}
+/** Another program file in this HOME that reports `version`; the link is not touched. */
+function installClient(name: string, version: string, mode = 0o700) {
+  const next = join(root, name);
+  copyFileSync(join(dirname(root), FAKE_FILE), next);
+  chmodSync(next, mode);
+  writeFileSync(join(root, "version"), version);
+  return next;
+}
+/** The install updates itself: the link leads to another file, which reports `version`. */
+function updateClient(version: string, mode = 0o700) {
+  const next = installClient(`client-${version}`, version, mode);
+  const link = join(root, LINK);
+  if (existsSync(link)) rmSync(link);
+  symlinkSync(next, link);
+}
+function scheduled(pin: string[]): Run {
+  return run(["--tick", ...pin], { ops: true });
+}
+
+describe("the check follows the program at its path", () => {
+  test("an update to an accepted version is recorded by one pass and used by the next", () => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    const first = scheduled(started);
+    expect(first.code).toBe(0);
+    // Only the version was read: no sign-in check and no usage command in this pass.
+    expect(launches()).toBe(1);
+    const pin = pinArgs();
+    expect(pin[0]).toBe(started[0]);
+    expect(pin[1]).not.toBe(started[1]);
+    expect(pin[2]).toBe(NEWER);
+    expect(ledger()).toMatchObject({ halted: null, pin, attempts: [] });
+    expect(ledger()).not.toHaveProperty("clientPid");
+    const status = run(["--status"]);
+    expect(status.json).toMatchObject({
+      checks: "enabled",
+      client: { version: NEWER, previousVersion: LOWEST },
+    });
+    expect(typeof (status.json.client as { changedAt?: unknown }).changedAt).toBe("number");
+    expect(status.json).not.toHaveProperty("unsupported");
+    noLeaks(status.out);
+    // Ops still passes what it read at its start. The check runs with the recorded program.
+    const second = scheduled(started);
+    expect(second.code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed", pin });
+    expect(launches()).toBe(3);
+  });
+
+  test("a version outside the range stops the checks, and status names it and what to do", () => {
+    const started = useLinkedClient();
+    updateClient(NEXT_MAJOR);
+    const tick = scheduled(started);
+    expect(tick.code).toBe(1);
+    expect(launches()).toBe(1);
+    // Neither record takes the unaccepted program.
+    expect(ledger()).toMatchObject({ halted: UNSUPPORTED_HALT, pin: started });
+    expect(pinArgs()).toEqual(started);
+    const status = run(["--status"]);
+    expect(status.json).toMatchObject({
+      checks: "stopped",
+      halted: UNSUPPORTED_HALT,
+      client: { version: LOWEST },
+      unsupported: { version: NEXT_MAJOR, accepted: RANGE },
+    });
+    const { guidance } = status.json.unsupported as { guidance: string };
+    expect(guidance).toContain(REBIND);
+    expect(guidance).toContain("--rearm");
+    noLeaks(status.out);
+    // Stopped means stopped: a later pass fails and starts nothing.
+    expect(scheduled(started).code).toBe(1);
+    expect(launches()).toBe(1);
+    // An accepted program at the same path is recorded by --rebind. The halt stays until --rearm.
+    updateClient("2.1.360");
+    const rebound = run([REBIND, started[0], EXECUTE]);
+    expect(rebound.json).toMatchObject({
+      result: "rebound",
+      client: { from: LOWEST, to: "2.1.360" },
+      path: "same",
+      halted: UNSUPPORTED_HALT,
+    });
+    expect(ledger()).toMatchObject({ halted: UNSUPPORTED_HALT, pin: pinArgs() });
+    expect(run(["--rearm"]).json).toMatchObject({
+      checks: "enabled",
+      client: { version: "2.1.360" },
+    });
+  });
+
+  test.each([
+    { name: "a file that group or others can write", mode: 0o720, version: NEWER, started: 0 },
+    { name: "a program that reports no version", mode: 0o700, version: "soon", started: 1 },
+  ])("$name stops the checks as before", ({ mode, version, started: expected }) => {
+    const started = useLinkedClient();
+    updateClient(version, mode);
+    expect(scheduled(started).code).toBe(1);
+    expect(launches()).toBe(expected);
+    expect(ledger()).toMatchObject({ halted: CLIENT_CHANGED, pin: started });
+    expect(pinArgs()).toEqual(started);
+  });
+
+  test("the path itself is never followed: a setting for another path stops the checks", () => {
+    const started = useLinkedClient();
+    const other: LinkedPin = [join(dirname(root), FAKE_FILE), started[1], started[2]];
+    writePrivate(opsPath(), JSON.stringify({ enabled: true, pin: other }));
+    for (const passed of [started, other]) {
+      editLedger({ halted: null });
+      expect(scheduled(passed).code).toBe(1);
+      expect(ledger()).toMatchObject({ halted: CLIENT_CHANGED, pin: started });
+    }
+    expect(launches()).toBe(0);
+  });
+
+  test("a setting that disagrees about an unchanged file stops the checks, with no launch", () => {
+    const started = useLinkedClient();
+    const edited: LinkedPin = [started[0], "1-2-3-4", started[2]];
+    writePrivate(opsPath(), JSON.stringify({ enabled: true, pin: edited }));
+    expect(scheduled(started).code).toBe(1);
+    expect(ledger()).toMatchObject({ halted: CLIENT_CHANGED, pin: started });
+    expect(pinArgs()).toEqual(edited);
+    expect(launches()).toBe(0);
+  });
+
+  test("an update during the sign-in check starts no usage command; the next pass follows", () => {
+    const started = useLinkedClient();
+    installClient("client-next", NEWER);
+    setMode("self-update");
+    const first = scheduled(started);
+    expect(first.code).toBe(0);
+    // The sign-in check ran with the program that was checked. Nothing ran with the new one.
+    expect(launches()).toBe(1);
+    expect(ledger()).toMatchObject({ halted: null, pin: started });
+    expect((ledger().attempts as number[]).length).toBe(1);
+    setMode("normal");
+    expect(scheduled(started).code).toBe(0);
+    expect(launches()).toBe(2);
+    expect(pinArgs()[2]).toBe(NEWER);
+    expect(ledger()).toMatchObject({ halted: null, pin: pinArgs() });
+  });
+});
+
+const UPDATED = "client-updated";
+const NEXT_FILE = "client-next";
+const LATER = "2.1.358";
+const SUFFIXED = "2.1.357-beta";
+const SLOW_VERSION = "version-slow";
+const SHORT_READ_MS = 500;
+/** A scheduled pass whose version read waits `SHORT_READ_MS` at most. */
+function shortPass(pin: string[]): Run {
+  return run(["--tick", ...pin], { ops: true, usageMs: SHORT_READ_MS });
+}
+
+describe("a changed program whose version read settles nothing", () => {
+  test.each([
+    { name: "no answer in time", mode: SLOW_VERSION },
+    { name: "an abnormal end", mode: "version-crash" },
+  ])("$name ends the pass, and only the third in a row stops the checks", ({ mode }) => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    setMode(mode);
+    for (const unsettled of [1, 2]) {
+      // The pass ends without a stop, and neither record takes the program.
+      expect(shortPass(started).code).toBe(0);
+      expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled });
+      expect(ledger()).not.toHaveProperty("clientPid");
+      expect(pinArgs()).toEqual(started);
+    }
+    const status = run(["--status"]);
+    expect(status.json).toMatchObject({
+      checks: "enabled",
+      client: { version: LOWEST, unsettledReads: 2 },
+    });
+    noLeaks(status.out);
+    expect(shortPass(started).code).toBe(1);
+    expect(launches()).toBe(3);
+    expect(ledger()).toMatchObject({ halted: CLIENT_CHANGED, pin: started });
+    expect(ledger()).not.toHaveProperty("unsettled");
+    expect(pinArgs()).toEqual(started);
+  });
+
+  test("one slow start is no stop: the next pass reads the version and the checks go on", () => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    setMode(SLOW_VERSION);
+    expect(shortPass(started).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled: 1 });
+    setMode("normal");
+    expect(scheduled(started).code).toBe(0);
+    expect(pinArgs()[2]).toBe(NEWER);
+    expect(ledger()).toMatchObject({ halted: null, pin: pinArgs() });
+    expect(ledger()).not.toHaveProperty("unsettled");
+    expect(scheduled(started).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+    // Two version reads, then the sign-in check and the usage command.
+    expect(launches()).toBe(4);
+  });
+
+  test("an install that changes again while its version is read is read again next pass", () => {
+    const started = useLinkedClient();
+    updateClient(NEWER);
+    installClient(NEXT_FILE, LATER);
+    setMode("version-repoint");
+    expect(scheduled(started).code).toBe(0);
+    expect(launches()).toBe(1);
+    // The answer came from a file that is no longer behind the path: nothing is recorded.
+    expect(ledger()).toMatchObject({ halted: null, pin: started, unsettled: 1 });
+    expect(pinArgs()).toEqual(started);
+    setMode("normal");
+    expect(scheduled(started).code).toBe(0);
+    expect(launches()).toBe(2);
+    expect(pinArgs()[2]).toBe(LATER);
+    expect(ledger()).toMatchObject({ halted: null, pin: pinArgs() });
+    expect(ledger()).not.toHaveProperty("unsettled");
+  });
+
+  test("the earlier file coming back ends the row of unsettled reads", () => {
+    const started = useLinkedClient();
+    editLedger({ unsettled: 2 });
+    expect(scheduled(started).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, pin: started });
+    expect(ledger()).not.toHaveProperty("unsettled");
+  });
+
+  test("a version with a suffix stops the checks as unsupported, and status shows its text", () => {
+    const started = useLinkedClient();
+    updateClient(SUFFIXED);
+    expect(scheduled(started).code).toBe(1);
+    expect(launches()).toBe(1);
+    expect(ledger()).toMatchObject({ halted: UNSUPPORTED_HALT, pin: started });
+    expect(pinArgs()).toEqual(started);
+    const status = run(["--status"]);
+    expect(status.json).toMatchObject({
+      checks: "stopped",
+      unsupported: { version: SUFFIXED, accepted: RANGE },
+    });
+    expect((status.json.unsupported as { guidance: string }).guidance).toContain(REBIND);
+    noLeaks(status.out);
+  });
+});
+
+describe("a request that meets a changed program", () => {
+  test("the wait it reports counts the interval after the last attempt", () => {
+    useLinkedClient();
+    const attempt = Date.now() - 2 * 60_000;
+    editLedger({ attempts: [attempt] });
+    updateClient(NEWER);
+    const first = run(["--request"]);
+    expect(first.code).toBe(0);
+    expect(first.json).toMatchObject({
+      result: "waiting",
+      reason: UPDATED,
+      earliestAt: attempt + demandInterval,
+      attempts24h: 1,
+    });
+    expect(pinArgs()[2]).toBe(NEWER);
+    noLeaks(first.out);
+    // The next request is refused by that interval, and names the same time.
+    expect(run(["--request"]).json).toMatchObject({
+      result: "waiting",
+      reason: "interval",
+      earliestAt: attempt + demandInterval,
+    });
+    expect(launches()).toBe(1);
+  });
+
+  test("with no recent attempt the wait is over at once, and the next request runs", () => {
+    useLinkedClient();
+    updateClient(NEWER);
+    const before = Date.now();
+    const first = run(["--request"]);
+    expect(first.json).toMatchObject({ result: "waiting", reason: UPDATED });
+    expect(Number(first.json.earliestAt)).toBeGreaterThanOrEqual(before);
+    expect(Number(first.json.earliestAt)).toBeLessThanOrEqual(Date.now());
+    expect(run(["--request"]).json).toMatchObject({ result: "refreshed", outcome: "refreshed" });
+  });
+
+  test("an update during the sign-in check reports the interval after that attempt", () => {
+    useLinkedClient();
+    installClient(NEXT_FILE, NEWER);
+    setMode("self-update");
+    const request = run(["--request"]);
+    expect(request.code).toBe(0);
+    const attempts = ledger().attempts as number[];
+    expect(attempts).toHaveLength(1);
+    expect(request.json).toMatchObject({
+      result: "waiting",
+      reason: UPDATED,
+      earliestAt: Number(attempts[0]) + demandInterval,
+      attempts24h: 1,
+    });
+  });
+});
+
+describe("--rebind moves the check to another program and back", () => {
+  test("a preview writes nothing; --execute moves both records and keeps attempts and a halt", () => {
+    const started = pinArgs() as LinkedPin;
+    const attempts = [Date.now() - 3 * 60_000, Date.now() - 2 * 60_000];
+    editLedger({ attempts, halted: "auth", failures: 2 });
+    updateClient(NEWER);
+    const link = join(root, LINK);
+    const ledgerBefore = ledger();
+    const ledgerBytes = readFileSync(ledgerPath, "utf8");
+    const opsBytes = readFileSync(opsPath(), "utf8");
+    const preview = run([REBIND, link]);
+    expect(preview.code).toBe(0);
+    expect(preview.json).toMatchObject({
+      result: "preview",
+      client: { from: LOWEST, to: NEWER },
+      path: "changes",
+      ledger: "kept",
+      halted: "auth",
+      attempts24h: 2,
+    });
+    expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBytes);
+    expect(readFileSync(opsPath(), "utf8")).toBe(opsBytes);
+    expect(existsSync(join(state, "claude-client.json"))).toBe(false);
+    noLeaks(preview.out);
+
+    const moved = run([REBIND, link, EXECUTE]);
+    expect(moved.code).toBe(0);
+    expect(moved.json).toMatchObject({ result: "rebound", path: "changes", halted: "auth" });
+    const pin = pinArgs();
+    expect(pin[0]).toBe(link);
+    expect(pin[2]).toBe(NEWER);
+    // Only the program changed: owner, attempts, failures and the halt are as they were.
+    expect(ledger()).toEqual({ ...ledgerBefore, pin });
+    noLeaks(moved.out);
+
+    // The way back is the same command with the earlier path.
+    writeFileSync(join(root, "version"), LOWEST);
+    const back = run([REBIND, started[0], EXECUTE]);
+    expect(back.json).toMatchObject({ result: "rebound", client: { from: NEWER, to: LOWEST } });
+    expect(ledger()).toEqual(ledgerBefore);
+    expect(JSON.parse(readFileSync(opsPath(), "utf8"))).toEqual(JSON.parse(opsBytes));
+  });
+
+  test("until Ops restarts, a pass with the earlier path starts nothing and halts nothing", () => {
+    const started = pinArgs() as LinkedPin;
+    editLedger({ attempts: [], observedAt: 0 });
+    updateClient(NEWER);
+    expect(run([REBIND, join(root, LINK), EXECUTE]).code).toBe(0);
+    const afterRebind = launches();
+    expect(afterRebind).toBe(1);
+    const stale = scheduled(started);
+    expect(stale.code).toBe(1);
+    expect(launches()).toBe(afterRebind);
+    expect(ledger()).toMatchObject({ halted: null, pin: pinArgs() });
+    // A restarted Ops passes the setting it reads then, and the check runs.
+    expect(scheduled(pinArgs()).code).toBe(0);
+    expect(ledger()).toMatchObject({ halted: null, outcome: "refreshed" });
+  });
+
+  test("an unaccepted version, a missing program and a relative path change nothing", () => {
+    const ledgerBytes = readFileSync(ledgerPath, "utf8");
+    const opsBytes = readFileSync(opsPath(), "utf8");
+    updateClient(NEXT_MAJOR);
+    const refused = run([REBIND, join(root, LINK), EXECUTE]);
+    expect(refused.code).toBe(1);
+    expect(refused.json).toEqual({
+      result: "refused",
+      reason: UNSUPPORTED_HALT,
+      version: NEXT_MAJOR,
+      accepted: RANGE,
+    });
+    // A suffixed version is refused by name as well.
+    updateClient(SUFFIXED);
+    expect(run([REBIND, join(root, LINK), EXECUTE]).json).toEqual({
+      result: "refused",
+      reason: UNSUPPORTED_HALT,
+      version: SUFFIXED,
+      accepted: RANGE,
+    });
+    const missing = run([REBIND, join(root, "no-such-program"), EXECUTE]);
+    expect(missing.code).toBe(1);
+    expect(missing.json).toEqual({ result: "refused", reason: "client-unsafe" });
+    expect(run([REBIND, "claude", EXECUTE]).code).toBe(1);
+    expect(run([REBIND, join(root, LINK), "--force"]).code).toBe(1);
+    expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBytes);
+    expect(readFileSync(opsPath(), "utf8")).toBe(opsBytes);
+    noLeaks(refused.out + missing.out);
   });
 });

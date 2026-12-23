@@ -26,9 +26,23 @@ import {
   parseRefreshUsageMs,
   REFRESH_DEADLINES,
   REFRESH_USAGE_ENV,
-  REFRESH_VERSION,
 } from "../packages/domain/src/capacity/claude-refresh";
+import {
+  CLAUDE_CLIENT_FILE,
+  clientFingerprint,
+  clientRecordSchema,
+  clientStatus,
+  decideFollow,
+  parseClientRecord,
+  readClientVersion,
+  UNSUPPORTED_VERSION,
+  type ClientRecord,
+} from "../packages/domain/src/capacity/claude-client";
 import { CLAUDE_PLAN_FILE, claudePlanCheckNote } from "../packages/domain/src/capacity/claude-plan";
+import {
+  isSupportedClaudeVersion,
+  SUPPORTED_CLAUDE_RANGE,
+} from "../packages/domain/src/capacity/claude-source";
 import { createClaudeConfigReader } from "../packages/domain/src/capacity/local-sources";
 import { nodeLocalFs } from "../packages/domain/src/capacity/live";
 import { ASSESSMENT_HORIZON_MS } from "../packages/domain/src/capacity/provider-assessment";
@@ -116,24 +130,65 @@ function writePrivate(path: string, data: string) {
 }
 // While halted, the last outcome belongs to an earlier check and is reported as
 // `priorOutcome`, with the allowlisted diagnosis of the latest attempt if one exists.
+// Also names the program the ledger runs, when it last changed, and an unaccepted version.
 function report(state: State) {
-  console.log(JSON.stringify(statusOf(state, readDiagnostics(), Date.now())));
+  const record = parseClientRecord(readMarker(CLAUDE_CLIENT_FILE));
+  const status = statusOf(state, readDiagnostics(), Date.now());
+  const client = clientStatus(state.pin, state.halted, record, state.unsettled);
+  console.log(JSON.stringify({ ...status, ...client }));
 }
+// The Ops setting's program. Its schema accepts only a version in the accepted range.
 function enrolledPin(): State["pin"] {
   const marker = enrollment.parse(JSON.parse(readMarker() ?? "null"));
-  if (!("pin" in marker) || marker.pin[2] !== REFRESH_VERSION) throw new Error("not-enrolled");
-  return [marker.pin[0], marker.pin[1], REFRESH_VERSION];
+  if (!("pin" in marker)) throw new Error("not-enrolled");
+  return marker.pin;
 }
-function binary(pin: State["pin"]) {
-  const path = realpathSync(pin[0]);
+interface ClientFile {
+  path: string;
+  fingerprint: string;
+}
+// The file a pinned path leads to now. A missing file, anything but a regular file, and a file
+// that group or others can write are refused whatever version it is.
+function clientFile(pinned: string): ClientFile {
+  const path = realpathSync(pinned);
   const stat = lstatSync(path);
-  if (
-    !stat.isFile() ||
-    stat.mode & 0o022 ||
-    pin[1] !== [stat.dev, stat.ino, stat.size, Math.floor(stat.mtimeMs / 1000)].join("-")
-  )
-    throw new Error("client-changed");
-  return path;
+  if (!stat.isFile() || stat.mode & 0o022) throw new Error("client-changed");
+  return { path, fingerprint: clientFingerprint(stat) };
+}
+// The exact pinned file, for the modes that never follow a change.
+function binary(pin: State["pin"]) {
+  const file = clientFile(pin[0]);
+  if (file.fingerprint !== pin[1]) throw new Error("client-changed");
+  return file.path;
+}
+// A lost note leaves `--status` without the time of the change; it never decides a launch.
+function noteClient(record: ClientRecord) {
+  try {
+    writePrivate(join(dir, CLAUDE_CLIENT_FILE), JSON.stringify(clientRecordSchema.parse(record)));
+  } catch {
+    // intentional-swallow: the note only describes the change that the ledger already holds.
+  }
+}
+// The Ops setting and the ledger name one program, so they change together: if the ledger
+// cannot be written, the setting is put back as it was. `prior` is null before any `--enable`.
+// The setting goes first, so a crash between the two writes never leaves a ledger that is ahead
+// of the setting. It leaves a setting that is ahead of the ledger:
+// - from `follow`, which first writes a ledger that is not halted, the next pass finds the file
+//   changed, reads its version again and writes both;
+// - from `--rebind` to another path, the next pass stops with `client-changed` (the path is
+//   never followed), and a ledger that was already halted stays so. Running the same
+//   `--rebind --execute` again writes both, and `--rearm` then lifts the halt.
+function bind(prior: State | null, pin: State["pin"], record: ClientRecord) {
+  const setting = join(dir, "ops.json");
+  const before = readMarker();
+  writePrivate(setting, JSON.stringify({ enabled: true, pin }));
+  try {
+    if (prior !== null) persist({ ...prior, pin });
+  } catch (error) {
+    if (before !== null) writePrivate(setting, before);
+    throw error;
+  }
+  noteClient(record);
 }
 function checkWorkDir() {
   mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -278,6 +333,24 @@ async function command(
   timeout: number,
   exitGrace = 0
 ): Promise<CommandResult> {
+  // A crash from here on must leave a halt. A ledger already halted with the gated
+  // `unexpected-command` (a diagnosis) keeps that code: `incomplete` would replace the
+  // ledger's only record of the zero-turn requirement.
+  const interrupted = state.halted === GATED ? GATED : "incomplete";
+  return launch(path, login, args, timeout, exitGrace, (pid) =>
+    persist({ ...state, halted: interrupted, clientPid: pid })
+  );
+}
+// The one way a client starts. `reserve` runs after the gate exists and before the only write
+// that permits exec; `command` uses it to make the launch durable in the ledger.
+async function launch(
+  path: string,
+  login: string,
+  args: string[],
+  timeout: number,
+  exitGrace: number,
+  reserve: (pid: number) => void
+): Promise<CommandResult> {
   const child = Bun.spawn(["/bin/sh", "-c", gateScript, "claude-gate", path, ...args], {
     cwd,
     env: {
@@ -307,11 +380,7 @@ async function command(
     timer = setTimeout(() => kill("exit-delay"), exitGrace);
   }, timeout);
   try {
-    // A crash from here on must leave a halt. A ledger already halted with the gated
-    // `unexpected-command` (a diagnosis) keeps that code: `incomplete` would replace the
-    // ledger's only record of the zero-turn requirement.
-    const interrupted = state.halted === GATED ? GATED : "incomplete";
-    persist({ ...state, halted: interrupted, clientPid: child.pid });
+    reserve(child.pid);
     child.stdin.write("go\n");
     child.stdin.end();
     const chunks: Uint8Array[] = [];
@@ -396,6 +465,106 @@ function waitOutcome(fetched: number, now: number, earliestAt: number): Outcome 
 }
 const REREAD = "Re-read placement with: minsky observability capacity assess anthropic";
 
+// What a program printed, or null when it printed nothing readable as text.
+function textOf(result: CommandResult): string | null {
+  if (result.bytes === null) return null;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(result.bytes);
+  } catch {
+    // intentional-swallow: output that is not text is no version.
+    return null;
+  }
+}
+// The file behind a pinned path now, against the one whose version was just read.
+function fileSince(pinned: string, seen: ClientFile): "same" | "changed" | "unsafe" {
+  try {
+    const now = clientFile(pinned);
+    return now.path === seen.path && now.fingerprint === seen.fingerprint ? "same" : "changed";
+  } catch {
+    // intentional-swallow: a file that is gone or unsafe is reported as exactly that.
+    return "unsafe";
+  }
+}
+// How long a version read may take: never longer than the sign-in check, and never longer than
+// the wait this pass was given for its usage command.
+function versionWait(limits: Limits) {
+  return Math.min(REFRESH_DEADLINES.authMs, limits.usageMs);
+}
+// A pass that ran no check because the program changed. `earliestAt` is when the bounds on
+// attempts allow a request again, as for every other wait, and never earlier than now.
+// `fetched` is a cache fetch the ledger has not recorded yet; the interval counts from it too.
+function clientUpdated(from: State, now: number, fetched = 0): Outcome {
+  const observed = Math.max(fetched, from.observedAt);
+  return {
+    result: "waiting",
+    reason: "client-updated",
+    earliestAt: Math.max(now, nextEligibleAt(from, observed, "demand", now)),
+  };
+}
+// The newest cache fetch on this machine, or 0 when the cache cannot be read. Only for the time
+// a wait reports: it decides nothing.
+async function newestFetch(): Promise<number> {
+  return (await identity().catch(() => null))?.fetched ?? 0;
+}
+
+// The file behind the pinned path changed. This pass only reads its version, with the same
+// protected launch as every client command, and starts nothing else. An accepted version is
+// recorded in the Ops setting and the ledger for the next pass. One outside the range stops the
+// checks with its text kept for `--status`. A read that settled nothing for a cause an update can
+// produce ends the pass and is tried again at the next one, up to `UNSETTLED_CLIENT_HALT` passes
+// in a row (see `decideFollow`). The path itself is never changed here.
+async function follow(
+  state: State,
+  seen: ClientFile,
+  lookup: LoginLookup,
+  limits: Limits
+): Promise<Outcome> {
+  const halt = (code: NonNullable<State["halted"]>): Outcome => {
+    stop(state, code);
+    return { result: "halted", reason: code };
+  };
+  if (!checkWorkDir()) return halt("unsafe-directory");
+  const login = effectiveLogin(lookup);
+  if (!login) return halt("auth");
+  const answer = await command(state, seen.path, login, ["--version"], versionWait(limits));
+  const now = Date.now();
+  const decision = decideFollow({
+    termination: answer.termination,
+    output: textOf(answer),
+    file: fileSince(state.pin[0], seen),
+    unsettled: state.unsettled ?? 0,
+  });
+  if (decision.kind === "retry") {
+    // Replaces the interrupted-attempt halt `command` left: nothing is wrong yet.
+    const pending: State = { ...state, unsettled: decision.unsettled };
+    persist(pending);
+    return clientUpdated(pending, now, await newestFetch());
+  }
+  // Every other end closes the row of unsettled reads, a stop included.
+  const settled: State = { ...state, unsettled: undefined };
+  if (decision.kind === "stop") {
+    stop(settled, "client-changed");
+    return { result: "halted", reason: "client-changed" };
+  }
+  const record = {
+    path: state.pin[0],
+    fingerprint: seen.fingerprint,
+    version: decision.version,
+    changedAt: now,
+    previousVersion: state.pin[2],
+  };
+  if (decision.kind === "unsupported") {
+    noteClient({ ...record, supported: false });
+    stop(settled, UNSUPPORTED_VERSION);
+    return { result: "halted", reason: UNSUPPORTED_VERSION };
+  }
+  // Clear the interrupted-attempt halt before the two writes in `bind`: a crash between them
+  // then leaves a ledger that is not halted, and the next pass reads the version again.
+  persist(settled);
+  bind(settled, [state.pin[0], seen.fingerprint, decision.version], { ...record, supported: true });
+  return clientUpdated(settled, now, await newestFetch());
+}
+
 // `demand` marks an explicit local request. It shares every check below with the
 // scheduled tick and differs only in the spacing rule: no activity scan, five minutes.
 async function tick(
@@ -409,17 +578,33 @@ async function tick(
     stop(from, code);
     return { result: "halted", reason: code };
   };
-  let client: string;
+  let seen: ClientFile;
+  let recorded: boolean;
   try {
-    if (
-      JSON.stringify(args) !== JSON.stringify(state.pin) ||
-      JSON.stringify(enrolledPin()) !== JSON.stringify(args)
-    )
+    const enrolled = enrolledPin();
+    recorded = JSON.stringify(enrolled) === JSON.stringify(state.pin);
+    // Ops reads its setting once, at its start. After `--rebind` moved the setting and the
+    // ledger together, Ops still names the earlier path: start nothing and fail this pass, so
+    // the stopped checks show until Ops is restarted. Nothing is halted.
+    if (recorded && args.length === 3 && args[0] !== state.pin[0]) {
+      process.exitCode = 1;
+      return { result: "waiting", reason: "ops-restart" };
+    }
+    // The path is never followed: Ops, its setting and the ledger must name the same one.
+    if (args.length !== 3 || args[0] !== state.pin[0] || enrolled[0] !== state.pin[0])
       return halt(state, "client-changed");
-    client = binary(state.pin);
+    seen = clientFile(state.pin[0]);
   } catch {
     return halt(state, "client-changed");
   }
+  // The file behind the path changed: read its version, whether or not the setting has it yet.
+  if (seen.fingerprint !== state.pin[1]) return follow(state, seen, lookup, limits);
+  // The file is the ledger's and the setting names another one: nothing to follow.
+  if (!recorded) return halt(state, "client-changed");
+  // The ledger's own file is back, so a row of unsettled reads of another file has ended. The
+  // count leaves the ledger with this pass's next write.
+  if (state.unsettled !== undefined) state = { ...state, unsettled: undefined };
+  const client = seen.path;
   const before = await identity().catch(() => null);
   if (!before) return halt(state, "invalid-cache");
   if (before.account !== state.account) return halt(state, "account-changed");
@@ -488,7 +673,20 @@ async function tick(
     );
   }
   if (current.fetched < before.fetched) return halt(checking, "invalid-cache");
-  if (binary(state.pin) !== client) return halt(checking, "client-changed");
+  // The program may have updated itself during the sign-in check. The usage command never
+  // starts with a file other than the one checked above: this pass ends, and the next one
+  // reads the new version. A file that is gone or unsafe stops the checks.
+  let again: ClientFile;
+  try {
+    again = clientFile(state.pin[0]);
+  } catch {
+    return halt(checking, "client-changed");
+  }
+  if (again.path !== client || again.fingerprint !== state.pin[1]) {
+    // The sign-in check counted as an attempt, so the interval after it applies to a request.
+    persist(checking);
+    return clientUpdated(checking, started);
+  }
   const reserved = { ...state, attempts: [...attempts, started], checkedAt: started };
   const result = await command(reserved, client, login, usage, limits.usageMs, limits.exitGraceMs);
   const usageEnded = Date.now();
@@ -733,6 +931,80 @@ function parsedOrNull(result: CommandResult): unknown {
   }
 }
 
+const REBIND_PREVIEW = "Nothing was written. Run the same command with --execute to record it.";
+const REBIND_DONE =
+  "Restart Ops so that it reads the setting; until then scheduled checks start nothing. " +
+  "A halt is kept: lift it with --rearm.";
+// The one explicit way to point the usage check at another Claude Code program, or to record a
+// changed program at the same path while checks are stopped. It reads the program's version with
+// the protected launch and accepts only a version in the range. A preview writes nothing. With
+// --execute the Ops setting and the ledger change together, and the ledger keeps its owner, its
+// attempts and any halt. The same command with the earlier path is the way back.
+async function rebind(args: string[], lookup: LoginLookup, limits: Limits) {
+  const [target, flag, ...rest] = args;
+  if (!target || !/^\/[^\0\r\n]+$/.test(target) || rest.length) throw new Error("arguments");
+  if (flag !== undefined && flag !== "--execute") throw new Error("arguments");
+  const refuse = (reason: string, more: Record<string, unknown> = {}) => {
+    process.exitCode = 1;
+    console.log(JSON.stringify({ result: "refused", reason, ...more }));
+  };
+  holdOpsLock("claude-refresh");
+  const prior = readState();
+  if (prior?.clientPid !== undefined) {
+    requireExited(prior.clientPid);
+    delete prior.clientPid;
+  }
+  let seen: ClientFile;
+  try {
+    seen = clientFile(target);
+  } catch {
+    return refuse("client-unsafe");
+  }
+  if (!checkWorkDir()) return refuse("unsafe-directory");
+  const login = effectiveLogin(lookup);
+  if (!login) return refuse("auth");
+  // No ledger write surrounds this launch: a preview writes nothing, and a halt is never
+  // replaced by an interrupted-attempt code. The lock above keeps every other launch out.
+  const answer = await launch(seen.path, login, ["--version"], versionWait(limits), 0, () => {});
+  const read = answer.termination === "exit-0" ? readClientVersion(textOf(answer) ?? "") : null;
+  if (read === null || fileSince(target, seen) !== "same") return refuse("probe-failed");
+  const version = read.text;
+  // A suffixed version is named when it is refused, like any other outside the range.
+  if (!read.plain || !isSupportedClaudeVersion(version))
+    return refuse(UNSUPPORTED_VERSION, { version, accepted: SUPPORTED_CLAUDE_RANGE });
+  let from: State["pin"] | null = prior?.pin ?? null;
+  if (from === null) {
+    try {
+      from = enrolledPin();
+    } catch {
+      // intentional-swallow: no ledger and no usable setting means nothing is moved from.
+    }
+  }
+  const now = Date.now();
+  const summary = {
+    client: { from: from?.[2] ?? null, to: version },
+    path: from !== null && from[0] === target ? "same" : "changes",
+    ledger: prior === null ? "absent" : "kept",
+    halted: prior?.halted ?? null,
+    attempts24h: prior?.attempts.filter((t) => t > now - DAY_MS).length ?? 0,
+  };
+  if (flag !== "--execute") {
+    console.log(JSON.stringify({ result: "preview", ...summary, guidance: REBIND_PREVIEW }));
+    return;
+  }
+  // The program is settled by this command, so a count of unsettled reads ends with it.
+  const kept = prior === null ? null : { ...prior, unsettled: undefined };
+  bind(kept, [target, seen.fingerprint, version], {
+    path: target,
+    fingerprint: seen.fingerprint,
+    version,
+    supported: true,
+    changedAt: now,
+    ...(from === null ? {} : { previousVersion: from[2] }),
+  });
+  console.log(JSON.stringify({ result: "rebound", ...summary, guidance: REBIND_DONE }));
+}
+
 /**
  * Deadlines a test may shorten through the imported entry point; never via CLI. The
  * one environment input is Ops's per-tick usage wait on `--tick`, which can only
@@ -757,6 +1029,7 @@ export async function runRefresh(argv: string[], lookup: LoginLookup, limits: Li
   }
   if (mode === "--request") return request(args, lookup, limits);
   if (mode === "--diagnose") return diagnose(args, lookup, limits);
+  if (mode === "--rebind") return rebind(args, lookup, limits);
   holdOpsLock("claude-refresh");
   const prior = readState();
   if (prior?.clientPid !== undefined) {

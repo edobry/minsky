@@ -258,8 +258,8 @@ at 1h.
   `untrusted-caller`, because its environment does not describe the connected client's account.
 - Freshness uses a provisional 90-second horizon for every source.
 - Claude Code's version comes from the `claude` on `PATH`, which may differ from the running
-  client. Only versions whose usage cache format is known are read; others answer
-  `unsupported-version`.
+  client. Only accepted versions are read (2.1.353 or later, below 3.0.0); others
+  answer `unsupported-version`.
 - `eligible` and `waiting` describe cadence only. They do not say Ops is running, that a check is
   scheduled, or that one will run: the Ops job ticks on its own schedule, ticks missed while the
   machine sleeps or Ops is stopped are not replayed, and activity is known only to that job.

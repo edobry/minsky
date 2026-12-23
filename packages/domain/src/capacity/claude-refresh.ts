@@ -1,6 +1,6 @@
 /** Local, opt-in Claude Code /usage policy. Only the sampler publishes observations. */
 import { z } from "zod";
-import { inspectClaudeCache } from "./claude-source";
+import { inspectClaudeCache, MIN_CLAUDE_VERSION } from "./claude-source";
 import { isIdentity, type ClaudeConfigSubset } from "./collector";
 
 const MINUTE_MS = 60_000;
@@ -25,7 +25,11 @@ const WEEK_SCOPES: readonly string[] = ["all", "model:fable"];
 export const backoffUnit = 5 * MINUTE_MS;
 export const DAY_MS = 24 * idleInterval;
 export const DAY_LIMIT = 150;
-export const REFRESH_VERSION = "2.1.353";
+/**
+ * The version label the helper parses the usage cache under. The cache names no client version,
+ * so one accepted label serves whichever accepted program wrote it.
+ */
+export const REFRESH_VERSION = MIN_CLAUDE_VERSION;
 
 /**
  * Wall-clock budget for one scheduled tick, measured from the moment Ops claims it.
