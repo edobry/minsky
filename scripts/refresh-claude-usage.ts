@@ -169,14 +169,19 @@ function noteClient(record: ClientRecord) {
     // intentional-swallow: the note only describes the change that the ledger already holds.
   }
 }
-// The Ops setting and the ledger name one program, so they change together: if the setting
-// cannot be written, the ledger is put back as it was. `prior` is null before any `--enable`.
+// The Ops setting and the ledger name one program, so they change together: if the ledger
+// cannot be written, the setting is put back as it was. `prior` is null before any `--enable`.
+// The setting goes first. A crash between the two writes then leaves a ledger that still names
+// the earlier file, which the next pass follows again or, for another path, stops on. It never
+// leaves a ledger that is ahead of the setting.
 function bind(prior: State | null, pin: State["pin"], record: ClientRecord) {
-  if (prior !== null) persist({ ...prior, pin });
+  const setting = join(dir, "ops.json");
+  const before = readMarker();
+  writePrivate(setting, JSON.stringify({ enabled: true, pin }));
   try {
-    writePrivate(join(dir, "ops.json"), JSON.stringify({ enabled: true, pin }));
+    if (prior !== null) persist({ ...prior, pin });
   } catch (error) {
-    if (prior !== null) persist(prior);
+    if (before !== null) writePrivate(setting, before);
     throw error;
   }
   noteClient(record);
@@ -542,8 +547,10 @@ async function tick(
   } catch {
     return halt(state, "client-changed");
   }
-  // The file behind the path changed, or an earlier pass recorded it only in part.
-  if (!recorded || seen.fingerprint !== state.pin[1]) return follow(state, seen, lookup);
+  // The file behind the path changed: read its version, whether or not the setting has it yet.
+  if (seen.fingerprint !== state.pin[1]) return follow(state, seen, lookup);
+  // The file is the ledger's and the setting names another one: nothing to follow.
+  if (!recorded) return halt(state, "client-changed");
   const client = seen.path;
   const before = await identity().catch(() => null);
   if (!before) return halt(state, "invalid-cache");
