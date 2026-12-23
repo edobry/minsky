@@ -102,7 +102,7 @@ test("the version is not started before the database can be reached", async () =
   const health = { service: "minsky-reviewer", commit: COMMIT };
   const { code, lines } = await run((port) => standIn(port, health), false);
   expect(lines).toEqual(["The database does not answer"]);
-  expect(code).toBe(1);
+  expect(code).toBe(2);
 }, 20_000);
 
 test.each(["reviewer", "ops"] as const)("the printed trial of %s", (app) => {
@@ -110,8 +110,8 @@ test.each(["reviewer", "ops"] as const)("the printed trial of %s", (app) => {
   const { kind, items } = trial(app, manifest);
   expect(kind).toBe("List");
   expect(items.map((item) => [item.kind, item.metadata.name, item.metadata.namespace])).toEqual([
-    ["NetworkPolicy", "trial", "local-minsky"],
-    ["NetworkPolicy", "trial-database", "local-minsky"],
+    ["NetworkPolicy", `${app}-trial`, "local-minsky"],
+    ["NetworkPolicy", `${app}-trial-database`, "local-minsky"],
     ["Job", `${app}-trial`, "local-minsky"],
   ]);
   const job = trialJob(app, manifest);
@@ -120,6 +120,13 @@ test.each(["reviewer", "ops"] as const)("the printed trial of %s", (app) => {
   expect(job.spec).toMatchObject({ backoffLimit: 1, activeDeadlineSeconds: 1680 });
   const pod = trialPod(app, manifest);
   const [container] = job.spec.template.spec.containers;
+  // The program's verdict ends the Job at once. Anything else gets the second try.
+  expect(job.spec.podFailurePolicy.rules).toEqual([
+    {
+      action: "FailJob",
+      onExitCodes: { containerName: container.name, operator: "In", values: [1] },
+    },
+  ]);
   // The pod of today's trial, and only its command is wrapped.
   expect(job.spec.template.metadata.labels).toEqual({ [TRIAL_LABEL]: app });
   expect(job.spec.template.spec).toEqual({ ...pod.spec, containers: [container] });

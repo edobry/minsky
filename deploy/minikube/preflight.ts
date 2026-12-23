@@ -91,7 +91,7 @@ export function validatorProgram(role: Role) {
  * fail its first job then and try again only a quarter of an hour later. The Service answers
  * only once the database is ready. If it never is, the pod fails and Kubernetes starts it again.
  */
-export function waitProgram(seconds = 120, address = "const [,host,port]=Bun.argv;") {
+export function waitProgram(seconds = 120, address = "const [,host,port]=Bun.argv;", code = 1) {
   return `
  const until=Date.now()+${seconds * 1000};
  ${address}
@@ -100,7 +100,7 @@ export function waitProgram(seconds = 120, address = "const [,host,port]=Bun.arg
    for (const event of ["error","timeout"]) socket.on(event,()=>{socket.destroy();done(false)});
  });
  while (!(await open())) {
-   if (Date.now()>until) {console.error("The database does not answer");process.exit(1)}
+   if (Date.now()>until) {console.error("The database does not answer");process.exit(${code})}
    await Bun.sleep(1000);
  }`;
 }

@@ -152,7 +152,7 @@ export class Deploy {
     const pod = trialPod(this.target.service, manifest);
     const { name } = pod.metadata;
     const removePod = this.kubectl("delete", "pod", name, "--ignore-not-found", "--wait=true");
-    const policies = JSON.stringify(trialPolicies());
+    const policies = JSON.stringify(trialPolicies(this.target.service));
     await this.run(removePod);
     await this.run(this.kubectl("apply", "-f", "-"), policies);
     try {
@@ -176,8 +176,8 @@ export class Deploy {
       await this.sayLastLines(name);
       return started ? "it does not come up" : "it did not start";
     } finally {
-      // The network rules stay: `service.ts --trial` prints them too, for a tool that keeps them.
       await this.world.shell(removePod);
+      await this.world.shell(this.kubectl("delete", "-f", "-", "--ignore-not-found"), policies);
     }
   }
 

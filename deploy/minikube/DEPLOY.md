@@ -78,8 +78,12 @@ bun service.ts --service reviewer --image IMAGE           # then: the Deployment
   the version, and succeeds only when `/health` names the service and the commit at the end of the
   image's tag. The version has 3 minutes to answer. If it ends by itself, the Job fails at once.
   The last line of its log says why, and the lines above are the version's own.
-- A lost pod gets a second try. The Job ends after 28 minutes at the latest, also when the image
-  never arrives, so the tool's own time limit for this step must be longer.
+- Only a lost pod, or a database that does not answer, gets a second try. The Job ends after 28
+  minutes at the latest, also when the image never arrives, so the tool's own time limit for this
+  step must be longer. A Job that ended at that limit has no last line: look at the Job's
+  condition and the pod's events.
+- A failed Job stays failed. To run the trial again when the version is good, delete it
+  (`kubectl delete job reviewer-trial`, or `ops-trial`). The tool makes it again.
 - The Job has the same name for every version, and Kubernetes does not let a Job be changed. So
   the tool must be told to replace it (Flux: `force: true` on this step). Then a new version and a
   way back both run it, and applying the same files again runs nothing. Do not give it a time after

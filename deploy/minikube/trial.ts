@@ -110,9 +110,12 @@ export function trialPod(service: ServiceName, manifest: Deployment) {
   };
 }
 
-/** Adds to the namespace's "deny everything": trial pods reach the database and name lookup. */
-export function trialPolicies() {
-  const trial = { matchExpressions: [{ key: TRIAL_LABEL, operator: "Exists" }] };
+/**
+ * Adds to the namespace's "deny everything": the service's trial pod reaches the database and
+ * name lookup. Named per service, so that no two tool steps own the same rule.
+ */
+export function trialPolicies(service: ServiceName) {
+  const trial = { matchLabels: { [TRIAL_LABEL]: service } };
   const database = [{ port: 5432, protocol: "TCP" }];
   const names = {
     namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "kube-system" } },
@@ -125,7 +128,7 @@ export function trialPolicies() {
     spec,
   });
   const items = [
-    policy("trial", {
+    policy(`${service}-trial`, {
       podSelector: trial,
       policyTypes: ["Ingress", "Egress"],
       egress: [
@@ -133,7 +136,7 @@ export function trialPolicies() {
         { to: [names], ports: ["UDP", "TCP"].map((protocol) => ({ port: 53, protocol })) },
       ],
     }),
-    policy("trial-database", {
+    policy(`${service}-trial-database`, {
       podSelector: DATABASE,
       policyTypes: ["Ingress"],
       ingress: [{ from: [{ podSelector: trial }], ports: database }],
@@ -159,7 +162,7 @@ export function trialProgram(
     "const url=new URL(process.env.MINSKY_PERSISTENCE_POSTGRES_URL),host=url.hostname,port=url.port||5432;";
   return `
  import {connect} from "node:net";
- {${waitProgram(rules, database)}
+ {${waitProgram(rules, database, 2)}
  }
  const version=Bun.spawn(${JSON.stringify(command)},{stdin:"ignore",stdout:"inherit",stderr:"inherit"});
  let over=false;
@@ -194,8 +197,17 @@ export function trialJob(service: ServiceName, manifest: Deployment) {
     // and no old Job stays behind. It is never removed by a timer, or Flux would run it again.
     metadata: { name: metadata.name },
     spec: {
-      // A second try, for a pod that was lost because the Mac slept or the cluster restarted.
+      // A second try for a pod that was lost (the Mac slept, the cluster restarted) or that did
+      // not reach the database (exit code 2). Exit code 1 is the program's verdict: no retry.
       backoffLimit: 1,
+      podFailurePolicy: {
+        rules: [
+          {
+            action: "FailJob",
+            onExitCodes: { containerName: container.name, operator: "In", values: [1] },
+          },
+        ],
+      },
       // The end in every case, also for an image that never arrives: both tries and the download.
       activeDeadlineSeconds: PULL + 2 * (RULES + START),
       template: {
@@ -209,7 +221,7 @@ export function trialJob(service: ServiceName, manifest: Deployment) {
 /** What is applied before a version may replace the running one: the rules, then the Job. */
 export function trial(service: ServiceName, manifest: Deployment) {
   const { namespace } = manifest.metadata;
-  const items = [...trialPolicies().items, trialJob(service, manifest)].map((item) => ({
+  const items = [...trialPolicies(service).items, trialJob(service, manifest)].map((item) => ({
     ...item,
     metadata: { ...item.metadata, namespace },
   }));

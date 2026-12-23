@@ -153,7 +153,7 @@ test.each([
   expect(lab.said.at(-1)).toContain("stays in use, nothing was changed");
   expect(lab.said.at(-1)).toContain(reason);
   expect(lab.time).toBeLessThan(MINUTE);
-  expect(lab.commands.filter((line) => line.includes("delete"))).toHaveLength(2);
+  expect(lab.commands.filter((line) => line.includes("delete"))).toHaveLength(3);
 });
 
 test("a version that fails only after the swap is taken back", async () => {
