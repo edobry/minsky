@@ -15,3 +15,14 @@ export function installResult(
   if (status !== 0) return { ok: false, detail: `exited with status ${status}` };
   return { ok: true, detail: "installed" };
 }
+
+/**
+ * Which of `requiredPaths` a tarball lacks.
+ *
+ * `tarListing` is the output of `tar -tzf`; npm and Bun both put every member
+ * under `package/`. Compared by whole member name.
+ */
+export function missingPackMembers(tarListing: string, requiredPaths: readonly string[]): string[] {
+  const members = new Set(tarListing.split("\n").map((line) => line.trim()));
+  return requiredPaths.filter((path) => !members.has(`package/${path}`));
+}
