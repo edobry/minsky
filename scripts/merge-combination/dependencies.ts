@@ -26,30 +26,47 @@ const BARE_NAME = /["'`]([^"'`\s/]+)["'`]/g;
 const WEB_ALIAS = "@/";
 const WEB_ROOT = "src/cockpit/web/";
 
+/** Bun's name for an `import()`. */
+const LAZY = "dynamic-import";
+
 const parsers = {
   ts: new Bun.Transpiler({ loader: "ts" }),
   tsx: new Bun.Transpiler({ loader: "tsx" }),
 };
 
-/** What `file` imports, as written in it. */
-export function readImports(file: string, text: string): string[] {
+/**
+ * What `file` imports, as written in it.
+ *
+ * @returns `lazy`: those of them that are written as `import()` only, which loads a file when the
+ *   line runs and not when the importing file is loaded.
+ */
+export function readImportKinds(file: string, text: string): { imports: string[]; lazy: string[] } {
   const named = resolveIdentifierImports(text).flatMap(([, specifier]) => specifier ?? []);
   try {
     // The parser refuses the first line of a script that names its interpreter.
     const code = text.replace(/^#!.*/, "");
     const found = parsers[/x$/.test(file) ? "tsx" : "ts"].scanImports(code);
-    return [...found.map(({ path }) => path), ...named];
+    const atLoad = new Set(found.flatMap(({ kind, path }) => (kind === LAZY ? [] : [path])));
+    const imports = [...found.map(({ path }) => path), ...named];
+    return { imports, lazy: [...new Set(imports.filter((path) => !atLoad.has(path)))] };
   } catch {
     // intentional-swallow: a file it cannot parse still has imports, and the regular expressions
-    // of the commit hook find them.
-    return [...extractImportSpecifiers(text), ...named];
+    // of the commit hook find them. They cannot tell the two kinds apart.
+    return { imports: [...extractImportSpecifiers(text), ...named], lazy: named };
   }
+}
+
+/** What `file` imports, as written in it. */
+export function readImports(file: string, text: string): string[] {
+  return readImportKinds(file, text).imports;
 }
 
 /** What the text of one file says about its dependencies. The same text gives the same facts. */
 export interface FileFacts {
   /** What it imports, as written in it. */
   imports: string[];
+  /** Those of `imports` that are written as `import()` only. */
+  lazy: string[];
   /** In a test: the words in quotes that may name a file it reads. Elsewhere: paths in quotes. */
   names: string[];
   computedImport: boolean;
@@ -74,7 +91,7 @@ export function readFacts(file: string, text: string): FileFacts {
     ? [...text.matchAll(BARE_NAME)].map(([, name = ""]) => name)
     : [];
   return {
-    imports: readImports(file, text),
+    ...readImportKinds(file, text),
     names: [...new Set([...extractPathLiterals(text), ...bare])],
     computedImport: hasUnresolvedIdentifierImport(text),
   };
@@ -98,9 +115,13 @@ export class Dependencies {
   /** For each file, the files that it uses directly. */
   private readonly used: Edges = new Map();
 
-  private add(user: string, used: string): void {
+  /** The same, for imports at the top of a file alone: what is loaded whenever the file is. */
+  private readonly usersAtLoad: Edges = new Map();
+
+  private add(user: string, used: string, atLoad: boolean): void {
     this.users.set(used, (this.users.get(used) ?? new Set()).add(user));
     this.used.set(user, (this.used.get(user) ?? new Set()).add(used));
+    if (atLoad) this.usersAtLoad.set(used, (this.usersAtLoad.get(used) ?? new Set()).add(user));
   }
 
   /** Files with an `import()` whose target nobody can read from the text. */
@@ -127,11 +148,12 @@ export class Dependencies {
         readFacts(file, String(fs.readFileSync(`${root}/${file}`)))
       );
       if (facts.computedImport) all.withComputedImport.add(file);
+      const lazy = new Set(facts.lazy);
       for (const specifier of facts.imports) {
         const used = specifier.startsWith(WEB_ALIAS)
           ? resolveSpecifier(`${WEB_ROOT}x.ts`, `./${specifier.slice(2)}`, root, packages, fs)
           : resolveSpecifier(file, specifier, root, packages, fs);
-        if (used) all.add(file, used);
+        if (used) all.add(file, used, !lazy.has(specifier));
       }
       const isTest = TEST_FILE.test(file);
       if (!dataPathsInAllCode && !isTest) continue;
@@ -142,7 +164,7 @@ export class Dependencies {
         for (const path of [literal, `${folder}${literal}`]) {
           const used = toRepoRelative(path);
           if (!used || used === file || !known.has(used)) continue;
-          if (isTest || !CODE.test(used)) all.add(file, used);
+          if (isTest || !CODE.test(used)) all.add(file, used, false);
         }
       }
     }
@@ -152,6 +174,14 @@ export class Dependencies {
   /** `changed` and everything that depends on it. */
   reachedFrom(changed: Iterable<string>): Set<string> {
     return follow(this.users, changed);
+  }
+
+  /**
+   * The part of {@link reachedFrom} that loads `changed` whenever it is loaded itself: over imports
+   * at the top of files alone, without an `import()` and without a file that is named in quotes.
+   */
+  reachedAtLoad(changed: Iterable<string>): Set<string> {
+    return follow(this.usersAtLoad, changed);
   }
 
   /** For everything that depends on `changed`: over how many steps at least. */

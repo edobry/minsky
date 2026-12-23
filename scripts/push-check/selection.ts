@@ -202,6 +202,14 @@ export interface PushSelection {
   bySteps: number[];
   /** For a test that reaches the change: over how many imports. */
   stepsTo(test: string): number | undefined;
+  /**
+   * How many of the tests that reach the change load a changed file whenever they run: over
+   * imports at the top of files alone. The others reach it through an `import()`, which loads a
+   * file only when its line runs, or by a file name in quotes.
+   */
+  atLoad: number;
+  /** For a test that reaches the change: whether it is one of those. */
+  loads(test: string): boolean | undefined;
 }
 
 /** From here on a test is far from the change. */
@@ -229,6 +237,7 @@ export function selectForPush(
   // A test that is reached through a computed import alone has no number of steps: it is far.
   const stepsTo = (test: string): number => Math.min(FAR, steps.get(test) ?? FAR);
   for (const test of byChange) bySteps[stepsTo(test)] = (bySteps[stepsTo(test)] ?? 0) + 1;
+  const atLoad = dependencies.reachedAtLoad(seedsOf(change));
   return {
     everything,
     tests: everything.length > 0 ? runnable : [...byChange, ...always],
@@ -236,5 +245,7 @@ export function selectForPush(
     always: always.length,
     bySteps,
     stepsTo: (test) => (reached.has(test) ? stepsTo(test) : undefined),
+    atLoad: byChange.filter((test) => atLoad.has(test)).length,
+    loads: (test) => (reached.has(test) ? atLoad.has(test) : undefined),
   };
 }

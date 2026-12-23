@@ -219,7 +219,9 @@ test("a broken function with a distant test is found", async () => {
   pushed.failing[DISTANT] = ["total > adds up"];
   expect(await check()).toMatchObject({
     verdict: "fail",
-    failures: [{ check: "tests", file: DISTANT, details: ["total > adds up"], steps: 2 }],
+    failures: [
+      { check: "tests", file: DISTANT, details: ["total > adds up"], steps: 2, atLoad: true },
+    ],
   });
   expect(ran("git worktree remove")).toHaveLength(1);
 });
@@ -319,7 +321,7 @@ test("a test that the base breaks in one zone does not excuse what the push brea
   const result = await check();
   expect(result.verdict).toBe("fail");
   expect(result.failures).toEqual([
-    { check: "tests", file: DISTANT, details: ["total > adds up (UTC)"], steps: 2 },
+    { check: "tests", file: DISTANT, details: ["total > adds up (UTC)"], steps: 2, atLoad: true },
   ]);
   // On the base it ran where it failed here, and nowhere else.
   expect(ran("base ").filter((line) => line.includes("bun test"))).toEqual([
@@ -342,7 +344,13 @@ test("a test that fails in both zones is one failure, and the base is asked in b
   base.failing[DISTANT] = ["UTC|total > adds up"];
   const result = await check();
   expect(result.failures).toEqual([
-    { check: "tests", file: DISTANT, details: [`total > adds up (${SECOND_ZONE})`], steps: 2 },
+    {
+      check: "tests",
+      file: DISTANT,
+      details: [`total > adds up (${SECOND_ZONE})`],
+      steps: 2,
+      atLoad: true,
+    },
   ]);
   expect(result.notes).toEqual([`tests of ${DISTANT} (UTC) fails on the base already (base00000)`]);
 });

@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { TypeChecker } from "../merge-combination/checks";
 import { cleanEnvironment, startPrograms, type Programs } from "./environment";
-import { lockIn } from "./lock";
+import { LOCK, lockIn } from "./lock";
 import { checkPush, type PartTime, type PushCheckResult } from "./run";
 import { checkOut, ensurePackages, fetchCommit, gitWith, readTree } from "./tree";
 
@@ -60,6 +60,7 @@ const EMPTY = {
   reached: 0,
   always: 0,
   bySteps: [],
+  atLoad: 0,
   lint: 0,
   format: 0,
   filesRead: 0,
@@ -104,7 +105,9 @@ export async function checkCommit(
   if ("heldBy" in lock) {
     const problem =
       `process ${lock.heldBy} is checking a commit in ${settings.state}. ` +
-      "Wait for it, or give this check a folder of its own with --state.";
+      "Wait for it, or give this check a folder of its own with --state. " +
+      `If that process is not a check, the file ${LOCK} there is left from before a restart of ` +
+      "the machine: delete it.";
     return { ...noResult(head, [], new Error(problem)), busy: true };
   }
   try {

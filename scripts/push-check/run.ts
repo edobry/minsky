@@ -56,8 +56,17 @@ export interface PartTime {
 
 export interface PushCheckResult {
   verdict: "pass" | "fail" | "no-result";
-  /** `steps`: for a failing test, over how many imports it reaches the change. */
-  failures: { check: string; file: string; details: string[]; steps?: number }[];
+  /**
+   * For a failing test, `steps`: over how many imports it reaches the change. `atLoad`: whether it
+   * loads a changed file whenever it runs, see `PushSelection.atLoad`.
+   */
+  failures: {
+    check: string;
+    file: string;
+    details: string[];
+    steps?: number;
+    atLoad?: boolean;
+  }[];
   notes: string[];
   /** Why there is no result. */
   problem?: string;
@@ -70,6 +79,8 @@ export interface PushCheckResult {
     always: number;
     /** See `PushSelection.bySteps`. */
     bySteps: number[];
+    /** See `PushSelection.atLoad`. */
+    atLoad: number;
     lint: number | "all";
     format: number | "all";
     /** Files that had to be read for the dependency map. The others were known. */
@@ -315,6 +326,7 @@ export async function checkPush(input: PushCheckInput): Promise<PushCheckResult>
       reached: selection.reached,
       always: selection.always,
       bySteps: selection.bySteps,
+      atLoad: selection.atLoad,
       lint: forLint?.length ?? "all",
       format: forFormat?.length ?? "all",
       filesRead: cache.misses,
@@ -401,7 +413,7 @@ export async function checkPush(input: PushCheckInput): Promise<PushCheckResult>
     check,
     file,
     details: details.map(({ text }) => text),
-    ...(check === "tests" ? { steps: selection.stepsTo(file) } : {}),
+    ...(check === "tests" ? { steps: selection.stepsTo(file), atLoad: selection.loads(file) } : {}),
   }));
   return { ...result, verdict: failures.length > 0 ? "fail" : "pass", failures };
 }

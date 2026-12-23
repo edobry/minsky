@@ -187,6 +187,14 @@ export function render(
   const alone = judged.filter(
     ({ record, ci }) => record.verdict === "fail" && ci?.conclusion === "success"
   );
+  const selected = ran.flatMap(({ record }) =>
+    record.selection === undefined || everything.some((one) => one.record === record)
+      ? []
+      : [record.selection]
+  );
+  const atLoadCounts = selected.map(({ atLoad }) => atLoad ?? 0);
+  const reachedCounts = selected.map(({ reached }) => reached);
+  const failing = ran.flatMap(({ record }) => record.failures);
   const partNames = [...new Set(ran.flatMap(({ record }) => record.parts.map(({ part }) => part)))];
   const partTimes = (name: string): number[] =>
     ran.flatMap(({ record }) => record.parts.filter(({ part }) => part === name).map((p) => p.ms));
@@ -259,6 +267,13 @@ export function render(
     `Test files by the number of imports between them and the change, added up over all ` +
       `commits: ${stepsLine(ran.map(({ record }) => record.selection?.bySteps ?? []))}. ` +
       `Failing tests: ${stepsLine(ran.map(({ record }) => failingBySteps(record)))}.`,
+    "",
+    `Of the test files that reach a change, ${quantile(atLoadCounts, 0.5) ?? "none"} of ` +
+      `${quantile(reachedCounts, 0.5) ?? "none"} in the middle case load a changed file ` +
+      "whenever they run: over imports at the top of files alone. The others reach it through " +
+      "an `import()` in a function or a file name in quotes. Of the failing tests, " +
+      `${failing.filter(({ atLoad }) => atLoad === true).length} were of that kind and ` +
+      `${failing.filter(({ atLoad }) => atLoad === false).length} were not.`,
     "",
     `## The quick check passed and \`ci.yml\` failed: ${missed.length} of ${judged.length}`,
     "",

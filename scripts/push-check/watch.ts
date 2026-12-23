@@ -9,10 +9,14 @@
  */
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -213,6 +217,20 @@ export function readRecordLines(folder: string): { records: CheckRecord[]; unrea
 
 export const readRecords = (folder: string): CheckRecord[] => readRecordLines(folder).records;
 
+/** Reads the last byte only: the file grows with every commit of the trial. */
+function endsWithNewLine(path: string): boolean {
+  const { size } = statSync(path);
+  if (size === 0) return true;
+  const last = Buffer.alloc(1);
+  const file = openSync(path, "r");
+  try {
+    readSync(file, last, 0, 1, size - 1);
+  } finally {
+    closeSync(file);
+  }
+  return last.toString() === "\n";
+}
+
 export function storeIn(folder: string): Store {
   const statePath = join(folder, "watch-state.json");
   mkdirSync(folder, { recursive: true });
@@ -228,7 +246,7 @@ export function storeIn(folder: string): Store {
     append(record) {
       const path = join(folder, RECORDS);
       // After a line that was cut short the next record starts on a line of its own.
-      const cut = existsSync(path) && !/(^|\n)$/.test(String(readFileSync(path)));
+      const cut = existsSync(path) && !endsWithNewLine(path);
       appendFileSync(path, `${cut ? "\n" : ""}${JSON.stringify(record)}\n`);
     },
   };

@@ -73,6 +73,7 @@ const passed = (head: string): CommitCheck => ({
     reached: 1,
     always: 0,
     bySteps: [0, 1],
+    atLoad: 1,
     lint: 1,
     format: 1,
     filesRead: 2,

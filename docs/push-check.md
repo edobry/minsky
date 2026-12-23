@@ -24,7 +24,10 @@ bun scripts/check-push.ts --head <commit> --against <commit>~1
 With `--head` the check uses the work tree in the state folder, one check at a time. While the
 watcher or another check is busy there it refuses, with no result and exit code 2, and names the
 process. Wait, or give it a folder of its own with `--state`: the first check there takes longer,
-because it fetches the repository and installs the packages.
+because it fetches the repository and installs the packages. The folder is held by the file
+`check.lock` with the number of the process in it. A process that is gone holds nothing; only
+after a restart of the machine can another program have got the same number, and then the file
+has to be deleted by hand.
 
 | Option            | Meaning                                                                                |
 | ----------------- | -------------------------------------------------------------------------------------- |
@@ -197,9 +200,11 @@ commit, `watch.log`, `watch-state.json`, the copy of the repository (`mirror.git
 A line that a crash cut short is left out and counted; `status` and the report say how many.
 
 A record has the branch and commit, when the commit was seen, started and ended, the load at each of
-these, how long it was held back, how many programs it was allowed, the verdict, what failed (for a
-test with the number of imports between it and the change), the time of every part, the selected
-test files or the reasons for running every test.
+these, how long it was held back, how many programs it was allowed, the verdict, what failed, the
+time of every part, the selected test files or the reasons for running every test. For a failing
+test it has the number of imports between it and the change (`steps`), and whether the test loads
+a changed file whenever it runs (`atLoad`) or reaches it only through an `import()` in a function
+or a file name in quotes.
 
 ### The report
 
@@ -231,8 +236,16 @@ are upper bounds:
 
 What is left is the tests and the type checks themselves. For the 50 newest commits of `main` the
 change reached 353 test files in the middle case and 755 in the slowest tenth, and 42 more run
-always. That is the largest part by far. It is also much more than `bun test --changed` selected
-in an earlier measurement of the main suite alone (18 in the middle case); why the two differ so
-much has not been found out. Only 42 of the 353 in the middle case are within two imports of the
-change. Whether a first verdict from those near tests is good enough is
-what the records are for: each failing test is recorded with its distance.
+always. That is the largest part by far.
+
+Two kinds of edges make it that large. Of the 353 test files, 37 in the middle case (147 in the
+slowest tenth) load a changed file whenever they run: over imports at the top of files alone. The
+others reach it through an `import()` inside a function, which loads a file only when that line
+runs, or by a file name in quotes, which the test may read or not. The first kind alone is near
+what an earlier measurement with `bun test --changed` found for the main suite: 18 test files in
+the middle case.
+
+So a first verdict from the tests of the first kind would be about ten times smaller. Whether it
+would be right often enough is what the trial is to show: every record says how many of its tests
+are of that kind, and for each failing test whether it is, and how many imports lie between it and
+the change.

@@ -94,6 +94,27 @@ describe("the tests that a change reaches", () => {
     expect(selection).toMatchObject({ reached: 2, always: 1 });
   });
 
+  test("and it says which of them load the changed file whenever they run", () => {
+    const [lazy, names] = ["src/lazy.test.ts", "src/names.test.ts"];
+    const files = {
+      ...FILES,
+      // Loads the core only when somebody calls it.
+      "src/lazy.ts": 'export const lazy = () => import("@minsky/domain/core");',
+      [lazy]: 'import { lazy } from "./lazy";\nlazy;',
+      // Names it, and may read it or not.
+      [names]: 'read("packages/domain/src/core.ts");',
+    };
+    const selection = select([CORE], { files });
+    expect(selection.tests.toSorted()).toEqual(
+      [lazy, names, USES_CORE, DISTANT, FOLDERS].toSorted()
+    );
+    expect(selection).toMatchObject({ reached: 4, atLoad: 2 });
+    expect(selection.loads(DISTANT)).toBe(true);
+    expect(selection.loads(lazy)).toBe(false);
+    expect(selection.loads(names)).toBe(false);
+    expect(selection.loads(FOLDERS)).toBeUndefined();
+  });
+
   test("and it says over how many imports each of them reaches it", () => {
     const selection = select([CORE, UNRELATED]);
     // The changed test itself, the test that imports the file, and one three imports away.

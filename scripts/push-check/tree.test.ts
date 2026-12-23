@@ -9,6 +9,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -220,10 +221,12 @@ describe("one check at a time in a state folder", () => {
     expect(lockIn(state(), 303, everyoneRuns)).toEqual({ heldBy: 202 });
   });
 
-  test("a lock file that is still empty belongs to somebody who is taking it right now", () => {
+  test("a lock file without a holder in it holds nothing, and no helper file stays", () => {
     mkdirSync(state(), { recursive: true });
     writeFileSync(join(state(), "check.lock"), "");
-    expect(lockIn(state(), 202, () => false)).toHaveProperty("heldBy");
+    expect(lockIn(state(), 202, everyoneRuns)).toHaveProperty("release");
+    expect(lockIn(state(), 303, everyoneRuns)).toEqual({ heldBy: 202 });
+    expect(readdirSync(state())).toEqual(["check.lock"]);
   });
 
   test("a state folder that cannot be used is a check without a result, not an exception", async () => {

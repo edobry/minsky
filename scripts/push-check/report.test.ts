@@ -18,6 +18,7 @@ function record(head: string, endedAt: number, more: Partial<CheckRecord> = {}):
       reached: 10,
       always: 2,
       bySteps: [2, 8],
+      atLoad: 6,
       lint: 1,
       format: 1,
       filesRead: 3,
@@ -111,7 +112,10 @@ describe("the report", () => {
     record("ccc", 40, { loadAtStart: 90, heldForLoadMs: 20_000 }),
     record("ddd", 13, {
       verdict: "fail",
-      failures: [{ check: "tests", file: "a.test.ts", details: ["x"], steps: 3 }],
+      failures: [
+        { check: "tests", file: "a.test.ts", details: ["x"], steps: 3, atLoad: true },
+        { check: "tests", file: "b.test.ts", details: ["y"], steps: 6, atLoad: false },
+      ],
     }),
     record("eee", 200, {
       testFiles: 1500,
@@ -121,6 +125,7 @@ describe("the report", () => {
         reached: 0,
         always: 0,
         bySteps: [],
+        atLoad: 0,
         lint: "all",
         format: "all",
         filesRead: 9,
@@ -164,13 +169,20 @@ describe("the report", () => {
       "- bbb (task/bbb): 12 test files were selected. CI: https://github.com/edobry/minsky/actions/runs/bbb"
     );
     expect(text).toContain("## The quick check failed and `ci.yml` passed: 1 of 4");
-    expect(text).toContain("- ddd (task/ddd): the quick check found: tests a.test.ts.");
+    expect(text).toContain(
+      "- ddd (task/ddd): the quick check found: tests a.test.ts, tests b.test.ts."
+    );
   });
 
   test("says how often every test ran, and the time of each part", () => {
     expect(text).toContain("Every test ran for 1 of 5 commits (20 %).");
     expect(text).toContain("| types | 4.0 s | 4.0 s |");
-    expect(text).toContain("added up over all commits: 0: 8, 1: 32. Failing tests: 3: 1.");
+    expect(text).toContain("added up over all commits: 0: 8, 1: 32. Failing tests: 3: 1, 6: 1.");
+    expect(text).toContain(
+      "Of the test files that reach a change, 6 of 10 in the middle case load a changed file " +
+        "whenever they run"
+    );
+    expect(text).toContain("Of the failing tests, 1 were of that kind and 1 were not.");
   });
 });
 
