@@ -481,7 +481,8 @@ simulated minutes of renewals and the local Cockpit response endpoint.
   capacity that is back after a used reset.
 - **Database load:** the child reads the local tick file first and connects only after a newly
   stored Claude reading, or every five minutes.
-- **Limits:** one message per event, at most three in 24 hours.
+- **Limits:** one message per event, at most six in 24 hours. "Capacity is back" is never held
+  back and is not counted among the six.
 - **Not covered:** Ops not running, or the Mac off or asleep.
 - **Chats:** a chat that waits for capacity runs `minsky observability capacity wait` in the
   background (Class B, a local file poll every 20 seconds, no model, no database, no provider). It

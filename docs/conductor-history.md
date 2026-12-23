@@ -334,24 +334,30 @@ Restart local Ops from the tray. Check for `capacity-claude-refresh` in
 `/health` alongside the original two jobs. A minute tick is an eligibility
 check. The client runs at most once per ten minutes when a Claude project
 transcript changed after the last attempt or cache fetch, including a final
-check if work then stops. Otherwise the interval is an hour to pick up web
-or remote use. Each awake tick can run once. Missed ticks never accumulate.
+check if work then stops. It also runs once per ten minutes, with or without
+such a change, while the local usage cache shows the shared week or Fable at
+95% or more, so that a used reset or the renewal is read within ten minutes;
+`capacity assess` names that next check. Otherwise the interval is an hour to
+pick up web or remote use. Each awake tick can run once. Missed ticks never accumulate.
 Ten-minute spacing limits background checks to 144 per day in steady state,
 under the 150-attempt rolling cap. Activity detection uses only file metadata
 under `~/.claude/projects` (one project level, at most 8,192 directory entries,
 no linked logs). Sessions without saved transcripts can therefore get only
-hourly background coverage; use an explicit request, described below, when a
-decision needs a newer reading.
+hourly background coverage below 95%; use an explicit request, described below,
+when a decision needs a newer reading.
 
 Earlier releases spaced active checks five minutes apart. Replaying 137 ledger
 attempts at ten-minute spacing retained 86 and freed up to 51 opportunities.
-The ledger format is unchanged, so old and new helpers read the same file.
+That change left the ledger format as it was. The optional field `timeouts`
+came later, and a helper from before it refuses a ledger that has the field: see
+[below](#diagnosing-an-unexpected-command-result).
 
 The first enrollment counts the latest recent cache fetch toward the 150
 attempts per rolling day. A dedicated SQLite writer lock serializes ticks
 and operator changes. Keep the private 0600 `claude-refresh.json` in
 `~/.local/state/minsky/conductor` intact across restarts. It records the
-enrolled account UUID, client pin, attempt timestamps and diagnostic state.
+enrolled account UUID, client pin, attempt timestamps, diagnostic state and,
+while such a row is open, the number of silent timeouts in a row.
 Every attempted check consumes a slot even if authentication or refresh
 fails. Neither disable nor rearm resets the rolling budget. Run
 
@@ -407,7 +413,10 @@ earlier check, so it appears only as `priorOutcome`, never as `outcome`.
 A successful local command with no fresh evidence backs off exponentially
 to hourly. A lost login, unsafe or mismatched identity, changed client,
 backwards clock, interrupted attempt or unexpected command result stops
-automatic requests. While enabled and halted, every scheduled Ops tick fails
+automatic requests. One result is not unexpected at first: a usage command
+killed at its deadline without any output is a failed check with that backoff,
+and only the third in a row stops them
+([below](#diagnosing-an-unexpected-command-result)). While enabled and halted, every scheduled Ops tick fails
 without launching anything, so `/health` shows a fresh `lastErrorAt` for
 `capacity-claude-refresh` instead of a quiet success. A disabled ledger does not fail.
 Verify the signed-in account and client and resolve the cause before explicitly running
@@ -440,10 +449,6 @@ failure:
 f="$HOME/.local/state/minsky/conductor/claude-refresh.json"
 jq 'del(.timeouts)' "$f" > "$f.new" && chmod 600 "$f.new" && mv "$f.new" "$f"
 ```
-
-While the shared week or Fable is at 95% or more in the local usage cache, the checker keeps its
-10-minute spacing also when no chat works, so that a used reset or the renewal is read within ten
-minutes. `capacity assess` names that next check. The limit of 150 checks a day holds.
 
 A check that halts with `unexpected-command` records why in the private 0600
 `claude-refresh-diagnostic.json` beside the ledger, using fixed categories only:

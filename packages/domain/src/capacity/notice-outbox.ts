@@ -35,8 +35,9 @@ export const NOTICE_OUTBOX_FILE_NAME = "plan-notices.sqlite";
 /** The child filed what it could, but could not read every source: send, then count a failure. */
 export const NOTICES_INCOMPLETE_EXIT = 3;
 /**
- * The owner's choice. Three was too few on the one evening a reset was used: a stoppage, a renewal
- * and a 95% warning had filled the day, and the message that capacity was back would not have gone.
+ * Three was too few on the one evening a reset was used: a stoppage, a renewal and a 95% warning
+ * had filled the day, and the message that capacity was back would not have gone. Six leaves room
+ * for those three twice over. Neither number was chosen by the account owner.
  */
 export const MAX_MESSAGES_PER_DAY = 6;
 /** Sent whatever was sent before, and not counted against the others. */

@@ -14,14 +14,14 @@ known. There are five events, each told once. Nothing has to be opened or asked 
 The two that ring are not sent when the week renews before the rest is used at the recent pace.
 Silent messages arrive without a sound and wait. The messages look like this:
 
-- `Claude week renewed Tue 2:00 AM. Now: Fable 1%, shared Claude week 4%. Next renewal Tue Jan 5, 2:00 AM.`
-  Seen more than an hour late, it adds `Seen 5 h late: no reading until 7:10 AM.`
-- `Conductor has had no Claude reading for 3 h. Last: 9:15 PM, Fable 40%, shared Claude week 35%. The week renews Tue Jan 5, 2:00 AM and I will not see it until readings return. Tell the Conductor chat.`
-- `Fable is at 95%, shared Claude week 60%. Time to use a Fable reset (2 left, use by Feb 1, 9:00 AM): Fable goes to 0 and about 48 shared points come back. Claude > Settings > Usage. Week renews Tue Jan 5, 2:00 AM.`
-- `At 8:29 PM the shared Claude week was at 95%, Fable at 20%. At 100% all Claude work stops until it renews Tue Jan 5, 2:00 AM. No reset is recorded.`
-  With a reset that helps, it says instead how many shared points come back.
-
-- `Claude capacity is back at 9:00 PM. Fable 16% to 1%, shared Claude week 100% to 1%: 99 shared points back. Good until the week renews Tue Jan 5, 2:00 AM. Waiting chats are woken; you need not tell anyone.`
+- `Claude week renewed Tue 2:00 AM. At 2:10 AM: Fable 0%, shared Claude week 0%. Next renewal Tue Dec 29, 2:00 AM.`
+  Seen more than an hour late, it ends with `Seen 13 h late: no reading until 3:18 PM.`
+- `Conductor has had no Claude reading for 3 h. Last: 10:52 PM, Fable 91%, shared Claude week 77%. The week renews Tue Dec 22, 2:00 AM and I will not see it until readings return. Tell the Conductor chat.`
+- `At 11:55 AM Fable was at 95%, the shared Claude week at 74%. Time to use a Fable reset (2 left, use by Mar 8, 2:59 AM): Fable goes to 0 and about 48 shared points come back. Claude > Settings > Usage. Week renews Tue Dec 29, 2:00 AM.`
+- `At 11:55 AM the shared Claude week was at 95%, Fable at 3%. At 100% all Claude work stops until it renews Tue Dec 29, 2:00 AM. No reset is recorded.`
+  With a reset that helps:
+  `At 11:55 AM the shared Claude week was at 95%, Fable at 60%. A Fable reset would give back about 30 shared points (2 left, use by Mar 8, 2:59 AM). Claude > Settings > Usage. Week renews Tue Dec 29, 2:00 AM.`
+- `Claude capacity is back at 9:00 PM. Fable 16% to 1%, shared Claude week 100% to 1%: 99 shared points back. Good until the week renews Tue Dec 29, 2:00 AM. Waiting chats are woken; you need not tell anyone.`
   Silent. It is read from two stored readings in a row: a week that fell by 5 points or more before
   its renewal time, with both allowances under 95% afterwards. No reset has to be recorded for it.
 

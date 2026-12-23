@@ -476,7 +476,8 @@ guidance must follow.
 
 ## Waiting for capacity
 
-When the answer is `wait` and the first option is a Claude account, the answer carries
+When the answer is `wait`, the first option is a Claude account, and what it waits for is the shared
+week or the Fable week at a reading of 85% or more, the answer carries
 `waitCommand: "minsky observability capacity wait"` and its `summary` ends with how to use it: start
 the command with Bash and `run_in_background: true`, then end the turn. It uses no Claude, and its
 end wakes the chat when a used reset or the weekly renewal was seen, or when that can no longer be
