@@ -176,7 +176,10 @@ what the client declares.
   `prepare` under the sandbox profile on a free port of this machine. The profile is then told to
   let that one port through, next to the database's. The runner waits for `/health` (120 s), and
   stops the server by its process id when the session or the dry run ends, also after an error.
-  Its output is in `http-server.log` in the trial folder.
+  Its output is in `http-server.log` in the trial folder. The server refuses a caller without a
+  bearer token, so the runner draws one for this one server, gives it to the server in its
+  environment and to the shim as the file `session-server-token` in the trial folder. It is
+  never printed and is on no command line.
 - **The shim** is started through `scripts/cli-entry.ts` (`bun src/cli.ts` knows no `shim`).
   That script runs `dist/mcp-shim.js` in place of the commit's source when the file exists, so
   with that file present nothing is started: remove it.

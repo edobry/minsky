@@ -364,9 +364,17 @@ def shim_path(root, d, env, minsky, profile, sandbox=True, wait=120):
     port = free_port()
     allow_port(profile, port)
     box = sandboxed(profile) if sandbox else []
+    # The HTTP server refuses a caller without a bearer token (it has a sign-in provider of its own even
+    # when no token is set). A token is drawn here for this one server, given to it in its environment and
+    # to the shim as a file under the trial folder. It is never printed and never put on a command line.
+    token = root / 'session-server-token'
+    drawn = secrets.token_hex(32)
+    token.touch(mode=0o600)
+    token.write_text(drawn)
     with open(root / 'http-server.log', 'ab') as log:
         p = sp.Popen(box + minsky + ['mcp', 'start', '--http', '--host', '127.0.0.1', '--port', str(port)], cwd=d,
-                     env=dict(env, HOME=str(root / 'minsky-home')), stdin=sp.DEVNULL, stdout=log, stderr=log)
+                     env=dict(env, HOME=str(root / 'minsky-home'), MINSKY_MCP_AUTH_TOKEN=drawn),
+                     stdin=sp.DEVNULL, stdout=log, stderr=log)
         try:
             end = time.monotonic() + wait
             while not healthy(f'http://127.0.0.1:{port}/health'):
@@ -374,7 +382,7 @@ def shim_path(root, d, env, minsky, profile, sandbox=True, wait=120):
                 client.check(time.monotonic() < end, f"the session's HTTP server was not healthy within {wait}s")
                 time.sleep(.5)
             yield SHIM, [shutil.which('bun') or 'bun', str(client.ROOT / 'scripts/cli-entry.ts'), 'mcp', 'shim',
-                         '--url', f'http://127.0.0.1:{port}/mcp']
+                         '--url', f'http://127.0.0.1:{port}/mcp', '--token-file', str(token)]
         finally:
             p.terminate()
             try:
@@ -385,12 +393,18 @@ def shim_path(root, d, env, minsky, profile, sandbox=True, wait=120):
 
 
 def ask_arguments(tool):
-    """Arguments for one made-up ask, from the tool's own schema: every required field, nothing else."""
+    """Arguments for one made-up ask: a decision with two options, as the server's form check wants it,
+    and a made-up text for any other required text field of the tool's schema."""
     schema = tool.get('inputSchema') or {}
+    known = schema.get('properties') or {}
     made = dict(kind=ASK_KIND, title='Comparison run check: where does an ask go',
-                question='A check of the comparison run, filed without a model. Nobody needs to answer it.')
-    return {k: made.get(k, 'A check of the comparison run.') for k in {*(schema.get('required') or []), *made}
-            if k in made or (schema.get('properties') or {}).get(k, {}).get('type', 'string') == 'string'}
+                question='A check of the comparison run, filed without a model. Nobody needs to answer it.',
+                options=[dict(label='Leave it open'), dict(label='Close it')])
+    args = {k: v for k, v in made.items() if k in known or k != 'options'}
+    for k in schema.get('required') or []:
+        if k not in args and known.get(k, {}).get('type', 'string') == 'string':
+            args[k] = 'A check of the comparison run.'
+    return args
 
 
 def ask_route(start, **server):

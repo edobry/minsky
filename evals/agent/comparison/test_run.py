@@ -881,8 +881,8 @@ class HttpServer(Case):
         with self.path() as (name, argv):
             self.assertEqual(name, 'shim')
             self.assertEqual(argv[1:4], [str(self.checkout / 'scripts/cli-entry.ts'), 'mcp', 'shim'])
-            port = int(argv[-1].split(':')[2].split('/')[0])
-            self.assertEqual(argv[-2:], ['--url', f'http://127.0.0.1:{port}/mcp'])
+            port = int(argv[argv.index('--url') + 1].split(':')[2].split('/')[0])
+            self.assertEqual(argv[4:], ['--url', f'http://127.0.0.1:{port}/mcp', '--token-file', str(self.root / 'session-server-token')])
             self.assertTrue(run.healthy(f'http://127.0.0.1:{port}/health'))
             rules = self.profile.read_text().splitlines()
             self.assertIn(run.port_rule(5433), rules)
@@ -894,7 +894,7 @@ class HttpServer(Case):
 
     def test_it_is_stopped_when_the_block_fails_too(self):
         with self.assertRaises(KeyError), self.path() as (name, argv):
-            port = int(argv[-1].split(':')[2].split('/')[0])
+            port = int(argv[argv.index('--url') + 1].split(':')[2].split('/')[0])
             raise KeyError('made up')
         end = time.monotonic() + 10
         while run.healthy(f'http://127.0.0.1:{port}/health') and time.monotonic() < end:
