@@ -31,7 +31,7 @@ import {
   REFRESH_USAGE_ENV,
 } from "../packages/domain/src/capacity/claude-refresh";
 import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity/claude-plan";
-import { CLOCK_SHIFT_ENV_VAR, parseShiftMs } from "../tests/clock-shift";
+import { clockShiftSource } from "../tests/clock-shift";
 
 const REQUIRES_DIAGNOSIS = "requires-diagnosis";
 const UNEXPECTED = "unexpected-command" as const;
@@ -45,15 +45,7 @@ const OTHER = "abcdabcd-0000-4000-8000-00000000dddd";
 // The checker compares times this file writes with times that it and the fake client read, so all
 // three need one clock. A process started here does not load the preload, and the fake client gets
 // no variable from the checker, so the shift is written into the source each of them runs first.
-// Empty in a normal run.
-const SHIFT_CLOCK =
-  parseShiftMs(process.env) === null
-    ? ""
-    : `const { installClockShift } = await import(${JSON.stringify(
-        resolve(import.meta.dir, "../tests/clock-shift.ts")
-      )});
-installClockShift(${JSON.stringify({ [CLOCK_SHIFT_ENV_VAR]: process.env[CLOCK_SHIFT_ENV_VAR] })});
-`;
+const SHIFT_CLOCK = clockShiftSource();
 // How a child loads the checker from its source file. The import is dynamic so that the shift is
 // already installed when the checker's modules are evaluated.
 const LOAD_SOURCE = `const { runRefresh } = await import(${JSON.stringify(TOOL)});`;
