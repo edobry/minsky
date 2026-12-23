@@ -3,35 +3,30 @@
  *
  * An area keeps one list of what the principal wants, in the principal's own
  * words, in the Direction section of one task: the area's home task. This
- * module reads such a list, picks the few lines that matter most to one task
- * and prints each as one short line. It writes nothing.
+ * module finds the list a task serves, picks the few lines that matter most to
+ * that task and prints each as one short line. It writes nothing.
  *
- * Two formats are read. The plan's format has a heading `### D<n>. <title>`
- * per line, the words in `> ` lines, a source line starting with a dash, and
- * `Key: value` lines. The lists written before it are list items
- * `1. **Title.** text` with the words in double quotes in running text, or
- * plain paragraphs that quote the words.
+ * Reading a list out of a task text is `direction-list-reader.ts`.
  */
 import { getLoggableErrorSummary } from "../errors/index";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import {
+  ISO_DAY,
+  MONTHS,
+  nobodyCarries,
+  readDirections,
+  type DirectionLine,
+} from "./direction-list-reader";
 import type { TaskGraphService } from "./task-graph-service";
 import type { TaskServiceInterface } from "./taskService";
 
-export interface DirectionLine {
-  /** "D4"; for a list without numbers of its own, the item's position as "D<n>". */
-  id: string;
-  title: string;
-  /** The principal's words, as written. The newest statement is first. */
-  quotes: string[];
-  /** Day of the newest statement, `YYYY-MM-DD`. */
-  date?: string;
-  state?: string;
-  covers?: string;
-  seenBy?: string;
-  reading?: string;
-  /** "nobody" is a value. */
-  carriedBy?: string;
-}
+export {
+  nobodyCarries,
+  parseDirections,
+  readDirections,
+  type DirectionLine,
+  type DirectionReading,
+} from "./direction-list-reader";
 
 export interface DirectionLines {
   /** The task whose Direction section the lines come from. */
@@ -47,292 +42,71 @@ export interface DirectionLines {
 export const DIRECTION_LINE_MAX_CHARS = 160;
 export const DIRECTION_LINES_DEFAULT_MAX = 5;
 
-const HEADING = /^(#{1,6})\s+(.*)$/;
-const FENCE = /^\s*(```|~~~)/;
-const D_HEADING = /^#{2,6}\s+D(\d+)\.\s+(.*)$/;
-const ITEM_START = /^\s{0,3}(?:(\d+)\.|[-*])\s+\*\*(.+?)\*\*(.*)$/;
-const ISO_DAY = /\b(20\d\d)-(\d\d)-(\d\d)\b/;
-/** Headings that start with "Direction" and mean a choice made in the task, not a list. */
-const OTHER_MEANING = /^directions?\W+(?:chosen|changed?|changes|decision|decided|settled)\b/i;
-const NAMES_PRINCIPAL = /\beugene\b|\btheir (?:own )?words\b/i;
-/** How much of a section is read to see whether it names the principal. */
-const NAMING_WINDOW = 400;
-
-const KEYS = {
-  State: "state",
-  Covers: "covers",
-  "Seen by": "seenBy",
-  "Carried by": "carriedBy",
-  "Served by": "carriedBy",
-  "Reading (agent)": "reading",
-} as const;
-type KeyName = keyof typeof KEYS;
-/** Keys of the format that end a value and are not kept. */
-const OTHER_KEYS = ["Corrected (agent)", "Changes", "Asked"];
-const KEY_PATTERN = new RegExp(
-  `(?:^|[\\s.;(])(${[...Object.keys(KEYS), ...OTHER_KEYS]
-    .map((key) => key.replace(/[()]/g, "\\$&"))
-    .join("|")}):`,
-  "g"
-);
-/** Keys whose value is a word or a name, so it ends with its sentence. */
-const SHORT_VALUE: ReadonlySet<string> = new Set(["State", "Covers", "Carried by", "Served by"]);
-
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
-
-/** The Direction sections of a text that are lists of the principal's wishes. */
-function directionListSections(spec: string): string[] {
-  const sections: { heading: string; lines: string[] }[] = [];
-  let open: { heading: string; lines: string[] } | null = null;
-  /** Level of the Direction heading being read, or 0 outside one. */
-  let inside = 0;
-  let fenced = false;
-  for (const line of spec.split("\n")) {
-    if (FENCE.test(line)) fenced = !fenced;
-    const [, hashes = "", title = ""] = fenced ? [] : (HEADING.exec(line) ?? []);
-    const endsSection = hashes !== "" && (inside === 0 || hashes.length <= inside);
-    if (endsSection && !(inside > 0 && D_HEADING.test(line))) {
-      const isDirection = /^directions?\b/i.test(title.trim());
-      inside = isDirection ? hashes.length : 0;
-      open = isDirection ? { heading: title.trim(), lines: [] } : null;
-      if (open) sections.push(open);
-      continue;
-    }
-    open?.lines.push(line);
-  }
-  return sections
-    .filter(({ heading, lines }) => {
-      if (OTHER_MEANING.test(heading)) return false;
-      return (
-        NAMES_PRINCIPAL.test(heading) ||
-        NAMES_PRINCIPAL.test(lines.join("\n").slice(0, NAMING_WINDOW))
-      );
-    })
-    .map(({ lines }) => lines.join("\n"));
-}
-
-/** The `Key: value` pairs in a text, wherever on a line they stand. */
-function readKeys(text: string): Partial<Record<(typeof KEYS)[KeyName], string>> {
-  const found: Partial<Record<(typeof KEYS)[KeyName], string>> = {};
-  for (const line of text.split("\n")) {
-    const hits = [...line.matchAll(KEY_PATTERN)];
-    hits.forEach((hit, index) => {
-      const key = hit[1] ?? "";
-      if (!(key in KEYS)) return;
-      const from = (hit.index ?? 0) + hit[0].length;
-      const next = hits[index + 1];
-      let value = line.slice(from, next ? next.index : undefined);
-      if (SHORT_VALUE.has(key)) value = value.split(/[.;](?:\s|$)/)[0] ?? "";
-      value = oneLine(value.replace(/\*\*/g, "")).replace(/[.;,)]+$/, "");
-      if (value) found[KEYS[key as KeyName]] ??= value;
-    });
-  }
-  return found;
-}
-
-function parseBlock(id: string, title: string, body: string[]): DirectionLine {
-  /** Statements in the order written: the words and the day from their source line. */
-  const statements: { quote: string[]; day?: string }[] = [];
-  let quoting = false;
-  for (const line of body) {
-    if (line.startsWith(">")) {
-      if (!quoting) statements.push({ quote: [] });
-      quoting = true;
-      statements[statements.length - 1]?.quote.push(line.replace(/^>\s?/, ""));
-      continue;
-    }
-    quoting = false;
-    const last = statements[statements.length - 1];
-    if (/^\s*(?:—|–|--)\s/.test(line) && last && last.day === undefined) {
-      last.day = ISO_DAY.exec(line)?.[0];
-    }
-  }
-  const stated = statements
-    .map((statement, written) => ({
-      ...statement,
-      written,
-      text: oneLine(statement.quote.join(" ")),
-    }))
-    .filter((statement) => statement.text !== "")
-    // Newest first: by day when both have one, else the one written later.
-    .sort((a, b) =>
-      a.day && b.day && a.day !== b.day ? b.day.localeCompare(a.day) : b.written - a.written
-    );
-  const keyText = body.filter((line) => !line.startsWith(">")).join("\n");
-  return {
-    id,
-    title: oneLine(title),
-    quotes: stated.map((statement) => statement.text),
-    ...(stated[0]?.day ? { date: stated[0].day } : {}),
-    ...readKeys(keyText),
-  };
-}
-
 /**
- * Passages in double quotes of four words or more. A text whose plain quote
- * marks do not pair up gives none from them: pairing them anyway would take
- * the text between two quotes for a quote.
+ * "2026-12-20" as "Dec 20" when `now` is in the same year, else "Dec 20, 2026". Without a
+ * clock the year is always printed: a day without its year reads as this year's.
  */
-function quotedPassages(text: string): string[] {
-  const found: { at: number; words: string }[] = [];
-  for (const match of text.matchAll(/“([^“”]*)”/g)) {
-    found.push({ at: match.index ?? 0, words: match[1] ?? "" });
-  }
-  const plain = [...text.matchAll(/"/g)].map((match) => match.index ?? 0);
-  if (plain.length % 2 === 0) {
-    for (let i = 0; i < plain.length; i += 2) {
-      const [from = 0, to = 0] = [plain[i], plain[i + 1]];
-      found.push({ at: from, words: text.slice(from + 1, to) });
-    }
-  }
-  return found
-    .sort((a, b) => a.at - b.at)
-    .map(({ words }) => oneLine(words))
-    .filter((words) => words.split(" ").length >= 4);
-}
-
-function parseItem(id: string, title: string, rest: string): DirectionLine {
-  const keys = readKeys(rest);
-  const nobody = /\*\*nobody\*\*/i.test(rest) ? { carriedBy: "nobody" } : {};
-  const day = dayIn(rest);
-  return {
-    id,
-    title: oneLine(title).replace(/[.:]$/, ""),
-    quotes: quotedPassages(rest),
-    ...(day ? { date: day } : {}),
-    ...keys,
-    ...nobody,
-  };
-}
-
-const WRITTEN_DAY = new RegExp(`\\b(${MONTHS.join("|")})[a-z]*\\.? (\\d{1,2}), (20\\d\\d)\\b`);
-
-/** The day a text names: `2026-03-02`, or `Mar 2, 2026` as the same. */
-function dayIn(text: string): string | undefined {
-  const iso = ISO_DAY.exec(text)?.[0];
-  if (iso) return iso;
-  const [, month = "", day = "", year = ""] = WRITTEN_DAY.exec(text) ?? [];
-  if (!month) return undefined;
-  const number = String(MONTHS.indexOf(month) + 1).padStart(2, "0");
-  return `${year}-${number}-${day.padStart(2, "0")}`;
-}
-
-/**
- * A list written as plain paragraphs: each paragraph that quotes four words or
- * more is a line, and what stands before the quote (the day, the chat) is its title.
- */
-function parseParagraphs(section: string, startAt: number): DirectionLine[] {
-  const parsed: DirectionLine[] = [];
-  for (const paragraph of section.split(/\n\s*\n/)) {
-    if (/^\s*(?:[-*]|\d+\.|#{1,6})\s/.test(paragraph)) continue;
-    const quotes = quotedPassages(paragraph);
-    const [first] = quotes;
-    if (first === undefined) continue;
-    const before = oneLine(paragraph.slice(0, paragraph.search(/["“]/))).replace(/[:,]$/, "");
-    const day = dayIn(paragraph);
-    parsed.push({
-      id: `D${startAt + parsed.length + 1}`,
-      title: before || first,
-      quotes,
-      ...(day ? { date: day } : {}),
-      ...readKeys(paragraph),
-    });
-  }
-  return parsed;
-}
-
-function parseSection(section: string, startAt: number): DirectionLine[] {
-  const lines = section.split("\n");
-  const parsed: DirectionLine[] = [];
-  if (lines.some((line) => D_HEADING.test(line))) {
-    let open: { id: string; title: string; body: string[] } | null = null;
-    const close = () => open && parsed.push(parseBlock(open.id, open.title, open.body));
-    for (const line of lines) {
-      const [, number, title = ""] = D_HEADING.exec(line) ?? [];
-      if (number !== undefined) {
-        close();
-        open = { id: `D${number}`, title, body: [] };
-      } else open?.body.push(line);
-    }
-    close();
-    return parsed;
-  }
-  if (!lines.some((line) => ITEM_START.test(line))) return parseParagraphs(section, startAt);
-  let open: { number?: string; title: string; rest: string[] } | null = null;
-  const close = () => {
-    if (!open) return;
-    const id = `D${open.number ?? startAt + parsed.length + 1}`;
-    parsed.push(parseItem(id, open.title, open.rest.join("\n")));
-    open = null;
-  };
-  let blankBefore = false;
-  for (const line of lines) {
-    const [, number, title = "", rest = ""] = ITEM_START.exec(line) ?? [];
-    if (title) {
-      close();
-      open = { number, title, rest: [rest] };
-    } else if (HEADING.test(line) || (blankBefore && /^\S/.test(line))) {
-      // A heading or a new paragraph at the margin ends the item.
-      close();
-    } else open?.rest.push(line);
-    blankBefore = line.trim() === "";
-  }
-  close();
-  return parsed;
-}
-
-/** The lines of a task text's direction list, in both formats. `[]` when it has no list. */
-export function parseDirections(spec: string): DirectionLine[] {
-  const all: DirectionLine[] = [];
-  for (const section of directionListSections(spec)) all.push(...parseSection(section, all.length));
-  return all;
-}
-
-/** "2026-12-20" as "Dec 20"; with the year when it is not `thisYear`. */
-function shortDay(day: string, thisYear?: number): string {
+function shortDay(day: string, now?: Date): string {
   const [, year = "", month = "", date = ""] = ISO_DAY.exec(day) ?? [];
   const name = MONTHS[Number(month) - 1];
   if (!name) return day;
   const short = `${name} ${Number(date)}`;
-  return thisYear !== undefined && Number(year) !== thisYear ? `${short}, ${year}` : short;
+  return now !== undefined && Number(year) === now.getFullYear() ? short : `${short}, ${year}`;
 }
 
 /** The text cut at a word so that it fits, with " …" where something was left out. */
 function cutAtWord(text: string, room: number): string {
   if (text.length <= room) return text;
   const kept = safeTruncate(text, Math.max(0, room - 2), "head");
-  const atWord = kept.slice(0, kept.lastIndexOf(" "));
-  return `${atWord || kept} …`;
+  // The cut falls between two words when the next character is a space.
+  const lastSpace = kept.lastIndexOf(" ");
+  const atWord =
+    /\s/.test(text.charAt(kept.length)) || lastSpace <= 0 ? kept : kept.slice(0, lastSpace);
+  return `${atWord.trimEnd()} …`;
 }
 
-const CARRIER_MAX_CHARS = 40;
+/** The fewest characters a state and a carrier are cut down to: a word or two of each. */
+const STATE_LEAST_CHARS = 14;
+const CARRIER_LEAST_CHARS = 20;
+
+/** `text` cut at a word so that it gives up `over` characters, but never below `least`. */
+function giveWay(text: string, over: number, least: number): string {
+  return over <= 0 ? text : cutAtWord(text, Math.max(least, text.length - over));
+}
 
 /**
  * One line of the list as one printed line of at most 160 characters:
  * `D4 [leaning] "first words of the quote …" — Dec 20 · nobody carries it`.
  * A part that is unknown is left out; a line without a quote shows its title.
+ *
+ * When a line is too long, what stands around the principal's words gives way first: the
+ * carrier, then the state, each cut at a word and marked with "…". Only when both are at
+ * their shortest are the words themselves cut, at a word, and marked the same way, so that
+ * nobody takes the cut text for the whole sentence. The day keeps its one form: a shorter
+ * one would name another day or hide the year.
+ *
+ * The year is left out only when `now` is in the same year.
  */
-export function renderDirectionLine(line: DirectionLine): string {
-  return renderLine(line);
-}
-
-/** The same, with the year on a day that is not in the year of `now`. */
-function renderLine(line: DirectionLine, now?: Date): string {
-  const head = `${line.id}${line.state ? ` [${line.state}]` : ""} `;
-  const day = line.date ? ` — ${shortDay(line.date, now?.getFullYear())}` : "";
-  const carrier =
-    line.carriedBy === undefined
-      ? ""
-      : /^nobody$/i.test(line.carriedBy)
-        ? " · nobody carries it"
-        : ` · carried by ${cutAtWord(line.carriedBy, CARRIER_MAX_CHARS)}`;
-  const tail = `${day}${carrier}`;
-  const quote = line.quotes[0];
-  const room = DIRECTION_LINE_MAX_CHARS - head.length - tail.length;
-  const body = quote ? `"${cutAtWord(quote, room - 2)}"` : cutAtWord(line.title, room);
-  return `${head}${body}${tail}`;
+export function renderDirectionLine(line: DirectionLine, now?: Date): string {
+  const words = line.quotes[0];
+  const body = words ?? line.title;
+  const day = line.date ? ` — ${shortDay(line.date, now)}` : "";
+  const nobody = nobodyCarries(line);
+  let state = line.state ?? "";
+  let carrier = nobody ? "" : (line.carriedBy ?? "");
+  const whole = (shown: string): string => {
+    const head = `${line.id}${state ? ` [${state}]` : ""} `;
+    const carried = nobody ? " · nobody carries it" : carrier ? ` · carried by ${carrier}` : "";
+    return `${head}${words === undefined ? shown : `"${shown}"`}${day}${carried}`;
+  };
+  const over = (): number => whole(body).length - DIRECTION_LINE_MAX_CHARS;
+  carrier = giveWay(carrier, over(), CARRIER_LEAST_CHARS);
+  state = giveWay(state, over(), STATE_LEAST_CHARS);
+  const shown = over() > 0 ? whole(cutAtWord(body, body.length - over())) : whole(body);
+  // An id of any length cannot break the limit either.
+  return shown.length <= DIRECTION_LINE_MAX_CHARS
+    ? shown
+    : `${safeTruncate(shown, DIRECTION_LINE_MAX_CHARS - 2, "head")} …`;
 }
 
 /** `serves:<home>#D<n>` as its two parts, or null for any other tag. */
@@ -408,7 +182,7 @@ export function pickDirectionLines(
   const rank = (line: DirectionLine): number => {
     if (own.includes(line.id)) return 0;
     if (inherited.includes(line.id)) return 1;
-    if (line.carriedBy !== undefined && /^nobody$/i.test(line.carriedBy)) return 2;
+    if (nobodyCarries(line)) return 2;
     return 3;
   };
   const ordered = [...all].sort((a, b) => {
@@ -450,6 +224,18 @@ async function specTexts(
   return texts;
 }
 
+/** The answer for a task whose nearest list is there and gave no line. */
+function listNotRead(home: string): DirectionLines {
+  return {
+    home,
+    lines: [],
+    more: 0,
+    couldNotLook:
+      `${home} holds a direction list that could not be read: no line of it gives words to ` +
+      `the principal in a form the reader knows (docs/direction-lines.md)`,
+  };
+}
+
 /**
  * The lines of the direction list that a task serves, ready to print.
  *
@@ -457,6 +243,12 @@ async function specTexts(
  * ancestor that holds one, else the task named in its tag `serves:<home>#D<n>`.
  * A task without a home gets `{ home: null, lines: [], more: 0 }`. A read that
  * fails gives `couldNotLook` with the reason and no lines; it never throws.
+ *
+ * A list that is there and gave no line is `couldNotLook` as well, with the task that holds
+ * it as `home`: the walk stops at it, so that a more distant ancestor's list is never shown
+ * as if it were the nearest.
+ *
+ * Pass `now` to print this year's days without the year.
  */
 export async function directionLinesFor(
   taskId: string,
@@ -480,9 +272,11 @@ export async function directionLinesFor(
 
     let list: DirectionLine[] = [];
     for (const id of chain) {
-      list = parseDirections(texts[id] ?? "");
-      if (list.length > 0) {
+      const reading = readDirections(texts[id] ?? "");
+      if (reading.unread) return listNotRead(id);
+      if (reading.lines.length > 0) {
         home = id;
+        list = reading.lines;
         break;
       }
     }
@@ -490,7 +284,9 @@ export async function directionLinesFor(
       const tagged = (task.tags ?? []).map(parseServesTag).find((tag) => tag !== null);
       if (!tagged) return { home: null, lines: [], more: 0 };
       home = tagged.home;
-      list = parseDirections((await specTexts(taskService, [home]))[home] ?? "");
+      const reading = readDirections((await specTexts(taskService, [home]))[home] ?? "");
+      if (reading.unread) return listNotRead(home);
+      list = reading.lines;
       if (list.length === 0) {
         return {
           home,
@@ -515,7 +311,7 @@ export async function directionLinesFor(
       },
       opts.max
     );
-    return { home, lines: shown.map((line) => renderLine(line, opts.now)), more };
+    return { home, lines: shown.map((line) => renderDirectionLine(line, opts.now)), more };
   } catch (error) {
     return { home, lines: [], more: 0, couldNotLook: getLoggableErrorSummary(error) };
   }

@@ -112,11 +112,15 @@ export interface ClaudeHandoffDeps {
   /** Optional sink for progress/diagnostic lines; kept out of the structured result. */
   diagnostics?: (line: string) => void;
   /**
-   * The lines of the direction list the task serves (mt#6168), for the prompt. Optional,
-   * and it must not throw: a list that could not be read comes back as `couldNotLook`.
+   * The lines of the direction list the task serves (mt#6168), for the prompt and for the
+   * answer. Optional, and it must not throw: a list that could not be read comes back as
+   * `couldNotLook`.
    */
-  directions?: (taskId: string) => Promise<DirectionLines | undefined>;
+  directions?: (taskId: string) => Promise<HandoffDirections | undefined>;
 }
+
+/** The lines as a task command answers them: with the hint when some were left out. */
+export type HandoffDirections = DirectionLines & { hint?: string };
 
 export type ClaudeHandoffBlockReason =
   | "unknown-caller"
@@ -170,6 +174,12 @@ export interface ClaudeHandoffPrepared {
   statusUpdated: false;
   notes: string[];
   diagnostics: string[];
+  /**
+   * The lines of the direction list the task serves (mt#6168), the same that the prompt
+   * prints: the supervisor that called reads them here. Absent when the task serves no
+   * recorded direction; with `couldNotLook` when the list could not be read.
+   */
+  directions?: HandoffDirections;
 }
 
 export type ClaudeHandoffResult = ClaudeHandoffPrepared | ClaudeHandoffBlocked;
@@ -445,8 +455,9 @@ export async function prepareClaudeHandoff(
   const suggestedModel = input.model ?? DEFAULT_DISPATCH_MODEL_ID;
   const launchAgent = PROMPT_TYPE_TO_AGENT_TYPE[input.type ?? "implementation"];
   const scope = parseScopeFileList(input.scope, sessionDir);
+  const directions = await deps.directions?.(input.taskId);
   const generated = generateSubagentPrompt({
-    directions: await deps.directions?.(input.taskId),
+    directions,
     sessionDir,
     sessionId: session.sessionId,
     taskId: input.taskId.replace(/^mt#/, "").replace(/^#/, ""),
@@ -515,5 +526,6 @@ export async function prepareClaudeHandoff(
     statusUpdated: false,
     notes,
     diagnostics,
+    ...(directions ? { directions } : {}),
   };
 }

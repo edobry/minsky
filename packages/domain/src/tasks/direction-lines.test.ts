@@ -9,6 +9,7 @@ import {
   directionLinesFor,
   parseDirections,
   pickDirectionLines,
+  readDirections,
   renderDirectionLine,
   type DirectionLine,
 } from "./direction-lines";
@@ -64,6 +65,15 @@ const LIST_HEADING = "## Direction (Eugene's words)";
 /** D2 first: a line nobody carries is shown before the others. */
 const NOBODY_FIRST = [...RENDERED].reverse();
 
+/** The clock of these tests: a day in the year of the made-up statements. */
+const NOW = new Date("2026-06-15T12:00:00Z");
+
+const LONG_STATE =
+  "decided for the small boats, still open for the large ones because the long shed leaks " +
+  "and the new one has no lights, ask again before the winter storage starts";
+const LONG_CARRIER =
+  "the harbour supervisor together with the winter storage crew and both apprentices";
+
 describe("parseDirections", () => {
   test("the plan's format gives the lines", () => {
     const lines = parseDirections(NEW_FORMAT);
@@ -83,8 +93,47 @@ describe("parseDirections", () => {
   });
 
   test("both formats give the same shown lines", () => {
-    expect(parseDirections(NEW_FORMAT).map(renderDirectionLine)).toEqual(RENDERED);
-    expect(parseDirections(TODAYS_FORMAT).map(renderDirectionLine)).toEqual(RENDERED);
+    const shown = (spec: string) => parseDirections(spec).map((l) => renderDirectionLine(l, NOW));
+    expect(shown(NEW_FORMAT)).toEqual(RENDERED);
+    expect(shown(TODAYS_FORMAT)).toEqual(RENDERED);
+  });
+
+  test('"Carried by: nobody" with a note, a comma or a date after it means nobody carries it', () => {
+    const lines = parseDirections(
+      [
+        LIST_HEADING,
+        "",
+        "### D1. Lamps on the pier",
+        "> light the pier from dusk until the last boat is in",
+        "— 2026-03-02 10:15 EST, chat harbor-1",
+        "Carried by: nobody (since Mar 9).",
+        "### D2. Tide tables",
+        "> post the tide tables beside the gate every morning",
+        "— 2026-03-03 10:15 EST, chat harbor-1",
+        "Carried by: nobody, the harbour chat is closed.",
+        "### D3. Fog bell",
+        "> ring the bell when the fog comes in",
+        "— 2026-03-04 10:15 EST, chat harbor-1",
+        "Served by: nobody yet",
+        "### D4. Nets",
+        "> mend the nets while the boats are out of the water",
+        "— 2026-03-05 10:15 EST, chat harbor-1",
+        "Carried by: nobody but the net loft.",
+      ].join("\n")
+    );
+    expect(lines.map((line) => line.carriedBy)).toEqual([
+      "nobody",
+      "nobody",
+      "nobody",
+      // Somebody carries this one: "nobody but" names a carrier.
+      "nobody but the net loft",
+    ]);
+    expect(lines.map((line) => renderDirectionLine(line, NOW))).toEqual([
+      'D1 "light the pier from dusk until the last boat is in" — Mar 2 · nobody carries it',
+      'D2 "post the tide tables beside the gate every morning" — Mar 3 · nobody carries it',
+      'D3 "ring the bell when the fog comes in" — Mar 4 · nobody carries it',
+      'D4 "mend the nets while the boats are out of the water" — Mar 5 · carried by nobody but the net loft',
+    ]);
   });
 
   test("a bulleted list is numbered by position, and **nobody** means nobody carries it", () => {
@@ -102,7 +151,7 @@ describe("parseDirections", () => {
     ]);
   });
 
-  test("a list written as paragraphs: each paragraph with a quote is a line", () => {
+  test("a list written as paragraphs: each paragraph that quotes the principal is a line", () => {
     const lines = parseDirections(
       [
         LIST_HEADING,
@@ -130,6 +179,88 @@ describe("parseDirections", () => {
         date: "2026-03-04",
       },
     ]);
+  });
+
+  test("in a list of paragraphs a quote is taken only when the text gives it to the principal", () => {
+    const lines = parseDirections(
+      [
+        LIST_HEADING,
+        "",
+        // An option that an agent wrote: nobody said the principal said it.
+        'The option on the table was "keep both ledgers and merge them later".',
+        "",
+        'Harbour supervisor\'s reading: "one coat of paint is enough for the dinghies"',
+        "",
+        'The reviewer then wrote "this pier is wide enough for two carts".',
+        "",
+        // A title in quotes, and no word about who said it.
+        'See the note "how many ledgers the office keeps" for the rest.',
+        "",
+        // The source line gives the answer to the principal, not the question before it.
+        '2026-03-04, 09:00 EST, harbour chat, on the question "how many ledgers does the ' +
+          'office keep": "keep a single ledger for the moorings"',
+        "",
+        'He asked for it twice, on 2026-03-02 ("paint every boat before it goes into the ' +
+          'water") and on 2026-03-09 ("the small ones too, no exceptions").',
+        "",
+        'Eugene, Mar 11, 2026, 08:30 EST, harbour chat: "light the pier from dusk". The agent ' +
+          'then proposed "lamps only on the outer half of the pier".',
+        "",
+        // The name alone before the colon, and the saying after the words.
+        '**Eugene:** "tie every boat with two lines"',
+        "",
+        '"store the nets in the loft over the winter", Eugene said when the harbour closed.',
+        "",
+        'Eugene, in the harbour chat on Mar 2, typed "sweep the slipway after every launch".',
+        "",
+        // Somebody else's, however close the name stands.
+        'Eugene\'s agent: "count the moorings twice a year"',
+        "",
+        // A word that only starts like a month is no source line.
+        'Market 12 stalls: "sell the fish before noon each day"',
+      ].join("\n")
+    );
+    expect(lines.map((line) => line.quotes)).toEqual([
+      ["keep a single ledger for the moorings"],
+      ["paint every boat before it goes into the water", "the small ones too, no exceptions"],
+      ["light the pier from dusk"],
+      ["tie every boat with two lines"],
+      ["store the nets in the loft over the winter"],
+      ["sweep the slipway after every launch"],
+    ]);
+    expect(lines.map((line) => line.id)).toEqual(["D1", "D2", "D3", "D4", "D5", "D6"]);
+    expect(lines.map((line) => line.date)).toEqual([
+      "2026-03-04",
+      "2026-03-02",
+      "2026-03-11",
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  test("a list whose quotes are given to nobody gives no line, and is known as not read", () => {
+    const unread = [
+      LIST_HEADING,
+      "",
+      'The harbour wants "a single ledger for all the moorings" and no second one.',
+    ].join("\n");
+    expect(parseDirections(unread)).toEqual([]);
+    expect(readDirections(unread)).toEqual({ lines: [], unread: true });
+
+    // Bullets without a bold title are a shape the reader does not know.
+    const bullets = [LIST_HEADING, "", '- "paint every boat before it goes into the water"'];
+    expect(readDirections(bullets.join("\n"))).toEqual({ lines: [], unread: true });
+
+    // A quote mark that never closes hides whatever was meant to be quoted.
+    const open = [LIST_HEADING, "", 'Mar 2, 2026, harbour chat: "paint every boat first'];
+    expect(readDirections(open.join("\n"))).toEqual({ lines: [], unread: true });
+
+    // A section that quotes nothing only points somewhere: there is no list in it to read.
+    const pointer = [LIST_HEADING, "", "Lines 2 and 3 of the list kept in mt#100."].join("\n");
+    expect(readDirections(pointer)).toEqual({ lines: [], unread: false });
+    expect(readDirections("## Summary\n\nNo list here.\n")).toEqual({ lines: [], unread: false });
+    expect(readDirections(NEW_FORMAT).unread).toBe(false);
   });
 
   test("a bare heading counts when the text below names Eugene", () => {
@@ -202,29 +333,119 @@ describe("parseDirections", () => {
       "store the boats in the long shed over the winter",
     ]);
     expect(line?.date).toBe("2026-02-20");
-    expect(renderDirectionLine(line as DirectionLine)).toBe(
+    expect(renderDirectionLine(line as DirectionLine, NOW)).toBe(
       'D3 [decided] "store them in the new shed instead, the long one leaks" — Feb 20'
     );
   });
 });
 
 describe("renderDirectionLine", () => {
+  const SIXTY_WORDS = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
+
   test("at most 160 characters, cut at a word, never reworded", () => {
-    const quote = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
-    const shown = renderDirectionLine({
-      id: "D12",
-      title: "A long one",
-      quotes: [quote],
-      date: "2026-12-20",
-      state: "wish",
-      carriedBy: "nobody",
-    });
+    const quote = SIXTY_WORDS;
+    const shown = renderDirectionLine(
+      {
+        id: "D12",
+        title: "A long one",
+        quotes: [quote],
+        date: "2026-12-20",
+        state: "wish",
+        carriedBy: "nobody",
+      },
+      NOW
+    );
     expect(shown.length).toBeLessThanOrEqual(160);
     expect(shown.startsWith('D12 [wish] "word0 word1 ')).toBe(true);
     expect(shown.endsWith(' …" — Dec 20 · nobody carries it')).toBe(true);
     const cut = shown.slice('D12 [wish] "'.length, shown.indexOf(' …"'));
     expect(quote.startsWith(cut)).toBe(true);
     expect(quote[cut.length]).toBe(" ");
+  });
+
+  test("a long state and a long carrier give way before a word of the quote is cut", () => {
+    const quote =
+      "paint every boat before it goes into the water, no exceptions for the small ones";
+    const shown = renderDirectionLine(
+      {
+        id: "D4",
+        title: "Paint",
+        quotes: [quote],
+        date: "2026-03-02",
+        state: LONG_STATE,
+        carriedBy: LONG_CARRIER,
+      },
+      NOW
+    );
+    expect(shown.length).toBeLessThanOrEqual(160);
+    // The words are whole: the state and the carrier were shortened in their place, and each
+    // cut is marked.
+    expect(shown).toBe(
+      'D4 [decided for the small boats, still …] "paint every boat before it goes into the ' +
+        'water, no exceptions for the small ones" — Mar 2 · carried by the harbour …'
+    );
+  });
+
+  test("words that still do not fit are cut at a word and marked, with the rest at its shortest", () => {
+    const shown = renderDirectionLine(
+      {
+        id: "D4",
+        title: "Paint",
+        quotes: [SIXTY_WORDS],
+        date: "2025-03-02",
+        state: LONG_STATE,
+        carriedBy: LONG_CARRIER,
+      },
+      NOW
+    );
+    expect(shown.length).toBeLessThanOrEqual(160);
+    const head = 'D4 [decided for …] "';
+    expect(shown.startsWith(`${head}word0 word1 `)).toBe(true);
+    expect(shown.endsWith(' …" — Mar 2, 2025 · carried by the harbour …')).toBe(true);
+    const cut = shown.slice(head.length, shown.indexOf(' …"'));
+    expect(SIXTY_WORDS.startsWith(cut)).toBe(true);
+    expect(SIXTY_WORDS[cut.length]).toBe(" ");
+    // The words keep most of the line.
+    expect(cut.length).toBeGreaterThan(80);
+  });
+
+  test("no line is longer than 160 characters, whatever its parts hold", () => {
+    const text = (words: number) => Array.from({ length: words }, (_, i) => `part${i}`).join(" ");
+    const sizes = [0, 1, 3, 9, 30, 90];
+    const tooLong: string[] = [];
+    for (const id of ["D1", "D123456789012345678901234567890"]) {
+      for (const state of sizes) {
+        for (const carrier of [...sizes.map(text), "nobody"]) {
+          for (const quote of sizes) {
+            for (const date of [undefined, "2025-11-30"]) {
+              const shown = renderDirectionLine(
+                {
+                  id,
+                  title: text(40),
+                  quotes: quote > 0 ? [text(quote)] : [],
+                  ...(date ? { date } : {}),
+                  ...(state > 0 ? { state: text(state) } : {}),
+                  ...(carrier ? { carriedBy: carrier } : {}),
+                },
+                NOW
+              );
+              if (shown.length > 160) tooLong.push(shown);
+              // A line with words to show never shows an empty quote.
+              if (quote > 0 && id === "D1" && !shown.includes('"part0')) tooLong.push(shown);
+            }
+          }
+        }
+      }
+    }
+    expect(tooLong).toEqual([]);
+  });
+
+  test("a day of another year is printed with its year, and so is any day without a clock", () => {
+    const line = { id: "D1", title: "Paint", quotes: [], date: "2025-12-20" };
+    expect(renderDirectionLine(line, NOW)).toBe("D1 Paint — Dec 20, 2025");
+    expect(renderDirectionLine({ ...line, date: "2026-12-20" }, NOW)).toBe("D1 Paint — Dec 20");
+    // Without a clock the year cannot be known to be this one, so it is printed.
+    expect(renderDirectionLine({ ...line, date: "2026-12-20" })).toBe("D1 Paint — Dec 20, 2026");
   });
 
   test("an unknown part is left out", () => {
@@ -299,6 +520,20 @@ describe("pickDirectionLines", () => {
     expect(picked.more).toBe(9);
   });
 
+  test('a carrier that reads "nobody" with a note after it keeps its place and its wording', () => {
+    const lines = fourteen().map((line) => {
+      if (line.id === "D3") return { ...line, carriedBy: "nobody (since Mar 9" };
+      if (line.id === "D9") return { ...line, carriedBy: "Nobody yet" };
+      return line;
+    });
+    const picked = pickDirectionLines(lines, { ...plain, tags: [], ancestorTags: [] });
+    expect(ids(picked)).toEqual(["D3", "D9", "D14", "D13", "D12"]);
+    expect(picked.shown.slice(0, 2).map((line) => renderDirectionLine(line, NOW))).toEqual([
+      'D3 [decided] "light the pier from dusk" — Apr 3 · nobody carries it',
+      'D9 [decided] "post tide tables beside the gate" — Apr 9 · nobody carries it',
+    ]);
+  });
+
   test("shared words between the task and a line put that line ahead of newer ones", () => {
     const picked = pickDirectionLines(fourteen(), {
       title: "Inspect the harbour crane",
@@ -362,19 +597,24 @@ describe("directionLinesFor", () => {
   });
 
   test("a child of an umbrella with a list gets the umbrella's lines", async () => {
-    const result = await directionLinesFor("mt#101", {
-      taskService: new FakeTaskService({ initialTasks: [umbrella, child] }),
-      graph: graphOf({ "mt#101": ["mt#100"] }),
-    });
+    const result = await directionLinesFor(
+      "mt#101",
+      {
+        taskService: new FakeTaskService({ initialTasks: [umbrella, child] }),
+        graph: graphOf({ "mt#101": ["mt#100"] }),
+      },
+      { now: NOW }
+    );
     // D2 first: nobody carries it.
     expect(result).toEqual({ home: "mt#100", lines: NOBODY_FIRST, more: 0 });
   });
 
   test("the task that holds the list is its own home", async () => {
-    const result = await directionLinesFor("mt#100", {
-      taskService: new FakeTaskService({ initialTasks: [umbrella] }),
-      graph: graphOf({}),
-    });
+    const result = await directionLinesFor(
+      "mt#100",
+      { taskService: new FakeTaskService({ initialTasks: [umbrella] }), graph: graphOf({}) },
+      { now: NOW }
+    );
     expect(result.home).toBe("mt#100");
     expect(result.lines).toEqual(NOBODY_FIRST);
   });
@@ -387,8 +627,85 @@ describe("directionLinesFor", () => {
     const tagged = new FakeTaskService({
       initialTasks: [umbrella, { ...loner, tags: ["serves:mt#100#D2"] }],
     });
-    const after = await directionLinesFor("mt#200", { taskService: tagged, graph: graphOf({}) });
+    const after = await directionLinesFor(
+      "mt#200",
+      { taskService: tagged, graph: graphOf({}) },
+      { now: NOW }
+    );
     expect(after).toEqual({ home: "mt#100", lines: NOBODY_FIRST, more: 0 });
+  });
+
+  test("a clock of another year prints the year, and so does no clock at all", async () => {
+    const deps = {
+      taskService: new FakeTaskService({ initialTasks: [umbrella, child] }),
+      graph: graphOf({ "mt#101": ["mt#100"] }),
+    };
+    const nextYear = await directionLinesFor("mt#101", deps, {
+      now: new Date("2027-02-01T12:00:00Z"),
+    });
+    expect(nextYear.lines.map((line) => line.includes("Mar 4, 2026"))).toEqual([true, false]);
+    expect(nextYear.lines.map((line) => line.includes("Mar 2, 2026"))).toEqual([false, true]);
+    const noClock = await directionLinesFor("mt#101", deps);
+    expect(noClock.lines).toEqual(nextYear.lines);
+  });
+
+  test("a nearest list that cannot be read is named, and no list further up is shown for it", async () => {
+    // The parent holds a list in a shape the reader does not know; the umbrella above it
+    // holds one that reads well. The child must not be told that the umbrella's list is its own.
+    const parent: Task = {
+      id: "mt#150",
+      title: "Dinghies",
+      status: "IN-PROGRESS",
+      spec: [LIST_HEADING, "", '- "paint the dinghies before the big boats"'].join("\n"),
+    };
+    const result = await directionLinesFor(
+      "mt#101",
+      {
+        taskService: new FakeTaskService({ initialTasks: [umbrella, parent, child] }),
+        graph: graphOf({ "mt#101": ["mt#150", "mt#100"] }),
+      },
+      { now: NOW }
+    );
+    expect(result.home).toBe("mt#150");
+    expect(result.lines).toEqual([]);
+    expect(result.more).toBe(0);
+    expect(result.couldNotLook).toContain("mt#150 holds a direction list that could not be read");
+  });
+
+  test("a section that only points to another list is passed over for the list above it", async () => {
+    const parent: Task = {
+      id: "mt#150",
+      title: "Dinghies",
+      status: "IN-PROGRESS",
+      spec: [LIST_HEADING, "", "Line 1 of the list kept in mt#100."].join("\n"),
+    };
+    const result = await directionLinesFor(
+      "mt#101",
+      {
+        taskService: new FakeTaskService({ initialTasks: [umbrella, parent, child] }),
+        graph: graphOf({ "mt#101": ["mt#150", "mt#100"] }),
+      },
+      { now: NOW }
+    );
+    expect(result).toEqual({ home: "mt#100", lines: NOBODY_FIRST, more: 0 });
+  });
+
+  test("a tagged home whose list cannot be read is named the same way", async () => {
+    const unread: Task = {
+      ...umbrella,
+      spec: [LIST_HEADING, "", 'The harbour wants "a single ledger for all the moorings".'].join(
+        "\n"
+      ),
+    };
+    const result = await directionLinesFor("mt#200", {
+      taskService: new FakeTaskService({
+        initialTasks: [unread, { ...loner, tags: ["serves:mt#100#D2"] }],
+      }),
+      graph: graphOf({}),
+    });
+    expect(result.home).toBe("mt#100");
+    expect(result.lines).toEqual([]);
+    expect(result.couldNotLook).toContain("mt#100 holds a direction list that could not be read");
   });
 
   test("max limits the lines and more counts the rest", async () => {

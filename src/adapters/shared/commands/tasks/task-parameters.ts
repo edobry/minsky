@@ -347,9 +347,6 @@ export const tasksStatusSetParams = {
 } satisfies CommandParameterMap;
 
 /**
- * Parameters for tasks spec command
- */
-/**
  * The caller's conversation, for the commands that show direction lines once
  * per conversation (mt#6168). Server-injected over MCP
  * (`CALLER_ACTOR_ID_TOOL_NAMES` in src/mcp/server.ts) and overwritten there, so
@@ -369,6 +366,9 @@ const directionCallerParam = {
   },
 } satisfies CommandParameterMap;
 
+/**
+ * Parameters for tasks spec command
+ */
 export const tasksSpecParams = {
   ...taskIdParam,
   ...taskSpecParams,

@@ -41,11 +41,16 @@ export function renderDirectionLines(taskId: string, found: DirectionLines): str
   return [`Direction list in ${found.home}:`, ...found.lines, ...rest].join("\n");
 }
 
+/** The clock of a command: the day it is run decides whether a line's year is printed. */
+type Clock = () => Date;
+const realClock: Clock = () => new Date();
+
 /** The services are resolved per call, and a missing one is "could not look", not a crash. */
 async function look(
   taskId: string,
   getDeps: () => DirectionFieldDeps,
-  max: number
+  max: number,
+  now: Date
 ): Promise<DirectionLines> {
   let deps: DirectionFieldDeps;
   try {
@@ -54,10 +59,14 @@ async function look(
     const reason = error instanceof Error ? error.message : String(error);
     return { home: null, lines: [], more: 0, couldNotLook: reason };
   }
-  return directionLinesFor(taskId, deps, { max });
+  // With `now`, as the `directions` field has it: a day of another year prints its year.
+  return directionLinesFor(taskId, deps, { max, now });
 }
 
-export function createTasksDirectionLinesCommand(getDeps: () => DirectionFieldDeps) {
+export function createTasksDirectionLinesCommand(
+  getDeps: () => DirectionFieldDeps,
+  clock: Clock = realClock
+) {
   return defineCommand({
     id: "tasks.direction.lines",
     category: CommandCategory.TASKS,
@@ -77,13 +86,17 @@ export function createTasksDirectionLinesCommand(getDeps: () => DirectionFieldDe
     } as const,
 
     async execute(params, ctx) {
-      const found = await look(params.taskId, getDeps, params.max ?? DIRECTION_LINES_DEFAULT_MAX);
+      const max = params.max ?? DIRECTION_LINES_DEFAULT_MAX;
+      const found = await look(params.taskId, getDeps, max, clock());
       return ctx?.format === "text" ? renderDirectionLines(params.taskId, found) : found;
     },
   });
 }
 
-export function createTasksDirectionListCommand(getDeps: () => DirectionFieldDeps) {
+export function createTasksDirectionListCommand(
+  getDeps: () => DirectionFieldDeps,
+  clock: Clock = realClock
+) {
   return defineCommand({
     id: "tasks.direction.list",
     category: CommandCategory.TASKS,
@@ -97,7 +110,7 @@ export function createTasksDirectionListCommand(getDeps: () => DirectionFieldDep
     } as const,
 
     async execute(params, ctx) {
-      const found = await look(params.taskId, getDeps, WHOLE_LIST);
+      const found = await look(params.taskId, getDeps, WHOLE_LIST, clock());
       return ctx?.format === "text" ? renderDirectionLines(params.taskId, found) : found;
     },
   });

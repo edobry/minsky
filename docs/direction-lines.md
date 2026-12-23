@@ -25,10 +25,20 @@ has a field `directions`:
 ```
 
 - At most five lines, each at most 160 characters. The text in quotes is the principal's
-  wording, cut at a word and never reworded.
+  wording, never reworded.
+- When a line is too long, what stands around the words gives way first: the carrier, then the
+  state, each cut at a word and marked with "…". Only when both are at their shortest are the
+  words themselves cut, at a word, and they then end in "…" inside the quote marks. Words that
+  end in "…" are not the whole sentence: the whole of it is in the text of the task that
+  `home` names.
+- The day is never shortened. A day of this year is printed without its year, a day of any
+  other year with it ("Dec 20, 2025").
 - `more` counts the lines of the list that are not shown.
 - A list that could not be read gives `couldNotLook` with the reason and no lines. It is never
   shown as an empty list, and it never fails the command that asked.
+- A list that is there, and of which no line could be read, is said the same way: `home` names
+  the task that holds it and `couldNotLook` says that its list could not be read. A list
+  further up is not shown in its place.
 - A task that serves no recorded direction has no such field.
 
 | Command                                                                     | When the lines are shown                                                |
@@ -44,6 +54,12 @@ The memory of what a conversation was shown lives in the server process. After a
 lines are shown once more. On the command line there is no conversation, so the lines always
 show; `minsky tasks spec get` without `--json` prints the task text alone.
 
+The same memory holds, for five minutes, that a task opened in a conversation serves no list,
+so the next openings of it read nothing. A tag or a list added in that time shows at an opening
+in the same conversation once the five minutes are over, and at once in any other conversation
+and whenever the task is started, created or handed out. A list that could not be read is said
+at an opening once per conversation and hour, as the lines are.
+
 ## Which list a task serves
 
 The home of a task is, in this order:
@@ -52,13 +68,17 @@ The home of a task is, in this order:
 2. its nearest parent or umbrella that holds one;
 3. the task named in its tag `serves:<home>#D<n>`.
 
+The search stops at the first task that holds a list, also when no line of that list could be
+read: the answer then names that task and says so. A Direction section that quotes nothing, for
+example one that only points to another task's list, is not a list and is passed over.
+
 ## Which lines are shown
 
 Without a model, in this order, until five are reached:
 
 1. lines the task is tagged with (`serves:<home>#D<n>`);
 2. lines its parent or umbrella is tagged with;
-3. lines that nobody carries;
+3. lines that nobody carries (`Carried by: nobody`, with or without a note after it);
 4. the rest by the words the task's title and summary share with the line's title and quotes,
    the newest first on a tie, then by number. Words of fewer than four letters and words that
    say nothing about a subject ("that", "with", "should") do not count.
@@ -72,7 +92,8 @@ minsky tasks direction list <task>
 
 `lines --json` prints `{ home, lines, more, couldNotLook? }`: the same object that
 `directionLinesFor` in `packages/domain/src/tasks/direction-lines.ts` returns, for a hook
-process that has no tool answer to read.
+process that has no tool answer to read. Both commands print a day the way the `directions`
+field does: without its year only when the day is in the year the command is run in.
 
 ## The format of a list
 
@@ -94,16 +115,45 @@ Carried by: Harbor supervisor.
 - Every `> ` line below it is the principal's, word for word. A second `> ` block under the
   same heading is a newer statement, and the newest is the one shown.
 - The line starting with a dash names the source and its day.
-- `State`, `Covers`, `Seen by`, `Carried by` and `Reading (agent)` are read; `Carried by:
-nobody` is a value.
+- `State`, `Covers`, `Seen by`, `Carried by` and `Reading (agent)` are read.
+- `Carried by: nobody` is a value, and so is "nobody" with a note, a comma or a day after it
+  ("nobody (since Mar 9)", "nobody yet"): the line prints as "nobody carries it" and keeps its
+  place among the lines nobody carries. "nobody but the net loft" names a carrier.
 
-Two older shapes are read as well: list items `1. **Title.** text` with the words in double
-quotes of four words or more, and plain paragraphs that quote such words. Quote marks that do
-not close give no quote.
+Two older shapes are read as well.
+
+List items `1. **Title.** text`, with the words in double quotes of four words or more.
+
+Plain paragraphs that quote such words. Here a quote is taken only when the text around it
+gives it to the principal:
+
+- it follows the colon of a source line, which starts with the day the words were said
+  (`2026-03-02, 10:15 EST, harbour chat: "…"`, with the principal's name before the day or not);
+- it follows the principal's name and a colon (`Eugene: "…"`);
+- its sentence says that the principal typed, said, wrote, asked, answered, replied or added
+  it, before the words or right after them;
+- it is joined to such a quote in the same sentence (`"…" and on Mar 9 "…"`).
+
+A quote that the text gives to somebody else (an agent's, a reviewer's, "option", "reading",
+"proposal") is never taken, and neither is one that nobody is said to have said, such as a
+title or a question that the principal answered. A paragraph without a quote that can be taken
+gives no line. A missing line is better than a made-up one.
+
+Quote marks that do not close give no quote. A list of which no line could be read this way is
+reported as one that could not be read; see above.
+
+`packages/domain/src/tasks/direction-list-reader.ts` is the reader.
 
 ## Not handled yet
 
 - The briefs written by a dispatch recovery and by the supervision sweep do not carry the lines.
-- Every opening of a task that serves no list looks again, which costs two reads of the
-  database each time.
+- The five minutes for which "serves no list" is remembered are a chosen value, not a measured
+  one.
+- When some paragraphs of an older list can be read and others cannot, the ones left out are
+  not reported: only a list of which no line could be read is.
+- The rule for paragraphs reads the words around a quote and nothing else. It leaves out words
+  of the principal that are introduced in another way, and it takes a quote that the principal
+  is said to have asked about as if the principal had said it.
+- In a list of bold items every quote of four words or more is taken as the principal's. The
+  text around it is not read.
 - Nothing checks that the words in a list were said by the principal.

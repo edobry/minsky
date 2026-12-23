@@ -24,21 +24,22 @@ import { TasksSpecCommand } from "./spec-command";
 import { tasksGetParams, tasksSpecParams } from "./task-parameters";
 import { collectMcpHiddenParamKeys } from "../../../mcp/shared-command-integration";
 
+// The lines of this list name no day. `tasks.get` and `tasks.spec.get` read the real clock to
+// decide whether a day's year is printed, so a day here would make these tests fail when the
+// year turns. The day and its year are tested below, with a clock that is passed in.
 const LIST = [
   "## Direction (Eugene's words)",
   "",
   "### D1. Boats are painted before they are launched",
   "> paint every boat before it goes into the water",
-  "— 2026-03-02 10:15 EST, chat harbor-1",
   "State: decided.",
   "### D2. One ledger for all moorings",
   "> keep a single ledger for the moorings",
-  "— 2026-03-04 09:00 EST, ask#12",
   "State: leaning.",
   "Carried by: nobody.",
 ].join("\n");
-const D1 = 'D1 [decided] "paint every boat before it goes into the water" — Mar 2';
-const D2 = 'D2 [leaning] "keep a single ledger for the moorings" — Mar 4 · nobody carries it';
+const D1 = 'D1 [decided] "paint every boat before it goes into the water"';
+const D2 = 'D2 [leaning] "keep a single ledger for the moorings" · nobody carries it';
 
 const umbrella: Task = { id: "mt#100", title: "Harbour", status: "IN-PROGRESS", spec: LIST };
 const child: Task = {
@@ -156,6 +157,57 @@ describe("tasks direction lines / list", () => {
     });
   });
 
+  test("both print a day of another year with its year, as the directions field does", async () => {
+    const dated: Task = {
+      id: "mt#300",
+      // No word of the title is in a line, so the lines come newest first.
+      title: "Harbour yard",
+      status: "IN-PROGRESS",
+      spec: [
+        "## Direction (Eugene's words)",
+        "",
+        "### D1. The long shed",
+        "> store the boats in the long shed over the winter",
+        "— 2025-12-20 08:00 EST, chat harbor-2",
+        "### D2. The slipway",
+        "> keep the slipway clear until the last boat is out",
+        "— 2026-01-10 08:00 EST, chat harbor-3",
+      ].join("\n"),
+    };
+    const datedDeps = (): DirectionFieldDeps => ({
+      taskService: new FakeTaskService({ initialTasks: [dated] }),
+      graph,
+    });
+    const clock = () => new Date("2026-06-15T12:00:00Z");
+    const expected = [
+      'D2 "keep the slipway clear until the last boat is out" — Jan 10',
+      'D1 "store the boats in the long shed over the winter" — Dec 20, 2025',
+    ];
+    const list = createTasksDirectionListCommand(datedDeps, clock);
+    expect(await list.execute({ taskId: "mt#300", json: true }, JSON_CTX)).toEqual({
+      home: "mt#300",
+      lines: expected,
+      more: 0,
+    });
+    const lines = createTasksDirectionLinesCommand(datedDeps, clock);
+    expect(await lines.execute({ taskId: "mt#300", max: 5, json: true }, JSON_CTX)).toEqual({
+      home: "mt#300",
+      lines: expected,
+      more: 0,
+    });
+    // A year later last January's line is no longer this year's.
+    const nextYear = createTasksDirectionListCommand(
+      datedDeps,
+      () => new Date("2027-06-15T12:00:00Z")
+    );
+    expect(await nextYear.execute({ taskId: "mt#300", json: true }, JSON_CTX)).toMatchObject({
+      lines: [
+        'D2 "keep the slipway clear until the last boat is out" — Jan 10, 2026',
+        'D1 "store the boats in the long shed over the winter" — Dec 20, 2025',
+      ],
+    });
+  });
+
   test("on the command line the task is given by position", async () => {
     const definition = createTasksDirectionLinesCommand(deps) as unknown as SharedCommand;
     const options = getTasksCustomizations().options.commandOptions?.[definition.id] ?? {};
@@ -189,22 +241,10 @@ describe("the conversation reaches tasks.get and tasks.spec.get", () => {
   test("both declare the server-injected caller id, hidden from the advertised schema", () => {
     // The server injects `callerActorId` for the tools in its set and refuses a parameter a
     // command does not declare: a tool in the set without the declaration would fail on
-    // every call.
+    // every call. That the server does inject it for both, and that the lines then show once
+    // per conversation, is tested through a server in
+    // `src/mcp/server-direction-lines-caller.test.ts`.
     expect(collectMcpHiddenParamKeys(tasksGetParams as never)).toEqual(["callerActorId"]);
     expect(collectMcpHiddenParamKeys(tasksSpecParams as never)).toEqual(["callerActorId"]);
-  });
-
-  test("both are in the server's set of tools that get the caller id", async () => {
-    const source = await Bun.file(
-      new URL("../../../../mcp/server.ts", import.meta.url).pathname
-    ).text();
-    const setBlock = source.slice(
-      source.indexOf("const CALLER_ACTOR_ID_TOOL_NAMES"),
-      source.indexOf("const DI_FREE_TOOL_NAMES")
-    );
-    expect(setBlock).toContain("...TASK_TOOLS_NEEDING_CALLER");
-    expect(source).toContain(
-      'const TASK_TOOLS_NEEDING_CALLER = ["tasks.create", "tasks.get", "tasks.spec.get"] as const;'
-    );
   });
 });

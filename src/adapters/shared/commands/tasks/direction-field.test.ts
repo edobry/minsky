@@ -6,7 +6,11 @@ import { describe, test, expect } from "bun:test";
 import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
 import type { Task } from "@minsky/domain/tasks/types";
 import { directionsField, type DirectionFieldDeps } from "./direction-field";
-import { createDirectionShown, DIRECTION_SHOW_AGAIN_MS } from "./direction-shown";
+import {
+  createDirectionShown,
+  DIRECTION_LOOK_AGAIN_MS,
+  DIRECTION_SHOW_AGAIN_MS,
+} from "./direction-shown";
 
 const HEADING = "## Direction (Eugene's words)";
 const LIST = [
@@ -125,13 +129,82 @@ describe("directionsField", () => {
     ).toBeUndefined();
 
     const tagged = harbour([umbrella, { ...loner, tags: ["serves:mt#100#D1"] }]);
-    // The same conversation, moments later: a task that had no home is looked up again.
-    const field = await directionsField("mt#200", tagged.deps, {
-      ...opts,
-      now: later(1000),
-      shown: before.shown,
+    const shown = before.shown;
+    // Another conversation sees the tagged task's lines at once.
+    expect(
+      await directionsField("mt#200", tagged.deps, { ...opts, conversation: "chat-b", shown })
+    ).toEqual({ home: "mt#100", lines: [D1, D2], more: 0 });
+    // The conversation that opened it before the tag looks again after a few minutes.
+    const soon = { ...opts, now: later(DIRECTION_LOOK_AGAIN_MS + 1), shown };
+    expect(await directionsField("mt#200", tagged.deps, soon)).toEqual({
+      home: "mt#100",
+      lines: [D1, D2],
+      more: 0,
     });
-    expect(field).toEqual({ home: "mt#100", lines: [D1, D2], more: 0 });
+  });
+
+  test("a task that serves no list is not looked up again at every opening", async () => {
+    const { deps, shown, reads } = harbour();
+    const open = (now: Date, conversation = "chat-a") =>
+      directionsField("mt#200", deps, { conversation, when: "once", now, shown });
+
+    expect(await open(AT)).toBeUndefined();
+    const readsAfterFirst = reads();
+    expect(readsAfterFirst).toBeGreaterThan(0);
+    // The next openings in the conversation read nothing.
+    expect(await open(later(1000))).toBeUndefined();
+    expect(await open(later(DIRECTION_LOOK_AGAIN_MS - 1))).toBeUndefined();
+    expect(reads()).toBe(readsAfterFirst);
+    // After a few minutes it is looked up again, so that a new tag or list shows.
+    expect(await open(later(DIRECTION_LOOK_AGAIN_MS + 1))).toBeUndefined();
+    expect(reads()).toBeGreaterThan(readsAfterFirst);
+    // Another conversation knows nothing yet and looks for itself.
+    const readsBeforeOther = reads();
+    expect(await open(later(DIRECTION_LOOK_AGAIN_MS + 2), "chat-b")).toBeUndefined();
+    expect(reads()).toBeGreaterThan(readsBeforeOther);
+  });
+
+  test("starting a task looks even when an opening just found no list", async () => {
+    const before = harbour();
+    const opts = { conversation: "chat-a", now: AT, shown: before.shown } as const;
+    expect(await directionsField("mt#200", before.deps, { ...opts, when: "once" })).toBeUndefined();
+
+    const tagged = harbour([umbrella, { ...loner, tags: ["serves:mt#100#D1"] }]);
+    const started = await directionsField("mt#200", tagged.deps, { ...opts, when: "always" });
+    expect(started?.lines).toEqual([D1, D2]);
+  });
+
+  test("a list that is there and cannot be read is said once per conversation at an opening", async () => {
+    const unread: Task = {
+      ...umbrella,
+      spec: [HEADING, "", '- "paint every boat before it goes into the water"'].join("\n"),
+    };
+    const { deps, shown, reads } = harbour([unread, child, loner]);
+    const open = (now: Date, conversation = "chat-a") =>
+      directionsField("mt#101", deps, { conversation, when: "once", now, shown });
+
+    const first = await open(AT);
+    expect(first?.home).toBe("mt#100");
+    expect(first?.lines).toEqual([]);
+    expect(first?.couldNotLook).toContain("mt#100 holds a direction list that could not be read");
+    // Said once: the list stays unread until somebody rewrites it.
+    const readsAfterFirst = reads();
+    expect(await open(later(1000))).toBeUndefined();
+    expect(reads()).toBe(readsAfterFirst);
+    expect(await open(later(DIRECTION_LOOK_AGAIN_MS + 1))).toBeUndefined();
+    // Another conversation is told, and so is this one after the hour.
+    expect((await open(later(2000), "chat-b"))?.couldNotLook).toBeDefined();
+    expect((await open(later(DIRECTION_SHOW_AGAIN_MS + 1000)))?.couldNotLook).toBeDefined();
+    // Starting or handing out says it every time.
+    for (const when of ["always", "handing-out"] as const) {
+      const said = await directionsField("mt#101", deps, {
+        conversation: "chat-a",
+        when,
+        now: later(3000),
+        shown,
+      });
+      expect(said?.couldNotLook).toBeDefined();
+    }
   });
 
   test("more lines than shown: the hint names the command that prints all", async () => {
@@ -190,6 +263,29 @@ describe("createDirectionShown", () => {
     for (let i = 0; i < 50; i++) shown.record(`chat-${i}`, "mt#100", AT);
     expect(shown.size()).toBe(50);
     shown.record("chat-new", "mt#100", later(DIRECTION_SHOW_AGAIN_MS + 1));
+    expect(shown.size()).toBe(1);
+  });
+
+  test("what was found for a task is remembered: a home for the hour, no list for a few minutes", () => {
+    const shown = createDirectionShown();
+    expect(shown.knownHome("chat-a", "mt#101", AT)).toBeUndefined();
+    shown.rememberHome("chat-a", "mt#101", "mt#100", AT);
+    shown.rememberHome("chat-a", "mt#200", null, AT);
+    expect(shown.knownHome("chat-a", "MT#101", later(DIRECTION_SHOW_AGAIN_MS - 1))).toBe("mt#100");
+    expect(shown.knownHome("chat-a", "mt#101", later(DIRECTION_SHOW_AGAIN_MS))).toBeUndefined();
+    expect(shown.knownHome("chat-a", "mt#200", later(DIRECTION_LOOK_AGAIN_MS - 1))).toBeNull();
+    expect(shown.knownHome("chat-a", "mt#200", later(DIRECTION_LOOK_AGAIN_MS))).toBeUndefined();
+    // Another conversation, and a caller without one, know nothing.
+    expect(shown.knownHome("chat-b", "mt#200", AT)).toBeUndefined();
+    shown.rememberHome(null, "mt#300", null, AT);
+    expect(shown.knownHome(null, "mt#300", AT)).toBeUndefined();
+  });
+
+  test("a task without a list does not stay in the memory either", () => {
+    const shown = createDirectionShown();
+    for (let i = 0; i < 50; i++) shown.rememberHome(`chat-${i}`, "mt#200", null, AT);
+    expect(shown.size()).toBe(50);
+    shown.rememberHome("chat-new", "mt#200", null, later(DIRECTION_LOOK_AGAIN_MS + 1));
     expect(shown.size()).toBe(1);
   });
 });

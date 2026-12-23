@@ -86,11 +86,24 @@ const prepareParams = {
   callerActorId: CALLER_ACTOR_ID_PARAM,
 } as const;
 
+/**
+ * The checks of a handoff that read the disk or the database. Production passes none and gets
+ * the real ones. A test passes its own, so that what the command answers for a session that
+ * is ready can be tested without a workspace on disk.
+ */
+export type HandoffReadinessChecks = Partial<
+  Pick<
+    ClaudeHandoffDeps,
+    "resolveSessionDir" | "workspaceReady" | "dependenciesReady" | "lastSessionActivityMs"
+  >
+>;
+
 export function createPrepareClaudeHandoffCommand(
   getSessionProvider: () => Promise<SessionProviderInterface>,
   getTaskService: () => TaskServiceInterface,
   getPersistenceProvider: () => unknown = () => undefined,
-  getTaskGraphService?: () => TaskGraphService
+  getTaskGraphService?: () => TaskGraphService,
+  readinessChecks: HandoffReadinessChecks = {}
 ) {
   return defineCommand({
     id: CLAUDE_HANDOFF_COMMAND_ID,
@@ -199,6 +212,7 @@ export function createPrepareClaudeHandoffCommand(
         },
         // Progress and recovery detail go to the log, never into the structured result.
         diagnostics: (line) => log.debug(`[tasks.prepare-claude-handoff] ${line}`),
+        ...readinessChecks,
       };
 
       return prepareClaudeHandoff(
