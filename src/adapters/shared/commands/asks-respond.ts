@@ -14,27 +14,29 @@
  *   A weaker name is never raised to `operator`.
  *
  * - **Typed by the operator in a chat** (mt#6084): the caller names the chat and
- *   his exact words. Minsky finds the words itself in the chat's file, in a
- *   message a person sent after the ask and its last change, and only then
- *   records the answer as `operator`, path `chat`, with the proof beside it.
- *   When the words are not found, for whatever reason, nothing is recorded and
- *   the ask stays open. It never falls back to another name.
+ *   some of his exact words. Minsky finds the message itself in the chat's file,
+ *   among the messages a person sent after the ask and its last change, reads
+ *   the whole message, and only when that clearly answers the ask records it as
+ *   `operator`, path `chat`, with the proof beside it. In every other case
+ *   nothing is recorded and the ask stays open. It never falls back to another
+ *   name.
  *
  * This ends mistaken attribution, not forgery: a program on the operator's
  * machine can clear the variables, use the local Cockpit or write into a
  * chat's file.
  */
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/caller";
+import { EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
 import { respondAndCloseAsk, type AskRepository } from "@minsky/domain/ask/repository";
 import {
-  checkTheWords,
+  checkTheRequest,
   judgeTypedAnswer,
   type TypedAnswerRefusal,
   type TypedAnswerRequest,
   type TypedAnswerVerdict,
 } from "@minsky/domain/ask/typed-answer";
 import type { AnswerPath, Ask } from "@minsky/domain/ask/types";
-import { machineChatFileIo, readClaudeChat } from "@minsky/domain/principal-words/chat-file";
+import { chatReader, machineChatFileIo } from "@minsky/domain/principal-words/chat-file";
 import { detectAgentHarness } from "@minsky/domain/runtime/harness-detection";
 
 export const OPERATOR = "operator";
@@ -212,16 +214,76 @@ export interface TypedAnswerDeps {
 const LOOK_FOR_MS = 40_000;
 const LOOK_EVERY_MS = 2_000;
 
-export const machineTypedAnswerDeps = (): TypedAnswerDeps => ({
-  readChat: (chat) => readClaudeChat(chat, machineChatFileIo()),
-  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-});
+/**
+ * The real files of this machine. Made once for each answer: it keeps what it
+ * has read of a chat's file, and a later look reads only what was added.
+ */
+export const machineTypedAnswerDeps = (): TypedAnswerDeps => {
+  const io = machineChatFileIo();
+  const readers = new Map<string, () => unknown[][] | null>();
+  return {
+    readChat: (chat) => {
+      const reader = readers.get(chat) ?? chatReader(chat, io);
+      readers.set(chat, reader);
+      return reader();
+    },
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  };
+};
 
-/** A refusal that can turn into a find when the file is read again a moment later. */
+/**
+ * A refusal that can turn into a find when the file is read again a moment
+ * later. `words-too-old` is one of them: that he typed the same words once
+ * before says nothing about the message that is still on its way.
+ */
 const MAY_STILL_ARRIVE: readonly TypedAnswerRefusal[] = [
   "words-not-found",
   "words-by-other-writer",
+  "words-too-old",
 ];
+
+/**
+ * Sort out `chat`, `quote` and `option` before anything is read or stored.
+ * Returns true for an answer typed in a chat, false for a plain one.
+ *
+ * @throws for a half-given pair, and for `option` on a plain answer: it would
+ *   be dropped, and the ask closed under the agent's own name.
+ */
+export function refuseStrayTypedParams(params: {
+  message?: string;
+  chat?: string;
+  quote?: string;
+  option?: string;
+}): boolean {
+  const chat = params.chat?.trim();
+  const quote = params.quote?.trim();
+  if (chat && quote) return true;
+  if (chat || quote) {
+    throw new Error("asks.respond: `chat` and `quote` must be given together and not be empty");
+  }
+  if (params.option !== undefined) {
+    throw new Error(
+      "asks.respond: `option` is only read with `chat` and `quote`. Nothing was recorded. " +
+        "For an answer the operator typed in a chat, give all three."
+    );
+  }
+  if (!params.message?.trim()) {
+    throw new Error("asks.respond: give `message`, or `chat` and `quote`");
+  }
+  return false;
+}
+
+/** What his answer was judged against. An ask that differs in any of it is another question. */
+const asItStood = (ask: Ask): string =>
+  JSON.stringify([
+    ask.state,
+    ask.kind,
+    ask.title,
+    ask.question,
+    ask.options ?? null,
+    ask.createdAt,
+    ask.metadata?.[EDIT_HISTORY_METADATA_KEY] ?? null,
+  ]);
 
 function lookUp(
   ask: Ask,
@@ -250,9 +312,7 @@ export async function respondWithTypedWords(
   params: TypedAnswerRequest & { id: string; recordedBy: string },
   deps: TypedAnswerDeps
 ): Promise<RespondToAskResult> {
-  if (!params.chat?.trim() || !params.quote?.trim()) {
-    throw new Error("asks.respond: `chat` and `quote` must be given together and not be empty");
-  }
+  refuseStrayTypedParams(params);
   const ask = await repo.getById(params.id);
   if (!ask) throw new Error(`asks.respond: Ask not found: ${params.id}`);
   if (ask.state !== "suspended") {
@@ -272,7 +332,7 @@ export async function respondWithTypedWords(
     }`,
   });
 
-  const early = checkTheWords(ask, request);
+  const early = checkTheRequest(ask, request);
   if ("accepted" in early) return open(early);
 
   const everyMs = deps.everyMs ?? LOOK_EVERY_MS;
@@ -288,6 +348,22 @@ export async function respondWithTypedWords(
     verdict = lookUp(ask, request, params.recordedBy, deps);
   }
   if (!verdict.accepted) return open(verdict);
+
+  // The look can take most of a minute. Read the ask again right before the
+  // write: if it was changed or closed meanwhile, his words were judged against
+  // a question that is no longer the one on the ask.
+  const now = await repo.getById(params.id);
+  if (!now || now.state !== "suspended" || asItStood(now) !== asItStood(ask)) {
+    return {
+      ask: now ?? ask,
+      recorded: false,
+      refusal: "ask-changed",
+      notice:
+        "Nothing was recorded. The ask was changed or closed while Minsky looked for his " +
+        "words, so they were not judged against the ask as it stands now. Read the ask again. " +
+        "If it is still open, he has to answer it as it stands: ask him once more, in one line.",
+    };
+  }
 
   const { ask: closed } = await respondAndCloseAsk(repo, {
     id: params.id,

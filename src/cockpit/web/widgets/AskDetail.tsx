@@ -25,7 +25,8 @@ import { Link } from "react-router-dom";
 import { entityToPath, type RoutableEntityType } from "../lib/entity-codec";
 import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
 import { resolveChosenOption } from "../lib/ask-response";
-import { AskInChatAnswer, type InChatAnswerView } from "./AskInChatAnswer";
+import type { InChatAnswer } from "@minsky/domain/ask/types";
+import { AskInChatAnswer } from "./AskInChatAnswer";
 import { defaultOptionLabels } from "../lib/ask-groups";
 import { readCredentialRequest } from "@minsky/shared/credential-request";
 import { CredentialRequestForm } from "./CredentialRequestForm";
@@ -121,7 +122,7 @@ export interface AskResponse {
   responder: string;
   payload: unknown;
   /** Set when he typed the answer in a chat and Minsky found his words there. */
-  inChat?: InChatAnswerView;
+  inChat?: InChatAnswer;
 }
 
 export interface AskItem {

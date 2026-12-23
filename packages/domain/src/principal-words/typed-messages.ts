@@ -61,6 +61,18 @@ export function normalizeWords(text: string): string {
 
 const asText = (value: unknown): string => (typeof value === "string" ? value : "");
 
+const inAWord = (char: string | undefined): boolean =>
+  char !== undefined && /[\p{L}\p{N}]/u.test(char);
+
+/** Does a text hold these words as whole words? "yes" is not in "yesterday". */
+export function holdsWords(text: string, wanted: string): boolean {
+  const held = normalizeWords(text);
+  for (let at = held.indexOf(wanted); at !== -1; at = held.indexOf(wanted, at + 1)) {
+    if (!inAWord(held[at - 1]) && !inAWord(held[at + wanted.length])) return true;
+  }
+  return false;
+}
+
 /** A helper agent's line: such a file holds what a chat wrote to its helper, not what he typed. */
 function isHelperLine(line: unknown): boolean {
   return readField(line, "isSidechain") === true || asText(readField(line, "agentId")) !== "";
@@ -75,10 +87,35 @@ interface Candidate {
   at: string;
 }
 
+/** The marks that say a line is not what a person typed. */
+const MARKS = ["fromConnector", "textNotTyped", "isMeta", "isCompactSummary"] as const;
+
+/**
+ * A message that waited while the chat was busy is written as a line around a
+ * line, and the app puts its marks on either. A mark on one counts for both,
+ * and so does another writer named on the outer line.
+ */
+function withOuterMarks(line: unknown, prompt: unknown): unknown {
+  if (prompt === line || prompt === null || typeof prompt !== "object") return prompt;
+  const marks = MARKS.filter(
+    (mark) => readField(line, mark) === true || readField(prompt, mark) === true
+  );
+  const outer = readField(line, "origin");
+  const outerKind = readField(outer, "kind");
+  const otherWriter = typeof outerKind === "string" && outerKind !== "human";
+  return {
+    ...(prompt as Record<string, unknown>),
+    ...Object.fromEntries(marks.map((mark) => [mark, true])),
+    // Two lines that name different writers: the one that is no person wins.
+    origin: otherWriter ? outer : readField(prompt, "origin"),
+  };
+}
+
 /** Judge one line that carries a prompt. Null for a line that carries none. */
 function judge(line: unknown): Candidate | null {
-  const prompt = promptLine(line);
-  if (prompt === null) return null;
+  const inner = promptLine(line);
+  if (inner === null) return null;
+  const prompt = withOuterMarks(line, inner);
   const raw = contentText(readField(readField(prompt, "message"), "content"));
   const at = asText(readField(line, "timestamp"));
   const refused = (writer: string): Candidate => ({ line, words: "", writer, at });
@@ -161,7 +198,8 @@ function otherWriterOf(lines: readonly unknown[], wanted: string): string | unde
  * Look for words in the messages a person sent after a given time.
  *
  * `files` holds the lines of each file of one chat. The newest message that
- * holds the words wins. A quote must hold a letter or a digit.
+ * holds the words wins. A quote must hold a letter or a digit, and it matches
+ * whole words only.
  */
 export function findTypedWords(
   files: readonly (readonly unknown[])[],
@@ -178,7 +216,7 @@ export function findTypedWords(
   });
   if (!/[\p{L}\p{N}]/u.test(wanted) || Number.isNaN(after.getTime())) return missing("nowhere");
 
-  const holding = typed.filter((message) => normalizeWords(message.text).includes(wanted));
+  const holding = typed.filter((message) => holdsWords(message.text, wanted));
   const newer = holding
     .filter((message) => Date.parse(message.at) > after.getTime())
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));

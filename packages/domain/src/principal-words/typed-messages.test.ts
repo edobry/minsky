@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
-import { claudeChatFiles, readClaudeChat, type ChatFileIo } from "./chat-file";
+import { chatReader, claudeChatFiles, readClaudeChat, type ChatFileIo } from "./chat-file";
 import {
   NOT_FROM_A_PERSON,
   chatSaid,
   fromApp,
   fromTerminal,
   minuteAt,
+  queued,
   typedWhileBusy,
 } from "./fixtures";
 import { findTypedWords, readTypedMessages } from "./typed-messages";
@@ -22,6 +23,9 @@ describe("findTypedWords", () => {
     ["while the chat was busy", typedWhileBusy(WORDS, 10)],
     ["by dictation", fromApp(WORDS, 10, { textNotTyped: true })],
     ["on the phone", fromApp(WORDS, 10, { fromConnector: true })],
+    ["while busy, by dictation", queued(WORDS, 10, { textNotTyped: true })],
+    ["while busy, on the phone", queued(WORDS, 10, {}, { fromConnector: true })],
+    ["while busy, named on both lines", queued(WORDS, 10, { origin: { kind: "human" } })],
   ])("words a person sent %s are found", (_how, line) => {
     const found = findTypedWords([[OPENING, line]], WORDS, ASKED);
     expect(found).toMatchObject({ found: true, message: { at: minuteAt(10), text: WORDS } });
@@ -66,6 +70,13 @@ describe("findTypedWords", () => {
     const lines = [OPENING, fromApp("Yes,  merge it", 10), fromApp("ok \u2014 yes, merge it", 12)];
     const found = findTypedWords([lines], " YES, merge it ", ASKED);
     expect(found).toMatchObject({ found: true, message: { lineId: "line-12" } });
+  });
+
+  test("a quote matches whole words only", () => {
+    const lines = [OPENING, fromApp("I saw it yesterday, and the noon build too", 10)];
+    expect(findTypedWords([lines], "yes", ASKED).found).toBe(false);
+    expect(findTypedWords([lines], "no", ASKED).found).toBe(false);
+    expect(findTypedWords([lines], "yesterday, and", ASKED).found).toBe(true);
   });
 
   test("a quote without a letter or digit finds nothing", () => {
@@ -123,6 +134,31 @@ describe("the chat's file", () => {
     expect(readClaudeChat("agent-0a1b2c3d", files)).toBeNull();
     expect(readClaudeChat(`${CHAT}/subagents/agent-0a1b2c3d`, files)).toBeNull();
     expect(readClaudeChat("../../../etc/passwd", files)).toBeNull();
+  });
+
+  test("a second look reads only what was added to the file", () => {
+    const path = `/home/u/.claude/projects/p1/${CHAT}.jsonl`;
+    const first = JSON.stringify(fromApp("Gr\u00fc\u00dfe", 9));
+    const second = JSON.stringify(fromApp(WORDS, 10));
+    const files = { [path]: `${first}\n${second.slice(0, 20)}` };
+    const asked: number[] = [];
+    const reads: ChatFileIo = {
+      ...io(files),
+      read: (file, from = 0) => {
+        asked.push(from);
+        const text = files[file];
+        return text === undefined ? null : Buffer.from(text).subarray(from).toString();
+      },
+    };
+    const look = chatReader(CHAT, reads);
+    // The half-written last line is not a line yet.
+    expect(look()).toEqual([[JSON.parse(first)]]);
+    files[path] = `${first}\n${second}\n`;
+    expect(look()).toEqual([[JSON.parse(first), JSON.parse(second)]]);
+    expect(look()).toEqual([[JSON.parse(first), JSON.parse(second)]]);
+    const afterFirst = Buffer.byteLength(`${first}\n`);
+    expect(asked).toEqual([0, afterFirst, Buffer.byteLength(files[path] ?? "")]);
+    expect(chatReader("0a1b2c3d-none", reads)()).toBeNull();
   });
 
   test("a file that is there and cannot be read is an error, not an absence", () => {

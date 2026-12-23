@@ -105,6 +105,7 @@ import {
   OPERATOR,
   describeAgentAnswer,
   machineTypedAnswerDeps,
+  refuseStrayTypedParams,
   resolveAnswerSource,
   respondToAsk,
   respondWithTypedWords,
@@ -521,15 +522,18 @@ const asksRespondParams = {
   quote: {
     schema: z.string().trim().min(1),
     description:
-      "The operator's exact words from that chat, or a part of them. Must come from a message " +
-      "he sent after the ask was filed and last changed, and must not be a question.",
+      "Some of the operator's exact words from that chat, in whole words. They only find his " +
+      "message, which must be newer than the ask and its last change. Whether it answers the " +
+      "ask is read from the whole message, not from this part.",
     required: false,
   },
   option: {
     schema: z.string().trim().min(1),
     description:
-      "With `chat` and `quote`: the value of the option his words pick. Needed when the ask " +
-      "has options. A bare 'yes' or 'proceed' is taken only for an option that is a yes.",
+      "With `chat` and `quote`: the value of the option his message picks. Needed when the ask " +
+      "has options, and refused without those two. An approving option needs a message that " +
+      "clearly agrees, with no refusal, condition or question; any other option must be named " +
+      "by his message (its label, its number or a word only it has).",
     required: false,
   },
   responder: {
@@ -2174,11 +2178,14 @@ export function registerAsksCommands(
         "(closed/cancelled/expired) states are rejected with a clear error. " +
         "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
         "or an `ask#N` short id (mt#2965). " +
-        "An answer the operator typed in a chat: pass `chat` (its id), `quote` (his exact words) " +
-        "and, when the ask has options, `option`. Minsky looks the words up in the chat's file " +
-        "and, if a person sent them after the ask, records the answer as the operator's, with " +
-        "the question and his words side by side. He need not answer on the ask again. If the " +
-        "words are not found, nothing is recorded, the ask stays open and the result says why. " +
+        "An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact " +
+        "words) and, when the ask has options, `option`. Minsky finds the message in the chat's " +
+        "file, among those a person sent after the ask, and reads the whole message. If it " +
+        "clearly answers the ask, the answer is recorded as the operator's, with the question " +
+        "and his message side by side, and he need not answer on the ask again. Otherwise " +
+        "(not found, a question, a no or a condition on an approval, no option named) nothing " +
+        "is recorded, the ask stays open and the result says why; then ask him once more, in " +
+        "one line. " +
         "Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, " +
         "never as the operator's, and opens no guard.",
       // requiresSetup: false — asks.respond depends only on the persistence
@@ -2199,10 +2206,7 @@ export function registerAsksCommands(
         // ever reaches a Postgres `uuid` column comparison.
         const id = await resolveAskIdInput(params.id as string, container);
 
-        const typed = params.chat !== undefined || params.quote !== undefined;
-        if (!typed && !params.message) {
-          throw new Error("asks.respond: give `message`, or `chat` and `quote`");
-        }
+        const typed = refuseStrayTypedParams(params);
         const answered = typed
           ? respondWithTypedWords(
               repo,

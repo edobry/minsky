@@ -1,6 +1,7 @@
 /** An answer the operator typed in a chat, recorded by an agent and looked up by Minsky (mt#6084). */
 import { describe, expect, test } from "bun:test";
 import { waitForBlockingAsk } from "@minsky/domain/ask/blocking-wait";
+import { editAskContent } from "@minsky/domain/ask/edit";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import type { Ask } from "@minsky/domain/ask/types";
 import {
@@ -12,7 +13,12 @@ import {
 } from "@minsky/domain/principal-words/fixtures";
 import { evaluateAskRows } from "../../../../.minsky/hooks/ask-verification";
 import { createAskWithFormLint } from "./asks";
-import { OPERATOR, respondWithTypedWords, type TypedAnswerDeps } from "./asks-respond";
+import {
+  OPERATOR,
+  refuseStrayTypedParams,
+  respondWithTypedWords,
+  type TypedAnswerDeps,
+} from "./asks-respond";
 
 const WAITER = "8563653b-eaf7-4355-9df9-7a30d8001c22";
 const ASKING_CHAT = "com.anthropic.claude-code:conv:1b2c3d4e-0000-4000-8000-00000000aaaa";
@@ -29,9 +35,12 @@ const secondsAfter = (ask: Ask, seconds: number, line: Line): Line => ({
 });
 
 const APPROVAL = "authorization.approve";
+const CAN_WE = "Okay, can we proceed?";
+const A_QUESTION = "words-are-a-question";
+const NO_CLEAR_YES = "words-are-no-clear-yes";
 const DIRECTION = "direction.decide";
 
-async function waitingAsk(kind: typeof APPROVAL | typeof DIRECTION) {
+async function waitingAsk(kind: typeof APPROVAL | typeof DIRECTION, withOptions = true) {
   const repo = new FakeAskRepository();
   let time = 0;
   const clock = {
@@ -47,15 +56,17 @@ async function waitingAsk(kind: typeof APPROVAL | typeof DIRECTION) {
       title: approval ? "Merge the door change" : "Which colour for the door",
       kind,
       question: approval ? "Merge it?" : "Paint the door red or keep it green?",
-      options: approval
-        ? [
-            { label: "Merge", value: "approve" },
-            { label: "Do not merge", value: "decline" },
-          ]
-        : [
-            { label: "Red", value: "red" },
-            { label: "Keep green", value: "green" },
-          ],
+      options: !withOptions
+        ? undefined
+        : approval
+          ? [
+              { label: "Merge", value: "approve" },
+              { label: "Do not merge", value: "decline" },
+            ]
+          : [
+              { label: "Red", value: "red" },
+              { label: "Keep green", value: "green" },
+            ],
       blocking: true,
       waiterId: WAITER,
       callerActorId: ASKING_CHAT,
@@ -178,11 +189,10 @@ describe("a yes the operator typed in a chat", () => {
 
   test("a question back does not close a direction ask", async () => {
     const { repo, ask } = await waitingAsk(DIRECTION);
-    const words = "Okay, can we proceed?";
+    const words = CAN_WE;
     const deps = chatWith(secondsAfter(ask, 60, fromApp(words, 0)));
     const result = await answer(repo, ask, deps, { quote: words, option: "red" });
-    expect(result).toMatchObject({ recorded: false, refusal: "words-are-a-question" });
-    expect(deps.reads).toBe(0);
+    expect(result).toMatchObject({ recorded: false, refusal: A_QUESTION });
     await expectStillOpen(repo, ask);
   });
 
@@ -192,6 +202,117 @@ describe("a yes the operator typed in a chat", () => {
     const result = await answer(repo, ask, deps, { quote: "proceed", option: "red" });
     expect(result).toMatchObject({ recorded: false, refusal: "words-pick-no-option" });
     await expectStillOpen(repo, ask);
+  });
+
+  // The excerpt only finds the message; the message is what is judged.
+  test.each([
+    [CAN_WE, "Okay", A_QUESTION],
+    [CAN_WE, "Okay, can we proceed", A_QUESTION],
+    ["Should I merge it?", "merge it", A_QUESTION],
+    ["No, do not merge it yet", "merge it", "words-name-another-option"],
+    ["No, I would not merge it yet", "merge it", NO_CLEAR_YES],
+    ["No.", "No.", NO_CLEAR_YES],
+    ["yes, but only the first", "yes", NO_CLEAR_YES],
+    ["I merged the other one yesterday", "yes", "words-not-found"],
+  ])('he typed "%s", quoted as "%s": no approval is stored', async (typed, quote, refusal) => {
+    const { repo, ask } = await waitingAsk(APPROVAL);
+    const deps = chatWith(secondsAfter(ask, 60, fromApp(typed, 0)));
+    const result = await answer(repo, ask, deps, { quote });
+    expect(result).toMatchObject({ recorded: false, refusal });
+    expect(result.notice).toContain("Nothing was recorded and the ask is still open.");
+    await expectStillOpen(repo, ask);
+    const stored = await repo.getById(ask.id);
+    expect(evaluateAskRows(stored ? [stored] : [], ask.id).verdict).toBe("not-approved");
+  });
+
+  test("a yes on an approval without options opens the merge check and the wait", async () => {
+    const { repo, ask, wait } = await waitingAsk(APPROVAL, false);
+    const deps = chatWith(secondsAfter(ask, 60, fromApp("Yes.", 0)));
+    const { ask: closed } = await answer(repo, ask, deps, { quote: "Yes.", option: undefined });
+    expect(closed.response).toMatchObject({ responder: OPERATOR, payload: { approved: true } });
+    expect(evaluateAskRows([closed], closed.id).verdict).toBe("approved");
+    const claimed = await waitForBlockingAsk(ask.id, WAITER, { ...wait, claim: true });
+    expect(claimed).toMatchObject({ status: "answered", approved: true });
+  });
+
+  test("anything but a clear yes leaves an approval without options open", async () => {
+    for (const words of ["No.", "not yet", "sure?", "yes, if the build is green", "hmm"]) {
+      const { repo, ask } = await waitingAsk(APPROVAL, false);
+      const deps = chatWith(secondsAfter(ask, 60, fromApp(words, 0)));
+      const result = await answer(repo, ask, deps, { quote: words, option: undefined });
+      expect(result.recorded).toBe(false);
+      await expectStillOpen(repo, ask);
+    }
+  });
+
+  test("an older message with the same words does not end the wait for the new one", async () => {
+    const { repo, ask } = await waitingAsk(APPROVAL);
+    const deps = chatWith();
+    const old = secondsAfter(ask, -600, fromApp(WORDS, 0));
+    const fresh = { ...secondsAfter(ask, 60, fromApp(WORDS, 0)), uuid: "the-new-one" };
+    deps.readChat = () => {
+      deps.reads += 1;
+      return deps.reads < 3 ? [[OPENING, old]] : [[OPENING, old, fresh]];
+    };
+    const result = await answer(repo, ask, deps);
+    expect(result.ask.state).toBe("closed");
+    expect(result.ask.response?.inChat?.lineId).toBe("the-new-one");
+    expect(deps.slept).toBe(4_000);
+  });
+
+  test("an old yes alone is given up on after the wait", async () => {
+    const { repo, ask } = await waitingAsk(APPROVAL);
+    const deps = chatWith(secondsAfter(ask, -600, fromApp(WORDS, 0)));
+    const result = await answer(repo, ask, deps);
+    expect(result).toMatchObject({ recorded: false, refusal: "words-too-old" });
+    expect(deps.slept).toBe(6_000);
+    await expectStillOpen(repo, ask);
+  });
+
+  test("an ask that was changed while Minsky looked is not answered", async () => {
+    const { repo, ask } = await waitingAsk(APPROVAL);
+    const deps = chatWith();
+    const line = secondsAfter(ask, 60, fromApp(WORDS, 0));
+    let edited = false;
+    deps.readChat = () => (edited ? [[OPENING, line]] : [[OPENING]]);
+    deps.sleep = async () => {
+      if (edited) return;
+      edited = true;
+      await editAskContent(repo, { id: ask.id, question: "Merge it and delete the branch?" });
+    };
+    const result = await answer(repo, ask, deps);
+    expect(result).toMatchObject({ recorded: false, refusal: "ask-changed" });
+    expect(result.ask.question).toBe("Merge it and delete the branch?");
+    const stored = await repo.getById(ask.id);
+    expect(stored?.state).toBe("suspended");
+    expect(stored?.response).toBeUndefined();
+  });
+
+  test("an ask that was closed while Minsky looked is not answered", async () => {
+    const { repo, ask } = await waitingAsk(APPROVAL);
+    const deps = chatWith();
+    const line = secondsAfter(ask, 60, fromApp(WORDS, 0));
+    let closed = false;
+    deps.readChat = () => (closed ? [[OPENING, line]] : [[OPENING]]);
+    deps.sleep = async () => {
+      if (closed) return;
+      closed = true;
+      await repo.transition(ask.id, "cancelled");
+    };
+    const result = await answer(repo, ask, deps);
+    expect(result).toMatchObject({ recorded: false, refusal: "ask-changed" });
+    expect((await repo.getById(ask.id))?.response).toBeUndefined();
+  });
+
+  test("`option` without `chat` and `quote`, or only one of the two, is refused", () => {
+    expect(() => refuseStrayTypedParams({ message: "red", option: "red" })).toThrow(
+      "`option` is only read with `chat` and `quote`"
+    );
+    expect(() => refuseStrayTypedParams({ chat: CHAT, option: "red" })).toThrow("together");
+    expect(() => refuseStrayTypedParams({ quote: "red" })).toThrow("together");
+    expect(() => refuseStrayTypedParams({})).toThrow("give `message`");
+    expect(refuseStrayTypedParams({ message: "red" })).toBe(false);
+    expect(refuseStrayTypedParams({ chat: CHAT, quote: "red", option: "red" })).toBe(true);
   });
 
   test("when the lookup fails, nothing is stored under any name", async () => {

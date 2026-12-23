@@ -47,6 +47,21 @@ export const typedWhileBusy = (text: string, minute: number, kind = "human"): Li
   },
 });
 
+/**
+ * A message that waited while the chat was busy, with marks on the outer line,
+ * on the inner one, or on both. The app writes its marks on either.
+ */
+export const queued = (text: string, minute: number, outer: Line, inner: Line = {}): Line => ({
+  ...typedWhileBusy(text, minute),
+  ...outer,
+  attachment: {
+    ...(typedWhileBusy(text, minute)["attachment"] as Line),
+    ...inner,
+  },
+});
+
+const OTHER_CHAT_MARKS = { fromConnector: true, textNotTyped: true };
+
 /** What the chat said to him at the end of a turn. */
 export const chatSaid = (text: string, minute: number): Line => ({
   ...base(minute),
@@ -87,4 +102,20 @@ export const NOT_FROM_A_PERSON: Record<string, (text: string, minute: number) =>
     typedWhileBusy(text, minute, "task-notification"),
   "in a helper agent's chat": (text, minute) =>
     fromApp(text, minute, { isSidechain: true, agentId: "a1" }),
+  // Sent by another chat while this one was in the middle of its work.
+  "queued by another chat, marked on the inner line": (text, minute) =>
+    queued(text, minute, {}, OTHER_CHAT_MARKS),
+  "queued by another chat, marked on the outer line": (text, minute) =>
+    queued(text, minute, OTHER_CHAT_MARKS),
+  "queued by another chat, one mark on each line": (text, minute) =>
+    queued(text, minute, { fromConnector: true }, { textNotTyped: true }),
+  "queued by another chat, the other way round": (text, minute) =>
+    queued(text, minute, { textNotTyped: true }, { fromConnector: true }),
+  "queued with a hook mark on the outer line": (text, minute) =>
+    queued(text, minute, { isMeta: true }),
+  "queued with another writer named on the outer line": (text, minute) =>
+    queued(text, minute, { origin: { kind: "peer" } }),
+  "queued inside a summary": (text, minute) => queued(text, minute, { isCompactSummary: true }),
+  "queued in a helper agent's chat": (text, minute) =>
+    queued(text, minute, { isSidechain: true, agentId: "a1" }),
 };

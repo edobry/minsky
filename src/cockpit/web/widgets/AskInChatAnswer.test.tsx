@@ -2,13 +2,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { cleanup, render, screen } from "@testing-library/react";
 
-import { AskInChatAnswer, type InChatAnswerView } from "./AskInChatAnswer";
+import type { InChatAnswer } from "@minsky/domain/ask/types";
+
+import { AskInChatAnswer } from "./AskInChatAnswer";
 
 afterEach(cleanup);
 
-const answer: InChatAnswerView = {
+const answer: InChatAnswer = {
   chat: "0a1b2c3d-chat",
   at: "2026-01-05T10:10:00.000Z",
+  lineId: "line-10",
   quote: "red",
   message: "Make it red, please.",
   recordedBy: "com.anthropic.claude-code:conv:recorder",
@@ -33,6 +36,15 @@ describe("AskInChatAnswer", () => {
     expect(words).toContain("Make it red, please.");
     expect(words).toContain("Quoted by the recorder: “red”");
     expect(screen.queryByTestId("ask-in-chat-not-shown")).toBeNull();
+  });
+
+  test("says when a long message or what the chat said was shortened", () => {
+    render(<AskInChatAnswer answer={answer} />);
+    expect(screen.queryByTestId("ask-in-chat-cut")).toBeNull();
+    cleanup();
+    render(<AskInChatAnswer answer={{ ...answer, messageCut: true, saidBeforeCut: true }} />);
+    expect(screen.getByTestId("ask-in-chat-cut").textContent).toContain("Shortened");
+    expect(screen.getByText(/the beginning is left out/)).toBeTruthy();
   });
 
   test("says when the chat had not shown the question just before", () => {

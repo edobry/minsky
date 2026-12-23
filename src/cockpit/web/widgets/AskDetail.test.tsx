@@ -101,6 +101,42 @@ describe("AskDetail — Shape 3: ask.parentTaskId (mt#3175)", () => {
   });
 });
 
+describe("AskDetail — an answer he typed in a chat", () => {
+  const closed = (response: AskItem["response"]): AskItem =>
+    baseAsk({
+      state: "closed",
+      title: "Which colour for the door",
+      question: "Paint the door red or keep it green?",
+      response,
+    });
+  const inChat = {
+    chat: "0a1b2c3d-chat",
+    at: "2026-01-05T10:10:00.000Z",
+    lineId: "line-10",
+    quote: "red",
+    message: "Make it red, please.",
+    recordedBy: "com.anthropic.claude-code:conv:recorder",
+    title: "Which colour for the door",
+    question: "Paint the door red or keep it green?",
+    option: "red",
+    questionShownBefore: true,
+    saidBefore: "",
+  };
+
+  test("the ask page shows the question as it stood beside his words", () => {
+    renderAsk(closed({ responder: "operator", payload: { option: "red", chosen: "red" }, inChat }));
+    expect(screen.getByTestId("ask-in-chat-question").textContent).toContain(
+      "Paint the door red or keep it green?"
+    );
+    expect(screen.getByTestId("ask-in-chat-words").textContent).toContain("Make it red, please.");
+  });
+
+  test("an answer given another way shows no such panel", () => {
+    renderAsk(closed({ responder: "operator", payload: { option: "red", chosen: "red" } }));
+    expect(screen.queryByTestId("ask-in-chat-answer")).toBeNull();
+  });
+});
+
 describe("AskDetail — Shape 2: option label/description (mt#3175)", () => {
   test("an entity ref inside an option label linkifies via the inline-only path", async () => {
     global.fetch = mock(async (url: string) => {

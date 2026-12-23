@@ -3,31 +3,18 @@
  * recorded against.
  *
  * Minsky found the words in the chat's file, which proves that he wrote them
- * and not what he meant. So the question as it stood and his whole message are
- * put side by side, for a reader to compare. The type repeats the server's
- * `InChatAnswer`: this bundle cannot import the domain package.
+ * and not what he meant. So the question as it stood and his message are put
+ * side by side, for a reader to compare. A long message is kept only around
+ * the quoted words, and the panel says so.
  */
-export interface InChatAnswerView {
-  chat: string;
-  at: string;
-  quote: string;
-  message: string;
-  recordedBy: string;
-  note?: string;
-  title: string;
-  question: string;
-  options?: { label: string; value: string }[];
-  option?: string;
-  questionShownBefore: boolean;
-  saidBefore: string;
-}
+import type { InChatAnswer } from "@minsky/domain/ask/types";
 
 function whenTyped(at: string): string {
   const time = new Date(at);
   return Number.isNaN(time.getTime()) ? at : time.toLocaleString();
 }
 
-export function AskInChatAnswer({ answer }: { answer: InChatAnswerView }) {
+export function AskInChatAnswer({ answer }: { answer: InChatAnswer }) {
   const picked = answer.options?.find((option) => option.value === answer.option);
   return (
     <section
@@ -51,6 +38,11 @@ export function AskInChatAnswer({ answer }: { answer: InChatAnswerView }) {
           <blockquote className="whitespace-pre-wrap border-l-2 border-border pl-2 text-foreground">
             {answer.message}
           </blockquote>
+          {answer.messageCut && (
+            <div data-testid="ask-in-chat-cut" className="text-foreground">
+              Shortened: this is the part of a longer message around the quoted words.
+            </div>
+          )}
           {answer.message !== answer.quote && (
             <div className="text-muted-foreground">Quoted by the recorder: “{answer.quote}”</div>
           )}
@@ -65,6 +57,7 @@ export function AskInChatAnswer({ answer }: { answer: InChatAnswerView }) {
         <details>
           <summary className="cursor-pointer text-muted-foreground">
             What the chat had said just before
+            {answer.saidBeforeCut ? " (the end of it; the beginning is left out)" : ""}
           </summary>
           <div className="mt-1 whitespace-pre-wrap text-muted-foreground">{answer.saidBefore}</div>
         </details>

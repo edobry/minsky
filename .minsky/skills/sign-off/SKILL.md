@@ -64,11 +64,14 @@ Never list one question twice (two asks, or a chat's repeat). Write and link as
 ## His answers
 
 - **In full, typed in a chat (approvals too):** `asks_respond` with `chat` (the id of the chat he
-  typed in), `quote` (his exact words) and, when the ask has options, `option`. Minsky finds the
-  words in that chat's file and records the answer as his. He gives no second yes on the ask.
-- **It says nothing was recorded:** the ask is still open. Read the reason and quote him exactly.
-  If his words were a question or picked no option, ask him once more, in one line. Do not record
-  it without `chat` and `quote` instead: that closes the ask under your name and opens nothing.
+  typed in), `quote` (some of his exact words, in whole words) and, when the ask has options,
+  `option`. Minsky finds the message in that chat's file, reads all of it, and records the answer as
+  his. He gives no second yes on the ask.
+- **It says nothing was recorded:** the ask is still open. An approval needs a message that clearly
+  agrees, without a no, a condition or a question; a choice needs the option named by its label,
+  its number or a word only it has. If the reason is one of these, ask him once more, in one line.
+  If the words were not found, quote him exactly. Do not record it without `chat` and `quote`
+  instead: that closes the ask under your name and opens nothing.
 - **A partial answer:** not `asks_respond`, which closes it. `asks_edit` the `question` (his
   answer, then what is still open) and `options`; if rejected on form, add
   `acknowledgeFormWarnings: true`.

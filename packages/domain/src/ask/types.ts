@@ -52,8 +52,10 @@ export interface InChatAnswer {
   lineId: string;
   /** The words the recorder named. */
   quote: string;
-  /** His whole message, cut when long. */
+  /** His whole message. A long one is cut to the part around the quoted words. */
   message: string;
+  /** True when `message` is only a part of what he typed. */
+  messageCut?: boolean;
   /** Who wrote the answer onto the ask. */
   recordedBy: string;
   /** What the recorder added. An agent's text, not his. */
@@ -68,6 +70,8 @@ export interface InChatAnswer {
   questionShownBefore: boolean;
   /** The end of what the chat had said to him before his message. */
   saidBefore: string;
+  /** True when `saidBefore` leaves out the beginning. */
+  saidBeforeCut?: boolean;
 }
 
 /**
