@@ -4,20 +4,38 @@
  * An agent splits each message into requests and gives each one a state. This
  * is the part that does not take its word for it: every message must be
  * accounted for, every named record must exist, and the record must be able to
- * carry the state. What it cannot see is whether a task really covers what he
- * asked for, and whether the named owner was told. A second reader checks that.
+ * carry the state. A direction (a goal, a strategy, a principle, an approved
+ * proposal) is settled by none of the states: it needs a record that holds his
+ * own words, and it has to be in the successor's brief.
+ *
+ * What it cannot see is whether a message states a direction, whether a task
+ * really covers what he asked for, and whether the named owner was told. The
+ * first is the judging agent's call, and he is shown the list at the end. A
+ * second reader checks the other two.
  */
-import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { z } from "zod";
 
-import { OPEN_ASK_STATES } from "../ask/state-machine";
-import { TASK_STATUS } from "../tasks/taskConstants";
+import { holdsWords } from "./direction-record";
 import { endsOnQuestion, type AuditChat, type AuditMessage } from "./messages";
+import {
+  checkRecord,
+  checkWords,
+  filled,
+  isFinished,
+  isOpen,
+  isRef,
+  plain,
+  refuse,
+  wordsSchema,
+  type Facts,
+  type Objection,
+} from "./records";
+import { checkStanding, standingSchema, type JudgedStanding, type StandingState } from "./standing";
+
+export type { RecordFact } from "./records";
 
 const REQUEST_STATES = ["merged", "answered", "dropped", "open", "unconfirmed", "gap"] as const;
 export type RequestState = (typeof REQUEST_STATES)[number];
-
-const filled = z.string().trim().min(1);
 
 const noRequestSchema = z.strictObject({
   /** Why the message asks for nothing. */
@@ -25,6 +43,8 @@ const noRequestSchema = z.strictObject({
 });
 
 const requestSchema = z.strictObject({
+  /** `question`: he wants to be told something. `request`: he wants something done. */
+  kind: z.enum(["question", "request"]),
   /** What he asked for, in one line. */
   request: filled,
   state: z.enum(REQUEST_STATES),
@@ -33,25 +53,15 @@ const requestSchema = z.strictObject({
   /** Who does an open request: a chat, or a work package (`mt#N`). */
   owner: filled.optional(),
   /** His own words, and the message id or `ask#N` they stand in. */
-  words: z.strictObject({ in: filled, quote: filled }).optional(),
+  words: wordsSchema.optional(),
   /** For a gap: what was looked for and not found. For an unconfirmed one: when it was done. */
   why: z.string().optional(),
 });
-
-const requestsSchema = z.strictObject({ requests: z.array(requestSchema).min(1) });
+const requestsSchema = z.strictObject({
+  requests: z.array(z.discriminatedUnion("kind", [requestSchema, standingSchema])).min(1),
+});
 
 type JudgedRequest = z.infer<typeof requestSchema>;
-
-/** What Minsky or GitHub says about a record a request names. */
-export interface RecordFact {
-  kind: string;
-  outcome: "found" | "absent" | "unavailable" | "unparseable";
-  status?: string;
-  title?: string;
-  /** For an ask: his answer, as text. Unset when somebody else, or nobody, answered it. */
-  hisAnswer?: string;
-}
-type Facts = ReadonlyMap<string, RecordFact>;
 
 export interface AuditRow {
   /** Unset when an answer names a message that is not in the set. */
@@ -65,6 +75,16 @@ export interface OpenRow {
   request: string;
   record: string;
   owner: string;
+}
+
+export interface DirectionRow {
+  message: AuditMessage;
+  /** What he wants, in the judging agent's line. */
+  request: string;
+  quote: string;
+  proposal?: string;
+  record?: string;
+  state: StandingState;
 }
 
 export interface AuditReport {
@@ -82,64 +102,16 @@ export interface AuditReport {
   gaps: AuditRow[];
   /** Requests done or answered in a chat he has not written in since. Silence is not a yes. */
   unconfirmed: AuditRow[];
+  /** Every direction found, for showing him. Neither an answer nor a merge settles one. */
+  directions: DirectionRow[];
+  /** Directions that stand in no record in his words. */
+  unrecorded: AuditRow[];
   /** Messages nobody judged, and requests whose record does not carry the state. */
   refused: AuditRow[];
   /** Requests whose record could not be looked up. */
   unchecked: AuditRow[];
-  /** True only when none of the four lists above holds a row. */
+  /** True only when none of the five lists of rows above holds one. */
   finished: boolean;
-}
-
-/** Why a request cannot keep its state, or null when it can. */
-type Objection = { list: "refused" | "unchecked"; why: string } | null;
-
-const refuse = (why: string): Objection => ({ list: "refused", why });
-const notLookedUp = (ref: string): Objection => ({
-  list: "unchecked",
-  why: `${ref} could not be looked up`,
-});
-
-const isRef = (name: string): boolean => /^[a-z]+#\d+$/i.test(name);
-const plain = (text: string): string =>
-  text
-    .normalize("NFKC")
-    .replace(/[‘’]/g, "'")
-    .replace(/[“”]/g, '"')
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-
-/** Undefined when this kind of record cannot show that something is finished. */
-function isFinished({ kind, status }: RecordFact): boolean | undefined {
-  if (kind === "changeset") return status === "merged";
-  if (kind === "task") return status === TASK_STATUS.DONE;
-  // Something he wanted remembered is done once it is saved.
-  if (kind === "memory") return true;
-  return undefined;
-}
-
-/** Undefined when this kind of record cannot hold open work. */
-function isOpen({ kind, status }: RecordFact): boolean | undefined {
-  if (kind === "task") return status !== TASK_STATUS.DONE && status !== TASK_STATUS.CLOSED;
-  // An answered ask no longer waits for him: his answer needs a record of its own.
-  if (kind === "ask") return status !== "responded" && OPEN_ASK_STATES.some((s) => s === status);
-  return undefined;
-}
-
-function checkRecord(
-  ref: string | undefined,
-  facts: Facts,
-  needs: string,
-  holds: (fact: RecordFact) => boolean | undefined
-): Objection {
-  if (!ref) return refuse(needs);
-  const fact = facts.get(ref);
-  if (!fact || fact.outcome === "unavailable") return notLookedUp(ref);
-  if (fact.outcome === "absent") return refuse(`${ref} does not exist`);
-  if (fact.outcome === "unparseable") return refuse(`"${ref}" is not a task, PR or ask`);
-  const verdict = holds(fact);
-  if (verdict) return null;
-  return refuse(verdict === undefined ? needs : `${needs}, and ${ref} is ${fact.status}`);
 }
 
 function checkOwner(
@@ -155,44 +127,36 @@ function checkOwner(
   return isRef(owner) ? checkRecord(owner, facts, "an owner must be open", isOpen) : null;
 }
 
-function checkWords(
-  { state, words }: JudgedRequest,
-  asked: AuditMessage,
-  his: ReadonlyMap<string, AuditMessage>,
-  facts: Facts
-): Objection {
-  if (!words) {
-    return refuse(`"${state}" needs his words, from a later message of his or an ask he answered`);
-  }
-  const message = his.get(words.in);
-  const fact = facts.get(words.in);
-  if (!message && !isRef(words.in)) return refuse(`no message of his has the id ${words.in}`);
-  if (!message && (!fact || fact.outcome === "unavailable")) return notLookedUp(words.in);
-  if (message && message.at <= asked.at) {
-    return refuse(`message ${words.in} is not later than the request`);
-  }
-  const text = message?.text ?? fact?.hisAnswer;
-  if (!text) return refuse(`${words.in} has no answer from him`);
-  if (plain(text).includes(plain(words.quote))) return null;
-  return refuse(`he did not write the quoted words in ${words.in}`);
-}
-
 const entriesOf = (answers: unknown): Array<[string, unknown]> =>
   answers !== null && typeof answers === "object" ? Object.entries(answers) : [];
 
-/** Every task, PR and ask the answers rely on, so that they can be looked up in one go. */
+const judgedIn = (answers: unknown) =>
+  entriesOf(answers).flatMap(
+    ([, judgement]) => requestsSchema.safeParse(judgement).data?.requests ?? []
+  );
+
+/** Every task, PR, ask and memory the answers rely on, so that they can be looked up in one go. */
 export function namedRecords(answers: unknown): string[] {
   const refs = new Set<string>();
-  for (const [, judgement] of entriesOf(answers)) {
-    for (const { record, owner, words } of requestsSchema.safeParse(judgement).data?.requests ??
-      []) {
-      if (record) refs.add(record);
-      if (owner && isRef(owner)) refs.add(owner);
-      if (words && isRef(words.in)) refs.add(words.in);
-    }
+  for (const judged of judgedIn(answers)) {
+    if (judged.record) refs.add(judged.record);
+    const words = judged.kind === "standing" ? judged.ended : judged.words;
+    if (words && isRef(words.in)) refs.add(words.in);
+    if (judged.kind !== "standing" && judged.owner && isRef(judged.owner)) refs.add(judged.owner);
   }
   return [...refs];
 }
+
+/** The records named for a direction. Their text has to be read, not only their status. */
+export function directionRecords(answers: unknown): string[] {
+  const records = judgedIn(answers).flatMap((judged) =>
+    judged.kind === "standing" && judged.record ? [judged.record] : []
+  );
+  return [...new Set(records)];
+}
+
+const NO_BRIEF =
+  "these chats hold directions, and no successor's brief was named: name it, or say that no chat follows";
 
 export function checkRequests(input: {
   messages: readonly AuditMessage[];
@@ -201,8 +165,14 @@ export function checkRequests(input: {
   /** What the judging agent wrote: one entry per message id. */
   answers: unknown;
   facts: Facts;
+  /**
+   * The text of what the next chat is given to start from. Every direction has
+   * to stand there in his words. Null when no chat follows; leaving it out is
+   * refused once a direction is found.
+   */
+  briefs?: readonly string[] | null;
 }): AuditReport {
-  const { messages, chats, facts } = input;
+  const { messages, chats, facts, briefs } = input;
   const judgements = new Map(entriesOf(input.answers));
   const his = new Map(messages.filter((m) => m.from === "him").map((m) => [m.id, m]));
   const known = new Set(messages.map((m) => m.id));
@@ -215,6 +185,8 @@ export function checkRequests(input: {
     open: [],
     gaps: [],
     unconfirmed: [],
+    directions: [],
+    unrecorded: [],
     refused: [...judgements.keys()]
       .filter((id) => !known.has(id))
       .map((id) => ({ why: `no message has the id ${id}` })),
@@ -223,7 +195,7 @@ export function checkRequests(input: {
   };
 
   const objectTo = (judged: JudgedRequest, message: AuditMessage): Objection => {
-    const { state, record, owner } = judged;
+    const { kind, state, record, owner } = judged;
     if (state === "merged") {
       return checkRecord(
         record,
@@ -236,7 +208,33 @@ export function checkRequests(input: {
       const objection = checkRecord(record, facts, '"open" needs an open task or ask', isOpen);
       return objection ?? checkOwner(owner, facts, chats);
     }
+    if (state === "answered" && kind !== "question") {
+      return refuse(
+        '"answered" settles a question only: work is merged, open or dropped, and a goal, a principle or an approved proposal is "standing"'
+      );
+    }
     return checkWords(judged, message, his, facts);
+  };
+
+  const addStanding = (judged: JudgedStanding, message: AuditMessage): void => {
+    const { request, quote, proposal, record } = judged;
+    const verdict = checkStanding(judged, message, his, facts);
+    if ("list" in verdict) {
+      report[verdict.list].push({ message, request, why: verdict.why });
+      return;
+    }
+    const { state, why = "no record" } = verdict;
+    report.directions.push({ message, request, quote, proposal, record, state });
+    if (state === "unrecorded") report.unrecorded.push({ message, request, why });
+    const quotes = proposal ? [quote, proposal] : [quote];
+    const briefed = quotes.every((words) => briefs?.some((brief) => holdsWords(brief, words)));
+    if (state === "recorded" && briefs && !briefed) {
+      report.refused.push({
+        message,
+        request,
+        why: "it is on record, but the successor's brief does not hold his words",
+      });
+    }
   };
 
   for (const message of messages) {
@@ -263,6 +261,10 @@ export function checkRequests(input: {
       continue;
     }
     for (const judged of data.requests) {
+      if (judged.kind === "standing") {
+        addStanding(judged, message);
+        continue;
+      }
       const { request, state, record = "", owner = "", why } = judged;
       if (state === "gap" || state === "unconfirmed") {
         report.counts[state] += 1;
@@ -280,42 +282,14 @@ export function checkRequests(input: {
     }
   }
 
-  const { gaps, unconfirmed, refused, unchecked } = report;
-  report.finished = [gaps, unconfirmed, refused, unchecked].every((rows) => rows.length === 0);
+  if (briefs === undefined && report.directions.some(({ state }) => state !== "ended")) {
+    report.refused.push({ why: NO_BRIEF });
+  }
+  const { gaps, unconfirmed, unrecorded, refused, unchecked } = report;
+  report.finished = [gaps, unconfirmed, unrecorded, refused, unchecked].every(
+    (rows) => rows.length === 0
+  );
   return report;
 }
 
-/** The report as text: the counts always, then every row that keeps it from being finished. */
-export function renderReport(report: AuditReport): string {
-  const { counts, chats, gaps, unconfirmed, refused, unchecked, open } = report;
-  const names = new Map(
-    chats.map(({ id, title }) => [id, safeTruncate(title || id, title ? 40 : 13, "head")])
-  );
-  const row = ({ message, request, why }: AuditRow): string => {
-    const where = message
-      ? `[${message.id}, ${message.at.slice(0, 16).replace("T", " ")}Z, ${names.get(message.chat) ?? message.chat}] `
-      : "";
-    return `- ${where}${request ? `${request}: ` : ""}${why}`;
-  };
-  const section = (title: string, rows: string[]): string[] =>
-    rows.length > 0 ? ["", `${title} (${rows.length})`, ...rows] : [];
-
-  const missing = gaps.length + unconfirmed.length;
-  const total = counts.merged + counts.answered + counts.dropped + counts.open + missing;
-  const quiet = unconfirmed.length;
-  return [
-    `${chats.length} chats, ${report.his} messages of his, ${report.unanswered} to him that he has not answered. ${report.none} of these hold no request.`,
-    `${total} requests: ${counts.merged} merged, ${counts.answered} answered, ${counts.dropped} dropped by him, ${counts.open} open, ${missing} gaps${quiet ? ` (${quiet} of them done, but without a word from him since)` : ""}.`,
-    report.finished
-      ? "Finished: every request has an outcome, or a record and an owner."
-      : `NOT finished: ${missing} gaps, ${refused.length} refused, ${unchecked.length} not looked up.`,
-    ...section("Gaps, owned by nobody", gaps.map(row)),
-    ...section("Done, but he has not written there since", unconfirmed.map(row)),
-    ...section("Refused", refused.map(row)),
-    ...section("Could not be looked up, so run the check again", unchecked.map(row)),
-    ...section(
-      "Open, with record and owner",
-      open.map((r) => `- ${r.record}, ${r.owner}: ${r.request}`)
-    ),
-  ].join("\n");
-}
+export { renderDirections, renderReport } from "./report";

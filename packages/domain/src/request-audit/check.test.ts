@@ -43,7 +43,7 @@ function check(request: Record<string, unknown>, messages = [ASK, LATER]) {
     messages,
     chats: [{ id: "old-chat", title: "Garden" }],
     answers: {
-      m1: { requests: [{ request: "Paint the shed", ...request }] },
+      m1: { requests: [{ kind: "request", request: "Paint the shed", ...request }] },
       m2: { none: "says he understood" },
     },
     facts: new Map(Object.entries(FACTS)),
@@ -57,10 +57,13 @@ describe("a state its record carries", () => {
     ["merged, by a merged PR", { state: "merged", record: "PR #1" }],
     ["merged, by a finished task", { state: "merged", record: "mt#1" }],
     ["merged, by a memory of what he wants remembered", { state: "merged", record: "mem#1" }],
-    ["answered, by his later words", { state: "answered", words: { in: "m2", quote: "OK." } }],
+    [
+      "answered, by his later words",
+      { kind: "question", state: "answered", words: { in: "m2", quote: "OK." } },
+    ],
     [
       "answered, by an ask he answered",
-      { state: "answered", words: { in: "ask#2", quote: "blue" } },
+      { kind: "question", state: "answered", words: { in: "ask#2", quote: "blue" } },
     ],
     [
       "dropped, by his later words",
@@ -132,7 +135,7 @@ describe("a state its record does not carry is refused", () => {
       { state: "open", record: "mt#2", owner: "mt#1" },
       "mt#1 is DONE",
     ],
-    ["answered without his words", { state: "answered" }, "needs his words"],
+    ["answered without his words", { kind: "question", state: "answered" }, "needs his words"],
     ["dropped without his words", { state: "dropped" }, "needs his words"],
     [
       "words he did not write",
@@ -146,12 +149,12 @@ describe("a state its record does not carry is refused", () => {
     ],
     [
       "words older than the request",
-      { state: "answered", words: { in: "m1", quote: "gate" } },
+      { kind: "question", state: "answered", words: { in: "m1", quote: "gate" } },
       "not later",
     ],
     [
       "words from an ask he never answered",
-      { state: "answered", words: { in: "ask#3", quote: "x" } },
+      { kind: "question", state: "answered", words: { in: "ask#3", quote: "x" } },
       "no answer from him",
     ],
     ["a state nobody defined", { state: "finished" }, "state"],
@@ -250,7 +253,15 @@ describe("a conversation whose last message is a question he has not answered", 
 
   test("is reported as open once an ask and an owner carry it", () => {
     const report = audit({
-      requests: [{ request: "Paint the door?", state: "open", record: "ask#1", owner: "New chat" }],
+      requests: [
+        {
+          kind: "question",
+          request: "Paint the door?",
+          state: "open",
+          record: "ask#1",
+          owner: "New chat",
+        },
+      ],
     });
 
     expect(report.counts.open).toBe(1);
@@ -275,11 +286,11 @@ test("namedRecords lists every task, PR and ask the answers rely on, once", () =
   const answers = {
     m1: {
       requests: [
-        { request: "a", state: "merged", record: "PR #1" },
-        { request: "b", state: "open", record: "mt#2", owner: "mt#7" },
-        { request: "c", state: "open", record: "mt#2", owner: "New chat" },
-        { request: "d", state: "dropped", words: { in: "ask#2", quote: "x" } },
-        { request: "e", state: "dropped", words: { in: "m2", quote: "x" } },
+        { kind: "request", request: "a", state: "merged", record: "PR #1" },
+        { kind: "request", request: "b", state: "open", record: "mt#2", owner: "mt#7" },
+        { kind: "request", request: "c", state: "open", record: "mt#2", owner: "New chat" },
+        { kind: "request", request: "d", state: "dropped", words: { in: "ask#2", quote: "x" } },
+        { kind: "request", request: "e", state: "dropped", words: { in: "m2", quote: "x" } },
       ],
     },
     m2: { none: "a remark" },

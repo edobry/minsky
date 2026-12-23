@@ -170,7 +170,9 @@ describe("check", () => {
     const audit = await extract(fake, "shed");
     audit.judge({
       [audit.idOf("Paint the shed.")]: {
-        requests: [{ request: "Paint the shed", state: "merged", record: "PR #1" }],
+        requests: [
+          { kind: "request", request: "Paint the shed", state: "merged", record: "PR #1" },
+        ],
       },
     });
 
@@ -184,7 +186,9 @@ describe("check", () => {
       { "PR #1": merged, "ask#1": openAsk }
     );
     const audit = await extract(fake, "shed");
-    const shed = { requests: [{ request: "Paint it", state: "merged", record: "PR #1" }] };
+    const shed = {
+      requests: [{ kind: "request", request: "Paint it", state: "merged", record: "PR #1" }],
+    };
 
     audit.judge({
       [audit.idOf("Paint the shed.")]: shed,
@@ -192,7 +196,13 @@ describe("check", () => {
     });
     expect(await audit.check()).toBe(1);
 
-    const door = { request: "Paint the door?", state: "open", record: "ask#1", owner: "New chat" };
+    const door = {
+      kind: "question",
+      request: "Paint the door?",
+      state: "open",
+      record: "ask#1",
+      owner: "New chat",
+    };
     audit.judge({
       [audit.idOf("Paint the shed.")]: shed,
       [audit.idOf(question)]: { requests: [door] },
