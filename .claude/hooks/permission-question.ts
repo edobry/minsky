@@ -28,9 +28,8 @@
 //
 // The test and the list of what still needs a question are those of mt#6154
 // (`asks.create` refuses a permission question that names no downside).
-// `RESERVED_SUBJECTS` below is a COPY of that change's list: a hook cannot
-// import from `src/adapters`, and mt#6154 was not on main when this was
-// written. Change both together.
+// `RESERVED_SUBJECTS` below is a COPY of that change's list, taken before it
+// was merged: a hook cannot import from `src/adapters`. Change both together.
 //
 // No I/O, no clock, no state: every function is pure, so an error here can
 // only be a thrown exception, which the caller turns into "send nothing".
@@ -443,7 +442,7 @@ function namesDownside(text: string): boolean {
  * before going on is then the limit that person set, not the agent's habit.
  */
 const PAUSED_BY_SOMEBODY =
-  /\b(?:I'?m|I\s+am|we'?re|still)\s+(?:still\s+)?(?:paused|on\s+hold)\b|\b(?:I|we)\s+was\s+(?:stopped|paused|told\s+to\s+(?:stop|wait|pause|hold))\b|\byou\s+(?:stopped|paused)\s+(?:me|this|the)\b/i;
+  /\b(?:I['’]?m|I\s+am|we['’]?re|still)\s+(?:still\s+)?(?:paused|on\s+hold)\b|\b(?:I|we)\s+was\s+(?:stopped|paused|told\s+to\s+(?:stop|wait|pause|hold))\b|\byou\s+(?:stopped|paused)\s+(?:me|this|the)\b/i;
 
 const PULL_REQUEST_ACTION = /\bmerg(?:e|es|ed|ing)\b/i;
 const PULL_REQUEST_READ = /\b(?:read|review\w*|look\s+(?:at|through|over)|go\s+through)\b/i;
@@ -559,25 +558,48 @@ const ASK_FIRST_LIMIT: ReadonlyArray<RegExp> = [
   /\bwithout\s+(?:asking|checking\s+with|confirming\s+with)\s+me\b/i,
   /\bwithout\s+my\s+(?:ok(?:ay)?|approval|go-?ahead|say-?so|sign-?off|permission|yes)\b/i,
   /\b(?:wait|hold)\s+for\s+my\b/i,
-  /\b(?:don'?t|do\s+not|never)\s+(?:merge|push|commit|deploy|send|delete|start)\b/i,
+  /\b(?:don['’]?t|do\s+not|never)\s+(?:merge|push|commit|deploy|send|delete|start)\b/i,
   /\bbefore\s+you\s+(?:merge|push|commit|deploy|send|delete|start)\b/i,
+  // The prohibition form, with or without "me": "you can't merge without
+  // asking", "never push without checking".
+  /(?:\b(?:not|never|cannot|dont)\b|['’]t\b)[^.!?\n,;:—–]{0,60}\bwithout\s+(?:asking|checking|confirming)\b/i,
 ];
+
+/**
+ * Words that turn "you can merge without asking" into its opposite. A lifting
+ * phrase with one of them between its two halves, or before it in the same
+ * clause, is a prohibition. It must never be read as taking the asking back:
+ * that would drop the limit it sets and every limit set before it.
+ */
+const NEGATION = String.raw`\b(?:not|never|no|nothing|nobody|cannot|dont|only|unless|except|but)\b|['’]t\b`;
+/** No negation earlier in the same clause. */
+const NOT_NEGATED = String.raw`(?<!(?:\b(?:not|never|cannot|dont)\b|['’]t\b)[^.!?\n,;:—–]{0,40})`;
+/** Up to 60 characters of one clause that hold no negation. */
+const PLAIN_GAP = String.raw`(?:(?![,;:—–]|${NEGATION})[^.!?\n]){0,60}`;
 
 /**
  * Words that take the asking back as a whole: "no need to ask", "stop asking",
  * "you can merge without asking". Kept narrow on purpose. A yes to one step
  * ("go ahead and merge it") is not on the list: it answers that one question
- * and leaves the standing limit in place.
+ * and leaves the standing limit in place. Neither is a prohibition: "you can't
+ * merge without asking", "you can push, but don't merge without asking" and
+ * "don't stop asking" set a limit (see {@link NEGATION}).
  *
  * `g`, because the matches are also removed from the text before it is read
  * for a limit: "you don't need to ask me" must not count as "ask me".
  */
 const LIFTS_ASK_FIRST: ReadonlyArray<RegExp> = [
-  /\b(?:no\s+need|(?:you\s+)?(?:don'?t|do\s+not)\s+(?:need|have))\s+to\s+(?:ask|check\s+with|confirm\s+with|wait\s+for|run\s+it\s+by)\b(?:\s+me\b)?(?:\s+(?:first\b|before\s+(?:you\s+)?\w+))?/gi,
-  /\b(?:stop|quit)\s+asking\b(?:\s+me\b)?(?:\s+before\s+(?:you\s+)?\w+)?/gi,
-  /\b(?:don'?t|do\s+not)\s+ask\b(?:\s+me\b)?\s+(?:again|any\s*more|first|each\s+time|every\s+time|for\s+permission)\b/gi,
-  /\b(?:you\s+(?:can|may)|feel\s+free\s+to|go\s+ahead\s+and)\b[^.!?\n]{0,60}\bwithout\s+(?:asking|checking\s+with|confirming\s+with|waiting\s+for)\b(?:\s+me\b)?/gi,
-  /\byou\s+(?:don'?t|do\s+not)\s+need\s+my\s+(?:ok(?:ay)?|approval|go-?ahead|say-?so|sign-?off|permission|yes)\b/gi,
+  /\b(?:no\s+need|(?:you\s+)?(?:don['’]?t|do\s+not)\s+(?:need|have))\s+to\s+(?:ask|check\s+with|confirm\s+with|wait\s+for|run\s+it\s+by)\b(?:\s+me\b)?(?:\s+(?:first\b|before\s+(?:you\s+)?\w+))?/gi,
+  new RegExp(
+    String.raw`${NOT_NEGATED}\b(?:stop|quit)\s+asking\b(?:\s+me\b)?(?:\s+before\s+(?:you\s+)?\w+)?`,
+    "gi"
+  ),
+  /\b(?:don['’]?t|do\s+not)\s+ask\b(?:\s+me\b)?\s+(?:again|any\s*more|first|each\s+time|every\s+time|for\s+permission)\b/gi,
+  new RegExp(
+    String.raw`${NOT_NEGATED}\b(?:you\s+(?:can|may)|feel\s+free\s+to|go\s+ahead\s+and)\b${PLAIN_GAP}\bwithout\s+(?:asking|checking\s+with|confirming\s+with|waiting\s+for)\b(?:\s+me\b)?`,
+    "gi"
+  ),
+  /\byou\s+(?:don['’]?t|do\s+not)\s+need\s+my\s+(?:ok(?:ay)?|approval|go-?ahead|say-?so|sign-?off|permission|yes)\b/gi,
 ];
 
 function withoutLiftingWords(text: string): string {
@@ -607,7 +629,7 @@ export function promptSetsAskFirstLimit(promptText: string): boolean {
  * (see {@link Sender}).
  */
 const LIMIT_ON_A_STEP =
-  /\b(?:(?:don'?t|do\s+not|never|not\s+to|must\s+not|should\s+not)\s+|before\s+(?:you\s+)?)(merg|push|commit|deploy|send|delet|start)(?:e|es|ed|ing|s)?\b/gi;
+  /\b(?:(?:don['’]?t|do\s+not|never|not\s+to|must\s+not|should\s+not)\s+|before\s+(?:you\s+)?)(merg|push|commit|deploy|send|delet|start)(?:e|es|ed|ing|s)?\b/gi;
 
 /**
  * The words that name each limited step in a QUESTION. Wider than the limit's

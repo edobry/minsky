@@ -125,46 +125,63 @@ function buildTranscriptTree(
 
 const SESSION_CWD = "/Users/x/.local/state/minsky/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
+/** The stable part of the warning for a stop that names no launch. */
+const UNJOINED_WARNING = "cannot be joined to a launch";
+
+/** Some launch, for the cases where only its presence matters. */
+const LAUNCH: DispatchStamp = {
+  parentAgentSessionId: "parent-session",
+  parentToolUseId: "toolu_launch",
+};
+
 describe("decideRecordingAction (mt#3019)", () => {
   test("sentinel constant matches the tracker's, so the duplication cannot drift", () => {
     expect(HOOK_UNKNOWN_TASK_ID).toBe(UNKNOWN_TASK_ID);
   });
 
-  test("no taskId and no session key -> skip, with a warning naming the cwd", () => {
+  test("no launch known -> skip, with a warning naming the cwd", () => {
+    // Wording changed with mt#6074: the warning used to list a task id and a session key as
+    // missing, and neither decides any more.
     const decision = decideRecordingAction(null, null, "/tmp/not-a-session");
 
     expect(decision.action).toBe("skip");
-    expect(decision.warning).toContain("no taskId, no session correlation key");
+    expect(decision.warning).toContain(UNJOINED_WARNING);
     expect(decision.warning).toContain("/tmp/not-a-session");
     expect(decision.warning).toContain("skipping DB write");
     // Nothing to key the write on — there must be no task id to write either.
     expect(decision.effectiveTaskId).toBeUndefined();
   });
 
-  test("session key but unresolved taskId -> record with the sentinel, not a fabricated id", () => {
-    // The mt#2315 case. Pre-mt#3019 this dropped the entire write while its
-    // own inline comment claimed it would "still record with a placeholder".
+  // The next three pinned `record` for a stop that names a workspace or a task but no launch
+  // (mt#3019). That behavior is the mt#6074 fault: the workspace and the task are those of the
+  // LAUNCHING chat's folder, so the write landed on another launch's row or on an extra one.
+  // A foreground worker stops before its launch is reported, and `record-agent-launch` then
+  // closes the right row under the exact key.
+  test("workspace but no launch -> skip: the workspace names the launching chat's folder", () => {
     const decision = decideRecordingAction(null, "session-abc", SESSION_CWD);
 
-    expect(decision.action).toBe("record");
-    expect(decision.effectiveTaskId).toBe(UNKNOWN_TASK_ID);
-    expect(decision.warning).toContain("could not resolve taskId");
+    expect(decision.action).toBe("skip");
+    expect(decision.effectiveTaskId).toBeUndefined();
+    expect(decision.warning).toContain(UNJOINED_WARNING);
     expect(decision.warning).toContain("session-abc");
-    expect(decision.warning).toContain("unknown-task sentinel");
   });
 
-  test("taskId but no session key -> record under the real task id, no warning", () => {
-    // A null correlation key is passed through as null by the caller; the
-    // decision must never invent a substitute string for it.
+  test("task id but no launch -> skip: no row may be inserted for a task branch alone", () => {
     const decision = decideRecordingAction("mt#3019", null, "/some/other/dir");
 
-    expect(decision.action).toBe("record");
-    expect(decision.effectiveTaskId).toBe("mt#3019");
-    expect(decision.warning).toBeUndefined();
+    expect(decision.action).toBe("skip");
+    expect(decision.effectiveTaskId).toBeUndefined();
   });
 
-  test("both resolved -> record under the real task id, no warning", () => {
+  test("workspace and task id but no launch -> skip", () => {
     const decision = decideRecordingAction("mt#3019", "session-abc", SESSION_CWD);
+
+    expect(decision.action).toBe("skip");
+    expect(decision.effectiveTaskId).toBeUndefined();
+  });
+
+  test("the same stop with its launch known -> record under the real task id, no warning", () => {
+    const decision = decideRecordingAction("mt#3019", "session-abc", SESSION_CWD, LAUNCH);
 
     expect(decision.action).toBe("record");
     expect(decision.effectiveTaskId).toBe("mt#3019");
@@ -175,8 +192,11 @@ describe("decideRecordingAction (mt#3019)", () => {
     // Guards the inverse of the mt#3019 fix: the sentinel is for UNRESOLVED
     // ids only. If this ever returned the sentinel for a known task, the
     // tracker would silently stop updating task_id for every dispatch.
+    // Since mt#6074 a launch is needed to record at all, so one is passed.
     for (const id of ["mt#1", "mt#3019", "md#416", "gh#491"]) {
-      expect(decideRecordingAction(id, "session-abc", SESSION_CWD).effectiveTaskId).toBe(id);
+      expect(decideRecordingAction(id, "session-abc", SESSION_CWD, LAUNCH).effectiveTaskId).toBe(
+        id
+      );
     }
   });
 });
@@ -191,13 +211,15 @@ describe("decideRecordingAction (mt#3019)", () => {
 // ---------------------------------------------------------------------------
 
 describe("recordFailureBestEffort (mt#3089)", () => {
-  test("no-ops when there is no correlation key (subagentSessionId null)", async () => {
+  test("no-ops when no launch is known, whatever folder the worker ran in", async () => {
+    // mt#6074: this took a workspace as a key too, and wrote the failure to a row chosen by
+    // workspace. The signature lost that parameter, so the two calls below changed with it.
     // Should resolve immediately without throwing and without needing a DB —
     // if this reached the persistence import it would still resolve (best-
     // effort), but the point of this guard is to skip that work entirely
     // when there's nothing to correlate the error to.
     await expect(
-      recordFailureBestEffort(null, HOOK_UNKNOWN_TASK_ID, "some error")
+      recordFailureBestEffort(HOOK_UNKNOWN_TASK_ID, "some error", null)
     ).resolves.toBeUndefined();
   });
 
@@ -205,7 +227,7 @@ describe("recordFailureBestEffort (mt#3089)", () => {
     __setDeadlineExceededForTest(true);
     try {
       await expect(
-        recordFailureBestEffort("some-session-id", HOOK_UNKNOWN_TASK_ID, "some error")
+        recordFailureBestEffort(HOOK_UNKNOWN_TASK_ID, "some error", LAUNCH)
       ).resolves.toBeUndefined();
     } finally {
       __setDeadlineExceededForTest(false);
@@ -216,7 +238,7 @@ describe("recordFailureBestEffort (mt#3089)", () => {
     __setDeadlineExceededForTest(true); // forces the fast no-op path in this env
     try {
       await expect(
-        recordFailureBestEffort("some-session-id", HOOK_UNKNOWN_TASK_ID, "x".repeat(10_000))
+        recordFailureBestEffort(HOOK_UNKNOWN_TASK_ID, "x".repeat(10_000), LAUNCH)
       ).resolves.toBeUndefined();
     } finally {
       __setDeadlineExceededForTest(false);
@@ -243,6 +265,9 @@ describe("record-subagent-invocation process contract (mt#3019)", () => {
       stdin: new TextEncoder().encode(JSON.stringify(payload)),
       stdout: "pipe",
       stderr: "pipe",
+      // Passed explicitly: without it Bun gives the child the environment this process was
+      // STARTED with, and an unjoined stop would be noted in the real state folder (mt#6074).
+      env: { ...process.env },
     });
     const stderr = await new Response(proc.stderr).text();
     const exitCode = await proc.exited;
@@ -259,18 +284,11 @@ describe("record-subagent-invocation process contract (mt#3019)", () => {
     // The fail-safe contract holds in EVERY environment.
     expect(exitCode).toBe(0);
 
-    // Two legitimate outcomes, depending on whether this environment can reach
-    // a database: it either gets far enough to skip on the missing correlation
-    // key, or it reports a bootstrap failure as a value. No test run has a
-    // database configured, so every run takes the second path. (Developer
-    // machines took the first until mt#5857, with their real database.)
-    // Matched on the stable prefix rather than the full sentence: mt#2292 added
-    // the dispatch stamp as a third correlation key, which extended this warning
-    // ("...and no dispatch stamp"). Pinning the whole string made a test that
-    // asserts a BEHAVIOR fail on a wording change.
-    const skippedOnKey = stderr.includes("no taskId, no session correlation key");
-    const reportedBootstrapFailure = stderr.includes("domain bootstrap failed");
-    expect(skippedOnKey || reportedBootstrapFailure).toBe(true);
+    // One outcome since mt#6074, in every environment: a stop that names no launch is
+    // skipped before the domain layer is loaded, so no database is asked. (Before, the
+    // run either skipped on the missing keys or reported a bootstrap failure.)
+    expect(stderr).toContain(UNJOINED_WARNING);
+    expect(stderr).not.toContain("domain bootstrap failed");
 
     // Environment-independent regression guard: the pre-mt#3019 failure was an
     // UNCAUGHT throw from the domain import, which the entrypoint reports as an

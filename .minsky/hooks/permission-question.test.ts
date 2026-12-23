@@ -551,6 +551,59 @@ describe("askFirstLimitState: a limit the person set, wherever it stands in the 
     } as unknown as TranscriptLine;
     expect(askFirstLimitState([typed("Fix the test."), toolResult])).toBe("none");
   });
+
+  describe("a prohibition is never read as taking the asking back", () => {
+    const PROHIBITIONS = [
+      "You can't merge without asking me.",
+      "You can\u2019t merge without asking me.",
+      "You may not merge without asking me.",
+      "You can push, but don't merge without asking me.",
+      "You can never push without asking.",
+      "I never said you can merge without asking.",
+      "Don't stop asking me before you merge.",
+    ];
+
+    test.each(PROHIBITIONS)("%s sets a limit", (text) => {
+      expect(promptSetsAskFirstLimit(text)).toBe(true);
+      expect(askFirstLimitState([typed(text)])).toBe("holds");
+    });
+
+    test.each(PROHIBITIONS)("%s leaves an earlier limit in place", (text) => {
+      const lines = [typed(ASK_BEFORE_MERGE), reply("Noted."), typed(text)];
+      expect(askFirstLimitState(lines)).toBe("holds");
+    });
+
+    test("the plain forms still take the asking back", () => {
+      const plain = [
+        "You can merge without asking me.",
+        "Feel free to push without checking with me.",
+        "Stop asking me before you merge.",
+      ];
+      for (const text of plain) {
+        expect(promptSetsAskFirstLimit(text)).toBe(false);
+        expect(askFirstLimitState([typed(ASK_BEFORE_MERGE), typed(text)])).toBe("none");
+      }
+    });
+  });
+
+  describe("a curly apostrophe, as macOS and iOS type it", () => {
+    const CURLY_LIMIT = "Don\u2019t merge it yet.";
+
+    test("a typed limit holds", () => {
+      expect(promptSetsAskFirstLimit(CURLY_LIMIT)).toBe(true);
+      expect(askFirstLimitState([typed(CURLY_LIMIT)])).toBe("holds");
+    });
+
+    test("a note from another chat limits the step it names", () => {
+      const lines = [typed("Fix the test."), fromAnotherChat(CURLY_LIMIT)];
+      expect(askFirstLimitState(lines, "It is green. Shall I merge it?")).toBe(LIMITS_THIS_STEP);
+    });
+
+    test("the person takes the asking back", () => {
+      const lines = [typed(ASK_BEFORE_MERGE), typed("You don\u2019t need to ask me first.")];
+      expect(askFirstLimitState(lines)).toBe("none");
+    });
+  });
 });
 
 describe("findWrapUpAsk", () => {

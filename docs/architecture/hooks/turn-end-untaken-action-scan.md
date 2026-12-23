@@ -456,13 +456,11 @@ which is read from the chat for every question.
 ### What passes
 
 The test (easy to undo, no damage, you would recommend it) and the list of subjects come from a
-change to the ask tool that was open and not merged when this was written. There the tool refuses
-a permission question that names no downside, and the list lives in
-`src/adapters/shared/commands/asks-downside-check.ts`. Until that change is on the main branch the
-ask tool applies no such test, and this arm is the only place that does. The list of subjects here
-is a copy, because a hook cannot import from `src/adapters`. It was taken from an earlier state of
-that change and is wider in one place: here the word GitHub alone makes a subject. Once the other
-change is merged the two lists must be changed together; nothing checks that they stay equal.
+change to the ask tool: the tool refuses a permission question that names no downside, and its
+list lives in `src/adapters/shared/commands/asks-downside-check.ts`. The list of subjects here is a
+copy, because a hook cannot import from `src/adapters`. It was taken from an earlier state of that
+change and is wider in one place: here the word GitHub alone makes a subject. The two lists must
+be changed together; nothing checks that they stay equal.
 
 | Pass reason                             | Read from                                                                                                                                                                                                                                                                      |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -508,7 +506,9 @@ prompt that opened the turn. Who wrote a message decides what it can do:
 
 Only the person's own typed words lift a limit ("no need to ask", "stop asking me"). A note, a
 reminder or a summary that tells the agent to act never does. A message of the person that lifts
-one thing and limits another keeps the limit. In a note or a summary "ask me" is not read as a
+one thing and limits another keeps the limit. A prohibition is never read as lifting: "you can't
+merge without asking", "you can push, but don't merge without asking me" and "don't stop asking"
+each set a limit. A curly apostrophe, as macOS and iOS type it, reads like a straight one. In a note or a summary "ask me" is not read as a
 limit: in a note it names the note's author, and a summary quotes it from every side. The step in
 the question is read widely ("don't deploy" covers "Shall I release it?").
 

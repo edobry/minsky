@@ -27,6 +27,7 @@ import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
 import { resolveChosenOption } from "../lib/ask-response";
 import { defaultOptionLabels } from "../lib/ask-groups";
 import { readCredentialRequest } from "@minsky/shared/credential-request";
+import { ASK_DOWNSIDE_LABEL, readAskDownside } from "@minsky/shared/ask-downside";
 import { CredentialRequestForm } from "./CredentialRequestForm";
 import { readAppGrantRequest } from "@minsky/shared/app-grant-request";
 import { AppGrantRequestPanel } from "./AppGrantRequestPanel";
@@ -639,6 +640,7 @@ export function AskDetail(props: AskDetailProps) {
   const deadlineStr = formatDeadlineRemaining(ask.deadline);
   const isOverdue = deadlineStr === "overdue";
   const entityIndex = useEntityIndex();
+  const downside = readAskDownside(ask.metadata);
   /** Which option the recorded response names, so the list can mark it. */
   const chosen = actions === null ? resolveChosenOption(ask) : null;
 
@@ -711,6 +713,17 @@ export function AskDetail(props: AskDetailProps) {
         <div className="rounded-md bg-muted/40 p-3">
           <Prose entityIndex={entityIndex}>{ask.question}</Prose>
         </div>
+
+        {/* What the asker said goes wrong if the yes is a mistake (mt#6154) */}
+        {downside !== undefined && (
+          <div
+            data-testid="ask-downside"
+            className="rounded-md border border-border bg-muted/20 p-3 text-sm"
+          >
+            <span className="font-medium text-foreground">{ASK_DOWNSIDE_LABEL}:</span>{" "}
+            <LinkifiedText text={downside} index={entityIndex} />
+          </div>
+        )}
 
         {/* Metadata */}
         <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">

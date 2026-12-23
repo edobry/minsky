@@ -88,6 +88,8 @@ If both conditions A and B are satisfied, proceed to step 4.
 
 Call \`mcp__minsky__tasks_status_set\` to transition the task to DONE.
 
+If the spec has open boxes, the call is refused and lists each with a short id. Send it again with \`accounting\`: \`{"rest": "delivered: <where>"}\` when everything open was delivered by the merged PR, and name a box that was dropped or moved by its id (\`"dropped: <why>"\`, \`"moved: <open task id>"\`). Do not answer \`delivered\` for a box the PR did not deliver.
+
 Confirm with \`mcp__minsky__tasks_status_get\` that the status is actually DONE (status writes are the kind of state mutation worth reading back per mem#304).
 
 Surface:

@@ -40,6 +40,11 @@ import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/
 import { log } from "@minsky/shared/logger";
 import { APPROVAL_TOKEN_EXAMPLES, isApproveShapedToken } from "@minsky/shared/ask-approval";
 import { emitAnsweredAskWakeBestEffort } from "./asks-answered-wake";
+import {
+  DOWNSIDE_PARAM_DESCRIPTION,
+  validatePermissionQuestionNamesDownside,
+  withDownsideMetadata,
+} from "./asks-downside-check";
 import { loadEntityLinkBases, withEntityLink } from "../entity-links";
 import {
   DrizzleAskRepository,
@@ -649,6 +654,15 @@ const contextRefSchema = z.object({
 // "validate receives parsed params" pinning test in asks.test.ts (mt#3203
 // review R1) — rather than a hand-rolled duplicate parameter map that could
 // drift from the real one.
+// mt#6160: the tool list leaves `description` out, so these two sentences sit on the schema.
+const QUESTION_CHECKLIST =
+  "Lead with the decision, say what each option does, recommend one and say whose idea it is, " +
+  "link what it rests on, no internal jargon, about 120 words.";
+const SEVERITY_WHEN =
+  "Set it for a production incident (or other severity trigger) that only the user can end.";
+const SEVERITY_NOT_WHILE_ANSWERING =
+  "Leave it out while they are answering in this chat; tell them there it is an incident.";
+
 export const asksCreateParams = {
   waiterId: {
     schema: z.string().uuid(),
@@ -674,9 +688,8 @@ export const asksCreateParams = {
     required: true,
   },
   question: {
-    schema: z.string().min(1),
-    description:
-      "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
+    schema: z.string().min(1).describe(QUESTION_CHECKLIST),
+    description: `Full ask body — what the requestor needs resolved. Must be decidable from this text alone. ${QUESTION_CHECKLIST}`,
     required: true,
   },
   options: {
@@ -687,6 +700,11 @@ export const asksCreateParams = {
   contextRefs: {
     schema: z.array(contextRefSchema).optional(),
     description: "Pointers to artifacts the responder may need",
+    required: false,
+  },
+  downsideIfWrong: {
+    schema: z.string().optional(),
+    description: DOWNSIDE_PARAM_DESCRIPTION,
     required: false,
   },
   parentTaskId: {
@@ -748,14 +766,19 @@ export const asksCreateParams = {
     required: false,
   },
   severity: {
-    schema: z.enum(["incident"] as const).optional(),
+    schema: z
+      .enum(["incident"] as const)
+      .optional()
+      .describe(`${SEVERITY_WHEN} ${SEVERITY_NOT_WHILE_ANSWERING}`),
     description:
-      "Set to 'incident' when a severity trigger fired AND remediation is operator-only " +
-      "(production incident, outage, security finding, blocked-past-threshold). On an " +
-      "operator-routed ask this sends the principal ONE notification on their phone " +
-      "pointing at this ask — you do not need to send a separate notification yourself. " +
-      "Both halves are required: an incident you can fix yourself does not warrant it, " +
-      "and an operator-only chore that is not a severity event belongs in the normal inbox.",
+      `Set to 'incident' when a severity trigger fired AND remediation is operator-only ` +
+      `(production incident, outage, security finding, blocked-past-threshold). On an ` +
+      `operator-routed ask this sends the principal ONE notification on their phone ` +
+      `pointing at this ask — you do not need to send a separate notification yourself. ` +
+      `Both halves are required: an incident you can fix yourself does not warrant it, ` +
+      `and an operator-only chore that is not a severity event belongs in the normal inbox. ${
+        SEVERITY_NOT_WHILE_ANSWERING
+      }`,
     required: false,
   },
   // NOTE: `principalPagedAt` is deliberately absent from this schema. It is
@@ -2278,6 +2301,9 @@ export function registerAsksCommands(
         // authoring time, not at merge/guard-override time after the operator
         // has already approved.
         validateAuthorizationApproveOptions(params);
+        // mt#6154: a permission question must carry options and name what goes
+        // wrong if the yes was a mistake; otherwise there is nothing to ask.
+        validatePermissionQuestionNamesDownside(params);
         // mt#3326: reject a create whose question/options fail any form-lint
         // check, unless the caller explicitly acknowledges them. Runs last —
         // fixing form/wording is usually the last thing an author checks.
@@ -2340,7 +2366,10 @@ export function registerAsksCommands(
             parentTaskId: params.parentTaskId as string | undefined,
             parentSessionId: params.parentSessionId as string | undefined,
             deadline: params.deadline as string | undefined,
-            metadata: params.metadata as Record<string, unknown> | undefined,
+            metadata: withDownsideMetadata(
+              params.metadata as Record<string, unknown> | undefined,
+              params.downsideIfWrong as string | undefined
+            ),
             classifierVersion: params.classifierVersion as string | undefined,
             requestor: params.requestor as string | undefined,
             // mt#4476: the MCP server overwrote this with the resolved caller identity
