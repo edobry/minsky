@@ -38,6 +38,9 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 /.tmp-*
 .codex-attachments/
 /.minsky/*.log
+# A workspace's handoff note is local state. Tracked at the root it is copied
+# into every clone, where the workspace classifier reads it as that clone's own.
+/handoff.md
 # Stray compiled output; real builds go to dist/.
 /build/
 
