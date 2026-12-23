@@ -583,7 +583,8 @@ The tests of the scorers and of situation 15 run Bun: the control's closing mess
 by the end-of-turn check, and the fixture project's tests are run to save their output. Those
 tests are skipped where Bun is missing.
 
-CI runs `cost.test.ts`, as a step of its test job: `bun run test:evals-comparison`. CI does not
+CI runs `cost.test.ts` and the fixture project's two test files, as a step of its test job:
+`bun run test:evals-comparison`. CI does not
 run the Python test files. Adding Python tests under `evals/` to CI belongs to a separate
 task, so until then they are run by hand, under two seeds, before each counted run.
 
