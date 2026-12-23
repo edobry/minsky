@@ -93,8 +93,6 @@ describe("sendJsonMaybeCompressed", () => {
     const res = recorder();
     await sendJsonMaybeCompressed(res, big, { acceptEncoding: "gzip" });
 
-    // TextDecoder rather than Buffer#toString(encoding): the ambient Buffer
-    // type in this repo (src/types/node.d.ts) declares no encoding parameter.
     const restored = JSON.parse(new TextDecoder().decode(gunzipSync(res.body as Uint8Array)));
     expect(restored).toEqual(big);
   });
