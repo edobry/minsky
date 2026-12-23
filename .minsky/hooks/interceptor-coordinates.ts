@@ -760,6 +760,14 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "pr-wait-by-timer",
+    {
+      ...structuralInjector,
+      interventions: [injectAgent, recordReview],
+      note: "Reads tool-call state only (the command's sleep length, the wait's timeout and end state, which pull request tools ran), so it has no paraphrase axis.",
+    },
+  ],
+  [
     "guard-events-ingest-on-session-end",
     {
       interventions: [recordFramework],

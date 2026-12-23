@@ -387,4 +387,14 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
       subject: "system",
     },
   ],
+  [
+    "pr-wait-by-timer",
+    {
+      description:
+        "Records, and tells the agent once per turn, when a pull request is waited for with a timer: a Bash sleep of 60 seconds or more around a pull request step by the conversation or its workers, or a review wait whose timeout under 60 seconds ran out. Never refuses. Does not see a worker that runs as a separate chat.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("pr-wait-by-timer"), HOOK_OBSERVERS_RULE],
+      stratum: "standalone",
+    },
+  ],
 ];

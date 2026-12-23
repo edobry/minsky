@@ -11,9 +11,11 @@ import {
   resolveCommandId,
   run,
   scanCommand,
+  isBackgroundReviewWait,
 } from "./detect-cli-mcp-substitution";
 import type { DispatchContext } from "./registry";
 import type { ToolHookInput } from "./types";
+import { prBackgroundWait } from "../../packages/domain/src/session/pr-background-wait";
 
 /**
  * The LIVE manifest, not a fixture — AT4's whole point. A fixture copy would pass while the real
@@ -517,5 +519,32 @@ describe("AT6 — suppression is scoped to the substitution run (mt#4353)", () =
     expect(result?.additionalContext).not.toContain("no `mcp__minsky__*` call has succeeded");
     // One substitution in the transcript, so the pending call is the second.
     expect(result?.additionalContext).toContain("substitution #2");
+  });
+});
+
+describe("the background review wait (mt#6293)", () => {
+  const command = prBackgroundWait({
+    task: "mt#1",
+    callerActorId: "com.anthropic.claude-code:conv:made-up",
+  })?.waitCommand;
+
+  test("the command handed out is excepted when it runs in the background", () => {
+    expect(isBackgroundReviewWait({ command, run_in_background: true })).toBe(true);
+  });
+
+  test("in the foreground, or with anything added, it is judged like any CLI call", () => {
+    expect(isBackgroundReviewWait({ command })).toBe(false);
+    expect(
+      isBackgroundReviewWait({
+        command: `${command} && minsky tasks list --all`,
+        run_in_background: true,
+      })
+    ).toBe(false);
+    expect(
+      isBackgroundReviewWait({
+        command: "minsky session list --task mt#1",
+        run_in_background: true,
+      })
+    ).toBe(false);
   });
 });

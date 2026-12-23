@@ -1,0 +1,48 @@
+/**
+ * The review wait a chat can start in the background instead of holding its turn (mt#6293).
+ *
+ * The command ends when the review is in (and, after an approval, the checks), and its end wakes
+ * the chat. Modelled on `backgroundWaitCommand` in `../ask/blocking-wait.ts`.
+ */
+import { clientFromAgentId } from "../runtime/harness-detection";
+
+/** `session.pr.drive`'s declared maximum: the command must outlast a slow review. */
+export const BACKGROUND_REVIEW_TIMEOUT_SECONDS = 1800;
+export const BACKGROUND_CHECKS_TIMEOUT_SECONDS = 1800;
+
+/** A task or session id that stays inside single quotes. */
+const QUOTABLE = /^[A-Za-z0-9#_.:-]+$/;
+
+export interface PrBackgroundWait {
+  waitCommand: string;
+  waitNext: string;
+}
+
+export interface PrBackgroundWaitInput {
+  task?: string;
+  sessionId?: string;
+  /** The server-resolved caller. Only Claude Code wakes a chat when a background command ends. */
+  callerActorId?: string;
+}
+
+export function prBackgroundWait(input: PrBackgroundWaitInput): PrBackgroundWait | undefined {
+  if (!input.callerActorId || clientFromAgentId(input.callerActorId) !== "claude-code") {
+    return undefined;
+  }
+  const flag = input.task ? "--task" : "--session-id";
+  const id = input.task ?? input.sessionId;
+  if (!id || !QUOTABLE.test(id)) return undefined;
+
+  const waitCommand =
+    `minsky session pr drive ${flag} '${id}' ` +
+    `--review-timeout-seconds ${BACKGROUND_REVIEW_TIMEOUT_SECONDS} ` +
+    `--checks-timeout-seconds ${BACKGROUND_CHECKS_TIMEOUT_SECONDS}`;
+  return {
+    waitCommand,
+    waitNext:
+      "To wait for the review without holding your turn: start waitCommand once with Bash and " +
+      "run_in_background:true, then end your turn. It wakes you when the wait is over: read its " +
+      "output. Stopped by a time limit: start it again. A worker does not start it: put " +
+      "waitCommand in your hand-back.",
+  };
+}

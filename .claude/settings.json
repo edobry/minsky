@@ -546,6 +546,17 @@
         ]
       },
       {
+        "_comment": "mt#6293 timer waits on a pull request. Observer, never blocks: a Bash sleep of 60s or more around a pull request step, or a review wait whose timeout under 60s ran out, is recorded and told once per turn. Reads this conversation's transcript and its workers' only. Override: MINSKY_HOOK_OVERRIDE=pr-wait-by-timer.",
+        "matcher": "Bash|mcp__.+__session_pr_drive|mcp__.+__session_pr_wait-for-review|mcp__.+__session_pr_wait_for_review",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/pr-wait-by-timer.ts",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "_comment": "mt#5792 launch join. Stores which Agent call launched which worker, from the one event that names both. Timeout 30, as for record-subagent-invocation: a background launch writes one small local file, but a foreground launch reports after its worker has stopped, and then this hook also closes the dispatch row through that hook's 8s-bounded path.",
         "matcher": "Agent|Task",
         "hooks": [

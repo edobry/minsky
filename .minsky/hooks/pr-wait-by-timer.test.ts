@@ -1,0 +1,199 @@
+import { describe, expect, test } from "bun:test";
+import type { ToolHookInput } from "./types";
+import type { TranscriptLine } from "./transcript";
+import { longestSleepSeconds, run } from "./pr-wait-by-timer";
+
+const PARENT = "/made-up/conversation.jsonl";
+const WORKER = "/made-up/conversation/subagents/agent-a1.jsonl";
+
+let clock = 0;
+function stamp(): string {
+  clock += 1;
+  return new Date(Date.UTC(2030, 0, 1, 0, 0, clock)).toISOString();
+}
+
+function prompt(text = "carry on"): TranscriptLine {
+  const timestamp = stamp();
+  return {
+    type: "user",
+    uuid: `prompt-${timestamp}`,
+    timestamp,
+    message: { role: "user", content: text },
+  } as TranscriptLine;
+}
+
+function call(
+  name: string,
+  input: Record<string, unknown> = {},
+  result: Record<string, unknown> = { success: true }
+): TranscriptLine[] {
+  const id = `use-${clock}`;
+  return [
+    {
+      type: "assistant",
+      timestamp: stamp(),
+      message: { role: "assistant", content: [{ type: "tool_use", id, name, input }] },
+    } as TranscriptLine,
+    {
+      type: "user",
+      timestamp: stamp(),
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: id, content: JSON.stringify(result) }],
+      },
+    } as TranscriptLine,
+  ];
+}
+
+const push = () => call("mcp__minsky__session_commit", { message: "made-up" });
+const merge = (ok: boolean) => call("mcp__minsky__session_pr_merge", {}, { success: ok });
+
+function bash(command: string, extra: Partial<ToolHookInput> = {}): ToolHookInput {
+  return {
+    session_id: "conv-1",
+    cwd: "/made-up",
+    transcript_path: PARENT,
+    hook_event_name: "PostToolUse",
+    tool_name: "Bash",
+    tool_input: { command },
+    ...extra,
+  } as ToolHookInput;
+}
+
+function wait(
+  tool: string,
+  toolInput: Record<string, unknown>,
+  toolResult: Record<string, unknown>
+): ToolHookInput {
+  return {
+    ...bash(""),
+    tool_name: tool,
+    tool_input: toolInput,
+    tool_result: toolResult,
+  } as ToolHookInput;
+}
+
+function harness(parent: TranscriptLine[], worker: TranscriptLine[] = []) {
+  const records: Array<Record<string, unknown>> = [];
+  return {
+    records,
+    go: (input: ToolHookInput, env: Record<string, string | undefined> = {}) =>
+      run(input, {
+        env,
+        parseTranscriptFn: (path) => (path === PARENT ? parent : path === WORKER ? worker : []),
+        candidatesFn: () => (worker.length > 0 ? [PARENT, WORKER] : [PARENT]),
+        readLogFn: () => records.map((r) => JSON.stringify(r)).join("\n"),
+        writeRecordFn: (row) => records.push(row),
+      }),
+  };
+}
+
+describe("longestSleepSeconds", () => {
+  test.each([
+    ["sleep 420", 420],
+    ["sleep 7m", 420],
+    ["sleep 420 && echo done", 420],
+    ["echo start; sleep 90", 90],
+    ["until false; do sleep 70; done", 70],
+    ["sleep 5\nsleep 65", 65],
+  ])("%s", (command, seconds) => {
+    expect(longestSleepSeconds(command)).toBe(seconds);
+  });
+
+  test.each([["echo 'sleep 420'"], ["grep sleep notes.txt"], ["ls"]])("%s is no sleep", (c) => {
+    expect(longestSleepSeconds(c)).toBeUndefined();
+  });
+});
+
+describe("a long sleep around a pull request step", () => {
+  test("AT1: after a worker's push, one record and one advisory naming the wait tool", () => {
+    const parent = [prompt(), ...call("Agent"), prompt("the worker is done")];
+    const h = harness(parent, push());
+
+    const first = h.go(bash("sleep 420"));
+    const second = h.go(bash("sleep 420"));
+
+    expect(first).toContain("session_pr_drive");
+    expect(first).toContain("run_in_background");
+    expect(second).toBeNull();
+    expect(h.records).toHaveLength(1);
+    expect(h.records[0]).toMatchObject({ kind: "long-sleep", seconds: 420 });
+  });
+
+  test("a push in the previous turn counts", () => {
+    const h = harness([prompt(), ...push(), prompt()]);
+    expect(h.go(bash("sleep 60"))).not.toBeNull();
+  });
+
+  test("a refused merge counts", () => {
+    const h = harness([prompt(), ...merge(false)]);
+    expect(h.go(bash("sleep 120"))).not.toBeNull();
+  });
+});
+
+describe("AT3: not flagged", () => {
+  test("a sleep under 60 seconds", () => {
+    const h = harness([prompt(), ...push()]);
+    expect(h.go(bash("sleep 59"))).toBeNull();
+    expect(h.records).toHaveLength(0);
+  });
+
+  test("a sleep before a server check after a merge", () => {
+    const h = harness([prompt(), ...push(), ...merge(true)]);
+    expect(h.go(bash("sleep 90 && curl -s https://example.test/health"))).toBeNull();
+    expect(h.records).toHaveLength(0);
+  });
+
+  test("a sleep with no pull request step in this turn or the previous one", () => {
+    const h = harness([prompt(), ...push(), prompt(), prompt(), ...call("Read")]);
+    expect(h.go(bash("sleep 420"))).toBeNull();
+    expect(h.records).toHaveLength(0);
+  });
+
+  test("a worker's step from before the window", () => {
+    const worker = push();
+    const h = harness([prompt(), prompt(), ...call("Read")], worker);
+    expect(h.go(bash("sleep 420"))).toBeNull();
+  });
+});
+
+describe("a review wait too short to be a wait", () => {
+  const timeout = { success: true, state: "REVIEW_TIMEOUT" };
+
+  test("AT2: a drive with a 5 second review timeout that times out", () => {
+    const h = harness([prompt()]);
+    const told = h.go(wait("mcp__minsky__session_pr_drive", { reviewTimeoutSeconds: 5 }, timeout));
+    expect(told).toContain("run_in_background");
+    expect(h.records).toHaveLength(1);
+    expect(h.records[0]).toMatchObject({ kind: "short-review-timeout", seconds: 5 });
+  });
+
+  test("a wait-for-review with a 30 second timeout and no match", () => {
+    const h = harness([prompt()]);
+    const input = wait(
+      "mcp__minsky__session_pr_wait-for-review",
+      { timeoutSeconds: 30 },
+      { success: true, matched: false }
+    );
+    expect(h.go(input)).not.toBeNull();
+    expect(h.records).toHaveLength(1);
+  });
+
+  test.each([
+    ["a review arrived", { reviewTimeoutSeconds: 5 }, { success: true, state: "READY_TO_MERGE" }],
+    ["a real timeout", { reviewTimeoutSeconds: 600 }, timeout],
+    ["no timeout given", {}, timeout],
+  ])("not when %s", (_name, toolInput, result) => {
+    const h = harness([prompt()]);
+    expect(h.go(wait("mcp__minsky__session_pr_drive", toolInput, result))).toBeNull();
+    expect(h.records).toHaveLength(0);
+  });
+});
+
+describe("override", () => {
+  test("MINSKY_HOOK_OVERRIDE naming this hook silences it", () => {
+    const h = harness([prompt(), ...push()]);
+    expect(h.go(bash("sleep 420"), { MINSKY_HOOK_OVERRIDE: "pr-wait-by-timer" })).toBeNull();
+    expect(h.records).toHaveLength(0);
+  });
+});
