@@ -163,23 +163,28 @@ export async function takeMachineSlot(request: SlotRequest): Promise<SlotHold> {
   try {
     mkdirSync(request.dir, { recursive: true });
     limit = readLimit(request.dir, request.defaultLimit);
-    for (let n = 0; n < limit; n++) {
-      const db = new Database(join(request.dir, `place-${n}.db`), { create: true });
-      places.push(db);
-      // The wait is ours, with a time limit; SQLite must answer at once.
-      db.run("PRAGMA busy_timeout = 0");
-    }
   } catch {
     // intentional-swallow: the result names it. A folder that cannot be written limits nothing.
     return without("no-folder");
   }
   if (limit === 0) return without("not-limited");
+  for (let n = 0; n < limit; n++) {
+    try {
+      const db = new Database(join(request.dir, `place-${n}.db`), { create: true });
+      places.push(db);
+      // The wait is ours, with a time limit; SQLite must answer at once.
+      db.run("PRAGMA busy_timeout = 0");
+    } catch {
+      // intentional-swallow: a file that cannot be opened is one place less, see below.
+    }
+  }
 
   for (let told = false; ; ) {
+    let broken = 0;
     for (const db of places) {
       const state = tryLock(db);
-      if (state === "broken") return without("no-folder");
-      if (state === "taken") continue;
+      if (state === "broken") broken++;
+      if (state !== "held") continue;
       places.filter((other) => other !== db).forEach(closeQuietly);
       return {
         held: true,
@@ -188,6 +193,8 @@ export async function takeMachineSlot(request: SlotRequest): Promise<SlotHold> {
         release: () => closeQuietly(db),
       };
     }
+    // One file that cannot be opened or locked is one place less. Without any, nothing is limited.
+    if (broken === places.length) return without("no-folder");
     if (clock.now() >= request.waitUntil) return without("wait-limit");
     if (!told) request.onWait?.();
     told = true;
@@ -201,6 +208,9 @@ export function describeSlotWait(hold: SlotHold): string | undefined {
   const rule = `at most ${hold.limit ?? "a few"} type checks run at once on this machine`;
   if (hold.without === "wait-limit") {
     return `no place after waiting ${seconds} (${rule}), checking anyway`;
+  }
+  if (hold.without === "no-folder") {
+    return "the folder of this machine's places for type checks cannot be used, checking without a limit";
   }
   return hold.held && hold.waitedMs >= 1000 ? `waited ${seconds} for a place (${rule})` : undefined;
 }

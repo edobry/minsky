@@ -3,7 +3,7 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- the subject is a lock of the operating system on real files, between real processes. Each test has its own mkdtemp folder, so no fixed path is shared. */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir, userInfo } from "os";
 import { join } from "path";
 import {
@@ -189,7 +189,18 @@ describe("takeMachineSlot", () => {
     const hold = await take(join(file, "places"), 2, clock);
 
     expect(hold).toMatchObject({ held: false, without: "no-folder", waitedMs: 0 });
-    expect(describeSlotWait(hold)).toBeUndefined();
+    expect(describeSlotWait(hold)).toBe(
+      "the folder of this machine's places for type checks cannot be used, checking without a limit"
+    );
+  });
+
+  test("a place file that cannot be locked is one place less, not the end of the limit", async () => {
+    const dir = folder();
+    mkdirSync(join(dir, "place-0.db"));
+    const clock = fakeClock();
+
+    expect((await take(dir, 2, clock)).held).toBe(true);
+    expect((await take(dir, 2, clock)).without).toBe("wait-limit");
   });
 });
 

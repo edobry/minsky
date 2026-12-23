@@ -14,7 +14,12 @@ import {
   type SkippedTypecheckProject,
 } from "../../../utils/typecheck-projects";
 import { readPinnedTsgoVersion, resolveTsgoBinary } from "../../../utils/tsgo-binary";
-import { machineTypecheckPlaces, takeMachineSlot } from "../../../utils/machine-slots";
+import {
+  machineTypecheckPlaces,
+  takeMachineSlot,
+  type MachinePlaces,
+  type SlotClock,
+} from "../../../utils/machine-slots";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { SessionProviderInterface } from "@minsky/domain/session";
 
@@ -103,7 +108,7 @@ interface LintResult {
 /**
  * Result type for validate.typecheck command
  */
-interface TypecheckError {
+export interface TypecheckError {
   /** Workspace this error was reported in (e.g. "." for root, "services/reviewer"). */
   workspace: string;
   file: string;
@@ -126,7 +131,42 @@ interface TypecheckError {
  */
 export const VALIDATE_PLACE_WAIT_MS = 300_000;
 
-interface TypecheckResult {
+/** One project to check: the name its result goes by, and the check itself. */
+export interface PlacedCheck {
+  label: string;
+  check: () => Promise<TypecheckError[]>;
+}
+
+/**
+ * Runs the checks one after the other. Each checker process takes one of the machine's places, as
+ * in the commit hook, and gives it back when it ends.
+ *
+ * @param machine `places` undefined: nothing is limited, as on CI.
+ */
+export async function runChecksInPlaces(
+  checks: PlacedCheck[],
+  machine: { places?: MachinePlaces; waitMs?: number; clock?: SlotClock }
+): Promise<Pick<TypecheckResult, "errors" | "waitedForPlaceMs" | "ranWithoutPlace">> {
+  const { places, clock } = machine;
+  const waitUntil =
+    (clock ? clock.now() : performance.now()) + (machine.waitMs ?? VALIDATE_PLACE_WAIT_MS);
+  const errors: TypecheckError[] = [];
+  const ranWithoutPlace: string[] = [];
+  let waitedForPlaceMs = 0;
+  for (const { label, check } of checks) {
+    const hold = places ? await takeMachineSlot({ ...places, waitUntil, clock }) : undefined;
+    waitedForPlaceMs += Math.round(hold?.waitedMs ?? 0);
+    if (hold?.without === "wait-limit") ranWithoutPlace.push(label);
+    try {
+      errors.push(...(await check()));
+    } finally {
+      hold?.release();
+    }
+  }
+  return { errors, waitedForPlaceMs, ranWithoutPlace };
+}
+
+export interface TypecheckResult {
   success: boolean;
   errorCount: number;
   errors: TypecheckError[];
@@ -551,28 +591,8 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
         // for a checker that is very much pinned.
         const installRoot = resolution.installRoot;
 
-        const errors: TypecheckError[] = [];
-        const checked: string[] = [];
+        const checks: PlacedCheck[] = [];
         const skippedProjects: SkippedTypecheckProject[] = [];
-
-        // Each checker process takes one of the machine's places, as in the commit hook.
-        const places = machineTypecheckPlaces();
-        const waitUntil = performance.now() + VALIDATE_PLACE_WAIT_MS;
-        let waitedForPlaceMs = 0;
-        const ranWithoutPlace: string[] = [];
-        const inPlace = async (
-          label: string,
-          check: () => Promise<TypecheckError[]>
-        ): Promise<TypecheckError[]> => {
-          const hold = places ? await takeMachineSlot({ ...places, waitUntil }) : undefined;
-          waitedForPlaceMs += Math.round(hold?.waitedMs ?? 0);
-          if (hold?.without === "wait-limit") ranWithoutPlace.push(label);
-          try {
-            return await check();
-          } finally {
-            hold?.release();
-          }
-        };
 
         if (explicitWorkspace) {
           // Single-workspace mode (backward compatible). `rootDir` (now guaranteed
@@ -580,12 +600,10 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
           // `-p` needed, tsgo picks up that directory's own tsconfig.json, mirroring the
           // multi-workspace branch's root target (`runTypecheckTarget(rootDir, ".", binaryPath)`)
           // below.
-          checked.push(explicitWorkspace);
-          errors.push(
-            ...(await inPlace(explicitWorkspace, () =>
-              runTypecheckTarget(rootDir, explicitWorkspace, binaryPath)
-            ))
-          );
+          checks.push({
+            label: explicitWorkspace,
+            check: () => runTypecheckTarget(rootDir, explicitWorkspace, binaryPath),
+          });
         } else {
           // Multi-workspace mode: every project the repo declares (see
           // `listTypecheckProjects`). When task/sessionId was given, rootDir is the session
@@ -593,15 +611,16 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
           const list = await listTypecheckProjects(rootDir);
           skippedProjects.push(...list.skipped);
           for (const project of list.projects) {
-            checked.push(project.label);
-            errors.push(
-              ...(await inPlace(project.label, () =>
-                runTypecheckTarget(rootDir, project.label, binaryPath, project.tsconfig)
-              ))
-            );
+            checks.push({
+              label: project.label,
+              check: () => runTypecheckTarget(rootDir, project.label, binaryPath, project.tsconfig),
+            });
           }
         }
 
+        const { errors, waitedForPlaceMs, ranWithoutPlace } = await runChecksInPlaces(checks, {
+          places: machineTypecheckPlaces(),
+        });
         const status: "pass" | "fail" = errors.length === 0 ? "pass" : "fail";
 
         return {
@@ -609,7 +628,7 @@ export function registerValidateCommands(container?: AppContainerInterface): voi
           errorCount: errors.length,
           errors,
           status,
-          workspaces: checked,
+          workspaces: checks.map(({ label }) => label),
           waitedForPlaceMs,
           ranWithoutPlace,
           skippedProjects,
