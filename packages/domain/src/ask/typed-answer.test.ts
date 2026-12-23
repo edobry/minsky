@@ -668,6 +668,15 @@ describe("a message that waited while the chat was busy", () => {
     }
   );
 
+  test("the refusal says that a tool call of the chat counts as going on (mt#6244)", () => {
+    const files = chat(oneOf, "yes", (reply) => overAtTheEnd(reply, 10, "sdk"));
+    const request = { chat: CHAT, quote: "yes", option: "approve" };
+    const verdict = judgeTypedAnswer(gate, request, files, RECORDER, undefined, []);
+    expect(verdict.accepted ? ACCEPT : verdict.why).toContain(
+      "and the chat went on before it was handed over (a tool call counts too)."
+    );
+  });
+
   test.each(HAND_OVERS)(
     "a bare yes handed over %s answers the question he had seen",
     (_h, over) => {
