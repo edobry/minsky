@@ -52,6 +52,9 @@ describe("SlowedJobsNotice", () => {
       "macOS is slowing down Minsky Cockpit, com.minsky.claude-bridge"
     );
     expect(notice.textContent).toContain("ProcessType Interactive");
+    // launchd keeps the settings a job was loaded with, so starting it again changes nothing.
+    expect(notice.textContent).toContain("loaded again (launchctl bootout, then bootstrap)");
+    expect(notice.textContent).not.toContain("has to be started again");
   });
 
   test("says nothing when no job is slowed down", async () => {
