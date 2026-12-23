@@ -43,9 +43,9 @@
  *     one — the record shows webhook-triggered attempts, never the retrigger
  *     you just fired.
  *  2. Rows are pruned at `MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS`
- *     (default 90). Past that horizon there is no fallback to count on: the reviewer's
- *     pod log (`kubectl logs deployment/reviewer`) reaches back only as far as the
- *     running pod's log does, and `deployment_logs` does not cover it.
+ *     (default 90). Older entries are only in the reviewer's own log, where that
+ *     service runs (its log file under the menu bar app, `kubectl logs
+ *     deployment/reviewer` in the cluster), as far back as that log reaches.
  *  3. The window is bounded — see {@link DEFAULT_WINDOW_DAYS}. "No record" is
  *     always relative to the window actually queried, which is why the
  *     effective window is echoed back in `filter.since`.
@@ -316,7 +316,7 @@ export function buildBounds(since: string): string[] {
   return [
     `Window: deliveries received at or after ${since}. "No record" means no record IN THIS WINDOW.`,
     "A retrigger-initiated review leaves NO row: POST /retrigger synthesises its own delivery id and no receipt is inserted (measured: 0 of 36,609 rows). This record shows webhook-triggered attempts only.",
-    "Rows are pruned at MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS (default 90). Past that horizon there is no fallback to count on: `kubectl logs deployment/reviewer` reaches back only as far as the running pod's log.",
+    "Rows are pruned at MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS (default 90). Older entries are only in the reviewer's own log, where that service runs (under the tray app, ~/.local/state/minsky/logs/reviewer-stderr.log; in the cluster, `kubectl logs deployment/reviewer`), as far back as that log reaches.",
     "error_details.message is best-effort: an octokit HttpError can carry an empty message with the cause only in .stack (2 of 143 rows). Key on `outcome`; read the message as a hint.",
   ];
 }
