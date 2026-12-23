@@ -30,6 +30,7 @@ import type { SessionRecord, SessionLiveness } from "@minsky/domain/session/type
 import { deriveSessionLiveness } from "@minsky/domain/session/types";
 import { formatTaskIdForDisplay } from "@minsky/domain/tasks/task-id-utils";
 import type { Changeset } from "@minsky/domain/changeset/types";
+import type { ChecksResult } from "@minsky/domain/repository/github-pr-checks";
 
 // ---------------------------------------------------------------------------
 // Payload types — mirrored by the SessionDetail web widget
@@ -132,6 +133,35 @@ export interface ChangesetChecksSummary {
     conclusion: string | null;
     url: string | null;
   }[];
+  /** Workflow runs still unfinished on the head commit (mt#5852). */
+  unfinishedRuns?: { name: string; status: string; url: string }[];
+  /** Why the lists above may be missing something, so CI is not confirmed (mt#5852). */
+  notConfirmed?: string;
+}
+
+/** The page's shape of a checks result (mt#5852). */
+export function toChangesetChecksSummary(result: ChecksResult): ChangesetChecksSummary {
+  const notConfirmed = [result.workflowRunsUnreadable, result.checkRunsIncomplete]
+    .filter(Boolean)
+    .join(". ");
+  return {
+    allPassed: result.allPassed,
+    total: result.summary.total,
+    passed: result.summary.passed,
+    failed: result.summary.failed,
+    pending: result.summary.pending,
+    checks: result.checks,
+    ...(result.pendingWorkflowRuns
+      ? {
+          unfinishedRuns: result.pendingWorkflowRuns.map(({ name, status, url }) => ({
+            name,
+            status,
+            url,
+          })),
+        }
+      : {}),
+    ...(notConfirmed ? { notConfirmed } : {}),
+  };
 }
 
 /**

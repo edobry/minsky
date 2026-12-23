@@ -1185,11 +1185,20 @@ type ReviewEntry = {
   user_login?: string;
 };
 
+/** One name for every account of an app: `x`, `x[bot]` and gh's `app/x`. */
+function accountName(login: string): string {
+  return login
+    .toLowerCase()
+    .replace(/^app\//, "")
+    .replace(/\[bot\]$/, "");
+}
+
 export function validateReviewContent(
   reviews: ReviewEntry[],
   pr: string,
   headSha: string | undefined,
-  resolveRequestChangesOverride?: RequestChangesOverrideResolver
+  resolveRequestChangesOverride?: RequestChangesOverrideResolver,
+  prAuthor?: string
 ): ReviewContentResult {
   const sorted = [...reviews]
     .filter((r) => r.body)
@@ -1201,8 +1210,8 @@ export function validateReviewContent(
     const provenance = parseReviewProvenance(review.body);
     if (!provenance) continue;
 
-    // Enforce reviewer identity when available
-    if (review.user_login && review.user_login !== EXPECTED_REVIEWER_LOGIN) continue;
+    // Only the reviewer's own account counts; an unknown account is not it (mt#5972).
+    if (review.user_login !== EXPECTED_REVIEWER_LOGIN) continue;
 
     // Structured review found — check freshness
     if (headSha && review.commit_id !== headSha) {
@@ -1261,30 +1270,38 @@ export function validateReviewContent(
     return { deny: false };
   }
 
-  // Legacy fallback: no provenance block found in any review — use text-matching
-  const hasSpec = reviews.some((r) => r.body && /spec[- ]verification/i.test(r.body));
+  // Legacy fallback: no provenance block found in any review — use text-matching.
+  // mt#5972: the author cannot review their own change. When either account is
+  // unknown, the review does not count.
+  const independent = sorted.filter(
+    (r) => prAuthor && r.user_login && accountName(r.user_login) !== accountName(prAuthor)
+  );
+  const authorNote = prAuthor
+    ? "Reviews by the pull request's author do not count."
+    : "The pull request's author could not be read, so no unmarked review counts.";
+  const hasSpec = independent.some((r) => /spec[- ]verification/i.test(r.body));
   if (!hasSpec) {
     return {
       deny: true,
       reason:
         `Review on PR #${pr} lacks spec-verification section. ` +
-        `Ensure the reviewer bot posts a review with spec verification before merging.`,
+        `${authorNote} Ensure the reviewer bot posts a review with spec verification before merging.`,
     };
   }
 
-  const hasDocImpact = reviews.some((r) => r.body && /documentation[- ]impact/i.test(r.body));
+  const hasDocImpact = independent.some((r) => /documentation[- ]impact/i.test(r.body));
   if (!hasDocImpact) {
     return {
       deny: true,
       reason:
         `Review on PR #${pr} lacks documentation-impact section. ` +
-        `Ensure the reviewer bot posts a review with documentation-impact assessment before merging.`,
+        `${authorNote} Ensure the reviewer bot posts a review with documentation-impact assessment before merging.`,
     };
   }
 
   // Legacy staleness check
   if (headSha) {
-    const specReviews = sorted.filter((r) => r.body && /spec[- ]verification/i.test(r.body));
+    const specReviews = independent.filter((r) => /spec[- ]verification/i.test(r.body));
     const latestReview = specReviews[0];
     if (latestReview && latestReview.commit_id !== headSha) {
       return {
@@ -1490,7 +1507,7 @@ async function main(): Promise<void> {
     // mt#3920: GitHub's answer that there is none is a verdict on real data. A failed call is not.
     return recordAndExit("deny", undefined, failure === undefined ? "decided" : "crashed");
   }
-  const { pr, headSha, baseBranch } = ref;
+  const { pr, headSha, baseBranch, author } = ref;
 
   // Get all reviews (include user.login for reviewer identity enforcement)
   const reviewsJson = fetchReviewsRaw(repo, pr, { cwd: repoDir });
@@ -1555,7 +1572,8 @@ async function main(): Promise<void> {
     reviews,
     pr,
     headSha,
-    makeRequestChangesOverrideResolver(repo)
+    makeRequestChangesOverrideResolver(repo),
+    author
   );
   if (provenanceResult.deny && provenanceResult.reason) {
     writeOutput({

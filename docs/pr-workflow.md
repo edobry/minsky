@@ -261,6 +261,11 @@ Minsky preserves merge commits for the linear-history-with-meaningful-merge-comm
 
 `mcp__minsky__session_pr_merge` uses `merge_method=merge` by default. The CLI enforces the policy transparently; you don't have to remember it.
 
+### One merge at a time
+
+Merges into a branch take turns, and each is checked together with the newest commit of that branch
+before it lands. [The check before a merge](./merge-check.md) says what a refusal means.
+
 ### Reviewer approval on edobry/minsky main
 
 The merge client reads the latest decision by `minsky-reviewer[bot]` before each ordinary
@@ -318,8 +323,8 @@ before rolling back the publisher through a reviewed PR. Recheck service health.
 
 ### Bypass path (reviewer-bot deadlocks)
 
-The client's explicit reviewer-silence waiver covers verified silence only. Its audited
-force-bypass path covers the specific blocking reviews handled by that decision. A
+A silent reviewer is not waived: the pull request stays open and the chat reports it. The
+audited force-bypass path covers the specific blocking reviews handled by that decision. A
 local hook grant affects only the hook. None of these exceptions can issue a successful
 App check or waive GitHub protection. A non-exempt caller still needs every required
 check for direct merges. A direct push has no separate approval path and remains subject

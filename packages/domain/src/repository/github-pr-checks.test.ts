@@ -30,6 +30,9 @@ function makeOctokit(opts: {
         getCombinedStatusForRef:
           opts.combinedStatus ?? mock(async () => ({ data: { statuses: [] } })),
       },
+      actions: {
+        listWorkflowRunsForRepo: async () => ({ data: { workflow_runs: [], total_count: 0 } }),
+      },
     },
   } as unknown as Octokit;
 }
@@ -134,8 +137,11 @@ function fakeChecks(count: number, suiteId = 100, status = "completed") {
 
 function makeRunsOctokit(opts: {
   checkRuns: ReturnType<typeof fakeChecks>;
-  /** More than `checkRuns` when GitHub returned only the first page. */
+  /** More than `checkRuns` when GitHub cannot list them all. */
   checkRunsTotal?: number;
+  /** Thrown when a page after the first is read. */
+  laterPageError?: Error;
+  statusesTotal?: number;
   runs?: ReturnType<typeof fakeRun>[];
   runsError?: Error;
 }) {
@@ -144,24 +150,30 @@ function makeRunsOctokit(opts: {
     const runs = opts.runs ?? [];
     return { data: { workflow_runs: runs, total_count: runs.length } };
   });
+  const listChecks = mock(async (params: { page?: number; per_page?: number }) => {
+    const page = params.page ?? 1;
+    const size = params.per_page ?? 30;
+    if (page > 1 && opts.laterPageError) throw opts.laterPageError;
+    return {
+      data: {
+        check_runs: opts.checkRuns.slice((page - 1) * size, page * size),
+        total_count: opts.checkRunsTotal ?? opts.checkRuns.length,
+      },
+    };
+  });
   const octokit = {
     rest: {
-      checks: {
-        listForRef: async () => ({
-          data: {
-            check_runs: opts.checkRuns,
-            total_count: opts.checkRunsTotal ?? opts.checkRuns.length,
-          },
+      checks: { listForRef: listChecks },
+      repos: {
+        getCombinedStatusForRef: async () => ({
+          data: { statuses: [], total_count: opts.statusesTotal ?? 0 },
         }),
       },
-      repos: { getCombinedStatusForRef: async () => ({ data: { statuses: [] } }) },
       actions: { listWorkflowRunsForRepo: listRuns },
     },
   } as unknown as Octokit;
-  return { octokit, listRuns };
+  return { octokit, listRuns, listChecks };
 }
-
-const WITH_RUNS = { includeWorkflowRuns: true };
 
 describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
   test("15 finished checks and one pending workflow run is not all passed, and names it", async () => {
@@ -180,7 +192,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       ],
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.allPassed).toBe(false);
     expect(result.summary).toEqual({ total: 16, passed: 15, failed: 0, pending: 1 });
@@ -198,7 +210,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       runs: [fakeRun({ status: QUEUED, conclusion: null })],
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.allPassed).toBe(false);
     expect(result.summary).toEqual({ total: 18, passed: 17, failed: 0, pending: 1 });
@@ -210,7 +222,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       runs: [fakeRun({ status: "in_progress", conclusion: null })],
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.summary).toEqual({ total: 3, passed: 2, failed: 0, pending: 1 });
     expect(result.pendingWorkflowRuns).toHaveLength(1);
@@ -231,7 +243,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       ],
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.allPassed).toBe(false);
     expect(result.summary.failed).toBe(1);
@@ -249,7 +261,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
         runs: [fakeRun({ conclusion })],
       });
 
-      const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+      const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
       expect(result.allPassed).toBe(false);
       expect(result.summary).toEqual({ total: 2, passed: 1, failed: 1, pending: 0 });
@@ -273,7 +285,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       ],
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.allPassed).toBe(false);
     expect(result.summary).toEqual({ total: 101, passed: 100, failed: 1, pending: 0 });
@@ -289,7 +301,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       runs: [fakeRun({ conclusion: "failure" })],
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.summary).toEqual({ total: 3, passed: 2, failed: 1, pending: 0 });
   });
@@ -300,7 +312,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       runs: [fakeRun({ conclusion: "failure" })],
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.allPassed).toBe(false);
     expect(result.summary).toEqual({ total: 3, passed: 2, failed: 0, pending: 1 });
@@ -317,7 +329,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
         ],
       });
 
-      const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+      const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
       expect(result.allPassed).toBe(true);
       expect(result.summary.total).toBe(2);
@@ -325,7 +337,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
   );
 
   test.each(["success", "neutral", "skipped"])(
-    "an incomplete job list adds nothing for a run that ended as %s",
+    "an incomplete job list adds no entry for a run that ended as %s, and is not all passed",
     async (conclusion) => {
       const { octokit } = makeRunsOctokit({
         checkRuns: fakeChecks(100),
@@ -333,9 +345,10 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
         runs: [fakeRun({ check_suite_id: 200, conclusion })],
       });
 
-      const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+      const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
-      expect(result.allPassed).toBe(true);
+      expect(result.allPassed).toBe(false);
+      expect(result.checkRunsIncomplete).toBe("Only 100 of 101 check runs could be read");
       expect(result.summary.total).toBe(100);
     }
   );
@@ -349,7 +362,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       ],
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.allPassed).toBe(true);
     expect(result.summary.total).toBe(2);
@@ -361,7 +374,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       runsError: new Error("Bad Gateway"),
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.allPassed).toBe(false);
     expect(result.workflowRunsUnreadable).toContain("Bad Gateway");
@@ -374,7 +387,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       runs: [fakeRun()],
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.allPassed).toBe(true);
     expect(result.summary).toEqual({ total: 1, passed: 1, failed: 0, pending: 0 });
@@ -391,7 +404,7 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       ],
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.allPassed).toBe(true);
   });
@@ -411,20 +424,116 @@ describe("getCheckRunsForRef — unfinished workflow runs (mt#5791)", () => {
       ],
     });
 
-    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit, WITH_RUNS);
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
     expect(result.allPassed).toBe(false);
   });
 
-  test("without includeWorkflowRuns the runs are not read (forge_check_runs_list)", async () => {
+  test("a caller cannot leave the workflow runs out (forge, cockpit, deploy sweep)", async () => {
     const { octokit, listRuns } = makeRunsOctokit({
-      checkRuns: fakeChecks(1),
-      runs: [fakeRun({ status: QUEUED, conclusion: null })],
+      checkRuns: fakeChecks(15),
+      runs: [fakeRun({ name: DOCKER, status: "waiting", conclusion: null })],
     });
 
     const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
 
+    expect(result.allPassed).toBe(false);
+    expect(result.pendingWorkflowRuns).toMatchObject([{ name: DOCKER, status: "waiting" }]);
+    expect(listRuns).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("getCheckRunsForRef — more than one page of check runs (mt#5852)", () => {
+  const jobs = (failedAt?: number) =>
+    fakeChecks(130).map((job, i) => (i === failedAt ? { ...job, conclusion: "failure" } : job));
+
+  test("a failure on the second page is reported as failed", async () => {
+    const { octokit, listChecks } = makeRunsOctokit({ checkRuns: jobs(120) });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.summary).toEqual({ total: 130, passed: 129, failed: 1, pending: 0 });
+    expect(listChecks).toHaveBeenCalledTimes(2);
+    expect(result.checkRunsIncomplete).toBeUndefined();
+  });
+
+  test("130 passed check runs are all passed", async () => {
+    const { octokit } = makeRunsOctokit({ checkRuns: jobs() });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
+
     expect(result.allPassed).toBe(true);
-    expect(listRuns).toHaveBeenCalledTimes(0);
+    expect(result.summary.total).toBe(130);
+  });
+
+  test("100 check runs or fewer are read with one request", async () => {
+    const { octokit, listChecks } = makeRunsOctokit({ checkRuns: fakeChecks(100) });
+
+    await getCheckRunsForRef(GH, HEAD_SHA, octokit);
+
+    expect(listChecks).toHaveBeenCalledTimes(1);
+  });
+
+  test("a second page that cannot be read is stated and is not all passed", async () => {
+    const { octokit } = makeRunsOctokit({
+      checkRuns: jobs(),
+      laterPageError: new Error("Bad Gateway"),
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.checkRunsIncomplete).toBe(
+      "Only 100 of 130 check runs could be read: Bad Gateway"
+    );
+    expect(result.summary.total).toBe(100);
+  });
+
+  test("reading stops after ten pages and says the list is cut off", async () => {
+    const { octokit, listChecks } = makeRunsOctokit({ checkRuns: fakeChecks(1100) });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
+
+    expect(listChecks).toHaveBeenCalledTimes(10);
+    expect(result.allPassed).toBe(false);
+    expect(result.checkRunsIncomplete).toBe("Only 1000 of 1100 check runs could be read");
+  });
+
+  test("a row repeated by a shifting list does not count twice towards the total", async () => {
+    const rows = fakeChecks(130).map((job, i) => ({ ...job, id: i }));
+    // A row added between the two reads pushes row 99 onto page two again, and row 129 off it.
+    const shifted = [...rows.slice(0, 100), ...rows.slice(99, 129)];
+    const { octokit } = makeRunsOctokit({ checkRuns: shifted });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.checkRunsIncomplete).toBe("Only 129 of 130 check runs could be read");
+  });
+
+  test("commit statuses that are cut off are not all passed", async () => {
+    const { octokit } = makeRunsOctokit({ checkRuns: fakeChecks(1), statusesTotal: 101 });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.checkRunsIncomplete).toBe("Only 0 of 101 commit statuses could be read");
+  });
+
+  test("an unreadable check list beside a passed legacy status is not all passed", async () => {
+    const octokit = makeOctokit({
+      checkRuns: async () => {
+        throw new Error("checks API down");
+      },
+      combinedStatus: async () => ({
+        data: { statuses: [{ state: "success", context: "legacy-ci" }] },
+      }),
+    });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.checkRunsIncomplete).toContain("checks API down");
   });
 });

@@ -66,6 +66,8 @@ export interface ChecksSummary {
    * cover only what was listed and are not evidence that CI is complete.
    */
   workflowRunsUnreadable?: string;
+  /** Set when not every check run could be read (mt#5852); same caveat. */
+  checkRunsIncomplete?: string;
 }
 
 export interface SessionPrReviewContextResult {
@@ -107,6 +109,7 @@ export function toChecksSummary(result: ChecksResult): ChecksSummary {
     ...(result.workflowRunsUnreadable
       ? { workflowRunsUnreadable: result.workflowRunsUnreadable }
       : {}),
+    ...(result.checkRunsIncomplete ? { checkRunsIncomplete: result.checkRunsIncomplete } : {}),
   };
 }
 
