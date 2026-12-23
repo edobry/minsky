@@ -22,6 +22,7 @@ import {
   classifyCallsiteCheckUnavailable,
   classifyDryRunProposedFiling,
   OPS_LOOP_DEFINITIONS,
+  opsLoopDefinitions,
   type EmitEventFn,
   type ExecAsyncFn,
   type CallsiteCheckResult,
@@ -1138,4 +1139,18 @@ describe("required Ops handoff startup", () => {
       }
     });
   }
+});
+
+describe("opsLoopDefinitions", () => {
+  test("hands the daemon's state file to the table-writes tick", async () => {
+    const stateFile = "/state/ops/loops.json";
+    const calls: [boolean, string | null][] = [];
+    const loops = opsLoopDefinitions(stateFile, async (_container, execute, file) => {
+      calls.push([execute, file]);
+    });
+    expect(loops.map((loop) => loop.name)).toEqual(OPS_LOOP_DEFINITIONS.map((loop) => loop.name));
+    const writes = loops.find((loop) => loop.name === "table-writes");
+    await writes?.tick({} as AppContainerInterface, { claimedAtMs: 0, execute: true });
+    expect(calls).toEqual([[true, stateFile]]);
+  });
 });

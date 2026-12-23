@@ -90,7 +90,12 @@ password:
 ```
 
 `table-writes` keeps the reading of the day before in `/state/ops/ops-table-writes.json`, beside
-the schedule. A reading that names another database is not compared.
+the schedule. A reading that names another database is not compared. `install.ts start ops
+--record` writes that folder anew when the Mac's record is the newer one, and the reading goes
+with it: the next run only keeps a new one.
+
+The job runs in one place only. Nothing checks that, so turn it off on the Mac with
+`minsky config set ops.jobs.table-writes off` and restart Ops there before the pod runs it.
 
 A version from before the pod ran two jobs cannot start on a schedule that a later one has written,
 so a way back to it, also the automatic one of `deploy.ts`, ends in a pod that does not come up.

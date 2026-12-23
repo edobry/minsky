@@ -1032,21 +1032,26 @@ export const OPS_LOOP_DEFINITIONS: readonly OpsLoopDefinition[] = [
  * only; live, it files one task for what it finds. Its last reading lies beside
  * `stateFile` (mt#6136).
  */
-function tableWritesLoop(stateFile: string | null): OpsLoopDefinition {
+function tableWritesLoop(
+  stateFile: string | null,
+  run: typeof tableWritesOpsTick = tableWritesOpsTick
+): OpsLoopDefinition {
   return {
     name: "table-writes",
     envPrefix: "TABLE_WRITES",
     defaultIntervalMs: 86_400_000, // 24 hours
     executeFlag: "TABLE_WRITES_EXECUTE",
-    tick: (container, context) =>
-      tableWritesOpsTick(container, context?.execute === true, stateFile),
+    tick: (container, context) => run(container, context?.execute === true, stateFile),
   };
 }
 
 /** The table above for a daemon that keeps its record in `stateFile`. */
-export function opsLoopDefinitions(stateFile: string | null): OpsLoopDefinition[] {
+export function opsLoopDefinitions(
+  stateFile: string | null,
+  tableWrites: typeof tableWritesOpsTick = tableWritesOpsTick
+): OpsLoopDefinition[] {
   return OPS_LOOP_DEFINITIONS.map((loop) =>
-    loop.name === "table-writes" ? tableWritesLoop(stateFile) : loop
+    loop.name === "table-writes" ? tableWritesLoop(stateFile, tableWrites) : loop
   );
 }
 

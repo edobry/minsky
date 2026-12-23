@@ -4,22 +4,25 @@ export interface Database {
   port: number;
 }
 
-// Serialized into the pod command. Keep this pure and self-contained so that the
-// chart and the deployed guard use the same decision without shipping a second image.
-export function admit(role: Role, host: string, port: number, dsn: string, data: unknown): boolean {
+// Serialized into the pod command, as `admit` is. Keep both pure so that the chart and the
+// deployed guard use the same decision without shipping a second image.
+export function validUrl(dsn: string, host: string, port: number): boolean {
   if (!URL.canParse(dsn) || /[\s\\]/.test(dsn)) return false;
   const url = new URL(dsn);
-  if (
-    !["postgres:", "postgresql:"].includes(url.protocol) ||
-    !url.username ||
-    !url.password ||
-    url.hostname !== host ||
-    Number(url.port || 5432) !== port ||
-    url.pathname.length < 2 ||
-    url.search !== "?sslmode=verify-full" ||
-    url.hash
-  )
-    return false;
+  return Boolean(
+    ["postgres:", "postgresql:"].includes(url.protocol) &&
+      url.username &&
+      url.password &&
+      url.hostname === host &&
+      Number(url.port || 5432) === port &&
+      url.pathname.length >= 2 &&
+      url.search === "?sslmode=verify-full" &&
+      !url.hash
+  );
+}
+
+export function admit(role: Role, host: string, port: number, dsn: string, data: unknown): boolean {
+  if (!validUrl(dsn, host, port)) return false;
   if (!data || typeof data !== "object" || Array.isArray(data)) return false;
   const fields = data as Record<string, unknown>;
   if (role === "reviewer") {
@@ -57,6 +60,7 @@ export function admit(role: Role, host: string, port: number, dsn: string, data:
 // lstatSync and readFileSync in scope. No fixture enters the command builder.
 export function validatorProgram() {
   return `
+ const validUrl=${validUrl.toString()};
  const admit=${admit.toString()};
  const fail=()=>{console.error("Handoff state or DB configuration rejected");process.exit(1)};
  try {
@@ -70,6 +74,14 @@ export function validatorProgram() {
    const data=JSON.parse(readFileSync(path).toString("utf8"));
    if (!admit("reviewer",host,Number(port),process.env.MINSKY_PERSISTENCE_POSTGRES_URL,data)) fail();
  } catch { fail() }`;
+}
+
+function addressProgram() {
+  return `
+ const validUrl=${validUrl.toString()};
+ if (!validUrl(process.env.MINSKY_PERSISTENCE_POSTGRES_URL??"",Bun.argv[1],Number(Bun.argv[2]))) {
+   console.error("Handoff DB configuration rejected");process.exit(1)
+ }`;
 }
 
 /**
@@ -94,15 +106,16 @@ export function waitProgram(seconds = 120) {
 export function guardedCommand(role: Role, db: Database, command: string[]) {
   // sh's $0 carries a fixed filesystem import and the check. Run it on every container
   // start, then replace the shell so Bun receives SIGTERM.
-  // Ops only waits for its database. Its schedule was checked for the move from the Mac
-  // (install-services.ts), and holds one record for each job that runs here since then.
-  const guard =
-    role === "reviewer"
-      ? `
+  // Ops checks the address of its database and waits for it. Its schedule was checked for the
+  // move from the Mac (install-services.ts), and holds a record for each job since then.
+  const reviewer = role === "reviewer";
+  const files = reviewer
+    ? `
  import {lstatSync,readFileSync} from "node:fs";`
-      : "";
+    : "";
+  const checks = reviewer ? validatorProgram() : addressProgram();
   const program = `
- import {connect} from "node:net";${guard}${waitProgram()}${role === "reviewer" ? validatorProgram() : ""}`;
+ import {connect} from "node:net";${files}${waitProgram()}${checks}`;
   const check = `bun -e "$0" ${db.host} ${db.port}`;
   return ["/bin/sh", "-ec", `${check}\nexec "$@"`, program, ...command];
 }

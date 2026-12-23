@@ -80,30 +80,26 @@ function emitted(role: "reviewer" | "ops"): string[] {
 }
 
 // The first transfer is done. Ops now runs two jobs, and its file holds a record for each.
-test("the Ops command waits for the database and then execs, whatever its schedule holds", () => {
+test("the Ops command checks the address, waits for the database, and execs on any schedule", () => {
   const command = emitted("ops");
   expect(guardedCommand("ops", { host: db, port: 6543 }, command.slice(4))).toEqual(command);
-  expect(command[3]).toBe(`\n import {connect} from "node:net";${waitProgram()}`);
+  expect(command[3]).toStartWith(`\n import {connect} from "node:net";${waitProgram()}`);
   expect(command[2]).not.toContain("OPS_REQUIRED_STATE_SHA256");
   const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const script = command[2]?.replace(`${db} 6543`, `127.0.0.1 ${listener.port}`) ?? "";
   const payload = 'process.exit(Bun.argv.at(-1)==="last argument"?42:9)';
-  const run = Bun.spawnSync({
-    // The stand-in database only has to accept, which it does while this call blocks.
-    cmd: [
-      ...command.slice(0, 2),
-      script,
-      command[3] ?? "",
-      process.execPath,
-      "-e",
-      payload,
-      "last argument",
-    ],
-    env: { PATH: process.env.PATH },
-    timeout: 10000,
-  });
+  const shell = [...command.slice(0, 2), script, command[3] ?? ""];
+  // The stand-in database only has to accept, which it does while this call blocks.
+  const start = (url: string) =>
+    Bun.spawnSync({
+      cmd: [...shell, process.execPath, "-e", payload, "last argument"],
+      env: { PATH: process.env.PATH, MINSKY_PERSISTENCE_POSTGRES_URL: url },
+      timeout: 10000,
+    }).exitCode;
+  const local = dsn.replace(db, "127.0.0.1").replace("6543", String(listener.port));
+  expect(start(local)).toBe(42);
+  for (const url of ["", local.replace("verify-full", "disable"), dsn]) expect(start(url)).toBe(1);
   listener.stop(true);
-  expect(run.exitCode).toBe(42);
 });
 
 // Exercise the emitted shell, serialized Bun validator and exec.

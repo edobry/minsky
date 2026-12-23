@@ -172,8 +172,8 @@ bun test ./preflight.test.ts
 ```
 
 The first transfer is done (2026-12-22), and Ops in the cluster runs more than one job.
-So the start of the pod only waits for the database. It no longer hashes the schedule or
-exports OPS_REQUIRED_STATE_SHA256, which admits `package-lifecycle` alone. A
+So the start of the pod only checks the database address and waits for it. It no longer
+hashes the schedule or exports OPS_REQUIRED_STATE_SHA256, which admits `package-lifecycle` alone. A
 `loops.json.handoff` receipt that is still on the volume is not read.
 
 ## Enrollment contract for the runtime supervisor
@@ -228,8 +228,9 @@ Keep both at zero until all gates pass. Hand off one service at a time with the 
 opt-out verified across restart. Require at most one eligible writer. Reviewer is
 reached through a [port on the Mac's loopback address](../../docs/reviewer-address.md). Verify /health identity,
 /ready admission and invalid/valid synthetic ping 401/200 before accepting traffic.
-Ops uses loopback 48767 inside its pod. Require minsky-ops, minsky-ops-daemon, only
-package-lifecycle dry-run, unchanged due time before eligibility and no task mutations.
+Ops uses loopback 48767 inside its pod. Require minsky-ops, minsky-ops-daemon,
+package-lifecycle in dry-run with an unchanged due time before eligibility, table-writes live
+and no other job. Only table-writes writes tasks: it files one for what it finds.
 Check replacements and contention independently. Stop limits are 2080 s within
 2100 s for Reviewer and 90000 ms within 120 s for Ops.
 

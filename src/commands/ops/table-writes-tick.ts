@@ -141,7 +141,7 @@ function saveFile(path: string, text: string): void {
 export async function tableWritesOpsTick(
   container: AppContainerInterface,
   execute: boolean,
-  stateFile: string | null = null
+  stateFile: string | null
 ): Promise<void> {
   const persistence = container.get("persistence");
   const db = isSqlCapable(persistence) ? await persistence.getDatabaseConnection() : null;
