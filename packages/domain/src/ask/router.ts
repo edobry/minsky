@@ -93,8 +93,9 @@ export interface AskPayload {
 /**
  * An Ask after the router has run and dispatched to a transport.
  *
- * `state` is either "routed" (dispatching to a transport) or "closed"
- * (policy covered it; no further dispatch needed).
+ * `state` is "routed" (dispatching to a transport). "closed" stays in the type
+ * for consumers of stored rows that policy closed; the router no longer
+ * produces it.
  *
  * `routingTarget` is required on RoutedAsk — the router must always
  * produce a definitive target.
@@ -128,7 +129,7 @@ export interface SuspendedAsk extends Ask {
 
 /**
  * Union of router output types. Since mt#4427 `policyFirstRoute` returns only
- * the RoutedAsk member (state "routed" or "closed"); SuspendedAsk stays in the
+ * the RoutedAsk member; SuspendedAsk stays in the
  * union for the consumers named on its docblock.
  */
 export type RouterResult = RoutedAsk | SuspendedAsk;
@@ -257,8 +258,7 @@ function pickTransport(
       };
 
     case "authorization.approve":
-      // Policy-resolver is Phase 1 (handled before we reach pickTransport).
-      // Uncovered: async inbox as v1 default; AG-UI interrupt is secondary.
+      // Async inbox as v1 default; AG-UI interrupt is secondary.
       return {
         routingTarget: "operator",
         transport: { kind: "inbox" },

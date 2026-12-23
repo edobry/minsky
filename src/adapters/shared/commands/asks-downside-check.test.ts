@@ -214,6 +214,27 @@ describe("reservedSubjects", () => {
     expect(reservedSubjects("Should we not purge the old rows first?")).toContain(DELETING);
   });
 
+  test("opening a pull request and merging an approved one are not the GitHub subject", () => {
+    for (const text of [
+      "Merge the approved pull request on GitHub?",
+      "PR #12 is approved and its checks passed. Merge it into the public repository?",
+      "Open a pull request on GitHub for the branch?",
+    ]) {
+      expect(reservedSubjects(text)).toEqual([]);
+    }
+  });
+
+  test("GitHub settings, publishing, sending outside and an unapproved merge still are", () => {
+    for (const text of [
+      "Change the GitHub settings so merged branches stay?",
+      "Merge the approved pull request and then publish the package?",
+      "Send the summary to the customer?",
+      "Merge the pull request on GitHub? It is not approved.",
+    ]) {
+      expect(reservedSubjects(text).join()).toContain("GitHub");
+    }
+  });
+
   test("names each subject the text mentions", () => {
     expect(reservedSubjects("Delete the folder and rotate the access key on GitHub.")).toEqual([
       DELETING,
@@ -332,6 +353,71 @@ describe("isPermissionQuestion", () => {
         options: [...YES_NO, { label: "Only the first half", value: "first-half" }],
       })
     ).toBe(false);
+  });
+
+  test("two different yes options are a choice", () => {
+    const choices = [
+      ["Do it now", "Do it after the release"],
+      ["Yes, with the small fix", "Yes, with the full rewrite", "No"],
+      ["Approve option A", "Approve option B", "Reject both"],
+    ];
+    for (const labels of choices) {
+      const options = labels.map((label) => ({ label, value: label }));
+      expect(isPermissionQuestion({ kind: KIND_DECIDE, options })).toBe(false);
+    }
+    expect(
+      isPermissionQuestion({
+        kind: KIND_DECIDE,
+        options: [
+          { label: "Yes, patch it", value: "patch" },
+          { label: "Yes, rewrite it", value: "rewrite" },
+          { label: "No", value: false },
+        ],
+      })
+    ).toBe(false);
+  });
+
+  test("a no that names an alternative is a choice", () => {
+    const alternatives = [
+      "No, use the other library",
+      "No - split it into two pull requests",
+      "Don't rename it, add an alias",
+      "Not now, do the import first",
+      "Cancel the export and print the page instead",
+      "Leave it in draft for the team to edit",
+      "No, keep both and merge them later",
+    ];
+    for (const label of alternatives) {
+      expect(
+        isPermissionQuestion({ kind: KIND_DECIDE, options: [{ label: "Yes" }, { label }] })
+      ).toBe(false);
+      // A false or "no" value does not turn an alternative into a bare no.
+      expect(
+        isPermissionQuestion({
+          kind: KIND_DECIDE,
+          options: [
+            { label: "Yes", value: true },
+            { label, value: false },
+          ],
+        })
+      ).toBe(false);
+    }
+  });
+
+  test("one yes beside declines that only say no, not now or cancel is a permission question", () => {
+    const declines = [
+      ["No", "Not now"],
+      ["No, not yet", "Cancel"],
+      ["No - keep it as is"],
+      ["Leave it as it is"],
+      ["Do not delete"],
+      ["Don't do it yet"],
+      ["No thanks.", "Hold off for now"],
+    ];
+    for (const labels of declines) {
+      const options = [{ label: "Yes, go ahead" }, ...labels.map((label) => ({ label }))];
+      expect(isPermissionQuestion({ kind: KIND_DECIDE, options })).toBe(true);
+    }
   });
 
   test("direction.decide without options, and every other kind, is not", () => {

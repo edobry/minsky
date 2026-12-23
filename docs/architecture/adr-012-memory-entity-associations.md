@@ -286,8 +286,7 @@ not match queries using the canonical form.
   `id` in the injected output (enables agents to cite memories structurally)
 - Update the `/verify-task` bridge-memory audit step to query `associations.tracksTask`
   instead of body-text grep
-- ~~Update `loadMemories()` stub in ask policy loader to use association-based queries~~ (the loader was removed with the ask policy matcher; see ADR-008, amendment of 2026-12-22)
-  when the ask subsystem matures
+- ~~Update `loadMemories()` stub in ask policy loader to use association-based queries when the ask subsystem matures~~ (the loader was removed with the ask policy matcher; see ADR-008, amendment of 2026-12-22)
 
 ## Consequences
 

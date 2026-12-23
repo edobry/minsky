@@ -10,7 +10,8 @@
  * The check runs in `asks.create`'s `validate` hook. It looks at three things:
  *
  *   1. Is this a permission question? Kind `authorization.approve`, or
- *      `direction.decide` whose options are only a yes and a no.
+ *      `direction.decide` with one yes option whose other options only say
+ *      no, not now or cancel.
  *   2. Does an `authorization.approve` ask carry options? Without them nobody
  *      can approve it in a way the approval verifier accepts
  *      (`.minsky/hooks/ask-verification.ts`).
@@ -21,10 +22,12 @@
  * incident has to reach a person whatever its form.
  *
  * What this does NOT do: it does not judge whether a named downside is true or
- * large enough. A sentence that describes any consequence passes, however it
- * begins, and a sentence the check cannot place passes too: a refused real
- * question costs more than a needless one that gets through. The field makes
- * the author answer the question; the rule text decides the rest
+ * large enough. It reads words, and errs toward passing: a refused real
+ * question costs more than a needless one that gets through. It can still
+ * refuse a real consequence, mainly a short one with no word of harm beside an
+ * undo clause ("The team gets an email. It can be undone."); the refusal then
+ * says to begin with what goes wrong. The field makes the author answer the
+ * question; the rule text decides the rest
  * (`.minsky/rules/humility.mdc` §Stakes filter).
  *
  * The downside is stored on the ask's metadata and shown to the person who
@@ -65,50 +68,81 @@ export interface PermissionQuestionInput {
 // Is it a permission question?
 // ---------------------------------------------------------------------------
 
-const DECLINE_TOKEN = /^(no|den(y|ied)|declined?|reject(ed)?|refused?|hold|not now|don'?t)$/i;
-
 /**
- * A label that begins with a yes or a no: "Yes, go ahead", "No - keep the name".
- * The word must end there, so "No-downtime path" is an alternative, not a no.
+ * A label that begins with a yes: "Yes, go ahead", "Do it now". The word must
+ * end there, so "Okayed-list path" is not one.
  */
 const YES_LEAD =
   /^\W*(yes|yep|yeah|yup|ok|okay|sure|approved?|allow|go ahead|do it|proceed)(?![\w-])/i;
-const NO_LEAD =
-  /^\W*(no|nope|nah|den(y|ied)|declined?|reject(ed)?|refused?|hold|not now|don'?t|do not|leave it|cancel)(?![\w-])/i;
 
-type Answer = "yes" | "no" | undefined;
+const DECLINE_WORD =
+  "(?:no thanks|no|nope|nah|den(?:y|ied)|declined?|reject(?:ed)?|refused?|hold(?: off)?|" +
+  "not now|not yet|cancel|don'?t|do not|leave (?:it|this|that)|keep (?:it|this|that))";
 
-function answerOfText(text: unknown): Answer {
-  if (typeof text !== "string") return undefined;
+/** Words that may follow a decline without proposing anything else. */
+const RESTATEMENT =
+  "(?:thanks|thank you|not now|not yet|yet|now|for now|hold off|cancel|do it|do nothing|" +
+  "it|them|all|both|as (?:it is|it was|is|they are|before)|" +
+  "(?:leave|keep) (?:it|this|that|them|things)|" +
+  "keep the [\\w-]+(?: [\\w-]+)?)";
+
+/** A label that says no, not now or cancel, and nothing more. */
+const BARE_DECLINE = new RegExp(
+  `^\\W*${DECLINE_WORD}(?![\\w'])(?:[\\s,;:.!—–-]*${RESTATEMENT}(?![\\w']))*\\W*$`,
+  "i"
+);
+
+/** "Don't delete", "Do not rename it": the refused step in one word. */
+const BARE_DONT = /^\W*(don'?t|do not) [a-z]+( it| this| that| them)?( yet| now)?\W*$/i;
+
+type Option = { label?: string; value?: unknown };
+
+function isBareDecline(text: string): boolean {
+  return BARE_DECLINE.test(text) || BARE_DONT.test(text);
+}
+
+function isYesText(text: unknown): boolean {
+  if (typeof text !== "string") return false;
   const token = text.trim();
-  if (APPROVAL_TOKEN.test(token) || YES_LEAD.test(token)) return "yes";
-  if (DECLINE_TOKEN.test(token) || NO_LEAD.test(token)) return "no";
-  return undefined;
+  return APPROVAL_TOKEN.test(token) || YES_LEAD.test(token);
 }
 
 /**
- * Whether an option is a yes, a no, or something else. The value decides when
- * it says either; otherwise the label does. `asks.create` copies a missing
- * value from the label, so "Yes, go ahead" arrives in both places.
+ * The value decides when it is a boolean or a bare decline; otherwise the value
+ * or the label may say yes. `asks.create` copies a missing value from the label,
+ * so "Yes, go ahead" arrives in both places.
  */
-function answerOfOption(option: { label?: string; value?: unknown }): Answer {
-  if (option.value === true) return "yes";
-  if (option.value === false) return "no";
-  return answerOfText(option.value) ?? answerOfText(option.label);
+function saysYes(option: Option): boolean {
+  if (typeof option.value === "boolean") return option.value;
+  if (typeof option.value === "string" && isBareDecline(option.value)) return false;
+  return isYesText(option.value) || isYesText(option.label);
 }
 
 /**
- * True for `authorization.approve`, and for `direction.decide` whose options
- * are nothing but a yes and a no. A decision with a real alternative among its
- * options is a choice, not a permission, and is left alone.
+ * Whether an option only declines. The label decides when there is one: a
+ * `false` value on "No, use the other library" does not remove the alternative.
+ */
+function onlyDeclines(option: Option): boolean {
+  if (option.value === true) return false;
+  const text = option.label ?? option.value;
+  if (typeof text === "string") return isBareDecline(text);
+  return option.value === false;
+}
+
+/**
+ * True for `authorization.approve`, and for `direction.decide` with exactly one
+ * option that says yes and every other one only saying no, not now or cancel.
+ * Two different yes options, or an option that names an alternative, make it a
+ * choice, not a permission, and it is left alone.
  */
 export function isPermissionQuestion(
   params: Pick<PermissionQuestionInput, "kind" | "options">
 ): boolean {
   if (params.kind === "authorization.approve") return true;
   if (params.kind !== "direction.decide") return false;
-  const answers = (params.options ?? []).map(answerOfOption);
-  return answers.includes("yes") && answers.every((answer) => answer !== undefined);
+  const options = params.options ?? [];
+  const others = options.filter((option) => !saysYes(option));
+  return options.length - others.length === 1 && others.every(onlyDeclines);
 }
 
 // ---------------------------------------------------------------------------
@@ -272,7 +306,7 @@ const RESERVED_SUBJECTS: Array<{ label: string; pattern: RegExp }> = [
   {
     label: "GitHub or something people outside can see",
     pattern:
-      /\bgithub\b|\bpublic(ly)? (page|site|repo|repository|address|post|release|registry|profile|web)|\bpublish/i,
+      /\bgithub\b|\bpublic(ly)? (page|site|repo|repository|address|post|release|registry|profile|web)|\bpublish|\bsend(s|ing)? [^.?!]{0,60}?\b(customers?|clients?|outside|partners?|newsletter|mailing list)\b/i,
   },
   {
     label: "live data",
@@ -303,6 +337,25 @@ const LINK_TARGET = /\]\([^)]*\)|\bhttps?:\/\/\S+|\b[a-z]+:\/\/\S+/gi;
 const NEGATED_CLAUSE =
   /\b(nothing|no|never|(?:does|do|did|will|would|is|are|was|were|has|have)(?: not|n't))\b[^.;,:\n?]{0,25}/gi;
 
+/** Opening a pull request, or merging an approved one, is normal work. */
+const OPENS_PULL_REQUEST = /\bopen(s|ing)? (a |an |the |this )?(new )?(pull request|PR\b)/i;
+const MERGES = /\bmerg(e|es|ed|ing)\b/i;
+const PULL_REQUEST = /\b(pull request|PR)\b/i;
+const APPROVED = /\bapproved\b/i;
+const NOT_APPROVED = /(\bnot|n't|\bnever)( yet)?( been)? approved\b/i;
+
+/** Where such a step happens: "on GitHub", "into the public repository". */
+const PULL_REQUEST_PLACE =
+  /\b(on|in|into|to) (the |our )?(public )?(github( repo(sitory)?)?|repo|repository)\b(?! settings)/gi;
+
+function withoutNormalPullRequestWork(text: string): string {
+  const approvedMerge =
+    MERGES.test(text) && PULL_REQUEST.test(text) && APPROVED.test(text) && !NOT_APPROVED.test(text);
+  return approvedMerge || OPENS_PULL_REQUEST.test(text)
+    ? text.replace(PULL_REQUEST_PLACE, " ")
+    : text;
+}
+
 /**
  * Labels of the still-a-question subjects the text mentions.
  *
@@ -316,7 +369,9 @@ const NEGATED_CLAUSE =
  * dropped first: they are not a deletion.
  */
 export function reservedSubjects(text: string): string[] {
-  const cleaned = stripDenials(text.replace(LINK_TARGET, " ")).rest.replace(NEGATED_CLAUSE, " ");
+  const cleaned = stripDenials(
+    withoutNormalPullRequestWork(text.replace(LINK_TARGET, " "))
+  ).rest.replace(NEGATED_CLAUSE, " ");
   return RESERVED_SUBJECTS.filter(({ pattern }) => pattern.test(cleaned)).map(({ label }) => label);
 }
 
@@ -326,9 +381,9 @@ export function reservedSubjects(text: string): string[] {
 
 const STILL_A_QUESTION =
   "Still a question: deleting something for good, damage to live data, spending money or a " +
-  "usage reset, a new account or vendor commitment, a change of scope, weakening a protection, " +
-  "GitHub settings and anything else people outside can see, and a choice of taste or naming " +
-  "that is the principal's. A step that your tools' own permission check refused also needs " +
+  "usage reset, keys and sign-ins, a new account or vendor commitment, a change of scope, " +
+  "weakening a protection, GitHub settings, publishing or sending something to people " +
+  "outside, and a choice of taste or naming that is the principal's. A step that your tools' own permission check refused also needs " +
   "the yes: say that in the field.";
 
 const WHAT_A_DOWNSIDE_IS =

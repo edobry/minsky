@@ -165,25 +165,22 @@ export function createCredentialRequestRegistration(container?: AppContainerInte
 
       const { ask } = await createAskWithFormLint(repo, draft);
 
-      // Read the ask back and fail loudly if phase-1 policy consultation
-      // resolved it instead of routing it to a human.
+      // Read the ask back and fail loudly if the router closed it instead of
+      // routing it to a human.
       //
-      // Until mt#6154 the kind chosen for its operator-inbox binding,
-      // `authorization.approve`, was the one kind that path could short-circuit,
-      // in ~150ms with an unrelated citation and nobody ever seeing it
-      // (mt#3233). The phase is removed; this read-back stays for the case that
-      // a close path is ever added again, which then fails loudly. Resolution
-      // here is presence-based, so such a close produces no false "satisfied";
-      // it produces a request that never resolves while the row reads as settled
-      // at zero operator cost. Waiting on that is a permanent silent stall, so
-      // the caller is told now. Clean fix: mt#3715.
+      // It closes nothing since mt#6154, so this is a guard against a policy
+      // close path being added again. Resolution here is presence-based: a
+      // closed request would produce no false "satisfied", only a request that
+      // never resolves while its row reads as settled. Waiting on that is a
+      // silent stall, so the caller is told at once. (The close path that did
+      // this: mt#3233.)
       const persisted = (await repo.getById(ask.id)) ?? ask;
       if (isPolicyResolved(persisted)) {
         throw new Error(
           `credentials.request: the ask was resolved in-policy (routingTarget=` +
             `${persisted.routingTarget}) and never reached the principal, so no credential is ` +
-            `coming. Do NOT wait on it. Ask id ${ask.id}. This is the mt#3233 exposure; ` +
-            `mt#3715 owns the fix. Meanwhile the principal can enter the credential directly ` +
+            `coming. Do NOT wait on it. Ask id ${ask.id}. A policy close path has been added ` +
+            `to the ask router again. Meanwhile the principal can enter the credential directly ` +
             `in the cockpit credentials form (${provider.displayName}).`
         );
       }

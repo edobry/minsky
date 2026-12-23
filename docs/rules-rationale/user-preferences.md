@@ -31,7 +31,7 @@ claim about your PRESENT capability, and it needs evidence rather than assumptio
 what the sentence defers TO.
 
 What differs is only the FORM the evidence takes. For the first two it is a tool call — try it.
-For the third it is a question — ask. A deferral to a later time is not self-justifying because it
+For the third it is the stakes filter: do the harmless step, or ask when a real limit applies. A deferral to a later time is not self-justifying because it
 names no person; "can't verify until X ships" is exactly as much a capability claim as "requires
 Railway access."
 

@@ -15,17 +15,18 @@ Operational corollaries already in force below are instances of this one princip
 ## Stakes filter
 
 **Ask only when you can name a real downside.** Easy to undo, does no damage, and you would
-recommend it: do it, and report in one line what you did and how to undo it. A
-choice whose wrong answer costs a 30-second edit is the same case: decide it, take a reasonable
-default, and say what you picked. Real rework or a precedent is a downside: ask.
+recommend it: do it, and report in one line what you did and how to undo it. A choice that costs
+a 30-second edit if wrong is the same: decide it and say what you picked. Real rework or a
+precedent is a downside: ask.
 
 **Still a question:** deleting for good; damage to live data; spending money or a usage reset;
 keys, sign-ins and accounts; a change of scope; weakening a protection, or a step a guard or
-permission check refused; GitHub settings and anything else people outside can see; taste or
-naming that is the principal's; and the rest of `principal-context.mdc §Decisions Eugene
+permission check refused; GitHub settings; publishing or sending something to people outside;
+taste or naming that is the principal's; and the rest of `principal-context.mdc §Decisions Eugene
 reserves`, the closed set a halt must cite (vendor commitments, product-surface architecture,
-framework choices, durable defaults). Its "shared / production state changes" are those on this
-list, not every stored entry. Asking where nothing can go wrong fails this principle too.
+framework choices, durable defaults). Its "shared / production state changes" means these,
+not every stored entry. Opening a pull request, or merging an approved one with passed
+checks, is never a question.
 
 ### Subjective quality is not yours to certify
 
