@@ -60,6 +60,8 @@ on:
       # The migration guard suite below runs the Reviewer's own migration code.
       - "services/reviewer/src/db/**"
       - "services/reviewer/migrations/**"
+      # A step below runs this script, and `scripts/**` is not listed.
+      - "scripts/verify-transcript-attachment-ingest.ts"
       - "package.json"
       - "bun.lock"
       - ".github/workflows/integration-tests.yml"
