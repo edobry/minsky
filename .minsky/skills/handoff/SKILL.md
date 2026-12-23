@@ -41,25 +41,41 @@ Optional: a hint about what to focus on (e.g., "for next agent," "summarize the 
 
 ## Process
 
-### 0. Check every request he typed
+### 0. Check every request and every direction he typed
 
-**A chat, or a move of chats, is finished only when the request audit reports 0 gaps.** Silence from
-him means open, not done.
+**A chat, or a move of chats, is finished only when the request audit reports 0 gaps and no
+direction without a record.** Silence from him means open, not done.
+
+**A direction is not a request.** A goal, a strategy, a principle or a proposal he approved outlives
+the work. No answer, merged PR or task about the topic finishes it; it stays, in his words, until he
+ends it. An answer settles a question and nothing else.
 
 1. `bun scripts/request-audit.ts extract` lists what he typed in this chat and what it told him that
-   he never answered. For a move, name every old chat, Claude or Codex: `extract <chat id> ...`.
-2. Judge each message as the command's output explains.
+   he never answered. For a move, name every old chat, Claude or Codex, and every chat one of them
+   took over from, back to the first of the chain: `extract <chat id> ...`.
+2. Judge each message as the command's output explains, and write down where each chat came from.
 3. Close every gap: file or extend a task and tell its owner, or put the question to him in an ask.
    Work this chat leaves behind goes into the package of step 8, which is then its owner.
-4. `bun scripts/request-audit.ts check <folder>`, after step 8. Give its counts in the handoff. While
-   it exits non-zero, write "not finished" with the number of gaps, and list them.
+4. Put every direction on record in his own words: in the Direction section of its area's task, or
+   in a memory when it applies to all work. Quote it in the package of step 8 as well. Never reword
+   it; your reading may stand beside it, marked as yours.
+5. `bun scripts/request-audit.ts check <folder> --brief <task id of the package>`, after step 8
+   (`--last` only when no chat follows this one). Give its counts in the handoff. While it exits
+   non-zero, write "not finished" with the numbers, and list the rows.
+6. Show him the directions from `directions.md` in that folder, one line each with his words, and
+   ask what is missing or wrong. He sees that faster than any check does.
 
 For a move, a separate agent then samples 30 requests and traces each one to its owner. The folder
-holds his private messages: quote none of them in the repository, a PR, a task or a log.
+holds his private messages: quote none of them in the repository, a PR or a log. His directions are
+quoted in a Direction section, a memory, the package and the chat with him, and nowhere else.
 
-### 1. Identify the original motivation
+### 1. Identify what he wants to reach
 
-What triggered this conversation? Quote or paraphrase the user's first substantive ask. Lead the handoff with this — it gives the next agent the "why" before the "what."
+Lead the handoff with every goal, strategy, principle and approved proposal he stated, in this chat
+and in the chats it took over from. Quote each one in his own words, with date and chat; quote an
+approval together with the proposal it answered. Take them from step 0's list. Do not paraphrase,
+and do not stop at his first request: a reworded or missing direction is how one gets lost. Then
+say in one line what triggered this conversation. The next agent gets the "why" before the "what."
 
 ### 2. Survey shipped work
 
@@ -240,7 +256,8 @@ depends on whether this conversation already holds a package** (mt#5133):
   validates (the succeed command runs the same validation):
   - The line `Origin: succession` near the top.
   - The line `Duplicate check: no candidates found.` (or the candidates).
-  - `## Situation` — the original motivation (step 1), what shipped and what process
+  - `## Situation` — first his directions, each quoted in his own words with date and chat
+    (step 1; the request audit refuses a package that only rewords one), then what shipped and what process
     artifacts landed (steps 2-3), and where things stand now.
   - `## Decisions` — contestable judgment made on the principal's behalf, each with its
     rationale: the reasoning that must survive the fold.
