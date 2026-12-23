@@ -174,4 +174,13 @@ describe("what an answer opens", () => {
     expect(describeAgentAnswer(answered.ask, overMcp)).toContain("not from the operator");
     expect(describeAgentAnswer(answered.ask, cockpit)).toBeUndefined();
   });
+
+  test("the notice says the ask is gone, so nobody waits for the operator (mt#6055)", async () => {
+    const { repo, ask } = await waitingAsk();
+    const answered = await respondToAsk(repo, { id: ask.id, message: "yes", ...overMcp });
+    const notice = describeAgentAnswer(answered.ask, overMcp);
+    expect(notice).toContain("the operator can no longer answer it");
+    expect(notice).toContain("file a new ask");
+    expect(notice).not.toContain("The operator answers in the Cockpit");
+  });
 });

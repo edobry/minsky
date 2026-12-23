@@ -61,7 +61,9 @@ export function describeAgentAnswer(ask: Ask, source: AnswerSource): string | un
   if (ask.routingTarget && ask.routingTarget !== OPERATOR) return undefined;
   return (
     `Recorded as an answer from ${source.responder}, not from the operator. ` +
-    "It opens no guard and ends no blocking wait. The operator answers in the Cockpit."
+    "This ask is now closed and the operator can no longer answer it. It opens no guard, and a " +
+    "blocking wait on it ends without a decision. If the operator's decision is needed, " +
+    "file a new ask and leave it for the Cockpit."
   );
 }
 

@@ -94,8 +94,9 @@ the next mechanism that drops the field.
 Minsky decides this from how the answer came in. Over MCP it is always the calling agent's id, also
 when the agent passes on what the operator said and whatever `responder` says; the result then carries
 a `notice`. In a terminal it is `operator`, or the agent if the shell belongs to Claude Code or Codex.
-An agent's answer opens no guard and ends no blocking wait: for that, the operator answers in the
-Cockpit. To withdraw an ask, use `asks_cancel` and not an answer.
+An agent's answer still closes the ask: the operator can no longer answer it, it opens no guard, and
+a blocking wait on it ends without a decision. If the operator's decision is needed, file a new ask
+and leave it for the Cockpit. To withdraw an ask, use `asks_cancel` and not an answer.
 
 What the name `operator` proves and what it does not:
 [Ask-permission bridge](architecture/hooks/ask-permission-bridge.md#what-operator-on-an-answer-proves).
