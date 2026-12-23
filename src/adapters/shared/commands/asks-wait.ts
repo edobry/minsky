@@ -18,7 +18,9 @@ import {
   askWaitForResponse,
   type AskWaitForResponseResult,
 } from "@minsky/domain/ask/wait-for-response";
-import { BLOCKING_WAIT_KEY } from "@minsky/domain/ask/edit";
+import { BLOCKING_WAIT_KEY, EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
+import { isTerminal } from "@minsky/domain/ask/state-machine";
+import type { Ask } from "@minsky/domain/ask/types";
 import { getLoggableErrorSummary, ValidationError } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import type { CommandExecutionContext, InferParams } from "../command-registry";
@@ -167,6 +169,34 @@ async function mayActOn(
     default:
       return NO_ANSWER;
   }
+}
+
+/** The fields a blocking-wait receipt is made over, by their `asks.edit` names. */
+const RECEIPT_FIELDS = new Set(["title", "question", "options", "contextRefs"]);
+
+function editedSinceFiled(ask: Ask): boolean {
+  const history = ask.metadata[EDIT_HISTORY_METADATA_KEY];
+  if (!Array.isArray(history)) return false;
+  return history.some((note: { fields?: string[] }) =>
+    note.fields?.some((field) => RECEIPT_FIELDS.has(field))
+  );
+}
+
+/**
+ * The same rule for an Ask that is only read (`asks.get`, mt#6189). Nothing where the
+ * answer is not the operator's to give, where none is shown, or for an operator's answer on
+ * an Ask that holds no receipt.
+ */
+export function mayActOnRead(ask: Ask): string | undefined {
+  if (ask.routingTarget && ask.routingTarget !== "operator") return undefined;
+  const receipt = typeof ask.metadata[BLOCKING_WAIT_KEY] === "string";
+  if (ask.response) {
+    if (ask.response.responder !== "operator") return NOT_THE_OPERATOR;
+    if (!receipt) return undefined;
+    // An edit of what the receipt was made over leaves nothing to claim.
+    return editedSinceFiled(ask) ? EDITED : NOT_CLAIMED;
+  }
+  return receipt && isTerminal(ask.state) ? NO_ANSWER : undefined;
 }
 
 /** A failed read must not cost the caller the result it already has. */

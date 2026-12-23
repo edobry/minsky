@@ -203,6 +203,15 @@ describe("a full replacement that leaves a criterion out (tasks.edit)", () => {
     expect(s.state.spec).toBe(BAKERY);
   });
 
+  test("mt#6189: `spec: true` beside `specContent` saves like `specContent` alone", async () => {
+    const s = buildSetup();
+    const added = `${BAKERY}\nOne more note.\n`;
+    const reply = await s.edit({ spec: true, specContent: added });
+
+    expect(reply.success).toBe(true);
+    expect(s.state.spec).toBe(added);
+  });
+
   test("is refused, names the line, and saves nothing", async () => {
     const s = buildSetup();
     const reply = await s.edit({ specContent: REWRITTEN });

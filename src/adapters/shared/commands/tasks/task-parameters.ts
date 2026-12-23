@@ -159,6 +159,8 @@ export const taskEditParams = {
     schema: z.boolean().default(false),
     description: "Edit task specification content (opens editor or reads from stdin)",
     required: false,
+    // mt#6189: an agent cannot use an editor, so the tool list does not offer this.
+    mcpHidden: true,
   },
   specFile: {
     schema: z.string(),

@@ -36,6 +36,8 @@ import { applyListCap } from "@minsky/domain/utils/list-pagination";
 import { summarizeReadScope, type ReadScopeSummary } from "@minsky/domain/project/read-scope";
 import { isTerminal } from "@minsky/domain/tasks/workflows";
 import { loadEntityLinkBases, withEntityLink } from "../../entity-links";
+import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
+import { peerActivityFor, peerSourcesFrom, type ResolvePeerSources } from "./peer-activity";
 import { directionsField, renderDirectionsField, type DirectionFieldDeps } from "./direction-field";
 
 /** Shape of the blockingAsk field returned in tasks_list (JSON) and tasks_get. */
@@ -411,7 +413,8 @@ export class TasksGetCommand extends BaseTaskCommand<typeof tasksGetParams> {
     private readonly getTaskGraphService?: () => TaskGraphService,
     private readonly getTaskService?: () => TaskServiceInterface,
     private readonly getSessionProvider?: () => SessionProviderInterface | undefined,
-    private readonly getAskRepository?: () => Promise<AskRepository | null>
+    private readonly getAskRepository?: () => Promise<AskRepository | null>,
+    private readonly peerSources: ResolvePeerSources = peerSourcesFrom(getPersistenceProvider)
   ) {
     super();
   }
@@ -584,6 +587,20 @@ export class TasksGetCommand extends BaseTaskCommand<typeof tasksGetParams> {
           }
         }
       }
+
+      // mt#6189: claims and sessions of other actors on this task.
+      const peerActivity = await peerActivityFor({
+        taskId: task?.id ?? validatedTaskId,
+        callerActorId: resolveCallerActorId(params.callerActorId),
+        resolveSources: this.peerSources,
+        sessionRecords: async (taskId) => {
+          const provider = this.getSessionProvider?.();
+          if (!provider) throw new Error("the session records are not available");
+          return provider.listSessions({ taskId });
+        },
+        taskStatus: task?.status,
+      });
+      if (peerActivity) extras.peerActivity = peerActivity;
 
       // mt#6168: the lines of the direction list this task serves, once per conversation.
       const directions = await directionsField(validatedTaskId, this.directionDeps, {
