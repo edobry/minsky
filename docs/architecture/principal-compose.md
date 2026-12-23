@@ -40,13 +40,15 @@ All six parts are required; an empty part is written as "None".
 On success the result carries `composed: true`, `message`, `seconds`, `inputTokens`,
 `outputTokens` and `model` (the model the CLI says it ran).
 
-On any failure the result carries `composed: false`, a `reason`, a `detail` and the error text
-`Not composed (<reason>: <detail>). Post your own message.` The reasons:
+On any failure the result carries `composed: false`, a `reason`, a `detail`, `seconds` and the
+error text `Not composed (<reason>: <detail>). Post your own message.` It also carries
+`inputTokens`, `outputTokens` and `model` when the CLI reported them before the run failed (a run
+can use tokens and still return nothing), and null for each otherwise. The reasons:
 
 | Reason            | Meaning                                                                                                   |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |
 | `timeout`         | No answer within 45 seconds. The run is killed.                                                           |
-| `cancelled`       | The caller gave up on the call. The run is killed.                                                        |
+| `cancelled`       | The caller gave up on the call. The run is killed, or not started.                                        |
 | `could-not-start` | The `claude` CLI is not installed, or no working directory.                                               |
 | `cli-failed`      | The CLI reported an error or exited with a non-zero code, for example a usage limit or a missing sign-in. |
 | `bad-output`      | The CLI's output was not the expected JSON.                                                               |
@@ -76,14 +78,20 @@ temporary one, removed afterwards.
 
 ### Billing
 
-The run uses the Claude subscription the machine is signed in to. The child's environment is an
+The run uses whatever account the `claude` CLI on the machine is signed in to. It is meant for a
+machine signed in to a Claude subscription.
+
+No metered key is passed to the run through its environment. The child's environment is an
 allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `TMPDIR`,
 `XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN`. `ANTHROPIC_API_KEY` and
-every other provider variable are left out, and without settings no key helper is read, so the
-CLI cannot bill a metered key. The server's own model calls are not used, because they run on a
-metered key.
+every other provider variable are left out, and no settings file is read. The server's own model
+calls are not used, because they run on a metered key.
 
-The run counts against the subscription's limits like any other use of it.
+Not checked: which account the CLI's stored sign-in bills. The run inherits `HOME` and the CLI's
+configuration directory, which is where that sign-in lives. If the machine were signed in with
+an account billed by use, the run would be billed there.
+
+On a subscription the run counts against its limits like any other use of it.
 
 ### It cannot start itself again, and it leaves no chat
 
@@ -95,7 +103,15 @@ The run counts against the subscription's limits like any other use of it.
 
 ## The log
 
-One line per call, at info level, with the message `principal.compose`:
+The writer emits one line per call, at info level, with the message `principal.compose`. Whether
+it is written anywhere depends on the process:
+
+- A long-running server writes it to its diagnostic output.
+- A one-shot CLI call (`minsky principal compose`) discards it, as it does every diagnostic line.
+  The result of the call carries the same figures.
+
+So this line is not a dependable record of failures. A record that later work can count on has
+to be stored some other way; that is not built.
 
 | Field          | Content                                      |
 | -------------- | -------------------------------------------- |
@@ -107,12 +123,18 @@ One line per call, at info level, with the message `principal.compose`:
 | `outputTokens` | Output tokens, or null.                      |
 | `model`        | The model the CLI says it ran, or null.      |
 
-No part of the sheet, of the last messages or of the composed message is logged.
+This line carries no part of the sheet, of the last messages or of the composed message.
+
+That holds for this line only. When the server's log level is debug, the MCP layer logs every
+tool call's arguments, and it masks them by key name. None of this tool's parameter names are
+masked, so at debug level the whole sheet and the last messages are written to the server's log.
+At the default level (info) they are not.
 
 ## Limits
 
 - It works only where the server runs on a machine with the `claude` CLI installed and signed
-  in. Elsewhere every call answers `could-not-start` or `cli-failed`.
+  in. Elsewhere every call answers `could-not-start` or `cli-failed`. The hosted server is such a
+  place: its image has no `claude` CLI, and it still lists the tool.
 - The writer can only use what is on the sheet. What the agent leaves off the sheet is lost.
 - The agent may change the returned text before posting it. Nothing checks that yet.
 - If the server is down, there is no step.

@@ -43,6 +43,10 @@ import type {
   ComposeRunRequest,
   ComposeRunResult,
 } from "@minsky/domain/principal/compose-message";
+import {
+  COMPOSE_LAST_MESSAGES_LIMIT,
+  COMPOSE_SHEET_PARTS,
+} from "@minsky/domain/principal/compose-instructions";
 
 const NOTIFY_ID = "principal.notify";
 const TOKEN_ENV_KEY = "TELEGRAM_BOT_TOKEN";
@@ -101,12 +105,31 @@ const FORCE_NOT_CONFIGURED: PrincipalChannelDeps = {
   },
 };
 
+/**
+ * Writer dependencies for the `principal.notify` tests, which must never compose. Like `fetchFn`
+ * above it is a tripwire: a test that reaches the writer through these fails instead of starting
+ * the `claude` CLI on the machine's subscription.
+ */
+function composeTripwire(what: string): never {
+  throw new Error(
+    `principal.test.ts: ${what} reached from a principal.notify test. These tests do not compose.`
+  );
+}
+const NEVER_COMPOSE: ComposeDeps = {
+  run: async () => composeTripwire("the writer's run"),
+  env: {},
+  makeWorkDir: async () => composeTripwire("the writer's working directory"),
+  removeWorkDir: async () => composeTripwire("the writer's cleanup"),
+  now: () => composeTripwire("the writer's clock"),
+  logEvent: () => composeTripwire("the writer's log"),
+};
+
 describe("principal.notify (mt#3228 base + mt#3507 taskId)", () => {
   let registry: SharedCommandRegistry;
 
   beforeEach(() => {
     registry = createSharedCommandRegistry();
-    registerPrincipalCommands(FORCE_NOT_CONFIGURED, registry);
+    registerPrincipalCommands(FORCE_NOT_CONFIGURED, NEVER_COMPOSE, registry);
     clearPrincipalChannelCache();
   });
 
@@ -188,6 +211,7 @@ describe("principal.notify (mt#3228 base + mt#3507 taskId)", () => {
           now: Date.now,
           fetchFn: (url, init) => globalThis.fetch(url, init),
         },
+        NEVER_COMPOSE,
         registry
       );
       clearPrincipalChannelCache();
@@ -289,7 +313,7 @@ describe("principal.compose (mt#6125)", () => {
       },
     };
     const registry = createSharedCommandRegistry();
-    registerPrincipalCommands(FORCE_NOT_CONFIGURED, registry, deps);
+    registerPrincipalCommands(FORCE_NOT_CONFIGURED, deps, registry);
     const cmd = registry.getCommand(COMPOSE_ID);
     if (!cmd) throw new Error(`${COMPOSE_ID} not registered`);
     return { cmd, requests, logged };
@@ -325,6 +349,42 @@ describe("principal.compose (mt#6125)", () => {
     }
   });
 
+  test("each part is described by its own heading, and the limits by their constants", () => {
+    const { cmd } = composeRegistry(answered);
+    COMPOSE_SHEET_PARTS.forEach(({ key, heading }, index) => {
+      expect(cmd.parameters[key]?.description).toContain(`Sheet part ${index + 1}: ${heading}`);
+    });
+    expect(cmd.parameters["lastMessages"]?.description).toContain(
+      `last ${COMPOSE_LAST_MESSAGES_LIMIT} characters`
+    );
+    expect(cmd.description).toContain("up to 45 seconds");
+  });
+
+  test("each part reaches the writer under its own heading", async () => {
+    const { cmd, requests } = composeRegistry(answered);
+    const params = {
+      ...SHEET_PARAMS,
+      asked: "text-of-asked",
+      trueNow: "text-of-trueNow",
+      decisions: "text-of-decisions",
+      needed: "text-of-needed",
+      problems: "text-of-problems",
+      words: "text-of-words",
+    };
+    await cmd.execute(params, NO_CONTAINER);
+    COMPOSE_SHEET_PARTS.forEach(({ key, heading }, index) => {
+      expect(requests[0]?.stdin).toContain(`${index + 1}. ${heading}\ntext-of-${key}`);
+    });
+  });
+
+  test("the notify tests' writer dependencies fail when used", async () => {
+    const registry = createSharedCommandRegistry();
+    registerPrincipalCommands(FORCE_NOT_CONFIGURED, NEVER_COMPOSE, registry);
+    const cmd = registry.getCommand(COMPOSE_ID);
+    if (!cmd) throw new Error(`${COMPOSE_ID} not registered`);
+    await expect(cmd.execute(SHEET_PARAMS, NO_CONTAINER)).rejects.toThrow(/do not compose/);
+  });
+
   test("returns the finished message with seconds and tokens", async () => {
     const { cmd, requests, logged } = composeRegistry(answered);
     const result = (await cmd.execute(
@@ -353,7 +413,14 @@ describe("principal.compose (mt#6125)", () => {
       stopped: "timeout",
     }));
     const result = (await cmd.execute(SHEET_PARAMS, NO_CONTAINER)) as Record<string, unknown>;
-    expect(result).toMatchObject({ success: false, composed: false, reason: "timeout" });
+    expect(result).toMatchObject({
+      success: false,
+      composed: false,
+      reason: "timeout",
+      inputTokens: null,
+      outputTokens: null,
+      model: null,
+    });
     expect(result["message"]).toBeUndefined();
     expect(String(result["error"])).toMatch(
       /^Not composed \(timeout: .+\)\. Post your own message\.$/

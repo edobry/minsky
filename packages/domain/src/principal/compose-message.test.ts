@@ -17,7 +17,9 @@ import {
   buildComposeChildEnv,
   COMPOSE_TIMEOUT_MS,
   composeMessage,
+  createComposeRunner,
   parseComposeOutput,
+  type ComposeChild,
   type ComposeDeps,
   type ComposeLogFields,
   type ComposeRunRequest,
@@ -272,6 +274,31 @@ describe("composeMessage", () => {
     });
   });
 
+  test("tokens and model of a failed run are kept and logged when the CLI reported them", async () => {
+    const reported = {
+      usage: { input_tokens: 900, cache_read_input_tokens: 50, output_tokens: 4 },
+      modelUsage: { [MODEL_RUN]: {} },
+    };
+    const used = { inputTokens: 950, outputTokens: 4, model: MODEL_RUN };
+    const outputs: [string, number, string][] = [
+      [cliJson({ ...reported, is_error: true, result: "Overloaded" }), 1, "cli-failed"],
+      [cliJson({ ...reported, result: " " }), 0, "empty-message"],
+      [cliJson({ ...reported, result: COMPOSED }), 2, "cli-failed"],
+    ];
+    for (const [stdout, exitCode, reason] of outputs) {
+      const h = harness(async () => finished(stdout, exitCode));
+      expect(await compose(h)).toMatchObject({ composed: false, reason, ...used });
+      expect(h.logged[0]).toMatchObject({ result: reason, ...used });
+    }
+  });
+
+  test("a failed run that reported nothing has no tokens and no model", async () => {
+    const h = harness(async () => finished("", 1, "Not signed in"));
+    const nothing = { inputTokens: null, outputTokens: null, model: null };
+    expect(await compose(h)).toMatchObject({ composed: false, ...nothing });
+    expect(h.logged[0]).toMatchObject(nothing);
+  });
+
   test("a non-zero exit without JSON reports what the CLI wrote to stderr", async () => {
     const h = harness(async () => finished("", 1, "Not signed in\n"));
     const result = await compose(h);
@@ -325,5 +352,121 @@ describe("parseComposeOutput", () => {
     });
     expect(parseComposeOutput("[]")).toBeNull();
     expect(parseComposeOutput("3")).toBeNull();
+  });
+});
+
+/**
+ * The run itself, with a made-up process in place of the CLI. The limits are a few milliseconds
+ * of real time; nothing is started.
+ */
+describe("createComposeRunner", () => {
+  const REQUEST: ComposeRunRequest = {
+    argv: ["-p"],
+    stdin: "input",
+    env: {},
+    cwd: WORK_DIR,
+    timeoutMs: 1000,
+  };
+
+  function textStream(text: string): ReadableStream<Uint8Array> {
+    return new Response(text).body ?? new ReadableStream<Uint8Array>();
+  }
+
+  /** A process that never exits and never closes its output, as a hung CLI would. */
+  function hangingChild() {
+    const kills: string[] = [];
+    const child: ComposeChild = {
+      exited: new Promise<number>(() => undefined),
+      stdout: new ReadableStream<Uint8Array>(),
+      stderr: new ReadableStream<Uint8Array>(),
+      kill: (signal) => {
+        kills.push(signal);
+      },
+    };
+    return { child, kills };
+  }
+
+  test("returns exit code and output of a process that ends by itself", async () => {
+    const kills: string[] = [];
+    const run = createComposeRunner(() => ({
+      exited: Promise.resolve(3),
+      stdout: textStream("out"),
+      stderr: textStream("err"),
+      kill: (signal) => {
+        kills.push(signal);
+      },
+    }));
+    expect(await run(REQUEST)).toEqual({
+      exitCode: 3,
+      stdout: "out",
+      stderr: "err",
+      stopped: null,
+    });
+    expect(kills).toEqual([]);
+  });
+
+  test("passes the request to the spawn", async () => {
+    const seen: ComposeRunRequest[] = [];
+    const run = createComposeRunner((request) => {
+      seen.push(request);
+      return {
+        exited: Promise.resolve(0),
+        stdout: textStream(""),
+        stderr: textStream(""),
+        kill() {},
+      };
+    });
+    await run(REQUEST);
+    expect(seen).toEqual([REQUEST]);
+  });
+
+  test("kills a process that never ends at the limit and answers then", async () => {
+    const { child, kills } = hangingChild();
+    const run = createComposeRunner(() => child);
+    const result = await run({ ...REQUEST, timeoutMs: 5 });
+    expect(result).toEqual({ exitCode: null, stdout: "", stderr: "", stopped: "timeout" });
+    expect(kills).toEqual(["SIGKILL"]);
+  });
+
+  test("kills the process when the caller gives up midway, and stops listening", async () => {
+    const { child, kills } = hangingChild();
+    const controller = new AbortController();
+    const run = createComposeRunner(() => {
+      // Give up once the process is running.
+      queueMicrotask(() => controller.abort());
+      return child;
+    });
+    const result = await run({ ...REQUEST, signal: controller.signal });
+    expect(result).toEqual({ exitCode: null, stdout: "", stderr: "", stopped: "cancelled" });
+    expect(kills).toEqual(["SIGKILL"]);
+  });
+
+  test("a later abort does not kill a process that already ended", async () => {
+    const kills: string[] = [];
+    const controller = new AbortController();
+    const run = createComposeRunner(() => ({
+      exited: Promise.resolve(0),
+      stdout: textStream("done"),
+      stderr: textStream(""),
+      kill: (signal) => {
+        kills.push(signal);
+      },
+    }));
+    await run({ ...REQUEST, signal: controller.signal });
+    controller.abort();
+    expect(kills).toEqual([]);
+  });
+
+  test("starts nothing when the caller gave up before the start", async () => {
+    let spawned = 0;
+    const run = createComposeRunner(() => {
+      spawned += 1;
+      return hangingChild().child;
+    });
+    const controller = new AbortController();
+    controller.abort();
+    const result = await run({ ...REQUEST, signal: controller.signal });
+    expect(result).toEqual({ exitCode: null, stdout: "", stderr: "", stopped: "cancelled" });
+    expect(spawned).toBe(0);
   });
 });

@@ -6,8 +6,9 @@
  * last messages, and nothing else: no tools, no MCP servers, no settings, an empty directory.
  *
  * Billing: the child's environment is an allowlist without `ANTHROPIC_API_KEY` or any other
- * provider variable, so the CLI cannot bill a metered key. There is no second path. When the run
- * fails, the answer is "not composed" and the agent posts its own message.
+ * provider variable, so no metered key reaches the CLI through the environment. Which account the
+ * CLI's own stored sign-in bills is not checked here. There is no second path. When the run fails,
+ * the answer is "not composed" and the agent posts its own message.
  *
  * The run cannot start this feature again and leaves no chat behind: without settings no hook
  * runs, without MCP servers it cannot call `principal.compose`, and with
@@ -93,6 +94,7 @@ export interface ComposeLogFields {
   chat: string | null;
   result: "composed" | ComposeFailureReason;
   seconds: number;
+  /** Null when the CLI reported no usage, for example when it never answered. */
   inputTokens: number | null;
   outputTokens: number | null;
   model: string | null;
@@ -124,46 +126,77 @@ export type ComposeResult =
       outputTokens: number;
       model: string | null;
     }
-  | { composed: false; reason: ComposeFailureReason; detail: string; seconds: number };
+  | {
+      composed: false;
+      reason: ComposeFailureReason;
+      detail: string;
+      seconds: number;
+      /** What the CLI reported before the run failed; null when it reported nothing. */
+      inputTokens: number | null;
+      outputTokens: number | null;
+      model: string | null;
+    };
 
-/** The real run: the CLI, ended at the deadline or when the caller gives up. */
-export const runComposeCli: ComposeRunner = async (request) => {
-  request.signal?.throwIfAborted();
-  const child = Bun.spawn([CLAUDE_BIN, ...request.argv], {
+/** The part of a started process the run needs. */
+export interface ComposeChild {
+  exited: Promise<number>;
+  stdout: ReadableStream<Uint8Array>;
+  stderr: ReadableStream<Uint8Array>;
+  kill(signal: "SIGKILL"): void;
+}
+
+export type ComposeSpawn = (request: ComposeRunRequest) => ComposeChild;
+
+const NOT_RUN = { exitCode: null, stdout: "", stderr: "" } as const;
+
+/**
+ * A run that ends at the deadline or when the caller gives up, whichever process `spawn` starts.
+ * A call that was given up before it began starts nothing.
+ */
+export function createComposeRunner(spawn: ComposeSpawn): ComposeRunner {
+  return async (request) => {
+    if (request.signal?.aborted) return { ...NOT_RUN, stopped: "cancelled" };
+    const child = spawn(request);
+    const { promise: stopped, resolve: stop } = Promise.withResolvers<"timeout" | "cancelled">();
+    const end = (why: "timeout" | "cancelled") => {
+      child.kill("SIGKILL");
+      // Answer now, not when the output closes: something the CLI started can hold it open.
+      stop(why);
+    };
+    const cancel = () => end("cancelled");
+    const deadline = setTimeout(() => end("timeout"), request.timeoutMs);
+    request.signal?.addEventListener("abort", cancel, { once: true });
+    const finished = Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    try {
+      const outcome = await Promise.race([finished, stopped]);
+      if (typeof outcome === "string") {
+        // intentional-swallow: the run was ended on purpose and its output is not used.
+        finished.catch(() => undefined);
+        return { ...NOT_RUN, stopped: outcome };
+      }
+      const [exitCode, stdout, stderr] = outcome;
+      return { exitCode, stdout, stderr, stopped: null };
+    } finally {
+      clearTimeout(deadline);
+      request.signal?.removeEventListener("abort", cancel);
+    }
+  };
+}
+
+/** The real run: the `claude` CLI. */
+export const runComposeCli: ComposeRunner = createComposeRunner((request) =>
+  Bun.spawn([CLAUDE_BIN, ...request.argv], {
     cwd: request.cwd,
     env: request.env,
     stdin: new Blob([request.stdin]),
     stdout: "pipe",
     stderr: "pipe",
-  });
-  const { promise: stopped, resolve: stop } = Promise.withResolvers<"timeout" | "cancelled">();
-  const end = (why: "timeout" | "cancelled") => {
-    child.kill("SIGKILL");
-    // Answer now, not when the output closes: something the CLI started can hold it open.
-    stop(why);
-  };
-  const cancel = () => end("cancelled");
-  const deadline = setTimeout(() => end("timeout"), request.timeoutMs);
-  request.signal?.addEventListener("abort", cancel, { once: true });
-  const finished = Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  try {
-    const outcome = await Promise.race([finished, stopped]);
-    if (typeof outcome === "string") {
-      // intentional-swallow: the run was ended on purpose and its output is not used.
-      finished.catch(() => undefined);
-      return { exitCode: null, stdout: "", stderr: "", stopped: outcome };
-    }
-    const [exitCode, stdout, stderr] = outcome;
-    return { exitCode, stdout, stderr, stopped: null };
-  } finally {
-    clearTimeout(deadline);
-    request.signal?.removeEventListener("abort", cancel);
-  }
-};
+  })
+);
 
 export function createRealComposeDeps(): ComposeDeps {
   return {
@@ -229,10 +262,25 @@ function short(text: string): string {
 
 type Outcome =
   | { ok: true; message: string; inputTokens: number; outputTokens: number; model: string | null }
-  | { ok: false; reason: ComposeFailureReason; detail: string };
+  | {
+      ok: false;
+      reason: ComposeFailureReason;
+      detail: string;
+      inputTokens: number | null;
+      outputTokens: number | null;
+      model: string | null;
+    };
 
-function fail(reason: ComposeFailureReason, detail: string): Outcome {
-  return { ok: false, reason, detail };
+/** `answer` is what the CLI reported, when it reported anything: a failed run can have used tokens. */
+function fail(reason: ComposeFailureReason, detail: string, answer?: CliAnswer | null): Outcome {
+  return {
+    ok: false,
+    reason,
+    detail,
+    inputTokens: answer ? answer.inputTokens : null,
+    outputTokens: answer ? answer.outputTokens : null,
+    model: answer ? answer.model : null,
+  };
 }
 
 function readRun(run: ComposeRunResult): Outcome {
@@ -241,13 +289,16 @@ function readRun(run: ComposeRunResult): Outcome {
   }
   if (run.stopped === "cancelled") return fail("cancelled", "the call was cancelled");
   const answer = parseComposeOutput(run.stdout);
-  if (answer?.isError) return fail("cli-failed", short(answer.text) || "the CLI reported an error");
+  if (answer?.isError) {
+    return fail("cli-failed", short(answer.text) || "the CLI reported an error", answer);
+  }
   if (run.exitCode !== 0) {
-    return fail("cli-failed", short(run.stderr) || `the CLI exited with code ${run.exitCode}`);
+    const detail = short(run.stderr) || `the CLI exited with code ${run.exitCode}`;
+    return fail("cli-failed", detail, answer);
   }
   if (!answer) return fail("bad-output", "the CLI's output was not the expected JSON");
   const message = answer.text.trim();
-  if (message === "") return fail("empty-message", "the writer returned no text");
+  if (message === "") return fail("empty-message", "the writer returned no text", answer);
   return {
     ok: true,
     message,
@@ -307,12 +358,20 @@ export async function composeMessage(
     chat: request.conversationId ?? null,
     result: outcome.ok ? "composed" : outcome.reason,
     seconds,
-    inputTokens: outcome.ok ? outcome.inputTokens : null,
-    outputTokens: outcome.ok ? outcome.outputTokens : null,
-    model: outcome.ok ? outcome.model : null,
+    inputTokens: outcome.inputTokens,
+    outputTokens: outcome.outputTokens,
+    model: outcome.model,
   });
   if (!outcome.ok) {
-    return { composed: false, reason: outcome.reason, detail: outcome.detail, seconds };
+    return {
+      composed: false,
+      reason: outcome.reason,
+      detail: outcome.detail,
+      seconds,
+      inputTokens: outcome.inputTokens,
+      outputTokens: outcome.outputTokens,
+      model: outcome.model,
+    };
   }
   return {
     composed: true,
