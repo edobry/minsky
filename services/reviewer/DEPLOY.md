@@ -76,7 +76,11 @@ the migration CLI separately with the release's migration role. The service
 will check the dedicated ledger and expected tables before listening. The
 CLI still applies migrations. Leave `MINSKY_AUTO_MIGRATE` unset because a
 shared migration opt-in conflicts with verification. With the Reviewer
-variable unset, startup applies migrations.
+variable unset, startup applies migrations. On a live database it refuses to start
+the new version while a pending migration lacks the operator's yes. In the local cluster
+the old version has ended by then, see `deploy/minikube/DEPLOY.md`. The rule and how to get
+the yes:
+[local migration workflow](../../docs/local-migration-workflow.md).
 
 For rollback, keep verification enabled on compatible builds. They accept
 entries of newer builds after their own, so the newer migrations must have
@@ -466,11 +470,18 @@ MINSKY_SESSIONDB_POSTGRES_URL='<your-supabase-pooler-url>' \
 ```
 
 Invokes the canonical `applyMigrations()` (same codepath the reviewer
-service uses at boot in default mode). Drizzle's migrator inserts into
-`drizzle.__drizzle_migrations_reviewer` as it applies each migration, so
-subsequent runs (and subsequent boots) are idempotent.
+service uses at boot in default mode). The run records each
+migration in `drizzle.__drizzle_migrations_reviewer` in the same transaction that
+applies it, so subsequent runs (and subsequent boots) are idempotent.
 
-The post-migration self-check runs after `migrate()` returns. If any
+This is not a way around the migration rule. The command refuses, and changes
+nothing, when a pending migration lacks the operator's yes on a live database, when a
+file is dated before the newest ledger entry or was edited after it was applied, and
+when the ledger is empty although the Reviewer's tables exist (a lost ledger). The
+message names the files and the next step. See the
+[local migration workflow](../../docs/local-migration-workflow.md).
+
+The post-migration self-check runs after the migration run returns. If any
 expected table is still missing the script exits non-zero with the
 diagnostic message.
 

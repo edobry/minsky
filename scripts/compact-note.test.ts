@@ -1,9 +1,15 @@
 /** The compaction note from start to finish, on a made-up chat in a home folder in memory. */
 import { describe, expect, test } from "bun:test";
 
+import { messageTime } from "@minsky/domain/compact-note/compact-note";
+
 import { runCompactNote, sinceTime, type CompactNoteIo } from "./compact-note";
 
+/** The moment every run in this file takes for "now". The note prints it in the machine's zone. */
+const NOW = new Date(Date.UTC(2026, 11, 1, 12));
+
 const HOME = "/home/someone";
+const CHECKOUT = `${HOME}/projects/garden`;
 const CHAT = "chat-1";
 const TRANSCRIPT = `${HOME}/.claude/projects/-garden/${CHAT}.jsonl`;
 const NOTE = `/state/compact-notes/${CHAT}.md`;
@@ -39,6 +45,8 @@ function fake(files: Record<string, string> = {}) {
     env: { CLAUDE_CODE_SESSION_ID: CHAT },
     home: HOME,
     stateDir: "/state",
+    checkout: CHECKOUT,
+    now: () => NOW,
   };
   /** Run it, and give back the exit code and what this run printed. */
   const run = (...args: string[]) => {
@@ -113,6 +121,93 @@ describe("saving", () => {
 
     expect(run("--chat", "other").code).toBe(2);
     expect(disk.size).toBe(1);
+  });
+
+  test.each(["", "no transcript\n"])(
+    "a chat's file that cannot be read is an error: %p",
+    (text) => {
+      const { disk, run } = fake({ [TRANSCRIPT]: text });
+
+      expect(run().code).toBe(2);
+      expect(disk.has(NOTE)).toBe(false);
+    }
+  );
+
+  test("a broken copy of the chat's file is named and skipped when another one is good", () => {
+    const broken = `${HOME}/.claude/projects/-another/${CHAT}.jsonl`;
+    const { disk, run } = fake({ [broken]: "" });
+
+    const { code, output } = run();
+
+    expect(code).toBe(0);
+    expect(output).toContain(`Skipped: ${broken}`);
+    expect(disk.get(NOTE)).toContain(PAINT);
+  });
+
+  test("says how many messages only the note still holds, and check accepts their words", () => {
+    const { disk, run } = fake();
+    run();
+    const filled = (disk.get(NOTE) ?? "").replace(/^(## (?!Typed).*)$/gm, (heading) =>
+      heading.startsWith("## Goal") ? `${heading}\n\n"${PAINT}"` : `${heading}\n\nNone.`
+    );
+    disk.set(NOTE, filled);
+    disk.set(TRANSCRIPT, typed(5, DOOR));
+
+    const { output } = run();
+
+    expect(output).toContain("2 messages typed by the person, 1 of them new in the note.");
+    expect(output).toContain("1 of them only in the note");
+    expect(run("check").code).toBe(0);
+    expect(disk.get(NOTE)).toContain(`| ${PAINT}`);
+  });
+});
+
+describe("a chat in which the person typed nothing", () => {
+  const sent = JSON.stringify({
+    type: "user",
+    isMeta: true,
+    origin: { kind: "peer", from: "local_1", name: "Garden" },
+    message: { role: "user", content: "Look after the shed." },
+  });
+  const notice = JSON.stringify({
+    type: "user",
+    origin: { kind: "task-notification" },
+    message: { role: "user", content: "Worker a1 is done." },
+  });
+  const files = { [TRANSCRIPT]: `${sent}\n${notice}\n` };
+
+  test("gets a note, and hears that nothing was found, where, and who opened the chat", () => {
+    const { disk, run } = fake(files);
+
+    const { code, output } = run();
+
+    expect(code).toBe(0);
+    expect(output).toContain(`The person typed nothing in ${TRANSCRIPT}.`);
+    expect(output).toContain("Garden (local_1)");
+    expect(disk.get(NOTE)).toContain(`None found, last looked ${messageTime(NOW.toISOString())}.`);
+    expect(disk.get(NOTE)).toContain("## Limits");
+  });
+
+  test("check asks where the goal comes from, and passes once the note says so", () => {
+    const { disk, run } = fake(files);
+    run();
+    const fill = (goal: string) =>
+      (disk.get(NOTE) ?? "").replace(/^(## (?!Typed).*)$/gm, (heading) =>
+        heading.startsWith("## Goal") ? `${heading}\n\n${goal}` : `${heading}\n\nNone.`
+      );
+    const [bare, sourced] = [fill("Look after the shed."), fill(`via Garden: "${PAINT}"`)];
+
+    disk.set(NOTE, bare);
+    expect(run("check")).toMatchObject({
+      code: 1,
+      output: expect.stringContaining('via <chat>: "words"'),
+    });
+
+    disk.set(NOTE, sourced);
+    expect(run("check")).toMatchObject({
+      code: 0,
+      output: expect.stringContaining(`run: bun ${CHECKOUT}/scripts/compact-note.ts `),
+    });
   });
 });
 
