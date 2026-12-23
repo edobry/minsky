@@ -68,7 +68,11 @@ export interface FilesTruncation {
 export type ShapedCommitResult<T extends Record<string, unknown>> = Partial<T> & {
   messageOmitted?: MessageOmissionReason;
   filesTruncated?: FilesTruncation;
+  pushNote?: string;
 };
+
+const PUSH_NOT_CERTAIN =
+  "The push is not certain: read `pushed`, `pushUnconfirmed` and `pushConfirmedVia` before you say it landed.";
 
 /**
  * Shape a `session.commit` result for the transport carrying it.
@@ -120,6 +124,12 @@ export function shapeCommitResultForTransport<T extends Record<string, unknown>>
     delete shaped.message;
     shaped.messageOmitted = "echoed-caller-input" satisfies MessageOmissionReason;
   }
+
+  const unsure =
+    shaped.pushUnconfirmed === true ||
+    shaped.pushState === "in-flight" ||
+    shaped.pushState === "unknown";
+  if (shaped.pushed === false && unsure) shaped.pushNote = PUSH_NOT_CERTAIN;
 
   const files = shaped.files;
   if (Array.isArray(files) && files.length > MAX_WIRE_FILES) {

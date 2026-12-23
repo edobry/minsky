@@ -214,3 +214,23 @@ describe("the CLI handler refuses the same way (mt#5793)", () => {
     expect(touched).toEqual([]);
   });
 });
+
+describe("what comes next (mt#6160)", () => {
+  const answer = (extra: Record<string, unknown>) =>
+    executeSessionPrCreate(
+      { sessionProvider: new FakeSessionProvider() } as unknown as SessionCommandDependencies,
+      baseParams(extra),
+      mcpContext,
+      (async () => ({ url: PR_URL })) as unknown as CreatePr
+    );
+
+  test("the answer says to drive the pull request to approval", async () => {
+    const { next } = await answer({});
+    expect(String(next)).toContain("approval");
+    expect(String(next).length).toBeLessThanOrEqual(200);
+  });
+
+  test("a draft carries no such sentence, the reviewer skips drafts", async () => {
+    expect(await answer({ draft: true, draftReason: "asked for" })).not.toHaveProperty("next");
+  });
+});
