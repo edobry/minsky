@@ -38,7 +38,7 @@ The originating incident (PR #1163 / mt#1927, 2026-05-19) hit all three coverage
 **Override env vars (audit-logged when used):**
 
 - `MINSKY_SKIP_BUNDLE_SMOKE=1` — bypasses layer 1's bundle-boot-smoke gate (mt#1787).
-- `MINSKY_SKIP_REQUIRED_CHECKS=1` — bypasses layer 1's required-checks status gate (mt#1938). Each override emits a stdout audit line naming the env-var value, PR number, HEAD sha, and ISO timestamp.
+- `MINSKY_SKIP_REQUIRED_CHECKS=1` — bypasses layer 1's required-checks status gate (mt#1938). Each override emits a stderr audit line naming the env var (never its value), PR number, HEAD sha, and ISO timestamp.
 
 **Branch-protection management.** Layer 2's desired config is declarative in `scripts/set-branch-protection.ts`. The default desired config keeps `enforce_admins: false` (matching current live state, so `--apply` is non-disruptive). To flip to `enforce_admins: true`, pass the explicit `--enforce-admins` flag — making the load-bearing change an operator-decided ceremony rather than a side effect of `--apply`. CLI surface:
 
