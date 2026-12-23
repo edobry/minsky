@@ -36,8 +36,10 @@ What comes out is one of three things:
 - **A dated boost.** The page says until when Claude offers the boost, in the viewer's time zone,
   and that a chat can be told whether the account has it. `capacity promotions` returns it under
   `notice`, with a complete record and the commands for both answers.
-- **Wording only.** No single entry with exact times was found. The page quotes what Claude Code
-  shows and asks for nothing. A date that appears only in that text is never used.
+- **Wording only.** No single entry with exact times was found, or the boost has not started. The
+  page quotes what Claude Code shows and asks for nothing. For a boost with a known later start,
+  `capacity promotions` also says when it starts, and says nothing once the account has decided on
+  it. A date that appears only in that text is never used.
 - **Nothing.** This means that no notice was seen, never that there is no promotion.
 
 ### Answering
@@ -49,6 +51,9 @@ they only preview; add `--execute` to apply each one.
 - **No, it does not:** `record`, then `withdraw`. Do not use `confirm --availability not-shown` for
   this: calibration would still leave out every reading taken during the boost. Withdrawing puts
   those readings back.
+
+For an extension of a decided boost, `ifNo` records the added time alone, under its own id, and
+withdraws that record. The boost already decided stays as it was.
 
 A boost counts as decided once its current version is confirmed or withdrawn, and is then not
 raised again. A record that is neither is raised until it is completed. A boost entered by hand
@@ -339,7 +344,14 @@ unmarked. With no promotion history at all, nothing is marked and nothing is wit
 
 - marked readings, for any boost still recorded (expired included);
 - readings inside a boost window that predate when that boost was entered, for the whole
-  provider, since stored readings do not carry the native account and could not have been marked.
+  provider, since stored readings do not carry the native account and could not have been marked;
+- in the same way, unmarked readings inside a window that were imported after the fact (they have
+  no receipt time), or were observed while the version of the record then in force did not cover
+  them when they were observed, or had been replaced or withdrawn by the time they were received.
+
+A boost with no stated start is taken to run from the earliest time any version of its record
+shows it: the observation, or `start.notAfter` when that is earlier. Re-recording a boost with a
+narrower window releases the marks outside it.
 
 Withdrawing a boost releases both. Candidates are isolated too: an unknown effect is still a
 possible effect. The calibration report states `promotional.status` (`applied` with an `isolated`
