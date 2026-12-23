@@ -151,6 +151,33 @@ describe("isLinked", () => {
     expect(isLinked(task, "Recorded on mt#90011.")).toBe(false);
   });
 
+  test("a memory patched by its uuid is still linked by its short number", () => {
+    const uuid = "11111111-2222-4333-8444-555555555555";
+    const lines = [
+      toolUse("t1", "mcp__minsky__memory_patch", { id: uuid, section: "Recurrences", text: "x" }),
+      toolResult(
+        "t1",
+        JSON.stringify({ success: true, memory: { id: uuid, shortId: "mem#9003" } })
+      ),
+    ];
+    const [memoryByUuid] = collectWrittenArtifacts(lines);
+    expect(memoryByUuid?.ref).toBe("mem#9003");
+    expect(isLinked(memoryByUuid as WrittenArtifact, "Appended to mem#9003.")).toBe(true);
+    expect(isLinked(memoryByUuid as WrittenArtifact, `Appended to ${uuid}.`)).toBe(true);
+    expect(isLinked(memoryByUuid as WrittenArtifact, "Appended to mem#90031.")).toBe(false);
+  });
+
+  test("a memory patched by uuid with no short number in the result keeps the uuid", () => {
+    const uuid = "11111111-2222-4333-8444-555555555555";
+    const lines = [
+      toolUse("t1", "mcp__minsky__memory_patch", { id: uuid, section: "Recurrences", text: "x" }),
+      toolResult("t1", "ok, see mem#7 for the other one"),
+    ];
+    const [memoryByUuid] = collectWrittenArtifacts(lines);
+    expect(memoryByUuid?.ref).toBe(uuid);
+    expect(isLinked(memoryByUuid as WrittenArtifact, "See mem#7.")).toBe(false);
+  });
+
   test("a memory counts by its short id", () => {
     expect(isLinked(memory, "Saved as mem#9002.")).toBe(true);
     expect(isLinked(memory, "Saved a memory.")).toBe(false);

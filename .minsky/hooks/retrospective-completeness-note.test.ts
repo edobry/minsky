@@ -9,6 +9,8 @@ import { join } from "node:path";
 import {
   assess,
   buildNote,
+  buildNotes,
+  closingTextOf,
   hasSection,
   NOTE_LIVE,
   parseTriageLevel,
@@ -51,6 +53,7 @@ const COMPRESSED = `**Correction noted**: verification error, I quoted a stale w
 
 const WIDGET_RETRO = "/tmp/widget-retro.md";
 const NOTES_RETRO = "/tmp/notes/2-retro-widget.md";
+const SAY_WHERE = "where the full version is";
 const ASK_RETRO = "please run a retrospective";
 
 let uuid = 0;
@@ -112,6 +115,12 @@ describe("how a part is recognised", () => {
     expect(hasSection(text, "Failure mode")).toBe(true);
   });
 
+  test("the question the Failure mode part answers counts as that part", () => {
+    expect(hasSection("**Why nothing caught it.** No check reads it.", "Failure mode")).toBe(true);
+    expect(hasSection("**Why the guard missed it.** Out of scope.", "Failure mode")).toBe(true);
+    expect(hasSection("**Why it matters.** It was caught late.", "Failure mode")).toBe(false);
+  });
+
   test("the error type named 'Verification Error' is not the Verification part", () => {
     expect(
       hasSection("### Agent error\n**Verification Error.** I did not look.", "Verification")
@@ -148,6 +157,36 @@ describe("how the triage level is read", () => {
     expect(parseTriageLevel(COMPRESSED)).toBe("minor");
   });
 
+  test("the declared level counts, not a more severe one it rules out", () => {
+    expect(
+      parseTriageLevel("### Triage\nMinor correction — a one-off, not a process failure.")
+    ).toBe("minor");
+    expect(parseTriageLevel("### Triage\nProcess failure — not a repeated failure.")).toBe(
+      "process"
+    );
+    expect(parseTriageLevel("**Triage:** not a minor correction; a process failure.")).toBe(
+      "process"
+    );
+  });
+
+  test("a minor level that rules out a higher one asks for nothing more", () => {
+    const text = "### Triage\nMinor correction — a one-off, not a process failure.";
+    expect(buildNote(assess(text, text, []))).toBeNull();
+  });
+
+  test("the Triage label is read before an earlier mention of the word in prose", () => {
+    const text =
+      "Step 0.5 triage decides whether a repeated failure needs escalation.\n\n" +
+      "### Triage\nProcess failure — a skipped step.";
+    expect(parseTriageLevel(text)).toBe("process");
+  });
+
+  test("an early mention of the word does not swallow the heading behind it", () => {
+    const filler = "x".repeat(270);
+    const text = `I ran triage first. ${filler}\n### Triage\n${"y".repeat(40)} Minor correction.`;
+    expect(parseTriageLevel(text)).toBe("minor");
+  });
+
   test("a stated higher level wins over the compressed form", () => {
     expect(parseTriageLevel(`Triage: Repeated failure.\n\n${COMPRESSED}`)).toBe("repeated");
   });
@@ -175,7 +214,7 @@ describe("assess and buildNote", () => {
     const artifacts = [{ kind: "file" as const, ref: WIDGET_RETRO, text: FULL_PARTS }];
     const note = buildNote(assess(closing, closing, artifacts));
     expect(note).toContain(WIDGET_RETRO);
-    expect(note).toContain("where the full version is");
+    expect(note).toContain(SAY_WHERE);
     expect(note).not.toContain("missing");
   });
 
@@ -185,18 +224,6 @@ describe("assess and buildNote", () => {
     const note = buildNote(assess(closing, closing, artifacts));
     expect(note).toContain(WIDGET_RETRO);
     expect(note).toContain("Verification");
-  });
-
-  test("a task or memory written during the retrospective stands for the Fixes part", () => {
-    const noFixes = FULL_PARTS.replace(
-      /### Fixes[\s\S]*?(?=### Verification)/,
-      "**Filed:** mt#9001.\n\n"
-    );
-    expect(buildNote(assess(noFixes, noFixes, []))).toContain("Fixes");
-    const written = [
-      { kind: "task" as const, ref: "mt#9001", text: "## Summary\nCompare the numbers." },
-    ];
-    expect(buildNote(assess(noFixes, noFixes, written))).toBeNull();
   });
 
   test("a new task spec with its own headings is not taken for the retrospective", () => {
@@ -214,6 +241,68 @@ describe("assess and buildNote", () => {
   });
 });
 
+describe("the Fixes part and what the retrospective wrote", () => {
+  const withoutFixes = (instead: string): string =>
+    FULL_PARTS.replace(/### Fixes[\s\S]*?(?=### Verification)/, `${instead}\n\n`);
+  const SPEC = "## Summary\nCompare the two numbers.\n\n## Success Criteria\n- [ ] A check fails.";
+  const RECURRENCE_ENTRY = "**R4 (made-up date):** the widget count was wrong again.";
+
+  test("a write by itself does not stand for Fixes", () => {
+    const chat = withoutFixes("A task was filed for this.");
+    const written = [{ kind: "task" as const, ref: "mt#9001", text: SPEC }];
+    expect(buildNote(assess(chat, chat, written))).toContain("Fixes");
+  });
+
+  test("a linked task that says what is changed stands for Fixes", () => {
+    const chat = withoutFixes("**Filed:** mt#9001.");
+    const written = [{ kind: "task" as const, ref: "mt#9001", text: SPEC }];
+    expect(buildNote(assess(chat, chat, written))).toBeNull();
+  });
+
+  test("a linked memory with its own Fix label stands for Fixes", () => {
+    const chat = withoutFixes("Recorded as mem#9002.");
+    const written = [
+      { kind: "memory" as const, ref: "mem#9002", text: "**Fix:** the page is no longer cached." },
+    ];
+    expect(buildNote(assess(chat, chat, written))).toBeNull();
+  });
+
+  test("a memory and a criterion on one task are not a fix, linked or not", () => {
+    // The shape this family's record names as a failure: only instance-level writes.
+    const chat = withoutFixes("Saved mem#9002 and added a criterion to mt#9001.");
+    const written = [
+      { kind: "memory" as const, ref: "mem#9002", text: "The count came from a cached page." },
+      { kind: "task" as const, ref: "mt#9001", text: "- [ ] The count is read live." },
+    ];
+    const note = buildNote(assess(chat, chat, written));
+    expect(note).toContain("Fixes");
+    expect(note).not.toContain("Verification");
+  });
+
+  test("a recurrence entry on a linked memory is not a fix", () => {
+    const chat = withoutFixes("Appended to mem#9002.");
+    const written = [{ kind: "memory" as const, ref: "mem#9002", text: RECURRENCE_ENTRY }];
+    expect(buildNote(assess(chat, chat, written))).toContain("Fixes");
+  });
+
+  test("run: memory and task-criterion writes with no Fixes part get a note naming Fixes", async () => {
+    const lines = [
+      prompt(ASK_RETRO),
+      skill("s1"),
+      call("m1", "mcp__minsky__memory_create", { name: "n", content: "A cached page." }),
+      call("t1", "mcp__minsky__tasks_spec_patch", {
+        taskId: "mt#9001",
+        section: "Success Criteria",
+        text: "- [ ] The count is read live.",
+      }),
+      say(withoutFixes("Saved a memory and added a criterion to mt#9001.")),
+    ];
+    const outcome = await run(input, ctx(lines), storeDir);
+    expect(outcome?.calibration?.["missing_sections"]).toEqual(["Fixes"]);
+    expect(outcome?.additionalContext).toContain("Fixes");
+  });
+});
+
 describe("run — the acceptance tests", () => {
   test("the live switch is on", () => {
     expect(NOTE_LIVE).toBe(true);
@@ -228,7 +317,7 @@ describe("run — the acceptance tests", () => {
     ];
     const outcome = await run(input, ctx(lines), storeDir);
     expect(outcome?.additionalContext).toContain(NOTES_RETRO);
-    expect(outcome?.additionalContext).toContain("where the full version is");
+    expect(outcome?.additionalContext).toContain(SAY_WHERE);
     expect(outcome?.calibration?.["note"]).toBe("sent");
     expect(outcome?.calibration?.["unlinked_artifacts"]).toBe(1);
   });
@@ -242,6 +331,31 @@ describe("run — the acceptance tests", () => {
     ];
     const outcome = await run(input, ctx(lines), storeDir);
     expect(outcome?.additionalContext).toBeUndefined();
+  });
+
+  test("a file named only mid-turn is not linked by the closing message", async () => {
+    const lines = [
+      prompt(ASK_RETRO),
+      skill("s1"),
+      say("Writing the full version to `2-retro-widget.md` now."),
+      heredoc(NOTES_RETRO, FULL_PARTS),
+      say("Short version: the widget count came from a cached page."),
+    ];
+    const outcome = await run(input, ctx(lines), storeDir);
+    expect(outcome?.additionalContext).toContain(SAY_WHERE);
+    expect(outcome?.additionalContext).toContain(NOTES_RETRO);
+    expect(outcome?.calibration?.["unlinked_artifacts"]).toBe(1);
+  });
+
+  test("the closing message is the text after the last tool call", () => {
+    const lines = [
+      say("first"),
+      call("t1", "Bash", { command: "ls" }),
+      say("second"),
+      say("third"),
+    ];
+    expect(closingTextOf(lines)).toBe("second\nthird");
+    expect(closingTextOf([say("only"), call("t1", "Bash", { command: "ls" })])).toBe("");
   });
 
   test("the compressed form at the minor level: no note", async () => {
@@ -277,6 +391,62 @@ describe("run — the acceptance tests", () => {
     const second = [...first, prompt("retro two"), skill("s2"), say(NO_VERIFICATION)];
     const outcome = await run(input, ctx(second), storeDir);
     expect(outcome?.additionalContext).toContain("Verification");
+  });
+});
+
+describe("run — several retrospectives in one turn", () => {
+  test("an incomplete first one is named although the last is complete", async () => {
+    const lines = [
+      prompt("retro both"),
+      skill("s1"),
+      say(NO_VERIFICATION),
+      skill("s2"),
+      say(FULL_PARTS),
+    ];
+    const outcome = await run(input, ctx(lines), storeDir);
+    expect(outcome?.additionalContext).toContain("Verification");
+    expect(outcome?.calibration?.["retrospectives"]).toBe(2);
+    expect(outcome?.calibration?.["incomplete"]).toBe(1);
+
+    const again = await run(input, ctx(lines), storeDir);
+    expect(again?.additionalContext).toBeUndefined();
+    expect(again?.calibration?.["note"]).toBe("already-sent");
+  });
+
+  test("two incomplete ones are both named in one note, once", async () => {
+    const noRootCause = FULL_PARTS.replace(/### Root cause[\s\S]*?(?=### Recurrence check)/, "");
+    const lines = [
+      prompt("retro both"),
+      skill("s1"),
+      say(NO_VERIFICATION),
+      skill("s2"),
+      say(noRootCause),
+    ];
+    const outcome = await run(input, ctx(lines), storeDir);
+    const note = outcome?.additionalContext ?? "";
+    expect(note).toContain("Verification");
+    expect(note).toContain("Root cause");
+    expect(note.length).toBeLessThanOrEqual(560);
+    expect((await run(input, ctx(lines), storeDir))?.additionalContext).toBeUndefined();
+  });
+
+  test("a later one is still judged after an earlier one was noted", async () => {
+    const first = [prompt("retro both"), skill("s1"), say(NO_VERIFICATION)];
+    await run(input, ctx(first), storeDir);
+    const both = [...first, skill("s2"), say(NO_VERIFICATION)];
+    const outcome = await run(input, ctx(both), storeDir);
+    expect(outcome?.additionalContext).toContain("Verification");
+    expect(outcome?.additionalContext).not.toContain("retrospectives");
+  });
+
+  test("the longest note for several stays under the declared size", async () => {
+    const lines: TranscriptLine[] = [prompt("retro many")];
+    for (let i = 0; i < 6; i++) lines.push(skill(`s${i}`), say("prose only, nothing labelled"));
+    const outcome = await run(input, ctx(lines), storeDir);
+    const note = outcome?.additionalContext ?? "";
+    expect(note.length).toBeGreaterThan(0);
+    expect(note.length).toBeLessThanOrEqual(560);
+    expect(outcome?.calibration?.["incomplete"]).toBe(6);
   });
 });
 
@@ -317,6 +487,16 @@ describe("run — it must not disturb the chat", () => {
     const allMissing = buildNote(assess("prose only", "prose only", [])) ?? "";
     expect(allMissing.length).toBeGreaterThan(0);
     expect(allMissing.length).toBeLessThanOrEqual(560);
+
+    // All nine parts: no level stated, and a family count that asks for Escalation.
+    const nine = "prose only; this is R5 of the family";
+    const everyPart = buildNote(assess(nine, nine, [])) ?? "";
+    expect(everyPart).toContain("Escalation");
+    expect(everyPart.length).toBeLessThanOrEqual(560);
+    const several = buildNotes(
+      [1, 2, 3, 4, 5, 6].map((position) => ({ position, assessment: assess(nine, nine, []) }))
+    );
+    expect((several ?? "").length).toBeLessThanOrEqual(560);
 
     // The other form at its longest: a very long path, and parts absent even there.
     const longPath = `/${"very-long-directory-name/".repeat(20)}retro.md`;

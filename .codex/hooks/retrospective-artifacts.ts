@@ -32,6 +32,11 @@ export interface WrittenArtifact {
   kind: "file" | "task" | "memory";
   /** A path for a file; `mt#N` for a task; `mem#N` (else the uuid) for a memory. */
   ref: string;
+  /**
+   * Every id the target answers to, when it has more than one: a memory is
+   * written by its uuid or its `mem#N` and cited by either, so both link it.
+   */
+  aliases?: string[];
   /** Everything the turn wrote to it, joined in order. */
   text: string;
 }
@@ -183,6 +188,32 @@ function toolUsesOf(turnLines: TranscriptLine[]): {
   return { uses, results };
 }
 
+/** A JSON field of a tool result, also where the result is JSON inside a string. */
+const resultField = (name: string, value: string): RegExp =>
+  new RegExp(`\\\\?"${name}\\\\?"\\s*:\\s*\\\\?"(${value})`);
+const RESULT_SHORT_ID = resultField("shortId", "mem#\\d+");
+const RESULT_UUID = resultField("id", "[0-9a-f-]{36}");
+
+/**
+ * Both ids of a written memory, as far as the call shows them. The short
+ * number is taken from the result's own `shortId` field; a bare `mem#N`
+ * anywhere in the result is trusted only for a create, which has no id of its
+ * own to go by — a patched memory's text may cite other memories.
+ */
+function memoryIds(
+  given: string | undefined,
+  result: string
+): { short: string | undefined; uuid: string | undefined } {
+  const givenShort = given !== undefined && /^mem#\d+$/.test(given) ? given : undefined;
+  const givenOther = given !== undefined && givenShort === undefined ? given : undefined;
+  const short =
+    givenShort ??
+    RESULT_SHORT_ID.exec(result)?.[1] ??
+    (given === undefined ? /\bmem#\d+\b/.exec(result)?.[0] : undefined);
+  const uuid = givenOther ?? RESULT_UUID.exec(result)?.[1];
+  return { short, uuid };
+}
+
 /**
  * Files, task specs and memories the turn wrote, one entry per target, in the
  * order first written. Never throws; a call it cannot read is skipped.
@@ -193,13 +224,16 @@ export function collectWrittenArtifacts(turnLines: TranscriptLine[]): WrittenArt
   const add = (
     kind: WrittenArtifact["kind"],
     ref: string | undefined,
-    text: string | undefined
+    text: string | undefined,
+    ids: string[] = []
   ) => {
     if (!ref || !text) return;
     const key = `${kind}:${ref}`;
     const existing = byRef.get(key);
-    if (existing) existing.text = `${existing.text}\n${text}`;
-    else byRef.set(key, { kind, ref, text });
+    const aliases = [...new Set([...(existing?.aliases ?? []), ...ids])];
+    const more = aliases.length > 1 ? { aliases } : {};
+    if (existing) Object.assign(existing, { text: `${existing.text}\n${text}` }, more);
+    else byRef.set(key, { kind, ref, text, ...more });
   };
 
   for (const use of uses) {
@@ -219,11 +253,13 @@ export function collectWrittenArtifacts(turnLines: TranscriptLine[]): WrittenArt
       const id = str(input["taskId"]) ?? /\bmt#\d+\b/.exec(result ?? "")?.[0];
       add("task", id, writtenText(input));
     } else if (MEMORY_WRITE_TOOLS.has(name)) {
-      const id =
-        str(input["id"]) ??
-        /\bmem#\d+\b/.exec(result ?? "")?.[0] ??
-        /"id"\s*:\s*"([0-9a-f-]{36})"/.exec(result ?? "")?.[1];
-      add("memory", id, writtenText(input));
+      const { short, uuid } = memoryIds(str(input["id"]), result ?? "");
+      add(
+        "memory",
+        short ?? uuid,
+        writtenText(input),
+        [short, uuid].filter((id): id is string => id !== undefined)
+      );
     }
   }
   return [...byRef.values()];
@@ -238,7 +274,8 @@ const MIN_LINKING_BASENAME_CHARS = 6;
 
 /**
  * Does `message` tell a reader where `artifact` is? A file counts by its full
- * path or its file name; a task or memory by its id, plain or percent-encoded.
+ * path or its file name; a task or memory by any of its ids, plain or
+ * percent-encoded.
  */
 export function isLinked(artifact: WrittenArtifact, message: string): boolean {
   if (!message) return false;
@@ -249,7 +286,11 @@ export function isLinked(artifact: WrittenArtifact, message: string): boolean {
       base.length >= MIN_LINKING_BASENAME_CHARS && base.includes(".") && message.includes(base)
     );
   }
-  const m = /^(mt|mem)#(\d+)$/.exec(artifact.ref);
-  if (!m) return message.includes(artifact.ref);
+  return [artifact.ref, ...(artifact.aliases ?? [])].some((id) => citesId(id, message));
+}
+
+function citesId(id: string, message: string): boolean {
+  const m = /^(mt|mem)#(\d+)$/.exec(id);
+  if (!m) return message.includes(id);
   return new RegExp(`\\b${m[1]}(?:#|%23)${m[2]}(?!\\d)`).test(message);
 }

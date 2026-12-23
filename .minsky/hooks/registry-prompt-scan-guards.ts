@@ -116,7 +116,9 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // A ceiling, not a sample: the part names are a closed set of nine, and the
-    // one free piece — a file path — is cut to 160 chars and one path.
+    // one free piece — a file path — is cut to 160 chars and one path. A turn
+    // with several retrospectives gets ONE note that spells out two of them
+    // (510 chars at most for one, 526 for several; both pinned by a test).
     attentionCost: { denialMessageSizeChars: 560, optionCount: 1 },
     canary: {
       input: { transcript_path: "mt6093-canary-transcript" },
