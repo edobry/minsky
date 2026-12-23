@@ -9,7 +9,12 @@
  *
  * - Each waiting message leaves a `queue-operation` line with `operation`
  *   "enqueue", written when he sent it. Its `content` holds the text, or is
- *   missing when the message was made of blocks.
+ *   missing when the message was made of blocks. Its line then holds a list of
+ *   blocks too, and a line that holds a plain text has a record with a text.
+ *   Every line that was sent this way has such a record, also one the app sent
+ *   by itself: its own sentence when it goes on after an error is marked like a
+ *   message of a person. A record that is not taken out with its line would
+ *   lend its time to his next message, and so on for every later one.
  * - Handed over in the middle of a turn, it is an `attachment` line of type
  *   "queued_command". Its `timestamp` is the time of typing: the same as that
  *   of the "enqueue" line, or up to ten seconds before it.
@@ -38,7 +43,8 @@ export type Typing =
 interface Waiting {
   /** Undefined when the record holds no text. */
   text: string | undefined;
-  at: number;
+  /** When it was sent. Several when it may be the record of one of several messages. */
+  times: number[];
   /** Taken out of the queue, to be handed over in the middle of a turn. */
   takenOut: boolean;
 }
@@ -57,6 +63,17 @@ export const isHandedOverMidTurn = (line: unknown): boolean =>
 export const saysItWaited = (line: unknown): boolean =>
   isHandedOverMidTurn(line) || readField(line, "promptSource") === "queued";
 
+/** Does the line hold a list of blocks? Only such a line has a record without a text. */
+const isMadeOfBlocks = (line: unknown): boolean =>
+  Array.isArray(
+    isHandedOverMidTurn(line)
+      ? readField(readField(line, "attachment"), "prompt")
+      : readField(readField(line, "message"), "content")
+  );
+
+const isOfTheMoment = (record: Waiting, moment: number): boolean =>
+  record.times.some((time) => Math.abs(time - moment) <= SAME_MOMENT_MS);
+
 /** Follows the queue of one chat file. Give it every line in order. */
 export class MessageQueue {
   private waiting: Waiting[] = [];
@@ -70,7 +87,7 @@ export class MessageQueue {
     const text = typeof content === "string" ? plain(content) : undefined;
     switch (readField(line, "operation")) {
       case "enqueue":
-        this.waiting.push({ text, at: timeOf(line), takenOut: false });
+        this.waiting.push({ text, times: [timeOf(line)], takenOut: false });
         break;
       case "remove": {
         const removed = this.waiting.find((each) => !each.takenOut && each.text === text);
@@ -101,27 +118,45 @@ export class MessageQueue {
     if (!waited) return { waited };
 
     const withoutText = this.waiting.filter(
-      (each) =>
-        each.text === undefined &&
-        (midTurn ? Math.abs(each.at - written) <= SAME_MOMENT_MS : !each.takenOut)
+      (each) => each.text === undefined && (midTurn ? isOfTheMoment(each, written) : !each.takenOut)
     );
     const records = [...same, ...withoutText];
     const mine = records[0];
     if (!mine) return { waited, typed: undefined };
     this.waiting = this.waiting.filter((each) => each !== mine);
-    const times = [...records.map((each) => each.at), ...(midTurn ? [written] : [])];
+    const times = [...records.flatMap((each) => each.times), ...(midTurn ? [written] : [])];
     const typed = { from: Math.min(...times), to: Math.max(...times) };
     const possible = !Number.isNaN(typed.from) && (midTurn || typed.to <= written);
     return { waited, typed: possible ? typed : undefined };
   }
 
-  /** The same for a line another writer put into the chat: the moment it began to wait, if known. */
-  waitedSince(text: string): number | undefined {
+  /**
+   * The same for a line that is no message of his: the moment it began to wait,
+   * if known. Its record leaves the queue with it.
+   */
+  waitedSince(line: unknown, text: string): number | undefined {
     const words = plain(text);
-    const mine = this.waiting.find((each) => each.text === words);
+    const mine =
+      (words ? this.waiting.find((each) => each.text === words) : undefined) ??
+      this.withoutTextOf(line);
     if (!mine) return undefined;
     this.waiting = this.waiting.filter((each) => each !== mine);
     this.handingOver = false;
-    return mine.at;
+    return Math.min(...mine.times);
+  }
+
+  /** The record without a text that belongs to a line which is no message of his. */
+  private withoutTextOf(line: unknown): Waiting | undefined {
+    if (!isMadeOfBlocks(line)) return undefined;
+    const withoutText = this.waiting.filter((each) => each.text === undefined);
+    if (isHandedOverMidTurn(line)) {
+      return withoutText.find((each) => isOfTheMoment(each, timeOf(line)));
+    }
+    // Skill text and tool results come without a source: they were not sent through the queue.
+    if (!this.handingOver || readField(line, "promptSource") === undefined) return undefined;
+    const [mine, ...others] = withoutText.filter((each) => !each.takenOut);
+    // Nothing says which of them is this line's, so each that stays may have been sent then too.
+    for (const other of others) other.times.push(...(mine?.times ?? []));
+    return mine;
   }
 }

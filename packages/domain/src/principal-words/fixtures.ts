@@ -99,6 +99,31 @@ export const overAtTheEnd = (text: string, handed: number, promptSource = "queue
   fromApp(text, handed, { promptSource }),
 ];
 
+/** Sent in the app as blocks: its line holds a list, and the record of its sending holds no text. */
+export const inBlocks = (text: string, minute: number, extra: Line = {}): Line =>
+  fromApp("", minute, {
+    message: { role: "user", content: [{ type: "text", text }] },
+    ...extra,
+  });
+
+/**
+ * The app sends its own sentence when it goes on after an error. The line is
+ * marked like one a person sent, and the record of its sending holds no text.
+ */
+export const appResumes = (minute: number): Line =>
+  fromApp("", minute, {
+    message: {
+      role: "user",
+      content: [
+        { type: "text", text: "<system-reminder>\nMade up.\n</system-reminder>" },
+        {
+          type: "text",
+          text: "Something went wrong while you were working. Please continue from where you left off.",
+        },
+      ],
+    },
+  });
+
 /** The chat calls a tool and says nothing. */
 export const chatWorks = (minute: number): Line => ({
   ...base(minute),
