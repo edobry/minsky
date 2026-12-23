@@ -190,6 +190,21 @@ export function enforceDeclaredParams(
 }
 
 /**
+ * The parameters `addCommand` converts boolean text for. Exported so a test can
+ * compare them with what a shared command declares.
+ */
+export function booleanParamsOf(command: {
+  parameters?: z.ZodType;
+  unadvertisedParamSchemas?: Record<string, unknown>;
+}): ReadonlyMap<string, z.ZodType> {
+  const shape =
+    typeof command.parameters?.safeParse === "function"
+      ? unwrapToObjectShape(command.parameters)
+      : undefined;
+  return findBooleanParams({ ...shape, ...command.unadvertisedParamSchemas });
+}
+
+/**
  * The CommandMapper class provides utilities for mapping Minsky CLI commands
  * to MCP tools using the official MCP SDK.
  */
@@ -377,6 +392,11 @@ export class CommandMapper {
      * other text for the handler to refuse with its own message (mt#6139).
      */
     validatesParamValues?: boolean;
+    /**
+     * Schemas of parameters the handler reads that `parameters` leaves out,
+     * such as a shared command's `json`, so their text is converted too.
+     */
+    unadvertisedParamSchemas?: Record<string, unknown>;
     /** Sink for the record of a converted boolean (mt#5783). Defaults to the logger. */
     booleanTextLog?: BooleanTextLog;
   }): void {
@@ -404,11 +424,7 @@ export class CommandMapper {
     const declaredParamKeys = getDeclaredParamKeys(command.parameters, normalizedName);
 
     // mt#6139: a boolean sent as text is converted here, for every tool.
-    const booleanParams = findBooleanParams(
-      typeof command.parameters?.safeParse === "function"
-        ? unwrapToObjectShape(command.parameters)
-        : undefined
-    );
+    const booleanParams = booleanParamsOf(command);
     const readArgs = (args: Record<string, unknown> | undefined): Record<string, unknown> => {
       // mt#2778: reject undeclared params before the handler runs.
       enforceDeclaredParams(normalizedName, args || {}, declaredParamKeys);

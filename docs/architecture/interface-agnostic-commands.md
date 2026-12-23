@@ -228,6 +228,8 @@ Semantics:
   the unvalidated pass-through in-band. The one exception is `"true"` / `"false"` for a boolean
   parameter, which are converted before the hatch is consulted. The offending VALUE is never
   logged — only the parameter name and the Zod message, which describes types rather than content.
+  The hatch covers shared-registry commands only. The refusal of other text for a boolean of a
+  directly registered tool has no hatch: passed through, `"yes"` would count as true.
 - **CLI is unaffected** — `normalizeCliParameters` has always validated provided values.
 
 ## Testing Strategy

@@ -12,12 +12,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { detectSuspiciousCollapse } from "@minsky/domain/ai/edit-pattern-utils";
 import { CommandMapper } from "../../mcp/command-mapper";
 import type { MinskyMCPServer, ToolDefinition } from "../../mcp/server";
 import { registerSessionEditTools } from "./session-edit-tools";
 import { registerSessionFileTools } from "./session-files";
-import { decideSpecPatchOutcome, registerTaskEditTools } from "./task-edit-tools";
+import { registerTaskEditTools } from "./task-edit-tools";
 
 const SESSION_ID = "test-session";
 const SOURCE = "source.txt";
@@ -146,10 +145,10 @@ describe("boolean sent as text to the registered file tools (mt#6139)", () => {
 describe("boolean sent as text to the registered tasks.spec.patch (mt#6139)", () => {
   const spec = "## Summary\n\nOriginal line.\n";
 
-  function register() {
+  function register(applyEdit?: () => Promise<string>, content = spec) {
     const writes: unknown[] = [];
     const taskService = {
-      getTaskSpecContent: async () => ({ content: spec, specPath: "spec", task: {} }),
+      getTaskSpecContent: async () => ({ content, specPath: "spec", task: {} }),
       updateTask: async (_id: string, updates: unknown) => {
         writes.push(updates);
         return { id: "mt#1" };
@@ -160,7 +159,7 @@ describe("boolean sent as text to the registered tasks.spec.patch (mt#6139)", ()
       get: (key: string) => (key === "taskService" ? taskService : {}),
     } as unknown as Parameters<typeof registerTaskEditTools>[1];
     const made = makeMapper();
-    registerTaskEditTools(made.mapper, container);
+    registerTaskEditTools(made.mapper, container, { applyEdit });
     return { tools: made.tools, writes };
   }
 
@@ -177,40 +176,19 @@ describe("boolean sent as text to the registered tasks.spec.patch (mt#6139)", ()
     expect(writes).toHaveLength(1);
   });
 
-  // A collapsed merge only comes out of the apply model, which a test cannot
-  // reach. So this takes the parameters the real tool declares and runs the
-  // handler's own guard on the value that arrives.
+  // A collapsed merge only comes out of the apply model, so one stands in for it.
   test.each([false, "false"])("keeps the collapse guard on allowShrink %p", async (allow) => {
-    let parameters: Parameters<CommandMapper["addCommand"]>[0]["parameters"];
-    registerTaskEditTools({
-      addCommand: (command: { name: string; parameters?: typeof parameters }) => {
-        if (command.name === SPEC_PATCH) parameters = command.parameters;
-      },
-    } as unknown as CommandMapper);
+    const { tools, writes } = register(async () => "line\n", "line\n".repeat(200));
 
-    const made = makeMapper();
-    made.mapper.addCommand({
-      name: SPEC_PATCH,
-      description: "guard",
-      parameters,
-      handler: async (args) =>
-        decideSpecPatchOutcome({
-          taskId: "mt#1",
-          originalContent: "line\n".repeat(200),
-          finalContent: "line\n",
-          allowShrink: args.allowShrink as boolean,
-          dryRun: false,
-          wasMarkerMerge: true,
-          detect: detectSuspiciousCollapse,
-        }),
-    });
-
-    const outcome = await call(made.tools, SPEC_PATCH, {
+    const result = await call(tools, SPEC_PATCH, {
       taskId: "mt#1",
-      content: "x",
+      // Markers on both sides of unknown lines: no direct splice applies.
+      content: "// ... existing code ...\nchanged\n// ... existing code ...\n",
       allowShrink: allow,
     });
 
-    expect(outcome.kind).toBe("refuse");
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result)).toContain("dramatically smaller");
+    expect(writes).toHaveLength(0);
   });
 });

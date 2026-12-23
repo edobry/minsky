@@ -1536,6 +1536,32 @@ describe("MCP shared-command bridge", () => {
       );
     });
 
+    // `json` is left out of the advertised schema but declared by the command,
+    // so the mapper has to be told about it (mt#6139).
+    test.each(["true", "false"])("a declared json boolean given %p is accepted", async (json) => {
+      const id = "tasks.__mcp_bridge_bool_text_json__";
+      const calls: CapturedCall[] = [];
+      registerTestCommand({
+        id,
+        name: id,
+        category: CommandCategory.TASKS,
+        description: "mt#6139: json sent as text",
+        requiresSetup: false,
+        parameters: { json: { schema: z.boolean(), description: "json", required: false } },
+        execute: async (params, context) => {
+          calls.push({ params: params as Record<string, unknown>, context });
+          return { success: true };
+        },
+      });
+      const { mapper, captured } = makeRealMapper(id);
+      registerSharedCommandsWithMcp(mapper as never, { categories: [CommandCategory.TASKS] });
+
+      await captured.handler?.({ json });
+
+      // The bridge always forces json on for MCP callers.
+      expect(calls[0]?.params.json).toBe(true);
+    });
+
     test("records the parameter name and never the value", async () => {
       const { handler, conversions } = setup(z.boolean().optional());
 

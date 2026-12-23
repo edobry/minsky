@@ -558,10 +558,18 @@ export function registerSharedCommandsWithMcp(
 
       // Register command with MCP using the command mapper
       // Convert shared command parameters to MCP-compatible format
+      const mcpSchema = convertParametersToZodSchema(command.parameters);
       commandMapper.addCommand({
         name: command.id,
         description,
-        parameters: convertParametersToZodSchema(command.parameters),
+        parameters: mcpSchema,
+        // Whatever the MCP schema leaves out is still read by the handler, so
+        // the mapper needs it to convert boolean text (mt#6139).
+        unadvertisedParamSchemas: Object.fromEntries(
+          Object.entries(command.parameters ?? {})
+            .filter(([key]) => !(key in mcpSchema.shape))
+            .map(([key, param]) => [key, param.schema])
+        ),
         // Advertising-only omission (mt#4579). The schema above stays FULL so
         // `declaredParamKeys` keeps accepting the server's injected value.
         mcpHiddenParamKeys: collectMcpHiddenParamKeys(command.parameters),
