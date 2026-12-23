@@ -22,6 +22,9 @@ import {
 } from "./per-turn-embedding-pipeline";
 import type { EmbeddingService } from "../ai/embeddings/types";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { SQL } from "drizzle-orm";
+import { DrizzleQueryError } from "drizzle-orm/errors";
+import { PgDialect } from "drizzle-orm/pg-core";
 
 const SESSION_A = "aaaaaaaa-0000-0000-0000-000000000001";
 
@@ -81,18 +84,15 @@ function key(sid: string, idx: number): string {
 /**
  * Models the two queries the vector-only pipeline issues:
  *   select({...}).from(turns).where(embedding IS NULL AND has-text [AND session])
- *   update(turns).set({embedding}).where(session, turnIndex)
+ *   execute(UPDATE ... FROM (VALUES (session, turnIndex, vector), ...))
  *
  * The select returns rows with `embedding === null` and at least one non-null
- * text column (mirroring the SQL WHERE). Updates are applied to candidates in
- * select order (the pipeline preserves order), so the fake correlates each
- * update to the next selected candidate via a FIFO of keys.
+ * text column (mirroring the SQL WHERE). The update is applied by the keys it carries.
  */
-function makeDb(seed: SeedTurn[]) {
+function makeDb(seed: SeedTurn[], opts: { badTurns?: number[]; lost?: number } = {}) {
   const store = new Map<string, SeedTurn>();
   for (const s of seed) store.set(key(s.agentSessionId, s.turnIndex), { ...s });
   let selectOrder: string[] = [];
-  let ptr = 0;
 
   // Records the row cap the pipeline asked the DB for, so a test can assert the
   // bound is pushed into the QUERY rather than applied after loading everything
@@ -107,7 +107,38 @@ function makeDb(seed: SeedTurn[]) {
   // keys are exactly these (PR #3388 R1).
   let orderedBy: string[] | null = null;
 
+  // Rows per write statement the pipeline sent.
+  const writes: number[] = [];
+
   const db = {
+    // One multi-row UPDATE: the parameters are (session, turn, vector) per row.
+    // A statement that holds a bad row writes nothing, as in Postgres.
+    execute(query: SQL): Promise<void> {
+      const { params } = new PgDialect().sqlToQuery(query);
+      const rows: Array<[string, number, string]> = [];
+      for (let i = 0; i < params.length; i += 3) {
+        rows.push(params.slice(i, i + 3) as [string, number, string]);
+      }
+      writes.push(rows.length);
+      // The first `lost` statements meet a closed connection, as Drizzle and postgres.js
+      // report it: wrapped, and with `query` set on the driver's error.
+      if (writes.length <= (opts.lost ?? 0)) {
+        const driver = Object.defineProperty(
+          Object.assign(new Error("write CONNECTION_CLOSED"), { code: "CONNECTION_CLOSED" }),
+          "query",
+          { value: "update ..." }
+        );
+        return Promise.reject(new DrizzleQueryError("update ...", [], driver));
+      }
+      if (rows.some(([, turn]) => opts.badTurns?.includes(turn))) {
+        return Promise.reject(new Error("Simulated write failure"));
+      }
+      for (const [sid, turn, vec] of rows) {
+        const row = store.get(key(sid, turn));
+        if (row) row.embedding = JSON.parse(vec) as number[];
+      }
+      return Promise.resolve();
+    },
     select(_fields?: Record<string, unknown>) {
       return {
         from: (_table: unknown) => ({
@@ -134,7 +165,6 @@ function makeDb(seed: SeedTurn[]) {
                     )
                     .slice(0, n);
                   selectOrder = cands.map((r) => key(r.agentSessionId, r.turnIndex));
-                  ptr = 0;
                   return Promise.resolve(
                     cands.map((r) => ({
                       agentSessionId: r.agentSessionId,
@@ -150,27 +180,12 @@ function makeDb(seed: SeedTurn[]) {
         }),
       };
     },
-    update(_table: unknown) {
-      return {
-        set(vals: { embedding?: number[] }) {
-          return {
-            where: (_cond: unknown): Promise<void> => {
-              const k = selectOrder[ptr++];
-              if (k && store.has(k)) {
-                const row = store.get(k);
-                if (row) row.embedding = vals.embedding ?? null;
-              }
-              return Promise.resolve();
-            },
-          };
-        },
-      };
-    },
   };
 
   return {
     db,
     store,
+    writes,
     getRequestedLimit: () => requestedLimit,
     getOrderedBy: () => orderedBy,
     // The keys the last run actually DREW, in the order it drew them — so a
@@ -388,11 +403,6 @@ describe("candidate ordering (mt#4623)", () => {
     // bounded 2 rows and the queue keeps advancing — which is the answer to the
     // starvation question.
     //
-    // The COUNT is asserted, not WHICH rows. That is a limit of this fake, not a
-    // hedge: its `update` ignores the WHERE clause and correlates each update to
-    // the next key in draw order via a FIFO pointer, so when a batch is skipped
-    // the later updates are misattributed. The count is unaffected by that and
-    // is the property under test.
     const stuck = [...store.values()].filter((r) => r.embedding === null);
     expect(stuck).toHaveLength(2);
   });
@@ -450,5 +460,58 @@ describe("candidate-load bound (mt#4212)", () => {
 
     const remaining = [...store.values()].filter((r) => r.embedding === null);
     expect(remaining).toHaveLength(0);
+  });
+});
+
+describe("writing the embeddings (mt#6068)", () => {
+  const turns = (n: number): SeedTurn[] =>
+    Array.from({ length: n }, (_, i) => ({
+      agentSessionId: SESSION_A,
+      turnIndex: i,
+      userText: `turn ${i}`,
+      assistantText: null,
+      embedding: null,
+    }));
+
+  test("one statement per batch, not per turn", async () => {
+    const { db, store, writes } = makeDb(turns(25));
+
+    const result = await makePipeline(db, makeFakeEmbeddingService()).run();
+
+    expect(writes).toEqual([10, 10, 5]);
+    expect(result.turnsEmbedded).toBe(25);
+    expect(store.get(key(SESSION_A, 24))?.embedding).toEqual(fakeEmbedding(25));
+  });
+
+  test("a lost connection is tried again, and nothing is lost", async () => {
+    const { db, writes } = makeDb(turns(3), { lost: 2 });
+
+    const result = await makePipeline(db, makeFakeEmbeddingService()).run();
+
+    expect(writes).toEqual([3, 3, 3]);
+    expect(result.turnsEmbedded).toBe(3);
+    expect(result.turnsErrored).toBe(0);
+  });
+
+  test("a database that stays away stops the run before more embeddings are bought", async () => {
+    const { db, writes } = makeDb(turns(6), { lost: 99 });
+
+    const result = await makePipeline(db, makeFakeEmbeddingService(), 3).run();
+
+    expect(writes).toEqual([3, 3, 3]);
+    expect(result.embeddingCallsMade).toBe(1);
+    expect(result.turnsErrored).toBe(3);
+  });
+
+  test("a row that cannot be written costs itself, not its batch", async () => {
+    const { db, store, writes } = makeDb(turns(6), { badTurns: [1] });
+
+    const result = await makePipeline(db, makeFakeEmbeddingService(), 3).run();
+
+    // The batch with turn 1 fails, its three rows are written alone, the next batch is whole.
+    expect(writes).toEqual([3, 1, 1, 1, 3]);
+    expect(result.turnsEmbedded).toBe(5);
+    expect(result.turnsErrored).toBe(1);
+    expect([...store.values()].filter((r) => r.embedding === null)).toHaveLength(1);
   });
 });
