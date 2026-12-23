@@ -627,7 +627,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   ["require-duplicate-check-record", structuralGate],
-  ["retrospective-completeness-detector", structuralRecorder],
+  ["retrospective-completeness-detector", lexicalDetector],
   ["retrospective-trigger-scanner", lexicalDetector],
   [
     "silent-stretch-detector",
@@ -840,6 +840,15 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       mechanism: "structural",
       role: "infrastructure",
       note: "Between the two halves of the dispatch record: only the event AFTER an `Agent` launch names both the call and the worker. It writes a LOCAL file, because the stop hook needs the join before it opens a database connection, and closes the row itself for a foreground worker, whose stop event comes first.",
+    },
+  ],
+  [
+    "compose-step",
+    {
+      interventions: [injectAgent, recordReview],
+      mechanism: "structural",
+      role: "judge",
+      note: "Decides on a count of tool calls and on who started the turn, never on prose. The end-of-turn half only records: it compares the closing message with the tool's answer and writes one of four outcomes.",
     },
   ],
   [

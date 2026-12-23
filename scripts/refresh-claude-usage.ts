@@ -32,7 +32,10 @@ import { CLAUDE_PLAN_FILE, claudePlanCheckNote } from "../packages/domain/src/ca
 import { createClaudeConfigReader } from "../packages/domain/src/capacity/local-sources";
 import { nodeLocalFs } from "../packages/domain/src/capacity/live";
 import { ASSESSMENT_HORIZON_MS } from "../packages/domain/src/capacity/provider-assessment";
-import { refreshLedgerSchema } from "../packages/domain/src/capacity/refresh-ledger";
+import {
+  refreshLedgerSchema,
+  SILENT_TIMEOUT_HALT,
+} from "../packages/domain/src/capacity/refresh-ledger";
 import {
   clearPending,
   diagnoseOutput,
@@ -430,7 +433,9 @@ async function tick(
       // intentional-swallow: an unreadable activity signal can only defer to the hourly heartbeat.
     }
   }
-  const gate = decideRefresh(state, observedAt, activity, now, demand);
+  // Near the weekly limit nobody may be working, and a used reset must still be seen soon.
+  const nearLimit = before.nearLimit === true;
+  const gate = decideRefresh(state, observedAt, activity, now, demand, nearLimit);
   if (gate === "clock") return halt(state, "clock");
   const attempts = state.attempts.filter((t) => t > now - DAY_MS);
   // Ledger enums predate "demand"; a launched request is stored as "none" so older
@@ -440,7 +445,8 @@ async function tick(
   if (gate === "cap" || gate === "backoff" || gate === "wait") {
     // A refused request leaves the ledger byte-for-byte as it found it.
     if (!demand) persist(state);
-    const earliestAt = nextEligibleAt(state, observedAt, demand ? "demand" : "idle", now);
+    const timing = demand ? "demand" : "idle";
+    const earliestAt = nextEligibleAt(state, observedAt, timing, now, nearLimit);
     if (gate === "wait") return waitOutcome(before.fetched, now, earliestAt);
     return { result: "waiting", reason: gate, earliestAt, observedAt: before.fetched };
   }
@@ -494,6 +500,29 @@ async function tick(
     throw error;
   }
   if (classifyCommand(value) !== "local") {
+    // Killed at the deadline without a byte of output: the client did not answer in time. That is
+    // not the unexpected output the halt exists for, so it is a failed check with the normal
+    // backoff, and only the third in a row stops the checker. Anything else stops it at once.
+    const silent = result.termination === "timeout" && result.bytes?.byteLength === 0;
+    const timeouts = (state.timeouts ?? 0) + 1;
+    if (silent && timeouts < SILENT_TIMEOUT_HALT) {
+      const failed: State = {
+        ...reserved,
+        checkedAt: usageEnded,
+        outcome: "unchanged",
+        failures: Math.min(10, state.failures + 1),
+        timeouts,
+      };
+      persist(failed);
+      await noteFailure(started, result, before);
+      return {
+        result: "unchanged",
+        reason: "timeout",
+        earliestAt: nextEligibleAt(failed, failed.observedAt, "demand", usageEnded),
+        observedAt: failed.observedAt,
+        launched: true,
+      };
+    }
     const stopped = halt(reserved, "unexpected-command");
     // The halt itself gates rearm; `pending` keeps that gate if a later diagnosis
     // fails its preflight and rewrites the halt code.
@@ -510,6 +539,8 @@ async function tick(
     checkedAt: finished,
     outcome,
     failures: outcome === "unchanged" ? Math.min(10, state.failures + 1) : 0,
+    // An attested answer ends a row of silent timeouts.
+    timeouts: undefined,
     observedAt: Math.max(observedAt, after.fetched),
   };
   persist(done);

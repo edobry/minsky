@@ -7,7 +7,9 @@ import {
   PostgresPersistenceProvider,
   PostgresVectorPersistenceProvider,
   buildListenPostgresClient,
+  buildMigrationPostgresClient,
   buildPostgresClient,
+  withMigrationClient,
   CLOSE_TIMEOUT_SECONDS,
   createBoundedSocket,
   TLS_RECEIVE_ONLY_BOUND_FACTOR,
@@ -1420,5 +1422,35 @@ describe("verified TLS opt-in (mt#5605)", () => {
       )
     ).toThrow(PostgresTlsConfigError);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("withMigrationClient (mt#6081)", () => {
+  const config = { connectionString: "postgresql://u@127.0.0.1:1/d" };
+
+  test("closes its client when the work fails, and passes the failure on", async () => {
+    let ended = 0;
+    const client = { end: async () => void ended++ } as unknown as ReturnType<typeof postgres>;
+    const failing = withMigrationClient(
+      config,
+      async () => {
+        throw new Error("refused");
+      },
+      () => client
+    );
+    await expect(failing).rejects.toThrow("refused");
+    expect(ended).toBe(1);
+  });
+
+  test("the migration client has one connection and no inactivity bound", () => {
+    let options: Record<string, unknown> = {};
+    const factory = ((_: string, given: Record<string, unknown>) => {
+      options = given;
+      return {};
+    }) as unknown as typeof postgres;
+    buildMigrationPostgresClient({ ...config, idleTimeout: 1 }, factory, { env: {} });
+    expect(options.max).toBe(1);
+    expect(options.idle_timeout).toBe(0);
+    expect(options.socket).toBeUndefined();
   });
 });

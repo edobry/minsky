@@ -84,6 +84,34 @@ describe("embedding input truncation (mt#4212)", () => {
     expect(out.length).toBe(BUDGET * 3);
   });
 
+  /** Run the fallback path on `length` characters, recording what reaches the warn sink. */
+  async function fallbackRecordingWarnings(length: number) {
+    useTokenizer(new BrokenTokenizer());
+    const warnings: Array<Record<string, unknown> | undefined> = [];
+    const out = await truncateEmbeddingInput("z".repeat(length), MODEL, undefined, (_m, meta) =>
+      warnings.push(meta)
+    );
+    return { out, warnings };
+  }
+
+  test("the fallback does not warn about text of exactly its limit", async () => {
+    const { out, warnings } = await fallbackRecordingWarnings(BUDGET * 3);
+    expect(out).toHaveLength(BUDGET * 3);
+    expect(warnings).toEqual([]);
+  });
+
+  test("the fallback warns with the lengths when it cuts", async () => {
+    const { out, warnings } = await fallbackRecordingWarnings(BUDGET * 3 + 1);
+    expect(out).toHaveLength(BUDGET * 3);
+    expect(warnings).toEqual([
+      expect.objectContaining({
+        model: MODEL,
+        maxChars: BUDGET * 3,
+        originalChars: BUDGET * 3 + 1,
+      }),
+    ]);
+  });
+
   test("a tokenizer failure never propagates to the caller", async () => {
     useTokenizer(new BrokenTokenizer());
     // Sending an untruncated input is a guaranteed 400, so degrading is strictly

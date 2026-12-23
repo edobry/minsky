@@ -25,7 +25,13 @@ import type { Task } from "./types";
 import { TaskStatus } from "./taskConstants";
 import { isTerminal } from "./workflows";
 import { checkPlanEdit, withRemovedEntries } from "./plan-loss";
-import { movedTargets, readAccounting, settlePlanEdit, type TaskState } from "./plan-accounting";
+import {
+  localDate,
+  movedTargets,
+  readAccounting,
+  settlePlanEdit,
+  type TaskState,
+} from "./plan-accounting";
 
 /** A task younger than this, and still being planned, is a draft. */
 export const DRAFT_HOURS = 2;
@@ -76,7 +82,7 @@ async function readCurrent(
   };
 }
 
-async function statesOf(
+export async function statesOf(
   service: TaskServiceInterface,
   ids: string[]
 ): Promise<Map<string, TaskState>> {
@@ -151,7 +157,7 @@ export async function writeTaskSpecThroughGate(args: {
           check,
           accounting,
           after,
-          today: now.toISOString().slice(0, 10),
+          today: localDate(now),
           taskStates: await statesOf(taskService, movedTargets(accounting)),
         });
         if (!settlement.ok) throw new PlanLossError(settlement.message);

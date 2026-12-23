@@ -330,6 +330,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "operator-deferral-detector",
         "pre-narration-detector",
         "require-duplicate-check-record",
+        "retrospective-completeness-detector",
         "retrospective-trigger-scanner",
         "secret-request-in-chat-detector",
         "silent-stretch-detector",
@@ -503,6 +504,8 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   // axes are genuinely bounded, so `renderWorstCase` is a proved ceiling.
   "pre-narration-detector": "capped", // one line per category, phrase at 200
   "require-duplicate-check-record": "fixed",
+  // Nine part names at most, and one file path cut to MAX_REF_CHARS.
+  "retrospective-completeness-detector": "capped",
   "retrospective-trigger-scanner": "capped", // cappedEvidenceLines x3 (mt#3705)
   // One line per matched pattern PER SURFACE, and neither the match count nor
   // the surface count is capped — a turn with many matching sentences exceeds

@@ -334,7 +334,8 @@ export class SubagentDispatchTracker {
    *   - **Parent key** — when the pair `(parentAgentSessionId, parentToolUseId)`
    *     names a row, UPDATE that row, also when `input.id` names another one. One
    *     exception (mt#6144): the key's row has ended, and the id's row is open and
-   *     has no parent key of its own.
+   *     has no parent key of its own. When the pair names NO row, INSERT a row for
+   *     it; `input.id` is not consulted, and not reused if it names a row (mt#6074).
    *   - **Strong binding** — when `input.id` is set AND a row with that id exists,
    *     UPDATE that EXACT row. With an id that is known to be current, such as the
    *     one a recovery has just written, an update cannot land on another attempt
@@ -408,8 +409,10 @@ export class SubagentDispatchTracker {
       // continued after a recovery: it keeps the key of its first, ended row,
       // while the marker names the open one. The exception does not take a marker
       // row that has a launch key of its own, which belongs to another worker.
-      // Not covered: when this write's key names no row, the marker's row is
-      // taken whatever key it has.
+      // mt#6074: a write whose key names no row does not take the marker's row.
+      // The marker is read from the worker's folder, which is the launching
+      // chat's, so its row is the dispatch INTO that workspace. Such a write
+      // INSERTs the row of its own launch, under a new id.
       const continuedPastLaunchRow =
         byParentKey != null &&
         byParentKey.endedAt != null &&
@@ -417,9 +420,11 @@ export class SubagentDispatchTracker {
         byId.id !== byParentKey.id &&
         byId.parentToolUseId == null &&
         byId.endedAt == null;
+      const namesALaunch = input.parentAgentSessionId != null && input.parentToolUseId != null;
       let targetRow: UpsertTargetRow | undefined = continuedPastLaunchRow
         ? byId
-        : (byParentKey ?? byId);
+        : (byParentKey ?? (namesALaunch ? undefined : byId));
+      const idBelongsToAnotherRow = namesALaunch && byParentKey == null && byId != null;
       // The pair stays on its own row: copying it would break the UNIQUE index
       // and lose the whole write.
       const write =
@@ -458,12 +463,15 @@ export class SubagentDispatchTracker {
       } else {
         // INSERT new row. A workspace belongs to one task, so a writer that
         // cannot name it takes it from the workspace's last row.
+        // An id that names another launch's row is not reused: it is that row's
+        // primary key (mt#6074).
+        const fresh = idBelongsToAnotherRow ? { ...input, id: undefined } : input;
         const [inserted] = await this.db
           .insert(subagentInvocationsTable)
           .values(
-            input.taskId === UNKNOWN_TASK_ID && workspaceTaskId
-              ? { ...input, taskId: workspaceTaskId }
-              : input
+            fresh.taskId === UNKNOWN_TASK_ID && workspaceTaskId
+              ? { ...fresh, taskId: workspaceTaskId }
+              : fresh
           )
           .returning({ id: subagentInvocationsTable.id });
         persistedId = inserted?.id ?? null;

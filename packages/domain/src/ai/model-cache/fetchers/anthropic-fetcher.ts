@@ -94,6 +94,15 @@ export class AnthropicModelFetcher implements ModelFetcher {
         throw error;
       }
 
+      // The time limit above aborts the request. Keep that apart from other failures.
+      if (error instanceof Error && error.name === "AbortError") {
+        throw new ModelFetchError(
+          "Request timeout while fetching Anthropic models",
+          this.provider,
+          "REQUEST_TIMEOUT"
+        );
+      }
+
       const errorMessage = error instanceof Error ? error.message : String(error);
       throw new ModelFetchError(
         `Failed to fetch Anthropic models: ${errorMessage}`,

@@ -20,7 +20,7 @@ export interface Sides {
 // ---------------------------------------------------------------------------
 
 /** Tests that need more than this check has: a database, Docker, their own packages. */
-const NOT_HERE = [
+export const NOT_HERE = [
   "tests/integration/",
   "evals/",
   "infra/",
@@ -80,7 +80,7 @@ export function looksAtFolders(file: string, text: string): boolean {
 }
 
 /** Tests that run whatever has changed. */
-function runsAlways(file: string, text: string): boolean {
+export function runsAlways(file: string, text: string): boolean {
   // It imports something, and nobody can tell what.
   return looksAtFolders(file, text) || hasUnresolvedIdentifierImport(text);
 }
