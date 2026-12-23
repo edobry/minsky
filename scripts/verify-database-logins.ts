@@ -385,6 +385,36 @@ try {
     });
     return "replication and server settings only, no application data";
   });
+  await check("minsky_ops files a task and cannot change or delete one", () =>
+    using(connect("minsky_ops"), async (sql) => {
+      // As minskyTaskBackend.ts writes a new task, in one transaction.
+      await sql.begin(async (tx) => {
+        await tx.unsafe(`INSERT INTO public.tasks (id, title, status)
+          VALUES ('mt#2', 'filed', 'TODO') ON CONFLICT DO NOTHING RETURNING id`);
+        await tx.unsafe(`INSERT INTO public.task_specs (task_id, content) VALUES ('mt#2', 'text')
+          ON CONFLICT (task_id) DO UPDATE SET content = 'text'`);
+      });
+      const forbidden = [
+        "UPDATE public.tasks SET title = 'x'",
+        "DELETE FROM public.tasks",
+        "UPDATE public.task_specs SET content = 'x'",
+        "DELETE FROM public.task_specs",
+        `INSERT INTO public.task_specs (task_id, content) VALUES ('mt#2', 'x')
+          ON CONFLICT (task_id) DO UPDATE SET content = 'x'`,
+      ];
+      for (const statement of forbidden) await expectForbidden(sql, statement);
+      const [spec] = await sql`SELECT content FROM public.task_specs WHERE task_id = 'mt#2'`;
+      assert(spec?.content === "text", "the text of the task changed");
+    })
+  );
+  // The trigger holds only that login back.
+  await check("minsky_cli still changes a task's text", () =>
+    using(connect("minsky_cli"), async (sql) => {
+      const rows = await sql`
+        UPDATE public.task_specs SET content = 'new' WHERE task_id = 'mt#2' RETURNING task_id`;
+      assert(rows.length === 1, "the text was not changed");
+    })
+  );
   await checkMigrations();
 } catch (error) {
   failures++;

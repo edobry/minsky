@@ -3526,7 +3526,7 @@
             },
             {
               "flags": ["--commit-timeout-ms"],
-              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 10 minutes.",
+              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 12 minutes.",
               "takesValue": true
             },
             {
@@ -6831,6 +6831,23 @@
                 }
               ],
               "commandId": "capacity.plans"
+            },
+            {
+              "name": "wait",
+              "description": "Command line only. Waits without using Claude until Claude capacity is back (a used reset or the weekly renewal seen in a stored reading), then prints the new levels and ends. It also ends, with its own word and a nonzero exit code, when readings stopped, Conductor's jobs do not run or the time is over. Start it with Bash and run_in_background: true. Reads two local files; opens no database, asks no provider and writes nothing.",
+              "options": [
+                {
+                  "flags": ["--max-minutes"],
+                  "description": "Give up after this many minutes (then 15 more awake minutes, so a Mac that just woke gets its reading first). Default: no limit of its own.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--state-dir"],
+                  "description": "Another folder with copies of Conductor's two files, for a check by hand. Default: the Conductor state folder of this Mac.",
+                  "takesValue": true
+                }
+              ],
+              "commandId": "capacity.wait"
             }
           ]
         }

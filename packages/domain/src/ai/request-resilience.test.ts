@@ -1,5 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import { isProviderHealthSignal, isRetryableAIError } from "./request-resilience";
+import { transformError } from "./completion-transforms";
 import { ProviderInputError, RateLimitError } from "./enhanced-error-types";
 
 /** The exact error OpenAI returned 76 times on 2026-08-17 (mt#4212). */
@@ -51,5 +52,28 @@ describe("isRetryableAIError with ProviderInputError (mt#4212)", () => {
     expect(isRetryableAIError(new RateLimitError("429", "openai", 60, 0, 0))).toBe(true);
     expect(isRetryableAIError(new Error("503 Service Unavailable"))).toBe(true);
     expect(isRetryableAIError(new Error("code=insufficient_quota"))).toBe(false);
+  });
+});
+
+describe("isProviderHealthSignal on a transformed completion error (mt#6146)", () => {
+  test("still sees an input defect that only the provider's own words name", () => {
+    const rejected = Object.assign(new Error("Input exceeds the maximum input length"), {
+      statusCode: 400,
+    });
+
+    const transformed = transformError(rejected, "morph", "m");
+
+    expect(transformed.message).not.toContain("maximum input length");
+    expect(isProviderHealthSignal(transformed)).toBe(false);
+  });
+
+  // OpenAI types a rejected key `invalid_request_error` too. That one is about the account.
+  test("still counts a rejected key against the provider", () => {
+    const rejected = Object.assign(new Error("Incorrect API key provided"), {
+      statusCode: 401,
+      data: { error: { type: "invalid_request_error", code: "invalid_api_key" } },
+    });
+
+    expect(isProviderHealthSignal(transformError(rejected, "openai", "m"))).toBe(true);
   });
 });
