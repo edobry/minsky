@@ -185,7 +185,22 @@ function evidence({ figure, missingWindows }: CostPeriod): string {
     : `${have} ${missingWindows} more are needed for a figure that is not provisional.`;
 }
 
-function showPeriod(p: CostPeriod, summary: boolean) {
+/** Missing tokens shrink the divisor, so every ratio built on them reads high. */
+function unreadableWarning(files: number, lines: number): string | null {
+  const parts = [
+    ...(files === 0
+      ? []
+      : [`${files} transcript ${files === 1 ? "file or folder" : "files or folders"}`]),
+    ...(lines === 0 ? [] : [`${lines} damaged ${lines === 1 ? "line" : "lines"}`]),
+  ];
+  if (parts.length === 0) return null;
+  return (
+    `${parts.join(" and ")} could not be read. Their tokens are missing, so points per token ` +
+    "may be too high."
+  );
+}
+
+function showPeriod(p: CostPeriod, summary: boolean, warning: string | null) {
   const { figure, listPriceCheck: check } = p;
   return {
     start: iso(figure.periodStart),
@@ -198,6 +213,7 @@ function showPeriod(p: CostPeriod, summary: boolean) {
             low: short(figure.low),
             high: short(figure.high),
             provisional: figure.provisional,
+            ...(warning === null ? {} : { warning }),
           }
         : null,
     ...(figure.kind === "abstained" ? { noFigureBecause: figure.reason } : {}),
@@ -231,11 +247,19 @@ function cachedNote(estimate: CostEstimate): string[] {
   ];
 }
 
-function notesFor(estimates: readonly CostEstimate[], boostNote: string | null) {
+function notesFor(
+  estimates: readonly CostEstimate[],
+  boostNote: string | null,
+  warning: string | null
+) {
   return [
+    ...(warning === null ? [] : [warning]),
     "Token weights come from published list prices. That the allowance follows them is assumed.",
     "Use from claude.ai, a phone or another computer moves the same meter and can only push the " +
-      "ratio up, so the truth is more likely near the low end.",
+      "ratio up.",
+    "Every transcript on this machine is counted, but only the signed-in account's meter is read, " +
+      "and this is not checked. Use by another account or an API key pushes the ratio down. The " +
+      "truth is near the low end only if all use on this machine drew on the signed-in account.",
     "Each figure holds for its own period. A boost changes what a point is worth.",
     `Fewer than ${SETTLED_WINDOWS} usable windows are thin evidence. No figure is tested on ` +
       "later windows yet, and points per worker are not estimated.",
@@ -261,6 +285,9 @@ async function buildReport(args: readonly string[], deps: CostReportDeps): Promi
   }
   const { sources, unreadableFiles, skippedOldFiles } = await deps.transcripts(range.sinceMs);
   const messages = dedupeMessages(sources);
+  // A file's cut-off last line is most often one still being written, so it is not damage.
+  const damagedLines = sources.reduce((n, s) => n + s.unreadableLines - (s.cutOff ? 1 : 0), 0);
+  const warning = unreadableWarning(unreadableFiles, damagedLines);
   const estimates = SCOPES.map((scope) =>
     estimateClaudeCost({ scope, range, readings, messages, boosts })
   );
@@ -273,9 +300,9 @@ async function buildReport(args: readonly string[], deps: CostReportDeps): Promi
         scope: e.scope,
         readings: e.readings,
         readingsWithoutValue: e.unknownReadings,
-        periods: e.periods.map((p) => showPeriod(p, summary)),
+        periods: e.periods.map((p) => showPeriod(p, summary, warning)),
       })),
-      notes: notesFor(estimates, note),
+      notes: notesFor(estimates, note, warning),
       scan: { files: sources.length, skippedOldFiles, unreadableFiles },
     },
     null,

@@ -151,6 +151,10 @@ const larger = (a: Tokens, b: Tokens): Tokens => ({
   cacheRead: Math.max(a.cacheRead, b.cacheRead),
 });
 
+/** Cache writes a line states were written for five minutes; `cacheWriteUnsplit` is not stated. */
+const statedFiveMinute = (u: RawUsage): number =>
+  u.cacheWrite - u.cacheWrite1h - u.cacheWriteUnsplit;
+
 const addTokens = (into: Tokens, from: Tokens): void => {
   into.input += from.input;
   into.output += from.output;
@@ -282,9 +286,12 @@ export function dedupeMessages(sources: readonly SourceUsage[]): CountedMessage[
         byId.set(usage.messageId, { ...usage, owner });
         continue;
       }
+      // Merge what was stated, then derive what was not: the smallest or largest unstated
+      // count of two lines is wrong when one of them is an earlier, smaller snapshot.
+      const fiveMinute = Math.max(statedFiveMinute(seen), statedFiveMinute(usage));
       Object.assign(seen, larger(seen, usage));
       seen.cacheWrite1h = Math.max(seen.cacheWrite1h, usage.cacheWrite1h);
-      seen.cacheWriteUnsplit = Math.min(seen.cacheWriteUnsplit, usage.cacheWriteUnsplit);
+      seen.cacheWriteUnsplit = Math.max(0, seen.cacheWrite - seen.cacheWrite1h - fiveMinute);
       seen.fast ||= usage.fast;
     }
   }
