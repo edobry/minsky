@@ -710,7 +710,6 @@ import {
   advisoryEffect,
   recorderEffect,
   mutatorEffect,
-  ACTION_REQUEST_PRIORITY,
 } from "./registry-effects";
 
 export {
@@ -843,7 +842,10 @@ export const GUARD_REGISTRY: GuardRegistration[] = [
     module: () => import("./calibration-review-cadence-detector").then((m) => ({ run: m.run })),
     timeoutMs: 10000,
     denyCapable: false,
-    contextPriority: ACTION_REQUEST_PRIORITY,
+    // The note informs: a busy chat need not act. 10 rather than none, because
+    // the guard records a log as named before the block is composed, so a note
+    // dropped for budget stays unsaid for a whole cooldown.
+    contextPriority: 10,
     // 450, unchanged (mt#3824 R2): the OLD 450 was a moving target because the
     // render was uncapped — a due-log count driven by real activity AND by
     // wall-clock (`liveSinceDate + reviewByDays` window closures) scaled the

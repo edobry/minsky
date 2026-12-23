@@ -29,6 +29,7 @@ const ONLY_INFORMS = [
   "inject-memory-capture",
   "context-fill-gauge",
   "memory-search",
+  "calibration-review-cadence-detector",
 ];
 // These contribute no note.
 const NO_NOTE = ["auto-session-title"];

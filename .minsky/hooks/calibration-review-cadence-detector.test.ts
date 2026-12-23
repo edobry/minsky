@@ -328,8 +328,101 @@ describe("planCadence", () => {
 
     const first = planCadence(due, store, TEST_SESSION_A, NOW);
     expect(first.warning).toContain("newcomer");
-    // The logs named before wait out the cooldown, listed or not.
-    expect(planCadence(due, first.updated, TEST_SESSION_B, NOW).warning).toBeNull();
+    // The expired logs the note had no room for follow; the newcomer does not repeat.
+    const second = planCadence(due, first.updated, TEST_SESSION_B, NOW);
+    expect(second.warning).not.toBeNull();
+    expect(second.warning).not.toContain("newcomer");
+  });
+
+  /** Plans until quiet; returns every name the notes listed and how many notes it took. */
+  const drain = (due: ReviewDueLog[], start: LastWarnedStore) => {
+    let store = start;
+    const named: string[] = [];
+    let notes = 0;
+    for (; notes <= due.length; notes++) {
+      const plan = planCadence(due, store, TEST_SESSION_A, NOW);
+      if (plan.warning === null) break;
+      named.push(...namesIn(plan.warning));
+      store = plan.updated;
+    }
+    return { named, notes };
+  };
+  const warnedAt = (logs: ReviewDueLog[], ms: number): LastWarnedStore =>
+    Object.fromEntries(
+      logs.map((d) => [
+        d.path,
+        { lastWarnedAt: new Date(ms).toISOString(), lastWarnedFireCount: 1 },
+      ])
+    );
+  const EXPIRED = NOW - COOLDOWN_MS - 60_000;
+
+  test("names every log of an expired backlog larger than one note holds", () => {
+    const { named, notes } = drain(many, warnedAt(many, EXPIRED));
+
+    expect(notes).toBeLessThanOrEqual(many.length);
+    expect(named.sort()).toEqual(many.map((d) => d.name).sort());
+  });
+
+  test("names the log that has waited longest first", () => {
+    const oldest = many[many.length - 1] as ReviewDueLog;
+    const store = { ...warnedAt(many, EXPIRED), ...warnedAt([oldest], EXPIRED - COOLDOWN_MS) };
+
+    const plan = planCadence(many, store, TEST_SESSION_A, NOW);
+
+    expect(namesIn(plan.warning ?? "")[0]).toBe(oldest.name);
+  });
+
+  test("names a log again when it passes its threshold after a review", () => {
+    const [log] = many as [ReviewDueLog];
+    const namedMonthsAgo = NOW - 90 * 24 * 60 * 60 * 1000;
+    for (const namedMs of [namedMonthsAgo, NOW - 60_000]) {
+      const watermarks = {
+        [log.path]: {
+          lastReviewedCount: 10,
+          lastReviewedAt: new Date(namedMs + 30_000).toISOString(),
+        },
+      };
+      const store = warnedAt([log], namedMs);
+
+      const plan = planCadence([log], store, TEST_SESSION_A, NOW, watermarks);
+
+      expect(plan.warning).toContain(log.name);
+      const next = planCadence([log], plan.updated, TEST_SESSION_A, NOW, watermarks);
+      expect(next.warning).toBeNull();
+    }
+  });
+
+  test("a review before the last note does not restart the cooldown", () => {
+    const [log] = many as [ReviewDueLog];
+    const watermarks = {
+      [log.path]: { lastReviewedCount: 10, lastReviewedAt: new Date(EXPIRED).toISOString() },
+    };
+
+    const plan = planCadence([log], warnedNow([log]), TEST_SESSION_A, NOW, watermarks);
+
+    expect(plan.warning).toBeNull();
+  });
+
+  test("the pending-ask line alone does not count as naming the log", () => {
+    const [log] = many as [ReviewDueLog];
+    const asked = planCadence([{ ...log, openAskId: TEST_ASK_ID }], {}, TEST_SESSION_A, NOW);
+
+    const resolved = planCadence([log], asked.updated, TEST_SESSION_A, NOW);
+
+    expect(resolved.warning).toContain(log.name);
+  });
+
+  test("tells a chat once about a later ask on the same log", () => {
+    const [log] = many as [ReviewDueLog];
+    const first = { ...log, openAskId: TEST_ASK_ID };
+    const later = { ...log, openAskId: "a-later-ask" };
+    const afterFirst = planCadence([first], {}, TEST_SESSION_A, NOW);
+
+    const afterLater = planCadence([later], afterFirst.updated, TEST_SESSION_A, NOW);
+    const again = planCadence([later], afterLater.updated, TEST_SESSION_A, NOW);
+
+    expect(afterLater.pending).toEqual([later]);
+    expect(again.pending).toEqual([]);
   });
 
   test("a grown log adds no note inside the cooldown", () => {
@@ -979,8 +1072,8 @@ describe("pending-ask line with two chats taking turns", () => {
       watermarkCount: 1437,
       openAskId: TEST_ASK_ID,
     };
-    const afterA = buildPendingAskRecord(undefined, TEST_SESSION_A, NOW_ISO);
-    const afterB = buildPendingAskRecord(afterA, TEST_SESSION_B, NOW_ISO);
+    const afterA = buildPendingAskRecord(undefined, TEST_SESSION_A, TEST_ASK_ID);
+    const afterB = buildPendingAskRecord(afterA, TEST_SESSION_B, TEST_ASK_ID);
     const store: LastWarnedStore = { [due.path]: afterB };
 
     expect(selectPendingAskLogs([due], store, TEST_SESSION_A)).toEqual([]);
@@ -1166,19 +1259,20 @@ describe("buildPendingAskRecord", () => {
       lastWarnedAt: new Date(NOW - 5 * 24 * 60 * 60 * 1000).toISOString(),
       lastWarnedFireCount: 1000,
     };
-    const record = buildPendingAskRecord(priorRecord, TEST_SESSION_A, NOW_ISO);
+    const record = buildPendingAskRecord(priorRecord, TEST_SESSION_A, TEST_ASK_ID);
     expect(record.lastWarnedFireCount).toBe(1000);
-    expect(record.lastWarnedAt).toBe(NOW_ISO);
+    // Only the note that names a log moves its cooldown.
+    expect(record.lastWarnedAt).toBe(priorRecord.lastWarnedAt);
     expect(record.pendingAskWarnedSessionId).toBe(TEST_SESSION_A);
   });
 
   test("defaults lastWarnedFireCount to 0 when the log has never been warned about before", () => {
-    const record = buildPendingAskRecord(undefined, TEST_SESSION_A, NOW_ISO);
+    const record = buildPendingAskRecord(undefined, TEST_SESSION_A, TEST_ASK_ID);
     expect(record.lastWarnedFireCount).toBe(0);
   });
 
   test("stamps the given session id, enabling the once-per-session gate", () => {
-    const record = buildPendingAskRecord(undefined, TEST_SESSION_B, NOW_ISO);
+    const record = buildPendingAskRecord(undefined, TEST_SESSION_B, TEST_ASK_ID);
     expect(record.pendingAskWarnedSessionId).toBe(TEST_SESSION_B);
   });
 });

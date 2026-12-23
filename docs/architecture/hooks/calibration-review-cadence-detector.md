@@ -7,8 +7,15 @@
 **Dispatcher status:** runs on the ADR-028 guard-dispatcher framework, in-process via
 `dispatch-userpromptsubmit.ts`'s `GUARD_REGISTRY` entry `calibration-review-cadence-detector`
 (the LAST entry, preserving this hook's position after the other dispatcher slot in the
-`settings.json` order). Its note asks for an action, so in the merged block it is placed by
-`contextPriority`, ahead of the notes that only inform. See `guard-dispatcher-framework.md`.
+`settings.json` order). Its note informs: it says who reviews, and that a chat busy with other
+work need not act. So it is placed with the informing notes (`contextPriority: 10`), behind every
+note that asks for an action. See `guard-dispatcher-framework.md`.
+
+That place has a cost. When the merged block is over its size limit, this note is dropped before
+the notes that ask for an action and before the other notes at 10. The hook records a log as
+named before the dispatcher composes the block, so a dropped note is not repeated until the
+cooldown ends. It is placed at 10 rather than with no priority so that it is not the first note
+dropped.
 
 A `UserPromptSubmit` hook that warns when a hook-calibration JSONL log has
 crossed its review threshold, or has sat unreviewed for too long, so a
@@ -16,7 +23,7 @@ calibration review cannot silently lapse. Without it, calibration reviews lapse 
 detectors sit permanently gated at `INJECTION_ENABLED=false` past their own documented "review
 after ~10 fires" thresholds, and logs grow with zero reviews. The `/calibration-review` skill and
 the `mcp__minsky__observability_calibration-review` command do the mechanical sweep; this hook
-is what PROMPTS an agent to run them.
+keeps the due logs visible in chats so that the review is not forgotten.
 
 **Hook file:** `.claude/hooks/calibration-review-cadence-detector.ts`
 
@@ -49,28 +56,32 @@ kind-variant + parsing-branch pattern.
 
 **Re-warning suppression:** a small persisted state file in the project's state directory
 (`calibration-review-cadence-last-warned.json`, keyed by log path →
-`{lastWarnedAt, lastWarnedFireCount, pendingAskWarnedSessionId?, pendingAskWarnedSessionIds?}`).
+`{lastWarnedAt, lastWarnedFireCount, pendingAskWarnedSessionId?, pendingAskWarnedSessionIds?,
+pendingAskId?}`).
 A log is named at most once per `COOLDOWN_MS` (3 days) while still unaddressed. Growth in its
 fire count does not shorten that: a busy log grows between any two prompts, so a growth trigger
 adds the note to nearly every prompt. A log that has never been named is named on the next
-prompt once it is review-due. The state is shared by all chats of one project, so one chat sees
+prompt once it is review-due. A review ends that period: a log whose watermark `lastReviewedAt`
+is later than its `lastWarnedAt` counts as never named, so it is named again as soon as it is
+review-due again. The state is shared by all chats of one project, so one chat sees
 the note and the others do not.
 
-**More due logs than fit:** the note is bounded in size. Never-named logs are listed first, and
-one that does not fit stays unrecorded, so a following prompt names it; each note names at least
-one. A log named before counts toward "…and K more" and waits out its cooldown. A backlog of
-never-named logs therefore produces a few notes in a row, then none.
+**More due logs than fit:** the note is bounded in size. Only a log the note names is recorded.
+One that only counts toward "…and K more" stays unrecorded, so a following prompt names it; each
+note names at least one. Never-named logs are listed first, then the ones named longest ago. A
+backlog therefore produces a few notes in a row, then none.
 
 **Ask-aware suppression:** a due log whose watermark carries an
 `openAskId` (written by the `/calibration-review` skill's Step 5 after filing
 a disposition Ask) is NOT routed through the normal fire-count/cooldown
 warning at all. Instead it shows a single low-noise "disposition pending on
-ask `<id>`" line, at most once per `session_id` (tracked via
-`pendingAskWarnedSessionIds`) — re-running the skill while the prior
+ask `<id>`" line, at most once per `session_id` and ask (tracked via
+`pendingAskWarnedSessionIds` and `pendingAskId`) — re-running the skill while the prior
 flip/tune/keep decision is still awaiting the operator would otherwise just
 reproduce the same pending question. The `openAskId` reference is cleared by
 the skill (via `clearAskId`) once it confirms via `asks_list` that the ask
-has reached a terminal state, at which point the normal cooldown applies. The
+has reached a terminal state, at which point the normal cooldown applies. The pending line does
+not count as naming the log: it neither starts nor extends a cooldown. The
 `observability.calibration-review` command also refuses to silently `--ack`
 (and thereby mark "reviewed") a past-threshold log whose watermark already
 carries an `openAskId` when the call doesn't also supply `askId` — belt-and-

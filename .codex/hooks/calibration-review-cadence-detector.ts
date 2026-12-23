@@ -188,6 +188,7 @@ export interface UserPromptSubmitInput extends ClaudeHookInput {
 
 /** Per-log last-warned record, keyed by log path. */
 export interface LastWarnedRecord {
+  /** When the note last named this log; empty when only the pending-ask line has. */
   lastWarnedAt: string;
   lastWarnedFireCount: number;
   /**
@@ -201,10 +202,12 @@ export interface LastWarnedRecord {
    * the line comes back on every prompt.
    */
   pendingAskWarnedSessionIds?: string[];
+  /** The ask those chats were told about. A later ask on the log starts the list over. */
+  pendingAskId?: string;
 }
 export type LastWarnedStore = Record<string, LastWarnedRecord>;
 
-/** How many chats the pending-ask line remembers per log; keeps the state file small. */
+/** How many chats the pending-ask line remembers per log and ask; keeps the state file small. */
 const PENDING_ASK_SESSION_MEMORY = 500;
 
 /**
@@ -238,7 +241,8 @@ export function shouldReWarn(
  * prior turn in this same session already showed it (tracked via
  * `pendingAskWarnedSessionIds`). A log with `openAskId` set whose pending
  * line was already shown this session is fully suppressed (no line at all,
- * not even a repeat) until either the session changes or the ask resolves.
+ * not even a repeat) until either the session changes, the log's ask changes,
+ * or the ask resolves.
  */
 export function selectPendingAskLogs(
   due: ReviewDueLog[],
@@ -248,6 +252,7 @@ export function selectPendingAskLogs(
   return due.filter((d) => {
     if (!d.openAskId) return false;
     const prior = lastWarned[d.path];
+    if (prior?.pendingAskId && prior.pendingAskId !== d.openAskId) return true;
     if (prior?.pendingAskWarnedSessionId === sessionId) return false;
     return !prior?.pendingAskWarnedSessionIds?.includes(sessionId);
   });
@@ -257,22 +262,23 @@ export function selectPendingAskLogs(
  * Build the `LastWarnedRecord` to persist when showing the "disposition
  * pending" line for a log this turn (mt#2659 review fix, non-blocking b).
  *
- * `lastWarnedFireCount` carries forward from the last full note (0 if there
- * never was one): the pending line is not a full note.
+ * `lastWarnedAt` and `lastWarnedFireCount` carry forward from the last full
+ * note (empty and 0 if there never was one): the pending line is not a full
+ * note, so it neither starts a cooldown nor counts as having named the log.
  */
 export function buildPendingAskRecord(
   priorRecord: LastWarnedRecord | undefined,
   sessionId: string,
-  nowIso: string
+  askId: string | undefined
 ): LastWarnedRecord {
+  const sameAsk = !priorRecord?.pendingAskId || priorRecord.pendingAskId === askId;
+  const told = sameAsk ? (priorRecord?.pendingAskWarnedSessionIds ?? []) : [];
   return {
-    lastWarnedAt: nowIso,
+    lastWarnedAt: priorRecord?.lastWarnedAt ?? "",
     lastWarnedFireCount: priorRecord?.lastWarnedFireCount ?? 0,
     pendingAskWarnedSessionId: sessionId,
-    pendingAskWarnedSessionIds: [
-      ...(priorRecord?.pendingAskWarnedSessionIds ?? []),
-      sessionId,
-    ].slice(-PENDING_ASK_SESSION_MEMORY),
+    pendingAskWarnedSessionIds: [...told, sessionId].slice(-PENDING_ASK_SESSION_MEMORY),
+    pendingAskId: askId,
   };
 }
 
@@ -396,37 +402,55 @@ export function formatCadenceWarning(due: ReviewDueLog[]): string {
 }
 
 /**
+ * The records that still hold. A review ends the period a log was named for, so
+ * a log that was named before its last review counts as never named.
+ */
+function recordsSinceReview(
+  lastWarned: LastWarnedStore,
+  watermarks: WatermarkStore
+): LastWarnedStore {
+  return Object.fromEntries(
+    Object.entries(lastWarned).filter(([path, record]) => {
+      const reviewedMs = Date.parse(watermarks[path]?.lastReviewedAt ?? "");
+      return !(reviewedMs > Date.parse(record.lastWarnedAt));
+    })
+  );
+}
+
+/**
  * Decide what this prompt says and what to remember about it. Pure.
  *
- * Logs that were never named go first. One that does not fit stays unrecorded,
- * so a later prompt names it; one named before is recorded even when it only
- * counts toward "…and K more", so it waits out its cooldown.
+ * Only a log the note names is recorded. One that only counts toward
+ * "…and K more" stays as it was, so a later prompt names it. Logs that were
+ * never named go first, then the ones named longest ago.
  */
 export function planCadence(
   due: ReviewDueLog[],
   lastWarned: LastWarnedStore,
   sessionId: string,
-  nowMs: number
+  nowMs: number,
+  watermarks: WatermarkStore = {}
 ): { warning: string | null; pending: ReviewDueLog[]; updated: LastWarnedStore } {
   const pending = selectPendingAskLogs(
     due.filter((d) => d.openAskId),
     lastWarned,
     sessionId
   );
+  const current = recordsSinceReview(lastWarned, watermarks);
+  const namedMs = (d: ReviewDueLog): number => Date.parse(current[d.path]?.lastWarnedAt ?? "") || 0;
   const toWarn = due
-    .filter((d) => !d.openAskId && shouldReWarn(d, lastWarned, nowMs))
-    .sort((a, b) => Number(Boolean(lastWarned[a.path])) - Number(Boolean(lastWarned[b.path])));
+    .filter((d) => !d.openAskId && shouldReWarn(d, current, nowMs))
+    .sort((a, b) => namedMs(a) - namedMs(b));
 
   const updated: LastWarnedStore = { ...lastWarned };
   const nowIso = new Date(nowMs).toISOString();
   for (const d of pending) {
-    updated[d.path] = buildPendingAskRecord(lastWarned[d.path], sessionId, nowIso);
+    updated[d.path] = buildPendingAskRecord(lastWarned[d.path], sessionId, d.openAskId);
   }
 
   if (toWarn.length === 0) return { warning: null, pending, updated };
   const { text, named } = fitCadenceWarning(toWarn);
-  for (const d of toWarn) {
-    if (!named.includes(d) && !lastWarned[d.path]) continue;
+  for (const d of named) {
     updated[d.path] = {
       ...lastWarned[d.path],
       lastWarnedAt: nowIso,
@@ -805,7 +829,13 @@ export async function run(
 
     const lastWarned = readJsonOrDefault<LastWarnedStore>(lastWarnedPath, {});
 
-    const { warning, pending, updated } = planCadence(due, lastWarned, input.session_id, now);
+    const { warning, pending, updated } = planCadence(
+      due,
+      lastWarned,
+      input.session_id,
+      now,
+      watermarks
+    );
     if (warning === null && pending.length === 0) return null;
     writeLastWarnedStore(lastWarnedPath, updated);
 
@@ -885,7 +915,13 @@ export async function main(): Promise<void> {
 
     const lastWarned = readJsonOrDefault<LastWarnedStore>(lastWarnedPath, {});
 
-    const { warning, pending, updated } = planCadence(due, lastWarned, input.session_id, now);
+    const { warning, pending, updated } = planCadence(
+      due,
+      lastWarned,
+      input.session_id,
+      now,
+      watermarks
+    );
     if (warning === null && pending.length === 0) process.exit(0);
     writeLastWarnedStore(lastWarnedPath, updated);
 
