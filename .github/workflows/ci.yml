@@ -1103,6 +1103,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: bun run test:evals-scoped-rule
 
+      # mt#6250: the unit tests of the comparison run's cost conversion. They
+      # use Minsky's price table and made-up report sources, nothing live. The
+      # run itself starts a model and runs by hand; its Python tests are not
+      # run here (see evals/agent/comparison/README.md).
+      - name: Test (evals/agent/comparison)
+        if: ${{ !cancelled() }}
+        run: bun run test:evals-comparison
+
       # mt#4129: a completeness check nothing invokes reproduces the outcome it
       # exists to prevent — mt#4071 is the demonstration, where the coordinate
       # audit reported `UNAUTHORED: interceptor-catalog-regen` from the moment
