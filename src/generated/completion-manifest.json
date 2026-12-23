@@ -8227,6 +8227,59 @@
             }
           ],
           "commandId": "principal.notify"
+        },
+        {
+          "name": "compose",
+          "description": "Write your closing message for the principal after a longer piece of work. You pass a sheet of facts in six parts and the last messages; a writer that did not do the work returns the message. Post `message` unchanged as your closing message. If the result says it was not composed, post your own message. Sends nothing by itself and can take up to 45 seconds. Not for a direct question that needs a direct answer, and not while the work is unfinished.",
+          "options": [
+            {
+              "flags": ["--true-now"],
+              "description": "Sheet part 2: What is true now (facts, with numbers and links that matter). Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--decisions"],
+              "description": "Sheet part 3: Decisions made for Eugene, each with its reason, and what else was possible. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--needed"],
+              "description": "Sheet part 4: What is needed from Eugene, with choices. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--problems"],
+              "description": "Sheet part 5: What went wrong, what is not checked, what is still open. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--words"],
+              "description": "Sheet part 6: Words Eugene may not know, each with a plain explanation. Short lines. Write \"None\" if empty.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--last-messages"],
+              "description": "The last messages between the principal and you, word for word, oldest first. Only the last 6000 characters are used.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--conversation-id"],
+              "description": "Id of the chat the message is for. Only written to the log.",
+              "takesValue": true
+            },
+            {
+              "flags": ["--json"],
+              "description": "Output in JSON format"
+            }
+          ],
+          "arguments": [
+            {
+              "name": "asked",
+              "required": true,
+              "description": "Sheet part 1: What Eugene last asked or wanted, in their words. Short lines. Write \"None\" if empty."
+            }
+          ],
+          "commandId": "principal.compose"
         }
       ]
     },
