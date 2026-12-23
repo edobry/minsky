@@ -3,10 +3,11 @@
  *
  * Minsky's file tools add a file's matching rules to their answer
  * (`scoped-rule-delivery.ts`): a long rule as a pointer only, a search as a
- * pointer only. A shell command brings none, Claude Code's own file tools bring
- * them only in the folder the chat started in, and Minsky's tools deliver no
- * nested CLAUDE.md. The generated prompt says so and names the rules and nested
- * CLAUDE.md files that match the dispatch's file list; bodies are not copied.
+ * pointer only. The shell and `session_exec` bring none, native tools bring them
+ * only in the checkout the chat started in, and Minsky's tools deliver no nested
+ * CLAUDE.md. The generated prompt says so, keeps the check by hand for where no
+ * rule comes, and names the rules and nested CLAUDE.md files that match the
+ * dispatch's file list; bodies are not copied.
  */
 
 import { existsSync, readdirSync } from "node:fs";
@@ -156,7 +157,7 @@ export function renderScopedRulesSection(
 
   const verb = readOnly ? "reviewing" : "editing";
   const parts = [
-    `Minsky's file tools add a file's rules to their read and edit answers; a long rule comes as name, first sentence and path only, so open it. A search only points to rules and a shell command gives none: read such a file with them before ${verb} it. Native file tools bring rules only in your starting folder; elsewhere check \`${RULES_DIR}/\`. Minsky's tools deliver no nested ${NESTED_GUIDE}: look in the file's folders.`,
+    `Rules tied to a file come with the answer when you read, write, edit or search-and-replace it through Minsky's file tools. A rule over 8,000 characters comes as name, first sentence and path only: read it at that path before ${verb} the file. A search gives a pointer only: open the rules it names. The shell and \`session_exec\` bring no rules. Native tools bring them only in the checkout the chat started in. Where no rule comes, check \`${RULES_DIR}/\` by hand for rules whose \`paths\` match the file, before ${verb} it. Minsky's tools deliver no nested ${NESTED_GUIDE}: look in the file's folders.`,
   ];
 
   const unreadNote =
