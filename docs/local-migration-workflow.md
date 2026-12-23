@@ -20,10 +20,11 @@ migrate command checks. It holds for both sets of migrations, Minsky's own
 
 2. **Ask before the merge, if the preview says so.** File one ask of kind
    `authorization.approve`. Say in it what is lost or rewritten, the command, the way back
-   and when you tried it, and where the copy of the affected tables is (see below). Give the
-   ask the metadata that the preview prints. It names each migration by tag and file hash,
-   so the yes holds for exactly these files: a file that is edited afterwards needs a new
-   yes.
+   and when you tried it, and where the copy of the affected tables is (see below). Name
+   each migration by its tag in the title or the question: the yes counts only for a
+   migration that the operator could read there. Also give the ask the metadata that the
+   preview prints. It names each migration by tag and file hash, so the yes holds for
+   exactly these files: a file that is edited afterwards needs a new yes.
 
 3. **Merge.**
 
@@ -42,43 +43,52 @@ migrate command checks. It holds for both sets of migrations, Minsky's own
 ## When the operator is asked
 
 The command reads every statement of a pending migration with Postgres' own parser and
-sorts it into one of these kinds:
+sorts it into one of these kinds. A table counts as new only if the same file creates it
+without `IF NOT EXISTS`: with it, the table may be there already, with data.
 
-| Kind                 | Examples                                                                                                                                     |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| adds                 | a new table, view, type or enum value; a new column that may be empty or has a constant default; an ordinary index                           |
-| changes a limit      | a constraint or default added, or replaced under the same name in the same file; `SET NOT NULL`; an ordinary index removed                   |
-| weakens a protection | a constraint removed for good; a unique index removed; a foreign key with `ON DELETE CASCADE`                                                |
-| slow index           | an index on JSON contents or on vectors (`gin`, `hnsw`, `ivfflat`)                                                                           |
-| touches stored data  | `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `UPDATE`, `DELETE`, `INSERT`, a changed column type, a rename, a new column that rewrites the table |
-| unknown              | everything else: `DO` blocks, functions, triggers, rights, row security, extensions                                                          |
+| Kind                 | Examples                                                                                                                                                                                                    |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| adds                 | a new table, view, type or enum value; a new column that may be empty or has a constant default; an ordinary index                                                                                          |
+| changes a limit      | a constraint or default added, or replaced later in the same file under the same name on the same table; `SET NOT NULL` and `DROP NOT NULL`; an ordinary index removed                                      |
+| weakens a protection | a constraint removed for good or replaced by one of another kind; a unique index removed or replaced by an ordinary one; a removed index that no other file creates; a foreign key with `ON DELETE CASCADE` |
+| slow index           | an index on JSON contents or on vectors (`gin`, `hnsw`, `ivfflat`)                                                                                                                                          |
+| touches stored data  | `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `UPDATE`, `DELETE`, `INSERT`, a changed column type, a rename, a new column that rewrites the table                                                                |
+| unknown              | everything else: `DO` blocks, functions, triggers, rights, row security, extensions                                                                                                                         |
 
 Which kinds go in without a yes is one list in
 `packages/domain/src/persistence/migration-rule.ts`. **Today that list is empty: every
 migration needs the operator's yes on a live database.**
 
 The yes is found by the command itself, without a flag: an `authorization.approve` ask
-whose metadata names the migration, answered with yes by the operator. An answer that an
-agent gave does not count. So the same command works by hand, in a pod and in a job.
+whose title or question names the migration and whose metadata names it with its file
+hash, answered with yes by the operator. The operator reads the title and the question,
+not the metadata. So a migration that only the metadata names has no yes, and the refusal
+says so. An answer that an agent gave does not count. So the same command works by hand,
+in a pod and in a job.
 
 All pending migrations go in together, in one transaction. If one of them lacks its yes,
 none is applied.
 
 A database counts as live unless its server says that it is a throwaway
-(`-c cluster_name=minsky-throwaway`), or the run found it empty and has just filled it.
-Test databases and a first installation therefore need no yes.
+(`-c cluster_name=minsky-throwaway`). A first installation needs no yes either: the run
+filled the empty database from the snapshot itself, or the tree's ledger is empty and none
+of the tables that the tree's files create exists. An empty ledger beside such tables is a
+lost ledger, not a first installation, and the rule applies.
 
 ## What the command guarantees
 
 - **One run at a time.** A run takes a lock in the database. A second run waits for the
-  first, then finds nothing to do and ends with success.
+  first, 10 seconds longer than a run may take, then finds nothing to do and ends with
+  success. If the lock is still held then, it gives up with a message.
 - **Limits.** A statement waits at most 5 seconds for a table that another session holds;
-  the run is then tried again, up to three times. The whole run may take 60 seconds. At a
-  limit nothing stays changed. An approved ask can allow more time with
-  `"maxSeconds"` in its metadata.
+  the run is then tried again, up to three times. The whole run may take 60 seconds from
+  the moment it holds the lock, all tries together. At a limit nothing stays changed. An
+  approved ask can allow more time with `"maxSeconds"` in its metadata; a waiting second
+  run then waits that much longer too.
 - **No migration is passed over.** A migration is applied only if its date in
   `meta/_journal.json` is later than every applied one. A file with an older date that is
-  not in the ledger is refused with its name.
+  not in the ledger is refused with its name. So is a file that was edited after it was
+  applied. The preview announces both.
 - **Going back works.** An older version of Minsky that meets a database with newer
   entries has nothing to do and says so.
 
@@ -98,10 +108,24 @@ pg_dump --format=custom --table=public.<table> --file=<table>-before-<tag>.dump 
 ```
 
 Use a `pg_dump` of the server's major version, and the login that may read every table.
-To put a table back, restore it under the superuser:
+To put a table back, restore the copy under the superuser:
 
 ```
-pg_restore --clean --if-exists --table=<table> --dbname="<address>" <table>-before-<tag>.dump
+pg_restore --clean --if-exists --single-transaction --exit-on-error --dbname="<address>" <table>-before-<tag>.dump
+```
+
+Do not add `--table`. The copy holds only this table, with its indexes and constraints.
+With `--table`, `pg_restore` would bring back the rows without them.
+
+The command drops the table and builds it again from the copy, in one transaction. If a
+step fails, nothing is changed. It fails when a foreign key of another table points at this
+table (`\d <table>` in `psql` lists them under "Referenced by"). Then drop those foreign
+keys, restore, and add them again:
+
+```
+ALTER TABLE <other> DROP CONSTRAINT <name>;
+-- pg_restore as above
+ALTER TABLE <other> ADD CONSTRAINT <name> FOREIGN KEY (<column>) REFERENCES <table> (<column>);
 ```
 
 Remove the copy when the change has proven itself.

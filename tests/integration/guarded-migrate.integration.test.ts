@@ -24,12 +24,17 @@ import postgres from "postgres";
 import {
   applyMigrationsGuarded,
   formatApprovalMetadata,
+  MIGRATION_RUN_LOCK_KEY,
   MigrationRefusedError,
   readMigrationTree,
   type GuardedMigrateOptions,
 } from "../../packages/domain/src/persistence/guarded-migrate";
 import type { StatementKind } from "../../packages/domain/src/persistence/migration-rule";
 import { PGVECTOR_DOCKER_IMAGE } from "../../packages/domain/src/persistence/pgvector-preflight";
+import {
+  buildPostgresClient,
+  withMigrationClient,
+} from "../../packages/domain/src/persistence/providers/postgres-provider";
 import { runPostgresSchemaMigrations } from "../../packages/domain/src/persistence/postgres-migration-operations";
 import {
   MINSKY_MIGRATIONS,
@@ -47,6 +52,7 @@ import {
 const GATED =
   process.env.RUN_INTEGRATION_TESTS === "1" && process.env.RUN_TESTCONTAINER_TESTS === "1";
 const USER = "guarded";
+const NEEDS_YES = "needs the operator's yes";
 /** The rule recommended in ask#15581. Not in force: only these tests pass it in. */
 const RECOMMENDED: readonly StatementKind[] = ["adds", "changes-limit"];
 const BASE = { tag: "0000_base", sql: "CREATE TABLE t (a int, b int);" };
@@ -54,7 +60,7 @@ const NULLABLE = { tag: "0001_nullable", sql: "ALTER TABLE t ADD COLUMN c text;"
 const DROP = { tag: "0001_drop", sql: "ALTER TABLE t DROP COLUMN b;" };
 const ASKS =
   "CREATE TABLE asks (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), kind text, state text, " +
-  "response jsonb, metadata jsonb)";
+  "title text NOT NULL, question text NOT NULL, response jsonb, metadata jsonb)";
 
 interface Migration {
   tag: string;
@@ -133,7 +139,15 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     const ask = async (
       folder: string,
       tag: string,
-      answer: { state?: string; responder?: string; payload?: unknown; hash?: string } = {}
+      answer: {
+        state?: string;
+        responder?: string;
+        payload?: unknown;
+        hash?: string;
+        /** What the operator reads. By default it names the migration. */
+        title?: string;
+        question?: string;
+      } = {}
     ) => {
       const files = readMigrationTree(folder).filter((file) => file.tag === tag);
       const metadata = JSON.parse(formatApprovalMetadata(files));
@@ -145,8 +159,9 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
               responder: answer.responder ?? "operator",
               payload: answer.payload ?? { chosen: "approve" },
             };
-      await sql`INSERT INTO asks (kind, state, response, metadata) VALUES
+      await sql`INSERT INTO asks (kind, state, title, question, response, metadata) VALUES
         ('authorization.approve', ${answer.state ?? "closed"},
+         ${answer.title ?? `Apply ${tag}`}, ${answer.question ?? "May it go in?"},
          ${JSON.stringify(response)}::text::jsonb, ${JSON.stringify(metadata)}::text::jsonb)`;
     };
     await sql.unsafe(ASKS);
@@ -196,7 +211,7 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     const db = await newDatabase();
     try {
       const folder = folderOf(BASE, NULLABLE);
-      await expect(db.run(folder)).rejects.toThrow("needs the operator's yes");
+      await expect(db.run(folder)).rejects.toThrow(NEEDS_YES);
       expect(await db.columns()).toEqual(["a", "b"]);
 
       await db.ask(folder, NULLABLE.tag);
@@ -217,13 +232,33 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       await db.ask(folder, DROP.tag, { responder: "com.anthropic.claude-code:conv:x" });
       await db.ask(folder, DROP.tag, { hash: "0".repeat(64) });
       await db.ask(folder, DROP.tag, { state: "cancelled" });
-      await expect(db.run(folder)).rejects.toThrow("needs the operator's yes");
+      await expect(db.run(folder)).rejects.toThrow(NEEDS_YES);
       expect(await db.columns()).toEqual(["a", "b"]);
 
       await db.ask(folder, DROP.tag);
       await db.run(folder);
       expect(await db.columns()).toEqual(["a"]);
       expect(db.said.join("\n")).toContain("The operator's yes was found");
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("the yes counts only for a migration that the ask's title or question names", async () => {
+    const db = await newDatabase();
+    try {
+      const folder = folderOf(BASE, DROP);
+      await db.ask(folder, DROP.tag, { title: "Apply the index migration", question: "May it?" });
+      const refused = db.run(folder);
+      await expect(refused).rejects.toThrow(NEEDS_YES);
+      await expect(refused).rejects.toThrow(
+        `names ${DROP.tag} in its metadata but not in its title or question`
+      );
+      expect(await db.columns()).toEqual(["a", "b"]);
+
+      await db.ask(folder, DROP.tag, { title: "A change", question: `Drop b with ${DROP.tag}?` });
+      await db.run(folder);
+      expect(await db.columns()).toEqual(["a"]);
     } finally {
       await db.close();
     }
@@ -288,6 +323,124 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       await expect(refused).rejects.toThrow("longer than its limit of 0.5 seconds");
       expect(await db.columns()).toEqual(["a", "b"]);
     } finally {
+      await db.close();
+    }
+  });
+
+  test("a piece with several statements is stopped at the limit as a whole", async () => {
+    const db = await newDatabase();
+    try {
+      const folder = folderOf(BASE, {
+        tag: "0001_three",
+        sql: "SELECT pg_sleep(1); SELECT pg_sleep(1); SELECT pg_sleep(1);",
+      });
+      const started = performance.now();
+      const refused = db.run(folder, { approvalFreeKinds: ["unknown"], limits: { totalMs: 1500 } });
+      await expect(refused).rejects.toThrow("longer than its limit of 1.5 seconds");
+      expect(performance.now() - started).toBeLessThan(2400);
+      expect(await db.ledger()).toBe(1);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("the limit counts over all tries, not for each one", async () => {
+    const db = await newDatabase();
+    const holder = postgres(db.url, { max: 1, onnotice: () => {} });
+    try {
+      const folder = folderOf(BASE, {
+        tag: "0001_slow_then_busy",
+        sql: "SELECT pg_sleep(0.6);--> statement-breakpoint\nALTER TABLE t ADD COLUMN c text;",
+      });
+      let release = () => {};
+      const held = holder.begin(async (tx) => {
+        await tx.unsafe("LOCK TABLE t IN ACCESS EXCLUSIVE MODE");
+        await new Promise<void>((resolve) => (release = resolve));
+      });
+      await Bun.sleep(200);
+      const refused = db.run(folder, {
+        approvalFreeKinds: ["adds", "unknown"],
+        limits: { tableWaitMs: 300, tableWaitPauseMs: 50, totalMs: 1500 },
+      });
+      await expect(refused).rejects.toThrow("longer than its limit of 1.5 seconds");
+      release();
+      await held;
+      expect(await db.columns()).toEqual(["a", "b"]);
+    } finally {
+      await holder.end({ timeout: 5 });
+      await db.close();
+    }
+  });
+
+  test("a second run waits as long as an approved ask lets the first one run", async () => {
+    const db = await newDatabase();
+    const holder = postgres(db.url, { max: 1, onnotice: () => {} });
+    try {
+      const folder = folderOf(BASE, NULLABLE);
+      const limits = { totalMs: 300, runLockMarginMs: 200 };
+      await holder.unsafe(`SELECT pg_advisory_lock(${MIGRATION_RUN_LOCK_KEY})`);
+      await expect(db.run(folder, { limits })).rejects.toThrow(
+        "held the run lock for more than 0.5"
+      );
+
+      const metadata = JSON.parse(
+        formatApprovalMetadata(readMigrationTree(folder).filter((f) => f.tag === NULLABLE.tag))
+      );
+      metadata.migrationApproval.maxSeconds = 3;
+      await db.sql`INSERT INTO asks (kind, state, title, question, response, metadata) VALUES
+        ('authorization.approve', 'closed', ${`Apply ${NULLABLE.tag}`}, 'May it run for 3 seconds?',
+         '{"responder":"operator","payload":{"chosen":"approve"}}'::jsonb,
+         ${JSON.stringify(metadata)}::text::jsonb)`;
+      const second = db.run(folder, { limits });
+      await Bun.sleep(1000);
+      await holder.unsafe(`SELECT pg_advisory_unlock(${MIGRATION_RUN_LOCK_KEY})`);
+      expect((await second).applied).toEqual([NULLABLE.tag]);
+    } finally {
+      await holder.end({ timeout: 5 });
+      await db.close();
+    }
+  });
+
+  test("an empty ledger beside the tree's tables is a lost ledger, not a first installation", async () => {
+    const db = await newDatabase();
+    try {
+      await db.sql.unsafe('DELETE FROM "drizzle"."__drizzle_migrations"');
+      const refused = db.run(folderOf(BASE, NULLABLE));
+      await expect(refused).rejects.toThrow("is not taken for a first installation");
+      await expect(refused).rejects.toThrow(
+        'already has 1 table(s) that these migrations create ("public"."t")'
+      );
+      expect(await db.columns()).toEqual(["a", "b"]);
+      expect(await db.ledger()).toBe(0);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("a migration that was applied and edited afterwards is named as such", async () => {
+    const db = await newDatabase();
+    try {
+      const refused = db.run(folderOf({ ...BASE, sql: `${BASE.sql} -- edited` }, NULLABLE));
+      await expect(refused).rejects.toThrow("0000_base was applied with other contents");
+      await expect(refused).rejects.toThrow("Do not give the file a later date");
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("the client of the start-up path outlasts the pooled client's inactivity bound", async () => {
+    const db = await newDatabase();
+    const config = { connectionString: db.url, idleTimeout: 1 };
+    const pooled = buildPostgresClient(config);
+    try {
+      // The pooled client cuts a connection that is silent for longer than its bound.
+      await expect(pooled.unsafe("SELECT pg_sleep(3)")).rejects.toThrow();
+      const rows = await withMigrationClient(config, (sql) =>
+        sql.unsafe("SELECT pg_sleep(3), 1 AS ok")
+      );
+      expect(rows[0]?.ok).toBe(1);
+    } finally {
+      await pooled.end({ timeout: 1 });
       await db.close();
     }
   });
@@ -364,6 +517,32 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
       } finally {
         delete process.env[UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV];
       }
+    } finally {
+      await db.close();
+    }
+  });
+
+  test("the preview chooses by date, as --execute does, and announces what will be refused", async () => {
+    const db = await newDatabase();
+    try {
+      const late = { tag: "0002_late", sql: NULLABLE.sql, when: 1_700_000_000_005 };
+      await db.run(folderOf(BASE, late), { approvalFreeKinds: RECOMMENDED });
+      const mid = {
+        tag: "0001_mid",
+        sql: "ALTER TABLE t ADD COLUMN d text;",
+        when: 1_700_000_000_002,
+      };
+      const plan = await runPostgresSchemaMigrations(db.url, {
+        dryRun: true,
+        migrationsFolder: folderOf(BASE, mid, late),
+      });
+      expect("plan" in plan && plan.plan.pendingJudgments).toEqual([]);
+      expect("plan" in plan && plan.plan.refusedFiles).toEqual([
+        {
+          file: "0001_mid.sql",
+          reason: "is dated before the newest applied migration, so it would be passed over",
+        },
+      ]);
     } finally {
       await db.close();
     }

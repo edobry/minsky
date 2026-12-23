@@ -10,23 +10,24 @@ import {
   describeMigrationFile,
   judgeMigration,
   KINDS_APPLIED_WITHOUT_APPROVAL,
-  readTreeIndexFacts,
+  readTreeFacts,
   type StatementKind,
-  type TreeIndexFacts,
+  type TreeFacts,
 } from "./migration-rule";
 import answers from "./migration-rule.answers.json";
 
 /** The rule recommended in ask#15581. Not in force: production passes nothing. */
 const RECOMMENDED: readonly StatementKind[] = ["adds", "changes-limit"];
 const WEAKENS = "weakens-protection";
-const NO_INDEXES: TreeIndexFacts = { all: new Set(), unique: new Set() };
+const UNIQUE_U = "CREATE UNIQUE INDEX u ON t (a);";
+const NO_INDEXES: TreeFacts = { named: new Map(), tables: [], readable: true };
 const ROOT = join(import.meta.dir, "../../../..");
 const TREES = {
   minsky: "packages/domain/src/storage/migrations/pg",
   reviewer: "services/reviewer/migrations/pg",
 } as const;
 
-const kindsOf = async (sql: string, tree: TreeIndexFacts = NO_INDEXES) =>
+const kindsOf = async (sql: string, tree: TreeFacts = NO_INDEXES) =>
   (await describeMigrationFile(sql, tree)).map((fact) => fact.kind);
 
 describe("the rule that is in force", () => {
@@ -54,6 +55,7 @@ describe("facts per statement", () => {
     ["ALTER TABLE t ALTER COLUMN a SET NOT NULL;", ["changes-limit"]],
     ["ALTER TABLE t ALTER COLUMN a SET DEFAULT 1;", ["changes-limit"]],
     ["ALTER TABLE t DROP CONSTRAINT c;", [WEAKENS]],
+    ["ALTER TABLE t ALTER COLUMN a DROP NOT NULL;", ["changes-limit"]],
     [
       "ALTER TABLE t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES u(id) ON DELETE CASCADE;",
       [WEAKENS],
@@ -111,14 +113,85 @@ describe("facts per statement", () => {
     expect(await kindsOf(sql)).toEqual(["changes-limit", "changes-limit"]);
   });
 
-  test("a removed index asks when it is unique in the tree or not found there", async () => {
-    const tree = await readTreeIndexFacts([
-      "CREATE UNIQUE INDEX u ON t (a);",
-      "CREATE INDEX plain ON t (b);",
+  test("a constraint is not replaced by one on another table, an earlier one, or another kind", async () => {
+    const otherTable =
+      "ALTER TABLE a DROP CONSTRAINT c;--> statement-breakpoint\n" +
+      "ALTER TABLE b ADD CONSTRAINT c CHECK (x > 0);";
+    expect(await kindsOf(otherTable)).toEqual([WEAKENS, "changes-limit"]);
+
+    const earlier =
+      "ALTER TABLE t ADD CONSTRAINT c CHECK (x > 0);--> statement-breakpoint\n" +
+      "ALTER TABLE t DROP CONSTRAINT c;";
+    expect(await kindsOf(earlier)).toEqual(["changes-limit", WEAKENS]);
+
+    const otherKind =
+      "ALTER TABLE t DROP CONSTRAINT c;--> statement-breakpoint\n" +
+      "ALTER TABLE t ADD CONSTRAINT c CHECK (x > 0);";
+    for (const before of [
+      "ALTER TABLE t ADD CONSTRAINT c UNIQUE (x);",
+      "CREATE TABLE t (x int, CONSTRAINT c UNIQUE (x));",
+    ]) {
+      const tree = await readTreeFacts([before, otherKind]);
+      expect(await kindsOf(otherKind, tree)).toEqual([WEAKENS, "changes-limit"]);
+    }
+    const sameKind = await readTreeFacts([
+      "ALTER TABLE t ADD CONSTRAINT c CHECK (x > 1);",
+      otherKind,
     ]);
+    expect(await kindsOf(otherKind, sameKind)).toEqual(["changes-limit", "changes-limit"]);
+
+    const oneStatement = "ALTER TABLE t DROP CONSTRAINT c, ADD CONSTRAINT c CHECK (x > 0);";
+    expect(await kindsOf(oneStatement)).toEqual(["changes-limit", "changes-limit"]);
+    const reversed = "ALTER TABLE t ADD CONSTRAINT c CHECK (x > 0), DROP CONSTRAINT c;";
+    expect(await kindsOf(reversed)).toEqual(["changes-limit", WEAKENS]);
+  });
+
+  test("an index that is created first and removed afterwards is not replaced", async () => {
+    const file = "CREATE UNIQUE INDEX u ON t (a);--> statement-breakpoint\nDROP INDEX u;";
+    expect(await kindsOf(file, await readTreeFacts([file]))).toEqual(["adds", WEAKENS]);
+  });
+
+  test("a removed index asks when it is unique in the tree or not found there", async () => {
+    const tree = await readTreeFacts([UNIQUE_U, "CREATE INDEX plain ON t (b);"]);
     expect(await kindsOf("DROP INDEX u;", tree)).toEqual([WEAKENS]);
     expect(await kindsOf("DROP INDEX nowhere;", tree)).toEqual([WEAKENS]);
     expect(await kindsOf("DROP INDEX plain;", tree)).toEqual(["changes-limit"]);
+  });
+
+  test("CREATE TABLE IF NOT EXISTS does not make a table new: it may exist with data", async () => {
+    const sql =
+      "CREATE TABLE IF NOT EXISTS t (id int);--> statement-breakpoint\n" +
+      "ALTER TABLE t DROP COLUMN x;";
+    expect(await kindsOf(sql)).toEqual(["adds", "touches-data"]);
+  });
+
+  test("a new table in one schema does not cover a table of that name in another", async () => {
+    const sql =
+      "CREATE TABLE other.t (id int);--> statement-breakpoint\n" +
+      "ALTER TABLE t DROP COLUMN x;--> statement-breakpoint\n" +
+      "ALTER TABLE other.t DROP COLUMN y;--> statement-breakpoint\n" +
+      "CREATE TABLE public.u (id int);--> statement-breakpoint\n" +
+      "ALTER TABLE u ADD CONSTRAINT c CHECK (id > 0);";
+    expect(await kindsOf(sql)).toEqual(["adds", "touches-data", "adds", "adds", "adds"]);
+  });
+
+  test("a unique index that comes back under its name as an ordinary one weakens a protection", async () => {
+    const file = "DROP INDEX u;--> statement-breakpoint\nCREATE INDEX u ON t (a);";
+    const tree = await readTreeFacts([UNIQUE_U, file]);
+    expect(await kindsOf(file, tree)).toEqual([WEAKENS, "adds"]);
+  });
+
+  test("an index that comes back under its name, but that the tree did not know before, asks", async () => {
+    const file = "DROP INDEX x;--> statement-breakpoint\nCREATE INDEX x ON t (a);";
+    expect(await kindsOf(file, await readTreeFacts([file]))).toEqual([WEAKENS, "adds"]);
+  });
+
+  test("an index that comes back as it was is a replacement", async () => {
+    const ordinary = "DROP INDEX p;--> statement-breakpoint\nCREATE INDEX p ON t (a, b);";
+    const unique = "DROP INDEX u;--> statement-breakpoint\nCREATE UNIQUE INDEX u ON t (a, b);";
+    const tree = await readTreeFacts(["CREATE INDEX p ON t (a);", UNIQUE_U, ordinary, unique]);
+    expect(await kindsOf(ordinary, tree)).toEqual(["changes-limit", "adds"]);
+    expect(await kindsOf(unique, tree)).toEqual(["changes-limit", "adds"]);
   });
 
   test("the reason names the statement", async () => {
@@ -146,7 +219,7 @@ describe.each(Object.entries(TREES))("stored answers: %s", (name, dir) => {
   );
 
   test("every file has the stored kinds", async () => {
-    const tree = await readTreeIndexFacts(texts);
+    const tree = await readTreeFacts(texts);
     const found: Record<string, string> = {};
     for (const [index, entry] of journal.entries.entries()) {
       const kinds = await kindsOf(texts[index] ?? "", tree);

@@ -2,15 +2,19 @@
  * Reviewer migration runner.
  *
  * Applies pending migrations from services/reviewer/migrations/pg/ at
- * startup using drizzle-orm/postgres-js/migrator. Called before the webhook
- * server starts listening.
+ * startup, through `applyMigrationsGuarded` (packages/domain, guarded-migrate.ts):
+ * the same run lock, limits and rule as `minsky persistence migrate`. On a live
+ * database a pending migration that needs the operator's yes and has none is
+ * refused, and the service does not start its new version. See
+ * docs/local-migration-workflow.md. Called before the webhook server starts
+ * listening.
  *
  * Sealed: no imports from src/.
  *
  * ## Why a dedicated migrationsTable (mt#1967)
  *
- * drizzle's postgres-js migrator uses a TIMESTAMP comparison to decide
- * whether a migration is pending:
+ * A migration is pending by a TIMESTAMP comparison, in drizzle's migrator
+ * and in the guarded run that replaced it here:
  *
  *     if (!lastDbMigration || Number(lastDbMigration.created_at) < migration.folderMillis) { apply }
  *
@@ -31,7 +35,7 @@
  *
  * ## Self-check
  *
- * After migrate() returns, walk the reviewer's expected table set and
+ * After the migration run returns, walk the reviewer's expected table set and
  * verify each exists. Fail-fast if any are missing — that signals either
  * a new instance of the silent-skip class on a freshly-introduced
  * cross-service collision, or a manual DROP TABLE that bypassed the

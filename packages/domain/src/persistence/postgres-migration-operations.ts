@@ -25,7 +25,9 @@ import {
   formatJudgedMigrations,
   judgeMigrationFiles,
   MigrationRefusedError,
+  planMigrations,
   readMigrationTree,
+  type LedgerRow,
 } from "./guarded-migrate";
 import type { StatementFact, StatementKind } from "./migration-rule";
 import {
@@ -339,6 +341,8 @@ export interface PostgresMigrationPlan {
     pendingFiles?: string[];
     /** For each pending file: whether a live database takes it without the operator's yes. */
     pendingJudgments?: { file: string; needsApproval: boolean; reasons: StatementFact[] }[];
+    /** Files that `--execute` refuses whatever the operator says, each with the reason. */
+    refusedFiles?: { file: string; reason: string }[];
     latestHash?: string;
     latestAt?: string;
   };
@@ -371,6 +375,8 @@ export async function getPostgresMigrationsStatus(
   fileCount: number;
   pendingCount: number;
   pendingTags: string[];
+  /** Every ledger row, for choosing pending files by date as `--execute` does. */
+  ledger: LedgerRow[];
   migrationsFolder: string;
   maskedConn: string;
 }> {
@@ -399,6 +405,7 @@ export async function getPostgresMigrationsStatus(
   let latestHash: string | undefined;
   let latestAt: string | undefined;
   let appliedHashes = new Set<string>();
+  let ledger: LedgerRow[] = [];
   try {
     const sch = await sql<{ exists: boolean }[]>`
       SELECT EXISTS (
@@ -426,9 +433,12 @@ export async function getPostgresMigrationsStatus(
       // EVERY recorded hash, not just the single `latestHash` row (which
       // cannot detect a specific migration missing from an otherwise
       // larger-than-expected ledger; see mt#2936).
-      const hashRows = await sql<{ hash: string | null }[]>`
-        SELECT hash FROM "drizzle"."__drizzle_migrations";
+      const hashRows = await sql<{ hash: string | null; created_at: string | null }[]>`
+        SELECT hash, created_at::text FROM "drizzle"."__drizzle_migrations";
       `;
+      ledger = hashRows.flatMap((r) =>
+        r.hash ? [{ hash: r.hash, created_at: r.created_at }] : []
+      );
       appliedHashes = new Set(hashRows.map((r) => r.hash).filter((h): h is string => Boolean(h)));
     }
   } finally {
@@ -464,6 +474,7 @@ export async function getPostgresMigrationsStatus(
     fileCount,
     pendingCount,
     pendingTags,
+    ledger,
     migrationsFolder,
     maskedConn,
   };
@@ -524,11 +535,20 @@ export async function runPostgresSchemaMigrations(
 
     // The same judgment that --execute makes (mt#6081).
     const tree = readMigrationTree(migrationsFolder);
-    const judged = await judgeMigrationFiles(
-      tree,
-      tree.filter((file) => status.pendingTags.includes(file.tag)),
-      options.approvalFreeKinds
-    );
+    // Chosen as --execute chooses: by date against the newest ledger row.
+    const ledgerPlan = planMigrations(tree, status.ledger);
+    const judged = await judgeMigrationFiles(tree, ledgerPlan.pending, options.approvalFreeKinds);
+    const refused = [
+      ...ledgerPlan.skipped.map((file) => ({
+        file: `${file.tag}.sql`,
+        reason: "is dated before the newest applied migration, so it would be passed over",
+      })),
+      ...ledgerPlan.edited.map((file) => ({
+        file: `${file.tag}.sql`,
+        reason: "was applied with other contents than the file has now",
+      })),
+    ];
+    plan.plan.refusedFiles = refused;
     plan.plan.pendingJudgments = judged.map(({ file, judgment }) => ({
       file: `${file.tag}.sql`,
       ...judgment,
@@ -586,6 +606,11 @@ export async function runPostgresSchemaMigrations(
           log.cli(line);
         }
         log.cli("");
+        if (refused.length > 0) {
+          log.cli("--execute will refuse, on any database:");
+          for (const { file, reason } of refused) log.cli(`  - ${file} ${reason}`);
+          log.cli("");
+        }
         log.cli("On a live database:");
         for (const line of formatJudgedMigrations(judged)) log.cli(line);
         const needing = judged.filter((entry) => entry.judgment.needsApproval);

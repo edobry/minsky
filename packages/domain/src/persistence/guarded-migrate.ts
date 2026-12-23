@@ -27,7 +27,7 @@ import { whyDatabaseIsLive } from "./live-database";
 import {
   describeMigrationFile,
   judgeMigration,
-  readTreeIndexFacts,
+  readTreeFacts,
   KINDS_APPLIED_WITHOUT_APPROVAL,
   type MigrationJudgment,
   type StatementKind,
@@ -97,6 +97,8 @@ export interface MigrationPlan {
   pending: MigrationFile[];
   /** Not in the ledger, but dated at or before its newest row: these would be passed over. */
   skipped: MigrationFile[];
+  /** In the ledger under their date with other contents: applied, then edited. */
+  edited: MigrationFile[];
   /** Ledger rows that match none of the files: written by a newer version. */
   newerInLedger: number;
 }
@@ -105,10 +107,17 @@ export function planMigrations(files: MigrationFile[], ledger: LedgerRow[]): Mig
   const newest = ledger.reduce((max, row) => Math.max(max, Number(row.created_at)), -Infinity);
   const recorded = new Set(ledger.map((row) => row.hash));
   const ours = new Set(files.map((file) => file.hash));
+  const dates = new Set(ledger.map((row) => Number(row.created_at)));
+  const unrecorded = files.filter(
+    (file) => file.folderMillis <= newest && !recorded.has(file.hash)
+  );
+  const edited = unrecorded.filter((file) => dates.has(file.folderMillis));
   return {
     pending: files.filter((file) => file.folderMillis > newest),
-    skipped: files.filter((file) => file.folderMillis <= newest && !recorded.has(file.hash)),
-    newerInLedger: ledger.filter((row) => !ours.has(row.hash)).length,
+    skipped: unrecorded.filter((file) => !edited.includes(file)),
+    edited,
+    // An edited file's old row matches no file either, but it is not from a newer version.
+    newerInLedger: ledger.filter((row) => !ours.has(row.hash)).length - edited.length,
   };
 }
 
@@ -120,8 +129,11 @@ export function formatLedgerComparison(
 ): string {
   const plan = planMigrations(files, ledger);
   const missing = [...plan.pending, ...plan.skipped].map((file) => file.tag);
-  if (missing.length > 0) {
-    return `Ledger and files DIFFER: ${ledgerTable} lacks ${missing.join(", ")}.`;
+  const edited = plan.edited.map((file) => file.tag);
+  if (missing.length + edited.length > 0) {
+    return `Ledger and files DIFFER:${
+      missing.length > 0 ? ` ${ledgerTable} lacks ${missing.join(", ")}.` : ""
+    }${edited.length > 0 ? ` Applied with other contents: ${edited.join(", ")}.` : ""}`;
   }
   const newer =
     plan.newerInLedger > 0
@@ -142,7 +154,7 @@ export async function judgeMigrationFiles(
   pending: MigrationFile[],
   allowed: readonly StatementKind[] = KINDS_APPLIED_WITHOUT_APPROVAL
 ): Promise<JudgedMigration[]> {
-  const indexFacts = await readTreeIndexFacts(tree.map((file) => file.text));
+  const indexFacts = await readTreeFacts(tree.map((file) => file.text));
   const judged: JudgedMigration[] = [];
   for (const file of pending) {
     judged.push({
@@ -180,8 +192,10 @@ export function formatHowToApprove(needing: MigrationFile[], applyCommand: strin
   return [
     "To get the yes, file one ask of kind authorization.approve that says what is lost or",
     "rewritten, the way back, and the copy of the affected tables (see",
-    "docs/local-migration-workflow.md). Give it this metadata, which ties the yes to these",
-    "exact files:",
+    "docs/local-migration-workflow.md). Name each migration in its title or question:",
+    `  ${needing.map((file) => file.tag).join(", ")}`,
+    "The yes counts only for a migration that the operator could read there. Also give it",
+    "this metadata, which ties the yes to these exact files:",
     `  ${formatApprovalMetadata(needing)}`,
     `When the operator has answered with yes, run: ${applyCommand}`,
     "An approval may also allow a longer run, for example 300 seconds:",
@@ -203,18 +217,46 @@ interface Approval {
   maxSeconds?: number;
 }
 
+/** Whether a text names a migration as a whole word: `0007_a` is not read into `0007_ab`. */
+function namesTag(text: string, tag: string): boolean {
+  const partOfName = /[A-Za-z0-9_]/;
+  for (let at = text.indexOf(tag); at !== -1; at = text.indexOf(tag, at + 1)) {
+    const before = text[at - 1] ?? "";
+    const after = text[at + tag.length] ?? "";
+    if (!partOfName.test(before) && !partOfName.test(after)) return true;
+  }
+  return false;
+}
+
+interface FoundApprovals {
+  approvals: Approval[];
+  /**
+   * Approved asks whose metadata names a migration that their text does not, as
+   * sentences. Such a yes does not count: the operator reads title and question,
+   * not the metadata, so a mistake there must not widen what was approved.
+   */
+  unread: string[];
+}
+
 /** The migrations that the operator approved, read from the asks of this database. */
-async function findApprovals(tx: Tx): Promise<Approval[]> {
+async function findApprovals(tx: Tx): Promise<FoundApprovals> {
   const [table] = (await tx.unsafe("SELECT to_regclass('public.asks') IS NOT NULL AS exists")) as {
     exists: boolean;
   }[];
-  if (!table?.exists) return [];
+  if (!table?.exists) return { approvals: [], unread: [] };
   const rows = (await tx.unsafe(
-    `SELECT id::text AS id, kind, state, response, metadata FROM public.asks ` +
+    `SELECT id::text AS id, kind, state, title, question, response, metadata FROM public.asks ` +
       `WHERE kind = 'authorization.approve' AND metadata -> '${APPROVAL_METADATA_KEY}' IS NOT NULL`
-  )) as (AskRow & { id: string; metadata: Record<string, unknown> | null })[];
-  return rows.flatMap((row) => {
+  )) as (AskRow & {
+    id: string;
+    title: string | null;
+    question: string | null;
+    metadata: Record<string, unknown> | null;
+  })[];
+  const unread: string[] = [];
+  const approvals = rows.flatMap((row) => {
     if (evaluateAskRows([row], row.id).verdict !== "approved") return [];
+    const text = `${row.title ?? ""}\n${row.question ?? ""}`;
     const approval = row.metadata?.[APPROVAL_METADATA_KEY] as
       | { migrations?: unknown; maxSeconds?: unknown }
       | undefined;
@@ -223,12 +265,39 @@ async function findApprovals(tx: Tx): Promise<Approval[]> {
       typeof approval?.maxSeconds === "number" && approval.maxSeconds > 0
         ? approval.maxSeconds
         : undefined;
-    return migrations.flatMap((entry: { tag?: unknown; hash?: unknown } | null) =>
-      typeof entry?.tag === "string" && typeof entry.hash === "string"
-        ? [{ tag: entry.tag, hash: entry.hash, maxSeconds }]
-        : []
-    );
+    return migrations.flatMap((entry: { tag?: unknown; hash?: unknown } | null) => {
+      if (typeof entry?.tag !== "string" || typeof entry.hash !== "string") return [];
+      if (!namesTag(text, entry.tag)) {
+        unread.push(
+          `The approved ask ${row.id} names ${entry.tag} in its metadata but not in its title ` +
+            `or question, so its yes does not cover that migration.`
+        );
+        return [];
+      }
+      return [{ tag: entry.tag, hash: entry.hash, maxSeconds }];
+    });
   });
+  return { approvals, unread };
+}
+
+/**
+ * The tables that the tree's files create and that the database already has.
+ * With an empty ledger they tell a first installation from a lost ledger.
+ * Null when the files could not be read, so that nothing is known.
+ */
+async function existingTreeTables(tx: Tx, files: MigrationFile[]): Promise<string[] | null> {
+  const facts = await readTreeFacts(files.map((file) => file.text));
+  if (!facts.readable) return null;
+  if (facts.tables.length === 0) return [];
+  const quoted = facts.tables.map((table) => {
+    const [schema = "", ...name] = table.split(".");
+    return `"${schema.replaceAll('"', '""')}"."${name.join(".").replaceAll('"', '""')}"`;
+  });
+  const list = quoted.map((name) => `'${name.replaceAll("'", "''")}'`).join(", ");
+  const rows = (await tx.unsafe(
+    `SELECT name FROM unnest(ARRAY[${list}]::text[]) AS name WHERE to_regclass(name) IS NOT NULL`
+  )) as { name: string }[];
+  return rows.map((row) => row.name);
 }
 
 export interface GuardedMigrateOptions {
@@ -241,6 +310,8 @@ export interface GuardedMigrateOptions {
   /**
    * True when this run found the database empty and filled it from the snapshot.
    * Such a database holds nothing that a migration could lose, so no yes is needed.
+   * Without it, a tree counts as new here only if its ledger is empty and none of
+   * the tables that its files create exists.
    */
   freshAtStart?: boolean;
   /** For tests of another rule. Production never passes it. */
@@ -286,18 +357,28 @@ export async function applyMigrationsGuarded(
   const now = options.now ?? Date.now;
   const files = readMigrationTree(options.migrationsFolder);
   const ledgerName = `"drizzle"."${tree.ledgerTable}"`;
+  /** When the run first held the run lock. The limit counts from here, across all tries. */
+  let startedAt: number | undefined;
 
   const attempt = async (): Promise<GuardedMigrateResult> => {
     let waitingFor: "run lock" | "table" = "run lock";
     let totalMs = limits.totalMs;
+    let runLockWaitMs = limits.totalMs + limits.runLockMarginMs;
     try {
       return (await sql.begin(async (tx) => {
         const readLedger = async () =>
           (await tx.unsafe(`SELECT hash, created_at FROM ${ledgerName}`)) as LedgerRow[];
 
-        await tx.unsafe(`SET LOCAL lock_timeout = ${limits.totalMs + limits.runLockMarginMs}`);
+        // Another run may hold the lock for as long as an approved ask allows it.
+        const longestApproved = Math.max(
+          0,
+          ...(await findApprovals(tx)).approvals.map((a) => (a.maxSeconds ?? 0) * 1000)
+        );
+        runLockWaitMs = Math.max(limits.totalMs, longestApproved) + limits.runLockMarginMs;
+        await tx.unsafe(`SET LOCAL lock_timeout = ${runLockWaitMs}`);
         await tx.unsafe(`SELECT pg_advisory_xact_lock(${MIGRATION_RUN_LOCK_KEY})`);
         waitingFor = "table";
+        startedAt ??= now();
         await tx.unsafe(`SET LOCAL lock_timeout = ${limits.tableWaitMs}`);
         await tx.unsafe(`CREATE SCHEMA IF NOT EXISTS "drizzle"`);
         await tx.unsafe(
@@ -318,6 +399,17 @@ export async function applyMigrationsGuarded(
               `its change is in the database already, record it in the ledger by hand.`
           );
         }
+        if (plan.edited.length > 0) {
+          throw new MigrationRefusedError(
+            `Refused to change the database ${target}: ${nameList(plan.edited)} was applied ` +
+              `with other contents than the file has now. Nothing was applied.\n\n` +
+              `In ${tree.ledgerTable} under the same date, with another file hash:\n` +
+              `${plan.edited.map((file) => `  - ${file.tag}.sql`).join("\n")}\n\n` +
+              `An applied migration is not edited. Restore the file as it was applied ` +
+              `(git log shows it) and put the change into a new migration. Do not give the ` +
+              `file a later date: that would run it a second time.`
+          );
+        }
         if (plan.pending.length === 0) {
           return {
             applied: [],
@@ -326,12 +418,27 @@ export async function applyMigrationsGuarded(
           };
         }
 
-        const whyLive =
-          options.freshAtStart || before.length === 0 ? null : await whyDatabaseIsLive(tx);
+        // An empty ledger alone is no first installation: the ledger may be lost.
+        const treeTables =
+          !options.freshAtStart && before.length === 0 ? await existingTreeTables(tx, files) : [];
+        const isNew = options.freshAtStart || (before.length === 0 && treeTables?.length === 0);
+        const whyLive = isNew ? null : await whyDatabaseIsLive(tx);
+        const whyNotNew =
+          before.length > 0 || isNew
+            ? ""
+            : `${tree.ledgerTable} is empty, but this is not taken for a first installation, ${
+                treeTables === null
+                  ? `because the migration files could not be read to see which tables they create.`
+                  : `because the database already has ${treeTables.length} table(s) that these ` +
+                    `migrations create (${treeTables.slice(0, 5).join(", ")}` +
+                    `${treeTables.length > 5 ? ", ..." : ""}). If the ledger was lost, restore ` +
+                    `it first: applying everything again is not the way.`
+              }\n\n`;
         if (whyLive !== null) {
           const judged = await judgeMigrationFiles(files, plan.pending, options.approvalFreeKinds);
           const asking = judged.filter((entry) => entry.judgment.needsApproval);
-          const approvals = asking.length > 0 ? await findApprovals(tx) : [];
+          const { approvals, unread } =
+            asking.length > 0 ? await findApprovals(tx) : { approvals: [], unread: [] };
           const approvalOf = (file: MigrationFile) =>
             approvals.filter((a) => a.tag === file.tag && a.hash === file.hash);
           const missing = asking.filter((entry) => approvalOf(entry.file).length === 0);
@@ -341,9 +448,11 @@ export async function applyMigrationsGuarded(
               `Refused to change the database ${target}: ${nameList(needing)} ` +
                 `${needing.length === 1 ? "needs" : "need"} the operator's yes, and this counts ` +
                 `as a live database because ${whyLive}. Nothing was applied, also not the ` +
-                `migrations that need no yes: all pending ones go in together.\n\n` +
-                `Pending:\n${formatJudgedMigrations(judged).join("\n")}\n\n` +
-                `${formatHowToApprove(needing, tree.applyCommand).join("\n")}\n\n` +
+                `migrations that need no yes: all pending ones go in together.\n\n${
+                  whyNotNew
+                }Pending:\n${formatJudgedMigrations(judged).join("\n")}\n\n${
+                  unread.length > 0 ? `${unread.join("\n")}\n\n` : ""
+                }${formatHowToApprove(needing, tree.applyCommand).join("\n")}\n\n` +
                 `A service that applies its migrations when it starts does not start its new ` +
                 `version until then. The previous version keeps running.\n\n` +
                 `Only if this is a disposable test database: start its server with ` +
@@ -359,15 +468,24 @@ export async function applyMigrationsGuarded(
             say(`The operator's yes was found for ${nameList(asking.map((e) => e.file))}.`);
         }
 
-        const deadline = now() + totalMs;
+        const deadline = (startedAt ?? now()) + totalMs;
+        const outOfTime = () => Object.assign(new Error("out of time"), { code: QUERY_CANCELED });
         for (const file of plan.pending) {
           for (const statement of file.statements) {
             if (statement.trim() === "") continue;
             const remaining = Math.floor(deadline - now());
-            if (remaining <= 0)
-              throw Object.assign(new Error("out of time"), { code: QUERY_CANCELED });
+            if (remaining <= 0) throw outOfTime();
             await tx.unsafe(`SET LOCAL statement_timeout = ${remaining}`);
-            await tx.unsafe(statement);
+            // The server counts that limit for each statement of a piece by itself,
+            // so the piece as a whole is cancelled from here when its time is up.
+            const query = tx.unsafe(statement) as PromiseLike<unknown> & { cancel?: () => void };
+            const timer = setTimeout(() => query.cancel?.(), remaining);
+            try {
+              await query;
+            } finally {
+              clearTimeout(timer);
+            }
+            if (now() > deadline) throw outOfTime();
           }
           await tx.unsafe(
             `INSERT INTO ${ledgerName} ("hash", "created_at") ` +
@@ -390,7 +508,7 @@ export async function applyMigrationsGuarded(
       if (code === LOCK_NOT_AVAILABLE && waitingFor === "run lock") {
         throw new MigrationRefusedError(
           `Gave up on the database ${target}: another migration run has held the run lock for ` +
-            `more than ${(limits.totalMs + limits.runLockMarginMs) / 1000} seconds. Nothing was ` +
+            `more than ${runLockWaitMs / 1000} seconds. Nothing was ` +
             `applied by this run. Find the other run before starting again (pg_locks, locktype ` +
             `'advisory', key ${MIGRATION_RUN_LOCK_KEY}).`,
           { cause: error }

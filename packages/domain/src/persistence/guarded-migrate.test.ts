@@ -48,10 +48,17 @@ describe("planMigrations", () => {
     expect(tags(plan.skipped)).toEqual(["0001"]);
   });
 
+  test("a file whose date is in the ledger with another hash was applied and then edited", () => {
+    const plan = planMigrations(files, [row("0000", 100), row("other", 200), row("0002", 300)]);
+    expect(tags(plan.edited)).toEqual(["0001"]);
+    expect(plan.skipped).toEqual([]);
+    expect(plan.newerInLedger).toBe(0);
+  });
+
   test("going back: ledger rows that this version does not know are neither pending nor skipped", () => {
     const older = files.slice(0, 2);
     const plan = planMigrations(older, [row("0000", 100), row("0001", 200), row("0002", 300)]);
-    expect(plan).toEqual({ pending: [], skipped: [], newerInLedger: 1 });
+    expect(plan).toEqual({ pending: [], skipped: [], edited: [], newerInLedger: 1 });
     expect(
       formatLedgerComparison(older, [row("0000", 100), row("0001", 200), row("0002", 300)], "l")
     ).toBe(
