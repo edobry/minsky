@@ -1,0 +1,183 @@
+/** The compaction note from start to finish, on a made-up chat in a home folder in memory. */
+import { describe, expect, test } from "bun:test";
+
+import { runCompactNote, sinceTime, type CompactNoteIo } from "./compact-note";
+
+const HOME = "/home/someone";
+const CHAT = "chat-1";
+const TRANSCRIPT = `${HOME}/.claude/projects/-garden/${CHAT}.jsonl`;
+const NOTE = `/state/compact-notes/${CHAT}.md`;
+const OWN_NOTE = `${HOME}/notes/shed.md`;
+const PAINT = "Paint the shed green.";
+const DOOR = "And the door.";
+
+const typed = (minute: number, text: string) =>
+  `${JSON.stringify({
+    type: "user",
+    uuid: `u${minute}`,
+    timestamp: new Date(Date.UTC(2026, 11, 1, 9, minute)).toISOString(),
+    origin: { kind: "human" },
+    message: { role: "user", content: text },
+  })}\n`;
+
+function fake(files: Record<string, string> = {}) {
+  const disk = new Map(Object.entries({ [TRANSCRIPT]: typed(0, PAINT), ...files }));
+  const printed: string[] = [];
+  const io: CompactNoteIo = {
+    read(path) {
+      const text = disk.get(path);
+      if (text === undefined) throw Object.assign(new Error("gone"), { code: "ENOENT" });
+      return text;
+    },
+    exists: (path) => [...disk.keys()].some((name) => name === path || name.startsWith(`${path}/`)),
+    list: (dir) => {
+      const inside = [...disk.keys()].filter((path) => path.startsWith(`${dir}/`));
+      return [...new Set(inside.map((path) => path.slice(dir.length + 1).split("/")[0] ?? ""))];
+    },
+    writePrivate: (path, text) => void disk.set(path, text),
+    print: (text) => void printed.push(text),
+    env: { CLAUDE_CODE_SESSION_ID: CHAT },
+    home: HOME,
+    stateDir: "/state",
+  };
+  /** Run it, and give back the exit code and what this run printed. */
+  const run = (...args: string[]) => {
+    printed.length = 0;
+    return { code: runCompactNote(args, io), output: printed.join("\n") };
+  };
+  return { disk, run };
+}
+
+describe("saving", () => {
+  test("creates the note of the chat it runs in and prints where it is, not the messages", () => {
+    const { disk, run } = fake();
+
+    const { code, output } = run();
+
+    expect(code).toBe(0);
+    expect(output).toContain(NOTE);
+    expect(output).toContain(TRANSCRIPT);
+    expect(output).not.toContain(PAINT);
+    expect(disk.get(NOTE)).toContain(PAINT);
+  });
+
+  test("a second run adds and prints only what is new", () => {
+    const { disk, run } = fake();
+    run();
+    disk.set(TRANSCRIPT, typed(0, PAINT) + typed(5, DOOR));
+
+    const { output } = run();
+
+    expect(output).toContain(DOOR);
+    expect(output).not.toContain(PAINT);
+    expect(disk.get(NOTE)).toContain(DOOR);
+  });
+
+  test("goes on with a note the chat keeps elsewhere, also when it is named only once", () => {
+    const { disk, run } = fake({ [OWN_NOTE]: "# Shed\n\n## Limits\n\n- No red.\n" });
+    run("--note", OWN_NOTE);
+    disk.set(TRANSCRIPT, typed(0, PAINT) + typed(5, DOOR));
+
+    expect(run().output).toContain(OWN_NOTE);
+    expect(disk.get(NOTE)).toBe(`${OWN_NOTE}\n`);
+    expect(disk.get(OWN_NOTE)).toContain("- No red.");
+    expect(disk.get(OWN_NOTE)).toContain(DOOR);
+  });
+
+  test("never replaces a note by a pointer to another one", () => {
+    const { disk, run } = fake({ [OWN_NOTE]: "# Shed\n" });
+    run();
+    const before = disk.get(NOTE) ?? "no note";
+
+    expect(run("--note", OWN_NOTE).code).toBe(2);
+    expect(disk.get(NOTE)).toBe(before);
+  });
+
+  test("refuses a note inside a repository, where the words could be committed", () => {
+    const inRepo = `${HOME}/code/notes/shed.md`;
+    const { disk, run } = fake({ [inRepo]: "# Shed\n", [`${HOME}/code/.git/HEAD`]: "" });
+
+    expect(run("--note", inRepo)).toMatchObject({ code: 2 });
+    expect(disk.get(inRepo)).toBe("# Shed\n");
+  });
+
+  test("a pointer to a note that is gone is an error, and no second note is started", () => {
+    const { disk, run } = fake({ [NOTE]: `${OWN_NOTE}\n` });
+
+    expect(run()).toMatchObject({ code: 2 });
+    expect(disk.get(NOTE)).toBe(`${OWN_NOTE}\n`);
+  });
+
+  test("a chat without a transcript is an error, not an empty note", () => {
+    const { disk, run } = fake();
+
+    expect(run("--chat", "other").code).toBe(2);
+    expect(disk.size).toBe(1);
+  });
+});
+
+describe("--since", () => {
+  test("prints the messages from that time on", () => {
+    const { run } = fake({ [TRANSCRIPT]: typed(0, PAINT) + typed(5, DOOR) });
+
+    const { output } = run("--since", "2026-12-01T09:03:00Z");
+
+    expect(output).toContain(DOOR);
+    expect(output).not.toContain(PAINT);
+  });
+
+  test.each(["19:00", "2026-03-14 16:20 CET", "yesterday", "2026-13-40 10:00", ""])(
+    'a time that cannot be read is an error, never "no messages": %p',
+    (time) => {
+      const { code, output } = fake().run("--since", time);
+
+      expect(code).toBe(2);
+      expect(output).toContain("Cannot read --since");
+    }
+  );
+
+  test("a bare date means midnight here", () => {
+    expect(sinceTime("2026-12-01")).toBe(new Date(2026, 11, 1).getTime());
+  });
+});
+
+describe("check", () => {
+  test("names what is missing and gives no command", () => {
+    const { run } = fake();
+    run();
+
+    const { code, output } = run("check");
+
+    expect(code).toBe(1);
+    expect(output).toContain("Empty: Goal");
+    expect(output).not.toContain("/compact ");
+  });
+
+  test("gives the goal, the counts, the note and one command", () => {
+    const { disk, run } = fake();
+    run();
+    const filled = (disk.get(NOTE) ?? "").replace(/^(## (?!Typed).*)$/gm, (heading) =>
+      heading.startsWith("## Goal") ? `${heading}\n\n"${PAINT}"` : `${heading}\n\nNone.`
+    );
+    disk.set(NOTE, filled.replace("## Timers\n\nNone.", "## Timers\n\n- 18:00: close the shed"));
+
+    const { code, output } = run("check");
+
+    expect(code).toBe(0);
+    expect(output).toContain(`Main goal: "${PAINT}"`);
+    expect(output).toContain("1 timers");
+    expect(output.split("\n").filter((line) => line.startsWith("/compact "))).toHaveLength(1);
+    expect(output).toContain(`Note: ${NOTE}`);
+  });
+
+  test("needs a note", () => {
+    expect(fake().run("check").code).toBe(2);
+  });
+});
+
+test("an unknown option is an error with the usage", () => {
+  expect(fake().run("--sinse", "2026-12-01")).toMatchObject({
+    code: 2,
+    output: expect.stringContaining("Usage:"),
+  });
+});
