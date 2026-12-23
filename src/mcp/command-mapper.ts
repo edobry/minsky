@@ -81,6 +81,37 @@ function unwrapToObjectShape(schema: unknown, depth = 0): Record<string, unknown
  * (monorepo/pnpm dedupe).
  */
 /**
+ * Put each parameter's text on its property of an advertised JSON Schema
+ * (mt#6191). A property that already has a text, from `.describe()` at the type,
+ * keeps it. Pure, like {@link omitAdvertisedParams}.
+ */
+export function withParamDescriptions(
+  jsonSchema: Record<string, unknown>,
+  descriptions: Readonly<Record<string, string>> | undefined
+): Record<string, unknown> {
+  const properties = jsonSchema.properties;
+  if (!descriptions || properties == null || typeof properties !== "object") return jsonSchema;
+
+  const described = Object.entries(properties as Record<string, Record<string, unknown>>).map(
+    ([key, property]) => {
+      const text = descriptions[key];
+      return [
+        key,
+        text && !hasDescription(property) ? { ...property, description: text } : property,
+      ];
+    }
+  );
+  return { ...jsonSchema, properties: Object.fromEntries(described) };
+}
+
+/** A nullable type carries its text on a branch of `anyOf`, not on the property. */
+function hasDescription(property: Record<string, unknown>): boolean {
+  if (property.description !== undefined) return true;
+  const branches = property.anyOf;
+  return Array.isArray(branches) && branches.some((branch) => branch?.description !== undefined);
+}
+
+/**
  * Remove server-injected parameters from an ADVERTISED JSON Schema (mt#4579).
  *
  * Pure: schema in, schema out, no IO — so the advertising rule is testable
@@ -405,6 +436,13 @@ export class CommandMapper {
      * on the parameter map and is gone by the time a `z.ZodType` arrives here.
      */
     mcpHiddenParamKeys?: readonly string[];
+    /** The text of each parameter, shown in `tools/list` (mt#6191). */
+    paramDescriptions?: Readonly<Record<string, string>>;
+    /**
+     * True when callers through the claude.ai connector get `paramDescriptions`
+     * too. Otherwise their list has only the texts set with `.describe()`.
+     */
+    connectorGetsParamTexts?: boolean;
     /**
      * True when the handler validates parameter values itself, as the shared
      * command bridge does. The mapper then converts boolean text but leaves
@@ -433,6 +471,12 @@ export class CommandMapper {
       inputSchema = this.zodToJsonSchema(command.parameters);
       inputSchema = omitAdvertisedParams(inputSchema, command.mcpHiddenParamKeys);
     }
+
+    // mt#6191: whether the connector loads the whole list at once is unknown
+    // (mt#5989), so it keeps the list without the parameters' texts.
+    const describedSchema = withParamDescriptions(inputSchema, command.paramDescriptions);
+    const connectorInputSchema = command.connectorGetsParamTexts ? undefined : inputSchema;
+    inputSchema = describedSchema;
 
     // Track registered method names for debugging
     this.registeredMethodNames.push(normalizedName);
@@ -464,6 +508,7 @@ export class CommandMapper {
         name: normalizedName,
         description: command.description,
         inputSchema,
+        connectorInputSchema,
         mutating: command.mutating,
         readsPresence: command.readsPresence,
         requiresInit: command.requiresInit,
@@ -514,6 +559,7 @@ export class CommandMapper {
         name: normalizedName,
         description: command.description,
         inputSchema,
+        connectorInputSchema,
         mutating: command.mutating,
         readsPresence: command.readsPresence,
         requiresInit: command.requiresInit,
