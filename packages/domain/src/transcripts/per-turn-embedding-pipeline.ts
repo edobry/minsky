@@ -25,6 +25,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
+import { withPgPoolRetry } from "../persistence/postgres-retry";
 import type { EmbeddingService } from "../ai/embeddings/types";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -93,6 +94,13 @@ export const DEFAULT_MAX_CANDIDATES_PER_RUN = 2_000;
 export interface PerTurnEmbeddingRunOptions {
   /** Restrict the backfill to a single agent session. Default: all sessions. */
   agentSessionId?: string;
+}
+
+/** One computed embedding and the turn it belongs to. */
+interface TurnEmbedding {
+  agentSessionId: string;
+  turnIndex: number;
+  vector: number[];
 }
 
 // ── Pipeline ──────────────────────────────────────────────────────────────────
@@ -220,38 +228,70 @@ export class PerTurnEmbeddingPipeline {
         continue;
       }
 
-      for (let j = 0; j < batch.length; j++) {
-        const c = batch[j];
-        const vec = embeddings[j] ?? null;
-        if (!c || !vec) {
-          if (c) result.turnsErrored++;
-          continue;
-        }
-        try {
-          await this.db
-            .update(agentTranscriptTurnsTable)
-            .set({ embedding: vec })
-            .where(
-              and(
-                eq(agentTranscriptTurnsTable.agentSessionId, c.agentSessionId),
-                eq(agentTranscriptTurnsTable.turnIndex, c.turnIndex)
-              )
-            );
-          result.turnsEmbedded++;
-        } catch (err) {
-          result.turnsErrored++;
-          log.warn(
-            `PerTurnEmbeddingPipeline: failed to update embedding ${c.agentSessionId}[${c.turnIndex}]`,
-            { error: getLoggableErrorSummary(err) }
-          );
-        }
-      }
+      const computed: TurnEmbedding[] = [];
+      batch.forEach((c, j) => {
+        const vector = embeddings[j];
+        if (vector) computed.push({ ...c, vector });
+        else result.turnsErrored++;
+      });
+      await this.writeBatch(computed, result);
     }
 
     // ── 4. Cost-summary log line ─────────────────────────────────────────────
     log.info("PerTurnEmbeddingPipeline: run complete", { ...result });
 
     return result;
+  }
+
+  /**
+   * Write one batch with one statement. The embeddings cost money, so when that
+   * statement fails each row is written alone: a bad row costs itself only.
+   */
+  private async writeBatch(rows: TurnEmbedding[], result: PipelineRunResult): Promise<void> {
+    if (rows.length === 0) return;
+    try {
+      await this.writeEmbeddings(rows);
+      result.turnsEmbedded += rows.length;
+      return;
+    } catch (err) {
+      log.warn(
+        `PerTurnEmbeddingPipeline: batch write of ${rows.length} failed, writing row by row`,
+        { error: getLoggableErrorSummary(err) }
+      );
+    }
+    // eslint-disable-next-line custom/no-db-call-in-loop -- only after the batch failed: one row at a time, so that a bad row does not cost the computed embeddings of the others
+    for (const row of rows) {
+      try {
+        await this.writeEmbeddings([row]);
+        result.turnsEmbedded++;
+      } catch (err) {
+        result.turnsErrored++;
+        log.warn(
+          `PerTurnEmbeddingPipeline: failed to update embedding ${row.agentSessionId}[${row.turnIndex}]`,
+          { error: getLoggableErrorSummary(err) }
+        );
+      }
+    }
+  }
+
+  /** One `UPDATE ... FROM (VALUES ...)`. Safe to send again, so a lost connection is retried. */
+  private async writeEmbeddings(rows: TurnEmbedding[]): Promise<void> {
+    const values = sql.join(
+      rows.map(
+        (r) => sql`(${r.agentSessionId}, ${r.turnIndex}::integer, ${JSON.stringify(r.vector)})`
+      ),
+      sql`, `
+    );
+    await withPgPoolRetry(
+      () =>
+        this.db.execute(sql`
+          UPDATE ${agentTranscriptTurnsTable} AS t
+          SET embedding = v.embedding::vector
+          FROM (VALUES ${values}) AS v(agent_session_id, turn_index, embedding)
+          WHERE t.agent_session_id = v.agent_session_id AND t.turn_index = v.turn_index
+        `),
+      "PerTurnEmbeddingPipeline.writeEmbeddings"
+    );
   }
 }
 
