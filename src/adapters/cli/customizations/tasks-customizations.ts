@@ -6,6 +6,13 @@ import { CommandCategory } from "../../shared/command-registry";
 import type { CategoryCommandOptions } from "../../shared/bridges/cli-bridge";
 import { log } from "@minsky/shared/logger";
 
+/** The text `tasks available` prints for a command result. */
+export function renderAvailableTasksResult(result: Record<string, unknown>): string {
+  // `--json` answers with `data` and no `output` (mt#5824).
+  if (result.data) return JSON.stringify(result, null, 2);
+  return String(result.output || result.error || "❌ No available tasks found");
+}
+
 /**
  * Get task command customizations configuration
  * @returns Task category customization options
@@ -333,12 +340,6 @@ export function getTasksCustomizations(): {
         limit: {
           description: "Maximum number of tasks to show",
         },
-        showEffort: {
-          description: "Include effort estimates if available",
-        },
-        showPriority: {
-          description: "Include priority information if available",
-        },
         json: {
           description: "Output in JSON format",
         },
@@ -347,17 +348,7 @@ export function getTasksCustomizations(): {
         },
       },
       outputFormatter: (result: Record<string, unknown>) => {
-        if (result.json) {
-          log.cli(JSON.stringify(result, null, 2));
-          return;
-        }
-        if (result.output) {
-          log.cli(result.output);
-        } else if (result.error) {
-          log.cli(result.error);
-        } else {
-          log.cli("❌ No available tasks found");
-        }
+        log.cli(renderAvailableTasksResult(result));
       },
     },
     route: {
