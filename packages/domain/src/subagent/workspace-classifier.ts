@@ -173,7 +173,8 @@ function sessionFolderHasHandoff(workspace: string): boolean {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     // A missing folder is the ordinary "no note written" case. Anything else
-    // (permissions, I/O) is reported, so it is not mistaken for that case.
+    // (permissions, I/O) still classifies as "no note", since nothing was
+    // found, but is logged so the two can be told apart afterwards.
     if (code !== "ENOENT" && code !== "ENOTDIR") {
       log.warn("workspace-classifier: could not read the sessions folder", { sessionsDir, code });
     }
