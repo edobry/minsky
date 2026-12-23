@@ -105,19 +105,24 @@ export interface SharedDraw {
   readonly drawPercent: number | null;
   readonly statedDemandPercent: number | null;
   readonly headroomPercent: number | null;
+  /** Set when the allowance renews before the job ends; the draw stops there. */
+  readonly renewsAfterMinutes?: number;
 }
 
 function sharedDrawOf(w: WindowFit, { durationMinutes, bound }: Workload): SharedDraw {
   const { recentPerHour } = w.pace;
+  const renewsIn = w.remainingMs === null ? null : w.remainingMs / 60_000;
+  const renewsFirst =
+    renewsIn !== null && renewsIn > 0 && durationMinutes !== null && renewsIn < durationMinutes;
+  const drawMinutes = renewsFirst ? renewsIn : durationMinutes;
   return {
     allowance: { scope: w.allowance.scope, durationMinutes: w.allowance.durationMinutes },
     recentPerHour,
     drawPercent:
-      recentPerHour === null || durationMinutes === null
-        ? null
-        : recentPerHour * (durationMinutes / 60),
+      recentPerHour === null || drawMinutes === null ? null : recentPerHour * (drawMinutes / 60),
     statedDemandPercent: w.demandPercent?.[bound] ?? null,
     headroomPercent: w.headroomPercent,
+    ...(renewsFirst ? { renewsAfterMinutes: renewsIn } : {}),
   };
 }
 
@@ -153,11 +158,16 @@ function whatItDraws(draws: readonly SharedDraw[], durationMinutes: number | nul
   if (drawPercent === null || durationMinutes === null) {
     return `use of ${name} is growing ${show(recentPerHour)} points an hour`;
   }
+  const { renewsAfterMinutes } = tightest;
+  const span =
+    renewsAfterMinutes === undefined
+      ? `in ${plural(durationMinutes, "minute")}`
+      : `in the ${show(renewsAfterMinutes)} minutes before it renews`;
   const job =
     statedDemandPercent === null ? "" : `, beside ${show(statedDemandPercent)} stated for this job`;
   return (
-    `at the recent pace all use together would draw ${show(drawPercent)} points of ${name} in ` +
-    `${plural(durationMinutes, "minute")}${job}, with ${show(headroomPercent)} left`
+    `at the recent pace all use together would draw ${show(drawPercent)} points of ${name} ` +
+    `${span}${job}, with ${show(headroomPercent)} left`
   );
 }
 

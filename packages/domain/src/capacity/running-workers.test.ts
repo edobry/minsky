@@ -227,6 +227,31 @@ describe("runningWorkView", () => {
     expect(view.sharedDraw.map((d) => d.allowance.scope)).toEqual(["all", "model:fable"]);
   });
 
+  test("the draw stops at the renewal, which the sentence says", () => {
+    // 20 points left, renewing in 10 minutes, at 20 points an hour, under a 90-minute job.
+    const renewing = { ...window("all", 300, 20, 20), remainingMs: 10 * 60_000 };
+    const view = runningWorkView(FIVE, [{ windows: [renewing] }], NINETY);
+    expect(view.summary).toEndWith(
+      "; at the recent pace all use together would draw 3.3 points of the all 300-minute " +
+        "allowance in the 10 minutes before it renews, beside 5 stated for this job, " +
+        "with 20 left."
+    );
+    expect(view.sharedDraw[0]?.drawPercent).toBeCloseTo(10 / 3, 10);
+  });
+
+  test("an allowance about to renew does not hide the one that is the constraint", () => {
+    const renewing = { ...SESSION, remainingMs: 10 * 60_000 };
+    const view = runningWorkView(FIVE, [{ windows: [renewing, WEEK] }], NINETY);
+    expect(view.summary).toContain("of the all 10080-minute allowance in 90 minutes");
+  });
+
+  test("a renewal after the job ends changes nothing", () => {
+    const later = { ...SESSION, remainingMs: 91 * 60_000 };
+    const view = runningWorkView(FIVE, [{ windows: [later] }], NINETY);
+    expect(view.summary).toContain("would draw 30 points");
+    expect(view.summary).toContain("in 90 minutes");
+  });
+
   test("unknown running work names the cause, gives no count and keeps the pace", () => {
     const say = (reason: "unreadable" | "time-limit") =>
       runningWorkView({ status: "unknown", reason }, [{ windows: [SESSION] }], NINETY).summary;

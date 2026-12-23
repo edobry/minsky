@@ -123,6 +123,30 @@ describe("runCostReport", () => {
     expect(notes).toContain("tokens and hours rise together");
   });
 
+  test("says that every transcript is counted against one account's meter", async () => {
+    const { json } = await report();
+    expect(json.notes.join("\n")).toContain(
+      "Every transcript on this machine is counted, but only the signed-in account's meter is read"
+    );
+  });
+
+  test("unreadable transcripts are warned about beside the figure", async () => {
+    const { json } = await report([], {
+      transcripts: async () => ({ sources: [chat(6)], unreadableFiles: 2, skippedOldFiles: 0 }),
+    });
+    const warning =
+      "2 transcript files or folders could not be read. Their tokens are missing, so points per " +
+      "token may be too high.";
+    expect(json.allowances[0].periods[0].cost.warning).toBe(warning);
+    expect(json.notes[0]).toBe(warning);
+  });
+
+  test("with everything read there is no warning", async () => {
+    const { text, json } = await report();
+    expect(json.allowances[0].periods[0].cost.warning).toBeUndefined();
+    expect(text).not.toContain("could not be read");
+  });
+
   test("prints no account, chat, message or unlisted model name", async () => {
     const unlisted = chat(1, "secret-model");
     const usages = unlisted.usages.map((u) => ({ ...u, messageId: "private-message-x" }));
