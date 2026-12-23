@@ -89,15 +89,18 @@ export function describeDeclaredTarget(config: DeploymentConfig): DeclaredTarget
   const platform = config.platform;
   const healthUrl = config.healthUrl ?? null;
   if (config.platform === "local") {
-    const { port, startCommand, selfRestart } = config.local;
+    const { port, startCommand, selfRestart, rollout } = config.local;
     const processHealthUrl = `${LOOPBACK_ORIGIN}:${port}${healthPathOf(healthUrl)}`;
     return {
       platform,
       healthUrl,
-      remedy: `Restart the local daemon: ${startCommand}.`,
+      // A service whose versions arrive as images has no restart to offer here.
+      remedy: rollout
+        ? `It does not run from a checkout: tell ${rollout.runBy}.`
+        : `Restart the local daemon: ${startCommand}.`,
       processHealthUrl,
       publicHealthUrl: healthUrl !== null && !isLoopbackOnPort(healthUrl, port) ? healthUrl : null,
-      restartCommand: startCommand,
+      restartCommand: rollout ? null : startCommand,
       restartExpectedWithinSeconds: selfRestart?.expectWithinSeconds ?? null,
     };
   }

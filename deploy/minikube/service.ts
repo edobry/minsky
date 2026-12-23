@@ -3,11 +3,13 @@
  * Prints the manifest of one service with a given image, and changes nothing:
  * `bun service.ts --service reviewer --image ghcr.io/edobry/minsky-reviewer:main-...`
  *
- * `deploy.ts` applies this output. Another tool that applies manifests can use the same.
- * The database is not in it, so nothing that applies it can touch the database's objects.
+ * With `--trial` it prints what must succeed first instead: the Job of `trial.ts` and its
+ * network rules. A tool that applies manifests from Git applies the two one after the other.
+ * The database is not in them, so nothing that applies them can touch the database's objects.
  */
 import { parseArgs } from "node:util";
 import { migration } from "./migration";
+import { trial } from "./trial";
 
 export type ServiceName = "reviewer" | "ops";
 export const NAMESPACE = "local-minsky";
@@ -43,7 +45,7 @@ export interface Deployment {
   };
   status?: { observedGeneration?: number; updatedReplicas?: number; readyReplicas?: number };
   spec: {
-    replicas: number;
+    replicas?: number;
     selector: { matchLabels: Record<string, string> };
     template: { spec: PodSpec; [key: string]: unknown };
     [key: string]: unknown;
@@ -68,7 +70,8 @@ export function renderService(service: ServiceName, image: string): Deployment {
   );
   if (!found) throw new Error(`The chart has no Deployment ${service}`);
   // The chart prepares every service switched off and with images that are already there.
-  found.spec.replicas = 1;
+  // Without a number a new service starts once, and one that was switched off by hand stays off.
+  delete found.spec.replicas;
   const { initContainers = [], containers } = found.spec.template.spec;
   for (const container of [...initContainers, ...containers])
     container.imagePullPolicy = "IfNotPresent";
@@ -77,8 +80,13 @@ export function renderService(service: ServiceName, image: string): Deployment {
 
 if (import.meta.main) {
   const { values } = parseArgs({
-    options: { service: { type: "string" }, image: { type: "string", default: "" } },
+    options: {
+      ...{ service: { type: "string" }, image: { type: "string", default: "" } },
+      trial: { type: "boolean", default: false },
+    },
   });
-  const manifest = renderService(serviceName(values.service), values.image);
-  await Bun.write(Bun.stdout, `${JSON.stringify(manifest, null, 2)}\n`);
+  const service = serviceName(values.service);
+  const manifest = renderService(service, values.image);
+  const printed = values.trial ? trial(service, manifest) : manifest;
+  await Bun.write(Bun.stdout, `${JSON.stringify(printed, null, 2)}\n`);
 }

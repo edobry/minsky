@@ -449,31 +449,9 @@ if (import.meta.main) {
     fireLogContext
   );
 
-  // Operator override: skip with an audit line on stdout. This is the
-  // ESTABLISHED convention across this hook family, verified by direct
-  // inspection (not assumed) — `grep -rn "override active" .minsky/hooks/*.ts`
-  // shows 14+ hooks writing their override-audit line to `process.stdout`,
-  // including the DIRECTLY comparable sibling
-  // `require-deploy-verification-before-merge.ts` (same event, same
-  // `session_pr_merge` matcher, same "operator override on a merge gate"
-  // shape), which writes via `process.stdout.write` and says so explicitly
-  // ("matching the sibling override-audit convention"). The one exception in
-  // the family is `block-subagent-bypass-merge.ts` (`console.error`/stderr),
-  // which is a DIFFERENT shape — a hard, no-fail-open, main-agent-only
-  // bypass audit trail, not a "gate skipped, audit and move on" line. stdout
-  // is correct here; Claude Code's hook-output parser tolerates a non-JSON
-  // stdout line by logging "Ignoring non-JSON line" and proceeding (verified
-  // empirically by every sibling hook using this exact pattern in
-  // production). This line does NOT echo the env value — MINSKY_SKIP_SIZE_
-  // JUSTIFICATION is a boolean flag, not a secret, but omitting the value
-  // keeps the audit line stable regardless of which truthy spelling
-  // ("1"/"true"/"yes") was used. (mt#3084 R1: several sibling merge-gate
-  // hooks — `require-deploy-verification-before-merge.ts`,
-  // `require-checks-on-bypass-merge.ts`, `require-review-before-merge.ts` —
-  // previously DID echo the raw value; reviewer BLOCKING #2 flagged this as
-  // a secret-handling-posture violation and all were brought in line with
-  // this file's presence-only convention. This was the correct pattern all
-  // along, not merely "unlike most siblings.")
+  // Operator override: skip with an audit line on stdout. It is alone there: the gate exits
+  // right after, so no answer can follow it. Where one could, stdout must hold only that
+  // JSON object (mt#3625, mt#6007). The line does not echo the env value.
   if (isOverrideSet()) {
     process.stdout.write(
       `[growth-justification] override active: ${OVERRIDE_ENV_VAR} set at ` +

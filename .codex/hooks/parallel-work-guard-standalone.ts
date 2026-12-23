@@ -493,13 +493,13 @@ export async function runStandaloneDuplicateGuardInner(
           },
         });
       } else {
-        process.stdout.write(
+        process.stderr.write(
           `[parallel-work-guard] standalone-duplicate probe skipped — ${decision.reason}\n`
         );
       }
       return decision;
     case "warn":
-      process.stdout.write(`${decision.message}\n`);
+      process.stderr.write(`${decision.message}\n`);
       writeOutput({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
