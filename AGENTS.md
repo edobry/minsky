@@ -1229,7 +1229,8 @@ detectors/injectors/trackers) are NOT in this file and are not always-loaded:
 `CLAUDE.md`, `AGENTS.md`, `.claude/{rules,agents,hooks}/`, skill files marked Generated, and `.cursor/rules/*.mdc` are generated: edit the source under `.minsky/` and compile, never the output.
 Source `.minsky/hooks/`; `.claude/hooks/*` GENERATED — pre-commit auto-regens+restages when hooks
 sources staged. Execute permission required. `.codex/hooks/*` is a second copy, built only if
-`.codex/` exists; scripts only, Codex enforces none: `docs/architecture/hooks/codex-hook-copy.md`.
+`.codex/` exists. Codex runs only what the generated `.codex/hooks.json` names:
+`docs/architecture/hooks/codex-hook-list.md`.
 Override: `MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` — **the canonical form.
 The per-guard `MINSKY_*` names listed below are LEGACY and being retired into it** (ADR-028 D3 +
 Phase 7; mt#4428 owns the migration). They still work today, and **use what the denial message

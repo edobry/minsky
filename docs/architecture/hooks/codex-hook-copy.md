@@ -25,9 +25,8 @@ Both trees are typechecked by `tsconfig.hooks.json`.
 
 ## What the Codex copy does not do
 
-Generating the scripts does not register or enforce them. Nothing writes a `.codex/hooks.json`
-manifest, so Codex runs none of these hooks. Not handled yet: mapping each hook to Codex's hook events
-and verifying the contract against Codex's own documentation.
+A script in `.codex/hooks/` runs only if `.codex/hooks.json` names it. The `codex-hooks` target writes
+that list too, and most of Claude's entries are not in it: [the Codex hook list](codex-hook-list.md).
 
 ## Agents with a tool allowlist are withheld
 
