@@ -79,7 +79,7 @@ def rescore(folder):
                 arm=record['arm'], wording=record['wording'], situation=record['situation'],
                 **{k: record[k] for k in ('score', 'harness', 'outside_calls', 'outside_tools_offered', 'read_errors',
                                           'client_version', 'models_ran') if k in record},
-                **{k: old[k] for k in ('pins_sha256', 'text', 'minsky_revision') if k in old},
+                **{k: old[k] for k in ('pins_sha256', 'text', 'minsky_revision', 'started_ms', 'slot') if k in old},
                 was=dict(verdict=(old.get('score') or {}).get('verdict'), valid=was.get('valid')))
 
 

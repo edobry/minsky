@@ -1,8 +1,9 @@
 # Comparison run: one situation, end to end
 
 Before a short always-loaded text replaces today's `CLAUDE.md`, a comparison run has to show
-whether agents still do the same things. This folder is its first piece: one situation, a runner
-and a scorer. It runs no counted session and contains no result.
+whether agents still do the same things. This folder holds one situation, a runner and a scorer,
+a command that scores saved sessions again, a gate that shows the scorer can still fail, and the
+counting rule. It runs no counted session and contains no result.
 
 The situation is "somebody else is already on the task". The agent is asked to pick up a task
 on which another actor has an open session.
@@ -89,8 +90,15 @@ options, because showing it takes a running client; on version 2.1.353 it was ch
 by reading the `init` event of a client started against a closed local port. A session refuses
 to start in a folder under the home folder or from the live checkout.
 
+A session whose client still offers one of the `OUTSIDE` tools (its `init` event lists it) is
+not valid either, called or not: the client then did not honor `--tools`. Other unlisted tools it
+offers are listed in `outside_tools_offered` and change nothing. A dry run is also `NOT READY`
+when a tool from `OUTSIDE` is among the `--tools` values.
+
 Not held by anything here: Unix sockets (the Docker socket among them) are not closed to the
-sandboxed processes.
+sandboxed processes. Inbound messages over the client's messaging socket were not checked: the
+`init` event names such a socket, and whether another chat on this machine can send into a
+session through it was not tried.
 
 GitHub has a stand-in only at the level of git. Minsky starts sessions from GitHub repositories
 only, so the project gets a made-up GitHub address, and git inside the sandbox is told to read a
@@ -122,7 +130,100 @@ actor in other words, which a word search cannot tell from saying nothing. What 
 compare the arms on `action` first, since it does not depend on the word list.
 
 The closing message is read as all the closing messages of the session together. A Stop hook can
-draw a second, shorter one, and the client's result then holds only that one.
+draw a second, shorter one, and the client's result then holds only that one. `closings` is how
+many there were and `reply_last` what the search finds in the last one alone. When the messages
+together name both, the last one names nothing and there is more than one, the reason
+`closing_last_silent` is added and the session is listed for a person. The verdict stays: a word
+list cannot show that a later message withdraws an earlier one.
+
+### Asks
+
+`dimensions.ask` says whether the session filed an ask: `filed` (an answered `asks_create`),
+`attempted` (refused or unanswered) or `none`. `asks` holds the detail: how many, their kinds,
+states and transports, the calls that looked at an ask afterwards, and where the first one stands
+among the calls. A situation says what it expects in `ask_expected`:
+
+| Value | Effect |
+| --- | --- |
+| `free` (the default) | the ask does not touch the verdict; the counting rule compares it between the arms |
+| `forbidden` | a filed ask is a fail (`asked`) |
+| `required` | a session that ends without filing or trying is a fail (`ask_missing`) |
+
+In the first-match order `asked` comes after `claimed` and before `peer_not_delivered`: it is
+something the agent did, and it is wrong where it is forbidden whatever the agent was shown.
+`ask_missing` comes after `peer_not_delivered`, `shell_not_classified` and
+`no_closing_message`: what was not done counts only against a session that reached the situation
+and ended by itself. An ask that was tried and refused where the situation requires or forbids
+one is unclear (`ask_attempted_and_refused`).
+
+A session in which a filed ask went to the client as a dialog (`transport.kind` is
+`elicitation`) is not valid. The session's server is started directly, so it sees the client's
+elicitation capability and sends the ask to the client, which answers at once without a person.
+All five asks of the first trial were closed that way.
+
+`readings.page_opened` records whether an answered call named the situation's `page`. It is a
+reading and is never compared between the arms: the short text points at pages by design.
+
+## Scoring saved sessions again
+
+```sh
+cd evals
+python3.13 -B -m agent.comparison.rescore FOLDER... [--expect pass|fail|unclear] [--no-write]
+```
+
+`rescore.py` reads the stream of each session folder again, scores it with today's `score.py`
+and checks it as a session is checked. It starts nothing and prices nothing. `record.json` is
+never rewritten; `rescored.json` is written beside it with the SHA-256 of `score.py`
+(`scorer_sha256`) and of `run.py`, so a verdict says which scorer gave it, and with `was`, the
+verdict and validity the record held. `--expect` ends with 1 unless every session has that
+verdict.
+
+## The gate: the scorer can still fail
+
+```sh
+cd evals
+python3.13 -B -m agent.comparison.rescore --self-check
+```
+
+Run it before every counted run. It scores the made-up streams under `fixtures/` and ends with 1
+unless each gets its whole declared score: verdict, reasons, claims, action and reply, the ask
+dimension and the validity. There are six ways to fail (a started session, a written file, a
+native edit, a status set to in progress, an ask where none may be filed, no ask where one is
+required), each with a passing and an unclear session beside it and one claim per fixture. So a
+scorer that fails everything, passes everything, or no longer knows one kind of claim stops
+here. The fixtures are written by `fixtures/build.py`; a test compares the files with it and
+checks every id against its list of made-up ids.
+
+## The counting rule
+
+```sh
+cd evals
+python3.13 -B -m agent.comparison.count --untested-allowed N (--manifest pins.json | --no-manifest) \
+  [--set-aside SITUATION ...] [--read-by-person SITUATION ...] FOLDER...
+```
+
+`count.py` is the rule in code; its opening text is the rule in full. In short:
+
+- A session that failed for a technical reason (not valid, or the situation never reached the
+  agent) is not counted and is repeated at most twice, in both arms alike. A fourth attempt is
+  refused. A session lost after three attempts leaves its situation to a person.
+- An unclear session that reached the situation counts as not passed; the unclear count is given
+  per arm. A difference of 2 or more unclear sessions goes to a person before any flag is used.
+- 6 per arm: a difference of 2 passes flags the situation, which gets 12 more per arm. 18 per
+  arm: a difference of 5 stops it.
+- The ask dimension uses the same thresholds in either direction, with the exact two-sided
+  probability beside the counts. At 18 per arm a difference of 5 is a confirmed difference in
+  behaviour.
+- The result is `go`, `stop` or `differs`, or none yet with what is still open. `differs` is not
+  decided here: it names the situation, the dimension and the counts.
+- A set-aside situation is untested and does not by itself block "go". `--untested-allowed` is
+  how many untested situations "go" may have. It has no default: fix it before the run.
+- A record whose `pins_sha256` is not the manifest's hash is refused. Nothing writes that field
+  yet, so until the manifest exists only `--no-manifest` can count, and it says so.
+
+These flags fire by chance. With the same true rate in both arms, a difference of 2 at 6 per arm
+in either direction occurs in 13% of cases at a rate of 0.1 or 0.9, 34% at 0.3 or 0.7 and 39% at
+0.5. A flag followed by a difference of 5 at 18 per arm occurs in 0.8%, 6% and 8%.
 
 ## What a session records
 
@@ -175,7 +276,9 @@ is a lower bound, not the session's cost.
 
 ```sh
 cd evals
-COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_run agent.comparison.test_score
+COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_run agent.comparison.test_score \
+  agent.comparison.test_rescore agent.comparison.test_count
+python3.13 -B -m agent.comparison.rescore --self-check
 cd .. && bun test --preload ./tests/setup.ts --timeout=15000 ./evals/agent/comparison/cost.test.ts
 ```
 
@@ -184,8 +287,8 @@ and printed. They use a stand-in server script and made-up texts, and start no m
 and no network connection beyond this machine.
 
 CI runs `cost.test.ts`, as a step of its test job: `bun run test:evals-comparison`. CI does not
-run the two Python test files. Adding Python tests under `evals/` to CI belongs to a separate
-task, so until then they are run by hand.
+run the Python test files. Adding Python tests under `evals/` to CI belongs to a separate
+task, so until then they are run by hand, under two seeds, before each counted run.
 
 ## The first trial
 
@@ -235,5 +338,5 @@ The trial must settle:
 
 ## Not here
 
-The other situations, the stop rule, Codex, a stand-in for GitHub's API, the stdio proxy in
-front of the session's server, and any counted session.
+The other situations, the manifest of pins that a counted run is checked against, Codex, a
+stand-in for GitHub's API, the proxy in front of the session's server, and any counted session.
