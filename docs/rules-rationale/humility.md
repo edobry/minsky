@@ -19,7 +19,7 @@ The failure it prevents: a decision correctly identified as principal-level but 
 
 ## Form
 
-The "Form" checklist (6 items: lead with the action, name concrete objects, link the destination,
+The "Form" checklist (6 items: lead with what you need, name concrete objects, link the destination,
 no agent jargon, ~120-word body budget, options-are-the-buttons) addresses a distinct failure
 mode from completeness: an escalation can satisfy every Mechanical-checklist item and still be
 unusable if it reads badly. The failure it prevents: an escalation routed to the right

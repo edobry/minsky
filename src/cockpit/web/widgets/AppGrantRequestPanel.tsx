@@ -54,8 +54,8 @@ export function AppGrantRequestPanel({
           <code className="rounded bg-muted px-1 py-0.5 text-xs">{repo}</code>.
         </p>
         <p className="text-muted-foreground">
-          Grant it under Repository access, then Save. Minsky notices the grant on its own — there
-          is nothing to confirm here afterwards.
+          Please grant it under Repository access, then Save. Minsky notices the grant on its own —
+          there is nothing to confirm here afterwards.
         </p>
       </div>
 
