@@ -3,7 +3,7 @@ from pathlib import Path
 try:from project import project
 except ImportError:from agent.project import project  # imported as a package by tests
 from contextlib import nullcontext, contextmanager
-import json, subprocess as sp, os,sys,time,shutil,signal,shlex,collections,tomllib
+import json, subprocess as sp, os,re,sys,time,shutil,signal,shlex,collections,tomllib
 F=Path(__file__).resolve().parent
 # mt#5457: the checkout holding this runner, so a pinned checkout stages and runs its own harness.
 ROOT=F.parent.parent
@@ -128,29 +128,30 @@ def freeze(d,generated,client_version,limits,events=None):
  return fp
 # Files read from the Minsky checkout by each provider's Minsky arm, copied or executed in place.
 MINSKY_FILES={'haiku':['.minsky/rules','.minsky/skills','.claude/agents','.claude/skills','.claude/rules','.claude/settings.json','.claude/hooks','CLAUDE.md'],
-              'luna':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/agents','evals/agent/codex-hooks.json','.codex/hooks','.claude/skills']}
+              'luna':['.minsky/rules','.minsky/skills','AGENTS.md','.codex/agents','.codex/hooks.json','.codex/hooks','.claude/skills']}
 # mt#5459: every Codex Minsky-arm input is tracked, so a fresh pinned checkout reproduces the arm.
 # Skills: Codex scans a repository's .agents/skills, and the arm gets the same compiled-plus-vendored tree
 # the Claude arm stages (.claude/skills). The gitignored .agents/skills it used to copy was a stale copy of it.
-# Hooks: CODEX_HOOKS is the operator's hand-made .codex/hooks.json with each command made checkout-relative.
-# Temporary until mt#4431's codex-hooks compile target emits .codex/hooks.json; stage that then and delete
-# this copy. If the copy is hand-edited 2+ times in 5 days before then, raise mt#4431's priority.
+# Hooks: CODEX_HOOKS is the list `minsky compile --target codex-hooks` generates. Its commands ask git for the
+# checkout at run time; a trial runs in another repository, so codex_hooks() puts this checkout's path there.
 CODEX_SKILLS='.claude/skills'
-CODEX_HOOKS='evals/agent/codex-hooks.json'
+CODEX_HOOKS='.codex/hooks.json'
+# codexHookCommand() in packages/domain/src/compile/targets/codex-hook-manifest.ts writes this.
+CODEX_HOOK_PREFIX='"$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.codex/hooks/'
 def codex_hooks():
  """The Codex arm's hook manifest with each command resolved to this checkout's .codex/hooks.
- Refuses a command that is not one checkout-relative script there, or whose script is missing. Checked after
- resolving symlinks too, so neither a linked script nor a linked .codex/hooks can run code from elsewhere."""
+ Refuses a command that is not exactly the generated form around one script there, or whose script is missing.
+ Checked after resolving symlinks too, so neither a linked script nor a linked .codex/hooks can run code from
+ elsewhere."""
  cfg=json.loads((ROOT/CODEX_HOOKS).read_text())
  hooks=(ROOT/'.codex/hooks').resolve()
  check(hooks==ROOT.resolve()/'.codex/hooks',f'.codex/hooks is a link, to {hooks}')
  for groups in cfg['hooks'].values():
   for g in groups:
    for h in g['hooks']:
-    rel,=shlex.split(h['command'])
-    path=ROOT/rel
-    check(not Path(rel).is_absolute() and path.parent==ROOT/'.codex/hooks' and path.is_file()
-          and path.resolve().parent==hooks,
+    m=re.fullmatch(re.escape(CODEX_HOOK_PREFIX)+r'([a-z0-9-]+\.ts)"',h['command'])
+    path=ROOT/'.codex/hooks'/(m[1] if m else '')
+    check(m and path.is_file() and path.resolve().parent==hooks,
           f'{CODEX_HOOKS}: {h["command"]!r} is not a script in .codex/hooks/')
     h['command']=str(path)
  return cfg

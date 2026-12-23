@@ -51,6 +51,12 @@ AGENTS.md
 # as a side effect of this ignore. Author new skills under .minsky/skills/ (ADR-015).
 .claude/skills/
 
+# The generated Codex hook list and the file that names what is not in it — managed by
+# "minsky compile --target codex-hooks", not Prettier. Same reason as the outputs above:
+# the compile-check guard compares bytes, so a reformatted file reads as stale.
+.codex/hooks.json
+.codex/hooks.withheld.md
+
 # Markdown SOURCES for the skill and agent compile targets — the other half of the
 # mt#2555 exemption directly above, missing until mt#4622.
 #
