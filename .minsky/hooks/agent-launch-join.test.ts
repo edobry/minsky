@@ -11,9 +11,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   LAUNCH_MAX_AGE_MS,
+  clearUnjoinedStop,
   launchFromPayload,
+  noteUnjoinedStop,
   readStoredLaunch,
+  readUnjoinedStop,
   storeLaunch,
+  type UnjoinedStop,
 } from "./agent-launch-join";
 import type { ToolHookInput } from "./types";
 
@@ -124,5 +128,47 @@ describe("the launch store", () => {
     const blocked = join(dir, "file");
     writeFileSync(blocked, "");
     expect(storeLaunch("a1", launch, NOW, join(blocked, "store"))).toBe(false);
+  });
+});
+
+describe("unjoined stops (mt#6074)", () => {
+  let dir: string;
+  const note: UnjoinedStop = {
+    stoppedAt: "2026-12-22T03:30:28.000Z",
+    parentAgentSessionId: PARENT,
+    workspace: "63fa09aa-dc7a-446d-91f6-3f927b03798a",
+  };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "agent-unjoined-stops-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a stop without a launch is kept on record until something closes its row", () => {
+    expect(readUnjoinedStop(WORKER, dir)).toBeNull();
+
+    expect(noteUnjoinedStop(WORKER, note, NOW, dir)).toBe(true);
+    expect(readUnjoinedStop(WORKER, dir)).toEqual(note);
+
+    clearUnjoinedStop(WORKER, dir);
+    expect(readUnjoinedStop(WORKER, dir)).toBeNull();
+  });
+
+  test("clearing a stop that was never noted does nothing", () => {
+    expect(() => clearUnjoinedStop(WORKER, dir)).not.toThrow();
+  });
+
+  test("refuses a worker id that could leave the directory, and never throws", () => {
+    expect(noteUnjoinedStop("../escape", note, NOW, dir)).toBe(false);
+    expect(readUnjoinedStop("../escape", dir)).toBeNull();
+    expect(() => clearUnjoinedStop("../escape", dir)).not.toThrow();
+  });
+
+  test("reports a failed write instead of throwing", () => {
+    const blocked = join(dir, "file");
+    writeFileSync(blocked, "");
+    expect(noteUnjoinedStop(WORKER, note, NOW, join(blocked, "store"))).toBe(false);
   });
 });
