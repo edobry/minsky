@@ -162,6 +162,10 @@ const BEGUN_STATUSES = ["IN-PROGRESS", "IN-REVIEW"];
 const OPEN_STATUSES = [...UNTOUCHED_STATUSES, ...PARKED_STATUSES, ...BEGUN_STATUSES];
 /** Kinds that are never started themselves; their children or members are. */
 const CONTAINER_KINDS = new Set(["umbrella", "work-package"]);
+/** Whether a task of this kind is never started itself. */
+export function isContainerKind(kind: string): boolean {
+  return CONTAINER_KINDS.has(kind);
+}
 /** What a spec says when its task was filed for later on purpose, or put on hold since. */
 const FILED_LATER_RES = [
   /^\W*Backlog\b/im,

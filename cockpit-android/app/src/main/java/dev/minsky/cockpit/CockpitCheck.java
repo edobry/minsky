@@ -1,11 +1,15 @@
 package dev.minsky.cockpit;
 
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.HttpURLConnection;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URL;
 import java.util.Locale;
+
+import javax.net.ssl.SSLException;
 
 /**
  * Asks the Cockpit's address for one small answer before Chrome is opened
@@ -22,6 +26,8 @@ public final class CockpitCheck {
         NOT_RUNNING,
         /** Connected, so the network is fine, but the Cockpit has not replied yet. */
         SLOW,
+        /** The host answered, but the connection failed before the Cockpit could reply. */
+        BAD_ANSWER,
         /** No answer: no route, no such name, refused, or silence. */
         UNREACHABLE
     }
@@ -56,15 +62,33 @@ public final class CockpitCheck {
         } catch (SocketTimeoutException e) {
             return connected ? Outcome.SLOW : Outcome.UNREACHABLE;
         } catch (IOException e) {
-            return Outcome.UNREACHABLE;
+            return connected || cameFromAnAnswer(e) ? Outcome.BAD_ANSWER : Outcome.UNREACHABLE;
         } finally {
             if (c != null) c.disconnect();
         }
     }
 
-    /** @param status an HTTP status, or -1 when the reply was not HTTP */
+    /**
+     * Whether a failure inside {@code connect()} shows that something accepted the
+     * connection first. Over HTTPS {@code connect()} also sets up the secure session,
+     * so it can fail after the host has answered. Only failures that show this count;
+     * anything else, such as a refused connection, an unknown name or no network,
+     * keeps the "no answer" message.
+     */
+    private static boolean cameFromAnAnswer(IOException e) {
+        if (e instanceof SSLException || e instanceof EOFException) return true;
+        // A reset has no exception type of its own; "Connection reset" is all there is.
+        String message = e.getMessage();
+        return e instanceof SocketException && message != null
+                && message.contains("Connection reset");
+    }
+
+    /**
+     * @param status an HTTP status, or -1 when the reply was not HTTP (Android's
+     *               HttpURLConnection reference, {@code getResponseCode})
+     */
     static Outcome forStatus(int status) {
-        if (status < 0) return Outcome.UNREACHABLE;
+        if (status < 0) return Outcome.BAD_ANSWER;
         // What a proxy such as `tailscale serve` says when nothing is behind it.
         if (status == 502 || status == 503 || status == 504) return Outcome.NOT_RUNNING;
         return Outcome.REACHABLE;

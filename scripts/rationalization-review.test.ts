@@ -46,10 +46,14 @@ interface RunResult {
   stderr: string;
 }
 
-async function runScript(stateDir: string, args: string[]): Promise<RunResult> {
+async function runScript(
+  stateDir: string,
+  args: string[],
+  env: Record<string, string | undefined> = process.env
+): Promise<RunResult> {
   const proc = Bun.spawn([process.execPath, SCRIPT_PATH, ...args], {
     cwd: process.cwd(),
-    env: { ...process.env, MINSKY_STATE_DIR: stateDir, CLAUDE_PROJECT_DIR: stateDir },
+    env: { ...env, MINSKY_STATE_DIR: stateDir, CLAUDE_PROJECT_DIR: stateDir },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -105,8 +109,59 @@ describe("scripts/rationalization-review.ts isolation (mt#2876 discipline)", () 
       expect(appended.guardName).toBe("rationalization-review");
       expect(appended.event).toBe("Review");
       expect(appended.decision).toBe("allow");
+      // The confirmation is for a person, so the JSON stays the only thing on stdout.
+      expect(() => JSON.parse(result.stdout)).not.toThrow();
+      expect(result.stderr).toContain("Self-review fire-log record written");
     } finally {
       rmSync(stateDir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  test("an unreachable database leaves one JSON object on stdout and says so", async () => {
+    const root = mkdtempSync(join(tmpdir(), "mt2901-rr-no-database-"));
+    const logPath = join(root, "fire-log.jsonl");
+    writeFileSync(logPath, SEED_RECORD);
+    // Stands in for a database that is restarting: it takes the connection and drops it.
+    let connections = 0;
+    const database = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open(socket) {
+          connections += 1;
+          socket.end();
+        },
+        data() {},
+      },
+    });
+
+    try {
+      // Built from nothing, so no setting of this machine can name another database.
+      const result = await runScript(root, ["--json"], {
+        PATH: process.env["PATH"],
+        HOME: root,
+        XDG_CONFIG_HOME: join(root, "config"),
+        XDG_STATE_HOME: join(root, "state"),
+        BUN_OPTIONS: "--no-env-file",
+        MINSKY_LOG_MODE: "STRUCTURED",
+        MINSKY_PERSISTENCE_BACKEND: "postgres",
+        MINSKY_PERSISTENCE_POSTGRES_URL: `postgresql://u:synthetic@127.0.0.1:${database.port}/db`,
+      });
+
+      expect(connections).toBeGreaterThan(0);
+      expect(result.exitCode).toBe(0);
+      const report = JSON.parse(result.stdout) as {
+        caveats: string[];
+        panel: { rows: Array<{ canaryStatus: string }> };
+      };
+      // The canary run is a second process that reports in JSON. It needs the same stdout.
+      expect(report.panel.rows.map((row) => row.canaryStatus)).toContain("PASS");
+      expect(report.caveats.join("\n")).toContain("task database could not be read");
+      expect(result.stderr).toContain("PostgreSQL");
+      expect(readFileSync(logPath, "utf-8")).toBe(SEED_RECORD);
+    } finally {
+      database.stop(true);
+      rmSync(root, { recursive: true, force: true });
     }
   }, 60000);
 
