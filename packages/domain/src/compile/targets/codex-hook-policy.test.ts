@@ -21,6 +21,8 @@ function find(key: ClaudeEntryKey) {
 }
 const label = (e: ClaudeEntryKey) => `${e.event} ${e.claudeMatcher ?? "-"} ${e.script}`;
 
+const SPEC_READ = "check-task-spec-read";
+
 describe("the entries turned on for Codex, against Claude's real list", () => {
   test("each is found exactly once", () => {
     const wrong = CODEX_TURNED_ON.filter((e) => find(e).length !== 1).map(label);
@@ -50,15 +52,42 @@ describe("the entries turned on for Codex, against Claude's real list", () => {
   test("the spec-read check covers the ask tools, without touching the entry trusted before", () => {
     // Codex stores trust per entry: a changed matcher would switch the refusals off until
     // the person reviews the entry again.
-    const matchers = CODEX_TURNED_ON.filter((e) => e.script === "check-task-spec-read").map(
+    const matchers = CODEX_TURNED_ON.filter((e) => e.script === SPEC_READ).map(
       (e) => toCodexMatcher(e.claudeMatcher, e.leaveOut).matcher
     );
     expect(matchers).toEqual([
       "mcp__minsky__tasks_status_set|mcp__minsky__session_start|mcp__minsky__tasks_dispatch",
       "mcp__minsky__asks_create|mcp__minsky__asks_edit",
     ]);
-    const preToolUse = CODEX_TURNED_ON.filter((e) => e.event === "PreToolUse");
-    expect(preToolUse.at(-1)?.leaveOut).toContain("mcp__.+__session_start");
+  });
+
+  test("the PreToolUse entries already on keep their places, and a new one goes after them", () => {
+    // Trust covers an entry's position, so this list only grows at its end. An entry added
+    // there leaves these places as they are.
+    const places = CODEX_TURNED_ON.filter((e) => e.event === "PreToolUse").map((e) => e.script);
+    expect(places.slice(0, 20)).toEqual([
+      "block-subagent-merge-without-grant",
+      "require-review-before-merge",
+      "require-execution-evidence-before-merge",
+      "require-deploy-verification-before-merge",
+      "require-growth-justification-before-merge",
+      "block-out-of-band-merge",
+      "block-subagent-bypass-merge",
+      "require-checks-on-bypass-merge",
+      "block-git-gh-cli",
+      "block-out-of-band-merge",
+      "block-github-mcp-pr-writes",
+      "require-session-for-main-workspace-edits",
+      "parallel-work-guard",
+      "parallel-work-guard",
+      "validate-task-spec",
+      "tasks-status-set-guard",
+      SPEC_READ,
+      "check-branch-fresh",
+      "check-generated-file-edit",
+      // The ask tools, added after all of the above (mt#6254).
+      SPEC_READ,
+    ]);
   });
 
   test("each has a script", () => {

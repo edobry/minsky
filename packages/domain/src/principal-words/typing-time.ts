@@ -143,10 +143,12 @@ export class MessageQueue {
     // A plain text with a record of its own takes no other. With none, a record
     // without a text may still be its own: seen once on 2026-12-23.
     //
-    // One order of records gives a later time than the true one: a plain message
-    // whose own record has no text, followed by a second message with identical
-    // words queued before the first is handed over. The first line then takes
-    // the second's record.
+    // Known and not fixed: one order of records gives a later time than the true
+    // one. A plain message whose own record has no text is followed by a second one
+    // with identical words, queued before the first is handed over. The first line
+    // then takes the second's record, and the second line takes the first's. For
+    // the first message, what the chat showed in between then counts as seen by
+    // him, though it may not have been, so an ask he had not seen can count as seen.
     const withoutText =
       isMadeOfBlocks(line) || same.length === 0
         ? this.waiting.filter(

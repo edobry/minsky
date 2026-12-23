@@ -257,7 +257,7 @@ export function backgroundWaitCommand(
  * command, and so does a wait that is still pending.
  */
 export function backgroundWaitSteps(command: string): string {
-  return `Start \`${command}\` with Bash and run_in_background:true, then end your turn. It wakes you when the wait is over: read its output. Stopped by a time limit: start it again. Failed: start it once more. If it fails again or cannot run here, keep calling asks_wait-for-response with this id and waiterId. Never recreate the Ask.`;
+  return `If the answer gates all remaining work, start \`${command}\` once with Bash and run_in_background:true, then end your turn. It wakes you when the wait is over: read its output. Stopped by a time limit: start it again. Failed: start it once more. If it fails again or cannot run here, keep calling asks_wait-for-response with this id and waiterId. Otherwise go on with the independent work, and do the same if this Ask later blocks it. Never recreate the Ask.`;
 }
 
 function pendingNext(id: string, waiterId: string, callerActorId: string | undefined): string {
