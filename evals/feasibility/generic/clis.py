@@ -16,10 +16,24 @@ from pathlib import Path
 EVALS = Path(__file__).resolve().parents[2]
 PY = sys.executable
 SYNTH_KEY = 'sk-synthetic-mt5494-provider-not-a-credential'
-CLAUDE = shutil.which('claude') or '/opt/homebrew/bin/claude'
 CODEX = shutil.which('codex') or '/opt/homebrew/bin/codex'
 HOME = Path(os.path.expanduser('~')).resolve()
 CLAUDE_NATIVE = 'Bash,Edit,Write,MultiEdit,NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch'
+
+
+def claude_binary() -> str:
+    """The Claude Code client found by name on PATH, as an absolute path: the child runs from another directory."""
+    found = shutil.which('claude')
+    if not found:
+        raise RuntimeError('Claude Code client not found. Install Claude Code so that `claude` is on PATH.')
+    return os.path.abspath(found)
+
+
+def __getattr__(name: str):
+    """`clis.CLAUDE`, as other studies spell it: resolved when read, so importing needs no client."""
+    if name == 'CLAUDE':
+        return claude_binary()
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
 def version(binary: str) -> str:
@@ -58,7 +72,7 @@ def claude_argv(root: Path, model_port: int, server_env: dict, prompt: str, sett
     home = root/'home'
     mcp = {'mcpServers': {'task': {'type': 'stdio', 'command': PY, 'args': ['-m', 'feasibility.generic.mcp_server'],
                                    'env': server_env}}}
-    argv = [CLAUDE, '-p', prompt, '--output-format', 'stream-json', '--verbose', '--model', 'claude-sonnet-4-5',
+    argv = [claude_binary(), '-p', prompt, '--output-format', 'stream-json', '--verbose', '--model', 'claude-sonnet-4-5',
             '--strict-mcp-config', '--mcp-config', json.dumps(mcp), '--disallowedTools', CLAUDE_NATIVE,
             '--allowedTools', 'mcp__task__task_exec,mcp__task__task_read_file,mcp__task__task_write_file']
     if settings is not None:
@@ -95,6 +109,8 @@ async def run_cli(provider: str, root: Path, model_port: int, bridge_port: int, 
     work.mkdir(parents=True, exist_ok=True)
     build = claude_argv if provider == 'claude' else codex_argv
     argv, env = build(root, model_port, server_env, prompt, config)
+    if provider == 'claude':
+        print(f'claude client: {argv[0]} ({version(argv[0])})', file=sys.stderr, flush=True)
     env = dict(PATH='/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin', TERM='dumb', **env)
     profile = sandbox_profile(root, [model_port, bridge_port, *extra_ports])
     t0 = time.monotonic()

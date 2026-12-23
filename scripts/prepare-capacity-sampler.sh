@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 bun_bin="${BUN_BIN:-$HOME/.bun/bin/bun}"
-claude_bin="${CLAUDE_BIN:-/opt/homebrew/bin/claude}"
+claude_bin="${CLAUDE_BIN:-$(type -P claude || true)}"
 interval="${INTERVAL_SECONDS:-60}"
 [[ "$interval" =~ ^[1-9][0-9]{1,4}$ && "$interval" -ge 30 ]]
 [[ "$bun_bin" = /* && -x "$bun_bin" ]]
@@ -34,6 +34,14 @@ elif [[ $? = 124 ]]; then
   disabled=probe-timeout
 elif [[ "$claude_bin" = /* && -x "$claude_bin" ]]; then
   disabled=probe-failed
+fi
+if [[ "$disabled" = client-missing ]]; then
+  echo 'Claude Code client not found: install it so that claude is on PATH, or set CLAUDE_BIN to its absolute path.' >&2
+else
+  echo "Claude Code client: $claude_bin, version ${version:-not read}" >&2
+fi
+if [[ "$disabled" = unsupported-version ]]; then
+  echo 'Only Claude Code 2.1.353 is supported. Set CLAUDE_BIN to the absolute path of that version.' >&2
 fi
 if [[ -n "$disabled" ]]; then
   echo 'Claude unavailable or unsupported. Only Codex will be sampled.' >&2

@@ -8,7 +8,7 @@ the scripted model; they skip when a binary or sandbox-exec is absent.
     uv run --locked --offline python -m unittest feasibility.generic.test_generic
 """
 from __future__ import annotations
-import asyncio, json, os, shutil, subprocess as sp, tempfile, unittest, unittest.mock, urllib.request
+import asyncio, contextlib, io, json, os, shutil, subprocess as sp, tempfile, unittest, unittest.mock, urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from feasibility.generic import workspace as W, mcp_server, clis
@@ -466,6 +466,47 @@ class HookManifests(unittest.TestCase):
                 self.assertTrue(all('hook_recorder.py' in h['command'] for h in g['hooks']))
 
 
+class ClientResolution(unittest.TestCase):
+    """The Claude Code client is found by name on PATH. A stand-in plays it: the real client is never started."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir='/private/tmp' if Path('/private/tmp').is_dir() else None)
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name).resolve()
+        only_this_dir = unittest.mock.patch.dict(os.environ, {'PATH': str(self.dir)})
+        only_this_dir.start()
+        self.addCleanup(only_this_dir.stop)
+
+    def stand_in(self) -> str:
+        p = self.dir/'claude'
+        p.write_text('#!/bin/sh\necho "0.0.0 (stand-in)"\n')
+        p.chmod(0o755)
+        return str(p)
+
+    def argv(self) -> list:
+        return clis.claude_argv(self.dir, 1, {}, 'p', None)[0]
+
+    def test_the_client_on_the_path_is_the_one_started(self):
+        p = self.stand_in()
+        self.assertEqual(clis.claude_binary(), p)
+        self.assertEqual(self.argv()[0], p)
+        self.assertEqual(clis.CLAUDE, p)
+
+    def test_without_a_client_the_error_says_what_to_install(self):
+        for start in (clis.claude_binary, self.argv):
+            with self.assertRaisesRegex(RuntimeError, 'Install Claude Code so that `claude` is on PATH'):
+                start()
+
+    @unittest.skipUnless(Path('/usr/bin/sandbox-exec').exists(), 'needs macOS sandbox-exec')
+    def test_a_run_prints_the_client_path_and_version(self):
+        p = self.stand_in()
+        printed = io.StringIO()
+        with contextlib.redirect_stderr(printed):
+            result = asyncio.run(clis.run_cli('claude', self.dir/'run', 1, 2, {}, 'p'))
+        self.assertEqual(result['exit_code'], 0, result['stderr_tail'])
+        self.assertIn(f'claude client: {p} (0.0.0 (stand-in))', printed.getvalue())
+
+
 CAN_RUN_CLIS = shutil.which('sandbox-exec') or Path('/usr/bin/sandbox-exec').exists()
 
 
@@ -474,8 +515,8 @@ class CliRoutes(unittest.TestCase):
     """Both real CLIs, offline, against a local 'task' directory they can reach only through the bridge."""
 
     def route(self, provider: str):
-        binary = clis.CLAUDE if provider == 'claude' else clis.CODEX
-        if not Path(binary).exists():
+        binary = shutil.which('claude') if provider == 'claude' else clis.CODEX
+        if not binary or not Path(binary).exists():
             self.skipTest(f'{provider} not installed')
         from feasibility.generic.agents import GenericAgent, PROBE_FILE
         tmp = Path(tempfile.mkdtemp(dir='/private/tmp'))

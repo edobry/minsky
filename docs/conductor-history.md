@@ -658,8 +658,9 @@ unless the launchd environment specifies otherwise. Shell-only settings and
 project dotenv files are unavailable. Keep credentials out of the plist.
 
 From the repository root, run the following once. The preparation step uses
-`$HOME/.bun/bin/bun` and `/opt/homebrew/bin/claude`. Set `BUN_BIN` and
-`CLAUDE_BIN` to trusted absolute paths if needed. Claude is optional. A missing, failed,
+`$HOME/.bun/bin/bun` and the `claude` found first on `PATH`, and prints the
+Claude path and version it used. Set `BUN_BIN` and `CLAUDE_BIN` to trusted
+absolute paths if needed. Claude is optional. A missing, failed,
 timed-out or unsupported version probe produces a Codex-only job. Set `INTERVAL_SECONDS`
 to change the 60-second interval (minimum 30). A longer interval can miss
 readings. Disable any previous installation first.
