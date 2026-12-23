@@ -5,7 +5,14 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, promises as fs } 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
-import { readMarker } from "../src/commands/ops/conductor-marker";
+import { enrollment, readMarker } from "../src/commands/ops/conductor-marker";
+import {
+  CLAUDE_CLIENT_FILE,
+  clientFingerprint,
+  parseClientRecord,
+  samplerClientVersion,
+  type ClientPin,
+} from "../packages/domain/src/capacity/claude-client";
 import { CLAUDE_PLAN_FILE, claudePlanFor } from "../packages/domain/src/capacity/claude-plan";
 import {
   MAX_META_LINE_CHARS,
@@ -120,8 +127,21 @@ async function sampleSession(path: string, sessionId: string): Promise<Sample> {
   }
 }
 
+// The program the Ops setting names now, or null when there is no usable setting.
+function enrolledClient(): ClientPin | null {
+  try {
+    const marker = enrollment.parse(JSON.parse(readMarker() ?? "null"));
+    return "pin" in marker ? marker.pin : null;
+  } catch {
+    // intentional-swallow: an unreadable setting lends no version; the sampler then skips.
+    return null;
+  }
+}
+
 async function sampleClaude(): Promise<Sample> {
-  // The installer checks --version once. Fail closed on a changed executable.
+  // Ops passes the program it read at its start. The sampler never starts it. After the file
+  // changed it uses only the version the usage check recorded for the file that is there now,
+  // and fails closed on any other changed executable.
   const [binary, fingerprint, claudeVersion] = process.argv.slice(2);
   if (!binary || !fingerprint || !claudeVersion) {
     const disabled = process.env.CAPACITY_CLAUDE_DISABLED;
@@ -133,15 +153,22 @@ async function sampleClaude(): Promise<Sample> {
         : "client-missing"
     );
   }
+  let current: string;
   try {
-    const stat = await fs.stat(binary);
-    if (fingerprint !== `${stat.dev}-${stat.ino}-${stat.size}-${Math.floor(stat.mtimeMs / 1000)}`)
-      return skip("client-changed");
+    current = clientFingerprint(await fs.stat(binary));
   } catch (error) {
     const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
     return skip(missing ? "client-missing" : "unavailable");
   }
-  return collectSample({ provider: "anthropic", claudeVersion }, sources);
+  const changed = current !== fingerprint;
+  const client = samplerClientVersion({
+    started: [binary, fingerprint, claudeVersion],
+    fingerprint: current,
+    enrolled: changed ? enrolledClient() : null,
+    record: changed ? parseClientRecord(readMarker(CLAUDE_CLIENT_FILE)) : null,
+  });
+  if ("skip" in client) return skip(client.skip);
+  return collectSample({ provider: "anthropic", claudeVersion: client.version }, sources);
 }
 
 async function boundedSource(work: Promise<Sample>): Promise<Sample> {

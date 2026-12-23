@@ -2,7 +2,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } fr
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { SUPPORTED_CLAUDE_VERSIONS } from "@minsky/domain/capacity/claude-source";
+import { isSupportedClaudeVersion } from "@minsky/domain/capacity/claude-source";
 export const enrollment = z.union([
   z
     .object({
@@ -10,7 +10,7 @@ export const enrollment = z.union([
       pin: z.tuple([
         z.string().regex(/^\/[^\0\r\n]+$/),
         z.string().regex(/^\d+-\d+-\d+-\d+$/),
-        z.string().refine((version) => SUPPORTED_CLAUDE_VERSIONS.includes(version)),
+        z.string().refine(isSupportedClaudeVersion),
       ]),
     })
     .strict(),
@@ -27,7 +27,8 @@ export type MarkerName =
   | "ops.json"
   | "claude-refresh.json"
   | "claude-refresh-diagnostic.json"
-  | "claude-plan.json";
+  | "claude-plan.json"
+  | "claude-client.json";
 
 /** `missing` is a file that is not there; `unsafe` is anything present or unreadable that fails the checks. */
 export type MarkerRead =

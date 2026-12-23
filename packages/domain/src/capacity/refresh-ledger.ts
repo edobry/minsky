@@ -6,7 +6,9 @@
  * a ledger usable that the worker would reject.
  */
 import { z } from "zod";
-import { DAY_LIMIT, REFRESH_VERSION } from "./claude-refresh";
+import { UNSUPPORTED_VERSION } from "./claude-client";
+import { DAY_LIMIT } from "./claude-refresh";
+import { isSupportedClaudeVersion } from "./claude-source";
 import { UUID_SHAPE } from "./collector";
 
 const stamp = z.int().nonnegative();
@@ -21,6 +23,8 @@ export const REFRESH_HALT_CODES = [
   "unexpected-command",
   "invalid-cache",
   "unsafe-directory",
+  // The program at the pinned path changed to a version outside the accepted range.
+  UNSUPPORTED_VERSION,
 ] as const;
 
 /**
@@ -33,7 +37,13 @@ export const SILENT_TIMEOUT_HALT = 3;
 
 export const refreshLedgerSchema = z.strictObject({
   enabled: z.boolean(),
-  pin: z.tuple([z.string().startsWith("/"), z.string(), z.literal(REFRESH_VERSION)]),
+  // Path, file fingerprint and the version that file reported. The version is any accepted one:
+  // the check follows the program at the path when it updates itself.
+  pin: z.tuple([
+    z.string().startsWith("/"),
+    z.string(),
+    z.string().refine(isSupportedClaudeVersion),
+  ]),
   account: z.string().regex(UUID_SHAPE),
   attempts: z.array(stamp).max(DAY_LIMIT),
   checkedAt: stamp,

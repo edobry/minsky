@@ -5,8 +5,8 @@
  * or a refusal. The offline event diagnostic below cannot produce a frame.
  * None reads a file, a credential or a clock.
  *
- * - **Usage cache** (`cachedUsageUtilization`): version-gated to the Claude Code
- *   builds whose shape was verified. The cached `accountUuid` must equal the
+ * - **Usage cache** (`cachedUsageUtilization`): version-gated to an accepted range of
+ *   Claude Code versions (`isSupportedClaudeVersion`). The cached `accountUuid` must equal the
  *   caller's independently read local identity; the frame then carries only the
  *   caller's pre-bound opaque reference, never the raw identifier. `fetchedAtMs`
  *   is the observation time.
@@ -21,7 +21,32 @@ import type { AccountBinding, ProviderFrame, RawReading } from "./types";
 
 export const CLAUDE_USAGE_SOURCE = "claude-usage";
 export const CLAUDE_STATUS_LINE_SOURCE = "claude-status-line";
-export const SUPPORTED_CLAUDE_VERSIONS: readonly string[] = ["2.1.353"];
+/** The lowest Claude Code version whose usage cache was checked against this adapter. */
+export const MIN_CLAUDE_VERSION = "2.1.353";
+const CLAUDE_VERSION_SHAPE = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})$/;
+
+/**
+ * The accepted Claude Code versions: `MIN_CLAUDE_VERSION` and every later release of the same
+ * major version. Three plain numbers only, so a suffix such as `-beta` is refused.
+ *
+ * A range and not a list, because the usage cache names no client version and holds the
+ * provider's answer: the strict form check below is what protects a reading, under every version.
+ * A new major version is refused because the client's own command line may change with it.
+ */
+export function isSupportedClaudeVersion(version: string): boolean {
+  const match = CLAUDE_VERSION_SHAPE.exec(version);
+  const floor = CLAUDE_VERSION_SHAPE.exec(MIN_CLAUDE_VERSION);
+  if (!match || !floor) return false;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  const [floorMajor, floorMinor, floorPatch] = floor.slice(1).map(Number);
+  if (major !== floorMajor) return false;
+  if (minor !== floorMinor) return (minor ?? 0) > (floorMinor ?? 0);
+  return (patch ?? 0) >= (floorPatch ?? 0);
+}
+/** The accepted range in words, for status and refusal text. */
+export const SUPPORTED_CLAUDE_RANGE = `${MIN_CLAUDE_VERSION} or later, below ${
+  Number(MIN_CLAUDE_VERSION.split(".")[0]) + 1
+}.0.0`;
 
 const LIMIT_ID = "claude";
 const ALL_SCOPE = "all";
@@ -259,7 +284,7 @@ export function fromClaudeCache(input: ClaudeCacheInput): ClaudeCacheResult {
 export function inspectClaudeCache(
   input: ClaudeCacheInput
 ): ClaudeCacheResult | { kind: "refused"; reason: Malformed["reason"] } {
-  if (!SUPPORTED_CLAUDE_VERSIONS.includes(input.version)) {
+  if (!isSupportedClaudeVersion(input.version)) {
     return { kind: "refused", reason: "unsupported-version" };
   }
   const { identity } = input;
