@@ -352,10 +352,9 @@ export class SubagentDispatchTracker {
    *     row is open, fall back to the most recent row overall (a replayed/duplicate
    *     Stop event for an already-fully-closed chain). A dispatch-time write
    *     (`pending`, no `endedAt`) takes no ended row: it INSERTs (mt#6055). This
-   *     narrows, but does not
-   *     eliminate, the misattribution window the strong-binding path closes — see
-   *     `subagent-dispatch-tracker.test.ts`'s "deterministic attribution" describe
-   *     block for the specific late-Stop-event scenario this two-pass selection does
+   *     narrows, but does not eliminate, the misattribution window the strong-binding
+   *     path closes — see `subagent-dispatch-tracker.test.ts`'s "deterministic
+   *     attribution" describe block for the specific late-Stop-event scenario this two-pass selection does
    *     and does not handle.
    *   - When neither `input.id` nor `input.subagentSessionId` resolves to an existing
    *     row: always INSERT a new row.
