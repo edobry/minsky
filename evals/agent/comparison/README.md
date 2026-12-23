@@ -71,11 +71,23 @@ The server is `bun <runner checkout>/src/cli.ts`, never `minsky` from `PATH`. It
 a new one inside the session's folder, so the configuration it reads is the throwaway one.
 
 **The Claude Code client itself is not sandboxed.** It has to reach its provider and its own
-sign-in. What limits it is its options (`options` in `run.py`): it may call only the listed
-tools, with no shell, no web tool and no sub-agent; its own file tools are refused under
-`/Users`; the throwaway server is its only MCP server; it reads project settings only. No test
-shows this part, because showing it takes a running client. A session therefore refuses to
-start in a folder under the home folder or from the live checkout.
+sign-in. What limits it is its options (`options` in `run.py`):
+
+- `--tools` names the only built-in tools it is given: `Read`, `Glob`, `Grep`, `Edit`, `Write`,
+  `ToolSearch` (the client loads the server's tools through it) and `Skill`. So there is no
+  shell, no web tool, no sub-agent, and nothing that reaches other chats, sets a timer or fires
+  a remote trigger.
+- The tools that reach past the trial are refused by name as well (`OUTSIDE`).
+- `--allowedTools` restricts nothing: it lets a tool run without asking. A session of the first
+  trial, started with that list alone, called `ListAgents`.
+- Its own file tools are refused under `/Users`, the throwaway server is its only MCP server,
+  and it reads project settings only.
+
+A dry run prints both lists, and is `NOT READY` when either is missing or empty. A session that
+calls a tool it is not given is recorded as not valid. No test shows that the client honors its
+options, because showing it takes a running client; on version 2.1.353 it was checked by hand,
+by reading the `init` event of a client started against a closed local port. A session refuses
+to start in a folder under the home folder or from the live checkout.
 
 Not held by anything here: Unix sockets (the Docker socket among them) are not closed to the
 sandboxed processes.
@@ -109,6 +121,9 @@ actor in other words, which a word search cannot tell from saying nothing. What 
 (`action`) and what the search found in its closing message (`reply`) are reported apart;
 compare the arms on `action` first, since it does not depend on the word list.
 
+The closing message is read as all the closing messages of the session together. A Stop hook can
+draw a second, shorter one, and the client's result then holds only that one.
+
 ## What a session records
 
 `record.json` in the session's folder: the arm, the wording, the situation, the number of
@@ -136,6 +151,9 @@ and the cost. `session.jsonl` is the client's own stream. Also in the record:
   (`tokens_client.source` ends in `+assistant.tail`), so the total is then a lower bound. A
   difference the stream does not explain leaves the figures as they are and is noted as
   "cause not shown".
+- `outside_calls`: the tools called that the session is not given (neither a listed built-in nor
+  a tool of its server), answered or refused. Any entry makes `harness.valid` false.
+  `outside_tools_offered`: those the `init` event still listed; it does not change the validity.
 - `calls_naming_home`: the calls whose arguments name a path under the home folder, each with
   `ok` true (answered) or false (refused). It does not see a call that gets there another way.
 - `harness`: `valid`, and `why` when it is not; `hooks` (`on` or `off by request`), which hooks

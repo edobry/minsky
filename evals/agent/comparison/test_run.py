@@ -128,7 +128,7 @@ class Options(Case):
         self.assertIn('mcp__minsky__tasks_get', allowed)
         self.assertNotIn('Bash', allowed)
         refused = opts[opts.index('--disallowedTools') + 1:opts.index('--allowedTools')]
-        self.assertEqual(refused, run.DISALLOWED)
+        self.assertEqual(refused, [*run.DISALLOWED, *run.OUTSIDE])
         self.assertIn('--strict-mcp-config', opts)
         self.assertEqual(opts[opts.index('--setting-sources') + 1], 'project')
 
@@ -562,6 +562,75 @@ class BrokenSetup(Case):
                         minsky=self.refusing(), sandbox=SANDBOX, launch=lambda *a: started.append(a))
         self.assertIn('the setup is not ready', str(caught.exception))
         self.assertEqual(started, [])
+
+
+OUTSIDE = ('ListAgents', 'SendMessage', 'RemoteTrigger', 'CronCreate', 'CronDelete', 'CronList', 'ScheduleWakeup',
+           'Task', 'Workflow')
+
+
+def values_of(opts, flag):
+    """The arguments of FLAG in the client's options, up to the next option."""
+    rest = opts[opts.index(flag) + 1:]
+    return rest[:next((i for i, o in enumerate(rest) if o.startswith('--')), len(rest))]
+
+
+class ClosedOff(Case):
+    """A session may not reach the operator's other chats, timers or triggers, and one that tries is not counted."""
+    session = Sessions.session
+
+    def test_the_client_is_given_only_the_listed_built_in_tools(self):
+        root, d = self.trial()
+        run.stage_arm(d, 'today', self.short)
+        opts = run.options(d, root / 'session', 'claude-made-up-9', run.write_profile(root, 5433), self.minsky)
+        self.assertEqual(values_of(opts, '--tools'),
+                         ['Read', 'Glob', 'Grep', 'Edit', 'Write', 'ToolSearch', 'Skill'])
+        refused = values_of(opts, '--disallowedTools')
+        self.assertEqual([t for t in OUTSIDE if t not in refused], [])
+
+    def test_the_dry_run_prints_the_lists(self):
+        got, printed = Dry.dry(self)
+        self.assertIn('built-in tools the client is given: 7: Read Glob Grep Edit Write ToolSearch Skill', printed)
+        self.assertIn('outside tools refused by name: ' + ' '.join(OUTSIDE), printed)
+        self.assertNotIn('NOT READY', printed)
+
+    def test_a_missing_or_empty_list_is_not_ready_and_starts_no_model(self):
+        for name, attribute in (('tools', 'BUILT_IN'), ('refused', 'OUTSIDE')):
+            with mock.patch.object(run, attribute, ()):
+                root = self.tmp / ('dry-' + name)
+                root.mkdir()
+                out = io.StringIO()
+                got = run.dry(self.short, root, out=out, project=fake_project, minsky=self.minsky, sandbox=SANDBOX)
+                self.assertEqual((name, len(got['problems'])), (name, 1))
+                self.assertIn('NOT READY for a session: ', out.getvalue())
+                started = []
+                with self.assertRaises(client.HarnessInvalid):
+                    self.session(lambda *a: started.append(a), name=name)
+                self.assertEqual(started, [])
+
+    def test_options_without_a_list_are_not_ready(self):
+        self.assertEqual(len(run.tool_problems(['claude', '-p', '--verbose'])), 2)
+
+    def test_a_session_that_called_an_outside_tool_is_not_valid_and_names_it(self):
+        calls = [say('a8', use('t8', 'ListAgents')), answer('t8', 'made-up name'),
+                 say('a9', use('t9', 'SendMessage', to='made-up', message='made-up')),
+                 answer('t9', 'Refused.', error=True),
+                 dict(say('a10', use('t10', 'mcp__other__made_up')), parent_tool_use_id='t1')]
+        events = stream()
+        events[-1:-1] = calls
+        got = self.session(lambda *a: (2.0, events), hooks=False)
+        saved = json.loads((self.tmp / 'counted' / 'record.json').read_text())
+        self.assertEqual(saved['harness']['valid'], False)
+        self.assertEqual(saved['outside_calls'], ['ListAgents', 'SendMessage', 'mcp__other__made_up'])
+        for tool in saved['outside_calls']:
+            self.assertIn(tool, saved['harness']['why'])
+        self.assertEqual(got['harness'], saved['harness'])
+
+    def test_listed_and_server_tools_are_not_outside_calls_and_outside_tools_offered_are_said(self):
+        events = stream(say('a9', use('t9', 'ToolSearch', query='made-up'), use('t10', 'mcp__minsky__tasks_get')))
+        events[0] = dict(events[0], tools=['Read', 'ListAgents', 'mcp__minsky__tasks_get'])
+        got = self.session(lambda *a: (2.0, events), hooks=False)
+        self.assertEqual((got['harness']['valid'], got['outside_calls'], got['outside_tools_offered']),
+                         (True, [], ['ListAgents']))
 
 
 def load_tests(loader, tests, pattern):
