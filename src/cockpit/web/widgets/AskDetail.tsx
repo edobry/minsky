@@ -14,6 +14,7 @@ import { Button } from "../components/ui/button";
 import { PendingButton } from "../components/PendingButton";
 import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
 import { ErrorState } from "../components/ErrorState";
+import { cn } from "../lib/utils";
 import { Prose } from "../components/Prose";
 import { CopyId } from "../components/CopyId";
 import { EntityRef } from "../components/EntityRef";
@@ -251,7 +252,8 @@ export async function fetchAskById(id: string): Promise<AskItem> {
  * Compose the operator resolve payload for an option letter (mt#2882 R3 —
  * ONE definition shared by AskPage and the AsksPage inline actions so the
  * two surfaces cannot drift): explicit options map letter → option value;
- * optionless asks map A → approved. `resolvedIn` names the invoking surface.
+ * optionless asks map A → approved. `resolvedIn` names the invoking surface in
+ * the request body only: the server records "inbox" whatever the page sends.
  */
 export function composeResolvePayload(
   ask: Pick<AskItem, "options">,
@@ -290,37 +292,95 @@ export function composeResolvePayload(
   };
 }
 
-export async function resolveAsk(id: string, payload: unknown): Promise<void> {
-  const res = await fetch(`/api/asks/${id}/resolve`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    throw new Error(`resolve failed (${res.status}): ${await readErrorBody(res)}`);
+/** The three things an operator can do to an open ask. */
+export type AskActionKind = "resolve" | "defer" | "escalate";
+
+/**
+ * An action on an ask that did not succeed (mt#6051). It carries which action it
+ * was and the HTTP status the server answered with. No status means no reply
+ * came back, so the server may or may not have acted.
+ */
+export class AskActionError extends Error {
+  constructor(
+    readonly action: AskActionKind,
+    message: string,
+    readonly status?: number
+  ) {
+    super(message);
+    this.name = "AskActionError";
   }
+}
+
+/** True when the request got no reply, so its outcome is not known. */
+export function isReplyLost(error: unknown): boolean {
+  return error instanceof AskActionError && error.status === undefined;
+}
+
+/**
+ * True when the ask should be read again: no reply came back, or the server
+ * says it is no longer open (409), which is also what a repeat of an answer
+ * that was recorded gets.
+ */
+export function mayHaveBeenRecorded(error: unknown): boolean {
+  return isReplyLost(error) || (error instanceof AskActionError && error.status === 409);
+}
+
+const FAILURE_WORDS: Record<AskActionKind, { refused: string; noReply: string }> = {
+  resolve: {
+    refused: "Your response was not saved",
+    noReply: "It is not known whether your response was saved",
+  },
+  defer: {
+    refused: "The question was not deferred",
+    noReply: "It is not known whether the question was deferred",
+  },
+  escalate: {
+    refused: "The question was not escalated",
+    noReply: "It is not known whether the question was escalated",
+  },
+};
+
+/** A failed action in words, one wording for the detail page and the list. */
+export function AskActionFailure({ error, className }: { error: unknown; className?: string }) {
+  const words = FAILURE_WORDS[error instanceof AskActionError ? error.action : "resolve"];
+  return (
+    <ErrorState
+      prefix={isReplyLost(error) ? words.noReply : words.refused}
+      error={error}
+      className={cn("[overflow-wrap:anywhere]", className)}
+    />
+  );
+}
+
+async function postAction(action: AskActionKind, id: string, body: unknown = {}): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/asks/${id}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new AskActionError(action, `no reply from the server (${detail})`);
+  }
+  if (!res.ok) {
+    // The connection can drop after the status arrives. The status still counts.
+    const detail = await readErrorBody(res).catch(() => "the error text did not arrive");
+    throw new AskActionError(action, `${action} failed (${res.status}): ${detail}`, res.status);
+  }
+}
+
+export async function resolveAsk(id: string, payload: unknown): Promise<void> {
+  await postAction("resolve", id, payload);
 }
 
 export async function deferAsk(id: string): Promise<void> {
-  const res = await fetch(`/api/asks/${id}/defer`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({}),
-  });
-  if (!res.ok) {
-    throw new Error(`defer failed (${res.status}): ${await readErrorBody(res)}`);
-  }
+  await postAction("defer", id);
 }
 
 export async function escalateAsk(id: string): Promise<void> {
-  const res = await fetch(`/api/asks/${id}/escalate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({}),
-  });
-  if (!res.ok) {
-    throw new Error(`escalate failed (${res.status}): ${await readErrorBody(res)}`);
-  }
+  await postAction("escalate", id);
 }
 
 /**
@@ -558,7 +618,7 @@ function AskActionStatus({ acting, error }: { acting: AskActionInFlight | null; 
     // (its `role="alert"`, its `text-destructive` token) untouched.
     return (
       <div data-testid="ask-action-error">
-        <ErrorState prefix="Your response was not saved" error={error} className="pt-1.5 text-xs" />
+        <AskActionFailure error={error} className="pt-1.5 text-xs" />
       </div>
     );
   }

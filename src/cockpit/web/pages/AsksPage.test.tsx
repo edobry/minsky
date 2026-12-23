@@ -1063,3 +1063,105 @@ describe("AsksPage choose, then send (mt#5804)", () => {
     expect(radio(0).checked).toBe(true);
   });
 });
+
+describe("AsksPage says what failed, or that it is not known (mt#6051)", () => {
+  /** A stand-in server; a POST is answered by `act`, which may record it or throw. */
+  function renderStandIn(act: (record: () => void) => Response) {
+    let recorded = false;
+    const reads = { failing: false };
+    global.fetch = mock(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        return act(() => {
+          recorded = true;
+        });
+      }
+      if (url.startsWith("/api/asks")) {
+        if (reads.failing) throw new TypeError("Failed to fetch");
+        const asks = recorded ? [] : [askWithLongOptions()];
+        return jsonResponse({ asks, total: asks.length });
+      }
+      return fallback();
+    }) as unknown as typeof fetch;
+    stubProjectsRoute();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <ProjectProvider>
+            <AsksPage />
+          </ProjectProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    return { client, reads };
+  }
+
+  const refused = () =>
+    new Response(JSON.stringify({ error: "boom" }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    });
+  const drop = (): never => {
+    throw new TypeError("Failed to fetch");
+  };
+  const chooseFirst = async () => {
+    fireEvent.click(await screen.findByRole("radio", { name: LONG_OPTION_LABELS[0] as string }));
+    fireEvent.click(sendButton());
+  };
+  const rowError = async () => (await screen.findByTestId("inline-ask-error")).textContent;
+
+  test("a failed Defer names itself", async () => {
+    renderStandIn(refused);
+    fireEvent.click(await screen.findByRole("button", { name: "Defer" }));
+
+    expect(await rowError()).toContain("The question was not deferred");
+    expect(screen.queryByText(/response was not saved/)).toBeNull();
+    expect(screen.getByRole("alert").className).toContain("[overflow-wrap:anywhere]");
+  });
+
+  test.each([
+    ["Defer", "It is not known whether the question was deferred"],
+    ["send", "It is not known whether your response was saved"],
+  ])("a %s with no reply says it is not known", async (name, words) => {
+    renderStandIn(drop);
+    if (name === "send") await chooseFirst();
+    else fireEvent.click(await screen.findByRole("button", { name }));
+
+    expect(await rowError()).toContain(words);
+  });
+
+  test.each([
+    ["a lost reply", drop],
+    [
+      "a 409",
+      () =>
+        new Response(JSON.stringify({ error: 'Ask is in "closed" state' }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        }),
+    ],
+  ])("an answer recorded before %s is pointed to when its row leaves", async (_, reply) => {
+    renderStandIn((record) => {
+      record();
+      return reply();
+    });
+    await chooseFirst();
+
+    const notice = await screen.findByTestId("ask-left-pending");
+    expect(notice.textContent).toContain(askWithLongOptions().title);
+    expect(notice.querySelector("a")?.getAttribute("href")).toBe(`/ask/${askWithLongOptions().id}`);
+  });
+
+  test("a failed refresh keeps the rows on screen", async () => {
+    const { client, reads } = renderStandIn(refused);
+    await screen.findByRole("button", { name: "Defer" });
+
+    reads.failing = true;
+    await client.refetchQueries({ queryKey: ["asks"] });
+
+    await waitFor(() => expect(screen.getByText(/Failed to load asks/)).toBeDefined());
+    expect(screen.getByRole("button", { name: "Defer" })).toBeDefined();
+  });
+});

@@ -7,8 +7,8 @@ The real-server test needs the local Docker daemon and the shared probe lock; it
 MT5488_SERVER=1 (it creates nothing, see server_probe.py)."""
 from __future__ import annotations
 from pathlib import Path
-import asyncio, contextlib, fcntl, http.client, json, os, shutil, socket, socketserver, subprocess, sys, tempfile, time
-import unittest
+import asyncio, contextlib, fcntl, gc, http.client, json, os, shutil, socket, socketserver, subprocess, sys, tempfile, time
+import unittest, warnings
 from http.server import BaseHTTPRequestHandler
 from unittest import mock
 
@@ -344,14 +344,52 @@ class McpClientDeadline(unittest.TestCase):
     def test_silent_server_times_out_and_is_reaped(self):
         client = providers.McpClient([sys.executable, '-c', 'import time; time.sleep(120)'], cwd=Path.cwd(),
                                      env={'PATH': os.environ['PATH']}, timeout_s=1)
+        self.addCleanup(McpClientClose.reap, client.p)
         t = time.monotonic()
         with self.assertRaises(TimeoutError):
             client.handshake()
         self.assertLess(time.monotonic() - t, 10)
-        client.p.stdin.close = lambda: None  # a child that ignores EOF: close() must still kill and reap it
-        rc = client.close(grace_s=1)
-        self.assertIsNotNone(rc)
+        rc = client.close(grace_s=1)  # the child never reads stdin, so EOF does not end it: kill and reap
+        self.assertEqual(rc, -9)
         self.assertIsNotNone(client.p.poll())
+        self.assertEqual((client.p.stdin.closed, client.p.stdout.closed), (True, True))
+
+
+class McpClientClose(unittest.TestCase):
+    SERVER = ('import json, sys\nfor line in sys.stdin:\n'
+              '    print(json.dumps({"id": json.loads(line)["id"], "result": {}}), flush=True)')
+
+    def start(self):
+        return providers.McpClient([sys.executable, '-c', self.SERVER], cwd=Path.cwd(),
+                                   env={'PATH': os.environ['PATH']}, timeout_s=30)
+
+    @staticmethod
+    def reap(p):
+        p.kill()  # does nothing once the child is reaped
+        p.wait(10)
+        for pipe in (p.stdin, p.stdout):pipe.close()
+
+    def test_child_that_exits_on_eof(self):
+        client = self.start()
+        self.addCleanup(self.reap, client.p)
+        self.assertEqual(client.call('ping'), {'id': 1, 'result': {}})
+        self.assertEqual(client.close(), 0)
+        self.assertEqual((client.p.stdin.closed, client.p.stdout.closed), (True, True))
+        self.assertEqual(client.close(), 0)  # a second close stays harmless
+
+    def test_no_resource_warning_when_the_client_is_dropped(self):
+        client = self.start()
+        try:  # not addCleanup: holding the Popen would keep its pipes from being collected, and so from warning
+            client.call('ping')
+        except BaseException:
+            self.reap(client.p)
+            raise
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            client.close()
+            del client
+            gc.collect()
+        self.assertEqual([str(w.message) for w in caught if issubclass(w.category, ResourceWarning)], [])
 
 
 @unittest.skipUnless(all(providers.resolve(p.binary) for p in providers.PROVIDERS), 'provider CLIs not on PATH')
