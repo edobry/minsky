@@ -84,6 +84,31 @@ describe("the failing tests in the log of a job", () => {
     ]);
   });
 
+  test("and when that program ends with a list of its own, the test that started it is not lost", () => {
+    const inner = "(fail) report [1.00ms]";
+    const log = stamped([
+      `${OUTER}:`,
+      "case.test.ts:",
+      inner,
+      "",
+      "1 tests failed:",
+      inner,
+      "",
+      " 0 pass",
+      " 1 fail",
+      "Ran 1 test across 1 file. [1.10s]",
+      "(fail) the run > keeps the settings out [1200.00ms]",
+      "",
+      "2 tests failed:",
+      "(fail) the run > keeps the settings out [1200.00ms]",
+      inner,
+    ]);
+    expect(failingTests(log)).toEqual([
+      { file: "case.test.ts", test: "report" },
+      { file: "case.test.ts", test: "the run > keeps the settings out", fileBefore: OUTER },
+    ]);
+  });
+
   test("a log without a failing test has none", () => {
     expect(failingTests(stamped(["src/quiet.test.ts:", " 12 pass", " 0 fail"]))).toEqual([]);
   });

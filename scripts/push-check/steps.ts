@@ -134,6 +134,8 @@ export function failuresAsTheyHappen(
   let current: string | undefined;
   let before: string | undefined;
   let afterEnd = false;
+  // In the list that a program writes at its end: said already, and under no file's name.
+  let inList = false;
   // The same test of the same file twice, such as in a list at the end, is told once.
   const told = new Set<string>();
   return (text) => {
@@ -149,14 +151,19 @@ export function failuresAsTheyHappen(
         if (!afterEnd && named !== current) before = current ?? before;
         current = named;
         afterEnd = false;
+        inList = false;
         continue;
       }
-      if (PROGRAM_ENDED.test(line)) afterEnd = true;
-      // What follows is said already, and does not belong to the file that ran last.
-      if (LIST_AT_THE_END.test(line)) current = undefined;
+      if (LIST_AT_THE_END.test(line)) inList = true;
+      // The list ends with its program. That can be one that a test started: the lines after it
+      // are of the test that started it again.
+      if (PROGRAM_ENDED.test(line)) {
+        afterEnd = true;
+        inList = false;
+      }
       const [, name] = FAILED.exec(line) ?? [];
       const key = `${current}\n${name}`;
-      if (name === undefined || current === undefined || told.has(key)) continue;
+      if (name === undefined || current === undefined || inList || told.has(key)) continue;
       told.add(key);
       tell(current, name, { before, afterEnd });
     }
