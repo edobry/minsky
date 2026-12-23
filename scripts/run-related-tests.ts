@@ -166,11 +166,18 @@ export async function runBunTest(
    * `min(per-partition budget, time left in the total budget)` so the sum over
    * partitions stays bounded — see RELATED_TESTS_TOTAL.
    */
-  budgetMsOverride?: number
+  budgetMsOverride?: number,
+  /**
+   * The test order of this run (`bun test --seed`), for a caller that must get the same order
+   * each time. Without it bun draws a seed of its own, because `bunfig.toml` sets
+   * `randomize = true`, and prints it above the counts.
+   */
+  seed?: number
 ): Promise<BunTestRunResult> {
   const ignoreArgs = pathIgnorePatterns
     ? [`--path-ignore-patterns=${pathIgnorePatterns}`]
     : ([] as string[]);
+  const seedArgs = seed === undefined ? [] : [`--seed=${seed}`];
   // mt#3765: bounded by spawnWithWatchdog, not Bun.spawnSync's `timeout`
   // option. That option does not enforce — mt#3156 measured a child that
   // ignores SIGTERM running to completion under `timeout: 2000` and being
@@ -193,6 +200,7 @@ export async function runBunTest(
         "--timeout=15000",
         ...reportArgs,
         ...ignoreArgs,
+        ...seedArgs,
         ...files,
       ],
       {

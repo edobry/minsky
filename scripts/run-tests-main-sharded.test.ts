@@ -1238,6 +1238,7 @@ describe("fault-injection acceptance test: truncated shard vs a REAL suite file"
             "test",
             ...BUN_TEST_PRELOAD_ARGS,
             ...bunReportArgs(reportPath),
+            "--seed=31",
             `./${realFile}`,
           ],
         },
@@ -1252,9 +1253,14 @@ describe("fault-injection acceptance test: truncated shard vs a REAL suite file"
       ],
       60_000
     );
+    // With `expectedSeed`, the real shard passes only in the order of the seed it was started
+    // with: a seed that bun draws anew each time would make this test's result one that the seed
+    // of the run around it does not repeat.
     const result = aggregateShardResults(
       outcomes.map((o) =>
-        o.label === "real-shard" ? attachShardReport(o, [realFile], reportPath) : o
+        o.label === "real-shard"
+          ? { ...attachShardReport(o, [realFile], reportPath), expectedSeed: 31 }
+          : o
       )
     );
     rmSync(dir, { recursive: true, force: true });
