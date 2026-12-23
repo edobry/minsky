@@ -40,6 +40,11 @@ import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/
 import { log } from "@minsky/shared/logger";
 import { APPROVAL_TOKEN_EXAMPLES, isApproveShapedToken } from "@minsky/shared/ask-approval";
 import { emitAnsweredAskWakeBestEffort } from "./asks-answered-wake";
+import {
+  DOWNSIDE_PARAM_DESCRIPTION,
+  validatePermissionQuestionNamesDownside,
+  withDownsideMetadata,
+} from "./asks-downside-check";
 import { loadEntityLinkBases, withEntityLink } from "../entity-links";
 import {
   DrizzleAskRepository,
@@ -695,6 +700,11 @@ export const asksCreateParams = {
   contextRefs: {
     schema: z.array(contextRefSchema).optional(),
     description: "Pointers to artifacts the responder may need",
+    required: false,
+  },
+  downsideIfWrong: {
+    schema: z.string().optional(),
+    description: DOWNSIDE_PARAM_DESCRIPTION,
     required: false,
   },
   parentTaskId: {
@@ -2291,6 +2301,9 @@ export function registerAsksCommands(
         // authoring time, not at merge/guard-override time after the operator
         // has already approved.
         validateAuthorizationApproveOptions(params);
+        // mt#6154: a permission question must carry options and name what goes
+        // wrong if the yes was a mistake; otherwise there is nothing to ask.
+        validatePermissionQuestionNamesDownside(params);
         // mt#3326: reject a create whose question/options fail any form-lint
         // check, unless the caller explicitly acknowledges them. Runs last —
         // fixing form/wording is usually the last thing an author checks.
@@ -2353,7 +2366,10 @@ export function registerAsksCommands(
             parentTaskId: params.parentTaskId as string | undefined,
             parentSessionId: params.parentSessionId as string | undefined,
             deadline: params.deadline as string | undefined,
-            metadata: params.metadata as Record<string, unknown> | undefined,
+            metadata: withDownsideMetadata(
+              params.metadata as Record<string, unknown> | undefined,
+              params.downsideIfWrong as string | undefined
+            ),
             classifierVersion: params.classifierVersion as string | undefined,
             requestor: params.requestor as string | undefined,
             // mt#4476: the MCP server overwrote this with the resolved caller identity
