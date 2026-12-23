@@ -1558,7 +1558,7 @@ fn handle_child_exit(
                 // "stopped" (mt#2299 #5).
                 let label = match daemon_error_tail(sup) {
                     Some(e) => failure_label(sup, &format!("start failed: {e} (see logs)")),
-                    None => sup.daemon.labels.stopped.to_string(),
+                    None => failure_label(sup, "start failed (see logs)"),
                 };
                 effect(sup, ChildExitEffect::SetStatus(label));
             }

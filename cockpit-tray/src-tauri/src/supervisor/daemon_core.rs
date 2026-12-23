@@ -268,6 +268,8 @@ pub(crate) struct NoChildCounters {
     pub(crate) last_spawn: Option<Instant>,
     pub(crate) restart_timestamps: Vec<Instant>,
     pub(crate) last_process_started_at_ms: Option<u64>,
+    /// Whether the status line says that the last start failed.
+    pub(crate) start_failed: bool,
 }
 
 /// A live effect `handle_health_down_no_child` asks its caller to perform.
@@ -399,11 +401,13 @@ pub(crate) fn handle_health_down_no_child(
             effect(NoChildEffect::Spawn);
         }
     } else {
-        effect(if port_held {
-            NoChildEffect::PortHeld
-        } else {
-            NoChildEffect::SetStatus(labels.stopped)
-        });
+        if port_held {
+            effect(NoChildEffect::PortHeld);
+        } else if !counters.start_failed {
+            // A start that failed stays on the status line until something
+            // else is true of the daemon.
+            effect(NoChildEffect::SetStatus(labels.stopped));
+        }
         effect(NoChildEffect::ClearUptime);
     }
 }
@@ -1368,6 +1372,11 @@ impl NoChildCounters {
             last_spawn: daemon.last_spawn,
             restart_timestamps: std::mem::take(&mut daemon.restart_timestamps),
             last_process_started_at_ms: daemon.last_process_started_at_ms,
+            start_failed: daemon.last_status.as_deref().is_some_and(|status| {
+                status
+                    .strip_prefix(daemon.labels.display_name)
+                    .is_some_and(|rest| rest.starts_with(": start failed"))
+            }),
         }
     }
 
@@ -1689,6 +1698,7 @@ mod tests {
             last_spawn: None,
             restart_timestamps: Vec::new(),
             last_process_started_at_ms: Some(42),
+            start_failed: false,
         }
     }
 

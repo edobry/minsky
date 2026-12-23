@@ -374,14 +374,14 @@ The **Ops daemon** entry runs the background loops of the `minsky-ops` service
   its first check after the start.
 - **External package lifecycle** adds only `PACKAGE_LIFECYCLE_ENABLED=false`
   on each spawn. The tray leaves all execute flags and other loop settings alone.
-- **If another program holds its port, it is not started, and the row does
-  not keep saying why.** When the tray refuses to start it, the row reads
-  `Ops daemon: :48767 held by pid <N> (not started by tray)` until the next
-  poll, five seconds later, and `Ops daemon: stopped` from then on. What lasts
-  is one `not spawning Ops daemon: port 48767 is held by pid <N>` line in the
-  tray log, and a notification about a minute later that the daemon's health
-  endpoint is unreachable, repeated every fifteen minutes. No loop runs while
-  the port is held. The port is fixed in code (`OPS_PORT` here,
+- **If another program holds its port, it is not started, and the row says
+  which.** The row reads
+  `Ops daemon: :48767 held by pid <N> (not started by tray)` for as long as the
+  port is held. The tray log gets one
+  `not spawning Ops daemon: port 48767 is held by pid <N>` line, and a
+  notification about a minute later says that the daemon's health endpoint is
+  unreachable, repeated every fifteen minutes. No loop runs while the port is
+  held. The port is fixed in code (`OPS_PORT` here,
   `OPS_LOCAL_DAEMON_PORT` in `src/commands/ops/local-daemon.ts`, and the port
   in `services/minsky-ops/deploy.config.ts`), so the remedy is to free the
   port or change all three.

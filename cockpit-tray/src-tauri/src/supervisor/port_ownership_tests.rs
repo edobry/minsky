@@ -286,33 +286,56 @@ async fn polls_after_a_failed_restart_name_the_holder_and_start_nothing() {
 }
 
 /// A service that dies as soon as it starts is not started again by the poll
-/// that saw it die, and its status line says so.
+/// that saw it die, nor by the ones that follow until the takeover wait is
+/// over. Its status line keeps saying that the start failed.
 #[test]
-fn a_child_that_dies_at_once_is_not_started_again_by_the_same_poll() {
+fn a_service_that_dies_at_once_stays_reported_and_is_retried_only_after_the_wait() {
     for id in EXAMPLES {
         let mut sup = entry(id, 0);
-        sup.daemon.last_spawn = Some(Instant::now());
+        let start = Instant::now();
+        sup.daemon.last_spawn = Some(start);
         let mut seen = Vec::new();
-        handle_child_exit(
-            &mut sup,
-            "",
-            ExitClass::Crash,
-            Instant::now(),
-            |sup, effect| {
-                seen.push(match effect {
-                    ChildExitEffect::ClearUptime => "clear uptime",
-                    ChildExitEffect::Spawn => "spawn",
-                    ChildExitEffect::SetStatus(label) => {
-                        assert!(label.starts_with(sup.daemon.labels.display_name));
-                        assert_ne!(label, sup.daemon.labels.running);
-                        assert_ne!(label, sup.daemon.labels.starting);
-                        "status"
-                    }
-                    ChildExitEffect::Adopted | ChildExitEffect::Conflict => "other",
-                })
-            },
-        );
+        handle_child_exit(&mut sup, "", ExitClass::Crash, start, |sup, effect| {
+            seen.push(match effect {
+                ChildExitEffect::ClearUptime => "clear uptime",
+                ChildExitEffect::Spawn => "spawn",
+                ChildExitEffect::SetStatus(label) => {
+                    sup.daemon.last_status = Some(label);
+                    "status"
+                }
+                ChildExitEffect::Adopted | ChildExitEffect::Conflict => "other",
+            })
+        });
         assert_eq!(seen, ["clear uptime", "status"], "{id:?}");
         assert_eq!(sup.daemon.restart_timestamps.len(), 1, "{id:?}");
+        let failed = format!("{}: start failed", sup.daemon.labels.display_name);
+        let label = sup.daemon.last_status.clone().unwrap();
+        assert!(label.starts_with(&failed), "{id:?}: {label}");
+
+        sup.daemon.note_failed_poll(start);
+        for (after, expected) in [
+            (POLL_INTERVAL, "clear uptime"),
+            (daemon_core::ADOPTED_TAKEOVER_AFTER, "spawn"),
+        ] {
+            let mut seen = Vec::new();
+            let mut counters = NoChildCounters::take_from(&mut sup.daemon);
+            handle_health_down_no_child(
+                &mut counters,
+                start + after,
+                start + after,
+                sup.daemon.port,
+                &sup.daemon.labels,
+                || false,
+                |effect| match effect {
+                    NoChildEffect::Notify(_) => {}
+                    NoChildEffect::Spawn => seen.push("spawn"),
+                    NoChildEffect::SetStatus(label) => seen.push(label),
+                    NoChildEffect::PortHeld => seen.push("name the holder"),
+                    NoChildEffect::ClearUptime => seen.push("clear uptime"),
+                },
+            );
+            counters.write_back_to(&mut sup.daemon);
+            assert_eq!(seen, [expected], "{id:?} after {after:?}");
+        }
     }
 }
