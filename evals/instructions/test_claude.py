@@ -411,6 +411,36 @@ class Runs(unittest.TestCase):
                 entry = cl.repeat_entry(dict(loads=[]), row, 'haiku')
                 self.assertIsNone(entry['difference'])
 
+    def test_files_cut_off_by_the_kill_still_give_an_aborted_row(self):
+        for label, cut in (('empty', b''), ('truncated', b'{"hook_event_name":'),
+                           ('mid-character', b'{"a": "\xe2')):
+            with self.subTest(label):
+                def client():
+                    (self.base/label/'event.9').write_bytes(cut)
+                    raise subprocess.TimeoutExpired('claude', 100)
+
+                self.assertEqual(self.run_tool('Read', label, client)['status'], 'aborted')
+
+    def test_an_aborted_startup_run_survives_cut_off_files(self):
+        checkout, events = self.checkouts['main'], self.base/'startup'
+        events.mkdir()
+        folder = self.home/'.claude/projects'/re.sub(r'[^A-Za-z0-9]', '-', str(checkout))
+
+        def process(args, **kwargs):
+            folder.mkdir(parents=True)
+            transcript = folder/'t.jsonl'
+            transcript.write_bytes(b'{}\n{"type": "\xe2')
+            hooked(events, [dict(start(), transcript_path=str(transcript))])
+            (events/'event.9').write_bytes(b'')
+            raise subprocess.TimeoutExpired('claude', 100)
+
+        with mock.patch.object(cl.sp, 'run', side_effect=process):
+            row = cl.run_startup('generated', checkout, events, 'haiku', self.home)
+        self.assertEqual((row['status'], row['reason']),
+                         ('aborted', 'client error TimeoutExpired'))
+        self.assertNotIn('first_request_input_tokens', row)
+        self.assertFalse(folder.exists())
+
     def test_a_client_error_at_startup_leaves_no_project_folder(self):
         checkout = self.checkouts['main']
         folder = self.home/'.claude/projects'/re.sub(r'[^A-Za-z0-9]', '-', str(checkout))
@@ -475,6 +505,66 @@ class Repeat(unittest.TestCase):
         probe = str(Path(cl.TARGETS['migration']).with_name('9999_measure_probe.sql'))
         row = dict(case='tool-Write', target=probe, status='verified', loads=[])
         self.assertEqual(self.repeat(['--tool', 'Write'], [row]), (None, 1))
+
+
+class Stored(unittest.TestCase):
+    good = dict(case='checkout', target='a', status='verified')
+    lost = dict(case='checkout', target='a', status='aborted', reason='client error X',
+                client_error='X', run={}, loads=[])
+
+    def test_an_aborted_run_does_not_replace_a_finished_row(self):
+        previous = dict(model_runs=1, runs=[self.good])
+        merged = cl.merge(previous, {}, [self.lost])
+        self.assertEqual((merged['runs'], merged['aborted'], merged['model_runs']),
+                         ([self.good], [self.lost], 2))
+        # With nothing finished to protect, it is the row; a finished one then replaces it.
+        only = cl.merge(dict(model_runs=0, runs=[]), {}, [self.lost])
+        self.assertEqual(only['runs'], [self.lost])
+        self.assertEqual(cl.merge(only, {}, [self.good])['runs'], [self.good])
+
+    def test_an_aborted_startup_run_does_not_replace_a_finished_row(self):
+        good = dict(variant='generated', status='measured')
+        lost = dict(variant='generated', status='aborted', reason='client error X')
+        header = dict(revision='abc', client='abc', model='haiku', flags=cl.FLAGS,
+                      scoped_rules={})
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)/'results.json'
+            out.write_text(json.dumps(dict(header, model_runs=1, runs=[], startup=[good])))
+            argv = ['claude.py', '--startup', '--variant', 'generated', '--out', str(out)]
+            with mock.patch.object(sys, 'argv', argv), \
+                    mock.patch.object(cl.sp, 'check_output', return_value=b'abc\n'), \
+                    mock.patch.object(cl, 'export'), \
+                    mock.patch.object(cl, 'scoped_rules', return_value={}), \
+                    mock.patch.object(cl, 'run_startup', return_value=lost), \
+                    mock.patch('builtins.print'):
+                cl.main()
+            saved = json.loads(out.read_text())
+        self.assertEqual((saved['startup'], saved['aborted'], saved['model_runs']),
+                         ([good], [lost], 2))
+
+    def test_an_aborted_repeat_keeps_its_reason(self):
+        entry = cl.repeat_entry(dict(loads=[]), self.lost, 'haiku')
+        self.assertEqual((entry['reason'], entry['client_error']), ('client error X', 'X'))
+
+    def test_the_same_value_twice_is_refused_before_any_run(self):
+        for flags in (['--tool', 'Read', '--tool', 'Read'],
+                      ['--case', 'checkout', '--case', 'checkout'],
+                      ['--case', 'checkout', '--target', 'test', '--target', 'test'],
+                      ['--startup', '--variant', 'empty', '--variant', 'empty']):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
+                argv = ['claude.py', *flags, '--out', str(Path(tmp)/'new.json')]
+                with mock.patch.object(sys, 'argv', argv), \
+                        mock.patch.object(cl.sp, 'check_output', return_value=b'abc\n'), \
+                        mock.patch.object(cl, 'export'), \
+                        mock.patch.object(cl, 'scoped_rules', return_value={}), \
+                        mock.patch.object(cl, 'run_case') as run_case, \
+                        mock.patch.object(cl, 'run_startup') as run_startup, \
+                        mock.patch('builtins.print'):
+                    run_case.return_value = dict(case='c', target='t', status='verified')
+                    run_startup.return_value = dict(variant='empty', status='measured')
+                    with self.assertRaisesRegex(SystemExit, 'twice'):
+                        cl.main()
+                self.assertEqual((run_case.call_count, run_startup.call_count), (0, 0))
 
 
 class Globs(unittest.TestCase):
