@@ -28,7 +28,7 @@ lifecycles.
 |--------|------|
 | `PLANNING` | Starting work on a `TODO` task |
 | `READY` | Planning is complete |
-| `IN-PROGRESS` | Only to return an `IN-REVIEW` task to rework |
+| `IN-PROGRESS` | Starting work on a `state-ops` or `umbrella` task; otherwise only to return an `IN-REVIEW` task to rework |
 | `IN-REVIEW` | PR created, ready for review (`session_pr_create` already sets this) |
 | `BLOCKED` | Cannot proceed due to impediment |
 

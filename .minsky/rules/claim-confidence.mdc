@@ -46,9 +46,9 @@ filter drops what ties a line to its context, so two matching lines may come fro
 A missing log line is a claim about the LOGGER, not the code path: `tests/setup.ts` silences
 winston's Console under the in-process harness. That the code uses the real logger proves nothing:
 that logger is the one silenced. **A verified fact adjacent to the question makes the inference feel
-checked.** Ask what the view CANNOT show before treating its silence as data. The falsifier is what
-the program actually PRODUCED (the unfiltered log, the HTTP response body), not the log you
-filtered.
+checked.** Ask what the view CANNOT show before treating its silence as data. Falsifiers: for a
+filtered log, the unfiltered one; for a silenced logger, another output (the HTTP response body),
+since the full log is silent too.
 
 **An accessor can also invent a value (mt#4227).** `jq '{startedAt}'` prints `null` for a key that
 is not there; `.get(k)`, `obj?.field` and a DataFrame column do the same, as does any projection

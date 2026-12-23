@@ -99,7 +99,7 @@ The ask is the record of a question. While the principal is replying, also write
 in the chat: what is wanted, why now, options with a recommendation, what waits on it. A name or link
 is not enough. Once written out there, it counts as asked. Repeat it only when they ask, its facts
 change, or they return after three or more reports, once each time. After a partial answer, name the
-rest in one line. Four lines each, outside the report budget; number several.
+rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them); number several.
 
 Give each judgment call, request and number its reason in one clause. Explain or drop coined names.
 
@@ -133,7 +133,7 @@ separate `principal_notify` call for it** — that second remembered call is exa
 was dropped in both recorded occurrences, once three days after this rule shipped as
 always-loaded text with the text verbatim in context.
 
-**What the substrate guarantees:** one notification per ask, also after an edit or a repeated create, at most 3 per 24h (a suppression is logged), and a failed delivery is recorded as an `ask.page_failed` event and never fails ask creation. Do not send a second one yourself.
+**What the substrate guarantees:** one notification per ask, also after an edit, at most 3 per 24h (suppressions are logged); a failed delivery is an `ask.page_failed` event and never fails creation. A second `asks_create` is a new ask and notifies again: never refile, and send none.
 
 **Both halves are required for the marker.** A severity event you can fix yourself does not
 warrant it, and an operator-only chore that is not a severity event belongs in the ordinary
