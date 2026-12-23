@@ -24,6 +24,8 @@ const KUBELET = "is-enabled kubelet";
 const UNIT = "kubelet.service.d";
 const POD_READY = "status.conditions";
 const IMAGE_AGE = "imageMaximumGCAge";
+const SETTINGS = "kubelet/config.yaml";
+const RUNNING = "is-active kubelet";
 
 type Answer = string | undefined | ((argv: string[]) => string | undefined);
 
@@ -173,18 +175,24 @@ const nodeStep = (mac: Mac) =>
   );
 
 test("the cluster comes back with Docker only if the node can start its pods by itself", () => {
-  const good = {
+  const good: Record<string, string | undefined> = {
     [POLICY]: "true unless-stopped",
     [KUBELET]: "enabled",
     [UNIT]: AFTER_DOCKER.text,
+    [SETTINGS]: `${IMAGE_AGE}: 168h`,
+    [RUNNING]: "active",
   };
-  const done = (change: Partial<typeof good>) =>
+  const done = (change: typeof good) =>
     nodeStep(fakeMac(Object.entries({ ...good, ...change })).mac)?.done();
   expect(done({})).toBe(true);
   expect(done({ [POLICY]: "true no" })).toBe(false);
   expect(done({ [POLICY]: "false unless-stopped" })).toBe(false);
   expect(done({ [KUBELET]: "disabled" })).toBe(false);
   expect(done({ [UNIT]: "" })).toBe(false);
+  // The file alone is not the effect. A run that was cut off between the file and the kubelet's
+  // start, or a kubelet that did not come up, must leave the step open for the next run.
+  expect(done({ [SETTINGS]: undefined })).toBe(false);
+  expect(done({ [RUNNING]: "activating" })).toBe(false);
   // A cluster from before the image setting has the file without that line. The step must count
   // it as open, or a second `install --execute` would never bring the setting in.
   const before = AFTER_DOCKER.text
