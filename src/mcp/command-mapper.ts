@@ -70,20 +70,11 @@ function unwrapToObjectShape(schema: unknown, depth = 0): Record<string, unknown
 }
 
 /**
- * Derive the declared parameter names from a tool's Zod schema (mt#2778).
- *
- * Returns undefined — meaning "cannot enforce; skip" — when the schema is
- * absent, is a plain-object legacy schema (mt#1200: no `safeParse`), or
- * yields no object shape even after wrapper traversal. The last case logs a
- * registration-time warning so the fail-open is visible, not silent (PR
- * #1911 R1). Duck-typed rather than `instanceof z.ZodObject` for the
- * duplicate-zod-instance reasons documented in shared-command-integration.ts
- * (monorepo/pnpm dedupe).
- */
-/**
  * Put each parameter's text on its property of an advertised JSON Schema
- * (mt#6191). A property that already has a text, from `.describe()` at the type,
- * keeps it. Pure, like {@link omitAdvertisedParams}.
+ * (mt#6191). A property with a text of its own at the top level, from
+ * `.describe()` at the type, keeps it. A text on one branch of an `anyOf` says
+ * what that branch is, so the parameter's text is still added.
+ * Pure, like {@link omitAdvertisedParams}.
  */
 export function withParamDescriptions(
   jsonSchema: Record<string, unknown>,
@@ -97,18 +88,11 @@ export function withParamDescriptions(
       const text = descriptions[key];
       return [
         key,
-        text && !hasDescription(property) ? { ...property, description: text } : property,
+        text && property.description === undefined ? { ...property, description: text } : property,
       ];
     }
   );
   return { ...jsonSchema, properties: Object.fromEntries(described) };
-}
-
-/** A nullable type carries its text on a branch of `anyOf`, not on the property. */
-function hasDescription(property: Record<string, unknown>): boolean {
-  if (property.description !== undefined) return true;
-  const branches = property.anyOf;
-  return Array.isArray(branches) && branches.some((branch) => branch?.description !== undefined);
 }
 
 /**
@@ -151,6 +135,17 @@ export function omitAdvertisedParams(
   return next;
 }
 
+/**
+ * Derive the declared parameter names from a tool's Zod schema (mt#2778).
+ *
+ * Returns undefined — meaning "cannot enforce; skip" — when the schema is
+ * absent, is a plain-object legacy schema (mt#1200: no `safeParse`), or
+ * yields no object shape even after wrapper traversal. The last case logs a
+ * registration-time warning so the fail-open is visible, not silent (PR
+ * #1911 R1). Duck-typed rather than `instanceof z.ZodObject` for the
+ * duplicate-zod-instance reasons documented in shared-command-integration.ts
+ * (monorepo/pnpm dedupe).
+ */
 function getDeclaredParamKeys(
   schema: z.ZodType | undefined,
   toolName: string
