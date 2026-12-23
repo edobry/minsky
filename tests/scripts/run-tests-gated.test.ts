@@ -104,19 +104,28 @@ describe("planRun — every uncertainty resolves to the full suite (PR #2729 R1)
 
 describe("selectedNothing (mt#3562)", () => {
   // Captured from `bun test --changed` on bun 1.5.0, which loads no test file and writes no report.
-  const emptySelection = (line: string) =>
-    `bun test v1.5.0 (9749a871a)\n\n${line}\n\n 0 pass\n 0 fail\nRan 0 tests across 0 files. [106.00ms]\n`;
-  const NOT_AFFECTED = "--changed: 107 changed files, but no test files are affected";
+  // The version line is stdout, the rest stderr; the runner joins the two. With `randomize = true`
+  // (bunfig.toml) bun puts the seed line between the `--changed` line and the counts.
+  const VERSION = "bun test v1.5.0 (9749a871a)\n";
+  const SEED = " --seed=1650514524\n";
+  const COUNTS = " 0 pass\n 0 fail\nRan 0 tests across 0 files. [434.00ms]\n";
+  const emptySelection = (line: string, seed = SEED) => `${VERSION}\n${line}\n\n${seed}${COUNTS}`;
+  const NOT_AFFECTED = "--changed: 1 changed file, but no test files are affected";
+  const NO_CHANGES = "--changed: no changed files, nothing to run";
+  const BANNER = "🔇 Global test setup: Logger and console mocked to prevent output during tests";
 
-  test("recognizes bun's legitimate zero-selection output", () => {
+  test("recognizes bun's legitimate zero-selection output, seed line included (mt#6232)", () => {
     expect(selectedNothing(emptySelection(NOT_AFFECTED))).toBe(true);
-    expect(selectedNothing(emptySelection("--changed: no changed files, nothing to run"))).toBe(
-      true
-    );
+    expect(selectedNothing(emptySelection(NO_CHANGES))).toBe(true);
+  });
+
+  test("recognizes it from a run that printed no seed line", () => {
+    expect(selectedNothing(emptySelection(NOT_AFFECTED, ""))).toBe(true);
   });
 
   test("recognizes it through ANSI colouring", () => {
-    expect(selectedNothing(emptySelection(`\x1b[2m${NOT_AFFECTED}\x1b[0m`))).toBe(true);
+    const coloured = emptySelection(`\x1b[2m${NOT_AFFECTED}\x1b[0m`, "\x1b[0m --seed=5\x1b[0m\n");
+    expect(selectedNothing(coloured)).toBe(true);
   });
 
   test("does NOT fire on a run that selected files", () => {
@@ -124,14 +133,26 @@ describe("selectedNothing (mt#3562)", () => {
     expect(selectedNothing(emptySelection(selected))).toBe(false);
   });
 
-  test("does NOT fire on a truncated run, which emits no --changed summary at all", () => {
-    expect(selectedNothing("bun test v1.3.14 (0d9b296a)\n")).toBe(false);
+  test("does NOT fire on a run that ends early with no report", () => {
+    expect(selectedNothing(VERSION)).toBe(false);
+    expect(selectedNothing(`${VERSION}\n${NOT_AFFECTED}\n\n${SEED}`)).toBe(false);
   });
 
   test("does NOT fire when a loaded test file printed the same lines (mt#5639)", () => {
     // Loading any test file runs the preload, whose banner a test cannot take back.
-    const banner = "🔇 Global test setup: Logger and console mocked to prevent output during tests";
-    expect(selectedNothing(`${banner}\n${emptySelection(NOT_AFFECTED)}`)).toBe(false);
+    expect(selectedNothing(`${BANNER}\n${emptySelection(NOT_AFFECTED)}`)).toBe(false);
+    expect(selectedNothing(`${emptySelection(NOT_AFFECTED)}${BANNER}\n`)).toBe(false);
+  });
+
+  test("allows the seed line only where bun prints it (mt#6232)", () => {
+    const misplaced = [
+      `${VERSION}\n${SEED}${NOT_AFFECTED}\n\n${COUNTS}`,
+      `${emptySelection(NOT_AFFECTED, "")}${SEED}`,
+      emptySelection(NOT_AFFECTED, `${SEED}${SEED}`),
+      emptySelection(NOT_AFFECTED, " --seed=abc\n"),
+      `${VERSION}\n${NOT_AFFECTED}\n\n 0 pass\n${SEED} 0 fail\nRan 0 tests across 0 files. [1.00ms]\n`,
+    ];
+    expect(misplaced.map((output) => selectedNothing(output))).toEqual(misplaced.map(() => false));
   });
 });
 
