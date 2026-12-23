@@ -66,7 +66,8 @@ const succeedParams = {
     schema: z.string().optional(),
     description:
       "The full replacement briefing (Origin: succession; ## Situation, ## Decisions, " +
-      "## Provenance; ## Members as an ordered list of task refs). Validated exactly as a " +
+      "## Tried and rejected, ## Provenance; ## Members as an ordered list of task refs). " +
+      "Validated exactly as a " +
       "create is; its ## Members becomes the member set. Mutually exclusive with --members.",
     required: false,
   },

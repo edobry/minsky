@@ -112,6 +112,10 @@ Hop one: nothing shipped yet.
 
 None yet.
 
+## Tried and rejected
+
+Nothing was tried and rejected.
+
 ## Provenance
 
 Written by the curator.
@@ -138,6 +142,10 @@ mt#1 shipped this hop; mt#2 and mt#3 remain; mt#4 surfaced in review.
 ## Decisions
 
 Kept mt#3 ahead of mt#4 — it unblocks the deploy.
+
+## Tried and rejected
+
+Nothing was tried and rejected.
 
 ## Provenance
 

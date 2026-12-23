@@ -32,6 +32,10 @@ mt#1 shipped this hop; mt#2 and mt#3 remain, mt#4 was surfaced by the review.
 
 Kept mt#3 ahead of mt#4 — it unblocks the deploy.
 
+## Tried and rejected
+
+Nothing was tried and rejected.
+
 ## Provenance
 
 Written by this conversation at 12:00Z from PR #3749's review thread.

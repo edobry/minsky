@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   MEMBERS_HEADING,
+  REQUIRED_SECTIONS_BY_ORIGIN,
   TRANSFERS_HEADING,
   parseWorkPackageBriefing,
   renderMembersSection,
@@ -35,6 +36,10 @@ Increments 1-4 are merged; the create seam is half-wired (see mt#2911).
 ## Decisions
 
 Chose the task-kind route over a sibling entity (ADR-046) — registry reuse.
+
+## Tried and rejected
+
+Nothing was tried and rejected.
 
 ## Provenance
 
@@ -108,9 +113,37 @@ describe("validateWorkPackageBriefing", () => {
     const failures = validateWorkPackageBriefing(
       parseWorkPackageBriefing("Origin: succession\n\n## Provenance\n\nDecided by ask.\n")
     );
-    expect(failures.map((f) => f.code)).toEqual(["missing-section", "missing-section"]);
+    expect(failures.map((f) => f.code)).toEqual([
+      "missing-section",
+      "missing-section",
+      "missing-section",
+    ]);
     expect(failures.map((f) => f.detail).join(" ")).toContain("Situation");
     expect(failures.map((f) => f.detail).join(" ")).toContain("Decisions");
+    expect(failures.map((f) => f.detail).join(" ")).toContain("Tried and rejected");
+  });
+
+  test("a handover that does not say what was tried and rejected is refused, and told why", () => {
+    const withoutDeadEnds = SUCCESSION_BRIEFING.replace(
+      "## Tried and rejected\n\nNothing was tried and rejected.\n\n",
+      ""
+    );
+    expect(withoutDeadEnds).not.toBe(SUCCESSION_BRIEFING);
+    const failures = validateWorkPackageBriefing(parseWorkPackageBriefing(withoutDeadEnds));
+    expect(failures.map((f) => f.code)).toEqual(["missing-section"]);
+    expect(failures[0]?.detail).toContain('"## Tried and rejected"');
+    expect(failures[0]?.detail).toContain("so the next conversation does not repeat it");
+  });
+
+  test("the heading is matched whatever its case, and an explicit 'nothing' is accepted", () => {
+    const shouting = SUCCESSION_BRIEFING.replace("## Tried and rejected", "### TRIED AND REJECTED");
+    expect(validateWorkPackageBriefing(parseWorkPackageBriefing(shouting))).toEqual([]);
+  });
+
+  test("a groomed bundle is not asked what was tried: no conversation stands behind it", () => {
+    const failures = validateWorkPackageBriefing(parseWorkPackageBriefing(GROOMED_BRIEFING));
+    expect(failures).toEqual([]);
+    expect(REQUIRED_SECTIONS_BY_ORIGIN.groomed).not.toContain("tried and rejected");
   });
 
   test("succession does NOT demand groomed's sections", () => {

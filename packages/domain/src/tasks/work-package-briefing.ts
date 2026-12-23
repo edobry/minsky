@@ -12,7 +12,9 @@
  *                  (## Members, ordered, each entry a real task ref), and
  *                  ## Grouping rationale. Ordering is the list order.
  *  - succession  — a finishing conversation packaged its in-flight work:
- *                  requires ## Situation, ## Decisions (with rationale), and
+ *                  requires ## Situation, ## Decisions (with rationale),
+ *                  ## Tried and rejected (what was attempted and dropped, and
+ *                  why, so the successor does not walk the same dead ends) and
  *                  ## Provenance. Members are welcome but not demanded.
  * Neither origin demands the other's sections.
  */
@@ -60,10 +62,17 @@ const TASK_REF_RE = /\b(?:mt|md|gh)#\d+\b/g;
  */
 const CITED_REF_RE = /\b(?:(?:mt|md|gh)#\d+|(?:ask|mem|ws)#\d+)\b/g;
 
+/**
+ * The section that keeps a successor from redoing work: each approach the finishing
+ * conversation tried and dropped, with the reason. "Nothing was tried and rejected." is a
+ * valid body; a missing heading is not, because silence cannot be told from an omission.
+ */
+export const TRIED_AND_REJECTED_SECTION = "tried and rejected";
+
 /** Sections each origin requires, as lower-cased heading text. */
 export const REQUIRED_SECTIONS_BY_ORIGIN: Record<WorkPackageCreateOrigin, string[]> = {
   groomed: ["members", "grouping rationale"],
-  succession: ["situation", "decisions", "provenance"],
+  succession: ["situation", "decisions", TRIED_AND_REJECTED_SECTION, "provenance"],
 };
 
 export function parseWorkPackageBriefing(spec: string): ParsedBriefing {
@@ -173,7 +182,9 @@ export function validateWorkPackageBriefing(parsed: ParsedBriefing): BriefingVal
     if (!parsed.sections.has(section)) {
       failures.push({
         code: "missing-section",
-        detail: `A ${parsed.origin} briefing requires a "## ${titleCase(section)}" section.`,
+        detail: `A ${parsed.origin} briefing requires a "## ${titleCase(section)}" section.${
+          section === TRIED_AND_REJECTED_SECTION ? TRIED_AND_REJECTED_HINT : ""
+        }`,
       });
     }
   }
@@ -193,6 +204,10 @@ export function validateWorkPackageBriefing(parsed: ParsedBriefing): BriefingVal
 
   return failures;
 }
+
+const TRIED_AND_REJECTED_HINT =
+  " List each approach that was tried and dropped, with why, so the next conversation does " +
+  'not repeat it; write "Nothing was tried and rejected." when that is the case.';
 
 function titleCase(heading: string): string {
   return heading.charAt(0).toUpperCase() + heading.slice(1);
