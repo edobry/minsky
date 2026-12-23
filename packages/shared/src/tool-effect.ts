@@ -372,6 +372,9 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "tasks.main-goal.set": "mutates",
   "tasks.main-goal.clear": "mutates",
   "tasks.main-goal.list": "reads",
+  // mt#6168: the direction list a task serves, read from the task texts.
+  "tasks.direction.lines": "reads",
+  "tasks.direction.list": "reads",
   // mt#5132: the package-lifecycle sweep (close + release; dry-run default)
   // and the SessionEnd hook's conversation-scoped release.
   "tasks.packages.sweep": "mutates",

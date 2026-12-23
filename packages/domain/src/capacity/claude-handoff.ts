@@ -36,6 +36,7 @@ import {
 } from "../session/prompt-generation";
 import type { PromptType } from "../session/prompt-generation";
 import { SessionStatus } from "../session/types";
+import type { DirectionLines } from "../tasks/direction-lines";
 import { sessionStartBlockedReason } from "../session/session-startability";
 import { validateEvidenceArgument, type EvidenceArgument } from "../validation/evidence-argument";
 
@@ -110,6 +111,11 @@ export interface ClaudeHandoffDeps {
   lastSessionActivityMs: (sessionId: string) => Promise<number | null>;
   /** Optional sink for progress/diagnostic lines; kept out of the structured result. */
   diagnostics?: (line: string) => void;
+  /**
+   * The lines of the direction list the task serves (mt#6168), for the prompt. Optional,
+   * and it must not throw: a list that could not be read comes back as `couldNotLook`.
+   */
+  directions?: (taskId: string) => Promise<DirectionLines | undefined>;
 }
 
 export type ClaudeHandoffBlockReason =
@@ -440,6 +446,7 @@ export async function prepareClaudeHandoff(
   const launchAgent = PROMPT_TYPE_TO_AGENT_TYPE[input.type ?? "implementation"];
   const scope = parseScopeFileList(input.scope, sessionDir);
   const generated = generateSubagentPrompt({
+    directions: await deps.directions?.(input.taskId),
     sessionDir,
     sessionId: session.sessionId,
     taskId: input.taskId.replace(/^mt#/, "").replace(/^#/, ""),

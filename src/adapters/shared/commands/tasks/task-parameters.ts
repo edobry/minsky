@@ -349,11 +349,32 @@ export const tasksStatusSetParams = {
 /**
  * Parameters for tasks spec command
  */
+/**
+ * The caller's conversation, for the commands that show direction lines once
+ * per conversation (mt#6168). Server-injected over MCP
+ * (`CALLER_ACTOR_ID_TOOL_NAMES` in src/mcp/server.ts) and overwritten there, so
+ * it cannot be passed by hand; absent on the CLI, where the lines always show.
+ */
+const directionCallerParam = {
+  callerActorId: {
+    schema: z.string(),
+    description:
+      "The caller's resolved agentId (ADR-006). The direction lines of a task are shown once " +
+      "per conversation and home task, and this names the conversation. Server-injected from " +
+      "the resolved MCP identity (src/mcp/server.ts); not supplied by hand, and any " +
+      "hand-supplied value is overwritten there. Absent on the CLI path.",
+    required: false,
+    cliHidden: true,
+    mcpHidden: true,
+  },
+} satisfies CommandParameterMap;
+
 export const tasksSpecParams = {
   ...taskIdParam,
   ...taskSpecParams,
   ...taskContextParams,
   ...outputFormatParams,
+  ...directionCallerParam,
 } satisfies CommandParameterMap;
 
 /**
@@ -381,6 +402,7 @@ export const tasksGetParams = {
   ...taskIdParam,
   ...taskContextParams,
   ...outputFormatParams,
+  ...directionCallerParam,
   includeSpec: {
     schema: z.boolean().default(false),
     description: "Include task specification content in the response",

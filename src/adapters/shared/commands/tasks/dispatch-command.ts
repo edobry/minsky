@@ -43,6 +43,7 @@
 import { z } from "zod";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
+import { directionsField } from "./direction-field";
 import { type CommandParameterMap, type InferParams } from "../../command-registry";
 import {
   hasNativeSubagentSupport,
@@ -634,6 +635,17 @@ export function createTasksDispatchCommand(
       // rejection, one session-dir prefixing rule.
       const scope = parseScopeFileList(p.scope, sessionDir);
 
+      // mt#6168: the brief and the answer carry the lines of the direction this task serves.
+      // A dispatch is a hand-out: the worker's first opening of the task shows them again.
+      const directions = await directionsField(
+        taskId,
+        () => ({ taskService: getTaskService(), graph: getTaskGraphService() }),
+        {
+          conversation: typeof p.callerActorId === "string" ? p.callerActorId : null,
+          when: "handing-out",
+        }
+      );
+
       const promptResult = generateSubagentPrompt({
         sessionDir,
         sessionId,
@@ -644,6 +656,7 @@ export function createTasksDispatchCommand(
         scopeNotes: p.scopeNotes,
         intent: p.intent,
         model: p.model,
+        directions,
         // mt#5413: the caller-resolved harness, not the daemon's environment —
         // without it the generator re-detects from `process.env`, reads
         // `standalone`, and embeds every skill body inline (~150 KB).
@@ -791,6 +804,7 @@ export function createTasksDispatchCommand(
         scopeWarning: promptResult.scopeWarning,
         batches: promptResult.batches,
         premise,
+        ...(directions && { directions }),
       };
     },
   };

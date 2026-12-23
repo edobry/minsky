@@ -153,6 +153,17 @@ export function getTasksCustomizations(): {
             },
           },
         },
+        // `minsky tasks direction lines <task>` and `... list <task>`: the task by position.
+        "tasks.direction.lines": {
+          parameters: {
+            taskId: { asArgument: true, description: "ID of the task (e.g. mt#123)" },
+          },
+        },
+        "tasks.direction.list": {
+          parameters: {
+            taskId: { asArgument: true, description: "ID of the task (e.g. mt#123)" },
+          },
+        },
         "tasks.reparent": {
           useFirstRequiredParamAsArgument: true,
           parameters: {
