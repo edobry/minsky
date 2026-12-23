@@ -12,7 +12,7 @@
 import { describe, test, expect } from "bun:test";
 import type { MergePROptions } from "./index";
 import { Octokit } from "@octokit/rest";
-import { type GitHubContext, mergePullRequest } from "./github-pr-operations";
+import { getMergeTarget, type GitHubContext, mergePullRequest } from "./github-pr-operations";
 import { MinskyError } from "../errors/index";
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -167,7 +167,7 @@ function mergeFixture(
   return {
     attempts,
     lookups: () => lookups,
-    merge: (override?: () => Promise<string>, audit?: string) =>
+    merge: (override?: () => Promise<string>, audit?: string, checkedHead?: string) =>
       mergePullRequest(
         gh,
         PR_NUMBER,
@@ -177,10 +177,56 @@ function mergeFixture(
         audit,
         options.precondition,
         createClient,
-        async () => {}
+        async () => {},
+        checkedHead
       ),
   };
 }
+
+describe("a merge of exactly the head that was checked", () => {
+  // Another repository, where nothing else pins the head and no review is required.
+  const elsewhere = { owner: "someone", repo: "else" };
+
+  test("sends it to GitHub, and asks for no review because of it", async () => {
+    const fixture = mergeFixture(elsewhere);
+    await fixture.merge(undefined, undefined, HEAD);
+    expect(fixture.attempts).toEqual([HEAD]);
+    expect(fixture.lookups()).toBe(0);
+  });
+
+  test("merges nothing when the pull request has another head by now", async () => {
+    const fixture = mergeFixture(elsewhere);
+    await expect(fixture.merge(undefined, undefined, OLD_HEAD)).rejects.toThrow("new head commit");
+    expect(fixture.attempts).toEqual([]);
+  });
+
+  test("says so when GitHub sees another head at the last moment", async () => {
+    const fixture = mergeFixture({ ...elsewhere, liveHead: OLD_HEAD });
+    await expect(fixture.merge(undefined, undefined, HEAD)).rejects.toThrow("head changed");
+  });
+
+  test("is found with the newest commit of the base, not with that of the last push", async () => {
+    const seen: string[] = [];
+    const createClient = () =>
+      new Octokit({
+        request: {
+          fetch: async (url: string) => {
+            seen.push(new URL(url).pathname);
+            return url.includes("/git/ref/")
+              ? Response.json({ object: { sha: "newest" } })
+              : Response.json({ head: { sha: HEAD }, base: { ref: "main", sha: "old" } });
+          },
+        },
+      });
+    const gh: GitHubContext = { ...elsewhere, getToken: async () => "app" };
+    expect(await getMergeTarget(gh, PR_NUMBER, createClient)).toEqual({
+      baseRef: "main",
+      baseSha: "newest",
+      headSha: HEAD,
+    });
+    expect(seen).toHaveLength(2);
+  });
+});
 
 describe("mergePullRequest on edobry/minsky main", () => {
   test.each([

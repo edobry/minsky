@@ -22,7 +22,9 @@ import { describe, test, expect } from "bun:test";
 import {
   classifyOctokitOriginReadError,
   throwIfOctokitTransportError,
+  toMergeError,
 } from "./merge-error-classification";
+import { MergeRefusedError } from "@minsky/domain/session/merge-turn/patience";
 import { ResourceNotFoundError, ValidationError, MinskyError } from "@minsky/domain/errors/index";
 import { McpErrorCode } from "@minsky/domain/errors/mcp-error-codes";
 import { StructuredMcpError } from "@minsky/domain/errors/mcp-structured-errors";
@@ -134,5 +136,23 @@ describe("classifyOctokitOriginReadError — precision (mt#2888 PR #2018 R1)", (
     expect(classifyOctokitOriginReadError("rate limit exceeded somewhere unrelated")).toEqual({
       kind: "other",
     });
+  });
+});
+
+describe("toMergeError", () => {
+  test("a refused merge comes back as it is, whatever it quotes", () => {
+    const text = "merge conflict > reports a rate limit (HTTP 503)";
+    const refusal = new MergeRefusedError("combination-fails", text);
+    expect(toMergeError(refusal)).toBe(refusal);
+  });
+
+  test("the same text from anybody else is a conflict", () => {
+    const error = toMergeError(new Error("merge conflict"));
+    expect((error as Error).message).toContain("Merge conflict prevented PR from merging");
+  });
+
+  test("an error of no known kind comes back as it is", () => {
+    const error = new Error("something else");
+    expect(toMergeError(error)).toBe(error);
   });
 });
