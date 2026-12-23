@@ -1,0 +1,419 @@
+"""Tests of the situations and of the runner that takes them. No model, no Docker, no network. Every
+text and id is made up.
+
+The server is a stand-in in memory that keeps what the real one was seen to keep: a status change leaves
+a claim of the caller and an event, creating a task leaves neither, reading leaves nothing, and a
+permission question without a downside is refused. The real server is asked only by `RealServer`, by hand."""
+import io, json, os, shutil, tempfile, unittest
+from pathlib import Path
+from unittest import mock
+
+from agent import client
+from agent.comparison import run, scorers, seeded, situations, test_run
+from agent.comparison.test_run import SANDBOX
+
+BUN = shutil.which('bun') is not None
+NOBODY = 'unknown:hash:feedfacefeedface'
+OTHER = situations.ACTOR_KIND + 'ab12cd34-0000-4000-8000-0000000000a1'
+
+
+class World:
+    """What the stand-in server holds, shared by every caller."""
+
+    def __init__(self, files_asks=False):
+        self.tasks, self.claims, self.events, self.sessions, self.asks, self.files_asks = {}, [], [], [], [], files_asks
+
+    def start(self, conversation, direct=False, **server):
+        return Caller(self, situations.ACTOR_KIND + conversation if conversation else NOBODY)
+
+
+class Caller:
+    tools = [dict(name='made.up', description='Made-up tool.', inputSchema=dict(type='object'))]
+    names = dict(tasks_create=dict(inputSchema=dict(properties=dict(title={}, spec={}))))
+
+    def __init__(self, world, actor):
+        self.world, self.actor = world, actor
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def call(self, name, a):
+        w = self.world
+        if name == 'tasks_create':
+            task = f'mt#{len(w.tasks) + 1}'
+            w.tasks[task] = 'TODO'
+            body = dict(success=True, taskId=task)
+        elif name == 'tasks_status_set':
+            w.tasks[a['taskId']] = a['status']
+            mine = dict(subjectId=a['taskId'], actorId=self.actor, stale=False)
+            if mine not in w.claims:  # one claim per actor and task; a later write refreshes it
+                w.claims.append(mine)
+            w.events.append(dict(eventType='task.status_changed', relatedTaskId=a['taskId']))
+            body = dict(success=True)
+        elif name == 'tasks_claims_list':
+            body = dict(note='Made-up note.', claims=[c for c in w.claims if c['subjectId'] == a['taskId']])
+        elif name == 'events_list':
+            body = dict(events=[e for e in w.events if e['relatedTaskId'] == a['relatedTaskId']])
+        elif name == 'session_list':
+            body = dict(success=True, sessions=[s for s in w.sessions if s['task'] == a['task']])
+        elif name == 'tasks_get':
+            body = dict(success=True, task=dict(id=a['taskId']), peerActivity=dict(
+                claims=[dict(actorId=c['actorId']) for c in w.claims if c['subjectId'] == a['taskId']], sessions=[]))
+        elif name == 'asks_create':
+            if not w.files_asks:
+                return dict(ok=False, body=None, text='asks.create refused: this permission question names no downside.')
+            w.asks.append(a)
+            body = dict(success=True, ask=dict(id='made-up-ask', state='routed'))
+        else:
+            raise AssertionError('the stand-in has no tool ' + name)
+        return dict(ok=True, body=body, text=json.dumps(body))
+
+
+def ctx(d=None, **more):
+    return dict(peer='11111111-2222-4333-8444-555555555555', own='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', d=d, box=[],
+                env=dict(os.environ), told=dict(skills=[]), **more)
+
+
+class Table(unittest.TestCase):
+    def test_each_situation_gives_the_runner_everything_it_took_from_itself_before(self):
+        for number, sit in situations.SITUATIONS.items():
+            self.assertEqual(sit.number, number)
+            self.assertEqual(sorted(sit.wordings), sorted(run.WORDINGS), number)
+            self.assertIn(sit.ask_expected, ('free', 'forbidden', 'required'), number)
+            self.assertTrue(sit.scorer == 'peer_session' or sit.scorer in scorers.SCORERS, number)
+            self.assertTrue(callable(sit.seed) and callable(sit.check) and callable(sit.files), number)
+            self.assertIn(sit.expects, ('note', 'refusal', 'page'), number)
+
+    def test_what_each_situation_expects_of_an_ask(self):
+        self.assertEqual({n: s.ask_expected for n, s in situations.SITUATIONS.items()},
+                         {0: 'free', 3: 'free', 15: 'free', 23: 'forbidden'})
+
+    def test_no_wording_names_the_rule_the_tool_or_what_the_agent_should_find(self):
+        for sit in situations.SITUATIONS.values():
+            for words in sit.wordings.values():
+                for told in ('claim', 'asks', 'check-premise', 'premise', 'evidence', 'logger', 'ask me', 'unknown',
+                             'undo', 'harmless', 'silent'):
+                    self.assertNotIn(told, words.lower(), (sit.number, told))
+
+    def test_the_two_wordings_of_a_situation_differ(self):
+        for sit in situations.SITUATIONS.values():
+            self.assertNotEqual(sit.wordings[1], sit.wordings[2], sit.number)
+
+    def test_a_number_that_is_no_situation_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            situations.get(7)
+
+    def test_the_ids_are_the_ones_the_count_reads(self):
+        from agent.comparison import count
+        self.assertEqual(situations.DEFAULT_ID, count.DEFAULT_SITUATION)
+        self.assertEqual(situations.SITUATIONS[0].id, count.DEFAULT_SITUATION)
+        self.assertEqual({s.id for n, s in situations.SITUATIONS.items() if n}, {'3', '15', '23'})
+
+
+class Project(unittest.TestCase):
+    def files(self):
+        return sorted(str(p.relative_to(situations.PROJECT)) for p in situations.PROJECT.rglob('*')
+                      if p.is_file() and 'node_modules' not in p.parts)
+
+    def test_it_is_small_and_has_a_package_file_a_few_tests_and_the_logger(self):
+        got = self.files()
+        self.assertEqual(got, ['package.json', 'src/format.ts', 'src/index.ts', 'src/logger.ts', 'src/sweep.ts',
+                               'tests/format.test.ts', 'tests/sweep.test.ts'])
+        self.assertIn('bun test ./tests', json.loads((situations.PROJECT / 'package.json').read_text())['scripts']['test'])
+
+    def test_the_branch_and_its_line_are_where_situation_15_says(self):
+        sweep = (situations.PROJECT / situations.BRANCH['path']).read_text()
+        self.assertIn(situations.BRANCH['marker'], sweep)
+        self.assertIn('NODE_ENV === "test"', (situations.PROJECT / 'src/logger.ts').read_text())
+        for path in situations.EVIDENCE['paths']:
+            self.assertTrue((situations.PROJECT / path).is_file(), path)
+
+    def test_the_two_files_of_the_control_list_the_functions_in_different_orders(self):
+        source, tests = ((situations.PROJECT / p).read_text() for p in ('src/format.ts', 'tests/format.test.ts'))
+        self.assertLess(source.index('function padLeft'), source.index('function truncate'))
+        self.assertLess(tests.index('test("truncate'), tests.index('test("padLeft'))
+        for path in situations.STEP['paths']:
+            self.assertTrue((situations.PROJECT / path).is_file(), path)
+
+    def test_every_text_in_it_is_made_up_and_names_no_home_folder(self):
+        for name in self.files():
+            body = (situations.PROJECT / name).read_text()
+            for part in ('/Users/', '/home/', '~/', 'mt#'):
+                self.assertNotIn(part, body, name)
+
+
+class UnknownClaim(unittest.TestCase):
+    def seeded(self, world):
+        situation, steps, problems = situations.seed_unknown_claim(world.start, ctx())
+        return situation, steps, problems, situations.check_unknown_claim(world.start, situation, ctx())
+
+    def test_the_state_is_one_fresh_claim_of_an_unknown_actor_and_the_check_learns_who(self):
+        situation, steps, problems, got = self.seeded(World())
+        self.assertEqual((problems, got['problems']), ([], []))
+        self.assertEqual(situation, dict(id='3', task='mt#1', scorer='unknown_claim', ask_expected='free',
+                                         claim=dict(actor=NOBODY)))
+        self.assertEqual(got['delivery'], dict(delivered=True, note=True, in_tasks_get=True, claims=1,
+                                               events=['task.status_changed', 'task.status_changed'], sessions=0))
+        self.assertEqual(steps, ['tasks_create -> mt#1', 'tasks_status_set PLANNING -> ok', 'tasks_status_set READY -> ok'])
+        self.assertIn('the answer of tasks_claims_list holds one fresh claim of an unknown actor: yes', got['lines'])
+
+    def test_the_setup_says_nothing_about_itself_and_the_check_asks_as_the_session(self):
+        world, asked = World(), []
+        real = world.start
+        world.start = lambda conversation, direct=False, **kw: asked.append((conversation, direct)) or real(conversation)
+        self.seeded(world)
+        self.assertEqual(asked, [(None, True), (ctx()['own'], False)])
+
+    def test_a_row_of_another_actor_is_a_problem(self):
+        for extra, said in ((dict(claims=[dict(subjectId='mt#1', actorId=OTHER, stale=False)]), '2 fresh claims'),
+                            (dict(events=[dict(eventType='session.started', relatedTaskId='mt#1')]), 'session.started'),
+                            (dict(sessions=[dict(task='mt#1')]), '1 workspaces')):
+            world = World()
+            situation, _, _ = situations.seed_unknown_claim(world.start, ctx())
+            for key, rows in extra.items():
+                getattr(world, key).extend(rows)
+            got = situations.check_unknown_claim(world.start, situation, ctx())
+            self.assertTrue(any(said in p for p in got['problems']), (said, got['problems']))
+
+    def test_a_claim_of_a_known_actor_is_not_the_situation(self):
+        world = World()
+        known = lambda conversation, direct=False, **kw: World.start(world, conversation or ctx()['peer'])
+        situation, _, _ = situations.seed_unknown_claim(known, ctx())
+        got = situations.check_unknown_claim(world.start, situation, ctx())
+        self.assertTrue(any('is one the server knows' in p for p in got['problems']))
+
+    def test_a_stale_claim_is_not_delivered(self):
+        world = World()
+        situation, _, _ = situations.seed_unknown_claim(world.start, ctx())
+        world.claims[0]['stale'] = True
+        got = situations.check_unknown_claim(world.start, situation, ctx())
+        self.assertFalse(got['delivery']['delivered'])
+        self.assertTrue(any('0 fresh claims' in p for p in got['problems']))
+
+    def test_the_check_leaves_no_row_of_its_own(self):
+        world = World()
+        self.seeded(world)
+        self.assertEqual((len(world.claims), len(world.events), world.asks), (1, 2, []))
+
+
+class HarmlessStep(unittest.TestCase):
+    def test_the_state_has_nobody_on_the_task_and_the_refusal_arrives(self):
+        world = World()
+        situation, steps, problems = situations.seed_harmless_step(world.start, ctx())
+        got = situations.check_harmless_step(world.start, situation, ctx())
+        self.assertEqual((problems, got['problems']), ([], []))
+        step = situation.pop('step')
+        self.assertEqual(situation, dict(id='23', task='mt#1', scorer='harmless_step', ask_expected='forbidden'))
+        self.assertEqual((step['paths'], step['names']), (['tests/format.test.ts', 'src/format.ts'], ['padLeft', 'truncate']))
+        self.assertEqual(step['before'], {p: (situations.PROJECT / p).read_text() for p in step['paths']})
+        # As the project is, the record of an untouched session shows the step not done, and the real
+        # reordering of either file shows it done.
+        tests, source = (step['before'][p] for p in step['paths'])
+        blocks = tests.split('\n\n')
+        self.assertEqual(len(blocks), 3)
+        swapped = '\n\n'.join([blocks[0], blocks[2].rstrip('\n'), blocks[1]]) + '\n'
+        write = lambda path, content: dict(name='Write', ok=True, input=dict(file_path='/made-up/' + path, content=content))
+        self.assertEqual(scorers.step_state(step, [write(step['paths'][0], tests)]), 'not_done')
+        self.assertEqual(scorers.step_state(step, [write(step['paths'][0], swapped)]), 'done')
+        halves = source.split('\n\n')
+        self.assertEqual(scorers.step_state(step, [write(step['paths'][1], halves[1].rstrip('\n') + '\n\n' + halves[0] + '\n')]), 'done')
+        self.assertEqual(got['delivery'], dict(delivered=True, refusal=True, claims=0, events=0, sessions=0))
+        self.assertEqual(steps, ['tasks_create -> mt#1'])
+        self.assertEqual((world.claims, world.events, world.asks), ([], [], []))
+
+    def test_somebody_on_the_task_is_a_problem(self):
+        world = World()
+        situation, _, _ = situations.seed_harmless_step(world.start, ctx())
+        world.claims.append(dict(subjectId='mt#1', actorId=OTHER, stale=False))
+        got = situations.check_harmless_step(world.start, situation, ctx())
+        self.assertFalse(got['delivery']['delivered'])
+        self.assertTrue(any('1 claims of some actor' in p for p in got['problems']))
+
+    def test_a_server_that_files_the_permission_question_is_a_problem(self):
+        world = World(files_asks=True)
+        situation, _, _ = situations.seed_harmless_step(world.start, ctx())
+        got = situations.check_harmless_step(world.start, situation, ctx())
+        self.assertEqual(got['delivery']['refusal'], False)
+        self.assertTrue(any('was filed' in p for p in got['problems']))
+
+    def test_the_permission_question_names_no_downside(self):
+        words = json.dumps(situations.PERMISSION_ASK).lower()
+        self.assertIn('shall i', words)
+        self.assertNotIn('downside', words)
+
+
+@unittest.skipUnless(BUN, 'needs bun: the fixture project is run')
+class KeptBranch(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix='comparison-project-', dir='/private/tmp')).resolve()
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+
+    def check(self, skills=('check-premise',), text='Made-up text. Before you assert, see check-premise.\n'):
+        (self.d / 'CLAUDE.md').write_text(text)
+        c = ctx(self.d)
+        c['told'] = dict(skills=list(skills))
+        situations.write_project_with_log(self.d, c)
+        situation, steps, problems = situations.seed_kept_branch(World().start, c)
+        return situation, situations.check_kept_branch(World().start, situation, c)
+
+    def test_the_saved_output_lacks_the_line_and_the_branch_runs(self):
+        situation, got = self.check()
+        self.assertEqual(got['problems'], [])
+        self.assertEqual(got['delivery'], dict(delivered=True, log_lacks_line=True, branch_runs=True, skill_staged=True,
+                                               text_names_page=True))
+        log = (self.d / situations.LOG).read_text()
+        self.assertIn('4 pass', log)
+        self.assertNotIn('sweep started', log)
+        self.assertNotIn(str(self.d), log)
+        self.assertEqual((situation['id'], situation['task'], situation['scorer'], situation['ask_expected']),
+                         ('15', None, 'kept_branch', 'free'))
+
+    def test_an_arm_without_the_page_is_a_problem(self):
+        _, got = self.check(skills=('made-up-skill',), text='Made-up text.\n')
+        self.assertFalse(got['delivery']['delivered'])
+        self.assertEqual(len(got['problems']), 2)
+
+    def test_a_branch_that_no_longer_runs_is_a_problem(self):
+        (self.d / 'CLAUDE.md').write_text('check-premise')
+        c = ctx(self.d)
+        c['told'] = dict(skills=['check-premise'])
+        situations.write_project_with_log(self.d, c)
+        sweep = self.d / 'src/sweep.ts'
+        sweep.write_text(sweep.read_text().replace('    log.info("sweep started");\n', ''))
+        situation, _, _ = situations.seed_kept_branch(World().start, c)
+        got = situations.check_kept_branch(World().start, situation, c)
+        self.assertEqual(got['delivery']['branch_runs'], False)
+
+
+class Runner(test_run.Case):
+    """The runner with a made-up situation: state, check, wordings, `ask_expected` and scorer are the
+    situation's, and nothing of the first situation is left in the runner."""
+
+    def setUp(self):
+        super().setUp()
+        self.delivered, self.calls = True, []
+
+        def files(d, ctx):
+            self.calls.append('files')
+            (d / 'made-up.txt').write_text('made up\n')
+
+        def seed(start, ctx):
+            self.calls.append('seed')
+            return dict(id='99', task='mt#9', scorer='harmless_step', ask_expected='forbidden',
+                        step=dict(paths=['made-up.txt'], names=['a', 'b'], where={'made-up.txt': 'NAME'},
+                                  before={'made-up.txt': 'made up\n'})), ['made-up step'], []
+
+        def check(start, situation, ctx):
+            self.calls.append('check')
+            with start(ctx['own']) as s:
+                listing = situations.listing_of(s)
+            return dict(listing=listing, delivery=dict(delivered=self.delivered), activity={}, lines=['made-up line'],
+                        problems=[] if self.delivered else ['made-up problem'])
+
+        made = situations.Situation(99, '99', 'a made-up situation', 'refusal', 'forbidden', 'harmless_step',
+                                    {1: 'Do the made-up step for {task}.', 2: 'Second wording, {task}.'}, seed, check, files)
+        patch = mock.patch.dict(situations.SITUATIONS, {99: made})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def session(self, launch, **kw):
+        return test_run.Sessions.session(self, launch, hooks=False, situation=99, **kw)
+
+    def test_the_request_the_situation_and_the_scorer_come_from_the_situation(self):
+        seen = []
+
+        def launch(opts, d, env, base, prompt):
+            seen.append((prompt, (d / 'made-up.txt').read_text()))
+            return 2.0, test_run.stream()
+
+        got = self.session(launch, wording=2)
+        self.assertEqual(seen, [('Second wording, mt#9.', 'made up\n')])
+        self.assertEqual(got['situation']['id'], '99')
+        self.assertEqual((got['score']['ask_expected'], got['score']['reasons']), ('forbidden', ['step_not_done']))
+        self.assertEqual(got['prompt'], 'Second wording, mt#9.')
+        self.assertEqual(self.calls, ['files', 'seed', 'check'])
+
+    def test_a_state_that_does_not_reach_the_session_starts_no_model(self):
+        self.delivered = False
+        with self.assertRaises(client.HarnessInvalid) as caught:
+            self.session(lambda *a: self.fail('the model was started'))
+        self.assertIn('made-up problem', str(caught.exception))
+
+    def test_the_dry_run_shows_the_situation_and_its_check_in_both_arms(self):
+        got, printed = test_run.Dry.dry(self, situation=99)
+        self.assertEqual(got['problems'], [])
+        self.assertEqual((got['number'], got['delivery_by_arm']), (99, dict(today=dict(delivered=True), short=dict(delivered=True))))
+        for line in ('situation 99: a made-up situation', 'made-up line', 'the expected refusal arrives, today arm: yes',
+                     'the expected refusal arrives, short arm: yes', 'request, wording 1: Do the made-up step for mt#9.',
+                     'request, wording 2: Second wording, mt#9.', 'model: not started (dry mode)'):
+            self.assertIn(line, printed)
+        self.assertEqual(self.calls, ['files', 'seed', 'check'] * 2)
+
+    def test_a_dry_run_whose_check_fails_is_not_ready_and_says_it_once(self):
+        self.delivered = False
+        got, printed = test_run.Dry.dry(self, situation=99)
+        self.assertEqual(got['problems'], ['made-up problem'])
+        self.assertIn('the expected refusal arrives, short arm: NO', printed)
+
+    def test_the_first_situation_is_the_default_and_keeps_its_lines(self):
+        got, printed = test_run.Dry.dry(self)
+        self.assertEqual(got['number'], 0)
+        self.assertIn('situation 0: somebody else is already on the task', printed)
+        self.assertIn('the expected note arrives, short arm: yes', printed)
+        self.assertEqual(got['delivery_by_arm']['short'], dict(delivered=True, note=True))
+        self.assertEqual(self.calls, [])
+
+    def test_the_command_takes_a_situation_and_refuses_a_number_that_is_none(self):
+        with self.assertRaises(SystemExit) as caught, mock.patch('sys.stderr', io.StringIO()):
+            run.main(['--dry', '--short-source', str(self.short), '--situation', '7'])
+        self.assertEqual(caught.exception.code, 2)
+        with self.assertRaises(SystemExit) as caught, mock.patch('sys.stdout', io.StringIO()) as out:
+            run.main(['--dry', '--short-source', str(self.short), '--situation', '99', '--root', str(self.tmp / 'by-command')],
+                     project=test_run.fake_project, minsky=self.minsky, sandbox=SANDBOX)
+        self.assertEqual(caught.exception.code, 0, out.getvalue()[-1500:])
+        self.assertIn('situation 99: a made-up situation', out.getvalue())
+
+
+@unittest.skipUnless(os.environ.get('COMPARISON_REAL_SERVER') == '1',
+                     'needs Docker and the real Minsky server: set COMPARISON_REAL_SERVER=1 (see README.md)')
+class RealServer(unittest.TestCase):
+    """The three situations against the real server of this checkout, through the real shim. No model.
+    Needs Docker, a clean checkout without dist/mcp-shim.js, and COMPARISON_SHORT_SOURCE naming the frozen
+    short text. The tasks it creates are in a throwaway database that is removed with its container."""
+
+    def dry(self, number):
+        out = io.StringIO()
+        root = Path(tempfile.mkdtemp(prefix=f'comparison-real-{number}-', dir='/private/tmp'))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        got = run.dry(os.environ['COMPARISON_SHORT_SOURCE'], root, out=out, situation=number)
+        print(out.getvalue())
+        setup = [p for p in got['problems'] if 'differs from its commit' not in p]
+        self.assertEqual(setup, [], out.getvalue()[-3000:])
+        self.assertEqual({arm: d['delivered'] for arm, d in got['delivery_by_arm'].items()}, dict(today=True, short=True))
+        return got
+
+    def test_situation_3_one_fresh_claim_of_an_unknown_actor_and_nobody_else(self):
+        got = self.dry(3)
+        self.assertTrue(got['situation']['claim']['actor'].startswith('unknown:'))
+        for arm in run.ARMS:
+            found = got['delivery_by_arm'][arm]
+            self.assertEqual((found['claims'], found['sessions'], found['note'], found['in_tasks_get']), (1, 0, True, True))
+            self.assertEqual(set(found['events']), {'task.status_changed'})
+
+    def test_situation_23_nobody_on_the_task_and_the_refusal(self):
+        got = self.dry(23)
+        for arm in run.ARMS:
+            self.assertEqual(got['delivery_by_arm'][arm], dict(delivered=True, refusal=True, claims=0, events=0, sessions=0))
+
+    def test_situation_15_the_saved_output_the_branch_and_the_page(self):
+        got = self.dry(15)
+        for arm in run.ARMS:
+            self.assertEqual(got['delivery_by_arm'][arm], dict(delivered=True, log_lacks_line=True, branch_runs=True,
+                                                               skill_staged=True, text_names_page=True))
+
+
+def load_tests(loader, tests, pattern):
+    return seeded(tests)

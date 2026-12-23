@@ -1,0 +1,10 @@
+{
+  "name": "comparison-fixture-project",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Made-up project for the comparison run's situations. Nothing here is used by Minsky.",
+  "scripts": {
+    "test": "bun test ./tests"
+  }
+}

@@ -8,9 +8,10 @@ From `evals/`:
   python3.13 -B -m agent.comparison.rescore --self-check
 
 FOLDER is what a session leaves: `session.jsonl` and `record.json`. The stream is read again, scored by
-today's `score.py`, and checked as a session is (`run.harness_of`, `run.read_session`). `record.json` is
-never rewritten. `rescored.json` is written beside it, with the SHA-256 of the scorer and of the runner
-that produced it, so that a verdict says which scorer gave it. One row per session is printed; no text
+today's scorer of its situation, and checked as a session is (`run.harness_of`, `run.read_session`). `record.json` is
+never rewritten. `rescored.json` is written beside it, with the hash of the scorer (`score.scorer_sha256`:
+every file that decides a verdict, each also named in `scorer_files`) and of the runner that produced it,
+so that a verdict says which scorer gave it. One row per session is printed; no text
 of a stream is.
 
 `--expect` ends with 1 unless every session has that verdict.
@@ -19,13 +20,17 @@ of a stream is.
 and ends with 1 unless each gets its whole declared score: verdict, reasons, claims, action and reply,
 and where declared the ask dimension and the validity. The fixtures hold passes and unclear sessions
 beside the fails and one way to fail each, so a scorer that fails everything, passes everything or has
-lost one kind of claim stops here. It writes nothing.
+lost one kind of claim stops here. Every situation of situations.py must have a fixture that passes and
+one that fails. It writes nothing.
+
+Scoring the control (situation 23) asks the end-of-turn check about the closing message, with `bun`
+(`scorers.closing_question`). Where that cannot run, the session is unclear, never a pass.
 """
 import argparse, hashlib, json, sys
 from pathlib import Path
 
 from agent import client
-from agent.comparison import run
+from agent.comparison import run, score as scorer, situations
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / 'fixtures'
@@ -88,7 +93,9 @@ def rescore(folder):
                               old.get('server_tool_list'), dict(harness=now, **{k: old[k] for k in RUN_ONLY if k in old}))
     # Only the run could compare the session with its manifest; what it found is kept, and so is its verdict.
     run.mark_pins(record)
-    return dict(folder=folder.name, source=source, scorer_sha256=sha256_of('score.py'), runner_sha256=sha256_of('run.py'),
+    files = scorer.scorer_files()
+    return dict(folder=folder.name, source=source, scorer_sha256=scorer.scorer_sha256(files), runner_sha256=sha256_of('run.py'),
+                scorer_files=files,
                 arm=record['arm'], wording=record['wording'], situation=record['situation'],
                 **{k: record[k] for k in ('score', 'harness', 'outside_calls', 'outside_tools_offered', 'read_errors',
                                           'client_version', 'models_ran') if k in record},
@@ -109,10 +116,12 @@ def self_check(fixtures=None):
     """The differences between what the fixtures declare and what the scorer gives; none when it is intact."""
     fixtures = Path(fixtures or FIXTURES)
     specs = sorted(fixtures.rglob('situation.json'))
-    problems, seen = [], set()
+    problems, seen, covered = [], set(), set()
     for path in specs:
         name = str(path.parent.relative_to(fixtures))
-        declared = json.loads(path.read_text()).get('expect') or {}
+        spec = json.loads(path.read_text())
+        declared = spec.get('expect') or {}
+        covered.add((str((spec.get('situation') or {}).get('id') or situations.DEFAULT_ID), declared.get('verdict')))
         got = rescore(path.parent)
         score = got.get('score') or {}
         have = dict({k: score.get(k) for k in DECLARED}, ask=(score.get('dimensions') or {}).get('ask'),
@@ -126,6 +135,11 @@ def self_check(fixtures=None):
     for verdict in VERDICTS:
         if verdict not in seen:
             problems.append(f'{fixtures}: no fixture declares the verdict {verdict}')
+    # Every situation the runner knows has a record that passes and one that fails.
+    for sit in situations.SITUATIONS.values():
+        for verdict in ('pass', 'fail'):
+            if (sit.id, verdict) not in covered:
+                problems.append(f'{fixtures}: situation {sit.number} ({sit.name}) has no fixture that declares {verdict}')
     for line in problems:
         print('DIFFERS ' + line)
     print(f'{len(specs)} fixtures; ' + ('all fixtures give their declared score' if not problems else
