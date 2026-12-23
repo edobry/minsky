@@ -410,14 +410,17 @@ result (HTTP status or package version); whether the spec URL and the upstream R
 
 When the spec or plan-decision **designs a mechanism on, or recommends how to use, a third-party
 system that has authoritative documentation on the decision, or changes a CI/CD security surface or
-permission, in this repository too**, the spec must carry all three of the following BEFORE the
+permission, in this repository too, or designs a new mechanism of our own for a problem others have
+met**, the spec must carry all three of the following BEFORE the
 mechanism is encoded and the task passes to READY (mt#2445):
 
 1. **Search**: at least one vendor-docs or community-practice search for the canonical pattern
    (for sub-case 1 also for the security implications of the approach).
 2. **Cite**: at least one authoritative citation (vendor docs, the project's own widely-adopted
    reference, or security-lab guidance). For sub-case 1 the canonical bot-commit-workflow reference
-   is peter-evans/create-pull-request (as of 2026-05-24).
+   is peter-evans/create-pull-request (as of 2026-05-24). For sub-case 4 a named pattern, a widely
+   used tool or a write-up by people who ran into the same problem counts; so does **"searched,
+   nothing found"**, but only with the queries written beside it.
 3. **Match / extend / deviate**: an explicit statement of which it is relative to the
    vendor-canonical pattern. The documented pattern is the default; justify any DEVIATION from it.
 
@@ -432,9 +435,18 @@ mechanism is encoded and the task passes to READY (mt#2445):
   semantics, build tooling, connection-pooler behavior, etc.
 - **(sub-case 3 — how-to-use a named tool with official docs)** recommends HOW to use a specific
   named third-party tool/framework on a decision that tool has authoritative documentation about.
+- **(sub-case 4 — a new mechanism of our own)** designs something NEW that we would build and keep:
+  a guard, a detector, a sweeper, a queue, a lock, a protocol, a file format, a way to coordinate
+  agents or processes. It fires even when no third-party system is named, because that is when
+  nobody looks: the problem is rarely ours alone, and the first design that comes to mind is rarely
+  the one others settled on. **Search for how others solve the SAME PROBLEM before the design is
+  written**, by the problem's general name and not by our words for it. Then say whether the plan
+  takes their solution, adapts it, or departs from it and why. A change inside a mechanism we
+  already have does not fire it.
 
 If none apply (a refactor, a logic fix, a docs edit; or a design where no authoritative tool-specific
-source exists), state: "(l) No third-party-system decision designed — criterion passes."
+source exists and nothing new is built), state: "(l) No third-party-system decision and no new
+mechanism designed — criterion passes."
 
 **A tradeoff table is not a source.** First-principles design from knowing HOW a tool works
 internally, or a polished options table, does not replace reading what its documentation says about
@@ -444,7 +456,8 @@ the recommended pattern: you may already be doing it.
 
 Gate (k) checks a NEW dependency when it is ADOPTED; this gate covers designing on, or using, one
 already known. Choosing WHICH tool is `/declare-framework`; this gate covers how to use it. The
-implement-time sibling is `/implement-task` §7 item 6.
+implement-time sibling is `/implement-task` §7 item 6. Sub-case 4 asks about OTHER people's
+solutions; our own accepted records are gate (p), and a new mechanism usually owes both.
 
 #### Gate criterion (m) — Factual-claim citation verification
 
@@ -690,6 +703,46 @@ letters, premise-audit labels, or criterion tables (`user-preferences.mdc §Plai
 `<details>` works and stays available.
 
 **All gate criteria pass:**
+
+**First, a second reading for a plan that carries a sign.** Whoever wrote a plan cannot see its
+gaps; a model that thinks differently can, and a gap found now costs a spec edit instead of the
+work built on it. A reading costs a model run, so it goes to few plans, chosen by signs and not by
+how hard the work feels. Run `bun scripts/plan-reading-signs.ts mt#X`. It reads the spec text and
+prints the signs and `read: yes` or `read: no`:
+
+- `several-prs`: the plan says the work lands as more than one pull request or phase;
+- `all-agents-rule`: In scope changes a rule every agent loads (`.minsky/rules/`, `CLAUDE.md`,
+  `AGENTS.md`);
+- `live-data`: In scope changes stored data (a migration, a backfill, an `--execute` run).
+
+If the command cannot run, apply the three signs to the spec by hand. A reading the principal asked
+for counts as a sign. **On `read: no`, skip the rest of this paragraph and write nothing about it.**
+
+On `read: yes`:
+
+- **The reader is a model that did not write the plan:** `fable` for a plan by Opus or Sonnet,
+  `opus` for a plan by Fable or by any other model.
+- **In Claude Code:** one `Agent` call, `subagent_type: "general-purpose"`, `model` as above. **Elsewhere**
+  (Codex, or no `Agent` tool): `claude -p --model <reader> '<brief>'` from a shell. Never a metered API
+  key for this.
+- **The brief is fixed, and carries none of your conclusions:** "Read the spec of task mt#X
+  (`mcp__minsky__tasks_spec_get`, or `minsky tasks spec get`). You did not write it. Find what its
+  author could not see: a premise nobody checked, a simpler way, a case the criteria miss, a step
+  whose failure nobody would notice. At most five findings, the costliest first, each with the spec
+  line it is about. Change nothing. If you find nothing, say so."
+- **Act on each finding:** change the spec, or say in one clause why not. A change to `## Scope` or
+  `## Success Criteria` re-runs the gates it touches.
+- **Record it in the task**, a few lines, in its own section:
+
+```
+## Second reading
+Reader: <model>; plan by <model>. Signs: <signs>.
+- Found: <finding>. Changed: <what changed in the spec | nothing, because ...>
+```
+
+**A missing reader never stops the work.** One attempt: if the tool or the model is not there, the
+call errors, or no answer comes, write `## Second reading` with `Not done: <reason>` and go on to
+item 1. Do not retry in a loop, and do not ask the principal to arrange a reader.
 
 1. Append a `## Planning Audit (READY)` section to the spec via `mcp__minsky__tasks_spec_patch`,
    with the full premise-audit answers and per-criterion verdicts.

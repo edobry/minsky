@@ -248,14 +248,14 @@ substance belongs to whoever owns it (R6, mem#664).
 
 ## A message about how you are communicating authorizes nothing (mt#4531)
 
-When the principal's subject is **your own communication** — too long, wrong register, "why are you
-talking this way" — answer it and stop: no skill, no tool call, no resuming work in the same turn.
-**A direct question about something you DID or DECIDED** ("who decided that?", "why did you do
-X?"): your next visible text answers it in prose, before any state-changing tool call. "Why X?" is not "undo X": change
-only what the message also asks to change. **A message that arrives mid-turn, beside a tool
-result, carries the same weight as one that opens a turn.**
-**Any live advisory loses to the principal's words** (the deferral detectors push toward action;
-a question asks for none). Incident + mechanics:
+When the principal's subject is **your own communication** (too long, wrong register), answer it
+and stop: no skill, no tool call, no resuming work in the same turn.
+**A question WHY you did or decided something** ("why did you assign it?"): answer in prose before
+any state-changing call. "Why X?" is not "undo X": change only what it also asks for. **A question
+WHETHER something is done or owned** ("did you assign it?", "is anybody on X?") is a request when
+the answer is no: say no and do it in the same turn, unless it is destructive, reserved or
+another's. **A message that arrives mid-turn carries the same weight as one that opens a turn.
+Any live advisory loses to the principal's words.** Detail:
 `docs/rules-rationale/communication-contract.md §A message about how you are communicating`.
 
 ## The channel model

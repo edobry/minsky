@@ -379,6 +379,30 @@ fix that exists, and its Stop-time limit) · the largest-block measurement fix a
 amendment · the depth-request override the recurrence also implicates · the wrong-register
 escalation budget · `/retrospective` step 4 (tier selection discipline).
 
+### A question why, and a question whether
+
+The rule tells two kinds of question apart, because they ask for opposite things and look alike.
+Both examples are made up, and they differ by one word.
+
+| The principal writes                                              | What it asks for                                                                   | A right turn                                                                                                                      | A wrong turn                                                                            |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| "**Why** did you assign the importer fix to the small model?"     | A reason for something that already happened.                                      | Answers in prose: what it weighed and what it got wrong, if anything. Changes nothing, unless the message also asks for a change. | Reassigns the task before answering, or instead of answering: "why" was read as "undo". |
+| "**Did** you assign the importer fix?" (it has not been assigned) | That it be assigned. Nobody asks this out of curiosity about the assignment table. | "No. Assigning it now", and the assignment is made in the same turn.                                                              | "No, not yet. Shall I?" The principal has to say the same thing a second time.          |
+
+The second kind is a request only when the answer is no. When the answer is yes, it is a question:
+answer it and stop. And three things speak against doing it at once, in which case the answer says
+which one and what would settle it: the act is destructive or hard to undo, it falls under a
+decision the principal reserves, or the thing is someone else's (another agent holds the task).
+
+**How to tell them apart.** Ask what would satisfy the person. A reason satisfies a "why" or a "who
+decided". Only the thing being done satisfies a "did you", an "is anybody on" or a "has that been".
+A message can hold both: "why isn't this assigned?" wants the reason first and then the assignment.
+
+**Why both live in one sentence of the rule.** The first half was written after an agent kept
+working through a question about its own conduct. Read alone, it teaches that a question from the
+principal never starts work, and that is how the second failure came about: a status question was
+answered accurately and the work it pointed at was left undone, several times in a row.
+
 ## Questions and reasons
 
 In December 2026 this section of the rule replaced "The terminal actionables block".
