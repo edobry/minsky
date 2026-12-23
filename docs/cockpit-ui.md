@@ -198,10 +198,15 @@ structure, watch it breathe, and build an intuitive model of its rhythms over ti
 ### Reviewer bot status dot
 
 The reviewer bot's dot comes from the reviewer widget's health probe, polled every 15 s by the
-board. **Healthy** and **unhealthy** reflect `health.ok`; an unhealthy reviewer turns the board
-header to degraded, like the MCP server, embeddings and Postgres. **Unknown** means the widget
+board. **Healthy** and **unhealthy** reflect `health.ok`. **Unknown** means the widget
 could not be read (request failure, degraded widget, malformed response), which is different from
 the reviewer being unreachable.
+
+An unhealthy reading from any of these turns the board header to degraded: the MCP server,
+embeddings, Postgres, the reviewer bot and the ops daemon. The ops daemon counts as unhealthy
+whenever the Services page's Ops card shows anything other than healthy. An unknown reading does
+not degrade the header, and neither do credentials. The header itself reads unknown when the
+Cockpit's own API cannot be reached.
 
 ### The organs
 
@@ -410,8 +415,9 @@ operator's own credentials + the operator's own machine.
 - **Model** — each task-detail launch control carries a model picker
   beside the button. It defaults to **Sonnet** and offers the dispatch tiers
   (Sonnet / Opus / Haiku / Fable) from the registry in
-  `src/cockpit/web/lib/dispatch-models.ts`; the selection is passed to the
-  spawned binary as `--model <alias>`. It is a defaulted-with-visible-override
+  `packages/domain/src/ai/dispatch-models.ts`; the selection is passed to the
+  spawned binary as `--model` with the tier's full model name (for example
+  `claude-sonnet-5-6`), never a short alias. It is a defaulted-with-visible-override
   control, not a required per-launch choice — leaving it untouched reproduces
   the default behavior exactly. Reach for a stronger tier when the task
   warrants it (e.g. "this one needs Fable").
@@ -702,10 +708,11 @@ optional and `taskId`/`cwd` mutually exclusive (400 when both are present):
 
 Optional on any shape: `"permissionMode": "bypassPermissions" \| "default"`, and
 `"model"` — a dispatch-model id from
-`src/cockpit/web/lib/dispatch-models.ts`: `"sonnet"` \| `"opus"` \| `"haiku"` \|
-`"fable"`. When present it is resolved to the spawned binary's `--model <alias>`
-argument; an unrecognized id is rejected with `400` rather than silently falling
-back to the default. Omit it to inherit the CLI's own default model.
+`packages/domain/src/ai/dispatch-models.ts`: `"sonnet"` \| `"opus"` \| `"haiku"` \|
+`"fable"`. When present it is resolved to a full model name (for example `"opus"` to
+`claude-opus-5-6`) and passed as the spawned binary's `--model` argument; an unrecognized id
+is rejected with `400` rather than silently falling back to the default. Omit it to inherit
+the CLI's own default model.
 Returns `201` with `{ sessionId, harnessSessionId, cwd, taskId,
 minskySessionId, permissionMode, status, pid, startedAt, exitCode, argv }` —
 `sessionId` is the spawn-time local id that addresses `/driven/:id` and the
@@ -891,6 +898,38 @@ The `db` field tracks the persistence-layer state:
 When `db` is `"degraded"` the daemon **does not restart** — it continues serving the
 UI and re-attempts the DB connection every 30 s in the background. The tray app's
 health indicator reflects the `db` field in addition to overall HTTP reachability.
+
+#### Slowed-down launch jobs
+
+macOS holds a launch job, and everything it starts, at a low priority unless its launch entry
+sets `ProcessType` to `Interactive`. The `launchJobs` field says which running Minsky jobs are
+held back:
+
+```json
+{
+  "launchJobs": {
+    "state": "slowed",
+    "slowed": ["com.example.minsky-job"],
+    "checkedAt": "2026-01-01T12:00:00.000Z"
+  }
+}
+```
+
+| `state`            | Meaning                                                                |
+| ------------------ | ---------------------------------------------------------------------- |
+| `"ok"`             | Every running Minsky job was read and none is slowed down.             |
+| `"slowed"`         | The jobs named in `slowed` run at a low priority.                      |
+| `"not-checked"`    | There is no verdict yet, or a job could not be read. Not a clean bill. |
+| `"not-applicable"` | The system is not macOS.                                               |
+
+The check runs when the endpoint is read and the last one is more than a minute old, so a
+response carries the previous reading. It does not change `status`: a restart by the same
+launch entry would get the same priority.
+
+While `state` is `"slowed"`, every page of the Cockpit shows a warning that names the jobs. To
+fix one, set `ProcessType` to `Interactive` in its launch entry and load the entry again
+(`launchctl bootout`, then `launchctl bootstrap`). Restarting the job is not enough, because
+launchd keeps the settings the entry was loaded with.
 
 ## Cross-references
 

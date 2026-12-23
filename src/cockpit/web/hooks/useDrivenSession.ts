@@ -175,6 +175,14 @@ function askedModelFromArgv(argv: readonly string[] | undefined): string | null 
   return flag >= 0 ? (argv?.[flag + 1] ?? null) : null;
 }
 
+/** The static record fields before the registry has been read. */
+const UNREAD_RECORD: {
+  localId: string | null;
+  harnessKind: string | null;
+  authMode: string | null;
+  askedModel: string | null;
+} = { localId: null, harnessKind: null, authMode: null, askedModel: null };
+
 /**
  * Subscribe to the driven-session WS channel at `localId` (the
  * `DrivenSessionRecord.localId` returned by `POST /api/driven-session`).
@@ -194,15 +202,14 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
   // (`useTaskBacklogCounts`, `useReadyCount`, …). Fails open to `null` on any
   // read error — this is a one-line informational header, never a reason to
   // block or degrade the thread itself.
-  const [recordSummary, setRecordSummary] = useState<{
-    harnessKind: string | null;
-    authMode: string | null;
-    askedModel: string | null;
-  }>({ harnessKind: null, authMode: null, askedModel: null });
+  const [recordSummary, setRecordSummary] = useState(UNREAD_RECORD);
+  // Read again each time the channel opens (mt#6058): opening it is what
+  // resumes a chat after a restart, and until then the record has no argv.
+  const [opened, setOpened] = useState(0);
 
   useEffect(() => {
     if (!localId) {
-      setRecordSummary({ harnessKind: null, authMode: null, askedModel: null });
+      setRecordSummary(UNREAD_RECORD);
       return;
     }
     let cancelled = false;
@@ -211,21 +218,23 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
         if (cancelled) return;
         const match = sessions.find((s) => s.sessionId === localId);
         setRecordSummary({
+          localId,
           harnessKind: match?.harnessKind ?? null,
           authMode: match?.authMode ?? null,
           askedModel: askedModelFromArgv(match?.argv),
         });
       })
       .catch(() => {
-        // Fail open — see the doc comment above.
+        // Fail open — see the doc comment above. A failed read after an earlier
+        // one for the same chat keeps what that one found (mt#6058).
         if (!cancelled) {
-          setRecordSummary({ harnessKind: null, authMode: null, askedModel: null });
+          setRecordSummary((known) => (known.localId === localId ? known : UNREAD_RECORD));
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [localId]);
+  }, [localId, opened]);
 
   const [connectionState, setConnectionState] =
     useState<DrivenSessionConnectionState>("connecting");
@@ -297,6 +306,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
 
     const handleOpen = () => {
       neverLiveAttemptsRef.current = 0;
+      setOpened((n) => n + 1);
       setConnectionState("open");
       // Anything the operator sent while this socket was connecting goes out
       // now, in the order they sent it.

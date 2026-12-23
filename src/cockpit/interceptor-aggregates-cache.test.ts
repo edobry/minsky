@@ -5,7 +5,11 @@
  * in `tests/integration/interceptor-aggregates.testcontainer.integration.test.ts`.
  */
 import { describe, expect, test } from "bun:test";
-import { OnDemandSnapshot, type RefreshOutcome } from "./interceptor-aggregates-cache";
+import {
+  fetchGuardDetail,
+  OnDemandSnapshot,
+  type RefreshOutcome,
+} from "./interceptor-aggregates-cache";
 
 const MINUTE = 60_000;
 /** Long enough for a refresh that is already settled, short enough for one that never is. */
@@ -134,5 +138,52 @@ describe("OnDemandSnapshot", () => {
     const { figures, runs } = setup(() => never);
     expect(await Promise.all([figures.get(), figures.get()])).toEqual([null, null]);
     expect(runs()).toBe(1);
+  });
+});
+
+/**
+ * A database holding one guard's lifetime row, if any, and nothing in the
+ * window. Each query is told apart by the columns it selects.
+ */
+function lifetimeOnlyDb(totalFires: number) {
+  const rows = (columns: Record<string, unknown> | undefined) =>
+    columns && "totalFires" in columns && totalFires > 0
+      ? [{ guardName: "quiet-guard", totalFires, firstFireAt: null, lastFireAt: null }]
+      : [];
+  const query = (columns?: Record<string, unknown>) => {
+    const answer = () => Promise.resolve(rows(columns));
+    const chain = {
+      from: () => chain,
+      where: () => chain,
+      orderBy: () => chain,
+      limit: () => chain,
+      groupBy: answer,
+      then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
+        answer().then(resolve, reject),
+    };
+    return chain;
+  };
+  const db = { select: query };
+  return async () =>
+    db as unknown as Awaited<ReturnType<Parameters<typeof fetchGuardDetail>[1] & {}>>;
+}
+
+describe("fetchGuardDetail without a snapshot", () => {
+  const noSnapshot = async () => null;
+
+  test("a guard that fired before the window is not reported as unknown", async () => {
+    const detail = await fetchGuardDetail("quiet-guard", lifetimeOnlyDb(340), noSnapshot);
+
+    expect(detail.snapshotComputedAt).toBeNull();
+    expect(detail.unknownToFireLog).toBe(false);
+    expect(detail.row?.fireLog.lifetime.totalFires).toBe(340);
+    expect(detail.row?.fireLog.window.fires).toBe(0);
+  });
+
+  test("a guard with no record at all still gets a row of measured zeros", async () => {
+    const detail = await fetchGuardDetail("quiet-guard", lifetimeOnlyDb(0), noSnapshot);
+
+    expect(detail.unknownToFireLog).toBe(true);
+    expect(detail.row?.fireLog.lifetime.totalFires).toBe(0);
   });
 });
