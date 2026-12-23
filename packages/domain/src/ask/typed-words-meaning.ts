@@ -142,7 +142,10 @@ function holdsAYes(words: string[]): boolean {
 const WORD = /[\p{L}\p{N}]+(?:'\p{L}+)*/gu;
 
 /** The words of a text. */
-const wordsOf = (text: string): string[] => normalizeWords(text).match(WORD) ?? [];
+export const wordsOf = (text: string): string[] => normalizeWords(text).match(WORD) ?? [];
+
+/** Does a text hold a word that says no, later or only if? */
+export const saysNoLaterOrOnlyIf = (text: string): boolean => wordsOf(text).some(blocks);
 
 /**
  * Marks between words that change nothing: full stops, exclamation marks, one
@@ -157,7 +160,7 @@ const PLAIN_MARK = /^(?:[.!]+|\u2026|[,;:]|-{1,2}|[\u2013\u2014])$/;
  * quote mark, the marks of a code block or of a quoted passage. Nobody has
  * read such a part, so it counts like a word that is on no list.
  */
-function partsNotRead(text: string): string[] {
+export function partsNotRead(text: string): string[] {
   return normalizeWords(text)
     .replace(WORD, " ")
     .split(" ")
@@ -231,7 +234,7 @@ const POINTING = set("it this that the them now go ahead do please then and so j
 const COMMON = set("the a an it its this that to of for in on at with by from as be is are or one");
 
 /** The sentences of a message. All of it: a code block is read line by line like the rest. */
-const sentencesOf = (text: string): string[] =>
+export const sentencesOf = (text: string): string[] =>
   text
     .split(/(?<=[.!?])\s+|\n+|;\s*/)
     .map((sentence) => sentence.trim())

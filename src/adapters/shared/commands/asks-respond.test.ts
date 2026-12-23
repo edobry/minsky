@@ -180,7 +180,18 @@ describe("what an answer opens", () => {
     const answered = await respondToAsk(repo, { id: ask.id, message: "yes", ...overMcp });
     const notice = describeAgentAnswer(answered.ask, overMcp);
     expect(notice).toContain("the operator can no longer answer it");
-    expect(notice).toContain("file a new ask");
     expect(notice).not.toContain("The operator answers in the Cockpit");
+  });
+
+  // Updating test expectation: the notice used to say "file a new ask". The command
+  // reference says not to file the question again, and the notice now says the same.
+  test("the notice says what the command reference says: do not file the question again", async () => {
+    const { repo, ask } = await waitingAsk();
+    const answered = await respondToAsk(repo, { id: ask.id, message: "yes", ...overMcp });
+    const notice = describeAgentAnswer(answered.ask, overMcp);
+    expect(notice).toContain("Do not file the question again.");
+    expect(notice).toContain("only to report what happened");
+    expect(notice).toContain("only when the operator confirms separately");
+    expect(notice).not.toContain("file a new ask");
   });
 });

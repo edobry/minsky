@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { chatSaid, fromApp, fromTerminal, minuteAt } from "../principal-words/fixtures";
+import { chatSaid, fromApp, fromTerminal, marked, minuteAt } from "../principal-words/fixtures";
 import { answerableSince, judgeTypedAnswer, namesTheAsk } from "./typed-answer";
 import { onlyAgrees, readTheMessage } from "./typed-words-meaning";
 import type { Ask, AskOption } from "./types";
 
+const ASK_ONCE_MORE = "Ask him once more, in one line.";
 const CHAT = "0a1b2c3d-chat";
 const RECORDER = "com.anthropic.claude-code:conv:recorder";
 const RED_PLEASE = "Make it red, please.";
@@ -194,7 +195,7 @@ describe("readTheMessage", () => {
     const a = ASKS[askName] as Ask;
     const reading = readTheMessage(a, optionOf(a, option), message);
     expect(reading.ok ? ACCEPT : reading.refusal).toBe(expected);
-    if (!reading.ok) expect(reading.why).toContain("Ask him once more, in one line.");
+    if (!reading.ok) expect(reading.why).toContain(ASK_ONCE_MORE);
   });
 
   test("no message that holds a no is ever read as an approval", () => {
@@ -371,6 +372,162 @@ describe("judgeTypedAnswer", () => {
     if (!short.accepted) throw new Error(short.why);
     expect(short.inChat.messageCut).toBeUndefined();
     expect(short.inChat.saidBeforeCut).toBeUndefined();
+  });
+});
+
+describe("a reply with numbered parts", () => {
+  const ID = (n: number) => `5f0c1d2e-0000-4000-8000-00000000000${n}`;
+  const door = approval({ id: ID(1), shortId: "ask#401" });
+  const windowAsk = approval({ id: ID(2), shortId: "ask#402", title: "Merge the window change" });
+  const colour = ask({ id: ID(3), shortId: "ask#403" });
+  const QUESTIONS = [
+    "Three things to decide:",
+    "",
+    `1. Merge the door change? ([the ask](minsky://ask/${ID(1)}))`,
+    "2. Merge the window change? (ask#402)",
+    "3. Which colour for the door? (ask#403)",
+  ].join("\n");
+  const ON_LINES = "1. yes\n2. no\n3. the second one";
+  const IN_SENTENCES = "1. Yes. 2. No. 3. The second one.";
+  const OTHER_LIST = "Next steps:\n1. Build it\n2. Ship it";
+  const TWO_LISTS = "two-numbered-lists";
+
+  /** The reply typed after the chat's questions, with anything else said between them. */
+  const typed = (reply: string, between: unknown[] = [], questions = QUESTIONS) => [
+    [OPENING, chatSaid(questions, 6), ...between, fromApp(reply, 10)],
+  ];
+  const judgePart = (
+    a: Ask,
+    option: string | undefined,
+    files: unknown[][],
+    last: Ask | undefined = colour
+  ) => judgeTypedAnswer(a, { chat: CHAT, quote: "yes", option }, files, RECORDER, last);
+  const refusalOf = (...call: Parameters<typeof judgePart>): string => {
+    const verdict = judgePart(...call);
+    return verdict.accepted ? ACCEPT : verdict.refusal;
+  };
+
+  test("a message he typed between the questions and the reply: nothing is stored", () => {
+    // His numbers may then answer something that was asked later, without numbers.
+    const between = [fromApp("One moment, I am reading it.", 7), chatSaid("Take your time.", 8)];
+    const files = typed(ON_LINES, between);
+    expect(refusalOf(door, "approve", files)).toBe("he-wrote-in-between");
+    expect(refusalOf(colour, "green", files)).toBe("he-wrote-in-between");
+    const verdict = judgePart(door, "approve", files);
+    expect(verdict.accepted ? "" : verdict.why).toContain(ASK_ONCE_MORE);
+    // What the chat says in between, without a numbered list, changes nothing.
+    const chatOnly = typed(ON_LINES, [chatSaid("Take your time.", 8)]);
+    expect(refusalOf(door, "approve", chatOnly)).toBe(ACCEPT);
+  });
+
+  test.each([
+    ["on lines of its own", ON_LINES, "yes"],
+    ["in sentences", IN_SENTENCES, "Yes."],
+  ])("each part %s answers the question with its number", (_how, reply, first) => {
+    const files = typed(reply);
+    expect(judgePart(door, "approve", files)).toMatchObject({
+      accepted: true,
+      payload: { option: "approve", chosen: "approve" },
+      inChat: {
+        quote: "yes",
+        message: reply,
+        option: "approve",
+        questionShownBefore: true,
+        part: {
+          number: 1,
+          text: first,
+          question: `Merge the door change? ([the ask](minsky://ask/${ID(1)}))`,
+        },
+      },
+    });
+    // The second part says no: it is never stored as the approval, and it is stored as the decline.
+    expect(refusalOf(windowAsk, "approve", files)).toBe(NO_CLEAR_YES);
+    expect(judgePart(windowAsk, "decline", files)).toMatchObject({
+      accepted: true,
+      payload: { option: "decline", chosen: "decline" },
+      inChat: { part: { number: 2 } },
+    });
+    expect(judgePart(colour, "green", files)).toMatchObject({
+      accepted: true,
+      payload: { option: "green", chosen: "green" },
+      inChat: { message: reply, part: { number: 3 } },
+    });
+    expect(refusalOf(colour, "red", files)).toBe(OTHER_OPTION);
+  });
+
+  test("the same reply on one line without sentence ends can be split in two ways: nothing", () => {
+    const files = typed("1. yes 2. no 3. the second one");
+    for (const [a, option] of [
+      [door, "approve"],
+      [windowAsk, "decline"],
+      [colour, "green"],
+    ] as const) {
+      expect(refusalOf(a, option, files)).toBe("reply-split-unclear");
+    }
+  });
+
+  test("another message of the chat with its own numbered list in between: nothing is stored", () => {
+    const files = typed(ON_LINES, [chatSaid(OTHER_LIST, 7)]);
+    expect(refusalOf(door, "approve", files)).toBe(TWO_LISTS);
+    expect(refusalOf(windowAsk, "decline", files)).toBe(TWO_LISTS);
+    expect(refusalOf(colour, "green", files)).toBe(TWO_LISTS);
+  });
+
+  test("a numbered list another chat sent in between counts; text he never saw does not", () => {
+    const fromOtherChat = fromApp(OTHER_LIST, 7, { fromConnector: true, textNotTyped: true });
+    expect(refusalOf(door, "approve", typed(ON_LINES, [fromOtherChat]))).toBe(TWO_LISTS);
+    const skillText = marked(OTHER_LIST, 7, { origin: { kind: "human" }, isMeta: true });
+    expect(refusalOf(door, "approve", typed(ON_LINES, [skillText]))).toBe(ACCEPT);
+    // A message without a list between the questions and the reply changes nothing.
+    expect(refusalOf(door, "approve", typed(ON_LINES, [chatSaid("Still working.", 7)]))).toBe(
+      ACCEPT
+    );
+  });
+
+  test('"1. yes, unless it costs something" stores nothing', () => {
+    const files = typed("1. yes, unless it costs something");
+    expect(refusalOf(door, "approve", files, undefined)).toBe(NO_CLEAR_YES);
+  });
+
+  test("a reply without digits that keeps the order stays refused", () => {
+    const files = typed("yes, yes, no, the second");
+    expect(refusalOf(door, "approve", files)).toBe(OTHER_OPTION);
+    expect(refusalOf(windowAsk, "decline", files)).toBe(NO_OPTION);
+    expect(refusalOf(colour, "green", files)).toBe(NO_OPTION);
+  });
+
+  test("a numbered part with no numbered question before it stores nothing", () => {
+    const files = typed("1. yes", [], "Merge the door change? It is ask#401.");
+    expect(refusalOf(door, "approve", files, undefined)).toBe("no-numbered-questions");
+    // A bare number is still one message, and names the option at that place.
+    const bare = [[OPENING, fromApp("1", 10)]];
+    expect(
+      judgeTypedAnswer(door, { chat: CHAT, quote: "1", option: "approve" }, bare, RECORDER)
+    ).toMatchObject({ accepted: true, payload: { option: "approve" } });
+  });
+
+  test("the reason says which part was read, and what to do next", () => {
+    const verdict = judgePart(windowAsk, "approve", typed(ON_LINES));
+    if (verdict.accepted) throw new Error("expected a refusal");
+    expect(verdict.why).toContain("part 2 of his numbered reply");
+    expect(verdict.why).toContain(ASK_ONCE_MORE);
+  });
+
+  test("a long reply is kept around the part that answered, and an answer in free words is the part", () => {
+    const name = ask({
+      id: ID(4),
+      shortId: "ask#404",
+      title: "What to call the gate",
+      options: undefined,
+    });
+    const questions = "1. Merge the door change? (ask#401)\n2. What to call the gate? (ask#404)";
+    const reply = `1. yes ${"and thanks for the careful work ".repeat(90)}\n2. Harbour gate`;
+    const verdict = judgePart(name, undefined, typed(reply, [], questions), undefined);
+    if (!verdict.accepted) throw new Error(verdict.why);
+    expect(verdict.payload).toEqual({ message: "Harbour gate" });
+    expect(verdict.inChat.messageCut).toBe(true);
+    expect(verdict.inChat.message).toContain("2. Harbour gate");
+    expect(verdict.inChat.part).toMatchObject({ number: 2, text: "Harbour gate" });
   });
 });
 

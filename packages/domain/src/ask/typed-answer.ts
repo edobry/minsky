@@ -11,6 +11,10 @@
  * something, whether it clearly agrees, which option it names. An excerpt can
  * leave out the "no", the "but" or the question mark of the same sentence.
  *
+ * A message with numbered parts ("1. Yes. 2. No.") answers several asks. It is
+ * split at its numbers, and only the part tied to this ask is read
+ * (`numbered-reply`), by the same rules.
+ *
  * A found message proves that he wrote the words, not what he meant. So the
  * message must be newer than the ask and its last change, and the ask as it
  * stood is stored beside his words.
@@ -26,6 +30,14 @@ import {
   type TypedMessage,
 } from "../principal-words/typed-messages";
 import { EDIT_HISTORY_METADATA_KEY } from "./edit";
+import {
+  ASK_AGAIN,
+  asksNamedIn,
+  readNumberedReply,
+  splitNumberedReply,
+  tieToQuestion,
+  type NumberedRefusal,
+} from "./numbered-reply";
 import { readTheMessage, type MeaningRefusal } from "./typed-words-meaning";
 import type { Ask, AskOption, InChatAnswer } from "./types";
 
@@ -47,6 +59,7 @@ export type TypedAnswerRefusal =
   | "words-by-other-writer"
   | "words-too-old"
   | "ask-changed"
+  | NumberedRefusal
   | MeaningRefusal;
 
 export type TypedAnswerVerdict =
@@ -122,12 +135,22 @@ function keep(text: string, length: number, around: number): { kept: string; cut
   return { kept: text.slice(from, from + length), cut: true };
 }
 
+/** The part of a numbered reply that answered, and the chat's question it was tied to. */
+interface AnsweringPart {
+  number: number;
+  text: string;
+  question: string;
+  /** Where the part starts in his message. */
+  at: number;
+}
+
 function record(
   ask: Ask,
   request: TypedAnswerRequest,
   message: TypedMessage,
   option: AskOption | undefined,
-  recordedBy: string
+  recordedBy: string,
+  part?: AnsweringPart
 ): InChatAnswer {
   const note = request.note?.trim();
   const quote = request.quote.trim();
@@ -138,7 +161,11 @@ function record(
     .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     .join("\\s+");
   const at = Math.max(0, message.text.search(new RegExp(start, "i")));
-  const typed = keep(message.text, MESSAGE_KEPT, at + Math.floor(quote.length / 2));
+  // Of a numbered reply, the part that answered this ask is the part to keep.
+  const around = part
+    ? part.at + Math.floor(part.text.length / 2)
+    : at + Math.floor(quote.length / 2);
+  const typed = keep(message.text, MESSAGE_KEPT, around);
   const before = message.saidBefore.join("\n\n");
   const said = keep(before, SAID_BEFORE_KEPT, before.length);
   return {
@@ -148,6 +175,15 @@ function record(
     quote,
     message: typed.kept,
     ...(typed.cut ? { messageCut: true } : {}),
+    ...(part
+      ? {
+          part: {
+            number: part.number,
+            text: keep(part.text, MESSAGE_KEPT, 0).kept,
+            question: keep(part.question, SAID_BEFORE_KEPT, 0).kept,
+          },
+        }
+      : {}),
     recordedBy,
     ...(note ? { note } : {}),
     title: ask.title,
@@ -156,7 +192,8 @@ function record(
       ? { options: ask.options.map((o) => ({ label: o.label, value: String(o.value) })) }
       : {}),
     ...(option ? { option: String(option.value) } : {}),
-    questionShownBefore: namesTheAsk(ask, message.saidBefore),
+    // A part is tied only to a question that names the ask, so it was shown.
+    questionShownBefore: part !== undefined || namesTheAsk(ask, message.saidBefore),
     saidBefore: said.kept,
     ...(said.cut ? { saidBeforeCut: true } : {}),
   };
@@ -167,12 +204,15 @@ function record(
  *
  * @param files the lines of each file of the named chat, or null when it has none
  * @param recordedBy who is writing the answer down
+ * @param lastPartAsk for a reply with numbered parts: the ask its last part answers, when that
+ *   is another ask (`askOfTheLastPart`) and it was found
  */
 export function judgeTypedAnswer(
   ask: Ask,
   request: TypedAnswerRequest,
   files: readonly (readonly unknown[])[] | null,
-  recordedBy: string
+  recordedBy: string,
+  lastPartAsk?: Ask
 ): TypedAnswerVerdict {
   const checked = checkTheRequest(ask, request);
   if ("accepted" in checked) return checked;
@@ -208,6 +248,36 @@ export function judgeTypedAnswer(
     );
   }
   const { option } = checked;
+  const split = splitNumberedReply(search.message.text);
+  if (split.numbered) {
+    const { message } = search;
+    if (!split.clear) return refuse("reply-split-unclear", split.why);
+    // The numbered questions must be what he was shown last. After a message of his own, his
+    // numbers may answer something that was asked later, without numbers.
+    if (message.numberedBefore.length > 0 && message.numberedSince === 0) {
+      return refuse(
+        "he-wrote-in-between",
+        "He typed another message between the numbered questions and this numbered reply, so " +
+          "the reply may answer something that was asked later, without numbers. Nothing is " +
+          `stored for any part. ${ASK_AGAIN} (Read: his numbered reply of ${message.at}.)`
+      );
+    }
+    const numbered = readNumberedReply(ask, option, split, message.numberedBefore, lastPartAsk);
+    if (!numbered.ok) {
+      const read =
+        numbered.part === undefined
+          ? `his numbered reply of ${message.at}`
+          : `part ${numbered.part} of his numbered reply of ${message.at}, alone`;
+      return refuse(numbered.refusal, `${numbered.why} (Read: ${read}.)`);
+    }
+    const inChat = record(ask, request, message, option, recordedBy, numbered.part);
+    // An ask without options keeps the part as its answer, not the whole reply.
+    const payload =
+      "message" in numbered.payload
+        ? { message: inChat.part?.text ?? numbered.part.text }
+        : numbered.payload;
+    return { accepted: true, payload, inChat };
+  }
   const reading = readTheMessage(ask, option, search.message.text);
   if (!reading.ok) {
     return refuse(
@@ -219,4 +289,30 @@ export function judgeTypedAnswer(
   // An ask without options keeps his message as its answer, in the length the record keeps.
   const payload = "message" in reading.payload ? { message: inChat.message } : reading.payload;
   return { accepted: true, payload, inChat };
+}
+
+/**
+ * The other ask that has to be read before a reply with numbered parts can be
+ * judged: the one its last part answers, as the id in a link or a short number.
+ * Words after the last answer may be meant for every part, and only that ask
+ * shows where its answer ends.
+ *
+ * Undefined when the message has no numbered parts, when this ask is tied to no
+ * part or to the last one, and when the last question names no single ask by a
+ * link or a short number.
+ */
+export function askOfTheLastPart(
+  ask: Ask,
+  request: TypedAnswerRequest,
+  files: readonly (readonly unknown[])[] | null
+): string | undefined {
+  if (files === null) return undefined;
+  const search = findTypedWords(files, request.quote, answerableSince(ask));
+  if (!search.found) return undefined;
+  const split = splitNumberedReply(search.message.text);
+  if (!split.numbered || !split.clear) return undefined;
+  const tie = tieToQuestion(ask, split.parts, search.message.numberedBefore);
+  if (!tie.ok || tie.part === tie.last) return undefined;
+  const named = asksNamedIn(tie.lastQuestion);
+  return named.length === 1 ? named[0] : undefined;
 }

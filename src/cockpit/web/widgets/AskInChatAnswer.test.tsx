@@ -47,6 +47,36 @@ describe("AskInChatAnswer", () => {
     expect(screen.getByText(/the beginning is left out/)).toBeTruthy();
   });
 
+  test("a numbered reply shows the part that answered this ask, and the whole message below", () => {
+    const numbered: InChatAnswer = {
+      ...answer,
+      quote: "yes",
+      message: "1. yes\n2. make it red\n3. no",
+      part: {
+        number: 2,
+        text: "make it red",
+        question: "Paint the door red or keep it green? (ask#412)",
+      },
+    };
+    render(<AskInChatAnswer answer={numbered} />);
+    const part = screen.getByTestId("ask-in-chat-part");
+    expect(part.textContent).toContain("Part 2 of his numbered reply");
+    expect(part.textContent).toContain("make it red");
+    expect(part.textContent).toContain("Paint the door red or keep it green? (ask#412)");
+    const whole = screen.getByTestId("ask-in-chat-whole");
+    expect(whole.textContent).toContain("His whole message");
+    expect(whole.textContent).toContain("1. yes\n2. make it red\n3. no");
+    // 4 is DOCUMENT_POSITION_FOLLOWING: the whole message stands after the part.
+    expect(part.compareDocumentPosition(whole) & 4).toBe(4);
+  });
+
+  test("an answer that was one message shows no part", () => {
+    render(<AskInChatAnswer answer={answer} />);
+    expect(screen.queryByTestId("ask-in-chat-part")).toBeNull();
+    expect(screen.getByTestId("ask-in-chat-whole").textContent).toContain("Make it red, please.");
+    expect(screen.getByTestId("ask-in-chat-whole").textContent).not.toContain("His whole message");
+  });
+
   test("says when the chat had not shown the question just before", () => {
     render(<AskInChatAnswer answer={{ ...answer, questionShownBefore: false }} />);
     expect(screen.getByTestId("ask-in-chat-not-shown").textContent).toContain(

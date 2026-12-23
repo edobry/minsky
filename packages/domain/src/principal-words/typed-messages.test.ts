@@ -6,6 +6,7 @@ import {
   chatSaid,
   fromApp,
   fromTerminal,
+  marked,
   minuteAt,
   queued,
   typedWhileBusy,
@@ -101,6 +102,32 @@ describe("readTypedMessages", () => {
     expect(first?.saidBefore).toEqual(["one"]);
     expect(second?.saidBefore).toEqual(["three", "four", "five", "two"]);
     expect(third?.saidBefore).toEqual(["three", "four", "five"]);
+  });
+
+  test("keeps the texts with a numbered line that were shown to him, the nearest first", () => {
+    const list = (name: string) => `${name}:\n1. one\n2. two`;
+    const lines = [
+      OPENING,
+      chatSaid(list("first"), 1),
+      chatSaid("no list here", 2),
+      fromApp("1. yes\n2. no", 3),
+      fromApp(list("from another chat"), 4, { fromConnector: true, textNotTyped: true }),
+      marked(list("skill text"), 5, { origin: { kind: "human" }, isMeta: true }),
+      marked(list("a summary"), 5, { isCompactSummary: true }),
+      chatSaid(list("second"), 6),
+      fromApp("ok", 7),
+      fromApp("one more thing", 8),
+    ];
+    const [first, second, third] = readTypedMessages(lines);
+    // His own numbered message is a reply, not a list shown to him; skill text and summaries he never saw.
+    expect(first?.numberedBefore).toEqual([list("first")]);
+    // How many of them were shown since his previous message: none before the third.
+    expect([first, second, third].map((each) => each?.numberedSince)).toEqual([1, 2, 0]);
+    expect(second?.numberedBefore).toEqual([
+      list("second"),
+      list("from another chat"),
+      list("first"),
+    ]);
   });
 });
 

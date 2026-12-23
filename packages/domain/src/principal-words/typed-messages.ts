@@ -18,10 +18,28 @@
  */
 import { contentText, promptLine, saidToHim, sentText } from "../request-audit/messages";
 import { readField } from "../transcripts/transcript-line-fields";
-import { classifyUserLineOrigin, isMarkedAsSentByAPerson } from "../transcripts/user-line-origin";
+import {
+  COMPACT_SUMMARY_ORIGIN,
+  HARNESS_META_ORIGIN,
+  classifyUserLineOrigin,
+  isMarkedAsSentByAPerson,
+} from "../transcripts/user-line-origin";
 
 /** How many of the chat's last replies are kept beside what it said since his previous message. */
 export const REPLIES_KEPT = 3;
+/** How many of the last texts with a numbered line are kept for each of his messages. */
+export const NUMBERED_KEPT = 4;
+
+/**
+ * A line that starts a numbered item: "1. ", "2) " or "3: ", after a list mark
+ * or bold marks if there are any. The number is its first group.
+ */
+export const NUMBERED_LINE =
+  /^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(\d{1,3})[.):](?:\*\*|__)?[ \t]+(?=\S)/;
+
+/** Does a text hold a line that starts a numbered item? */
+export const holdsANumberedLine = (text: string): boolean =>
+  text.split("\n").some((line) => NUMBERED_LINE.test(line));
 
 export interface TypedMessage {
   /** The line's own id, or its time when it has none. */
@@ -32,6 +50,15 @@ export interface TypedMessage {
   text: string;
   /** What the chat had said to him since his previous message, and its last replies. */
   saidBefore: string[];
+  /**
+   * The texts shown to him before this message that hold a numbered line, the
+   * nearest first: what the chat wrote and what another chat or agent sent.
+   * His own messages are not in it, nor text he never saw (hooks, skills,
+   * summaries, tool results).
+   */
+  numberedBefore: string[];
+  /** How many of `numberedBefore`, counted from the nearest, were shown since his previous message. */
+  numberedSince: number;
 }
 
 export type WordsSearch =
@@ -85,7 +112,12 @@ interface Candidate {
   /** Who wrote the line, for a line that is not his. */
   writer: string;
   at: string;
+  /** For a line that is not his: its text, when it was shown to him in the chat. */
+  shown: string;
 }
+
+/** Writers whose text stands in the chat's file and was never shown to him. */
+const NEVER_SHOWN: readonly string[] = [HARNESS_META_ORIGIN, COMPACT_SUMMARY_ORIGIN];
 
 /** The marks that say a line is not what a person typed. */
 const MARKS = ["fromConnector", "textNotTyped", "isMeta", "isCompactSummary"] as const;
@@ -118,16 +150,23 @@ function judge(line: unknown): Candidate | null {
   const prompt = withOuterMarks(line, inner);
   const raw = contentText(readField(readField(prompt, "message"), "content"));
   const at = asText(readField(line, "timestamp"));
-  const refused = (writer: string): Candidate => ({ line, words: "", writer, at });
+  const refused = (writer: string, shown = ""): Candidate => ({
+    line,
+    words: "",
+    writer,
+    at,
+    shown,
+  });
   if (isHelperLine(line) || isHelperLine(prompt)) return refused("a helper agent's chat");
   if (!isMarkedAsSentByAPerson(prompt)) {
     const writer = classifyUserLineOrigin(prompt);
-    return refused(writer === "human" ? "a line nobody marked as sent by a person" : writer);
+    const shown = NEVER_SHOWN.includes(writer) ? "" : raw;
+    return refused(writer === "human" ? "a line nobody marked as sent by a person" : writer, shown);
   }
   if (Number.isNaN(Date.parse(at))) return refused("a line without a time");
   // Nothing is taken out of it: a reader that turns his words into a permission needs all of them.
   const words = sentText(raw);
-  return words ? { line, words, writer: "", at } : refused("the app");
+  return words ? { line, words, writer: "", at, shown: "" } : refused("the app");
 }
 
 /**
@@ -139,6 +178,9 @@ function judge(line: unknown): Candidate | null {
 export function readTypedMessages(lines: readonly unknown[]): TypedMessage[] {
   const typed: TypedMessage[] = [];
   const replies: string[] = [];
+  const numbered: string[] = [];
+  /** How many texts with a numbered line had been shown when he last typed a message. */
+  let numberedAtHisLast = 0;
   let since: string[] = [];
   let opening = true;
   for (const line of lines) {
@@ -147,10 +189,14 @@ export function readTypedMessages(lines: readonly unknown[]): TypedMessage[] {
       if (said) {
         since.push(said);
         replies.push(said);
+        if (holdsANumberedLine(said)) numbered.push(said);
       }
       continue;
     }
     const candidate = judge(line);
+    if (candidate && !candidate.words && holdsANumberedLine(candidate.shown)) {
+      numbered.push(candidate.shown.trim());
+    }
     if (!candidate?.words) continue;
     if (!opening) {
       typed.push({
@@ -158,8 +204,11 @@ export function readTypedMessages(lines: readonly unknown[]): TypedMessage[] {
         at: candidate.at,
         text: candidate.words,
         saidBefore: [...new Set([...replies.slice(-REPLIES_KEPT), ...since])],
+        numberedBefore: numbered.slice(-NUMBERED_KEPT).reverse(),
+        numberedSince: Math.min(numbered.length - numberedAtHisLast, NUMBERED_KEPT),
       });
     }
+    numberedAtHisLast = numbered.length;
     opening = false;
     since = [];
   }

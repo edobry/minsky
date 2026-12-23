@@ -135,13 +135,53 @@ answers the ask is read from the whole message:
 - An approval without options is stored as `{ approved: true }` on a clear yes, the form the merge
   check, the command bridge and a blocking wait read. Anything else is refused.
 
+**A reply with numbered parts.** When the message that holds the quoted words has numbered parts
+("1. Yes. 2. No. 3. The second one."), it is split at its numbers, and each ask is recorded with a
+call of its own. Part N answers question N of the nearest numbered list that was shown to him
+before the reply. The call for an ask reads only the part whose question names that ask: by a link
+to it, its short number (`ask#N`) or its exact title. That part is read alone, by the rules above.
+The tie between a part and an ask is never guessed, and every doubt records nothing:
+
+- A part starts at a number followed by ".", ")" or ":" at the start of the message, of a line, or
+  after the end of a sentence. The numbers start at 1 and rise by one. A decimal or a version
+  ("1.5 hours", "v2.1") starts nothing. "2. the green one" is still one message that names the
+  second option, and so are "1" and "1." alone. "1. yes" is a reply with one part.
+- A reply that can be split in a second way records nothing: "1. yes 2. no" on one line without
+  sentence ends, where the count goes on in the middle of the line.
+- Words before the first number, other than a plain greeting ("Hi,"), may be meant for every part
+  and stop all of them. "Ok," and "About your questions:" are such words.
+- So do words after the answer of the last part ("but not today", "everything else can wait"). The
+  last part must be a clear answer to its own question and nothing more: no second sentence beyond
+  thanks, and in an answer in free words no word that says no, later or only if. Minsky reads the
+  ask of the last part from the store, by the link or the short number in its question. If that
+  question names no ask in one of these two ways, the last part must be a bare yes, no or number.
+- A condition, a question or a refusal inside an earlier part stops only that part.
+- The numbered questions must stand in the nearest text with a numbered list that was shown to
+  him, written by this chat or sent by another one. Each of these records nothing: another such
+  text between the questions and the reply, two lists in the text that asks, a question that
+  names two asks, two questions that name the same ask, and more parts than questions (his numbers
+  may then not be the chat's).
+- The numbered questions must have been shown to him since his previous message. If he typed
+  another message in between, his numbers may answer something that was asked later without
+  numbers, and nothing is recorded.
+- A question he gave no part to stays open. A closed ask is not answered again.
+- A reply that keeps the order without digits ("yes, yes, no, the second") is read as one message
+  and stays refused.
+
+For a chat that asks several questions at once this means: put them in one numbered list, alone in
+its message, and name one ask in each question by its link or short number.
+
+Stored for such a reply: `response.inChat.part` holds the part's number, its words and the chat's
+question, and `response.inChat.message` holds the whole reply. For an ask without options the
+stored answer is the part.
+
 Accepted: the answer is stored as `operator` with `answeredVia: "chat"`, and `response.inChat`
 holds the chat, the time, his message, who recorded it and the ask as it stood. A message longer
 than 2,000 characters is kept around the quoted words and marked `messageCut`. The answer opens
 what any answer of his opens, and he need not answer on the ask again. Refused: nothing is recorded
 under any name, the ask stays open, and the result carries `recorded: false`, the `refusal` and a
-`notice` with the reason. For the last five rows below the next step is to ask him once more, in
-one line.
+`notice` with the reason. For every row below from `ask-changed` on, the next step is to ask him
+once more, in one line.
 
 | Refused, with nothing recorded                               | `refusal`                   |
 | ------------------------------------------------------------ | --------------------------- |
@@ -155,6 +195,15 @@ one line.
 | An approval, and his message is no clear yes                 | `words-are-no-clear-yes`    |
 | His message names another option than the one given          | `words-name-another-option` |
 | His message does not name the option, or `option` is missing | `words-pick-no-option`      |
+| His numbered reply can be split in more than one way         | `reply-split-unclear`       |
+| Words before the first number, or after the last answer      | `words-around-the-parts`    |
+| No numbered questions were shown to him before the reply     | `no-numbered-questions`     |
+| Two numbered lists are in question                           | `two-numbered-lists`        |
+| No numbered question names this ask                          | `ask-not-named`             |
+| The question names two asks, or two questions name this ask  | `question-names-more-asks`  |
+| His reply has no part with the number of the question        | `no-part-for-the-question`  |
+| He typed another message between the questions and the reply | `he-wrote-in-between`       |
+| His reply has more parts than there are questions            | `more-parts-than-questions` |
 
 `option` without `chat` and `quote`, or only one of those two, is an error and nothing is recorded.
 

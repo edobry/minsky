@@ -14,8 +14,11 @@ export {
   type ChatFileIo,
 } from "./chat-file";
 export {
+  NUMBERED_KEPT,
+  NUMBERED_LINE,
   REPLIES_KEPT,
   findTypedWords,
+  holdsANumberedLine,
   normalizeWords,
   readTypedMessages,
   type TypedMessage,
