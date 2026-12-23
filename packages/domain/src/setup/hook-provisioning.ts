@@ -42,6 +42,8 @@ import { resolveNativeAssetDir } from "@minsky/shared/native-distribution";
 import { fileURLToPath } from "url";
 import type { FsLike } from "../interfaces/fs-like";
 import { createRealFs } from "../interfaces/real-fs";
+import { parseJsonText } from "../configuration/parse-config-text";
+import { getLoggableErrorSummary } from "../errors/index";
 import { OBSERVED_HOOK_EVENTS } from "../conversation-run-state/event-mapping";
 
 // ---------------------------------------------------------------------------
@@ -354,17 +356,23 @@ export async function provisionObservabilityHooks(
   let current: Record<string, unknown> = {};
   if (await fileSystem.exists(settingsPath)) {
     const raw = await fileSystem.readFile(settingsPath, "utf-8");
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        current = parsed as Record<string, unknown>;
+    // An empty file has nothing to lose. Anything else that is no settings
+    // object would be replaced by the hook entries alone, permissions and all,
+    // so it is left as it is; `init` reports the refusal and goes on (mt#6005).
+    if (raw.trim() !== "") {
+      let parsed: unknown;
+      let problem = "it does not hold a JSON object";
+      try {
+        parsed = parseJsonText(raw);
+      } catch (error) {
+        problem = getLoggableErrorSummary(error);
       }
-      // A non-object JSON body (array, string, number) is not a settings file;
-      // fall through with `current = {}` and let the merge write a valid one.
-    } catch {
-      // Unparseable existing file: treat as empty rather than throwing, so a
-      // corrupt settings file cannot fail the whole init. The merge below
-      // writes a well-formed file.
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new Error(
+          `${settingsPath} was not changed: ${problem}. Fix the file and run 'minsky init' again.`
+        );
+      }
+      current = parsed as Record<string, unknown>;
     }
   }
 

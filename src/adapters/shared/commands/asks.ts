@@ -2152,6 +2152,7 @@ export function registerAsksCommands(
       name: "respond",
       description:
         "Respond to any suspended Ask (mt#1458, ADR-008). " +
+        "An answer closes the Ask, so nobody can answer it again. " +
         "v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. " +
         "Pre-suspended (detected/classified/routed) and terminal " +
         "(closed/cancelled/expired) states are rejected with a clear error. " +

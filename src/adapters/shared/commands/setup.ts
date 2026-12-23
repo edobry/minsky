@@ -110,6 +110,11 @@ async function checkGitHubAppCoverageMessage(repoPath: string): Promise<string |
   }
 }
 
+/** What `setup` says when it left an agent's settings file as it was. */
+function agentSettingsRefusal(result: { settingsPath: string; problem?: string }): string {
+  return `Agent settings NOT applied: ${result.settingsPath} was not changed (${result.problem}).`;
+}
+
 /**
  * The operator-facing lines for one coverage pass.
  *
@@ -377,6 +382,8 @@ export function registerSetupCommands(deps: SetupCommandDeps = {}) {
                     agentSettingsMessages.push(
                       `Agent settings applied for ${r.harness} (${r.settingsPath})`
                     );
+                  } else if (r.status === "unreadable") {
+                    agentSettingsMessages.push(agentSettingsRefusal(r));
                   }
                 }
               } else {
@@ -387,6 +394,8 @@ export function registerSetupCommands(deps: SetupCommandDeps = {}) {
               for (const r of preview) {
                 if (r.status === "already-configured") {
                   agentSettingsMessages.push(`Agent settings already configured for ${r.harness}.`);
+                } else if (r.status === "unreadable") {
+                  agentSettingsMessages.push(agentSettingsRefusal(r));
                 } else if (r.status === "not-detected") {
                   // Silently skip undetected harnesses
                 }

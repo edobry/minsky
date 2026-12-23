@@ -14,7 +14,7 @@ app-server with a fresh CODEX_HOME and no environments.toml.
 """
 from __future__ import annotations
 from pathlib import Path
-import json, os, queue, signal, subprocess, sys, tempfile, threading, time
+import json, os, queue, select, signal, subprocess, sys, tempfile, threading, time
 from feasibility import host_exec as hx
 from .broker import LeaseBroker
 from .route_hook import decide
@@ -150,8 +150,22 @@ class Rpc:
         self.p = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, text=True, start_new_session=True)
         self.q: queue.Queue = queue.Queue()
-        threading.Thread(target=lambda: [self.q.put(l) for l in self.p.stdout], daemon=True).start()
+        self.wake_r, self.wake_w = os.pipe()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
         self.n = 0
+
+    def _read(self):
+        """Queue the child's output by line until EOF or close(). It waits in select, not in a blocking read, so
+        close() can stop it even while a process the child left behind still holds the pipe open."""
+        fd, buf = self.p.stdout.fileno(), b''
+        while self.wake_r not in select.select([fd, self.wake_r], [], [])[0]:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                if buf:self.q.put(buf)
+                return
+            *lines, buf = (buf + chunk).split(b'\n')
+            for line in lines:self.q.put(line)
 
     def send(self, msg):
         self.p.stdin.write(json.dumps(msg) + '\n')
@@ -171,15 +185,29 @@ class Rpc:
                 return msg
         return {'error': {'message': 'timeout'}, '_s': round(time.monotonic() - t, 3)}
 
-    def close(self):
-        self.p.stdin.close()
+    def close(self, grace_s: float = 10):
         try:
-            self.p.wait(10)
+            self.p.stdin.close()
+        except OSError:
+            pass  # intentional-swallow: the child is gone with input unsent; the pipe is closed all the same
+        try:
+            self.p.wait(grace_s)
             return True
         except subprocess.TimeoutExpired:
             os.killpg(self.p.pid, signal.SIGKILL)
             self.p.wait()
             return False
+        finally:
+            self._release_stdout()
+
+    def _release_stdout(self):
+        """Stop the reader, then close its pipe: in that order, so the thread never reads a closed descriptor."""
+        if self.p.stdout.closed:return
+        os.write(self.wake_w, b'.')
+        self.reader.join()
+        self.p.stdout.close()
+        os.close(self.wake_r)
+        os.close(self.wake_w)
 
 
 def outcome(msg) -> str:
