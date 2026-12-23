@@ -890,6 +890,7 @@ describe("writes only what differs from the stored rows (mt#5941)", () => {
     const result = await new ToolCallProjectionPipeline(asDb(db)).runForSession(SESSION_A);
 
     expect(result).toMatchObject({ turnsErrored: 2, toolCallsProjected: 0, rowsWritten: 0 });
+    expect(result.firstError).toEqual(new Error("simulated stored-rows read failure"));
     expect(log).not.toContain("delete");
     expect(inserts(log)).toEqual([]);
   });

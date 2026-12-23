@@ -304,6 +304,15 @@ export async function resolveIngestProjectId(
  */
 const UNFINISHED = "the turns of this chat are not written yet";
 
+/**
+ * The divergence last warned about, by chat: once per change in a process, not per ingest.
+ * By database handle, which the Cockpit keeps across the service it builds for every ingest.
+ */
+const warnedDivergence = new WeakMap<PostgresJsDatabase, Map<string, string>>();
+
+/** How many of the divergent line ids the warning names. */
+const DIVERGENCE_SAMPLE_SIZE = 3;
+
 /** The stored transcript with those inserted lines whose `uuid` it does not hold yet. */
 const appendNewByUuid = sql`COALESCE(${agentTranscriptsTable.transcript}, '[]'::jsonb) || (
   SELECT COALESCE(jsonb_agg(new_elem ORDER BY ord), '[]'::jsonb)
@@ -407,12 +416,17 @@ export class AgentTranscriptIngestService {
     let capturedOrdinalHighWater: number;
     // The lines are stored, but their turns may not be. See `UNFINISHED`.
     let isUnfinished = false;
+    // An error stands on the row, and so does the number of attempts that failed in a row.
+    // After INGEST_QUARANTINE_THRESHOLD of them the turns are not redone without new lines.
+    let hasError = false;
+    let priorFailures = 0;
     try {
       const rows = await this.db
         .select({
           lastIngestedJsonlTimestamp: agentTranscriptsTable.lastIngestedJsonlTimestamp,
           ingestQuarantinedAt: agentTranscriptsTable.ingestQuarantinedAt,
           ingestLastError: agentTranscriptsTable.ingestLastError,
+          ingestFailureCount: agentTranscriptsTable.ingestFailureCount,
         })
         .from(agentTranscriptsTable)
         .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId))
@@ -435,7 +449,9 @@ export class AgentTranscriptIngestService {
       }
 
       highWaterMark = rows[0]?.lastIngestedJsonlTimestamp ?? null;
-      isUnfinished = typeof rows[0]?.ingestLastError === "string";
+      hasError = typeof rows[0]?.ingestLastError === "string";
+      priorFailures = rows[0]?.ingestFailureCount ?? 0;
+      isUnfinished = hasError && priorFailures < INGEST_QUARANTINE_THRESHOLD;
       capturedOrdinalHighWater = await readCapturedOrdinalHighWater(this.db, agentSessionId);
     } catch (err) {
       const hwmReadError = err instanceof Error ? err : new Error(String(err));
@@ -476,7 +492,7 @@ export class AgentTranscriptIngestService {
     // the raw pass below, so a two-writer fork is detected where the raw bytes
     // are read — the only place the signal exists.
     const kept = this.tails?.take(agentSessionId, capturedOrdinalHighWater) ?? null;
-    if (opts?.onlyNewLines && (!kept || isUnfinished)) return NEEDS_WHOLE_CHAT;
+    if (opts?.onlyNewLines && (!kept || hasError)) return NEEDS_WHOLE_CHAT;
     const reading = kept?.reading;
     const divergenceScanner = reading ? reading.scanner : new WriterDivergenceScanner();
     const newAttachmentRows: AttachmentRow[] = [];
@@ -673,10 +689,15 @@ export class AgentTranscriptIngestService {
     // silently orphaned — the failure mode has no other error surface anywhere
     // in the system, which is the whole reason this exists.
     const divergenceVerdict = divergenceScanner.verdict();
-    if (divergenceVerdict.divergentTips.length > 0) {
+    const { divergentTips } = divergenceVerdict;
+    const verdictKey = [...divergentTips].sort().join();
+    const warned = warnedDivergence.get(this.db) ?? new Map<string, string>();
+    warnedDivergence.set(this.db, warned);
+    if (divergentTips.length > 0 && warned.get(agentSessionId) !== verdictKey) {
+      warned.set(agentSessionId, verdictKey);
       this.logWarn(
-        `[transcripts] Writer divergence in session ${agentSessionId}: ${divergenceVerdict.divergentTips.length} last-prompt records name leaves on different branches — two writers each held the tip`,
-        { agentSessionId, divergentTips: divergenceVerdict.divergentTips }
+        `[transcripts] Writer divergence in session ${agentSessionId}: ${divergentTips.length} last-prompt records name leaves on different branches — two writers each held the tip`,
+        { agentSessionId, sampleTips: divergentTips.slice(0, DIVERGENCE_SAMPLE_SIZE) }
       );
     }
     if (divergenceVerdict.unresolvedLeaves.length > 0) {
@@ -858,10 +879,16 @@ export class AgentTranscriptIngestService {
       // scanning for recent failures, which is exactly the misleading
       // signal this task exists to remove. The failure history lives in
       // the logs; these columns describe CURRENT state (PR #2373 R1).
-      ingestFailureCount: sql`0`,
-      ingestLastError: sql`NULL`,
-      ingestLastFailedAt: sql`NULL`,
-      ingestQuarantinedAt: sql`NULL`,
+      // With an error on the row the count stays until the turns are written too
+      // (`setUnfinished`), or a chat whose turns always fail would never reach the threshold.
+      ...(hasError
+        ? {}
+        : {
+            ingestFailureCount: sql`0`,
+            ingestLastError: sql`NULL`,
+            ingestLastFailedAt: sql`NULL`,
+            ingestQuarantinedAt: sql`NULL`,
+          }),
     };
 
     // ── 4a. Store the new lines, all or nothing (mt#5974) ────────────────────
@@ -877,7 +904,7 @@ export class AgentTranscriptIngestService {
       latest: latestTs,
       reading: nextReading,
     };
-    const tail = fileWasCut || isUnfinished ? null : kept;
+    const tail = fileWasCut || hasError ? null : kept;
     let changedFromTurn: number | null = null;
     // Whether the row says `UNFINISHED` now, so that it has to be taken back at the end.
     let hasNote = true;
@@ -1057,7 +1084,8 @@ export class AgentTranscriptIngestService {
 
     if (unfinished) this.tails?.forget(agentSessionId);
     let noteError: Error | undefined;
-    if (unfinished || hasNote) noteError = await this.setUnfinished(agentSessionId, unfinished);
+    if (unfinished || hasNote)
+      noteError = await this.setUnfinished(agentSessionId, priorFailures, unfinished);
 
     log.debug(
       `Ingested ${newLines.length} turn lines + ${newAttachmentRows.length} attachment rows for session ${agentSessionId}`,
@@ -1184,18 +1212,47 @@ export class AgentTranscriptIngestService {
   /**
    * Notes what an ingest could not write besides the lines, or that nothing is missing.
    * Returns the error when the database does not take the note.
+   *
+   * Counts the failures in a row, so that a chat that can never be written is left alone.
+   * Not through quarantine: that would stop storing its new lines too. A failure of the
+   * database says nothing about the chat and is not counted.
    */
   private async setUnfinished(
     agentSessionId: ConversationId,
+    priorFailures: number,
     reason?: Error
   ): Promise<Error | undefined> {
     const summary = reason && getLoggableErrorSummary(reason);
     const text = safeTruncate(sanitizeForPostgres(String(summary ?? "")), INGEST_ERROR_TEXT_LIMIT);
     const note = reason ? text || UNFINISHED : null;
+    const counts =
+      reason !== undefined &&
+      isInfrastructureFailure(reason) === null &&
+      databaseConditionSqlStateClass(reason) === null;
+    if (counts && priorFailures + 1 === INGEST_QUARANTINE_THRESHOLD) {
+      log.error(
+        `Giving up on the turns, spawns and tool calls of session ${agentSessionId} until it has new lines`,
+        { error: summary }
+      );
+    }
     try {
       await this.db
         .update(agentTranscriptsTable)
-        .set({ ingestLastError: note })
+        .set(
+          reason === undefined
+            ? {
+                ingestLastError: null,
+                ingestFailureCount: 0,
+                ingestLastFailedAt: null,
+                ingestQuarantinedAt: null,
+              }
+            : {
+                ingestLastError: note,
+                ...(counts
+                  ? { ingestFailureCount: priorFailures + 1, ingestLastFailedAt: new Date() }
+                  : {}),
+              }
+        )
         .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId));
       return undefined;
     } catch (err) {

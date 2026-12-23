@@ -398,10 +398,11 @@ export function makeDb(
                 // value.
                 model: existing.model ?? values.model ?? null,
                 // mt#3278: a successful upsert clears the failure record, which
-                // is what makes quarantine self-healing.
-                ingestFailureCount: 0,
-                ingestLastError: null,
-                ingestQuarantinedAt: null,
+                // is what makes quarantine self-healing. The service leaves those
+                // columns out while an error stands on the row (mt#6068).
+                ...("ingestFailureCount" in (_opts as { set: object }).set
+                  ? { ingestFailureCount: 0, ingestLastError: null, ingestQuarantinedAt: null }
+                  : {}),
               });
               return Promise.resolve();
             },

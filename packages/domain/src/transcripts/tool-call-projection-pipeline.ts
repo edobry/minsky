@@ -211,7 +211,7 @@ export class ToolCallProjectionPipeline {
     result.turnsScanned = rows.length;
     result.skippedNonArray = await this.countSkippedNonArray(agentSessionId, fromTurn);
 
-    const stored = await this.loadStoredRows(agentSessionId, fromTurn);
+    const stored = await this.loadStoredRows(agentSessionId, fromTurn, result);
     if (stored === null) {
       result.turnsErrored = rows.length;
       return result;
@@ -432,7 +432,8 @@ export class ToolCallProjectionPipeline {
   /** The session's rows as stored now, or `null` when they could not be read. */
   private async loadStoredRows(
     agentSessionId: string,
-    fromTurn: number
+    fromTurn: number,
+    result: ToolCallProjectionRunResult
   ): Promise<ProjectionRow[] | null> {
     try {
       return await this.db
@@ -456,6 +457,8 @@ export class ToolCallProjectionPipeline {
         `ToolCallProjectionPipeline: failed to load stored rows for session ${agentSessionId}`,
         { error: getLoggableErrorSummary(err) }
       );
+      // The cause tells the watcher whether trying again soon can help.
+      result.firstError ??= err;
       return null;
     }
   }

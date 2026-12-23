@@ -89,11 +89,6 @@ const MAX_CONCURRENT_SHORT_INGESTS = 4;
  */
 const RETRY_DELAY_MS = 60_000;
 
-/**
- * An ingest that will work later: the database failed, or the file was replaced during the
- * read. Already counted and logged where it happened. It carries nothing of the chat, so
- * waiting for the next attempt costs a path and no text.
- */
 /** Thrown by `ingestFile` when new lines alone are not enough. The whole chat is next then. */
 export class NeedsWholeChatError extends Error {
   constructor() {
@@ -102,6 +97,11 @@ export class NeedsWholeChatError extends Error {
   }
 }
 
+/**
+ * An ingest that will work later: the database failed, or the file was replaced during the
+ * read. Already counted and logged where it happened. It carries nothing of the chat, so
+ * waiting for the next attempt costs a path and no text.
+ */
 export class RetryIngestLaterError extends Error {
   constructor() {
     super("the ingest is to be tried again later");
