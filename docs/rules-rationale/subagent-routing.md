@@ -125,3 +125,7 @@ read is named as unread. Rule text is never copied into the prompt.
 
 **What the worker does.** Reads the listed files from its workspace before working on the files
 in scope. For any other file, it checks `.claude/rules/` itself.
+
+**The tools' answers carry rules too.** The workspace file tools add the matching rules to their
+answers, for every client: `docs/architecture/scoped-rules-in-file-tool-answers.md`. Rules above
+its size limit and nested `CLAUDE.md` files still reach a worker only through this section.
