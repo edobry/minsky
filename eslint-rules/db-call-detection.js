@@ -21,8 +21,26 @@ const DB_METHODS = new Set([
 /** postgres.js: an awaited `sql` template, and `sql.unsafe(...)`. */
 const SQL_CLIENT = /^(?:sql|pg|\w*Sql)$/;
 
-/** One loop round handles many items, which is what the rules ask for. */
-const CHUNK_NAME = /chunk|batch|page|slice/i;
+/**
+ * One loop round handles many items, which is what the rules ask for. Two different
+ * questions: an ITEM called `chunk` is many rows, and a COLLECTION holds many rows per
+ * item only when it is a collection OF chunks. `for (const row of chunk)` is one row per
+ * round (mt#6068).
+ */
+const CHUNK_ITEM_NAME = /chunk|batch|page|slice/i;
+const CHUNKS_NAME = /chunks|batches|pages|slices/i;
+/** `chunk(rows, 500)`, `chunkArray(...)`, `batched(...)`. Not `rows.slice(...)`. */
+const CHUNKER_NAME = /^(?:chunk|batch)/i;
+/** Methods whose result holds the items of the list they are called on. */
+const SAME_ITEMS_METHODS = new Set([
+  "entries",
+  "values",
+  "from",
+  "filter",
+  "map",
+  "slice",
+  "concat",
+]);
 const CONSTANT_NAME = /^[A-Z][A-Z0-9_]*$/;
 const PER_ITEM_METHODS = new Set(["map", "forEach", "flatMap"]);
 const FUNCTION_TYPES = new Set([
@@ -123,12 +141,26 @@ function isFixedList(sourceCode, node, depth = 0) {
   return init ? isFixedList(sourceCode, init, depth + 1) : false;
 }
 
-const namesChunk = (node) => CHUNK_NAME.test(receiverName(node) ?? "");
+const namesChunk = (node) => CHUNK_ITEM_NAME.test(receiverName(node) ?? "");
+
+/** Whether each item of this list is itself many rows. */
+function holdsChunks(node) {
+  let source = unwrap(node);
+  if (source?.type === "AwaitExpression") source = unwrap(source.argument);
+  if (source?.type !== "CallExpression") return CHUNKS_NAME.test(receiverName(source) ?? "");
+  if (SAME_ITEMS_METHODS.has(methodName(source))) {
+    const { object } = source.callee;
+    // `Object.values(x)` and `Array.from(x)` take the list as an argument.
+    const takesList = object.name === "Object" || object.name === "Array";
+    return holdsChunks(takesList ? source.arguments[0] : object);
+  }
+  const name = receiverName(source.callee) ?? "";
+  return CHUNKER_NAME.test(name) || CHUNKS_NAME.test(name);
+}
 
 function isPerItemCollection(sourceCode, item, collection) {
   const source = unwrap(collection);
-  const from = source?.type === "CallExpression" ? source.callee : source;
-  return !namesChunk(item) && !namesChunk(from) && !isFixedList(sourceCode, source);
+  return !namesChunk(item) && !holdsChunks(source) && !isFixedList(sourceCode, source);
 }
 
 /** `for (let i = 0; i < items.length; i++)`. A larger step means chunks. */
@@ -146,6 +178,9 @@ function indexedCollection(loop) {
  * The closest loop that runs `node` once per item of a collection, or null.
  *
  * `while` and `for (;;)` are not counted: here they page through data, poll or retry.
+ * A callback written inside a call counts as part of the code around it, as in
+ * `runningFunctions`: `withPgPoolRetry(() => ...)`, `db.transaction(async (tx) => ...)`,
+ * `limit(() => ...)` (mt#6068).
  */
 export function perItemLoop(sourceCode, node) {
   let child = node;
@@ -159,9 +194,11 @@ export function perItemLoop(sourceCode, node) {
       if (collection && isPerItemCollection(sourceCode, null, collection)) return parent;
     } else if (isFunction(parent)) {
       const call = parent.parent;
-      const isCallback = call?.type === "CallExpression" && call.arguments[0] === parent;
-      if (!isCallback || !PER_ITEM_METHODS.has(methodName(call))) return null;
-      if (isPerItemCollection(sourceCode, parent.params[0], call.callee.object)) return call;
+      if (call?.type !== "CallExpression" || !call.arguments.includes(parent)) return null;
+      const perItem = call.arguments[0] === parent && PER_ITEM_METHODS.has(methodName(call));
+      if (perItem && isPerItemCollection(sourceCode, parent.params[0], call.callee.object)) {
+        return call;
+      }
     }
   }
   return null;

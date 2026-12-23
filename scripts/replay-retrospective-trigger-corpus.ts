@@ -759,8 +759,11 @@ async function runUserPromptDelta(
   }
 
   const { detectUserCorrection } = await import("../.minsky/hooks/retrospective-trigger-scanner");
-  const { detectUserCorrectionByMeaning, principalAuthoredText } = await import(
+  const { detectUserCorrectionByMeaning } = await import(
     "../.minsky/hooks/retrospective-user-correction"
+  );
+  const { principalAuthoredText } = await import(
+    "../packages/domain/src/transcripts/principal-authored-text"
   );
 
   const allPrompts = await readUserPrompts(corpusDir, files);

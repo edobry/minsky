@@ -155,8 +155,13 @@ export async function writeSpawnLinks(
   spawns: Array<{ childAgentSessionId: string | null; prompt: unknown }>,
   isLinked: (childAgentSessionId: string, minskySessionId: string) => boolean,
   sessionsDir: string = getSessionsDir()
-): Promise<Record<WriteSpawnLinkOutcome, number>> {
-  const counts = { written: 0, "no-child": 0, "no-prompt-match": 0, error: 0 };
+): Promise<Record<WriteSpawnLinkOutcome, number> & { firstError?: unknown }> {
+  const counts: Record<WriteSpawnLinkOutcome, number> & { firstError?: unknown } = {
+    written: 0,
+    "no-child": 0,
+    "no-prompt-match": 0,
+    error: 0,
+  };
   const missing: Array<typeof minskySessionLinksTable.$inferInsert> = [];
   for (const { childAgentSessionId, prompt } of spawns) {
     const minskySessionId = extractMinskySessionIdFromPrompt(
@@ -189,6 +194,7 @@ export async function writeSpawnLinks(
     counts["written"] += links.length;
   } catch (err) {
     counts["error"] += missing.length;
+    counts.firstError = err;
     log.warn("writeSpawnLinks: failed to insert links", {
       error: getLoggableErrorSummary(err),
       links: missing.map((link) => [link.agentSessionId, link.minskySessionId]),

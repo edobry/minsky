@@ -111,6 +111,12 @@ export interface TaskServiceInterface {
   getBackendForTask?(taskId: string): Promise<string>;
   listBackends?(): Pick<TaskBackendInterface, "name" | "prefix">[];
   updateTask?(taskId: string, updates: Partial<Task>): Promise<Task>;
+  /**
+   * Replace a task's text only if it still is `expected`. `replaced: false`
+   * means somebody else changed it in between and nothing was written. Used by
+   * `spec-write-gate.ts`, so that the text it compared is the text it replaces.
+   */
+  replaceTaskSpec?(taskId: string, expected: string, next: string): Promise<{ replaced: boolean }>;
   setDefaultBackend?(backendName: string): void;
 }
 

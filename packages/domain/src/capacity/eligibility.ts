@@ -126,6 +126,11 @@ export interface EligibilityRequest {
   readonly pin?: { readonly account: string; readonly model: string };
   /** Default false. */
   readonly allowPaidFallback?: boolean;
+  /**
+   * Default false. True keeps an assignment whose fresh reading says an allowance is used up, so
+   * a ranker can answer "wait until it renews" instead of dropping it with no renewal time.
+   */
+  readonly keepExhausted?: boolean;
 }
 
 export interface EligibleWindow {
@@ -227,6 +232,7 @@ const REQUEST_KEYS = new Set([
   "preferences",
   "pin",
   "allowPaidFallback",
+  "keepExhausted",
 ]);
 const WORKLOAD_KEYS = new Set(["priority", "minCapabilityTier"]);
 const SELECTOR_KEYS = new Set(["account", "provider", "model"]);
@@ -316,8 +322,11 @@ function validRequest(request: EligibilityRequest): boolean {
   if (pin !== undefined) {
     if (!hasOnly(pin, PIN_KEYS) || !isHandle(pin.account) || !isModel(pin.model)) return false;
   }
-  const paid = raw.allowPaidFallback;
-  return paid === undefined || typeof paid === "boolean";
+  const { allowPaidFallback: paid, keepExhausted: keep } = raw;
+  return (
+    (paid === undefined || typeof paid === "boolean") &&
+    (keep === undefined || typeof keep === "boolean")
+  );
 }
 
 /** Only an exact scoped model name has a known scope; any other name leaves scopes uncertain. */
@@ -435,7 +444,9 @@ function judge(
       w.exhaustion === "exhausted" &&
       available(w)
   );
-  return exhausted ? out("exhausted") : { kind: "eligible", windows };
+  return exhausted && request.keepExhausted !== true
+    ? out("exhausted")
+    : { kind: "eligible", windows };
 }
 
 function gapsOf(billing: Billing, windows: readonly EligibleWindow[]): EligibilityGap[] {

@@ -95,6 +95,8 @@ function mergeFixture(
     repo?: string;
     denyFirst?: boolean;
     unreadable?: boolean;
+    /** Login GitHub records in `merged_by` once the merge happened; null fails that read. */
+    mergedByLogin?: string | null;
     precondition?: MergePROptions["reviewPrecondition"];
   } = {}
 ) {
@@ -137,12 +139,19 @@ function mergeFixture(
             }
             return Response.json(MERGE_SUCCESS);
           }
+          const merged = attempts.length > 0;
+          if (merged && options.mergedByLogin === null) {
+            return Response.json({ message: "Forbidden" }, { status: 403 });
+          }
           const current = options.subsequentReads?.[reads - 1];
           reviews = current?.reviews ?? reviews;
           const computing = !reads ? options.poll : current?.computing;
           reads++;
           return Response.json({
             ...OPEN_MERGEABLE_PR,
+            ...(merged && options.mergedByLogin
+              ? { merged_by: { login: options.mergedByLogin } }
+              : {}),
             mergeable: computing ? null : true,
             head: { ref: "feature", sha: current?.head ?? options.head ?? HEAD },
             base: {
@@ -660,5 +669,25 @@ describe("GitHubContext — getUserToken optional field", () => {
       getUserToken: async () => "user-token",
     };
     expect(typeof gh.getUserToken).toBe("function");
+  });
+});
+
+describe("mergePullRequest mergedBy", () => {
+  test("names the account GitHub records as the merger, not the PR author", async () => {
+    const fixture = mergeFixture({ reviews: [APPROVAL], mergedByLogin: "merger-account" });
+    const result = await fixture.merge();
+    expect(result.mergedBy).toBe("merger-account");
+  });
+
+  test("a read that carries no merged_by reports unknown", async () => {
+    const result = await mergeFixture({ reviews: [APPROVAL] }).merge();
+    expect(result.mergedBy).toBe("unknown");
+  });
+
+  test("a failed read after the merge reports unknown and keeps the merge result", async () => {
+    const fixture = mergeFixture({ reviews: [APPROVAL], mergedByLogin: null });
+    const result = await fixture.merge();
+    expect(result.commitHash).toBe(MERGE_SUCCESS.sha);
+    expect(result.mergedBy).toBe("unknown");
   });
 });

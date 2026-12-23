@@ -57,7 +57,14 @@ export const PILOTS = [
       ".claude/settings.json",
     ],
   },
-  { id: BATCH.id, version: VERSION, rules: BATCH.rules, mechanisms: checkFiles(BATCH) },
+  {
+    id: BATCH.id,
+    version: VERSION,
+    rules: BATCH.rules,
+    effective: "effective:eslint",
+    // Both rules import their detection from db-call-detection.js.
+    mechanisms: [...checkFiles(BATCH), "eslint-rules/db-call-detection.js", "eslint.config.js"],
+  },
 ] as const satisfies readonly Sidecar[];
 
 const rulePath = (id: string) => `.minsky/rules/${id}.mdc`;

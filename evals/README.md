@@ -134,7 +134,9 @@ instructions.test_larger instructions.test_score_general instructions.test_gener
 [The results](instructions/rule-text-comparison.md) are written up, including two additions with
 their own plans: a request (`python3 -m instructions.removal preserve-active-tests`) and the runs on
 Sonnet and Opus (`python3 -m instructions.larger --stage 1`, then `--stage 2`; 36 runs and up to 36
-more; a run that was already started is not repeated).
+more). Such a command starts no new run after about five minutes: repeat it until it says
+`stage 1 complete` before starting stage 2. A run that was already started is not repeated, and
+`--report` prints the counts.
 
 Four rules that mostly state general knowledge have [a plan](instructions/general/plan.json) and
 [a scorer](instructions/score_general.py) of their own. Stage A runs without any rule text, 48 runs.
