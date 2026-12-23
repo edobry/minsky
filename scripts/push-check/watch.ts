@@ -176,6 +176,17 @@ export interface CheckRecord {
    */
   verdict: CommitCheck["verdict"] | "not-run" | "replaced";
   problem?: string;
+  /**
+   * The first verdict: from the tests that load a changed file, the type checks, lint and format
+   * alone, with the milliseconds from the start of the check to it. `verdict` above is the final
+   * one. None in a record from before the check had two steps, and none for a check that had no
+   * result before step 1 was done.
+   */
+  first?: CommitCheck["first"];
+  /**
+   * A failing test has its `step`, 2 when the first verdict did not have it, and then why: its
+   * `edge` to the change and its distance `steps`. See `PushCheckResult.failures`.
+   */
   failures: CommitCheck["failures"];
   notes: string[];
   parts: PartTime[];
@@ -366,7 +377,9 @@ export async function watch(deps: WatchDeps, settings: WatchSettings): Promise<v
       await deps.sleep(pollMs);
       continue;
     }
-    const { head: _head, base: _base, mergeBase: _mergeBase, selection, ...rest } = result;
+    // The watcher never asks for the first verdict alone.
+    const { head: _head, base: _base, mergeBase: _mergeBase, firstOnly: _only, ...all } = result;
+    const { selection, ...rest } = all;
     const everything = selection.everything.length > 0;
     done({
       ...common,

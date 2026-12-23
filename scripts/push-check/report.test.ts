@@ -190,6 +190,108 @@ describe("the report", () => {
   });
 });
 
+describe("the time of each part", () => {
+  const part = (name: string, seconds: number) => ({
+    ...{ part: name, ms: seconds * 1000, busyMs: seconds * 1000, programs: 3 },
+  });
+
+  test("the tests of a check with one step and of one with two are not put in one row", () => {
+    const records = [
+      // Before the check had two steps: every test of the zone under one name.
+      record("old", 100, { parts: [part("tests UTC", 60)] }),
+      record("new", 108, {
+        first: { verdict: "pass", ms: 12_000, testFiles: 36, failed: [] },
+        parts: [part("first tests UTC", 10), part("other tests UTC", 40)],
+      }),
+    ];
+    const text = render(compare(records, []), 16);
+    expect(text).toContain("| tests UTC | 60.0 s | 60.0 s |");
+    expect(text).toContain("| first tests UTC | 10.0 s | 10.0 s |");
+    // Not a middle case of 50 seconds from two things under one name.
+    expect(text).toContain("| other tests UTC | 40.0 s | 40.0 s |");
+  });
+});
+
+describe("the first verdict", () => {
+  type First = NonNullable<CheckRecord["first"]>;
+  const first = (
+    verdict: First["verdict"],
+    seconds: number,
+    failed: First["failed"] = []
+  ): First => ({ verdict, ms: seconds * 1000, testFiles: 36, failed });
+  const flaky = [{ check: "tests", file: "flaky.test.ts", details: ["z"] }];
+  // Every check started at second 8, so one that ended at 108 took 100 seconds.
+  const records = [
+    // As the watcher wrote them before the check had two steps.
+    record("old", 100),
+    record("aaa", 108, { first: first("pass", 12) }),
+    record("bbb", 208, { first: first("pass", 20) }),
+    record("ccc", 308, {
+      verdict: "fail",
+      first: first("pass", 30),
+      failures: [
+        {
+          ...{ check: "tests", file: "lazy.test.ts", details: ["x"], steps: 4, atLoad: false },
+          ...{ step: 2, edge: "lazy" },
+        },
+        {
+          ...{ check: "tests", file: "zone.test.ts", details: ["y"], steps: 1, atLoad: true },
+          ...{ step: 2, edge: "load" },
+        },
+      ],
+    }),
+    record("ddd", 58, { first: first("fail", 9, flaky) }),
+    record("eee", 408, {
+      verdict: "fail",
+      first: first("fail", 15, [{ check: "tests", file: "near.test.ts", details: ["v"] }]),
+      failures: [
+        {
+          ...{ check: "tests", file: "near.test.ts", details: ["v"], steps: 1, atLoad: true },
+          ...{ step: 1, edge: "load" },
+        },
+        { check: "tests", file: "folders.test.ts", details: ["w"], step: 2, edge: "none" },
+      ],
+    }),
+    record("fff", 9, { verdict: "replaced", startedAt: undefined, parts: [], testFiles: 0 }),
+  ];
+  const text = render(compare(records, []), 16);
+
+  test("says how often it was the final one, and leaves the records from before out", () => {
+    expect(text).toContain("Of the 6 commits with a verdict, 5 have a first verdict");
+    expect(text).toContain("The first verdict was the final one for 3 of 5 (60 %).");
+  });
+
+  test("gives the time of both, in the middle case and where the slowest tenth begins", () => {
+    expect(text).toContain("| first | 5 | 15.0 s | 30.0 s |");
+    expect(text).toContain("| final | 5 | 200.0 s | 400.0 s |");
+  });
+
+  test("names each test that only step 2 found, with its edge and its distance", () => {
+    expect(text).toContain("### The first verdict passed and the final one failed: 1");
+    expect(text).toContain(
+      "- ccc (task/ccc): tests lazy.test.ts (an `import()` or a `require()` on its way to the " +
+        "change, 4 imports from the change); tests zone.test.ts (it loads a changed file, and " +
+        "failed in a zone that step 1 does not run it in, 1 imports from the change)"
+    );
+    expect(text).toContain(
+      "Failing tests that the first verdict did not have, by their edge to the change: " +
+        "load: 1, lazy: 1, none: 1."
+    );
+  });
+
+  test("names what a failing first verdict had when the final one passed", () => {
+    expect(text).toContain("### The first verdict failed and the final one passed: 1");
+    expect(text).toContain("- ddd (task/ddd): tests flaky.test.ts");
+  });
+
+  test("records from before the check had two steps alone: a report without numbers, no error", () => {
+    const before = render(compare([record("old", 100), record("older", 90)], []), 16);
+    expect(before).toContain("Of the 2 commits with a verdict, 0 have a first verdict");
+    expect(before).toContain("The first verdict was the final one for 0 of 0 (none).");
+    expect(before).toContain("| first | 0 | none | none |");
+  });
+});
+
 describe("the runs of ci.yml", () => {
   const page = (count: number) => ({
     ok: true,

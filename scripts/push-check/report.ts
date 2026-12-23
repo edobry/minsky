@@ -2,6 +2,7 @@
  * What the trial of the quick check found: how long a push waited for its verdict, and where the
  * quick check and `ci.yml` disagree about the same commit.
  */
+import type { Edge } from "./selection";
 import type { CheckRecord } from "./watch";
 
 /** One run of `ci.yml`, as GitHub lists it. */
@@ -166,6 +167,92 @@ function disagreement({ record, ci }: Compared): string {
   return `- ${record.head.slice(0, 9)} (${record.branch}): ${reason}. CI: ${ci?.html_url}`;
 }
 
+/** Why a failing test was not part of the first verdict, by its edge to the change. */
+export const WHY_LATE: Record<Edge, string> = {
+  load: "it loads a changed file, and failed in a zone that step 1 does not run it in",
+  lazy: "an `import()` or a `require()` on its way to the change",
+  name: "a file name in quotes on its way to the change",
+  computed: "a known computed import on its way to the change",
+  none: "it does not reach the change: it runs always, or every test ran",
+};
+
+type Failure = CheckRecord["failures"][number];
+
+const lateOnes = ({ failures }: CheckRecord): Failure[] =>
+  failures.filter(({ step }) => step === 2);
+
+function lateLine({ check, file, edge, steps }: Failure): string {
+  const distance = steps === undefined ? "" : `, ${steps} imports from the change`;
+  return `${check} ${file} (${edge === undefined ? "unknown" : WHY_LATE[edge]}${distance})`;
+}
+
+/**
+ * How often the first verdict was the final one, how long each took, and what the first one did
+ * not have. Records from before the check had two steps have no first verdict and are counted.
+ */
+export function firstVerdictSection(ran: readonly Compared[]): string[] {
+  const withFirst = ran.flatMap(({ record }) =>
+    record.first === undefined ? [] : [{ record, first: record.first }]
+  );
+  const same = withFirst.filter(({ record, first }) => first.verdict === record.verdict);
+  const missed = withFirst.filter(
+    ({ record, first }) => first.verdict === "pass" && record.verdict === "fail"
+  );
+  const early = withFirst.filter(
+    ({ record, first }) => first.verdict === "fail" && record.verdict === "pass"
+  );
+  const whole = withFirst.flatMap(({ record }) =>
+    record.startedAt === undefined ? [] : [ms(record.endedAt) - ms(record.startedAt)]
+  );
+  const firsts = withFirst.map(({ first }) => first.ms);
+  const late = withFirst.flatMap(({ record }) => lateOnes(record));
+  const byEdge = Object.keys(WHY_LATE).flatMap((edge) => {
+    const count = late.filter((failure) => failure.edge === edge).length;
+    return count > 0 ? [`${edge}: ${count}`] : [];
+  });
+  const name = ({ head, branch }: CheckRecord): string => `${head.slice(0, 9)} (${branch})`;
+  return [
+    "## The first verdict",
+    "",
+    `Of the ${ran.length} commits with a verdict, ${withFirst.length} have a first verdict: from ` +
+      "the tests that load a changed file, the type checks, lint and format alone. The others " +
+      "are from before the check had two steps.",
+    "",
+    `The first verdict was the final one for ${same.length} of ${withFirst.length} ` +
+      `(${percent(same.length, withFirst.length)}).`,
+    "",
+    "| Verdict | Number | Middle case | Slowest tenth from |",
+    "| --- | --- | --- | --- |",
+    `| first | ${firsts.length} | ${seconds(quantile(firsts, 0.5))} | ${seconds(quantile(firsts, 0.9))} |`,
+    `| final | ${whole.length} | ${seconds(quantile(whole, 0.5))} | ${seconds(quantile(whole, 0.9))} |`,
+    "",
+    "Both count from the start of the check, for the same commits.",
+    "",
+    `Failing tests that the first verdict did not have, by their edge to the change: ` +
+      `${byEdge.length > 0 ? byEdge.join(", ") : "none"}.`,
+    "",
+    `### The first verdict passed and the final one failed: ${missed.length}`,
+    "",
+    ...(missed.length > 0
+      ? missed.map(
+          ({ record }) => `- ${name(record)}: ${lateOnes(record).map(lateLine).join("; ")}`
+        )
+      : ["None."]),
+    "",
+    `### The first verdict failed and the final one passed: ${early.length}`,
+    "",
+    "A first verdict has not run a failing test again alone and has not looked at the base.",
+    "",
+    ...(early.length > 0
+      ? early.map(({ record, first }) => {
+          const had = first.failed.map(({ check, file }) => `${check} ${file}`).join(", ");
+          return `- ${name(record)}: ${had}`;
+        })
+      : ["None."]),
+    "",
+  ];
+}
+
 /** The report as Markdown. `cores` splits the commits by how busy the machine was. */
 export function render(
   compared: readonly Compared[],
@@ -286,6 +373,7 @@ export function render(
       `${failing.filter(({ atLoad }) => atLoad === true).length} were of that kind and ` +
       `${failing.filter(({ atLoad }) => atLoad === false).length} were not.`,
     "",
+    ...firstVerdictSection(ran),
     `## The quick check passed and \`ci.yml\` failed: ${missed.length} of ${judged.length}`,
     "",
     ...(missed.length > 0 ? missed.map(disagreement) : ["None."]),

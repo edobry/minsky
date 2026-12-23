@@ -210,7 +210,28 @@ export interface PushSelection {
   atLoad: number;
   /** For a test that reaches the change: whether it is one of those. */
   loads(test: string): boolean | undefined;
+  /**
+   * The tests that load a changed file whenever they run, the nearest to the change first. They
+   * give the first verdict, see `./steps`. The same when every test runs: the map still knows
+   * them, though it is then the map that is in doubt.
+   */
+  first: string[];
+  /** The tests that run whatever has changed, because they look at whole folders. */
+  folderTests: string[];
+  /** For a test of `tests`: how it comes to depend on the change. */
+  edgeTo(test: string): Edge | undefined;
 }
+
+/**
+ * How a selected test comes to depend on the change, by the weakest link on its way.
+ *
+ * - `load`: over `import ... from` alone, so it loads a changed file whenever it runs.
+ * - `lazy`: over imports, of which at least one is an `import()` or a `require()`.
+ * - `name`: it, or code on its way, names a file in quotes.
+ * - `computed`: through a computed import that {@link COMPUTED_IMPORTS} describes.
+ * - `none`: it does not depend on the change. It runs always, or because every test runs.
+ */
+export type Edge = "load" | "lazy" | "name" | "computed" | "none";
 
 /** From here on a test is far from the change. */
 export const FAR = 6;
@@ -237,15 +258,32 @@ export function selectForPush(
   // A test that is reached through a computed import alone has no number of steps: it is far.
   const stepsTo = (test: string): number => Math.min(FAR, steps.get(test) ?? FAR);
   for (const test of byChange) bySteps[stepsTo(test)] = (bySteps[stepsTo(test)] ?? 0) + 1;
-  const atLoad = dependencies.reachedAtLoad(seedsOf(change));
+  const seeds = seedsOf(change);
+  const atLoad = dependencies.reachedAtLoad(seeds);
+  const byImport = dependencies.reachedByImport(seeds);
+  const withoutLoaders = dependencies.reachedFrom(seeds);
+  const tests = everything.length > 0 ? runnable : [...byChange, ...always];
+  const selected = new Set(tests);
+  const edgeTo = (test: string): Edge => {
+    if (!reached.has(test)) return "none";
+    if (atLoad.has(test)) return "load";
+    if (byImport.has(test)) return "lazy";
+    return withoutLoaders.has(test) ? "name" : "computed";
+  };
+  const first = byChange.filter((test) => atLoad.has(test));
   return {
     everything,
-    tests: everything.length > 0 ? runnable : [...byChange, ...always],
+    tests,
     reached: byChange.length,
     always: always.length,
     bySteps,
     stepsTo: (test) => (reached.has(test) ? stepsTo(test) : undefined),
-    atLoad: byChange.filter((test) => atLoad.has(test)).length,
+    atLoad: first.length,
     loads: (test) => (reached.has(test) ? atLoad.has(test) : undefined),
+    // By the true distance, not the one that ends at `FAR`. Stable: tests at the same distance
+    // stay in the order of the tree.
+    first: first.toSorted((a, b) => (steps.get(a) ?? FAR) - (steps.get(b) ?? FAR)),
+    folderTests: always,
+    edgeTo: (test) => (selected.has(test) ? edgeTo(test) : undefined),
   };
 }

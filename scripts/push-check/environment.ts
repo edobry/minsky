@@ -28,8 +28,13 @@ export function cleanEnvironment(
 }
 
 export interface Programs {
-  /** As {@link Exec}, with more variables for this one kind of program. */
-  with(extra: Record<string, string>): Exec;
+  /**
+   * As {@link Exec}, with more variables for this one kind of program.
+   *
+   * @param onErrors Gets what a program writes to its error output while it runs, piece by piece.
+   *   The result at the end has all of it, as without.
+   */
+  with(extra: Record<string, string>, onErrors?: (text: string) => void): Exec;
   exec: Exec;
   /**
    * From now on at most this many programs run at once, whoever starts them: the checks, a failing
@@ -56,18 +61,40 @@ export interface Started {
   result: Promise<Result>;
 }
 
-export type Spawn = (command: string[], cwd: string, env: Record<string, string>) => Started;
+export type Spawn = (
+  command: string[],
+  cwd: string,
+  env: Record<string, string>,
+  onErrors?: (text: string) => void
+) => Started;
+
+/** Reads a stream to its end, and hands every piece on as it arrives. */
+async function readAndTell(
+  stream: ReadableStream<Uint8Array>,
+  tell: (text: string) => void
+): Promise<string> {
+  const decoder = new TextDecoder();
+  let all = "";
+  for await (const piece of stream) {
+    const text = decoder.decode(piece, { stream: true });
+    all += text;
+    tell(text);
+  }
+  return all + decoder.decode();
+}
 
 /** @param limitMs No program may take longer. One that does is ended, which gives no result. */
 export function spawnWithLimit(limitMs: number): Spawn {
-  return (command, cwd, env) => {
+  return (command, cwd, env, onErrors) => {
     const child = Bun.spawn(command, {
       ...{ cwd, env, timeout: limitMs },
       ...({ stdin: "ignore", stdout: "pipe", stderr: "pipe" } as const),
     });
     const texts = Promise.all([
       new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
+      onErrors === undefined
+        ? new Response(child.stderr).text()
+        : readAndTell(child.stderr, onErrors),
     ]);
     return {
       stop: () => child.kill("SIGTERM"),
@@ -99,13 +126,13 @@ export function startPrograms(
     for (const next of inLine.splice(0)) next();
   };
   const start =
-    (extra: Record<string, string>): Exec =>
+    (extra: Record<string, string>, onErrors?: (text: string) => void): Exec =>
     async (command, cwd) => {
       while (!stopped && running.size >= allowed) {
         await new Promise<void>((resolve) => inLine.push(resolve));
       }
       if (stopped) throw new Error(STOPPED);
-      const program = spawn([...prefix, ...command], cwd, { ...env, ...extra });
+      const program = spawn([...prefix, ...command], cwd, { ...env, ...extra }, onErrors);
       running.add(program);
       most = Math.max(most, running.size);
       try {

@@ -118,11 +118,22 @@ export class Dependencies {
 
   /** The same, for `import ... from` alone: what is loaded whenever the file is. */
   private readonly usersAtLoad: Edges = new Map();
+  /**
+   * The same, for imports of every kind and without the files that are only named in quotes. Kept
+   * beside the others and read by {@link reachedByImport} alone, which the check before a merge
+   * does not call.
+   */
+  private readonly usersByImport: Edges = new Map();
 
-  private add(user: string, used: string, atLoad: boolean): void {
+  private add(user: string, used: string, kind: "load" | "lazy" | "name"): void {
     this.users.set(used, (this.users.get(used) ?? new Set()).add(user));
     this.used.set(user, (this.used.get(user) ?? new Set()).add(used));
-    if (atLoad) this.usersAtLoad.set(used, (this.usersAtLoad.get(used) ?? new Set()).add(user));
+    if (kind === "load") {
+      this.usersAtLoad.set(used, (this.usersAtLoad.get(used) ?? new Set()).add(user));
+    }
+    if (kind !== "name") {
+      this.usersByImport.set(used, (this.usersByImport.get(used) ?? new Set()).add(user));
+    }
   }
 
   /** Files with an `import()` whose target nobody can read from the text. */
@@ -154,7 +165,7 @@ export class Dependencies {
         const used = specifier.startsWith(WEB_ALIAS)
           ? resolveSpecifier(`${WEB_ROOT}x.ts`, `./${specifier.slice(2)}`, root, packages, fs)
           : resolveSpecifier(file, specifier, root, packages, fs);
-        if (used) all.add(file, used, !lazy.has(specifier));
+        if (used) all.add(file, used, lazy.has(specifier) ? "lazy" : "load");
       }
       const isTest = TEST_FILE.test(file);
       if (!dataPathsInAllCode && !isTest) continue;
@@ -165,7 +176,7 @@ export class Dependencies {
         for (const path of [literal, `${folder}${literal}`]) {
           const used = toRepoRelative(path);
           if (!used || used === file || !known.has(used)) continue;
-          if (isTest || !CODE.test(used)) all.add(file, used, false);
+          if (isTest || !CODE.test(used)) all.add(file, used, "name");
         }
       }
     }
@@ -184,6 +195,14 @@ export class Dependencies {
    */
   reachedAtLoad(changed: Iterable<string>): Set<string> {
     return follow(this.usersAtLoad, changed);
+  }
+
+  /**
+   * The part of {@link reachedFrom} that needs no file name in quotes: over imports alone, of
+   * which at least one may be an `import()` or a `require()`.
+   */
+  reachedByImport(changed: Iterable<string>): Set<string> {
+    return follow(this.usersByImport, changed);
   }
 
   /** For everything that depends on `changed`: over how many steps at least. */

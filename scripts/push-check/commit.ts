@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { TypeChecker } from "../merge-combination/checks";
 import { cleanEnvironment, startPrograms, type Programs } from "./environment";
 import { LOCK, lockIn } from "./lock";
-import { checkPush, type PartTime, type PushCheckResult } from "./run";
+import { checkPush, type PartTime, type PushCheckInput, type PushCheckResult } from "./run";
 import { checkOut, ensurePackages, fetchCommit, gitWith, readTree } from "./tree";
 
 export const REPOSITORY = "https://github.com/edobry/minsky.git";
@@ -71,6 +71,9 @@ function noResult(head: string, parts: PartTime[], error: unknown): CommitCheck 
   return { head, verdict: "no-result", failures: [], notes: [], problem, parts, selection: EMPTY };
 }
 
+/** How one check differs from the usual one. */
+export type Options = Pick<PushCheckInput, "firstOnly" | "firstStep" | "onEvent">;
+
 export interface Source {
   /** The repository that has the commit. */
   url?: string;
@@ -93,7 +96,8 @@ export async function checkCommit(
   settings: Settings,
   programs: Programs,
   head: string,
-  source: Source = {}
+  source: Source = {},
+  options: Options = {}
 ): Promise<CommitCheck> {
   let lock: ReturnType<typeof lockIn>;
   try {
@@ -111,7 +115,7 @@ export async function checkCommit(
     return { ...noResult(head, [], new Error(problem)), busy: true };
   }
   try {
-    return await checkWithLock(settings, programs, head, source);
+    return await checkWithLock(settings, programs, head, source, options);
   } finally {
     lock.release();
   }
@@ -121,9 +125,11 @@ async function checkWithLock(
   settings: Settings,
   programs: Programs,
   head: string,
-  { url = REPOSITORY, baseBranch = "main", against }: Source
+  { url = REPOSITORY, baseBranch = "main", against }: Source,
+  options: Options
 ): Promise<CommitCheck> {
   const { state } = settings;
+  const startedAt = performance.now();
   const parts: PartTime[] = [];
   const git = gitWith(programs.exec);
   const [mirror, root] = [join(state, "mirror.git"), join(state, "tree")];
@@ -149,7 +155,8 @@ async function checkWithLock(
     );
     if (packages.problem !== undefined) throw new Error(packages.problem);
     const result = await checkPush({
-      ...{ root, tree, programs, mergeBase: fetched.mergeBase, baseFolder },
+      ...options,
+      ...{ root, tree, programs, mergeBase: fetched.mergeBase, baseFolder, startedAt },
       processes: settings.processes,
       types: settings.types,
       cachePath: join(state, "facts.json"),
@@ -166,8 +173,10 @@ export async function checkHere(
   settings: Settings,
   programs: Programs,
   root: string,
-  base: string
+  base: string,
+  options: Options = {}
 ): Promise<CommitCheck> {
+  const startedAt = performance.now();
   const parts: PartTime[] = [];
   const git = gitWith(programs.exec);
   programs.atMost(settings.processes);
@@ -177,7 +186,8 @@ export async function checkHere(
     const mergeBase = (await git(root, "merge-base", base, "HEAD")).trim();
     const tree = await timed(parts, "files", () => readTree(git, root, mergeBase));
     const result = await checkPush({
-      ...{ root, tree, programs, mergeBase },
+      ...options,
+      ...{ root, tree, programs, mergeBase, startedAt },
       processes: settings.processes,
       types: settings.types,
       cachePath: join(settings.state, "facts.json"),
