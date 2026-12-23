@@ -22,7 +22,7 @@ export interface ChatFileIo {
 }
 
 /** A chat id is a file name. Anything that could leave the folder is no id. */
-const CHAT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,}$/;
+const CHAT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
 /** The files of a Claude chat. Several when the same chat exists under more than one project. */
 export function claudeChatFiles(chat: string, io: Pick<ChatFileIo, "list" | "env" | "home">) {

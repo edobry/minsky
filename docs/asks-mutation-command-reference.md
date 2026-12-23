@@ -98,6 +98,34 @@ An agent's answer still closes the ask: the operator can no longer answer it, it
 a blocking wait on it ends without a decision. If the operator's decision is needed, file a new ask
 and leave it for the Cockpit. To withdraw an ask, use `asks_cancel` and not an answer.
 
+**An answer the operator typed in a chat** is recorded as his when the agent passes `chat` (the id of
+the Claude chat), `quote` (his exact words) and, when the ask has options, `option`. Minsky opens that
+chat's file itself and looks for the words in a message a person sent after the ask was filed and
+last changed. Found: the answer is stored as `operator` with `answeredVia: "chat"`, a picked option
+as payload, and `response.inChat` holding the chat, the time, his message, who recorded it and the
+ask as it stood. It opens what any answer of his opens, and he need not answer on the ask again.
+Not found: nothing is recorded, the ask stays open, and the result carries `recorded: false` and the
+reason.
+
+| Refused, with nothing recorded                         | `refusal`               |
+| ------------------------------------------------------ | ----------------------- |
+| The chat has no Claude file (Codex, the phone channel) | `no-chat-file`          |
+| The words are in no message a person sent              | `words-not-found`       |
+| The words stand only in text someone else wrote        | `words-by-other-writer` |
+| He sent them before the ask or its last change         | `words-too-old`         |
+| The words are a question                               | `words-are-a-question`  |
+| The words pick no option                               | `words-pick-no-option`  |
+| The chat's file could not be read                      | `lookup-failed`         |
+
+Never counted as sent by a person: what the chat wrote, tool results, summaries, hook and skill text,
+messages from other chats and connectors, lines without a mark that a person sent them, a helper
+agent's chat, and the first message of any chat (a chat that Minsky starts opens with a prompt an
+agent wrote). A bare "yes" or "proceed" is taken only for an option that is itself a yes. The answer
+covers the question as it stood and nothing it only mentions beside it. When the chat had not named
+the ask just before his message, the answer is still recorded and `inChat.questionShownBefore` is
+`false`. The file is read again for up to 40 seconds, because a message typed while a chat is busy
+reaches the file late.
+
 What the name `operator` proves and what it does not:
 [Ask-permission bridge](architecture/hooks/ask-permission-bridge.md#what-operator-on-an-answer-proves).
 

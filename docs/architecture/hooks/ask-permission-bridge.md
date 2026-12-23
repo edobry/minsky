@@ -78,10 +78,17 @@ in (`response.answeredVia`):
 | `cli`               | `minsky asks respond`                                           | The agent in a Claude Code or Codex shell, or `operator` |
 | `principal-channel` | The phone chat channel                                          | `principal-channel`                                      |
 | `mcp`               | A Minsky tool call                                              | The agent                                                |
+| `chat`              | A Minsky tool call that names a chat and his words there        | `operator`, once Minsky found the words itself           |
+
+For `chat`, Minsky reads the named chat's file and accepts the words only from a message the app
+marks as sent by a person, written after the ask and its last change; the rules are in the
+[command reference](../../asks-mutation-command-reference.md#asks_respond--whose-answer-is-recorded).
+If the words are not found, nothing is recorded under any name.
 
 **What it does not prove.** Every program on the operator's machine runs with the operator's rights.
 One that sets out to cheat can still answer as `operator`: through the local Cockpit, by imitating
-the headers of the remote one on its local port, or from a shell without the agent's variables.
+the headers of the remote one on its local port, from a shell without the agent's variables, or by
+writing a line into a chat's file.
 `answeredVia` is therefore a record of the path and no proof of the person. A proof would need
 something only the operator can do for each answer, such as a passkey; that is not built.
 
