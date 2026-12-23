@@ -11,7 +11,7 @@ user-invocable: true
 
 # Handoff Skill
 
-Produces a standardized end-of-conversation summary capturing motivation, shipped work, queued work, process artifacts, and recommended next sessions. Distinct from `/retrospective` (failure analysis) and `/incident-memo` (multi-incident synthesis): handoff is the multi-success state-capture for resumption.
+Produces a standardized end-of-conversation summary capturing what he wants to reach in his own words, shipped work, queued work, process artifacts, and recommended next sessions. Distinct from `/retrospective` (failure analysis) and `/incident-memo` (multi-incident synthesis): handoff is the multi-success state-capture for resumption.
 
 The structured payload (work queue: task ids + statuses + next actions + operational notes) is
 persisted as a **succession-origin work package** — a claimable `kind: "work-package"` task
@@ -312,10 +312,17 @@ Handoff package [mt#<n>](minsky://task/mt%23<n>) recorded: <short cluster descri
 ## Handoff — <short cluster description> (<date range>)
 
 **Requests:** <counts from the audit> — finished | not finished, N gaps: ...
+**Directions:** <how many on record, ended by him, without a record>
 
-### Original motivation
+### What he wants to reach
 
-<quoted or paraphrased first substantive user ask>
+- "<his words>" (<date>, <chat>) — <your reading, marked as yours, or nothing>
+- "<his yes>", to: "<the proposal he approved>" (<date>, <chat>)
+
+One line per goal, strategy, principle and approved proposal, from step 0's list. Never reworded,
+and never only his first request. Write "None stated." when the audit found none.
+
+**Started by:** <one line on what triggered this conversation>
 
 ### What shipped (production-effective)
 
@@ -362,6 +369,7 @@ For shorter conversations (1-2 PRs, no retrospectives), compress to:
 Handoff package [mt#<n>](minsky://task/mt%23<n>) recorded: <short cluster description>
 
 **Requests:** <counts from the audit> — finished | not finished, N gaps: ...
+**Directions:** <how many on record, ended by him, without a record> — then each one, quoted, one line each
 **Shipped:** mt#X (PR #N), ...
 **Queued:** mt#Y (READY) ...
 **Next:** `/implement-task mt#Y`
