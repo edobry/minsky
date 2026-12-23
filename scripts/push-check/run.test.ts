@@ -17,7 +17,16 @@ import { tmpdir } from "os";
 import { dirname, join, relative } from "path";
 import type { Exec, Finding } from "../merge-combination/install";
 import { startPrograms, STOPPED, type Programs } from "./environment";
-import { checkPush, SUITES, TIME_ZONES, type PushCheckResult, type Suite } from "./run";
+import { HOOK_SUITE, discoverTests } from "../run-tests-hooks";
+import { discoverTestFiles } from "../run-tests-main";
+import {
+  checkPush,
+  inSecondZone,
+  SUITES,
+  TIME_ZONES,
+  type PushCheckResult,
+  type Suite,
+} from "./run";
 
 const CHANGED = "packages/domain/src/count.ts";
 const DISTANT = "src/far/total.test.ts";
@@ -237,6 +246,25 @@ test("a file that is not formatted is found", async () => {
   expect((await check()).failures).toEqual([
     { check: "format", file: CHANGED, details: ["not formatted, repair it with prettier --write"] },
   ]);
+});
+
+test("the second zone has exactly the test files that CI runs in its second zone", () => {
+  // CI's own lists, read as its scripts read them: from the root of the repository, which is
+  // where this suite runs.
+  const inCi = [
+    ...discoverTestFiles().map((file) => file.replace(/^\.\//, "")),
+    ...discoverTests(HOOK_SUITE),
+  ];
+  expect(inCi.length).toBeGreaterThan(1000);
+  expect(inCi.filter((file) => !inSecondZone(file))).toEqual([]);
+  // And nothing else of the folders with tests that CI runs in the first zone only.
+  const others = ["eslint-rules", "tests", "src/cockpit/web", "services/reviewer/src"].flatMap(
+    (folder) => [...new Bun.Glob(`${folder}/**/*.test.{ts,tsx,js}`).scanSync({ cwd: "." })]
+  );
+  const known = new Set(inCi);
+  const more = others.filter((file) => !file.includes("node_modules/") && !known.has(file));
+  expect(more.length).toBeGreaterThan(100);
+  expect(more.filter(inSecondZone)).toEqual([]);
 });
 
 test("the web app and the services run in the first zone only, as in CI", async () => {

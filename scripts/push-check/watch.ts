@@ -116,10 +116,13 @@ export function replacedBy(
   after: WatchState,
   checked: ReadonlySet<string>
 ): [branch: string, waiting: Waiting][] {
-  const still = new Set(Object.values(after.waiting).map(({ head }) => head));
-  return Object.entries(before.waiting).filter(
-    ([, { head }]) => !still.has(head) && !checked.has(head)
-  );
+  // Once for a commit, also when two branches waited with it.
+  const told = new Set(Object.values(after.waiting).map(({ head }) => head));
+  return Object.entries(before.waiting).filter(([, { head }]) => {
+    if (told.has(head) || checked.has(head)) return false;
+    told.add(head);
+    return true;
+  });
 }
 
 export type Step =

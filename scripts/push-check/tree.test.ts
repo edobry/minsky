@@ -220,6 +220,25 @@ describe("one check at a time in a state folder", () => {
     expect(lockIn(state(), 303, everyoneRuns)).toEqual({ heldBy: 202 });
   });
 
+  test("a lock file that is still empty belongs to somebody who is taking it right now", () => {
+    mkdirSync(state(), { recursive: true });
+    writeFileSync(join(state(), "check.lock"), "");
+    expect(lockIn(state(), 202, () => false)).toHaveProperty("heldBy");
+  });
+
+  test("a state folder that cannot be used is a check without a result, not an exception", async () => {
+    // A file where the folder should be.
+    writeFileSync(state(), "");
+    const fakes = startPrograms({}, [], () => {
+      throw new Error("nothing may start");
+    });
+    const settings = { state: state(), processes: 2, types: "tsgo" as const, niceness: 0 };
+    const result = await checkCommit(settings, fakes, "a".repeat(40), { url: origin });
+    expect(result.verdict).toBe("no-result");
+    expect(result.busy).toBeUndefined();
+    expect(result.problem).toBeTruthy();
+  });
+
   test("a check of a commit starts nothing while another one has the folder", async () => {
     const started: string[] = [];
     const fakes = startPrograms({}, [], (command) => {

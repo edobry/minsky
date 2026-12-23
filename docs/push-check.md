@@ -52,9 +52,9 @@ pass for 0a03c1611
 
 - **Tests:** every test that reaches a changed file, through any number of imports, or by naming
   the file. Also the tests that look at whole folders, such as `tests/architecture`, because no
-  import leads from a new file to them. They run in `UTC`, and the tests of the repository itself
-  and of the hooks a second time in `Pacific/Kiritimati`. The suites of the web app and of the
-  services run in the first zone only. That is what CI does.
+  import leads from a new file to them. They run in `UTC`. What CI runs in a second zone, its main
+  list and the tests of the hooks, runs a second time in `Pacific/Kiritimati`; the suites of the
+  web app, of the services and of the lint rules do not.
 - **Types:** all projects in full, as CI. `infra` and `deploy/minikube` need packages of their own
   and are left out.
 - **Lint and format:** the changed files, or all files when a rule or its configuration changed.

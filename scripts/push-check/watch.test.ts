@@ -183,6 +183,19 @@ describe("which commits get a check", () => {
     ]);
   });
 
+  test("two branches that waited with the same commit and both moved on: one record", async () => {
+    heads["task/two"] = MAIN;
+    heads["task/three"] = MAIN;
+    whileAsleep = [() => Object.assign(heads, { "task/one": B, "task/two": D, "task/three": D })];
+    duringCheck = () => Object.assign(heads, { "task/two": C, "task/three": C });
+    await run(5);
+    expect(records.map(({ head, verdict }) => [head, verdict])).toEqual([
+      [B, "pass"],
+      [D, "replaced"],
+      [C, "pass"],
+    ]);
+  });
+
   test("two branches that get the same commit at once: one check, one record", async () => {
     heads["task/two"] = MAIN;
     whileAsleep = [() => Object.assign(heads, { "task/one": B, "task/two": B })];

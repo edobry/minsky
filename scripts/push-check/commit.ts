@@ -94,7 +94,13 @@ export async function checkCommit(
   head: string,
   source: Source = {}
 ): Promise<CommitCheck> {
-  const lock = lockIn(settings.state);
+  let lock: ReturnType<typeof lockIn>;
+  try {
+    lock = lockIn(settings.state);
+  } catch (error) {
+    // A state folder that cannot be written, for example.
+    return noResult(head, [], error);
+  }
   if ("heldBy" in lock) {
     const problem =
       `process ${lock.heldBy} is checking a commit in ${settings.state}. ` +

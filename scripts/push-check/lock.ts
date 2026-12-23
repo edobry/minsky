@@ -37,11 +37,20 @@ export function lockIn(
       // `wx`: fails when the file is there, so two processes cannot both make it.
       writeFileSync(path, String(pid), { flag: "wx" });
       return { release: () => rmSync(path, { force: true }) };
-    } catch {
-      // intentional-swallow: the file is there. Whose it is decides what happens, just below.
+    } catch (error) {
+      // The file is there: whose it is decides what happens, just below. Anything else, such as
+      // a folder that cannot be written, is for the caller.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
-    const holder = Number(String(readFileSync(path)).trim());
-    if (running(holder)) return { heldBy: holder };
+    let holder: number;
+    try {
+      holder = Number(String(readFileSync(path)).trim());
+    } catch {
+      // intentional-swallow: its holder let go between the two lines above. Try again.
+      continue;
+    }
+    // Just made and not yet filled in: somebody is taking it at this moment.
+    if (Number.isNaN(holder) || holder === 0 || running(holder)) return { heldBy: holder };
     rmSync(path, { force: true });
   }
   return { heldBy: Number.NaN };

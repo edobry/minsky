@@ -5,7 +5,6 @@ import { listTypecheckProjects } from "../../src/utils/typecheck-projects";
 import {
   checkFormat,
   checkTypes,
-  inMainSuite,
   lint,
   NO_END,
   planTestRuns,
@@ -18,6 +17,8 @@ import type { Exec, Finding, Outcome } from "../merge-combination/install";
 import { lookInBase, repeatAlone } from "../merge-combination/run";
 import { runsAlways, selectForFormat, selectForLint } from "../merge-combination/selection";
 import { realFs, type FsLike } from "../find-related-tests";
+import { HOOKS_DIR } from "../run-tests-hooks";
+import { ROOTS, shouldExclude } from "../run-tests-main";
 import type { Programs } from "./environment";
 import { FactsCache } from "./facts";
 import { selectForPush, type PushSelection } from "./selection";
@@ -26,13 +27,22 @@ import type { TreeState } from "./tree";
 /** The zone of CI's main run, and the one of its second run: as far from it as a zone can be. */
 export const TIME_ZONES: readonly string[] = ["UTC", "Pacific/Kiritimati"];
 
+const MAIN_FOLDERS = ROOTS.map((root) => `${root.replace(/^\.\//, "")}/`);
+
 /**
- * In the second zone CI runs the tests of the repository itself and of the hooks, not the suites
- * of the web app and the services. So does this check: a test that nobody ever ran in that zone
- * would fail here for a reason that is no fault of the push.
+ * Whether CI runs this test file in its second zone too. There it runs the main list
+ * (`run-tests-main.ts`) and the hooks, and not the suites of the web app, the services and the
+ * lint rules. So does this check: a test that nobody ever ran in that zone would fail here for a
+ * reason that is no fault of the push.
  */
+export function inSecondZone(file: string): boolean {
+  if (file.startsWith(`${HOOKS_DIR}/`)) return true;
+  const inMainList = MAIN_FOLDERS.some((folder) => file.startsWith(folder));
+  return inMainList && file.endsWith(".test.ts") && !shouldExclude(file);
+}
+
 export function testsIn(zone: string, tests: readonly string[]): string[] {
-  return zone === TIME_ZONES[0] ? [...tests] : tests.filter(inMainSuite);
+  return zone === TIME_ZONES[0] ? [...tests] : tests.filter(inSecondZone);
 }
 
 export interface PartTime {
