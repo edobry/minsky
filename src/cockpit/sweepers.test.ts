@@ -449,6 +449,58 @@ describe("createIntervalSweeper", () => {
     }
   });
 
+  // A hard release hands the guard to a successor while the first body still
+  // runs. However that first body ends, it must not free the successor's guard.
+  test.each([
+    ["before its own timeout callback ran", false],
+    ["after its own timeout abandoned it", true],
+  ])(
+    "a released tick that settles %s leaves the successor's guard alone",
+    async (_when, abandonedFirst) => {
+      const time = createVirtualTime();
+      const name = `test-successor-guard-${abandonedFirst ? "abandoned" : "completed"}`;
+      let starts = 0;
+      let settleFirst: () => void = () => {};
+      const firstBody = new Promise<void>((r) => {
+        settleFirst = r;
+      });
+      const neverResolves = new Promise<void>(() => {
+        /* the successor stays in flight */
+      });
+
+      const stop = createIntervalSweeper({
+        name,
+        intervalMs: 10,
+        tickTimeoutMs: 20, // ceiling = 60ms
+        timers: time.timers,
+        guardNowMs: time.nowMs,
+        tick: async () => {
+          starts++;
+          await (starts === 1 ? firstBody : neverResolves);
+          return { ok: true };
+        },
+      });
+
+      try {
+        time.stall(70);
+        await time.runNext(); // the overdue interval: hard release, second tick
+        expect(starts).toBe(2);
+        if (abandonedFirst) await time.runNext(); // the first tick's overdue timeout
+
+        settleFirst();
+        await new Promise<void>((r) => setImmediate(r));
+        await time.advanceBy(10); // one more interval, well inside the ceiling
+
+        expect(starts).toBe(2);
+        const snap = getSweepLivenessSnapshot().find((s) => s.name === name);
+        expect(snap?.abandonedTicks).toBe(abandonedFirst ? 1 : 0);
+        expect(snap?.abandonedTickHardReleases).toBe(1);
+      } finally {
+        stop();
+      }
+    }
+  );
+
   test("an unexpected throw from the tick callback does not crash the sweeper — next tick still runs", async () => {
     let callCount = 0;
     const stop = createIntervalSweeper({

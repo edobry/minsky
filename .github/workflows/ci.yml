@@ -1044,11 +1044,25 @@ jobs:
           second=$!
 
           # Wait for both children even on failure. Keep each suite's output together.
-          status=0
-          wait "$first" || status=$?
+          first_status=0
+          wait "$first" || first_status=$?
           cat "$RUNNER_TEMP/hooks.log"
-          wait "$second" || status=$?
+          second_status=0
+          wait "$second" || second_status=$?
           cat "$RUNNER_TEMP/components.log"
+
+          # The last lines name each suite, since the log printed last can end
+          # in "0 fail" after the other suite failed.
+          status=0
+          for result in "test:hooks $first_status" "test:components $second_status"; do
+            read -r suite code <<< "$result"
+            if [[ "$code" == 0 ]]; then
+              echo "$suite: passed"
+            else
+              echo "$suite: FAILED (exit $code)"
+              status=$code
+            fi
+          done
           exit "$status"
 
       - name: Test (ESLint rules)
@@ -1634,11 +1648,25 @@ jobs:
           second=$!
 
           # Wait for both children even on failure. Keep each suite's output together.
-          status=0
-          wait "$first" || status=$?
+          first_status=0
+          wait "$first" || first_status=$?
           cat "$RUNNER_TEMP/sharded.log"
-          wait "$second" || status=$?
+          second_status=0
+          wait "$second" || second_status=$?
           cat "$RUNNER_TEMP/hooks.log"
+
+          # The last lines name each suite, since the log printed last can end
+          # in "0 fail" after the other suite failed.
+          status=0
+          for result in "test:sharded $first_status" "test:hooks $second_status"; do
+            read -r suite code <<< "$result"
+            if [[ "$code" == 0 ]]; then
+              echo "$suite: passed"
+            else
+              echo "$suite: FAILED (exit $code)"
+              status=$code
+            fi
+          done
           exit "$status"
 
   # The check `test-forced-tz`: see `test-unit`.

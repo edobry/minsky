@@ -18,7 +18,7 @@ async function verifyHost() {
   assert.equal(conductorLoops(tray).length, 0);
   chmodSync(marker, 0o600);
   const definitions = conductorLoops(tray);
-  assert.equal(definitions.length, 2);
+  assert.equal(definitions.length, 3);
   const sampler = "capacity-sampler";
   const calibration = "capacity-calibration";
   const container = {} as AppContainerInterface;

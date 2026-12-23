@@ -107,7 +107,7 @@
 
 import type { ReviewerConfig } from "./config";
 import { parsePositiveIntEnv } from "./config";
-import { createOctokit, getAppIdentity } from "./github-client";
+import { createOctokit, getAppIdentity, reviewedCommit } from "./github-client";
 import { githubAuthHealth } from "./auth-health";
 import type { ReviewDrain } from "./review-drain";
 import { runReview, type RunReviewDeps } from "./review-worker";
@@ -116,7 +116,6 @@ import type { Octokit } from "@octokit/rest";
 import type { ReviewerDb } from "./db/client";
 import { pruneStaleMarkers, listActiveMarkersForPRs, markerKey } from "./inflight-marker";
 import { readPullRequestState, staleReviewReason } from "./boot-recovery";
-import { reviewedHeadFromBody } from "@minsky/domain/repository/review-verdict";
 import { withTimeout } from "./with-timeout";
 import {
   listOpenCircuitsForPRs,
@@ -296,9 +295,7 @@ export async function listOpenPRs(
  * Fetch all reviews for a PR and find whether minsky-reviewer[bot] has
  * reviewed at the current HEAD SHA.
  *
- * GitHub moves a review's `commit_id` to a newer commit when a push leaves the diff unchanged
- * (mt#6041). So a review whose marker names a commit counts for that commit only. A review
- * without a marker counts by `commit_id`.
+ * Which commit a review was about is `reviewedCommit`'s to say (mt#6041).
  *
  * Returns:
  *   - null when a non-dismissed review by the bot at the current headSha exists.
@@ -344,9 +341,7 @@ export async function detectMissingReview(
   }
 
   // Bot has reviewed this PR — check whether any review targets the current HEAD SHA.
-  const hasReviewAtHead = botReviews.some(
-    (r) => (reviewedHeadFromBody(r.body) ?? r.commit_id) === headSha
-  );
+  const hasReviewAtHead = botReviews.some((r) => reviewedCommit(r) === headSha);
 
   if (!hasReviewAtHead) {
     return {
@@ -1033,7 +1028,7 @@ async function whySettled(
       const state = await readPullRequestState(octokit, coordinates, signal);
       const stale = staleReviewReason(state, pr.headSha);
       if (stale) return stale;
-      // The same rule as the scan. Boot recovery's goes by `commit_id` alone.
+      // The same rule as the scan.
       const missing = await detectMissingReview(
         octokit,
         pr.owner,

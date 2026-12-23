@@ -51,7 +51,7 @@ export interface IngestPriorReviewsResult {
    */
   latestSubmittedAt?: string;
   /**
-   * `commit_id` of the most recent prior review — the SHA the reviewer actually
+   * Reviewed commit of the most recent prior review (`reviewedCommit`) — the SHA the reviewer actually
    * looked at (undefined when none / on error, or when GitHub omitted it).
    * mt#3471: the base for the incremental diff-since-last-review fetch. Kept
    * separate from `latestSubmittedAt` deliberately: a SHA survives a rebase
