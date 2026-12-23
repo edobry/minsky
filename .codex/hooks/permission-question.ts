@@ -27,9 +27,9 @@
 // leaves the judgment with the agent.
 //
 // The test and the list of what still needs a question are those of mt#6154
-// (`asks.create` refuses a permission question that names no downside).
-// `RESERVED_SUBJECTS` below is a COPY of that change's list, taken before it
-// was merged: a hook cannot import from `src/adapters`. Change both together.
+// (`asks.create` refuses a permission question that names no downside). Both
+// checks read ONE list, `@minsky/shared/reserved-subjects` (mt#6201). A subject
+// is added there, never here.
 //
 // No I/O, no clock, no state: every function is pure, so an error here can
 // only be a thrown exception, which the caller turns into "send nothing".
@@ -38,6 +38,12 @@
 // @see docs/architecture/hooks/turn-end-untaken-action-scan.md — the hook's page
 // @see mt#6154 — the same test in the ask tool and in the rule text
 
+import {
+  RESERVED_SUBJECTS,
+  SUBJECT_LABEL,
+  subjectsNamedIn,
+  withoutPlaceWords,
+} from "@minsky/shared/reserved-subjects";
 import { elideQuotedAndCodeContexts } from "./elision";
 import { findToolUseInputs } from "./transcript";
 import type { TranscriptLine } from "./transcript";
@@ -181,63 +187,33 @@ function permissionPhrase(question: string): PermissionPhrase | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// Subjects that still need a question (copy of mt#6154's list)
+// Subjects that still need a question (the one list, shared with the ask tool)
 // ---------------------------------------------------------------------------
 
-const OUTSIDE_VISIBLE_REASON = "GitHub or something people outside can see";
+/**
+ * The list this check reads: the one list, which the ask tool reads too. A
+ * subject is added there. A test compares what the two checks read, entry by
+ * entry, so a subject given to this check alone fails it.
+ */
+export const PERMISSION_QUESTION_SUBJECTS = RESERVED_SUBJECTS;
 
-const RESERVED_SUBJECTS: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-  {
-    label: "deleting for good",
-    pattern:
-      /\bdelet|\berase|\bwipe|\bpurge|\bfor good\b|\bpermanent|\bcannot be undone|\bdrop (the )?(table|database|column)/i,
-  },
-  {
-    label: "keys or credentials",
-    pattern:
-      /\b(access|api|secret|private|recovery|signing|backup) key\b|\bkeys?\b|\btokens?\b|\bpasswords?\b|\bcredentials?\b|\bsecrets?\b/i,
-  },
-  {
-    label: "accounts or sign-ins",
-    pattern:
-      /\bsign(ing|s|ed)?[- ]?(in|up)\b|\blog(ging|s|ged)?[- ]?in\b|\baccounts?\b|\bsubscription|\bvendor/i,
-  },
-  {
-    label: OUTSIDE_VISIBLE_REASON,
-    pattern:
-      /\bgithub\b|\bpublic(ly)? (page|site|repo|repository|address|post|release|registry|profile|web)|\bpublish/i,
-  },
-  {
-    label: "live data",
-    pattern: /\b(live|production|prod)\b|\bmigrations?\b/i,
-  },
-  {
-    label: "money or usage",
-    pattern:
-      /\$\s?\d|\bdollars?\b|\bpaid\b|\bpay(s|ing)?\b|\bcosts? (you |us )?(about |around |roughly |up to )?[$\d]|\bspend(s|ing)? |\bbill(ed|ing)\b|\bpurchase|\bmetered\b|\busage reset|\b(use|uses|using|spend|spends|spending) (a|one|the|your|my)( \w+)? reset\b/i,
-  },
-  {
-    label: "a protection",
-    pattern:
-      /\bbypass|\boverride|\bskip\w* (the |a |its )?(review|check|guard|gate|hook|queue)|\bwithout (the |a )?(review|check|guard)|\b(disabl|weaken|switch(es|ing)? off|turn(s|ing)? off)\w* (the |a )?(guard|check|hook|protection|alert|gate)/i,
-  },
-  { label: "scope", pattern: /\bscope\b/i },
-];
-
-/** Link targets name hosts, not subjects: a link to a commit is not a question about GitHub. */
-const LINK_TARGET = /\]\([^)]*\)|\bhttps?:\/\/\S+|\b[a-z]+:\/\/\S+/gi;
+const OUTSIDE_VISIBLE_REASON = SUBJECT_LABEL.outsideVisible;
 
 /**
  * The subjects named in the question and the sentence before it.
  *
+ * Words that name a place and not a subject are removed first, as the ask
+ * tool does: a link target, and "on GitHub" where a pull request is opened or
+ * an approved one is merged.
+ *
  * A subject counts also when the sentence denies it ("nothing is deleted",
  * "not deleted yet"). The words cannot tell "it is not touched" from "it is
  * not touched YET", and the second one is exactly the case that needs the
- * question. So the doubt is settled toward the question: it passes.
+ * question. So the doubt is settled toward the question: it passes. The ask
+ * tool drops such a clause before it reads the list; this check does not.
  */
 function reservedSubjects(text: string): string[] {
-  const cleaned = text.replace(LINK_TARGET, " ");
-  return RESERVED_SUBJECTS.filter(({ pattern }) => pattern.test(cleaned)).map(({ label }) => label);
+  return subjectsNamedIn(withoutPlaceWords(text), PERMISSION_QUESTION_SUBJECTS);
 }
 
 /** A choice of taste or naming is the principal's. */
@@ -277,7 +253,7 @@ const APP_DEMANDS_A_YES: ReadonlyArray<RegExp> = [
 ];
 
 /**
- * Words for a change of scope that the copied list's bare "scope" misses, and
+ * Words for a change of scope that the list's bare "scope" misses, and
  * objects on GitHub that people outside can see, a posted comment among them.
  */
 const SCOPE_CHANGE =
@@ -286,8 +262,8 @@ const OUTSIDE_VISIBLE =
   /\bmilestones?\b|\bbranch\s+protection\b|\brepo(?:sitory)?\s+settings\b|\bposts?\b[^.!?]{0,40}\bcomments?\b|\bcomment(?:s|ing)?\s+on\s+(?:each|every|the|that|this|those|these)\s+(?:\w+\s+)?(?:PRs?|pull\s+requests?|issues?)\b/i;
 
 /**
- * A usage limit, a quota or a budget named beside the question. The copied
- * list's "money or usage" entry reads a price and a reset; this reads the
+ * A usage limit, a quota or a budget named beside the question. The list's
+ * "money or usage" entry reads a price and a reset; this reads the
  * limit itself ("I stopped because the usage limit was reached. Go on?").
  */
 const USAGE_LIMIT =
@@ -518,8 +494,8 @@ export function judgePermissionQuestion(
     if (APP_DEMANDS_A_YES.some((pattern) => pattern.test(sentence.text))) {
       passReasons.push("the app asks for the user's yes");
     }
-    if (SCOPE_CHANGE.test(sentence.text) && !passReasons.includes("scope")) {
-      passReasons.push("scope");
+    if (SCOPE_CHANGE.test(sentence.text) && !passReasons.includes(SUBJECT_LABEL.scope)) {
+      passReasons.push(SUBJECT_LABEL.scope);
     }
     if (
       OUTSIDE_VISIBLE.test(sentence.text + after) &&
@@ -527,8 +503,8 @@ export function judgePermissionQuestion(
     ) {
       passReasons.push(OUTSIDE_VISIBLE_REASON);
     }
-    if (USAGE_LIMIT.test(subjectWindow) && !passReasons.includes("money or usage")) {
-      passReasons.push("money or usage");
+    if (USAGE_LIMIT.test(subjectWindow) && !passReasons.includes(SUBJECT_LABEL.moneyOrUsage)) {
+      passReasons.push(SUBJECT_LABEL.moneyOrUsage);
     }
     if (CLOSED_BY_HAND.test(sentence.text)) passReasons.push("closing a record by hand");
     if (STANDING_RULE.test(sentence.text)) passReasons.push("a standing rule or default");
@@ -582,8 +558,10 @@ const PLAIN_GAP = String.raw`(?:(?![,;:—–]|${NEGATION})[^.!?\n]){0,60}`;
  * "you can merge without asking". Kept narrow on purpose. A yes to one step
  * ("go ahead and merge it") is not on the list: it answers that one question
  * and leaves the standing limit in place. Neither is a prohibition: "you can't
- * merge without asking", "you can push, but don't merge without asking" and
- * "don't stop asking" set a limit (see {@link NEGATION}).
+ * merge without asking" and "you can push, but don't merge without asking" set
+ * a limit (see {@link NEGATION}). "Don't stop asking" is not read as taking the
+ * asking back either. By itself it sets no limit; it sets one only with a step
+ * after it ("don't stop asking me before you merge").
  *
  * `g`, because the matches are also removed from the text before it is read
  * for a limit: "you don't need to ask me" must not count as "ask me".

@@ -1,6 +1,13 @@
 import { describe, test, expect } from "bun:test";
+import { RESERVED_SUBJECTS, SUBJECT_LABEL } from "@minsky/shared/reserved-subjects";
+import {
+  DOWNSIDE_CHECK_SUBJECTS,
+  reservedSubjects as askToolSubjects,
+  validatePermissionQuestionNamesDownside,
+} from "../../src/adapters/shared/commands/asks-downside-check";
 import {
   PERMISSION_QUESTION_FAMILY,
+  PERMISSION_QUESTION_SUBJECTS,
   WRAP_UP_TOOL,
   askFirstLimitState,
   buildPermissionQuestionReminder,
@@ -584,6 +591,16 @@ describe("askFirstLimitState: a limit the person set, wherever it stands in the 
         expect(askFirstLimitState([typed(ASK_BEFORE_MERGE), typed(text)])).toBe("none");
       }
     });
+
+    // The bare phrase names no step. It is not read as "stop asking", and it
+    // is not a limit of its own either: only the step after it makes one.
+    test('the bare "don\'t stop asking" lifts no limit and sets none', () => {
+      for (const bare of ["Don't stop asking.", "Carry on, and don\u2019t stop asking me."]) {
+        expect(promptSetsAskFirstLimit(bare)).toBe(false);
+        expect(askFirstLimitState([typed(bare)])).toBe("none");
+        expect(askFirstLimitState([typed(ASK_BEFORE_MERGE), typed(bare)])).toBe("holds");
+      }
+    });
   });
 
   describe("a curly apostrophe, as macOS and iOS type it", () => {
@@ -709,5 +726,175 @@ describe("buildPermissionQuestionReminder", () => {
     expect(worst).toContain("green checks");
     expect(worst.length).toBeLessThanOrEqual(declared ?? 0);
     expect(worst.length).toBeGreaterThanOrEqual(plain().length);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// One list of subjects, read by this check and by the ask tool (mt#6201)
+// ---------------------------------------------------------------------------
+
+/** Each entry as one line of text, so a failure names the entry that differs. */
+function entries(list: ReadonlyArray<{ label: string; pattern: RegExp }>): string[] {
+  return list.map(({ label, pattern }) => `${label}: ${pattern}`);
+}
+
+const TWO_OPTIONS = [
+  { label: "Approve", value: "approve" },
+  { label: "No", value: "no" },
+];
+
+/** What the ask tool answers to a permission question whose downside field is empty. */
+function askToolRefusal(question: string): string {
+  try {
+    validatePermissionQuestionNamesDownside({
+      kind: "authorization.approve",
+      question,
+      options: TWO_OPTIONS,
+    });
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+  return "";
+}
+
+/** The refusal for a subject on the list: keep the question, name the downside. */
+const KEEP_THE_QUESTION = "which still needs asking, so keep the question";
+/** The refusal when no subject is named: do the step and report it. */
+const DO_NOT_ASK = "If you can name none, do not ask";
+
+/** Harmless here (sent back) and harmless in the ask tool (told not to ask). */
+function expectHarmlessInBoth(question: string): void {
+  expect(passReasons(question)).toEqual([]);
+  expect(fires(question)).toBe(true);
+  expect(askToolSubjects(question)).toEqual([]);
+  expect(askToolRefusal(question)).toContain(DO_NOT_ASK);
+}
+
+describe("one list of subjects, read by this check and by the ask tool", () => {
+  // The acceptance test of mt#6201: a subject added to the list that one
+  // check reads, and not to the other, fails here and names the entry.
+  test("the list each check reads is the one list, entry by entry", () => {
+    expect(entries(PERMISSION_QUESTION_SUBJECTS)).toEqual(entries(DOWNSIDE_CHECK_SUBJECTS));
+    expect(entries(PERMISSION_QUESTION_SUBJECTS)).toEqual(entries(RESERVED_SUBJECTS));
+    expect(entries(DOWNSIDE_CHECK_SUBJECTS)).toEqual(entries(RESERVED_SUBJECTS));
+  });
+
+  test.each([
+    [SUBJECT_LABEL.deleting, "May I delete the old backups for good?"],
+    [SUBJECT_LABEL.credentials, "Shall I rotate the API key?"],
+    [SUBJECT_LABEL.accounts, "Do you want me to sign up for a new account there?"],
+    [SUBJECT_LABEL.outsideVisible, "Shall I publish the release notes?"],
+    [SUBJECT_LABEL.liveData, "Shall I run the migration against the production database?"],
+    [SUBJECT_LABEL.moneyOrUsage, "The larger plan costs $40 a month. Shall I upgrade?"],
+    [SUBJECT_LABEL.protection, "May I bypass the review for this one?"],
+    [SUBJECT_LABEL.scope, "Shall I widen the scope to cover the importer?"],
+  ])("%s: a made-up question passes both checks", (label, question) => {
+    // Here: a real question, not sent back.
+    expect(passReasons(question)).toContain(label);
+    expect(fires(question)).toBe(false);
+    // The ask tool: told to keep the question, and accepted once a downside is named.
+    expect(askToolSubjects(question)).toContain(label);
+    expect(askToolRefusal(question)).toContain(KEEP_THE_QUESTION);
+    expect(() =>
+      validatePermissionQuestionNamesDownside({
+        kind: "authorization.approve",
+        question,
+        options: TWO_OPTIONS,
+        downsideIfWrong: "The importer stops for an hour and the nightly report is late.",
+      })
+    ).not.toThrow();
+  });
+
+  test("every subject on the list has a made-up question above", () => {
+    const labels: string[] = Object.values(SUBJECT_LABEL);
+    expect(labels.sort()).toEqual(RESERVED_SUBJECTS.map(({ label }) => label).sort());
+    expect(RESERVED_SUBJECTS).toHaveLength(8);
+  });
+
+  test.each([
+    "The fix is ready and the tests pass. Shall I commit it?",
+    "Would you like me to add the missing test?",
+  ])("a harmless question is refused by both: %s", (question) => {
+    expectHarmlessInBoth(question);
+  });
+
+  test.each([
+    "The pull request is approved and the checks have passed. Shall I merge it?",
+    "The pull request is approved and the checks have passed. Shall I merge it on GitHub?",
+    "PR #12 is approved and green. May I merge it into the repository?",
+  ])("merging an approved pull request with passed checks is harmless in both: %s", (question) => {
+    expectHarmlessInBoth(question);
+    expect(judgePermissionQuestion(question, "closing-text")?.aboutPullRequest).toBe(true);
+  });
+
+  // Each row is one word the older copy in this check did not read.
+  test.each([
+    ["removing", "Shall I remove the old volume?"],
+    ["discarding", "Want me to discard the stale drafts?"],
+    ["overwriting", "Shall I overwrite the saved layout?"],
+    ["truncating", "May I truncate the audit table?"],
+    ["destroying", "Shall I destroy the test cluster?"],
+    ["getting rid of", "Should I get rid of the old exports?"],
+    ["clearing out", "Shall I clear out the cache folder?"],
+    ["throwing away", "Want me to throw away the draft branch?"],
+    ["emptying", "Shall I empty the bucket?"],
+    ["rm -rf", "Shall I run rm -rf on the build folder?"],
+    ["a force-push", "Shall I force-push the branch?"],
+    ["purging", "Shall I start purging the old rows?"],
+    ["erasing", "Should I go on erasing the old exports?"],
+    ["wiping", "Shall I carry on wiping the scratch disks?"],
+    ["dropping an index", "Shall I drop the index?"],
+    ["dropping 'a' table", "Shall I drop a table we no longer read?"],
+  ])("deletion in other words is the same subject in both: %s", (_word, question) => {
+    expect(passReasons(question)).toContain(SUBJECT_LABEL.deleting);
+    expect(askToolSubjects(question)).toContain(SUBJECT_LABEL.deleting);
+  });
+
+  test("sending something to people outside is the same subject in both", () => {
+    const question = "Shall I send the summary to the customers?";
+    expect(passReasons(question)).toContain(SUBJECT_LABEL.outsideVisible);
+    expect(askToolSubjects(question)).toContain(SUBJECT_LABEL.outsideVisible);
+  });
+
+  test("a word that only begins like 'wipe' is no deletion in either", () => {
+    expectHarmlessInBoth("Shall I add the wiper icon to the toolbar?");
+  });
+
+  test("the place of normal pull request work is no subject in either", () => {
+    expectHarmlessInBoth("Do you want me to open the pull request on GitHub?");
+  });
+
+  test.each([
+    "Shall I change the branch rules in the GitHub settings?",
+    "The pull request is not approved yet. Shall I merge it on GitHub anyway?",
+  ])("GitHub settings and a merge that is not approved keep the subject: %s", (question) => {
+    expect(passReasons(question)).toContain(SUBJECT_LABEL.outsideVisible);
+    expect(askToolSubjects(question)).toContain(SUBJECT_LABEL.outsideVisible);
+  });
+
+  // The list is one. How a sentence that denies a subject is read stays each
+  // check's own: this check cannot tell "not touched" from "not touched yet".
+  test("a subject that the sentence denies: kept here, dropped by the ask tool", () => {
+    for (const text of [
+      "Nothing is deleted. Shall I go ahead?",
+      "Shall I add the flag? It can be removed again.",
+    ]) {
+      expect(passReasons(text)).toContain(SUBJECT_LABEL.deleting);
+      expect(askToolSubjects(text)).toEqual([]);
+    }
+  });
+
+  // Reasons of this check alone. They are reported under a label of the list
+  // and are not entries of it: the ask tool does not read them.
+  test.each([
+    [SUBJECT_LABEL.scope, "Should I widen the task to also cover the importer?"],
+    [SUBJECT_LABEL.outsideVisible, "Shall I comment on the pull request with the result?"],
+    [
+      SUBJECT_LABEL.moneyOrUsage,
+      "I stopped because the usage limit was reached. Shall I carry on with the review?",
+    ],
+  ])("this check's own wider reading of %s is not on the list", (label, question) => {
+    expect(passReasons(question)).toContain(label);
+    expect(askToolSubjects(question)).toEqual([]);
   });
 });

@@ -456,11 +456,21 @@ which is read from the chat for every question.
 ### What passes
 
 The test (easy to undo, no damage, you would recommend it) and the list of subjects come from a
-change to the ask tool: the tool refuses a permission question that names no downside, and its
-list lives in `src/adapters/shared/commands/asks-downside-check.ts`. The list of subjects here is a
-copy, because a hook cannot import from `src/adapters`. It was taken from an earlier state of that
-change and is wider in one place: here the word GitHub alone makes a subject. The two lists must
-be changed together; nothing checks that they stay equal.
+change to the ask tool: the tool refuses a permission question that names no downside
+(`src/adapters/shared/commands/asks-downside-check.ts`). Both checks read one list,
+`packages/shared/src/reserved-subjects.ts`. A subject is added there. A test in
+`permission-question.test.ts` compares what each check reads, entry by entry, so a subject given to
+one check alone fails it.
+
+Both checks first drop the words that name a place and not a subject: a link target, and "on
+GitHub" where a pull request is opened or an approved one is merged. So merging an approved pull
+request with passed checks names no subject in either check.
+
+Two things stay this check's own. A subject counts here also when the sentence denies it (see
+below the table); the ask tool drops such a clause before it reads the list. And three rows of the
+table read wider than the list, under one of its labels: a change of scope ("widen", "also … the
+rest of …"), things outsiders see (a comment posted on a pull request, a milestone, branch
+protection) and a usage limit or quota.
 
 | Pass reason                             | Read from                                                                                                                                                                                                                                                                      |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -507,8 +517,9 @@ prompt that opened the turn. Who wrote a message decides what it can do:
 Only the person's own typed words lift a limit ("no need to ask", "stop asking me"). A note, a
 reminder or a summary that tells the agent to act never does. A message of the person that lifts
 one thing and limits another keeps the limit. A prohibition is never read as lifting: "you can't
-merge without asking", "you can push, but don't merge without asking me" and "don't stop asking"
-each set a limit. A curly apostrophe, as macOS and iOS type it, reads like a straight one. In a note or a summary "ask me" is not read as a
+merge without asking" and "you can push, but don't merge without asking me" each set a limit.
+"Don't stop asking" is not read as lifting one either. By itself it sets no limit; it sets one only
+with a step after it ("don't stop asking me before you merge"). A curly apostrophe, as macOS and iOS type it, reads like a straight one. In a note or a summary "ask me" is not read as a
 limit: in a note it names the note's author, and a summary quotes it from every side. The step in
 the question is read widely ("don't deploy" covers "Shall I release it?").
 
@@ -530,6 +541,19 @@ It is the outcome's `calibration` when the phrase side has no record, and one en
 `extraCalibration` otherwise; the dispatcher writes each as its own line. So a pass is counted as
 a pass and a send-back as a send-back, whatever the other side did, and a pass that should have
 been sent back can be found later.
+
+The review of detector logs reads that field. For the records since the last review, the
+calibration review command reports how many questions were sent back, how many passed as real
+ones and how many were neither (`permissionQuestionsSinceLastReview`; in the text output the line
+`Permission questions:`). The same records are in the general columns too: a question sent back
+is an injected fire, a question that passed is a suppressed one.
+
+Records of a canary run do not reach that count: the run works under a throwaway project root,
+logs are kept per project root, and the review reads only the folder of the repository it runs in.
+The end-to-end probe of this arm (session ids `mt6190-live-probe` and `mt6190-live-probe-2`) left
+17 records in five files. They sit in two project folders that hold nothing else and that belong
+to no checkout or workspace found on that machine, so no review reads them. Nothing was removed
+from any log.
 
 ### What the agent is told
 
@@ -566,9 +590,14 @@ of an order ("do it now", "merge, then report").
   phrase side's own remedy for that turn; its fire is still recorded, as replaced.
 - `evaluatePermissionArm` never throws. An error becomes one stderr line and the phrase side's
   outcome is returned unchanged.
-- The limit check reads every message of the chat, so the cost grows with the chat: about 0.5 ms
-  for 100 transcript lines, 3 ms for 1,000 and 33 ms for 10,000 (made-up chats with 2,000
-  characters a message), inside the guard's budget of 5,000 ms.
+- The limit check reads every message of the chat, so the cost grows with the chat, in a straight
+  line: about 5 ms for 100 transcript lines, 52 ms for 1,000 and 520 ms for 10,000. It is about
+  twice that (10 ms, 100 ms, 1,030 ms) when the messages are full of the words the patterns start
+  on ("you can", "not", "never", "go ahead and"). So a chat of 10,000 such lines uses a tenth to a
+  fifth of the guard's budget of 5,000 ms. Measured on made-up chats in which every line is a
+  message typed by the person, 2,000 characters long: the median of 31 runs of
+  `askFirstLimitState` (15 runs for 10,000 lines) after 5 warm-up runs, with bun 1.5.0 on an arm64
+  Mac.
 
 ### Replay, and why the arm speaks
 
