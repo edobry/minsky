@@ -44,7 +44,7 @@ describe("checkPlanEdit: nothing to ask", () => {
     ["the same text", BASE],
     [
       "a line rewritten in place that says where it went",
-      BASE.replace(RETRY, "- [ ] Moved to mt#1234: retries belong to the uploader."),
+      BASE.replace(RETRY, "Moved to mt#1234: a failed upload is retried by the uploader."),
     ],
   ];
   for (const [name, after] of cases) {
@@ -59,7 +59,7 @@ describe("checkPlanEdit: nothing to ask", () => {
   });
 
   test("a dated note among other new lines stands for the one line lost there", () => {
-    const note = "Narrowed on 2026-03-10 after the review: retries belong to the uploader.";
+    const note = "Narrowed on 2026-03-10: a failed upload is now retried by the uploader.";
     const check = checkPlanEdit(
       BASE,
       BASE.replace(RETRY, `${note}\n- [ ] The log names every file that was skipped.`)
@@ -100,6 +100,34 @@ describe("checkPlanEdit: asks", () => {
 
   test("a line rewritten in place into something else", () => {
     expect(asks(BASE.replace(RETRY, "- [ ] The colour of the button is blue."))).toBe(1);
+  });
+
+  test("the new wording of a reworded criterion does not excuse its deleted neighbour", () => {
+    const after = BASE.replace(
+      `- [ ] ${EXPORT_TEXT}\n${RETRY}`,
+      "- [ ] The export writes one file per day and per region (changed 2026-03-10, PR #12)."
+    );
+    const check = checkPlanEdit(BASE, after);
+    expect(check.reworded).toHaveLength(1);
+    expect(check.lost.map((c) => c.text)).toEqual([RETRY.slice(6)]);
+  });
+
+  test("a dated sentence about something else does not excuse the one line lost", () => {
+    const one = `## Success Criteria\n\n- [ ] ${EXPORT_TEXT}\n`;
+    const note = "Turned into an umbrella; the scope changed on 2026-03-10.";
+    const check = checkPlanEdit(one, `## Summary\n\n${note}\n`);
+    expect(check.lost).toHaveLength(1);
+    // The note is offered as a ready entry for the second try.
+    expect(check.offered).toEqual({ [lineId(EXPORT_TEXT)]: note });
+  });
+
+  test("a dated note that names the short id of the line excuses it", () => {
+    const note = `Dropped on 2026-03-10, see [${lineId(RETRY.slice(6))}] in the review.`;
+    expect(asks(BASE.replace(RETRY, note))).toBe(0);
+  });
+
+  test("a bare word without a date, a task or a pull request excuses nothing", () => {
+    expect(asks(BASE.replace(RETRY, "A failed upload is no longer retried: dropped."))).toBe(1);
   });
 
   test("one dated sentence does not stand for several lines", () => {
@@ -262,6 +290,20 @@ describe("accounting", () => {
     if (result.ok) return;
     expect(result.message).toContain(`${id}  "${RETRY.slice(6)}"`);
     expect(result.message).toContain(`accounting: {"${id}":"dropped: <why>"}`);
+  });
+
+  test("a dated note that did not qualify is offered as the entry to confirm", () => {
+    const result = settlePlanEdit({
+      taskId: "mt#1",
+      check: { ...check, offered: { [id]: "Narrowed on 2026-03-10 to the nightly job." } },
+      accounting: readAccounting(undefined),
+      after: "",
+      today: "2026-03-10",
+      taskStates: new Map(),
+    });
+    expect(result.ok ? "accepted" : result.message).toContain(
+      `"${id}":"dropped: Narrowed on 2026-03-10 to the nightly job."`
+    );
   });
 
   test("each valid entry writes its line with the date and the full old line", () => {

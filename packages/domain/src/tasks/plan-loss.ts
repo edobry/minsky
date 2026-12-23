@@ -14,12 +14,13 @@
  * What counts as a successor of a lost line:
  * - a criterion in the new text that shares about half of its words (a
  *   rewording: it passes and is reported), or
- * - a note that says what happened. A note covers ONE line: the only
- *   criterion lost in that changed stretch. Where several are lost there, only
- *   a note that quotes a line covers it. A plain sentence is a
- *   note when it has a word such as "moved" or "dropped"; a list item, which
- *   may be a new criterion, only when it also names a date, a task or a pull
- *   request. Every line excused this way is reported (`excused`).
+ * - a dated note about it in its place: a new line that says what happened
+ *   (a word such as "moved" or "narrowed") with a date, a task or a pull
+ *   request, that is not itself the new wording of another criterion, and that
+ *   shares two distinctive words with the lost line or names its short id.
+ *   Every line excused this way is reported (`excused`). A dated note that
+ *   stands there without being about the line is offered in the refusal as a
+ *   ready entry (`offered`).
  *
  * An id counts as settled only when its entry is already in the OLD text. A
  * line written into the new text under "Removed from the plan" is not an
@@ -61,12 +62,27 @@ export interface PlanCheck {
   reworded: Array<{ from: string; to: string }>;
   /** Lost criteria that a note in the new text stands for. Reported, never asked about. */
   excused: Array<{ line: string; note: string }>;
+  /**
+   * By id of a lost line: a dated note beside it that did not qualify as its
+   * note. The refusal offers it as the entry, so that it only needs confirming.
+   */
+  offered: Record<string, string>;
 }
 
 export const REMOVED_SECTION_TITLE = "Removed from the plan";
 
 /** Share of words a new line needs in common with an old one to be its rewording. */
 const REWORDING_SHARE = 0.45;
+/** Distinctive words a dated note must share with a lost line to be about it. */
+const NOTE_SHARED_WORDS = 2;
+const STOP_WORDS = new Set(
+  (
+    "the and for with that this from into are was were has have had not but its their there then " +
+    "than when which will would should can may must any all each per one two now new old only " +
+    "also after before over under about onto out off more most such via see moved changed " +
+    "amended dropped delivered narrowed corrected superseded replaced rescoped adjusted"
+  ).split(" ")
+);
 /** Above this many line pairs the line comparison falls back to one block. */
 const MAX_LINE_PAIRS = 4_000_000;
 
@@ -96,10 +112,7 @@ const OVERRULES = [
 const PARKS = [/\bparked\b/i, /\bdo not build (?:it|this)\b/i, /\bshelved\b/i];
 const NOT_PARKED = /\bno longer (?:parked|on hold)\b|\bun-?parked\b/i;
 
-/** A plain sentence with one of these words says what became of a criterion. */
-const SAYS_WHAT_HAPPENED =
-  /\b(?:moved|changed|amended|dropped|delivered|narrowed|corrected|superseded|replaced|rescoped|split|merged into|covered by|owned by|done by|shipped|adjusted)\b/i;
-/** A list item is a note only when it names a task the line moved to, */
+/** A dated note names a task the line moved to, */
 const MOVED_TO_TASK = /\bmoved\b[^\n]{0,120}\b[a-z]{2,}#\d+/i;
 /** or says what happened together with a date, a task or a pull request. */
 const DATED_NOTE =
@@ -355,6 +368,7 @@ export function checkPlanEdit(before: string, after: string): PlanCheck {
   const lost: Criterion[] = [];
   const reworded: PlanCheck["reworded"] = [];
   const excused: PlanCheck["excused"] = [];
+  const offered: PlanCheck["offered"] = {};
   const unmatched: Criterion[] = [];
 
   for (const criterion of gone) {
@@ -379,35 +393,56 @@ export function checkPlanEdit(before: string, after: string): PlanCheck {
 
   for (const criterion of unmatched) {
     const hunk = hunks.find((h) => criterion.line >= h.removed[0] && criterion.line < h.removed[1]);
-    const note = hunk ? noteFor(criterion, hunk, unmatched) : undefined;
-    if (note) excused.push({ line: criterion.text, note });
-    else lost.push(criterion);
+    const { note, offer } = hunk ? noteFor(criterion, hunk, [...taken]) : {};
+    if (note) {
+      excused.push({ line: criterion.text, note });
+      continue;
+    }
+    lost.push(criterion);
+    if (offer) offered[criterion.id] = offer;
   }
 
-  return { lost, blocks: findBlocks(old, next), reworded, excused };
+  return { lost, blocks: findBlocks(old, next), reworded, excused, offered };
 }
 
-function isNote(line: string): boolean {
-  if (MOVED_TO_TASK.test(line) || DATED_NOTE.test(line)) return true;
-  // A list item may be a new criterion; an ordinary word in it proves nothing.
-  return !LIST_ITEM.test(line) && SAYS_WHAT_HAPPENED.test(line);
+function isDatedNote(line: string): boolean {
+  return MOVED_TO_TASK.test(line) || DATED_NOTE.test(line);
 }
 
-/** The note in a changed stretch that stands for this criterion, if there is one. */
-function noteFor(criterion: Criterion, hunk: Hunk, unmatched: Criterion[]): string | undefined {
-  const added = hunk.added.map((l) => l.trim()).filter((l) => l !== "");
-  const notes = added.filter(isNote);
-  // A note that quotes the line stands for it, however many lines it quotes.
-  const naming = notes.find((l) => normalizeLine(l).includes(criterion.norm));
-  if (naming) return naming;
-  // Otherwise one note stands for one line, so only where one line was lost.
-  const lostHere = unmatched.filter((c) => c.line >= hunk.removed[0] && c.line < hunk.removed[1]);
-  if (lostHere.length !== 1) return undefined;
-  // A note with a date, a task or a pull request may stand among other new
-  // lines (a wrapped sentence, the criterion that replaces the old one). A
-  // bare word such as "dropped" counts only when nothing else was put there.
-  const dated = added.find((l) => MOVED_TO_TASK.test(l) || DATED_NOTE.test(l));
-  return dated ?? (added.length === 1 ? notes[0] : undefined);
+/** Words that say what a line is about: no stop words, no numbers or dates, no task ids. */
+function distinctiveWords(text: string): Set<string> {
+  return new Set(
+    [...words(text)].filter((w) => !STOP_WORDS.has(w) && !/^\d+$/.test(w) && !w.includes("#"))
+  );
+}
+
+/**
+ * The dated note in a changed stretch that excuses this criterion, and failing
+ * that, a dated note there that may be offered as an entry to confirm.
+ *
+ * A note excuses a line only if it is not itself the new wording of another
+ * criterion, and is about this line: it shares two distinctive words with it,
+ * or names its short id.
+ */
+function noteFor(
+  criterion: Criterion,
+  hunk: Hunk,
+  successors: Criterion[]
+): { note?: string; offer?: string } {
+  const about = distinctiveWords(criterion.text);
+  let offer: string | undefined;
+  for (const raw of hunk.added) {
+    const line = raw.trim();
+    if (!isDatedNote(line)) continue;
+    const item = normalizeLine(line.match(LIST_ITEM)?.[3] ?? line);
+    if (item !== "" && successors.some((c) => c.norm.includes(item))) continue;
+    offer ??= line;
+    if (line.toLowerCase().includes(`[${criterion.id}]`)) return { note: line };
+    let shared = 0;
+    for (const w of distinctiveWords(line)) if (about.has(w)) shared++;
+    if (shared >= NOTE_SHARED_WORDS) return { note: line };
+  }
+  return { offer };
 }
 
 /** Boxes that are neither ticked nor accounted for under "Removed from the plan". */

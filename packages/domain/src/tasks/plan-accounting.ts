@@ -142,7 +142,7 @@ export function settlePlanEdit(args: {
   }
 
   if (problems.size === 0) return { ok: true, entries, reworded };
-  return { ok: false, message: renderRefusal(taskId, asked, problems) };
+  return { ok: false, message: renderRefusal(taskId, asked, problems, check.offered ?? {}) };
 }
 
 function entryProblem(
@@ -191,7 +191,12 @@ function renderEntry(entry: AccountingEntry, item: Asked, today: string): string
 
 const SHOWN_LENGTH = 160;
 
-function renderRefusal(taskId: string, asked: Asked[], problems: Map<string, string>): string {
+function renderRefusal(
+  taskId: string,
+  asked: Asked[],
+  problems: Map<string, string>,
+  offered: Record<string, string>
+): string {
   const shorten = (s: string) => (s.length > SHOWN_LENGTH ? `${s.slice(0, SHOWN_LENGTH)}…` : s);
   const lost = asked.filter((a) => a.criterion);
   const blocks = asked.filter((a) => a.block);
@@ -213,14 +218,25 @@ function renderRefusal(taskId: string, asked: Asked[], problems: Map<string, str
     out.push("Entries that do not hold:", ...wrong.map(([id, problem]) => `  ${id}  ${problem}`));
   }
   const example = Object.fromEntries(
-    asked.map((a) => [a.id, a.block ? "kept" : "dropped: <why>"] as const)
+    asked.map((a) => {
+      const note = offered[a.id]?.replace(/\s+/g, " ").trim();
+      return [a.id, a.block ? "kept" : `dropped: ${note ?? "<why>"}`] as const;
+    })
   );
+  const hasOffer = asked.some((a) => offered[a.id] !== undefined);
   out.push(
     "Send the same call again with one entry per id:",
     `  accounting: ${JSON.stringify(example)}`,
     'An entry is "delivered: <where>", "moved: <open task id>", "dropped: <why>" or',
     '"reworded: <the new line>". For a block, "kept" says the older criteria stay in force.',
-    "A line that you rewrite in place to say where it went needs no entry."
+    ...(hasOffer
+      ? [
+          "Where the new text has a dated note beside a lost line, it is filled in above as the entry:",
+          "send it as it is if the note is about that line, or correct it.",
+        ]
+      : []),
+    "No entry is needed where a dated note in the line's place is about that line: it names",
+    "its id, or shares two of its words."
   );
   return out.join("\n");
 }
