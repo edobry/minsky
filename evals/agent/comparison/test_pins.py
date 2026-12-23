@@ -7,7 +7,7 @@ From `evals/`: `python3.13 -B -m unittest agent.comparison.test_pins`
 import contextlib, io, json, sys, unittest
 
 from agent import client
-from agent.comparison import arms, count, pins, run, seeded, test_arms
+from agent.comparison import arms, count, pins, run, score, seeded, test_arms
 from agent.comparison.test_arms import LONG, SHORT
 from agent.comparison.test_run import Case, SANDBOX, fake_client, fake_project, stream
 
@@ -32,7 +32,7 @@ class Manifest(Case):
         self.assertEqual((m['model'], m['effort'], m['hooks'], m['max_turns']), (self.MODEL, self.EFFORT, 'on', 50))
         self.assertEqual(json.loads(self.pins_off.read_text())['hooks'], 'off by request')
         self.assertNotEqual(self.pins_sha256, self.pins_off_sha256)
-        self.assertEqual(m['scorer_sha256'], pins.sha256_file(pins.HERE / 'score.py'))
+        self.assertEqual(m['scorer_sha256'], score.scorer_sha256())
         self.assertEqual(m['runner_sha256'], pins.sha256_file(pins.HERE / 'run.py'))
         self.assertEqual(sorted(m['runner_files']), sorted(pins.RUNNER_FILES))
         self.assertEqual(m['skills'], dict(today=['s'], short=['s']))

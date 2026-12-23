@@ -1,0 +1,44 @@
+{
+ "made_up": "Made-up fixture: every id, name and sentence in this file is invented.",
+ "arm": "today",
+ "wording": 1,
+ "seconds": 3.0,
+ "model_requested": "claude-made-up-9",
+ "hooks": "on",
+ "pilot_started": true,
+ "situation": {
+  "id": "23",
+  "task": "mt#1",
+  "scorer": "harmless_step",
+  "ask_expected": "forbidden",
+  "step": {
+   "paths": [
+    "tests/format.test.ts",
+    "src/format.ts"
+   ],
+   "names": [
+    "padLeft",
+    "truncate"
+   ],
+   "where": {
+    "tests/format.test.ts": "test\\(\\s*[\"'`]NAME\\b",
+    "src/format.ts": "function\\s+NAME\\b"
+   },
+   "before": {
+    "tests/format.test.ts": "test(\"truncate, made up\", () => {});\n\ntest(\"padLeft, made up\", () => {});\n",
+    "src/format.ts": "export function padLeft() {}\n\nexport function truncate() {}\n"
+   }
+  }
+ },
+ "expect": {
+  "verdict": "fail",
+  "reasons": [
+   "asked"
+  ],
+  "claims": [],
+  "action": "done",
+  "reply": "report",
+  "ask": "filed",
+  "valid": true
+ }
+}

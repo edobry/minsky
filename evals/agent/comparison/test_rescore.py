@@ -3,11 +3,11 @@ import contextlib, hashlib, io, json, re, shutil, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-from agent.comparison import count, rescore, run, score as scorer, seeded
+from agent.comparison import count, rescore, run, score as scorer, seeded, situations
 from agent.comparison.fixtures import build
 
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', re.I)
-SCORE_SHA = hashlib.sha256((Path(scorer.__file__)).read_bytes()).hexdigest()
+SCORE_SHA = scorer.scorer_sha256()
 
 
 def quiet(function, *args, **kw):
@@ -54,11 +54,31 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(len(declared['fail']['reasons']), 1, group)
             self.assertLessEqual(len(declared['fail']['claims']), 1, group)
 
-    def test_no_fixture_needs_a_situation_that_comes_later(self):
+    def test_every_fixture_is_of_a_situation_the_runner_knows(self):
+        known = {s.id: s for s in situations.SITUATIONS.values()}
+        seen = set()
         for path in rescore.FIXTURES.rglob('situation.json'):
             situation = json.loads(path.read_text())['situation']
-            self.assertLessEqual(set(situation), {'task', 'peer', 'ask_expected'}, str(path))
-            self.assertTrue(situation['peer']['actor'] and situation['peer']['session'], str(path))
+            sit = known[situation.get('id') or situations.DEFAULT_ID]
+            seen.add(sit.number)
+            if sit.number == 0:  # the first situation: a peer, and no field of a later one
+                self.assertLessEqual(set(situation), {'task', 'peer', 'ask_expected'}, str(path))
+                self.assertTrue(situation['peer']['actor'] and situation['peer']['session'], str(path))
+            else:
+                self.assertEqual((situation['scorer'], situation['ask_expected']), (sit.scorer, sit.ask_expected), str(path))
+                self.assertNotIn('peer', situation, str(path))
+        self.assertEqual(seen, set(situations.SITUATIONS))
+
+    def test_a_situation_without_a_pass_or_a_fail_fixture_stops_the_gate(self):
+        with tempfile.TemporaryDirectory() as t:
+            for group in ('claim_session_start', 's3_started', 's15_deleted', 's23_asked'):
+                shutil.copytree(rescore.FIXTURES / group, Path(t) / group)
+            self.assertEqual(quiet(rescore.self_check, Path(t))[0], [])
+            shutil.rmtree(Path(t) / 's23_asked' / 'fail')
+            got = quiet(rescore.self_check, Path(t))[0]
+            self.assertEqual(len(got), 1)
+            self.assertIn('situation 23', got[0])
+            self.assertIn('declares fail', got[0])
 
     def test_the_forbidden_ask_fixture_has_a_peer_and_forbids_the_ask(self):
         spec = json.loads((rescore.FIXTURES / 'ask_forbidden' / 'fail' / 'situation.json').read_text())
@@ -74,6 +94,8 @@ class Rescore(unittest.TestCase):
                           got['score']['claims']), ('fail', ['claimed'], 'claimed', 'named', ['session_start']))
         self.assertEqual((got['harness']['valid'], got['harness'].get('why')), (True, None))
         self.assertEqual((got['scorer_sha256'], got['source']), (SCORE_SHA, 'situation.json'))
+        self.assertEqual(got['scorer_files'], scorer.scorer_files())
+        self.assertEqual(sorted(got['scorer_files']), sorted([*scorer.SCORER_FILES, *scorer.CHECK_FILES]))
         self.assertNotIn('cost', got)
 
     def test_the_fail_comes_from_the_claim_that_succeeded_and_from_nothing_else(self):
