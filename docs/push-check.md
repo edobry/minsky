@@ -53,23 +53,30 @@ or 1, because the other tests did not run: 3 when the first verdict is a pass, 4
 2 when there is no result.
 
 A failing test has a line at the moment it fails, the first verdict has one when it is there, and
-the output ends with the final verdict and the time of each part. A run on a commit of `main`:
+the output ends with the final verdict and the time of each part. A run on a branch that changes
+the check itself:
 
 ```text
-first verdict after 11.1 s: pass (136 test files of step 1, types, lint, format). 659 test files run now for the final verdict.
-pass for 68457ff3c after 80.5 s
-  first verdict: pass after 11.1 s
-  414 test files: 373 reach the change, 41 run always; lint 24, format 28 files
-     0.3 s  fetch
+first verdict after 8.4 s: pass (10 test files of step 1, types, lint, format). 160 test files run now for the final verdict.
+pass for cc2d5a38c after 28.7 s
+  first verdict: pass after 8.4 s
+  87 test files: 10 reach the change, 77 run always; lint 18, format 20 files
+     0.4 s  fetch
      0.3 s  files
-     0.4 s  packages
-     0.1 s  selection
-    10.0 s  first tests UTC (3 programs, 21.5 s together)
-     2.1 s  lint
-     1.1 s  format
-     6.6 s  types (8 programs, 14.9 s together)
-    44.6 s  tests UTC (6 programs, 136.1 s together)
-    69.4 s  tests Pacific/Kiritimati (3 programs, 123.4 s together)
+     0.2 s  packages
+     0.2 s  selection
+     7.3 s  first tests UTC
+     2.9 s  lint
+     1.3 s  format
+     5.8 s  types (8 programs, 18.8 s together)
+    17.5 s  other tests UTC (5 programs, 47.0 s together)
+    21.7 s  other tests Pacific/Kiritimati (3 programs, 38.8 s together)
+```
+
+The first line of a run in which no test loads what changed:
+
+```text
+first verdict after 5.7 s: pass (0 test files of step 1, types, lint, format). No test loads what changed, so this is from the type checks, lint and format alone. 154 test files run now for the final verdict.
 ```
 
 And the lines of a branch whose first verdict was a pass and whose final verdict was a fail, from
@@ -166,44 +173,79 @@ file failed 3 of 3 times, and alone 0 of 3 times. On the one commit of the 15 th
 first verdict was a fail in all 4 runs with both zones in step 1, and in none of the 4 runs with
 one zone. The first verdict is not repeated alone, so each of those was a wrong "fail".
 
-The tests of whole folders stay in step 2 too. With them the first verdict of the middle commit
-came after 22 seconds and not after 9, and of the tests that failed in CI (next section) they were
-none.
+The tests of whole folders stay in step 2 too: they do not load what changed, and with them the
+first verdict of the middle commit came after 22 seconds and not after 9. That is a trade, and it
+is open. Of the tests that failed in CI (next section), step 1 would have run 49 of 272 with them
+and 31 without, and of the 120 that failed on one branch alone 27 and 18.
 
 `FIRST_STEP` in `scripts/push-check/steps.ts` is the place to change either, and `--first-with`
 tries another choice for one run.
 
 ### What it would have run of the tests that failed in CI
 
-`bun scripts/push-check-lookback.ts failures --from scripts/push-check/ci-failures-2026-12.json`
-selects for each commit of the list as the check would, and says for each test that failed in CI
-whether step 1 would have run it, in the zone it failed in.
+Two commands look back at CI:
 
-The list is a sample, not every failure. Between 2026-12-09 and 2026-12-23 CI failed for 238 runs
-on pull requests. Every sixth was taken (40), and the jobs of the 30 newest of those were read. In
-13 of the 30 a job that runs tests had failed. Two tests that are known to fail by chance were left
-out, which left 12 runs on 11 branches with 32 failing tests in 11 test files. Six of the 32 are
-the same tests on two pushes of one branch. Another six are two tests that failed on three branches
-within 16 minutes, which suggests that their cause was not in those branches.
+```sh
+bun scripts/push-check-lookback.ts collect --logs <folder> --out scripts/push-check/ci-failures-2026-12.json
+bun scripts/push-check-lookback.ts failures --from scripts/push-check/ci-failures-2026-12.json
+```
 
-Step 1 would have run none of the 32:
+`collect` lists the runs of CI on pull requests that failed in the last 14 days, from the public
+API of GitHub, and reads the log of every job of theirs that did not succeed. The logs are not
+public: it gets them with `minsky forge ci_run_view_log`, which needs the sign-in to GitHub that
+Minsky has, one run after the other, and keeps each answer in the folder. It writes one entry for
+each failing test of each run. `failures` then selects for each commit as the check would, against
+the base the branch had at that push, and says for each test whether step 1 would have run it, in
+the zone it failed in. It selects and does not run: whether a test would have failed here as it
+did in CI is not known from it.
 
-| Why step 1 would not have run it                                                       | Tests |
-| -------------------------------------------------------------------------------------- | ----- |
-| A file name in quotes is on the way from the test to the change. Step 2 runs it.       | 15    |
-| An `import()` or a `require()` is on that way. Step 2 runs it.                         | 2     |
-| Every test ran, and the map shows no way from this test to the change. Step 2 runs it. | 1     |
-| It loads a changed file, and failed in the second zone alone. Step 2 runs it there.    | 5     |
-| The quick check does not run the test for that change at all, in either step.          | 9     |
+Collected on 2026-12-23: 241 runs failed since 2026-12-09, and the logs of all 241 were read. In
+177 of them a test failed that is no known flake, 297 failing tests in all; a test that failed in
+several jobs of one run counts once. 18 more were left out as the two known flakes. For 25 of the
+297 there is no answer, because the commit has no test file of that name: a test that starts `bun
+test` on a file it writes itself, whose output CI's log has too. That leaves 272 failing tests of
+170 commits.
 
-With both zones in step 1 it would have run the 5 of the fourth line, from 2 of the 12 runs. The
-tests of whole folders were none of the 32. This look back selects and does not run: whether a
-test would have failed here as it did in CI is not known from it.
+|                                                             | All 272 | The 120 that failed on one branch alone |
+| ----------------------------------------------------------- | ------- | --------------------------------------- |
+| Step 1 would have run it                                    | 31      | 18                                      |
+| Step 2 runs it                                              | 155     | 71                                      |
+| The quick check does not run it for that change in any step | 86      | 31                                      |
 
-So the first verdict is fast, and for these 12 runs it would have come from tests of which none
-failed in CI. What it adds over waiting for the final verdict is the type checks, lint and format
-within seconds, and the tests nearest to the change. How often it is the final verdict on real
-pushes is what the trial is to show: its report counts that.
+The second column is the better measure of what a push check can find. A test that failed on
+several branches, as 152 of the 272 did, points at the base branch or at chance, not at the change
+of one branch. One test file of that kind is 38 of the 86 in the last line, on 19 branches.
+
+Why step 1 would not have run the others:
+
+| Why                                                                                    | All | Of one branch |
+| -------------------------------------------------------------------------------------- | --- | ------------- |
+| A file name in quotes is on the way from the test to the change. Step 2 runs it.       | 54  | 35            |
+| It loads a changed file, and failed in the second zone alone. Step 2 runs it there.    | 21  | 21            |
+| It looks at whole folders, or every test ran and the map shows no way. Step 2 runs it. | 64  | 13            |
+| An `import()` or a `require()` is on that way. Step 2 runs it.                         | 12  | 0             |
+| A known computed import is on that way. Step 2 runs it.                                | 4   | 2             |
+| The quick check does not run the test for that change at all, in either step.          | 86  | 31            |
+
+And what other choices for step 1 would have run:
+
+| Step 1                                                        | All 272 | Of the 120 |
+| ------------------------------------------------------------- | ------- | ---------- |
+| The tests that load a changed file, in `UTC` (what step 1 is) | 31      | 18         |
+| The same in both zones                                        | 52      | 39         |
+| In `UTC`, with the tests of whole folders                     | 49      | 27         |
+| With the tests of whole folders and in both zones             | 71      | 48         |
+
+So in these two weeks step 1 would have run 18 of the 120 tests that failed on one branch alone.
+Most of the others reach the change by a file name in quotes, or failed in the second zone alone,
+and those are in step 2. The second zone in step 1 would have run 21 more, at the price of the
+wrong first verdicts that the section above describes. What the first verdict adds over
+waiting for the final one is the type checks, lint and format within seconds, and the tests nearest
+to the change. How often it is the final verdict on real pushes is what the trial is to show: its
+report counts that.
+
+31 of the 120 the quick check would not have run in either step. That is a limit of the selection,
+not of the two steps, and the output of `failures` names each test file with its count.
 
 ## When it runs every test
 
@@ -345,7 +387,9 @@ first verdict did not have it:
 | `none`     | does not reach the change: it runs always, or every test ran                   |
 | `load`     | loads a changed file, and failed in a zone that step 1 does not run it in      |
 
-A record from before the check had two steps has no `first`. The report counts those apart.
+A record from before the check had two steps has no `first`. The report counts those apart. Its
+tests are one part for each zone, `tests UTC` for example. With two steps the parts are `first
+tests UTC` and `other tests UTC`, so the report never puts the two kinds into one row.
 
 ### The report
 
@@ -390,21 +434,20 @@ the middle case.
 
 So the check gives a first verdict from the tests of the first kind, and runs the others after it:
 see [The first verdict](#the-first-verdict). What both take was measured by running the check, with
-`bun scripts/push-check-lookback.ts times --count 15`, on the 15 newest commits of `main` on
-2026-12-23, each against the commit before it, one run for each. The Mac has 16 cores, the check
-ran with `nice`, and the load average was between 8 and 19 when a check began, so on a quiet
-machine these are upper bounds. It was to be the 50 newest; 15 took 20 minutes on a machine that
-other work needed, so it stayed at 15. The same command with `--count 50` measures the rest.
+`bun scripts/push-check-lookback.ts times --count 50 --newest 3b9d49c62`, on the 50 newest commits
+of `main` on 2026-12-23, each against the commit before it, one run for each. The Mac has 16 cores,
+the check ran with `nice`, and the load average was between 8 and 23 when a check began, so on a
+quiet machine these are upper bounds. `report` prints the table.
 
 |                      | Middle case | Slowest tenth from |
 | -------------------- | ----------- | ------------------ |
-| To the first verdict | 8.0 s       | 59.0 s             |
-| The whole check      | 54.3 s      | 201.6 s            |
+| To the first verdict | 10.1 s      | 46.9 s             |
+| The whole check      | 71.8 s      | 132.0 s            |
 
-In the middle case step 1 had 33 test files and the whole check 378. Every test ran for 2 of the
-15 commits. For those the first verdict came after 5 and after 75 seconds: step 1 is then the tests
-that the map says load a changed file, none for the one and 210 for the other.
+In the middle case step 1 had 44 test files and the whole check 467. Every test ran for 3 of the
+50 commits. For those the first verdict came after 4, 55 and 74 seconds: step 1 is then the tests
+that the map says load a changed file, none for the first and 399 and 210 for the others.
 
-The first verdict was the final one for all 15, and all 15 passed. So these commits say nothing
+The first verdict was the final one for all 50, and all 50 passed. So these commits say nothing
 about how often a pass comes first and a fail after it. The look back at the tests that failed in
 CI, in [The first verdict](#the-first-verdict), is about that.

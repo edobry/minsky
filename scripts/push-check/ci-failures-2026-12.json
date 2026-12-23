@@ -1,154 +1,187 @@
 [
   {
-    "commit": "6aa6e75b711dbe0526be4f583edfb4854c07b572",
-    "file": ".minsky/hooks/deploy-verification-after-merge.test.ts",
-    "test": "loadLocalRestartHints reads this repository's reviewer as a local target (mt#5327)",
-    "job": "the other suites and the second zone",
-    "url": "https://github.com/edobry/minsky/actions/runs/50163395166"
-  },
-  {
-    "commit": "9ebcab8301d9998f25d7127ca0c522a7a2fd3261",
-    "file": "packages/domain/src/rules/corpus.test.ts",
-    "test": "SC8 — the corpus and this repository's own rules must not drift apart > every promoted rule's body matches its twin in .minsky/rules",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51145520188"
-  },
-  {
-    "commit": "5dcc1351c10a3004dcc37c9fddfed770cb0e6ffd",
-    "file": "src/mcp/ask-background-wait.test.ts",
-    "test": "a chat that stops while it waits for an answer > is told after a restart of the server, and only it takes the answer, once",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51166911056"
-  },
-  {
-    "commit": "5dcc1351c10a3004dcc37c9fddfed770cb0e6ffd",
-    "file": "src/mcp/ask-background-wait.test.ts",
-    "test": "the wait without a time limit > is not offered over MCP and refused there, because it would hold the turn",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51166911056"
-  },
-  {
-    "commit": "5bb55546bd1ed2159a35fb8f78bad2d87f681a01",
-    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
-    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51168773301"
-  },
-  {
-    "commit": "5bb55546bd1ed2159a35fb8f78bad2d87f681a01",
-    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
-    "test": "cleanText > counts and judges every address of a list by itself",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51168773301"
-  },
-  {
-    "commit": "7e4057d2f24332e7cde17d477eec1985d4fe6baf",
-    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
-    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51170483213"
-  },
-  {
-    "commit": "7e4057d2f24332e7cde17d477eec1985d4fe6baf",
-    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
-    "test": "cleanText > counts and judges every address of a list by itself",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51170483213"
-  },
-  {
-    "commit": "4431bc1cd0acbdab487f8c234fdf18bd2bcb3bf4",
-    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
-    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51172015619"
-  },
-  {
-    "commit": "4431bc1cd0acbdab487f8c234fdf18bd2bcb3bf4",
-    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
-    "test": "cleanText > counts and judges every address of a list by itself",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51172015619"
-  },
-  {
-    "commit": "0a07f9baaeb93cdd88836fee1e377306ae209804",
-    "file": ".minsky/hooks/types.test.ts",
-    "test": "canonicalMinskyToolName > the list of tools is the one in the code (else run scripts/generate-hook-tool-names.ts)",
-    "job": "the other suites and the second zone",
-    "url": "https://github.com/edobry/minsky/actions/runs/51222150654"
-  },
-  {
-    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
-    "file": "src/cockpit/widgets/restart-rules.test.ts",
-    "test": "the card's verdict is the daemon's verdict > minsky-mcp: neither does for files it does not load",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
-  },
-  {
-    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
-    "file": "src/cockpit/widgets/restart-rules.test.ts",
-    "test": "the card's verdict is the daemon's verdict > minsky-ops: neither does for files it does not load",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
-  },
-  {
-    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "commit": "c836358213dc3edc284dae27009d4407936281c4",
+    "branch": "task/mt-5158",
     "file": "tests/architecture/loaded-files.test.ts",
     "test": "what each service loads is known completely > minsky-mcp: every import leads to a file and every computed load is declared",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51266214418"
   },
   {
-    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "commit": "c836358213dc3edc284dae27009d4407936281c4",
+    "branch": "task/mt-5158",
     "file": "tests/architecture/loaded-files.test.ts",
     "test": "what each service loads is known completely > minsky-ops: every import leads to a file and every computed load is declared",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51266214418"
   },
   {
-    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "commit": "c836358213dc3edc284dae27009d4407936281c4",
+    "branch": "task/mt-5158",
     "file": "tests/architecture/service-restart-rule.test.ts",
     "test": "a merge that changes only files the service does not load > the Minsky server keeps running",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51266214418"
   },
   {
-    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "commit": "c836358213dc3edc284dae27009d4407936281c4",
+    "branch": "task/mt-5158",
     "file": "tests/architecture/service-restart-rule.test.ts",
     "test": "a merge that changes only files the service does not load > the ops daemon keeps running",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51266214418"
   },
   {
-    "commit": "1aec15f04e3d1ed4f57c1749eb6e105d3bf29750",
-    "file": ".minsky/hooks/types.test.ts",
-    "test": "canonicalMinskyToolName > every Minsky tool has one name, whatever the server is called",
-    "job": "the other suites and the second zone",
-    "url": "https://github.com/edobry/minsky/actions/runs/51234726869"
+    "commit": "c836358213dc3edc284dae27009d4407936281c4",
+    "branch": "task/mt-5158",
+    "file": "src/cockpit/widgets/restart-rules.test.ts",
+    "test": "the card's verdict is the daemon's verdict > minsky-mcp: neither does for files it does not load",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51266214418"
   },
   {
-    "commit": "1aec15f04e3d1ed4f57c1749eb6e105d3bf29750",
-    "file": ".minsky/hooks/types.test.ts",
-    "test": "canonicalMinskyToolName > the list of tools is the one in the code (else run scripts/generate-hook-tool-names.ts)",
-    "job": "the other suites and the second zone",
-    "url": "https://github.com/edobry/minsky/actions/runs/51234726869"
+    "commit": "c836358213dc3edc284dae27009d4407936281c4",
+    "branch": "task/mt-5158",
+    "file": "src/cockpit/widgets/restart-rules.test.ts",
+    "test": "the card's verdict is the daemon's verdict > minsky-ops: neither does for files it does not load",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51266214418"
   },
   {
-    "commit": "86cfddbbbc64c126af2e4f12354546d3c0a8b11c",
-    "file": "scripts/compact-note.test.ts",
-    "test": "a chat in which the person typed nothing > gets a note, and hears that nothing was found, where, and who opened the chat",
-    "job": "the second zone alone",
-    "url": "https://github.com/edobry/minsky/actions/runs/51239716359",
+    "commit": "c921a4f44b82d7cd92f5123e7505d7e3b0e369b5",
+    "branch": "task/mt-6195",
+    "file": "src/cockpit/scope-census.test.ts",
+    "test": "cockpit scope census (mt#4730) > every route module is scope-consuming or on the allowlist",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51265116739"
+  },
+  {
+    "commit": "6b7361f3df3f860dc4614c4741a34d7c62b1789f",
+    "branch": "task/mt-6168",
+    "file": "src/adapters/shared/tool-effect-coverage.test.ts",
+    "test": "tool-effect coverage over the registered tool surface > the table carries no entry for a tool that is not registered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51255365428"
+  },
+  {
+    "commit": "6b7361f3df3f860dc4614c4741a34d7c62b1789f",
+    "branch": "task/mt-6168",
+    "file": "src/adapters/shared/tool-effect-coverage.test.ts",
+    "test": "snapshot freshness against the command sources > no command id in the sources is missing from the snapshot",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51255365428"
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "branch": "task/mt-5158",
+    "file": "tests/architecture/service-restart-rule.test.ts",
+    "test": "a merge that changes only files the service does not load > the Minsky server keeps running",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "branch": "task/mt-5158",
+    "file": "tests/architecture/service-restart-rule.test.ts",
+    "test": "a merge that changes only files the service does not load > the ops daemon keeps running",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "branch": "task/mt-5158",
+    "file": "tests/architecture/loaded-files.test.ts",
+    "test": "what each service loads is known completely > minsky-mcp: every import leads to a file and every computed load is declared",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "branch": "task/mt-5158",
+    "file": "tests/architecture/loaded-files.test.ts",
+    "test": "what each service loads is known completely > minsky-ops: every import leads to a file and every computed load is declared",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "branch": "task/mt-5158",
+    "file": "src/cockpit/widgets/restart-rules.test.ts",
+    "test": "the card's verdict is the daemon's verdict > minsky-mcp: neither does for files it does not load",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  },
+  {
+    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "branch": "task/mt-5158",
+    "file": "src/cockpit/widgets/restart-rules.test.ts",
+    "test": "the card's verdict is the daemon's verdict > minsky-ops: neither does for files it does not load",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+  },
+  {
+    "commit": "d7d72cff72d6f9ac04b63898ce32008c0a0810e4",
+    "branch": "task/mt-6195",
+    "file": "src/cockpit/scope-census.test.ts",
+    "test": "cockpit scope census (mt#4730) > every route module is scope-consuming or on the allowlist",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51247674101"
+  },
+  {
+    "commit": "05f6c240991d6a8af1d7a24886bdd814db9d2cd6",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "a block on top that replaces the older criteria (tasks.spec.patch) > the date of an entry is the local date of the machine, not the UTC date",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51247665138"
+  },
+  {
+    "commit": "a10db489910fac0c7ddd88915f2387a220266802",
+    "branch": "task/mt-6154",
+    "file": "packages/domain/src/rules/corpus.test.ts",
+    "test": "SC8 — the corpus and this repository's own rules must not drift apart > every promoted rule's body matches its twin in .minsky/rules",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51247609771"
+  },
+  {
+    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
+    "branch": "task/mt-3575",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > names the whole run",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
     "secondZoneOnly": true
   },
   {
     "commit": "0c0592202216cda47539a128d290be462a12a2a0",
-    "file": "evals/feasibility/vercel/unit.test.ts",
-    "test": "local sandbox > file API refuses paths outside the sandbox root",
-    "job": "the other suites",
-    "url": "https://github.com/edobry/minsky/actions/runs/51242303518"
+    "branch": "task/mt-3575",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > replaces a seed and a process number that the run was started with",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
+    "secondZoneOnly": true
   },
   {
     "commit": "0c0592202216cda47539a128d290be462a12a2a0",
+    "branch": "task/mt-3575",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > quotes what a shell would split",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
+    "branch": "task/mt-3575",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > names one process of it",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
+    "branch": "task/mt-3575",
     "file": "evals/feasibility/vercel/unit.test.ts",
     "test": "local sandbox > host-side file API refuses symlinks a sandboxed command left pointing outside ROOT",
     "job": "the other suites",
@@ -156,76 +189,2270 @@
   },
   {
     "commit": "0c0592202216cda47539a128d290be462a12a2a0",
-    "file": "scripts/test-order-seed.test.ts",
-    "test": "repeatCommand > names one process of it",
-    "job": "the second zone alone",
-    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
+    "branch": "task/mt-3575",
+    "file": "evals/feasibility/vercel/unit.test.ts",
+    "test": "local sandbox > file API refuses paths outside the sandbox root",
+    "job": "the other suites",
+    "url": "https://github.com/edobry/minsky/actions/runs/51242303518"
+  },
+  {
+    "commit": "a27b70dd94c4534ca1a9fe4f75bbad8000641b92",
+    "branch": "task/mt-5815",
+    "file": "src/mcp/shim/client.test.ts",
+    "test": "DaemonClient.send — messages as they arrive (mt#5880) > a connection cut after the reply does not turn the answer into an error",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51241963938"
+  },
+  {
+    "commit": "e7d8e20d1aea51afe820621b9a4f394dbee14787",
+    "branch": "task/mt-6168",
+    "file": "src/adapters/shared/tool-effect-coverage.test.ts",
+    "test": "tool-effect coverage over the registered tool surface > the table carries no entry for a tool that is not registered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51240589374"
+  },
+  {
+    "commit": "e7d8e20d1aea51afe820621b9a4f394dbee14787",
+    "branch": "task/mt-6168",
+    "file": "src/adapters/shared/tool-effect-coverage.test.ts",
+    "test": "snapshot freshness against the command sources > no command id in the sources is missing from the snapshot",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51240589374"
+  },
+  {
+    "commit": "117ed4dbf7a054190c0fcaed788a71ac83d747c8",
+    "branch": "task/mt-6154",
+    "file": "packages/domain/src/rules/corpus.test.ts",
+    "test": "SC8 — the corpus and this repository's own rules must not drift apart > every promoted rule's body matches its twin in .minsky/rules",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51239921204"
+  },
+  {
+    "commit": "86cfddbbbc64c126af2e4f12354546d3c0a8b11c",
+    "branch": "task/mt-6194",
+    "file": "scripts/compact-note.test.ts",
+    "test": "a chat in which the person typed nothing > gets a note, and hears that nothing was found, where, and who opened the chat",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51239716359",
     "secondZoneOnly": true
   },
   {
-    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
-    "file": "scripts/test-order-seed.test.ts",
-    "test": "repeatCommand > names the whole run",
-    "job": "the second zone alone",
-    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
-    "secondZoneOnly": true
+    "commit": "3580071dfc2f94b66a7fe7336d64e28ec35d7b4d",
+    "branch": "task/mt-6195",
+    "file": "src/cockpit/scope-census.test.ts",
+    "test": "cockpit scope census (mt#4730) > every route module is scope-consuming or on the allowlist",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51239057563"
   },
   {
-    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
-    "file": "scripts/test-order-seed.test.ts",
-    "test": "repeatCommand > quotes what a shell would split",
-    "job": "the second zone alone",
-    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
-    "secondZoneOnly": true
-  },
-  {
-    "commit": "0c0592202216cda47539a128d290be462a12a2a0",
-    "file": "scripts/test-order-seed.test.ts",
-    "test": "repeatCommand > replaces a seed and a process number that the run was started with",
-    "job": "the second zone alone",
-    "url": "https://github.com/edobry/minsky/actions/runs/51242303518",
-    "secondZoneOnly": true
-  },
-  {
-    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "commit": "b18c25043bd3a9817bc36a7bfcd2c4fea7c501e8",
+    "branch": "task/mt-5158",
     "file": "src/cockpit/widgets/restart-rules.test.ts",
     "test": "the card's verdict is the daemon's verdict > minsky-mcp: neither does for files it does not load",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51237996028"
   },
   {
-    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "commit": "b18c25043bd3a9817bc36a7bfcd2c4fea7c501e8",
+    "branch": "task/mt-5158",
     "file": "src/cockpit/widgets/restart-rules.test.ts",
     "test": "the card's verdict is the daemon's verdict > minsky-ops: neither does for files it does not load",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51237996028"
   },
   {
-    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
-    "file": "tests/architecture/loaded-files.test.ts",
-    "test": "what each service loads is known completely > minsky-mcp: every import leads to a file and every computed load is declared",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
-  },
-  {
-    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
-    "file": "tests/architecture/loaded-files.test.ts",
-    "test": "what each service loads is known completely > minsky-ops: every import leads to a file and every computed load is declared",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
-  },
-  {
-    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "commit": "b18c25043bd3a9817bc36a7bfcd2c4fea7c501e8",
+    "branch": "task/mt-5158",
     "file": "tests/architecture/service-restart-rule.test.ts",
     "test": "a merge that changes only files the service does not load > the Minsky server keeps running",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51237996028"
   },
   {
-    "commit": "4b37bf23ede24af3edd9e240ea09db2bf501ef29",
+    "commit": "b18c25043bd3a9817bc36a7bfcd2c4fea7c501e8",
+    "branch": "task/mt-5158",
     "file": "tests/architecture/service-restart-rule.test.ts",
     "test": "a merge that changes only files the service does not load > the ops daemon keeps running",
-    "job": "both zones",
-    "url": "https://github.com/edobry/minsky/actions/runs/51248142670"
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51237996028"
+  },
+  {
+    "commit": "b18c25043bd3a9817bc36a7bfcd2c4fea7c501e8",
+    "branch": "task/mt-5158",
+    "file": "tests/architecture/loaded-files.test.ts",
+    "test": "what each service loads is known completely > minsky-mcp: every import leads to a file and every computed load is declared",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51237996028"
+  },
+  {
+    "commit": "b18c25043bd3a9817bc36a7bfcd2c4fea7c501e8",
+    "branch": "task/mt-5158",
+    "file": "tests/architecture/loaded-files.test.ts",
+    "test": "what each service loads is known completely > minsky-ops: every import leads to a file and every computed load is declared",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51237996028"
+  },
+  {
+    "commit": "1aec15f04e3d1ed4f57c1749eb6e105d3bf29750",
+    "branch": "task/mt-6148",
+    "file": ".minsky/hooks/types.test.ts",
+    "test": "canonicalMinskyToolName > every Minsky tool has one name, whatever the server is called",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51234726869"
+  },
+  {
+    "commit": "1aec15f04e3d1ed4f57c1749eb6e105d3bf29750",
+    "branch": "task/mt-6148",
+    "file": ".minsky/hooks/types.test.ts",
+    "test": "canonicalMinskyToolName > the list of tools is the one in the code (else run scripts/generate-hook-tool-names.ts)",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51234726869"
+  },
+  {
+    "commit": "0971dfc39a7c6db570244db0bc0767b37db78c8b",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "a full replacement that leaves a criterion out (tasks.edit) > passes on the second try, and the entry stands in the saved text",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51234610220",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "0971dfc39a7c6db570244db0bc0767b37db78c8b",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "a full replacement that leaves a criterion out (tasks.edit) > a later replacement that leaves the section out gets it back",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51234610220",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "0971dfc39a7c6db570244db0bc0767b37db78c8b",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "a block on top that replaces the older criteria (tasks.spec.patch) > passes with an entry for the block, which stands in the saved text",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51234610220",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "0971dfc39a7c6db570244db0bc0767b37db78c8b",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "one criterion taken out (tasks.spec.search_replace) > is refused, then passes when it moved to an open task",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51234610220",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "3564797cb5d34d7d331ac6ce642a3811058c8d0e",
+    "branch": "task/mt-6154",
+    "file": "packages/domain/src/rules/corpus.test.ts",
+    "test": "SC8 — the corpus and this repository's own rules must not drift apart > every promoted rule's body matches its twin in .minsky/rules",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51233860525"
+  },
+  {
+    "commit": "1d7d62b879e022cf902cbb922ba9b313ae426c37",
+    "branch": "task/mt-6136",
+    "file": "src/commands/ops/loop-host.test.ts",
+    "test": "required package lifecycle state > where Ops runs one job only, every other default job is switched off",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51232851583"
+  },
+  {
+    "commit": "a6fdf2cbe3efe40b4b9ea87dc8d357e257ecaf97",
+    "branch": "task/mt-3575",
+    "file": "evals/feasibility/vercel/unit.test.ts",
+    "test": "local sandbox > commands run with an environment built from nothing",
+    "job": "the other suites",
+    "url": "https://github.com/edobry/minsky/actions/runs/51232842200"
+  },
+  {
+    "commit": "a6fdf2cbe3efe40b4b9ea87dc8d357e257ecaf97",
+    "branch": "task/mt-3575",
+    "file": "evals/feasibility/vercel/unit.test.ts",
+    "test": "local sandbox > file API refuses paths outside the sandbox root",
+    "job": "the other suites",
+    "url": "https://github.com/edobry/minsky/actions/runs/51232842200"
+  },
+  {
+    "commit": "a6fdf2cbe3efe40b4b9ea87dc8d357e257ecaf97",
+    "branch": "task/mt-3575",
+    "file": "evals/feasibility/vercel/unit.test.ts",
+    "test": "local sandbox > destroy kills a background child whose shell already exited",
+    "job": "the other suites",
+    "url": "https://github.com/edobry/minsky/actions/runs/51232842200"
+  },
+  {
+    "commit": "a6fdf2cbe3efe40b4b9ea87dc8d357e257ecaf97",
+    "branch": "task/mt-3575",
+    "file": "evals/feasibility/vercel/unit.test.ts",
+    "test": "local sandbox > host-side file API refuses symlinks a sandboxed command left pointing outside ROOT",
+    "job": "the other suites",
+    "url": "https://github.com/edobry/minsky/actions/runs/51232842200"
+  },
+  {
+    "commit": "a6fdf2cbe3efe40b4b9ea87dc8d357e257ecaf97",
+    "branch": "task/mt-3575",
+    "file": "packages/domain/src/rules/rule-bundles-on-disk.test.ts",
+    "test": "installing and removing on disk > replaces an edited generated file, which is intended: edits belong in the source",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51232842200"
+  },
+  {
+    "commit": "a6fdf2cbe3efe40b4b9ea87dc8d357e257ecaf97",
+    "branch": "task/mt-3575",
+    "file": "packages/domain/src/rules/rule-bundles-on-disk.test.ts",
+    "test": "installing and removing on disk > a second install changes nothing",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51232842200"
+  },
+  {
+    "commit": "a6fdf2cbe3efe40b4b9ea87dc8d357e257ecaf97",
+    "branch": "task/mt-3575",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > names the whole run",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51232842200",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "a6fdf2cbe3efe40b4b9ea87dc8d357e257ecaf97",
+    "branch": "task/mt-3575",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > replaces a seed and a process number that the run was started with",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51232842200",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "a6fdf2cbe3efe40b4b9ea87dc8d357e257ecaf97",
+    "branch": "task/mt-3575",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > names one process of it",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51232842200",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "a6fdf2cbe3efe40b4b9ea87dc8d357e257ecaf97",
+    "branch": "task/mt-3575",
+    "file": "scripts/test-order-seed.test.ts",
+    "test": "repeatCommand > quotes what a shell would split",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51232842200",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "branch": "task/mt-5158",
+    "file": "src/cockpit/widgets/restart-rules.test.ts",
+    "test": "the card's verdict is the daemon's verdict > minsky-mcp: neither does for files it does not load",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "branch": "task/mt-5158",
+    "file": "src/cockpit/widgets/restart-rules.test.ts",
+    "test": "the card's verdict is the daemon's verdict > minsky-ops: neither does for files it does not load",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "branch": "task/mt-5158",
+    "file": "tests/architecture/service-restart-rule.test.ts",
+    "test": "a merge that changes only files the service does not load > the Minsky server keeps running",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "branch": "task/mt-5158",
+    "file": "tests/architecture/service-restart-rule.test.ts",
+    "test": "a merge that changes only files the service does not load > the ops daemon keeps running",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "branch": "task/mt-5158",
+    "file": "tests/architecture/loaded-files.test.ts",
+    "test": "what each service loads is known completely > minsky-mcp: every import leads to a file and every computed load is declared",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "43232c56dcfc0b1d5a41de2ef6834727210c979f",
+    "branch": "task/mt-5158",
+    "file": "tests/architecture/loaded-files.test.ts",
+    "test": "what each service loads is known completely > minsky-ops: every import leads to a file and every computed load is declared",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51231529769"
+  },
+  {
+    "commit": "5ba86554c00cc33f5556dba6776cbf9ed604ad70",
+    "branch": "task/mt-6108",
+    "file": "packages/domain/src/rules/corpus.test.ts",
+    "test": "SC8 — the corpus and this repository's own rules must not drift apart > every promoted rule's body matches its twin in .minsky/rules",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51229733408"
+  },
+  {
+    "commit": "5ba86554c00cc33f5556dba6776cbf9ed604ad70",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "a full replacement that leaves a criterion out (tasks.edit) > passes on the second try, and the entry stands in the saved text",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51229733408",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "5ba86554c00cc33f5556dba6776cbf9ed604ad70",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "a full replacement that leaves a criterion out (tasks.edit) > a later replacement that leaves the section out gets it back",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51229733408",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "5ba86554c00cc33f5556dba6776cbf9ed604ad70",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "a block on top that replaces the older criteria (tasks.spec.patch) > passes with an entry for the block, which stands in the saved text",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51229733408",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "5ba86554c00cc33f5556dba6776cbf9ed604ad70",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "one criterion taken out (tasks.spec.search_replace) > is refused, then passes when it moved to an open task",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51229733408",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "9fb2b430222ff85b113dcc892f1b865b721437b8",
+    "branch": "task/mt-6042",
+    "file": "tests/ops/start-command.test.ts",
+    "test": "ops start command > a local setting starts one job in dry-run and leaves the others off",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51228673339"
+  },
+  {
+    "commit": "05bdadd7e5f34a950fc8c329cb3ca791ad1173ed",
+    "branch": "task/mt-6108",
+    "file": "packages/domain/src/tasks/closing-gate.test.ts",
+    "test": "the date of an entry > is the local date of the machine, not the UTC date",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51226575672"
+  },
+  {
+    "commit": "05bdadd7e5f34a950fc8c329cb3ca791ad1173ed",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "a full replacement that leaves a criterion out (tasks.edit) > passes on the second try, and the entry stands in the saved text",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51226575672",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "05bdadd7e5f34a950fc8c329cb3ca791ad1173ed",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "a full replacement that leaves a criterion out (tasks.edit) > a later replacement that leaves the section out gets it back",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51226575672",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "05bdadd7e5f34a950fc8c329cb3ca791ad1173ed",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "a block on top that replaces the older criteria (tasks.spec.patch) > passes with an entry for the block, which stands in the saved text",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51226575672",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "05bdadd7e5f34a950fc8c329cb3ca791ad1173ed",
+    "branch": "task/mt-6108",
+    "file": "src/adapters/shared/commands/tasks/plan-loss-gate.test.ts",
+    "test": "one criterion taken out (tasks.spec.search_replace) > is refused, then passes when it moved to an open task",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51226575672",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "9ef44e2ea0aae4b3d02c380cdd28465304f6229d",
+    "branch": "task/mt-6125",
+    "file": ".minsky/hooks/types.test.ts",
+    "test": "canonicalMinskyToolName > every Minsky tool has one name, whatever the server is called",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51226142233"
+  },
+  {
+    "commit": "9ef44e2ea0aae4b3d02c380cdd28465304f6229d",
+    "branch": "task/mt-6125",
+    "file": ".minsky/hooks/types.test.ts",
+    "test": "canonicalMinskyToolName > the list of tools is the one in the code (else run scripts/generate-hook-tool-names.ts)",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51226142233"
+  },
+  {
+    "commit": "bee07e0339cdf50f9399adee52e901de847813d4",
+    "branch": "task/mt-6134",
+    "file": ".minsky/hooks/types.test.ts",
+    "test": "canonicalMinskyToolName > the list of tools is the one in the code (else run scripts/generate-hook-tool-names.ts)",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51224331582"
+  },
+  {
+    "commit": "0a07f9baaeb93cdd88836fee1e377306ae209804",
+    "branch": "task/mt-6134",
+    "file": ".minsky/hooks/types.test.ts",
+    "test": "canonicalMinskyToolName > the list of tools is the one in the code (else run scripts/generate-hook-tool-names.ts)",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51222150654"
+  },
+  {
+    "commit": "4a2940a6250167177d2b5e8431a8a4f46fcc97b3",
+    "branch": "task/mt-6134",
+    "file": ".minsky/hooks/types.test.ts",
+    "test": "canonicalMinskyToolName > the list of tools is the one in the code (else run scripts/generate-hook-tool-names.ts)",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51220453702"
+  },
+  {
+    "commit": "c740a8598986285bdf76e78e0dbeab8ddf4b4d2e",
+    "branch": "task/mt-5972",
+    "file": ".minsky/hooks/merge-gate-task-resolution.test.ts",
+    "test": "what the call names decides which pull request is judged > require-review-before-merge: goes by the shell's folder when the call names nothing",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51218225310"
+  },
+  {
+    "commit": "c740a8598986285bdf76e78e0dbeab8ddf4b4d2e",
+    "branch": "task/mt-5972",
+    "file": ".minsky/hooks/merge-gate-task-resolution.test.ts",
+    "test": "require-review-before-merge: refuses when it has no pull request to check > the same with the sessionId of its workspace: passes",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51218225310"
+  },
+  {
+    "commit": "6384cf7da7a78ef2a21164da595e316c32c2e647",
+    "branch": "task/mt-6091",
+    "file": "deploy/minikube/deploy.test.ts",
+    "test": "every job of ops has its switch in the trial settings",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51215978945"
+  },
+  {
+    "commit": "55543cd1f015bce9df71651e3af44cd11e0bde7c",
+    "branch": "task/mt-6091",
+    "file": "deploy/minikube/deploy.test.ts",
+    "test": "every job of ops has its switch in the trial settings",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51214207865"
+  },
+  {
+    "commit": "8001938db910c496226dd0b02033b2ec0eaf2e2f",
+    "branch": "task/mt-6003",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51173951289"
+  },
+  {
+    "commit": "8001938db910c496226dd0b02033b2ec0eaf2e2f",
+    "branch": "task/mt-6003",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51173951289"
+  },
+  {
+    "commit": "722a7a60689e76987bd47b1aee947229406d8c0f",
+    "branch": "task/mt-6032",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172899241"
+  },
+  {
+    "commit": "722a7a60689e76987bd47b1aee947229406d8c0f",
+    "branch": "task/mt-6032",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172899241"
+  },
+  {
+    "commit": "42d6384a0edd83d70cd9d8012affa9cad9cf268d",
+    "branch": "task/mt-5930",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172149946"
+  },
+  {
+    "commit": "42d6384a0edd83d70cd9d8012affa9cad9cf268d",
+    "branch": "task/mt-5930",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172149946"
+  },
+  {
+    "commit": "135ea05771b012209b56cd40210974ccc4cb36ab",
+    "branch": "task/mt-5980",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172083037"
+  },
+  {
+    "commit": "135ea05771b012209b56cd40210974ccc4cb36ab",
+    "branch": "task/mt-5980",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172083037"
+  },
+  {
+    "commit": "135ea05771b012209b56cd40210974ccc4cb36ab",
+    "branch": "task/mt-5980",
+    "file": "src/mcp/ask-background-wait.test.ts",
+    "test": "a chat that stops while it waits for an answer > is told after a restart of the server, and only it takes the answer, once",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172083037"
+  },
+  {
+    "commit": "135ea05771b012209b56cd40210974ccc4cb36ab",
+    "branch": "task/mt-5980",
+    "file": "src/mcp/ask-background-wait.test.ts",
+    "test": "the wait without a time limit > is not offered over MCP and refused there, because it would hold the turn",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172083037"
+  },
+  {
+    "commit": "4431bc1cd0acbdab487f8c234fdf18bd2bcb3bf4",
+    "branch": "task/mt-6029",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172015619"
+  },
+  {
+    "commit": "4431bc1cd0acbdab487f8c234fdf18bd2bcb3bf4",
+    "branch": "task/mt-6029",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51172015619"
+  },
+  {
+    "commit": "da3d925dbb476672c5b71e9d3369536b9a9ef664",
+    "branch": "task/mt-6021",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51171985140"
+  },
+  {
+    "commit": "da3d925dbb476672c5b71e9d3369536b9a9ef664",
+    "branch": "task/mt-6021",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51171985140"
+  },
+  {
+    "commit": "334e6b96e4e6c8d7cadcbf4295141d5572e012b4",
+    "branch": "task/mt-5994",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51171527892"
+  },
+  {
+    "commit": "334e6b96e4e6c8d7cadcbf4295141d5572e012b4",
+    "branch": "task/mt-5994",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51171527892"
+  },
+  {
+    "commit": "0cd7122c798282af048d0692c1700449017995b7",
+    "branch": "task/mt-6027",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51171110891"
+  },
+  {
+    "commit": "0cd7122c798282af048d0692c1700449017995b7",
+    "branch": "task/mt-6027",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51171110891"
+  },
+  {
+    "commit": "ab0bc6f605e6e27e9a51a8e45a7b27b249382336",
+    "branch": "task/mt-5923",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51171016505"
+  },
+  {
+    "commit": "ab0bc6f605e6e27e9a51a8e45a7b27b249382336",
+    "branch": "task/mt-5923",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51171016505"
+  },
+  {
+    "commit": "024092228bb21027e0da575293cc0278610657ad",
+    "branch": "task/mt-5962",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51170574651"
+  },
+  {
+    "commit": "024092228bb21027e0da575293cc0278610657ad",
+    "branch": "task/mt-5962",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51170574651"
+  },
+  {
+    "commit": "7e4057d2f24332e7cde17d477eec1985d4fe6baf",
+    "branch": "task/mt-5974",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51170483213"
+  },
+  {
+    "commit": "7e4057d2f24332e7cde17d477eec1985d4fe6baf",
+    "branch": "task/mt-5974",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51170483213"
+  },
+  {
+    "commit": "89e5ccd84853033d7bdfd6e840e1de8320a93322",
+    "branch": "task/mt-5935",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51170364485"
+  },
+  {
+    "commit": "89e5ccd84853033d7bdfd6e840e1de8320a93322",
+    "branch": "task/mt-5935",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51170364485"
+  },
+  {
+    "commit": "1da69af13c3d2f638553dc6be2e57f596140bfd8",
+    "branch": "task/mt-5961",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51170059462"
+  },
+  {
+    "commit": "1da69af13c3d2f638553dc6be2e57f596140bfd8",
+    "branch": "task/mt-5961",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51170059462"
+  },
+  {
+    "commit": "bae26bfa9cd24b0fc18b352b1e225c08418e9373",
+    "branch": "task/mt-5985",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51169784623"
+  },
+  {
+    "commit": "bae26bfa9cd24b0fc18b352b1e225c08418e9373",
+    "branch": "task/mt-5985",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51169784623"
+  },
+  {
+    "commit": "29994ab344aed2a175459b895aa14dcbcabf8b6a",
+    "branch": "task/mt-5943",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51169176845"
+  },
+  {
+    "commit": "29994ab344aed2a175459b895aa14dcbcabf8b6a",
+    "branch": "task/mt-5943",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51169176845"
+  },
+  {
+    "commit": "3f1cf97f295288457e64169edfd7d57515ebacd4",
+    "branch": "task/mt-6011",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51169138161"
+  },
+  {
+    "commit": "3f1cf97f295288457e64169edfd7d57515ebacd4",
+    "branch": "task/mt-6011",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51169138161"
+  },
+  {
+    "commit": "5bb55546bd1ed2159a35fb8f78bad2d87f681a01",
+    "branch": "task/mt-5988",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168773301"
+  },
+  {
+    "commit": "5bb55546bd1ed2159a35fb8f78bad2d87f681a01",
+    "branch": "task/mt-5988",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168773301"
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": "scripts/refresh-claude-usage.test.ts",
+    "test": "a client that is slow to exit after its result > an exit inside the grace counts: the scheduled check refreshes",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": "src/commands/mcp/start-command.test.ts",
+    "test": "SubagentDispatchTracker singleton wiring retry (mt#3044) > mt#3044 SC#3 regression: a first failed attempt followed by a getInstance()-triggered retry results in the singleton being wired once the DB recovers",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": "src/commands/mcp/start-command.test.ts",
+    "test": "SubagentDispatchTracker singleton wiring retry (mt#3044) > wireSubagentDispatchTrackerWithRetry: concurrent callers during an in-flight attempt share the SAME promise (no duplicate DB-connection attempts)",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446"
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446"
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — local edits, update touches the same file > ends with both the update and the edit, which never left the tree",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — interrupted or overlapped while moving an edit > killed before command 10 (reset): the next run finishes",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — interrupted or overlapped while moving an edit > killed before command 11 (update-ref): the next run finishes",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — interrupted or overlapped while moving an edit > killed before command 12 (hook): the next run finishes",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — interrupted or overlapped while moving an edit > killed before command 13 (rev-parse): the next run finishes",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — interrupted or overlapped while moving an edit > killed before command 14 (diff): the next run finishes",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — interrupted or overlapped while moving an edit > second run before command 10 (reset): the edit is there once",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — interrupted or overlapped while moving an edit > second run before command 11 (update-ref): the edit is there once",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — interrupted or overlapped while moving an edit > second run before command 12 (hook): the edit is there once",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — interrupted or overlapped while moving an edit > second run before command 13 (rev-parse): the edit is there once",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — interrupted or overlapped while moving an edit > second run before command 14 (diff): the edit is there once",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — interrupted or overlapped while moving an edit > index lock taken before command 10 (reset): the edit stays and a later run finishes",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — lock held for two seconds > before command 10 (reset) of an overlapping update: waits and finishes it",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d5357bf6ab8120da17dde49b4ca392995a72b41d",
+    "branch": "task/mt-5986",
+    "file": ".minsky/hooks/post-merge-pull.test.ts",
+    "test": "runHook — lock held for two seconds > before command 11 (update-ref) of an overlapping update: waits and finishes it",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168469446",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "182239e1e75774831fee01734ef9a999f5680002",
+    "branch": "task/mt-5995",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168433747"
+  },
+  {
+    "commit": "182239e1e75774831fee01734ef9a999f5680002",
+    "branch": "task/mt-5995",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168433747"
+  },
+  {
+    "commit": "182239e1e75774831fee01734ef9a999f5680002",
+    "branch": "task/mt-5995",
+    "file": "packages/domain/src/capacity/burst-calibration.test.ts",
+    "test": "burst calibration > a large single-series trace stays bounded in output and fast",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51168433747",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d595509809038d1bb84342ae426b1857c96744d8",
+    "branch": "task/mt-5971",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51167883192"
+  },
+  {
+    "commit": "d595509809038d1bb84342ae426b1857c96744d8",
+    "branch": "task/mt-5971",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51167883192"
+  },
+  {
+    "commit": "0d9cdeab770eedbbc8e0e33a7c4d8d46a1915f3f",
+    "branch": "task/mt-5959",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51167770005"
+  },
+  {
+    "commit": "0d9cdeab770eedbbc8e0e33a7c4d8d46a1915f3f",
+    "branch": "task/mt-5959",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51167770005"
+  },
+  {
+    "commit": "d9130d978645a15b80009bcc17a696f12c3b4b07",
+    "branch": "task/mt-5999",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and cleans what the scrubber leaves of a second address",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51167686693"
+  },
+  {
+    "commit": "d9130d978645a15b80009bcc17a696f12c3b4b07",
+    "branch": "task/mt-5999",
+    "file": "scripts/classify-empty-half-postgres-urls.test.ts",
+    "test": "cleanText > counts and judges every address of a list by itself",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51167686693"
+  },
+  {
+    "commit": "5dcc1351c10a3004dcc37c9fddfed770cb0e6ffd",
+    "branch": "task/mt-5980",
+    "file": "src/mcp/ask-background-wait.test.ts",
+    "test": "a chat that stops while it waits for an answer > is told after a restart of the server, and only it takes the answer, once",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51166911056"
+  },
+  {
+    "commit": "5dcc1351c10a3004dcc37c9fddfed770cb0e6ffd",
+    "branch": "task/mt-5980",
+    "file": "src/mcp/ask-background-wait.test.ts",
+    "test": "the wait without a time limit > is not offered over MCP and refused there, because it would hold the turn",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51166911056"
+  },
+  {
+    "commit": "23d2b23632a91a9e077c3d4b9e1130964f77eb6a",
+    "branch": "task/mt-5968",
+    "file": "packages/domain/src/capacity/burst-calibration.test.ts",
+    "test": "burst calibration > a large single-series trace stays bounded in output and fast",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51157684290",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "fda55d26becc464430235cf27df2483b3dd04727",
+    "branch": "task/mt-3881",
+    "file": "src/mcp/server-call-cancel.test.ts",
+    "test": "a push whose call is cancelled > ends with everything it started, and the next push is not refused",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51152143783"
+  },
+  {
+    "commit": "fda55d26becc464430235cf27df2483b3dd04727",
+    "branch": "task/mt-3881",
+    "file": "src/mcp/server-call-cancel.test.ts",
+    "test": "a push whose connection the server closes > goes on and lands",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51152143783"
+  },
+  {
+    "commit": "a41a7096efa8ab7fa8722929138752c10e325f32",
+    "branch": "task/mt-5930",
+    "file": "packages/domain/src/capacity/burst-calibration.test.ts",
+    "test": "burst calibration > a large single-series trace stays bounded in output and fast",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51150971570",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "a9a3dd8dbfb8b457dfea6cbc11c968556d54ca76",
+    "branch": "task/mt-5931",
+    "file": "packages/domain/src/rules/corpus.test.ts",
+    "test": "shipped versions of the corpus rules (mt#5874) > every current corpus rule is recorded in the version list",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51149754965"
+  },
+  {
+    "commit": "97f1308edf513ec2553ed6de73c328061a01ace2",
+    "branch": "task/mt-5919",
+    "file": "packages/domain/src/engprod/sequence-mining.test.ts",
+    "test": "collapseToMaximalClusters (mt#3429 SC1) > mt#3432 AT1: collapses + refines a >=10k all-distinct cluster population (worst-case shape) and pins the exact comparison count — detects redundant scanning, not asymptotic regression (mt#3588)",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51147252884",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "9ebcab8301d9998f25d7127ca0c522a7a2fd3261",
+    "branch": "task/mt-5610",
+    "file": "packages/domain/src/rules/corpus.test.ts",
+    "test": "SC8 — the corpus and this repository's own rules must not drift apart > every promoted rule's body matches its twin in .minsky/rules",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51145520188"
+  },
+  {
+    "commit": "02736460804f1407f7a2b5df4c33a74385fd3aee",
+    "branch": "task/mt-5912",
+    "file": "scripts/check-service-env-docs.test.ts",
+    "test": "census over the real services/ tree > no service reads an env var that is undocumented and ungrandfathered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51137761355"
+  },
+  {
+    "commit": "e3ad3d70fb410f3450e015eaa075432efca69d47",
+    "branch": "task/mt-5866",
+    "file": "case.test.ts",
+    "test": "report",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51121024899",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "e3ad3d70fb410f3450e015eaa075432efca69d47",
+    "branch": "task/mt-5866",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51121024899",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "e3ad3d70fb410f3450e015eaa075432efca69d47",
+    "branch": "task/mt-5866",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51121024899",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "2cc117ec72dce873a533ea8ceb68a468adf18f1f",
+    "branch": "task/mt-5888",
+    "file": "case.test.ts",
+    "test": "report",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51120661506"
+  },
+  {
+    "commit": "2cc117ec72dce873a533ea8ceb68a468adf18f1f",
+    "branch": "task/mt-5888",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51120661506"
+  },
+  {
+    "commit": "2cc117ec72dce873a533ea8ceb68a468adf18f1f",
+    "branch": "task/mt-5888",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51120661506",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "2cc117ec72dce873a533ea8ceb68a468adf18f1f",
+    "branch": "task/mt-5888",
+    "file": "src/cockpit/web/components/Layout.test.tsx",
+    "test": "cockpit shell column-flex sweep > every flex-1 + flex-col container can shrink, scrolls itself, or is allowlisted",
+    "job": "the other suites",
+    "url": "https://github.com/edobry/minsky/actions/runs/51120661506"
+  },
+  {
+    "commit": "0884d86e78ac551aeaff6c2eb5dd8b2296ca5e2b",
+    "branch": "task/mt-5833",
+    "file": "case.test.ts",
+    "test": "report",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51119100606"
+  },
+  {
+    "commit": "0884d86e78ac551aeaff6c2eb5dd8b2296ca5e2b",
+    "branch": "task/mt-5833",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51119100606"
+  },
+  {
+    "commit": "0884d86e78ac551aeaff6c2eb5dd8b2296ca5e2b",
+    "branch": "task/mt-5833",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51119100606"
+  },
+  {
+    "commit": "284d0fd87322c7bfa794bf44b43984c41b13cd3d",
+    "branch": "task/mt-5889",
+    "file": "tests/architecture/folded-ci-checks.test.ts",
+    "test": "the integration suites > every suite runs even when an earlier one failed",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51117981746"
+  },
+  {
+    "commit": "dcb97ec95e87a3bde76cad17c39007a5c26a1331",
+    "branch": "task/mt-5901",
+    "file": "packages/domain/src/rules/corpus.test.ts",
+    "test": "SC8 — the corpus and this repository's own rules must not drift apart > every promoted rule's body matches its twin in .minsky/rules",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51116210858"
+  },
+  {
+    "commit": "dcb97ec95e87a3bde76cad17c39007a5c26a1331",
+    "branch": "task/mt-5901",
+    "file": "case.test.ts",
+    "test": "report",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51116210858"
+  },
+  {
+    "commit": "dcb97ec95e87a3bde76cad17c39007a5c26a1331",
+    "branch": "task/mt-5901",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51116210858"
+  },
+  {
+    "commit": "9d03431703c1b640ef10ae5b35808aed1bb0c729",
+    "branch": "task/mt-5831",
+    "file": "case.test.ts",
+    "test": "report",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51115873442",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "9d03431703c1b640ef10ae5b35808aed1bb0c729",
+    "branch": "task/mt-5831",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51115873442",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "9d03431703c1b640ef10ae5b35808aed1bb0c729",
+    "branch": "task/mt-5831",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51115873442",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "8466e6536f3158f910fa4096e7395ebcbe8ab90b",
+    "branch": "task/mt-5891",
+    "file": "case.test.ts",
+    "test": "report",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51113238961"
+  },
+  {
+    "commit": "8466e6536f3158f910fa4096e7395ebcbe8ab90b",
+    "branch": "task/mt-5891",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51113238961"
+  },
+  {
+    "commit": "98eca66d3df027a78dd38865ff18ee1653f0ce6e",
+    "branch": "task/mt-5866",
+    "file": "case.test.ts",
+    "test": "report",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51109433572"
+  },
+  {
+    "commit": "98eca66d3df027a78dd38865ff18ee1653f0ce6e",
+    "branch": "task/mt-5866",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51109433572"
+  },
+  {
+    "commit": "98eca66d3df027a78dd38865ff18ee1653f0ce6e",
+    "branch": "task/mt-5866",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51109433572"
+  },
+  {
+    "commit": "6fe848636fc2aeda04d8fbfa3d1d19025e3067bc",
+    "branch": "task/mt-5876",
+    "file": "case.test.ts",
+    "test": "report",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51101939834",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "6fe848636fc2aeda04d8fbfa3d1d19025e3067bc",
+    "branch": "task/mt-5876",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51101939834",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "6fe848636fc2aeda04d8fbfa3d1d19025e3067bc",
+    "branch": "task/mt-5876",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51101939834",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "06f3ad462aa0250df084a0692dbd3b5a9c19c58c",
+    "branch": "task/mt-5876",
+    "file": "case.test.ts",
+    "test": "report",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51097477946",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "06f3ad462aa0250df084a0692dbd3b5a9c19c58c",
+    "branch": "task/mt-5876",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > no process sees one, and each gets the private home of the run",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51097477946",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "06f3ad462aa0250df084a0692dbd3b5a9c19c58c",
+    "branch": "task/mt-5876",
+    "file": "case.test.ts",
+    "test": "tests/setup.ts keeps this machine's settings out of a test run > each of them would without the preload",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51097477946",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "f72b473c894e4a4a7abcbd955e862f5b32c187e7",
+    "branch": "task/mt-5857",
+    "file": "evals/feasibility/vercel/unit.test.ts",
+    "test": "keychain stub > refuses /usr/bin/security before it runs, and passes other commands through",
+    "job": "the other suites",
+    "url": "https://github.com/edobry/minsky/actions/runs/51042044129"
+  },
+  {
+    "commit": "9348755e03c178027854d6459635014022d66ae3",
+    "branch": "task/mt-5861",
+    "file": "packages/domain/src/rules/corpus.test.ts",
+    "test": "SC8 — the corpus and this repository's own rules must not drift apart > every promoted rule's body matches its twin in .minsky/rules",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51040135632"
+  },
+  {
+    "commit": "8e0173f5c2cf2bb398f5738e79fac2f5486256ce",
+    "branch": "task/mt-5861",
+    "file": "packages/domain/src/rules/corpus.test.ts",
+    "test": "SC8 — the corpus and this repository's own rules must not drift apart > every promoted rule's body matches its twin in .minsky/rules",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51038075804"
+  },
+  {
+    "commit": "b08267fee2f6c705060beb0491fd61973196d0f3",
+    "branch": "task/mt-5831",
+    "file": "tests/architecture/no-native-postgres-start.test.ts",
+    "test": "native PostgreSQL server starts > no tracked script or doc starts one",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51025954054"
+  },
+  {
+    "commit": "7efd0c16ffb5d4688ed886b6497fe54726a68cd9",
+    "branch": "task/mt-5831",
+    "file": "tests/architecture/no-native-postgres-start.test.ts",
+    "test": "native PostgreSQL server starts > no tracked script or doc starts one",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51025126168"
+  },
+  {
+    "commit": "093697b02469f8c71c001ea912115b05a7d2b56e",
+    "branch": "task/mt-5831",
+    "file": "tests/architecture/no-native-postgres-start.test.ts",
+    "test": "native PostgreSQL server starts > no tracked script or doc starts one",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51024415906"
+  },
+  {
+    "commit": "c6a3c50bbe012a5220e6492f938799f5d5bf2e70",
+    "branch": "task/mt-5831",
+    "file": "tests/architecture/no-native-postgres-start.test.ts",
+    "test": "native PostgreSQL server starts > no tracked script or doc starts one",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51023547067"
+  },
+  {
+    "commit": "37f873fb075fdef8bdab2b4cdb74d8ad05b47e9a",
+    "branch": "task/mt-5831",
+    "file": "tests/architecture/no-native-postgres-start.test.ts",
+    "test": "native PostgreSQL server starts > no tracked script or doc starts one",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51022549149"
+  },
+  {
+    "commit": "b60ceadf0e6b0d18fa94440b78338dc423ad6037",
+    "branch": "task/mt-5831",
+    "file": "tests/architecture/no-native-postgres-start.test.ts",
+    "test": "native PostgreSQL server starts > no tracked script or doc starts one",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51021120346"
+  },
+  {
+    "commit": "193c4a306ea256a7fb9e630cc590df501e78c069",
+    "branch": "task/mt-5788",
+    "file": "src/cockpit/health-contract.test.ts",
+    "test": "/api/health liveness-dating invariant (mt#4186) > mt#4538: a CONNECTED dbHealth is dated over the real route, by lastSuccessAt",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/51001856908",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "3bce04add51494987369e7e6e0090b08f578125b",
+    "branch": "task/mt-5763",
+    "file": "packages/domain/src/capacity/history-preview.test.ts",
+    "test": "Codex history preview > reports a very large series without overflowing the call stack",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50985591922",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "b722730fca0fea68d30d456fb96721d8320d3bc3",
+    "branch": "task/mt-5532",
+    "file": "packages/domain/src/capacity/history-preview.test.ts",
+    "test": "Codex history preview > reports a very large series without overflowing the call stack",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50985510637",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "39f0efa53fe94107374eb00bd751b215ae8e1c2e",
+    "branch": "task/mt-5784",
+    "file": "packages/domain/src/capacity/history-preview.test.ts",
+    "test": "Codex history preview > reports a very large series without overflowing the call stack",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50983655151",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d8d19bb53850fbdfb01d424c746d9c23d9b8a396",
+    "branch": "task/mt-5774",
+    "file": "src/cockpit/tailscale-identity-approval.server.test.ts",
+    "test": "Tailscale Serve identity approval (mt#5618) > AT2: revoked (config removed) denies the same owner request",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50983099168",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "572a19f08bb8f8bcc8307f71c64ebe8035fdb55e",
+    "branch": "task/mt-5767",
+    "file": "packages/domain/src/capacity/history-preview.test.ts",
+    "test": "Codex history preview > reports a very large series without overflowing the call stack",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50982135725",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "bff8e465503e04bf53403d70a7a0f113b3a1339d",
+    "branch": "task/mt-5718",
+    "file": "packages/domain/src/capacity/history-preview.test.ts",
+    "test": "Codex history preview > reports a very large series without overflowing the call stack",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50977198733",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "a68055b40947937cb37aef8b2b7cce2327699fb1",
+    "branch": "task/mt-5692",
+    "file": "src/cockpit/sweepers.test.ts",
+    "test": "createIntervalSweeper > an abandoned tick that NEVER settles is still force-released at the ceiling (mt#4335 keeps mt#2625)",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50970573724",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "a0d0d9e3c9041a1bce1a7ab18815fdd7bf83b7ae",
+    "branch": "task/mt-5702",
+    "file": "packages/domain/src/engprod/sequence-mining.test.ts",
+    "test": "collapseToMaximalClusters (mt#3429 SC1) > mt#3432 AT1: collapses + refines a >=10k all-distinct cluster population (worst-case shape) and pins the exact comparison count — detects redundant scanning, not asymptotic regression (mt#3588)",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50963241299",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "236ddf8e8ff85d63fb752b5f40a9d00dd8ca64de",
+    "branch": "task/mt-5698",
+    "file": "packages/domain/src/capacity/history-preview.test.ts",
+    "test": "Codex history preview > reports a very large series without overflowing the call stack",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50962757154",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "9506d8febf9ca1ff8046eeb3ed49ba8502d9c134",
+    "branch": "task/mt-5698",
+    "file": "packages/domain/src/capacity/history-preview.test.ts",
+    "test": "Codex history preview > reports a very large series without overflowing the call stack",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50958699739",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "3c12539e1d5261c1f88ac50cdbac30c772546fcc",
+    "branch": "task/mt-5729",
+    "file": "packages/domain/src/engprod/sequence-mining.test.ts",
+    "test": "collapseToMaximalClusters (mt#3429 SC1) > mt#3432 AT1: collapses + refines a >=10k all-distinct cluster population (worst-case shape) and pins the exact comparison count — detects redundant scanning, not asymptotic regression (mt#3588)",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50956228726",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "ac04f2763e264f627b506fa30e883ccb1f57f169",
+    "branch": "task/mt-5650",
+    "file": "tests/domain/capacity-integration.test.ts",
+    "test": "file reset ledger across handles and processes > overlapping writers in separate processes never drop each other's confirmations",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50934604450"
+  },
+  {
+    "commit": "c73a67357b363e35d63af66b295e6407725a9b8f",
+    "branch": "task/mt-5674",
+    "file": "scripts/lib/cdp-tab.test.ts",
+    "test": "openTab against a DevTools-shaped server > closes the tab when the socket is constructed but refused",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50927258875"
+  },
+  {
+    "commit": "39954fe9c147bbacdb8a05cc91d0db55e8d3efda",
+    "branch": "task/mt-5681",
+    "file": "src/commands/ops/loop-host.test.ts",
+    "test": "createOpsLoopHost > real interval sweeper: a never-settling tick holds the loop to the ceiling, then it ticks again",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50926814430",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "2509c0c9bb86d0b008a437cd4797b2d0b184a9ae",
+    "branch": "task/mt-5655",
+    "file": "tests/dev-tooling/behavior-fixture.test.ts",
+    "test": "isolated scripted subagent > plan-task/gate follows the checked-in skill in an actor-only checkout",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50911337616"
+  },
+  {
+    "commit": "818d0a235c34b4f4d01f280bb33db0b43381ba0c",
+    "branch": "task/mt-5652",
+    "file": "packages/shared/src/stdout-sync.test.ts",
+    "test": "enableSynchronousStdout (mt#3067) > negative control: without the patch, piped stdout IS truncated on exit",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50908501880",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "6ca21321becf6178059768f333b8417c41d3a20f",
+    "branch": "task/mt-5631",
+    "file": "packages/shared/src/stdout-sync.test.ts",
+    "test": "enableSynchronousStdout (mt#3067) > negative control: without the patch, piped stdout IS truncated on exit",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50890251928"
+  },
+  {
+    "commit": "7d02c2a121ab131df3edb57a1fe913dd98d0ccd0",
+    "branch": "task/mt-5605",
+    "file": "packages/domain/src/persistence/postgres-tls.driver.test.ts",
+    "test": "negative controls against the real driver > a certificate from a different CA is refused by the server",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50707731774"
+  },
+  {
+    "commit": "bdcf205507d77226d49ffe5cbacd8fa6c09fa49d",
+    "branch": "task/mt-5605",
+    "file": "packages/domain/src/persistence/postgres-tls.driver.test.ts",
+    "test": "negative controls against the real driver > a certificate from a different CA is refused by the server",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50706457331"
+  },
+  {
+    "commit": "2f4601134c8738f819b8bc557195c0470baa3932",
+    "branch": "codex/mt-5577-reviewer-enrollment",
+    "file": "scripts/check-service-env-docs.test.ts",
+    "test": "census over the real services/ tree > no service reads an env var that is undocumented and ungrandfathered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50673281230"
+  },
+  {
+    "commit": "680498f752ec6e0469a8ef6b027c8977307d5331",
+    "branch": "task/mt-5576",
+    "file": "packages/shared/src/stdout-sync.test.ts",
+    "test": "enableSynchronousStdout (mt#3067) > negative control: without the patch, piped stdout IS truncated on exit",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50670097167",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "0637e397cc3233c887f1329571f511f98fa63066",
+    "branch": "task/mt-5560",
+    "file": "packages/shared/src/stdout-sync.test.ts",
+    "test": "enableSynchronousStdout (mt#3067) > negative control: without the patch, piped stdout IS truncated on exit",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50668487050"
+  },
+  {
+    "commit": "3161eaa8e38d4c0eca45b08ac23b28147245791c",
+    "branch": "task/mt-5496",
+    "file": "src/commands/ops/loop-host.test.ts",
+    "test": "createOpsLoopHost > real interval sweeper: a never-settling tick holds the loop to the ceiling, then it ticks again",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50595608960"
+  },
+  {
+    "commit": "79b6ab799dc74ed8be7f1da2a21dbf400faee594",
+    "branch": "task/mt-5490",
+    "file": "src/cockpit/scope-census.test.ts",
+    "test": "cockpit scope census (mt#4730) > every route module is scope-consuming or on the allowlist",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50558535453"
+  },
+  {
+    "commit": "79b6ab799dc74ed8be7f1da2a21dbf400faee594",
+    "branch": "task/mt-5490",
+    "file": "src/cockpit/epoch-cache-coverage.test.ts",
+    "test": "persistence-epoch cache coverage (mt#3721) > every provider-consuming module with module-level state honors the epoch contract",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50558535453"
+  },
+  {
+    "commit": "df4f56eed6ffdab57fc5095fff5e1f7428f66eaa",
+    "branch": "task/mt-5490",
+    "file": "src/cockpit/scope-census.test.ts",
+    "test": "cockpit scope census (mt#4730) > every route module is scope-consuming or on the allowlist",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50558319365"
+  },
+  {
+    "commit": "df4f56eed6ffdab57fc5095fff5e1f7428f66eaa",
+    "branch": "task/mt-5490",
+    "file": "src/cockpit/epoch-cache-coverage.test.ts",
+    "test": "persistence-epoch cache coverage (mt#3721) > every provider-consuming module with module-level state honors the epoch contract",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50558319365"
+  },
+  {
+    "commit": "88afa1fc9493fdc8773e93c3be5c9621036ac8ef",
+    "branch": "task/mt-5490",
+    "file": "src/cockpit/scope-census.test.ts",
+    "test": "cockpit scope census (mt#4730) > every route module is scope-consuming or on the allowlist",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50557488643"
+  },
+  {
+    "commit": "88afa1fc9493fdc8773e93c3be5c9621036ac8ef",
+    "branch": "task/mt-5490",
+    "file": "src/cockpit/epoch-cache-coverage.test.ts",
+    "test": "persistence-epoch cache coverage (mt#3721) > every provider-consuming module with module-level state honors the epoch contract",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50557488643"
+  },
+  {
+    "commit": "52ca98acd505fb93e05b7f1747c6a4a64e345cd8",
+    "branch": "task/mt-5485",
+    "file": "tests/architecture/di-enforcement.test.ts",
+    "test": "DI enforcement > @injectable() decorator completeness > all *Service/*Storage/*Adapter classes in domain have @injectable()",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50548949831"
+  },
+  {
+    "commit": "e1f041f5965ac838c47bacad3966c86c2c6376de",
+    "branch": "task/mt-5485",
+    "file": "tests/architecture/di-enforcement.test.ts",
+    "test": "DI enforcement > @injectable() decorator completeness > all *Service/*Storage/*Adapter classes in domain have @injectable()",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50548578132"
+  },
+  {
+    "commit": "f9c1d3af145296027e45a3f63ecbe4ce6ac924d6",
+    "branch": "task/mt-5429",
+    "file": "src/cockpit/scope-census.test.ts",
+    "test": "cockpit scope census (mt#4730) > every route module is scope-consuming or on the allowlist",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50520008310"
+  },
+  {
+    "commit": "6aa6e75b711dbe0526be4f583edfb4854c07b572",
+    "branch": "task/mt-5336",
+    "file": ".minsky/hooks/deploy-verification-after-merge.test.ts",
+    "test": "loadLocalRestartHints reads this repository's reviewer as a local target (mt#5327)",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50163395166"
+  },
+  {
+    "commit": "7dd7ca8b8d588668558ba90c84e7da22ce8a6cbf",
+    "branch": "task/mt-5336",
+    "file": ".minsky/hooks/deploy-verification-after-merge.test.ts",
+    "test": "loadLocalRestartHints reads this repository's reviewer as a local target (mt#5327)",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50162164120"
+  },
+  {
+    "commit": "00700d9949bb54bb20f47b76bc020625734fc932",
+    "branch": "task/mt-5336",
+    "file": ".minsky/hooks/deploy-verification-after-merge.test.ts",
+    "test": "loadLocalRestartHints reads this repository's reviewer as a local target (mt#5327)",
+    "job": "the other suites and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50160921888"
+  },
+  {
+    "commit": "aaa64982745bf7aa28886bc779cf871b45ded239",
+    "branch": "task/mt-5305",
+    "file": "src/cockpit/web/widgets/TaskList.test.tsx",
+    "test": "TaskList project badge > renders a project badge per row when 2+ projects exist and none is selected",
+    "job": "the other suites",
+    "url": "https://github.com/edobry/minsky/actions/runs/50039872057"
+  },
+  {
+    "commit": "a27636117a29c92bce2b207a4048761cb9df031c",
+    "branch": "task/mt-5296",
+    "file": "scripts/mt5296-control.test.ts",
+    "test": "mt#5296 control: fails on CI so the sharded step, its leg and build must go red",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/50038387501"
+  },
+  {
+    "commit": "88a47750c24d51024ae422dc93ad7604385cfd14",
+    "branch": "task/mt-5262",
+    "file": "tests/mcp/logger-broken-pipe-exit.test.ts",
+    "test": "mt#3885 — a closed stdout pipe ends the process instead of wedging it > the server exits when its stdout read end is closed",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49950325030",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "d307323f38201a6859ee8170239542ebc5584eb4",
+    "branch": "task/mt-5281",
+    "file": "src/cockpit/web/widgets/TaskList.test.tsx",
+    "test": "TaskList project badge > renders a project badge per row when 2+ projects exist and none is selected",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49906739256"
+  },
+  {
+    "commit": "aee2264d649277a34073b18ebcd52aa3229140f9",
+    "branch": "task/mt-5273",
+    "file": "src/cockpit/web/widgets/TaskList.test.tsx",
+    "test": "TaskList project badge > renders a project badge per row when 2+ projects exist and none is selected",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49901030059"
+  },
+  {
+    "commit": "99e6cfaf13cb04d62f82a1ea6ad2e091485fffa9",
+    "branch": "task/mt-5254",
+    "file": "scripts/check-service-env-docs.test.ts",
+    "test": "census over the real services/ tree > no service reads an env var that is undocumented and ungrandfathered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49892469919"
+  },
+  {
+    "commit": "9218c30c42fd4a1ca097c238429e865d39ad395b",
+    "branch": "task/mt-5254",
+    "file": "scripts/check-service-env-docs.test.ts",
+    "test": "census over the real services/ tree > no service reads an env var that is undocumented and ungrandfathered",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49892056545",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "175ee322121be0362a3b2474bccd62811bcf1713",
+    "branch": "task/mt-5254",
+    "file": "scripts/check-service-env-docs.test.ts",
+    "test": "census over the real services/ tree > no service reads an env var that is undocumented and ungrandfathered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49891548492"
+  },
+  {
+    "commit": "a73f7c0572a13fb337ecfb0a1dd24390d762cb93",
+    "branch": "task/mt-5254",
+    "file": "scripts/check-service-env-docs.test.ts",
+    "test": "census over the real services/ tree > no service reads an env var that is undocumented and ungrandfathered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49891103628"
+  },
+  {
+    "commit": "f02b1ac208305eb1b73aae5502851b719c6754f1",
+    "branch": "task/mt-5254",
+    "file": "scripts/check-service-env-docs.test.ts",
+    "test": "census over the real services/ tree > no service reads an env var that is undocumented and ungrandfathered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49890567307"
+  },
+  {
+    "commit": "1d4f85b33b2874682589cc4232ac28f457f1e86a",
+    "branch": "task/mt-5254",
+    "file": "scripts/check-service-env-docs.test.ts",
+    "test": "census over the real services/ tree > no service reads an env var that is undocumented and ungrandfathered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49889665533"
+  },
+  {
+    "commit": "3c26b8f40d4584a8909278d653b833726a50b822",
+    "branch": "task/mt-5252",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49850816127"
+  },
+  {
+    "commit": "bb5da27748c429d0fbefde387881314a902ee176",
+    "branch": "task/mt-5252",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49849217908"
+  },
+  {
+    "commit": "6ced354d586b2eb8b02da39c8d24c40ae11cd823",
+    "branch": "task/mt-5251",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49842784320",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "3ca201f829d26397fafc2402bec3efd5b491d36c",
+    "branch": "task/mt-5251",
+    "file": "scripts/check-service-env-docs.test.ts",
+    "test": "census over the real services/ tree > no service reads an env var that is undocumented and ungrandfathered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49840236458"
+  },
+  {
+    "commit": "3ca201f829d26397fafc2402bec3efd5b491d36c",
+    "branch": "task/mt-5251",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49840236458"
+  },
+  {
+    "commit": "a5b567f81d179d4c3d96350bac05eb7c1b999a14",
+    "branch": "task/mt-5251",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49839380349"
+  },
+  {
+    "commit": "8daeccb1ac2273a71851cf3d7e898de5585900f2",
+    "branch": "task/mt-5251",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49834910395"
+  },
+  {
+    "commit": "8485c86e4545af1c0ddc12e422e02ddfebf2e893",
+    "branch": "task/mt-5256",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49832800333"
+  },
+  {
+    "commit": "ac9867d74a6f577794a798392ef19ed2923e921f",
+    "branch": "task/mt-5256",
+    "file": ".minsky/hooks/block-concurrent-bulk-mutation.test.ts",
+    "test": "run — override is recorded, not silent (PR #2937 R1) > an overridden bulk mutation still writes a calibration record",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49832435645"
+  },
+  {
+    "commit": "ac9867d74a6f577794a798392ef19ed2923e921f",
+    "branch": "task/mt-5256",
+    "file": ".minsky/hooks/block-concurrent-bulk-mutation.test.ts",
+    "test": "run — override is recorded, not silent (PR #2937 R1) > an overridden run does not consult the process table",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49832435645"
+  },
+  {
+    "commit": "9cab0f17d934969e44c15192ba0590694bcf3c6a",
+    "branch": "task/mt-5260",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49832303996"
+  },
+  {
+    "commit": "cec4d28080ead416b98d2df2f6653facd624c855",
+    "branch": "task/mt-5258",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49832241980"
+  },
+  {
+    "commit": "bd831298e1d8e4d1328bfc36bfb6c3fd1bda3f64",
+    "branch": "task/mt-5259",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49832092780"
+  },
+  {
+    "commit": "5c7d338e636e9bf507d0dc536ba8e15ff2f48cc8",
+    "branch": "task/mt-5257",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49832050629"
+  },
+  {
+    "commit": "0d5e8aa43d34a3b80bb218fd4b2158bfb140c030",
+    "branch": "task/mt-5253",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49824254899",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "695eac38fd7a1bf52fee3f508785b486594a192b",
+    "branch": "task/mt-5253",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49823881569"
+  },
+  {
+    "commit": "18de41e3e3943e3f7190fb7c33e51703b92145db",
+    "branch": "task/mt-5253",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49737128521"
+  },
+  {
+    "commit": "c98cac80d95dea04a8546fa94ae8b4b0a982a515",
+    "branch": "task/mt-5253",
+    "file": "scripts/check-service-env-docs.test.ts",
+    "test": "census over the real services/ tree > no service reads an env var that is undocumented and ungrandfathered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49735543043"
+  },
+  {
+    "commit": "c98cac80d95dea04a8546fa94ae8b4b0a982a515",
+    "branch": "task/mt-5253",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49735543043"
+  },
+  {
+    "commit": "697ed7596b6edba6a7548ac786c43fc7d4d9213f",
+    "branch": "task/mt-5253",
+    "file": "scripts/check-service-env-docs.test.ts",
+    "test": "census over the real services/ tree > no service reads an env var that is undocumented and ungrandfathered",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49734962971"
+  },
+  {
+    "commit": "697ed7596b6edba6a7548ac786c43fc7d4d9213f",
+    "branch": "task/mt-5253",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49734962971"
+  },
+  {
+    "commit": "4075df35ac217583483dd9a1b04f521e36e06e70",
+    "branch": "task/mt-5250",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49731931646",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "524f609026a8e4c6f3d498bbde76eacdb1ce83cd",
+    "branch": "task/mt-5249",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49729197288"
+  },
+  {
+    "commit": "7cc18005a4438fec7784c636d99d0e7ebd375516",
+    "branch": "task/mt-5249",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49726886743"
+  },
+  {
+    "commit": "5c7e0efe151ad20b92091762e3d39bd8d2cfdb3b",
+    "branch": "task/mt-5249",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49726300894"
+  },
+  {
+    "commit": "4903b7ad7fc1c01c462fdf9da555eea476bc30b5",
+    "branch": "task/mt-5249",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49726225139",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "6c74bc3fac5ab1c24b1e1c2eb0b55b3468a52315",
+    "branch": "task/mt-5249",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49725837486"
+  },
+  {
+    "commit": "9a3b566ad50a1f0f52d4c5581e5347d90170bfef",
+    "branch": "task/mt-5249",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49725483845"
+  },
+  {
+    "commit": "03684dfb3274530bea77655d01949f1e87e18345",
+    "branch": "task/mt-5260",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49723123899"
+  },
+  {
+    "commit": "1b8df5068a7912c46a885f20a88715903c8eefbd",
+    "branch": "task/mt-5264",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49723038233"
+  },
+  {
+    "commit": "ab613f1f69784242fb4876cb74bda5b85797165e",
+    "branch": "task/mt-5258",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49723021176"
+  },
+  {
+    "commit": "c4bf92b798021117a2148578b58bb62705cd3dd7",
+    "branch": "task/mt-5256",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49722946907"
+  },
+  {
+    "commit": "59c094a65ab29e390c73e64c50df76f2f6085573",
+    "branch": "task/mt-5266",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49722946024"
+  },
+  {
+    "commit": "abe0f8b5cb024289accd44dddefbea62d4cfff80",
+    "branch": "task/mt-5259",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49722939549"
+  },
+  {
+    "commit": "f68f3256a6704b92760f97c4c630155a36fef9cc",
+    "branch": "task/mt-5263",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49722927217"
+  },
+  {
+    "commit": "7aec96feab7ba091a50f20f0ea3417387aa4898e",
+    "branch": "task/mt-5261",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49722919154"
+  },
+  {
+    "commit": "375bb1a1329e364ba29e4445678d206c50d1670c",
+    "branch": "task/mt-5262",
+    "file": "tests/mcp/logger-broken-pipe-exit.test.ts",
+    "test": "mt#3885 — a closed stdout pipe ends the process instead of wedging it > the server exits when its stdout read end is closed",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49722876186"
+  },
+  {
+    "commit": "375bb1a1329e364ba29e4445678d206c50d1670c",
+    "branch": "task/mt-5262",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49722876186",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "469d8e3adbe40accb56bf9fc9fa8a3f60da17bdb",
+    "branch": "task/mt-5257",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49722860289",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "7ecff1e5a475a55c38045704301af1ac1640945f",
+    "branch": "task/mt-5265",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49722705112"
+  },
+  {
+    "commit": "df323e3af5d0216a8cc33a5bffb2547dfd5a43b3",
+    "branch": "task/mt-5255",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49722683706"
+  },
+  {
+    "commit": "a75568faeaeea1b756434b80e4fa2ec53d160168",
+    "branch": "task/mt-5249",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49722170192"
+  },
+  {
+    "commit": "b4671ae7ddaacaefc1f3109bfafdab88475ec689",
+    "branch": "task/mt-5240",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49713691983"
+  },
+  {
+    "commit": "18904aa3c84e939b73451e7ffd092e8851e4437c",
+    "branch": "task/mt-5240",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49701207775"
+  },
+  {
+    "commit": "596375e6e9881d800969868ca4d7551303ec9b78",
+    "branch": "task/mt-5245",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49700789140"
+  },
+  {
+    "commit": "4ac15afb595d0d04281cb81e8004286a8eaca794",
+    "branch": "task/mt-5242",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49700775542"
+  },
+  {
+    "commit": "7bbe1b932fcce94127bc70ba2d3f1af6369120f2",
+    "branch": "task/mt-5241",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49700710748",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "1c3b84728656344679a0db16c18c49fc64b8ea6b",
+    "branch": "task/mt-5247",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49700693160"
+  },
+  {
+    "commit": "2621120049e33ba5268cbb26dbcac542a7ff3758",
+    "branch": "task/mt-5243",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49700660322"
+  },
+  {
+    "commit": "837b98d360cebf851cbd6f4fe652aa04a4590b95",
+    "branch": "task/mt-5246",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49700581299"
+  },
+  {
+    "commit": "e4f4f4f8a6756aadaebd38bd876741afc528c3d0",
+    "branch": "task/mt-5244",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49700566326"
+  },
+  {
+    "commit": "57d8639b32069f1d05e165f82f54471aebbdc03e",
+    "branch": "task/mt-5241",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49700397948"
+  },
+  {
+    "commit": "f56d3e3bb040e1a60cfe6f799c5f96cf9e22e800",
+    "branch": "task/mt-5239",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49700141044"
+  },
+  {
+    "commit": "e6a4a4ee698dad73bdc36cf0ecab8ac0e3a6ba10",
+    "branch": "task/mt-5236",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49698139066"
+  },
+  {
+    "commit": "91a3c332b3d08cf46219f3ccf8c760f97ac75b36",
+    "branch": "task/mt-5237",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49697479593",
+    "secondZoneOnly": true
+  },
+  {
+    "commit": "38149b49d72aa5a66721439d677365a1d70a8268",
+    "branch": "task/mt-5238",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49697345682"
+  },
+  {
+    "commit": "db510abbbce5b52921be3438cbcac798f7439180",
+    "branch": "task/mt-5229",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49687008688"
+  },
+  {
+    "commit": "6a4d2bdc957dcf8feafc545be9467de8adb5984b",
+    "branch": "task/mt-5233",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49670311900"
+  },
+  {
+    "commit": "84f448ae9e68ad8e3249faceb57987171ec66315",
+    "branch": "task/mt-5229",
+    "file": ".minsky/hooks/require-execution-evidence-before-merge.test.ts",
+    "test": "runAtCoverageCalibration — never emits deny, only warns/logs > returns a warning (never a block-shaped result) for the mt#2542 scenario, naming AT3",
+    "job": "the first zone and the second zone",
+    "url": "https://github.com/edobry/minsky/actions/runs/49667734037"
   }
 ]

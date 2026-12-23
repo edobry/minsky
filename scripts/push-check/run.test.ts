@@ -224,7 +224,7 @@ test("nothing fails: passes, with the time of every part, and does not look at t
     "lint",
     "format",
     "types",
-    `tests ${SECOND_ZONE}`,
+    `other tests ${SECOND_ZONE}`,
   ]);
   expect(ran("base ")).toEqual([]);
 });

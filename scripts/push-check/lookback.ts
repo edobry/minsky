@@ -5,11 +5,25 @@
  * Times are measured by running the check, never estimated, and every measurement has the load of
  * the machine beside it.
  */
+import { existsSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import type { CommitCheck } from "./commit";
 import { quantile, WHY_LATE } from "./report";
 import type { PushSelection } from "./selection";
 import type { FirstStep, Steps } from "./steps";
 import type { Git } from "./tree";
+
+/**
+ * Whether two paths are one folder, however they are written: with a slash at the end, from
+ * another folder, or through a link.
+ */
+export function sameFolder(one: string, other: string): boolean {
+  const real = (path: string): string => {
+    const whole = resolve(path);
+    return existsSync(whole) ? realpathSync(whole) : whole;
+  };
+  return real(one) === real(other);
+}
 
 /** The ways to run step 1 that are measured, by name. */
 export const WAYS: Readonly<Record<string, FirstStep>> = {
@@ -71,6 +85,15 @@ export function measured(
   };
 }
 
+/**
+ * Whether a run measured something. A run whose program died has a time too, and it is no
+ * measurement: it is left out of every table, and measured again.
+ */
+export function hasResult({ way, verdict, first }: Measured): boolean {
+  if (first === undefined || first === "no-result") return false;
+  return way !== "whole" || (verdict !== undefined && verdict !== "no-result");
+}
+
 const seconds = (value: number | undefined): string =>
   value === undefined ? "none" : `${(value / 1000).toFixed(1)} s`;
 const middle = (numbers: readonly number[]): number | undefined => quantile(numbers, 0.5);
@@ -82,8 +105,8 @@ const range = (numbers: readonly number[]): string =>
 
 /** The measured times as Markdown: the whole check, and step 1 alone in each way. */
 export function renderTimes(runs: readonly Measured[], cores: number): string {
-  const whole = runs.filter(({ way, verdict }) => way === "whole" && verdict !== "no-result");
-  const noResult = runs.filter(({ way, verdict }) => way === "whole" && verdict === "no-result");
+  const whole = runs.filter((run) => run.way === "whole" && hasResult(run));
+  const noResult = runs.filter((run) => run.way === "whole" && !hasResult(run));
   const withFirst = whole.flatMap((run) => (run.firstMs === undefined ? [] : [run.firstMs]));
   const same = whole.filter(({ first, verdict }) => first === verdict).length;
   const lines = [
@@ -107,8 +130,10 @@ export function renderTimes(runs: readonly Measured[], cores: number): string {
       `The first verdict was the final one for ${same} of ${whole.length}.`,
     "",
   ];
+  const inWays = runs.filter(({ way }) => way in WAYS);
+  const leftOut = inWays.filter((run) => !hasResult(run)).length;
   const alone = Object.keys(WAYS).flatMap((way) => {
-    const own = runs.filter((run) => run.way === way && run.firstMs !== undefined);
+    const own = inWays.filter((run) => run.way === way && hasResult(run));
     if (own.length === 0) return [];
     const times = own.map((run) => run.firstMs ?? 0);
     return [
@@ -126,7 +151,8 @@ export function renderTimes(runs: readonly Measured[], cores: number): string {
       "| Step 1 | Commits | Test files, middle case | Middle case | Slowest tenth from | Load |",
       "| --- | --- | --- | --- | --- | --- |",
       ...alone,
-      ""
+      "",
+      ...(leftOut > 0 ? [`${leftOut} runs of step 1 had no result and are left out.`, ""] : [])
     );
   }
   return lines.join("\n");
@@ -148,11 +174,14 @@ export async function baseBefore(
   const mergeBase = (await git(mirror, "merge-base", base, head)).trim();
   const full = (await git(mirror, "rev-parse", head)).trim();
   if (mergeBase !== full) return mergeBase;
-  // The commits of the base branch itself that came after `head` and have it: the last line is
-  // the one that merged it.
+  // The commits of the base branch's own line that came after `head` and have it: the oldest is
+  // the one that merged it. Git cannot ask for both at once: on the base branch's own line alone
+  // it finds no way to a commit that came in through a merge, except to the newest of its branch.
   const range = `${head}..${base}`;
-  const since = await git(mirror, "rev-list", "--first-parent", "--ancestry-path", range);
-  const merge = since.split("\n").filter(Boolean).at(-1);
+  const lines = async (...args: string[]): Promise<string[]> =>
+    (await git(mirror, "rev-list", ...args, range)).split("\n").filter(Boolean);
+  const after = new Set(await lines("--ancestry-path"));
+  const merge = (await lines("--first-parent")).filter((commit) => after.has(commit)).at(-1);
   const before =
     merge === undefined ? full : (await git(mirror, "merge-base", `${merge}~1`, head)).trim();
   // Still itself: it is a commit of the base branch's own line. Compare with the one before it.
@@ -163,6 +192,8 @@ export async function baseBefore(
 export interface CiFailure {
   /** The commit that CI ran for: the newest of the pull request at that time. */
   commit: string;
+  /** The branch of the pull request. */
+  branch?: string;
   file: string;
   test?: string;
   /** It failed in the job of CI's second time zone and passed in the first. */
@@ -175,10 +206,27 @@ export interface CiFailure {
 export interface Judged extends CiFailure {
   /** Whether step 1 would have run the test file for that commit, in the zone it failed in. */
   caught: boolean;
+  /** Why, with the distance where there is one. */
   why: string;
+  /** The same without the distance: failures with one reason are counted together. */
+  reason: string;
   /** The other ways to run step 1 ({@link WAYS}) that would have run it. */
   caughtWith: string[];
+  /**
+   * There is no answer: the commit could not be fetched or selected for, or it has no file of
+   * that name, as when a test starts `bun test` itself and CI's log has the output of both. That
+   * is no "no", and is counted apart.
+   */
+  noAnswer?: true;
 }
+
+/** A failure for whose commit there is no answer, and why not. */
+export function unanswered(failure: CiFailure, problem: string): Judged {
+  const why = `no answer: ${problem}`;
+  return { ...failure, caught: false, why, reason: "no answer", caughtWith: [], noAnswer: true };
+}
+
+const NOT_SELECTED = "the quick check does not run it for this change at all, in either step";
 
 /**
  * Whether step 1 runs the file of a failure, and why not. The same question the check answers when
@@ -197,12 +245,16 @@ export function judge(
   const zone = failure.secondZoneOnly ? secondZone : firstZone;
   const runsIt = (way: Steps): boolean => (way.first[zone] ?? []).includes(file);
   const caughtWith = Object.keys(otherWays).filter((name) => runsIt(otherWays[name] ?? steps));
-  const no = (why: string): Judged => ({ ...failure, caught: false, why, caughtWith });
-  if (!files.includes(file)) return no("the commit has no such file");
-  if (runsIt(steps)) return { ...failure, caught: true, why: "step 1 runs it", caughtWith };
-  if (!selection.tests.includes(file)) {
-    return no("the quick check does not run it for this change at all, in either step");
+  const no = (reason: string, more = ""): Judged => ({
+    ...failure,
+    ...{ caught: false, why: `${reason}${more}`, reason, caughtWith },
+  });
+  if (!files.includes(file)) return unanswered(failure, "the commit has no file of that name");
+  if (runsIt(steps)) {
+    const reason = "step 1 runs it";
+    return { ...failure, caught: true, why: reason, reason, caughtWith };
   }
+  if (!selection.tests.includes(file)) return no(NOT_SELECTED);
   if ((steps.first[firstZone] ?? []).includes(file)) {
     return no("step 1 runs it in the first zone, and it failed in the second zone alone");
   }
@@ -211,30 +263,94 @@ export function judge(
   const distance = far === undefined ? "" : `, ${far} imports from the change`;
   const all = selection.everything.length > 0 ? " (every test ran)" : "";
   const reason = edge === undefined || edge === "load" ? "step 2 runs it" : WHY_LATE[edge];
-  return no(`${reason}${distance}${all}`);
+  return no(reason, `${distance}${all}`);
 }
 
-export function renderFailures(judged: readonly Judged[]): string {
+const capital = (text: string): string => `${text[0]?.toUpperCase() ?? ""}${text.slice(1)}`;
+const count = <T>(some: readonly T[], is: (one: T) => boolean): number => some.filter(is).length;
+
+/** The tests that failed on one branch alone: that points at the branch's change. */
+function ofOneBranch(judged: readonly Judged[]): Judged[] {
+  const branchesOf = new Map<string, Set<string>>();
+  const key = ({ file, test }: Judged): string => `${file}\n${test}`;
+  for (const one of judged) {
+    branchesOf.set(key(one), (branchesOf.get(key(one)) ?? new Set()).add(one.branch ?? one.commit));
+  }
+  return judged.filter((one) => branchesOf.get(key(one))?.size === 1);
+}
+
+/** The misses by test file and reason, the most frequent first. */
+function missesByFile(missed: readonly Judged[]): string[] {
+  const groups = new Map<string, Judged[]>();
+  for (const one of missed) {
+    const key = `${one.file}\n${one.reason}`;
+    groups.set(key, [...(groups.get(key) ?? []), one]);
+  }
+  return [...groups.values()]
+    .toSorted((a, b) => b.length - a.length)
+    .map((group) => {
+      const [{ file = "", reason = "" } = {}] = group;
+      const branches = new Set(group.map((one) => one.branch ?? one.commit)).size;
+      return `| ${file} | ${capital(reason)} | ${group.length} | ${branches} |`;
+    });
+}
+
+export function renderFailures(all: readonly Judged[]): string {
+  const judged = all.filter((one) => !one.noAnswer);
+  const open = all.filter((one) => one.noAnswer);
   const caught = judged.filter((one) => one.caught);
   const missed = judged.filter((one) => !one.caught);
+  // A test that failed on several branches points at the base or at chance, not at one change.
+  const alone = ofOneBranch(judged);
+  const reasons = [...new Set(missed.map(({ reason }) => reason))]
+    .map((reason) => ({ reason, tests: count(missed, (one) => one.reason === reason) }))
+    .toSorted((a, b) => b.tests - a.tests);
+  const commits = (some: readonly Judged[]): number => new Set(some.map((one) => one.commit)).size;
+  const inStepTwo = (some: readonly Judged[]): number =>
+    count(some, (one) => !one.caught && one.reason !== NOT_SELECTED);
+  const aloneCaught = count(alone, (one) => one.caught);
   const line = ({ commit, file, test, why, url }: Judged): string =>
     `- ${commit.slice(0, 9)} ${file}${test === undefined ? "" : `: ${test}`}. ` +
-    `${why[0]?.toUpperCase() ?? ""}${why.slice(1)}.${url === undefined ? "" : ` ${url}`}`;
+    `${capital(why)}.${url === undefined ? "" : ` ${url}`}`;
   return [
     "# Would step 1 have run the tests that failed in CI?",
     "",
-    `${judged.length} failing tests: step 1 would have run ${caught.length}, and not ${missed.length}.`,
+    `${judged.length} failing tests of ${commits(judged)} commits: step 1 would have run ` +
+      `${caught.length} (of ${commits(caught)} commits), and not ${missed.length}.` +
+      `${open.length > 0 ? ` For ${open.length} more there is no answer; they are not counted.` : ""}`,
+    "",
+    `Of those ${missed.length}, step 2 runs ${inStepTwo(judged)}, and ` +
+      `${missed.length - inStepTwo(judged)} the quick check does not run at all for that change.`,
+    "",
+    `${alone.length} of the ${judged.length} are tests that failed on one branch alone, which ` +
+      `points at that branch's change: step 1 would have run ${aloneCaught} of them, step 2 ` +
+      `${inStepTwo(alone)}, and neither ${alone.length - aloneCaught - inStepTwo(alone)}.`,
     "",
     ...[...new Set(judged.flatMap((one) => one.caughtWith))].map(
       (way) =>
         `As "${way}", step 1 would have run ` +
-        `${judged.filter((one) => one.caughtWith.includes(way)).length}.`
+        `${count(judged, (one) => one.caughtWith.includes(way))}, and ` +
+        `${count(alone, (one) => one.caughtWith.includes(way))} of those of one branch.`
     ),
+    "",
+    "| Why step 1 would not have run it | Tests | Of one branch |",
+    "| --- | --- | --- |",
+    ...reasons.map(
+      ({ reason, tests }) =>
+        `| ${capital(reason)} | ${tests} | ${count(alone, (one) => !one.caught && one.reason === reason)} |`
+    ),
+    "",
+    "## The misses by test file",
+    "",
+    "| Test file | Why step 1 would not have run it | Tests | Branches |",
+    "| --- | --- | --- | --- |",
+    ...missesByFile(missed),
     "",
     `## Not in step 1: ${missed.length}`,
     "",
     ...(missed.length > 0 ? missed.map(line) : ["None."]),
     "",
+    ...(open.length > 0 ? [`## No answer: ${open.length}`, "", ...open.map(line), ""] : []),
     `## In step 1: ${caught.length}`,
     "",
     ...(caught.length > 0 ? caught.map(line) : ["None."]),

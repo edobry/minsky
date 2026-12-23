@@ -36,6 +36,10 @@ export function sayEvent(event: CheckEvent): string {
     everything.length > 0
       ? " Every test runs, so the selection is in doubt and this says little."
       : "";
+  const none =
+    first.testFiles === 0
+      ? " No test loads what changed, so this is from the type checks, lint and format alone."
+      : "";
   const unsure =
     first.verdict === "fail" && left > 0
       ? " A failing test runs again alone, and what fails is compared with the base."
@@ -44,7 +48,8 @@ export function sayEvent(event: CheckEvent): string {
     left > 0
       ? ` ${files(left)} ${left === 1 ? "runs" : "run"} now for the final verdict.`
       : " Nothing ran after it.";
-  return `first verdict after ${seconds(first.ms)}: ${firstFound(first)} (${from}).${doubt}${unsure}${then}`;
+  const said = `first verdict after ${seconds(first.ms)}: ${firstFound(first)} (${from}).`;
+  return `${said}${none}${doubt}${unsure}${then}`;
 }
 
 /** The result of a check, with the time of each part. `totalMs`: from its start to its end. */

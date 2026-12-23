@@ -99,6 +99,8 @@ export function dealNearestFirst(
 
 const HEADER = /^(\S.*\.test\.(?:ts|tsx|js)):$/;
 const FAILED = /^\(fail\) (.*?)(?: \[[^\]]*\])?$/;
+/** `bun test` can end with a list of what failed, without the files: "2 tests failed:". */
+const LIST_AT_THE_END = /^\s*\d+ tests? failed:$/;
 
 /**
  * Reads what `bun test` writes while it runs and tells of every failing test at the moment its
@@ -126,6 +128,8 @@ export function failuresAsTheyHappen(
         current = exact ?? files.find((file) => file.endsWith(`/${header}`)) ?? header;
         continue;
       }
+      // What follows is said already, and does not belong to the file that ran last.
+      if (LIST_AT_THE_END.test(line)) current = undefined;
       const [, name] = FAILED.exec(line) ?? [];
       const key = `${current}\n${name}`;
       if (name === undefined || current === undefined || told.has(key)) continue;

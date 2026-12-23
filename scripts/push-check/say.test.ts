@@ -45,6 +45,18 @@ test("the line of the first verdict has its seconds, and what runs after it", ()
   );
 });
 
+test("when no test loads what changed, the line of the first verdict says where it is from", () => {
+  const first = { ...PASSED, testFiles: 0 };
+  expect(sayEvent({ kind: "first", first, left: 40, everything: [] })).toBe(
+    "first verdict after 12.3 s: pass (0 test files of step 1, types, lint, format). " +
+      "No test loads what changed, so this is from the type checks, lint and format alone. " +
+      "40 test files run now for the final verdict."
+  );
+  expect(sayEvent({ kind: "first", first: PASSED, left: 40, everything: [] })).not.toContain(
+    "No test loads"
+  );
+});
+
 test("one test file is one test file", () => {
   const first = { ...PASSED, testFiles: 1 };
   expect(sayEvent({ kind: "first", first, left: 1, everything: [] })).toBe(

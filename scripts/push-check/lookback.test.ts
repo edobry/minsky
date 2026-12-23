@@ -5,7 +5,7 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- git works on real folders */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import kept from "./ci-failures-2026-12.json";
@@ -13,10 +13,13 @@ import type { CommitCheck } from "./commit";
 import { cleanEnvironment, startPrograms } from "./environment";
 import {
   baseBefore,
+  hasResult,
   judge,
   measured,
   renderFailures,
   renderTimes,
+  sameFolder,
+  unanswered,
   type CiFailure,
   type Measured,
 } from "./lookback";
@@ -63,6 +66,7 @@ describe("with what a commit is compared", () => {
     const left = await commit("one");
     await git(repository, "checkout", "--quiet", "-b", "task/a");
     const first = await commit("a");
+    const second = await commit("a1");
     await git(repository, "checkout", "--quiet", "main");
     const moved = await commit("two");
     // The branch takes the newer base in, as a pull request does before its merge.
@@ -73,7 +77,9 @@ describe("with what a commit is compared", () => {
     await merge("task/a");
     await commit("three");
     expect(await baseBefore(git, repository, head)).toBe(moved);
-    // An older commit of the same branch, pushed before the base moved, too.
+    // An older push of the same branch, from before the base moved, too: it is compared with
+    // where the branch left the base, not with the commit before it on its own branch.
+    expect(await baseBefore(git, repository, second)).toBe(left);
     expect(await baseBefore(git, repository, first)).toBe(left);
   });
 
@@ -135,7 +141,12 @@ describe("whether step 1 would have run a test that failed in CI", () => {
 
   test("no for one that the quick check does not run for this change in either step", () => {
     expect(ask(OTHER).why).toContain("does not run it for this change at all");
-    expect(ask("src/gone.test.ts").why).toBe("the commit has no such file");
+    // A name that the commit has no file of is no answer, not a miss.
+    expect(ask("case.test.ts")).toMatchObject({
+      caught: false,
+      noAnswer: true,
+      why: "no answer: the commit has no file of that name",
+    });
   });
 
   test("no for one that step 1 runs when it failed in the second zone alone", () => {
@@ -156,12 +167,84 @@ describe("whether step 1 would have run a test that failed in CI", () => {
         url: "https://github.com/edobry/minsky/actions/runs/1",
       }))
     );
-    expect(text).toContain("3 failing tests: step 1 would have run 1, and not 2.");
-    expect(text).toContain('As "with the second zone", step 1 would have run 1.');
+    expect(text).toContain(
+      "3 failing tests of 1 commits: step 1 would have run 1 (of 1 commits), and not 2."
+    );
+    // The reasons are counted, without the distance.
+    expect(text).toContain("| An `import()` or a `require()` on its way to the change | 1 | 1 |");
+    expect(text).toContain(
+      "| The quick check does not run it for this change at all, in either step | 1 | 1 |"
+    );
+    // And by test file, with the count of branches it failed on.
+    expect(text).toContain(
+      "| src/lazy.test.ts | An `import()` or a `require()` on its way to the change | 1 | 1 |"
+    );
+    expect(text).not.toContain("No answer");
+    expect(text).toContain(
+      'As "with the second zone", step 1 would have run 1, and 1 of those of one branch.'
+    );
     expect(text).toContain(
       "- ccccccccc src/lazy.test.ts: a > b. An `import()` or a `require()` on its way to the " +
         "change, 4 imports from the change. https://github.com/edobry/minsky/actions/runs/1"
     );
+  });
+
+  test("tests that failed on one branch alone are counted by themselves", () => {
+    const on = (file: string, branch: string) => ({ ...ask(file), test: "a > b", branch });
+    const text = renderFailures([
+      on(NEAR, "task/one"),
+      on(LAZY, "task/one"),
+      // On two branches: that points at the base, not at either change.
+      on(OTHER, "task/one"),
+      on(OTHER, "task/two"),
+    ]);
+    expect(text).toContain(
+      "Of those 3, step 2 runs 1, and 2 the quick check does not run at all for that change."
+    );
+    expect(text).toContain(
+      "| src/other.test.ts | The quick check does not run it for this change at all, in either " +
+        "step | 2 | 2 |"
+    );
+    // Of the two that are not selected, none is of one branch alone.
+    expect(text).toContain(
+      "| The quick check does not run it for this change at all, in either step | 2 | 0 |"
+    );
+    expect(text).toContain(
+      "2 of the 4 are tests that failed on one branch alone, which points at that branch's " +
+        "change: step 1 would have run 1 of them, step 2 1, and neither 0."
+    );
+  });
+
+  test("a commit that could not be looked at is no miss: it is counted apart", () => {
+    const failure = { commit: "d".repeat(40), file: NEAR, test: "a > b" };
+    const text = renderFailures([ask(NEAR), ask(LAZY), unanswered(failure, "git fetch failed")]);
+    expect(text).toContain(
+      "2 failing tests of 1 commits: step 1 would have run 1 (of 1 commits), and not 1. " +
+        "For 1 more there is no answer; they are not counted."
+    );
+    expect(text).toContain("## Not in step 1: 1");
+    expect(text).toContain("## No answer: 1");
+    expect(text).toContain("- ddddddddd src/near.test.ts: a > b. No answer: git fetch failed.");
+  });
+});
+
+describe("the folder of the trial is told from another, however it is written", () => {
+  let folder: string;
+  beforeEach(() => {
+    folder = realpathSync(mkdtempSync(join(tmpdir(), "push-check-folder-")));
+    mkdirSync(join(folder, "state"));
+    symlinkSync(join(folder, "state"), join(folder, "link"));
+  });
+  afterEach(() => rmSync(folder, { recursive: true, force: true }));
+
+  test("with a slash at the end, with steps back and forth, and through a link", () => {
+    const state = join(folder, "state");
+    expect(sameFolder(`${state}/`, state)).toBe(true);
+    expect(sameFolder(`${folder}/other/../state`, state)).toBe(true);
+    expect(sameFolder(join(folder, "link"), state)).toBe(true);
+    expect(sameFolder(join(folder, "other"), state)).toBe(false);
+    // Neither is there yet: then the names decide.
+    expect(sameFolder(`${folder}/new/`, join(folder, "new"))).toBe(true);
   });
 });
 
@@ -212,6 +295,20 @@ describe("the measured times", () => {
     expect(text).toContain("| The whole check | 3 | 200.0 s | 300.0 s |");
     expect(text).toContain("The first verdict was the final one for 2 of 3.");
     expect(text).not.toContain("Step 1 alone");
+  });
+
+  test("a run of step 1 whose program died is no measurement, and is said to be left out", () => {
+    const died = { ...run("c", PLAIN, 300, 400), first: "no-result" as const };
+    expect(hasResult(died)).toBe(false);
+    expect(hasResult(run("a", PLAIN, 10_000, 11_000))).toBe(true);
+    expect(hasResult({ ...run("a", "whole", 1, 2), verdict: "no-result" })).toBe(false);
+    const text = renderTimes(
+      [run("a", PLAIN, 10_000, 11_000), run("b", PLAIN, 14_000, 15_000), died],
+      16
+    );
+    // Not three runs with a middle of 10 seconds.
+    expect(text).toContain(`| ${PLAIN} | 2 | 30 | 14.0 s | 14.0 s | 12 to 12 |`);
+    expect(text).toContain("1 runs of step 1 had no result and are left out.");
   });
 
   test("step 1 alone, for each way it was measured in", () => {

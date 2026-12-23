@@ -7,8 +7,15 @@
  *   bun scripts/push-check-lookback.ts times --count 50      the whole check for each commit
  *   bun scripts/push-check-lookback.ts step-one --count 15   step 1 alone, in four ways
  *   bun scripts/push-check-lookback.ts report                the tables from what was measured
+ *   bun scripts/push-check-lookback.ts collect --logs <folder> --out <file>
+ *                                                            the tests that failed in CI on pull
+ *                                                            requests in the last `--days` (14)
  *   bun scripts/push-check-lookback.ts failures --from <file>
- *                                                            a list of tests that failed in CI
+ *                                                            whether step 1 would have run them
+ *
+ * `collect` takes the list of failed runs from the public API of GitHub, and the logs of their
+ * jobs from `minsky forge ci_run_view_log`, one run after the other. It keeps each answer in the
+ * folder given, so a second call fetches only what is missing.
  *
  * `--newest <commit>` begins at that commit of `main` and not at its head, so that a look-back can
  * be repeated on the same commits.
@@ -17,9 +24,17 @@
  * measured is kept in the state folder, so a run that was stopped goes on where it was. It never
  * uses the state folder of the trial: its own is `push-check-lookback` beside it.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { MOST_PROCESSES } from "./check-push";
 import {
@@ -29,14 +44,23 @@ import {
   REPOSITORY,
   type Settings,
 } from "./push-check/commit";
+import {
+  collectFailures,
+  listFailedRuns,
+  readForgeLogs,
+  type FailedRun,
+} from "./push-check/ci-failures";
 import { FactsCache } from "./push-check/facts";
 import { lockIn } from "./push-check/lock";
 import {
   baseBefore,
+  hasResult,
   judge,
   measured,
   renderFailures,
   renderTimes,
+  sameFolder,
+  unanswered,
   WAYS,
   type CiFailure,
   type Judged,
@@ -82,7 +106,9 @@ async function measure(
   newest?: string
 ): Promise<number> {
   const commits = await newestCommits(settings, count, newest);
-  const known = new Set(readMeasured(settings.state).map(({ head, way }) => `${head} ${way}`));
+  // A run without a result is no measurement: it has its turn again.
+  const measuredBefore = readMeasured(settings.state).filter(hasResult);
+  const known = new Set(measuredBefore.map(({ head, way }) => `${head} ${way}`));
   const programs = programsFor(settings);
   let stopped = false;
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
@@ -154,14 +180,82 @@ async function judgeFailures(settings: Settings, failures: CiFailure[]): Promise
           ...own.map((failure) => judge(failure, tree.files, selection, steps, TIME_ZONES, others))
         );
       } catch (error) {
-        const why = `no answer: ${error instanceof Error ? error.message : String(error)}`;
-        judged.push(...own.map((failure) => ({ ...failure, caught: false, why, caughtWith: [] })));
+        const problem = error instanceof Error ? error.message : String(error);
+        judged.push(...own.map((failure) => unanswered(failure, problem)));
       }
     }
     return judged;
   } finally {
     lock.release();
   }
+}
+
+const DAY_MS = 86_400_000;
+const NETWORK_LIMIT_MS = 30_000;
+const FORGE_LIMIT_MS = 5 * 60_000;
+
+/** A log that the forge command put into a file of its own, and no other file. */
+function readSpooled(path: string): string | undefined {
+  if (!/^job-\d+-.*\.log$/.test(basename(path)) || !existsSync(path)) return undefined;
+  return String(readFileSync(path));
+}
+
+async function getJson(url: string): Promise<unknown> {
+  const response = await fetch(url, {
+    headers: { accept: "application/vnd.github+json", "user-agent": "push-check-lookback" },
+    signal: AbortSignal.timeout(NETWORK_LIMIT_MS),
+  });
+  if (!response.ok) throw new Error(`GitHub answered ${response.status} for ${url}`);
+  return response.json();
+}
+
+/** The tests that failed in CI on pull requests, from the logs of every failed run. */
+async function collect(logs: string, days: number, out?: string): Promise<number> {
+  mkdirSync(logs, { recursive: true });
+  const since = new Date(Date.now() - days * DAY_MS).toISOString().slice(0, 10);
+  const [, repository = ""] = /github\.com\/(.+?)(?:\.git)?$/.exec(REPOSITORY) ?? [];
+  const listed = await listFailedRuns(getJson, repository, since);
+  const root = join(import.meta.dir, "..");
+  const runs: FailedRun[] = [];
+  const without: string[] = [];
+  for (const run of listed) {
+    const path = join(logs, `${run.id}.txt`);
+    let problem = "";
+    if (!existsSync(path) || statSync(path).size === 0) {
+      const command = ["minsky", "forge", "ci_run_view_log", String(run.id), "--failed-only"];
+      const child = Bun.spawn(command, {
+        ...{ cwd: root, timeout: FORGE_LIMIT_MS },
+        ...({ stdin: "ignore", stdout: Bun.file(path), stderr: "pipe" } as const),
+      });
+      const [exitCode, errors] = await Promise.all([
+        child.exited,
+        new Response(child.stderr).text(),
+      ]);
+      if (exitCode !== 0) problem = `: ${errors.trim().split("\n").at(-1) ?? exitCode}`;
+    }
+    const jobs = existsSync(path)
+      ? readForgeLogs(String(readFileSync(path)), readSpooled)
+      : undefined;
+    if (jobs === undefined) {
+      // Not kept: the next call asks for it again.
+      rmSync(path, { force: true });
+      without.push(`${run.id}${problem}`);
+      continue;
+    }
+    runs.push({ ...run, jobs });
+  }
+  const collected = collectFailures(runs);
+  const text = `${JSON.stringify(collected.failures, null, 2)}\n`;
+  if (out === undefined) console.log(text);
+  else writeFileSync(out, text);
+  console.error(
+    `${listed.length} runs of ci.yml on pull requests failed since ${since}. The logs of ` +
+      `${collected.runs} were read. In ${collected.runsWithFailingTests} of them a test failed ` +
+      `that is no known flake: ${collected.failures.length} failing tests. ${collected.flakes} ` +
+      `more were left out as known flakes.` +
+      `${without.length > 0 ? `\nNo logs for ${without.length} runs: ${without.join("; ")}` : ""}`
+  );
+  return without.length > 0 ? 1 : 0;
 }
 
 async function main(): Promise<number> {
@@ -175,10 +269,16 @@ async function main(): Promise<number> {
       "max-load": { type: "string", default: String(availableParallelism() * 2.5) },
       from: { type: "string" },
       newest: { type: "string" },
+      logs: { type: "string" },
+      days: { type: "string", default: "14" },
+      out: { type: "string" },
     },
   });
   const [command] = positionals;
-  if (values.state === defaultState()) {
+  if (command === "collect" && values.logs !== undefined) {
+    return collect(values.logs, Math.max(1, Number(values.days) || 1), values.out);
+  }
+  if (sameFolder(values.state, defaultState())) {
     console.error("not in the state folder of the trial: give another one with --state");
     return 2;
   }
@@ -203,7 +303,10 @@ async function main(): Promise<number> {
     console.log(renderFailures(await judgeFailures(settings, failures)));
     return 0;
   }
-  console.error("times, step-one, report, or failures --from <file>: see the top of this file");
+  console.error(
+    "times, step-one, report, collect --logs <folder>, or failures --from <file>: " +
+      "see the top of this file"
+  );
   return 2;
 }
 

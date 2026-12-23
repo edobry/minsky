@@ -1,8 +1,8 @@
 /** Which of the selected tests give the first verdict, and that the two steps drop none. */
-/* eslint-disable custom/no-real-fs-in-tests -- one test starts a real program, to see that its
-   output arrives while it still runs */
+/* eslint-disable custom/no-real-fs-in-tests -- two tests start a real program: one to see that
+   its output arrives while it still runs, one to see in which order `bun test` runs files */
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMockFilesystem } from "../../src/utils/test-utils/filesystem/mock-filesystem";
@@ -226,8 +226,13 @@ describe("a failing test is told when its line arrives", () => {
     "      at <anonymous> (/repo/src/alpha.test.ts:2:140)",
     "(fail) alpha > runs [300.64ms]",
     "(fail) alpha > with a (fail) in its name",
-    // Once more, as a list at the end would have it.
+    "",
+    "src/omega.test.ts:",
+    "",
+    // The list at the end names no files: it must not count for the file that ran last.
+    "2 tests failed:",
     "(fail) alpha > runs [300.64ms]",
+    "(fail) alpha > with a (fail) in its name",
     "",
     " 1 pass",
     " 2 fail",
@@ -279,6 +284,34 @@ describe("a failing test is told when its line arrives", () => {
       expect(exitCode).toBe(0);
       expect(pieces.join("")).toBe("one\ntwo\n");
       expect(stderr).toBe("one\ntwo\n");
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the order within one program", () => {
+  // "Nearest first" inside a program rests on this, and it is the runner's doing, not ours.
+  test("the real `bun test` runs the files in the order they are given in", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "push-check-order-"));
+    try {
+      // Against the alphabet, which is the order in which a search of the folder finds them.
+      const given = ["zz.test.ts", "mm.test.ts", "aa.test.ts"];
+      // Each file notes its turn itself, in the test, so that no way of printing decides this.
+      const turns = join(folder, "turns");
+      for (const name of given) {
+        const body = [
+          'import { test } from "bun:test";',
+          'import { appendFileSync } from "node:fs";',
+          `test("runs", () => appendFileSync(${JSON.stringify(turns)}, "${name}\\n"));`,
+        ];
+        writeFileSync(join(folder, name), body.join("\n"));
+      }
+      const env = { PATH: process.env.PATH ?? "/bin:/usr/bin", HOME: folder, AGENT: "1" };
+      const command = [process.execPath, "test", ...given.map((name) => `./${name}`)];
+      const { exitCode } = await spawnWithLimit(60_000)(command, folder, env).result;
+      expect(exitCode).toBe(0);
+      expect(String(readFileSync(turns)).trim().split("\n")).toEqual(given);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

@@ -150,8 +150,13 @@ export interface Suite {
   jobs(context: SuiteContext): Promise<Job[]> | Job[];
 }
 
+/**
+ * The parts of the tests have names of their own for each step. `tests <zone>` was the name when
+ * the check had one step and that part was every test of the zone: a time of today under that name
+ * would be counted with those in the report, and would be another thing.
+ */
 const testSuite = (timeZone: string, step: 1 | 2): Suite => ({
-  name: `${step === 1 ? "first tests" : "tests"} ${timeZone}`,
+  name: `${step === 1 ? "first tests" : "other tests"} ${timeZone}`,
   step,
   jobs({ root, steps, programs, processes, failing }) {
     const weights: Record<string, number> = JSON.parse(
@@ -316,7 +321,7 @@ export interface PushCheckInput {
   startedAt?: number;
 }
 
-const TEST_SUITE = /^(first )?tests /;
+const TEST_SUITE = /^(first|other) tests /;
 
 type ByZone = Map<string, Finding[]>;
 

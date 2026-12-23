@@ -190,6 +190,28 @@ describe("the report", () => {
   });
 });
 
+describe("the time of each part", () => {
+  const part = (name: string, seconds: number) => ({
+    ...{ part: name, ms: seconds * 1000, busyMs: seconds * 1000, programs: 3 },
+  });
+
+  test("the tests of a check with one step and of one with two are not put in one row", () => {
+    const records = [
+      // Before the check had two steps: every test of the zone under one name.
+      record("old", 100, { parts: [part("tests UTC", 60)] }),
+      record("new", 108, {
+        first: { verdict: "pass", ms: 12_000, testFiles: 36, failed: [] },
+        parts: [part("first tests UTC", 10), part("other tests UTC", 40)],
+      }),
+    ];
+    const text = render(compare(records, []), 16);
+    expect(text).toContain("| tests UTC | 60.0 s | 60.0 s |");
+    expect(text).toContain("| first tests UTC | 10.0 s | 10.0 s |");
+    // Not a middle case of 50 seconds from two things under one name.
+    expect(text).toContain("| other tests UTC | 40.0 s | 40.0 s |");
+  });
+});
+
 describe("the first verdict", () => {
   type First = NonNullable<CheckRecord["first"]>;
   const first = (
