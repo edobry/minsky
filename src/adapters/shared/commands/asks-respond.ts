@@ -38,8 +38,55 @@ import {
 import type { AnswerPath, Ask } from "@minsky/domain/ask/types";
 import { chatReader, machineChatFileIo } from "@minsky/domain/principal-words/chat-file";
 import { detectAgentHarness } from "@minsky/domain/runtime/harness-detection";
+import { z } from "zod";
 
 export const OPERATOR = "operator";
+
+/** The part of the `asks.respond` text that says how an answer typed in a chat is recorded. */
+export const TYPED_WORDS_HELP =
+  "An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact " +
+  "words) and, when the ask has options, `option`. Minsky finds the message in the chat's " +
+  "file, among those a person sent after the ask, and reads the whole message. If it " +
+  "clearly answers the ask, the answer is recorded as the operator's, with the question " +
+  "and his message side by side, and he need not answer on the ask again. Otherwise " +
+  "(not found, a question, a no or a condition on an approval, a part of the message that " +
+  "is not known, no option named) nothing is recorded, the ask stays open and the result " +
+  "says why; then ask him once more, in one line. " +
+  "Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, " +
+  "never as the operator's, and opens no guard.";
+
+/** The parameters of `asks.respond` that name an answer typed in a chat. */
+export const typedWordsParams = {
+  chat: {
+    schema: z.string().trim().min(1),
+    description:
+      "Id of the Claude chat in which the operator typed the answer. Give it with `quote`: " +
+      "Minsky then finds his words in that chat's file and records the answer as his.",
+    required: false,
+  },
+  quote: {
+    schema: z.string().trim().min(1),
+    description:
+      "Some of the operator's exact words from that chat, in whole words. They only find his " +
+      "message, which must be newer than the ask and its last change. Whether it answers the " +
+      "ask is read from the whole message, not from this part.",
+    required: false,
+  },
+  option: {
+    schema: z.string().trim().min(1),
+    description:
+      "With `chat` and `quote`: the value of the option his message picks. Needed when the ask " +
+      "has options, and refused without those two. On an approval, and for any option whose " +
+      "value or label says yes, nothing is left out of his message before it is read: every " +
+      "word must be a word of agreement, one of the option's or the title's own words or a " +
+      "filler, and a question, an emoji, a symbol, quoted text or a code block in it means " +
+      "that nothing is recorded. A declining option takes a bare no when the ask has at most " +
+      "two options and one of them declines; on an approval that message, too, must hold " +
+      "nothing unknown. Any other option must be named by his message (its label, its number " +
+      "or a word only it has).",
+    required: false,
+  },
+};
 const UNIDENTIFIED_AGENT = "unknown:caller:unidentified";
 
 export interface AnswerSource {

@@ -4,6 +4,7 @@ import {
   emptyMembersRefusal,
   explainSuccessionRefusal,
   isSucceedableRow,
+  keptBriefingRefusal,
 } from "./work-package-succession";
 
 // The pure half of succession: the refusal diagnoses the transaction returns
@@ -99,5 +100,46 @@ describe("emptyMembersRefusal", () => {
     expect(out.reason).toBe("empty-members");
     expect(out.message).toContain("tasks packages sweep");
     expect(out.message).toContain("mt#5");
+  });
+});
+
+// A succession that passes no replacement briefing hands on the stored one. It is checked
+// for the same list a replacement must carry, so no form of the command passes it in silence.
+describe("keptBriefingRefusal (the --members and no-argument forms)", () => {
+  const KEPT = "Origin: succession\n\n## Situation\n\nHop one.\n\n## Members\n\n- mt#2\n";
+
+  test("a kept briefing without the section is refused, and told how to hand on instead", () => {
+    const out = keptBriefingRefusal("mt#7", KEPT);
+    if (!out || out.ok || out.reason !== "no-tried-and-rejected")
+      throw new Error("expected refusal");
+    expect(out.problem).toBe("missing-section");
+    expect(out.message).toContain("mt#7");
+    expect(out.message).toContain("## Tried and rejected");
+    expect(out.message).toContain("spec");
+  });
+
+  test("a kept briefing whose section is empty is refused as empty", () => {
+    const out = keptBriefingRefusal(
+      "mt#7",
+      `${KEPT}\n## Tried and rejected\n\n## Transfers\n\n- none\n`
+    );
+    if (!out || out.ok || out.reason !== "no-tried-and-rejected")
+      throw new Error("expected refusal");
+    expect(out.problem).toBe("empty-section");
+  });
+
+  test("a groomed package handed on without a new briefing is asked too", () => {
+    const groomed =
+      "Origin: groomed\n\n## Members\n\n- mt#2\n\n## Grouping rationale\n\nSame widget.\n";
+    expect(keptBriefingRefusal("mt#7", groomed)?.ok).toBe(false);
+  });
+
+  test("a kept briefing that says what was tried, or that nothing was, passes", () => {
+    expect(
+      keptBriefingRefusal(
+        "mt#7",
+        `${KEPT}\n## Tried and rejected\n\nNothing: the first way worked.\n`
+      )
+    ).toBeNull();
   });
 });

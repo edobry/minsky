@@ -1122,6 +1122,43 @@
       "sourceFile": null
     },
     {
+      "guardName": "compose-step",
+      "description": "Counts the tool calls of a turn the principal started and, at the 15th, tells the agent once to compose its closing message with `principal.compose`. At the end of the turn it logs whether the message was composed, changed, missed or failed.",
+      "failureClasses": ["lost-signal"],
+      "provenance": [".minsky/hooks/compose-step.ts", ".minsky/rules/hook-observers.mdc"],
+      "stratum": "standalone",
+      "subject": "trajectory",
+      "provenanceStatus": "implementation",
+      "coverageGaps": ["tuningOwnership", "attentionCost", "canary"],
+      "canaryDisposition": {
+        "disposition": "canary-pending",
+        "owner": "mt#5080",
+        "source": "entity"
+      },
+      "registered": false,
+      "undescribed": false,
+      "point": "UserPromptSubmit",
+      "pointSource": "settings",
+      "trajectory": null,
+      "interventions": [
+        {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
+          "type": "record",
+          "audience": "review"
+        }
+      ],
+      "mechanism": "structural",
+      "role": "judge",
+      "coordinateGaps": [],
+      "families": ["detector", "injector"],
+      "familyState": "classified",
+      "deliberatelyUnauthored": false,
+      "sourceFile": "compose-step"
+    },
+    {
       "guardName": "conflict-marker-check",
       "description": "Blocks a commit whose staged content carries git conflict markers. Unlike several siblings it does not skip `src/generated/**`, which is where a failed stash pop's corruption went unnoticed until an unrelated test failed to parse the file.",
       "failureClasses": ["broken-main"],
@@ -3311,7 +3348,7 @@
     },
     {
       "guardName": "post-merge-pull",
-      "description": "Fast-forwards the main checkout after a merge, and warns when MCP server code changed. Local edits stay in the files: it updates around them, merges them if the same file changed, and leaves everything as it was if they conflict. It waits for a git lock held by another process. If the checkout could not be updated, it tells the agent and the user. The only interceptor here whose effect lands on the repo working tree rather than on the conversation.",
+      "description": "Fast-forwards the main checkout after a merge. Local edits stay in the files: it updates around them, merges them if the same file changed, and leaves everything as it was if they conflict. It waits for a git lock held by another process. If the checkout could not be updated, it tells the agent and the user. The only interceptor here whose effect lands on the repo working tree rather than on the conversation.",
       "failureClasses": ["stale-context"],
       "provenance": [".minsky/hooks/post-merge-pull.ts"],
       "stratum": "standalone",
@@ -3658,7 +3695,7 @@
       "coverageGaps": ["canary"],
       "canaryDisposition": {
         "disposition": "canary-pending",
-        "reason": "One of the two entities in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a `GuardRegistration` with no `canary`, so the registry canary path applies directly and no extraction is needed.",
+        "reason": "The one entity left in `scripts/run-guard-canaries.ts`'s own MISSING set — it holds a `GuardRegistration` with no `canary`, so the registry canary path applies directly and no extraction is needed.",
         "owner": "mt#5080",
         "source": "entity"
       },
@@ -3958,7 +3995,7 @@
     },
     {
       "guardName": "retrospective-completeness-detector",
-      "description": "Records whether a retrospective that FIRED is complete — the sections its declared triage level requires, and in-turn status reads for the fix-tasks it cites. Log-only.",
+      "description": "Tells the agent once when a retrospective that FIRED lacks the parts its triage level requires, counting a file, task or memory the closing message links; records unread fix-task ids without sending them.",
       "failureClasses": ["unrecorded-learning"],
       "provenance": [
         ".minsky/hooks/retrospective-completeness-detector.ts",
@@ -3967,12 +4004,10 @@
       "stratum": "registry",
       "subject": "trajectory",
       "provenanceStatus": "implementation",
-      "coverageGaps": ["attentionCost", "canary"],
+      "coverageGaps": [],
       "canaryDisposition": {
-        "disposition": "canary-pending",
-        "reason": "The other entity in the runner's MISSING set — registered with no `canary`, so the registry canary path applies directly.",
-        "owner": "mt#5080",
-        "source": "entity"
+        "disposition": "canary-declared",
+        "source": "derived"
       },
       "registered": true,
       "undescribed": false,
@@ -3981,14 +4016,18 @@
       "trajectory": null,
       "interventions": [
         {
+          "type": "inject",
+          "audience": "agent"
+        },
+        {
           "type": "record",
           "audience": "review"
         }
       ],
-      "mechanism": "structural",
+      "mechanism": "lexical",
       "role": "judge",
       "coordinateGaps": [],
-      "families": ["detector"],
+      "families": ["detector", "injector"],
       "familyState": "classified",
       "deliberatelyUnauthored": false,
       "sourceFile": "retrospective-completeness-detector"

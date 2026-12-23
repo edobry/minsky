@@ -33,6 +33,10 @@ export interface AuditMessage {
   /** `him`: he typed it. `chat`: the chat said it to him, and he has not written there since. */
   from: "him" | "chat";
   text: string;
+  /** Only his words, when `text` also holds a question he answered or a passage he replied to. */
+  own?: string;
+  /** How it came in, unless he simply typed it. A long dictation arrives as `pasted` too. */
+  how?: "pasted" | "answer";
   /** For a message of his: what the chat had said to him since his previous one. */
   replyTo?: string;
 }
@@ -135,37 +139,103 @@ export function promptLine(line: unknown): unknown {
   return { ...(attachment as Record<string, unknown>), origin, message: { content } };
 }
 
-function cardAnswers(result: unknown): string {
+/** What he wrote, with the marks a message carries. */
+type HisWords = Pick<AuditMessage, "text" | "own" | "how">;
+
+/** Answers together with the questions, which are the agent's words. Null when there are none. */
+function answered(
+  pairs: ReadonlyArray<{ question: unknown; answer: unknown; note?: unknown }>
+): HisWords | null {
+  if (pairs.length === 0) return null;
+  const lines = pairs.flatMap(({ question, answer, note }) => [
+    `Question: ${String(question)}`,
+    `His answer: ${String(answer)}`,
+    ...(note ? [`He added: ${String(note)}`] : []),
+  ]);
+  const own = pairs.flatMap(({ answer, note }) => [String(answer), ...(note ? [note] : [])]);
+  return { text: lines.join("\n"), own: own.join("\n"), how: "answer" };
+}
+
+function cardAnswers(result: unknown): HisWords | null {
   const answers = readField(result, "answers");
-  if (answers === null || typeof answers !== "object") return "";
-  return Object.entries(answers)
-    .map(([question, answer]) => {
-      const note = readField(readField(readField(result, "annotations"), question), "notes");
-      const lines = [`Question: ${question}`, `His answer: ${String(answer)}`];
-      return [...lines, ...(note ? [`He added: ${String(note)}`] : [])].join("\n");
-    })
-    .join("\n");
+  if (answers === null || typeof answers !== "object") return null;
+  const noteOn = (question: string) =>
+    readField(readField(readField(result, "annotations"), question), "notes");
+  return answered(
+    Object.entries(answers).map(([question, answer]) => ({
+      question,
+      answer,
+      note: noteOn(question),
+    }))
+  );
 }
 
 function promptText(prompt: unknown): string {
   const refusal = asText(readField(prompt, "userFeedback"));
-  const card = cardAnswers(readField(prompt, "toolUseResult"));
-  return refusal || card || contentText(readField(messageOf(prompt), "content"));
+  return refusal || contentText(readField(messageOf(prompt), "content"));
 }
 
 const TYPED_COMMAND = /^\s*<(?:command-name|command-message|bash-input)\b/i;
 const bodyOf = (tag: string, text: string): string | undefined =>
   new RegExp(tagBlockSource(tag, true), "i").exec(text)?.[1]?.trim();
 
-/** His own words in a prompt, or "" when the app wrote all of it. */
-export function hisWords(raw: string): string {
+/**
+ * All he sent in a prompt, with nothing told apart or taken out: a paste and a
+ * passage he replied to stay in it, inside the app's marks. "" when the app
+ * wrote all of it. For a reader that must not lose a part of his message.
+ */
+export function sentText(raw: string): string {
   if (TYPED_COMMAND.test(raw)) {
     const shell = bodyOf("bash-input", raw);
     if (shell !== undefined) return `! ${shell}`;
-    return `${bodyOf("command-name", raw) ?? ""} ${bodyOf("command-args", raw) ?? ""}`.trim();
+    const parts = [bodyOf("command-name", raw), bodyOf("command-args", raw)];
+    return parts.join(" ").trim();
   }
   return isInterruptMarker(raw) ? "" : principalAuthoredText(raw);
 }
+
+/** His answers to questions the agent sent him outside a card, as the app records them. */
+function sentAnswers(raw: string): HisWords | null {
+  const tag = "send_user_message_question_reply";
+  const body = bodyOf(tag, raw);
+  if (body === undefined) return null;
+  try {
+    const pairs: unknown = JSON.parse(body);
+    const answers = Array.isArray(pairs) ? answered(pairs) : null;
+    const rest = raw.replace(new RegExp(tagBlockSource(tag), "i"), "").trim();
+    if (!answers || !rest) return answers;
+    return { ...answers, text: `${answers.text}\n${rest}`, own: `${answers.own}\n${rest}` };
+  } catch {
+    return null; // intentional-swallow: an unknown form is listed as it stands
+  }
+}
+
+/** Pasted text, and a dictation the app inserts as a paste. The closing tag repeats the id. */
+const PASTE = /<pasted_content\b[^>]*>\s*([\s\S]*?)\s*<\/pasted_content\b[^>]*>/gi;
+
+/** A passage he replied to or attached: the app's marker, then the quoted lines. */
+const QUOTED_PASSAGE = /<!-- (?:reply|attach)\b[^>]*-->\s*((?:^>.*(?:\n|$))+)/gm;
+
+/** His own words in a prompt, or null when the app wrote all of it. */
+function hisWords(raw: string): HisWords | null {
+  const written = sentText(raw);
+  if (TYPED_COMMAND.test(raw)) return { text: written };
+  if (!written) return null;
+  const answers = sentAnswers(written);
+  if (answers) return answers;
+
+  const pasted = written.search(PASTE) >= 0;
+  const alone = written.replace(PASTE, "").trim() === "";
+  const words = written.replace(PASTE, (_, body: string) =>
+    alone ? body : `[pasted]\n${body}\n[end of paste]`
+  );
+  const text = words.replace(QUOTED_PASSAGE, "$1").trim();
+  const own = words.replace(QUOTED_PASSAGE, "").trim();
+  return { text, ...(own === text ? {} : { own }), ...(pasted ? { how: "pasted" as const } : {}) };
+}
+
+/** Text for `/compact`, typed or pasted. An agent drafted it, so it is not his. */
+const COMPACT_COMMAND = /^\/compact(?=\s|$)/;
 
 /**
  * Writers whose lines do not start a new turn: a hook's remark, a loaded skill
@@ -194,7 +264,11 @@ export function readChats(chats: Iterable<ChatLines>): {
     const leaveOut = (writer: string) => {
       summary.leftOut[writer] = (summary.leftOut[writer] ?? 0) + 1;
     };
-    const toMessage = (line: unknown, from: AuditMessage["from"], text: string): AuditMessage => {
+    const toMessage = (
+      line: unknown,
+      from: AuditMessage["from"],
+      { text, ...marks }: HisWords
+    ): AuditMessage => {
       const at = asText(readField(line, "timestamp"));
       const key = asText(readField(line, "uuid")) || `${chat}\n${at}\n${text}`;
       return {
@@ -203,6 +277,7 @@ export function readChats(chats: Iterable<ChatLines>): {
         at,
         from,
         text,
+        ...marks,
       };
     };
     /** False for a copy: a forked chat repeats the ids, an imported one the time and the text. */
@@ -222,24 +297,26 @@ export function readChats(chats: Iterable<ChatLines>): {
       if (type === "custom-title") summary.title = asText(readField(line, "customTitle"));
       if (type === "assistant") {
         const text = saidToHim(line).trim();
-        if (text) unanswered.push(toMessage(line, "chat", text));
+        if (text) unanswered.push(toMessage(line, "chat", { text }));
         continue;
       }
 
       const prompt = promptLine(line);
-      const raw = promptText(prompt);
+      const card = cardAnswers(readField(prompt, "toolUseResult"));
+      const raw = card?.text ?? promptText(prompt);
       if (!raw.trim()) continue;
       const writer = classifyUserLineOrigin(prompt);
-      const text = writer === OPERATOR_ORIGIN ? hisWords(raw) : "";
-      if (!text) {
+      const words = writer === OPERATOR_ORIGIN ? (card ?? hisWords(raw)) : null;
+      const drafted = words !== null && COMPACT_COMMAND.test(words.text);
+      if (!words?.text || drafted) {
         const byApp = writer === OPERATOR_ORIGIN;
-        leaveOut(byApp ? "app_text" : writer);
+        leaveOut(drafted ? "compact_command" : byApp ? "app_text" : writer);
         if (!byApp && !WITHIN_A_TURN.includes(writer)) {
           unanswered = unanswered.filter((said) => holdsQuestion(said.text));
         }
         continue;
       }
-      const message = toMessage(line, "him", text);
+      const message = toMessage(line, "him", words);
       if (unanswered.length > 0) message.replyTo = unanswered.map((m) => m.text).join("\n\n");
       unanswered = [];
       if (add(message)) summary.his += 1;

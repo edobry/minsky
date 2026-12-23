@@ -27,6 +27,7 @@ import { MemoryService } from "./memory-service";
 import type { MemoryServiceDb } from "./memory-service";
 import { MemoryVectorStorage } from "../storage/vector/memory-vector-storage";
 import type { MemoryCreateInput } from "./types";
+import { DEFAULT_LIST_CAP } from "../utils/list-pagination";
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -280,5 +281,37 @@ describe("MemoryService — mem#N short id minting (mt#2966)", () => {
     const service = makeService(db);
 
     await expect(service.create(makeInput())).rejects.toThrow(/unique memory short id/i);
+  });
+});
+
+/** A fake db that records the row limit `list()` asks for and returns no rows. */
+function createLimitRecordingDb() {
+  const limits: number[] = [];
+  const query = {
+    where: () => query,
+    orderBy: () => query,
+    limit: (n: number) => {
+      limits.push(n);
+      return query;
+    },
+    offset: async () => [],
+  };
+  const db = { select: () => ({ from: () => query }) } as unknown as MemoryServiceDb;
+  return { db, limits };
+}
+
+describe("MemoryService.list row limit (mt#5745)", () => {
+  it("applies the default cap for a limit of zero, and keeps a limit of one", async () => {
+    const { db, limits } = createLimitRecordingDb();
+    const service = new MemoryService({
+      db,
+      vectorStorage: new MemoryVectorStorage(4),
+      embeddingService: mockEmbeddingService,
+    });
+
+    await service.list({ limit: 0 });
+    await service.list({ limit: 1 });
+
+    expect(limits).toEqual([DEFAULT_LIST_CAP, 1]);
   });
 });

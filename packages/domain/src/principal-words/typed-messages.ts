@@ -16,7 +16,7 @@
  * This ends honest mistakes and old or foreign quotes. It is no proof against a
  * program on the same machine that writes into a chat's file.
  */
-import { contentText, hisWords, promptLine, saidToHim } from "../request-audit/messages";
+import { contentText, promptLine, saidToHim, sentText } from "../request-audit/messages";
 import { readField } from "../transcripts/transcript-line-fields";
 import { classifyUserLineOrigin, isMarkedAsSentByAPerson } from "../transcripts/user-line-origin";
 
@@ -125,7 +125,8 @@ function judge(line: unknown): Candidate | null {
     return refused(writer === "human" ? "a line nobody marked as sent by a person" : writer);
   }
   if (Number.isNaN(Date.parse(at))) return refused("a line without a time");
-  const words = hisWords(raw);
+  // Nothing is taken out of it: a reader that turns his words into a permission needs all of them.
+  const words = sentText(raw);
   return words ? { line, words, writer: "", at } : refused("the app");
 }
 

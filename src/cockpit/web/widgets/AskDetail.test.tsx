@@ -77,6 +77,28 @@ function renderAsk(
   );
 }
 
+describe("AskDetail — the downside a permission question names (mt#6154)", () => {
+  test("shows the stored downside beside the question", () => {
+    renderAsk(
+      baseAsk({
+        kind: "authorization.approve",
+        state: "routed",
+        metadata: { downsideIfWrong: "The old key stops working and every client is locked out." },
+      })
+    );
+    const block = screen.getByTestId("ask-downside");
+    expect(block.textContent).toContain("If yes turns out to be a mistake");
+    expect(block.textContent).toContain(
+      "The old key stops working and every client is locked out."
+    );
+  });
+
+  test("renders no downside block when the ask stores none", () => {
+    renderAsk(baseAsk({ kind: "authorization.approve", state: "routed", metadata: {} }));
+    expect(screen.queryByTestId("ask-downside")).toBeNull();
+  });
+});
+
 describe("AskDetail — Shape 3: ask.parentTaskId (mt#3175)", () => {
   test("renders through <EntityRef> as a real link, not dead monospace text", async () => {
     global.fetch = mock(async (url: string) => {

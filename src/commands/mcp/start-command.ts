@@ -290,7 +290,7 @@ export function injectAgentIdMeta(
  * belongs at env-var read in `createStartCommand`. See ADR-011 §Retraction
  * and the inline comment in discovery-config.ts.
  */
-async function registerAllTools(
+export async function registerAllTools(
   commandMapper: CommandMapper,
   container?: import("@minsky/domain/composition/types").AppContainerInterface
 ): Promise<void> {

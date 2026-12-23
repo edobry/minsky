@@ -25,6 +25,16 @@ export type TaskState = "open" | "finished" | "missing";
 export type Accounting = Map<string, string>;
 
 const TASK_ID = /^[a-z]{2,}#\d+$/i;
+
+/**
+ * The date written into an entry: the local date of the machine the server
+ * runs on. Not the UTC date, which is already tomorrow on an evening west of
+ * Greenwich.
+ */
+export function localDate(d: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
 const VERBS: readonly EntryVerb[] = ["delivered", "moved", "dropped", "kept", "reworded"];
 
 /**

@@ -5,7 +5,7 @@
  * into the internal AICompletionResponse format.
  */
 
-import { JSONParseError, TypeValidationError } from "ai";
+import { JSONParseError, RetryError, TypeValidationError } from "ai";
 import { AIUsage, AICompletionError, AIProviderError } from "./types";
 import {
   AuthenticationError,
@@ -112,11 +112,25 @@ function isUnreadableEvent(error: unknown): boolean {
   return TypeValidationError.isInstance(error) || JSONParseError.isInstance(error);
 }
 
-/** Name a failure that arrived as data, from known values only. */
+/** The provider's HTTP error response, if that is the failure. The SDK wraps one it retried. */
+function httpFailure(error: unknown): unknown {
+  const failure = RetryError.isInstance(error) ? error.lastError : error;
+  // Data sent inside a stream is not an `Error`, and keeps its fields on itself.
+  return failure instanceof Error && httpErrorStatus(failure) !== undefined ? failure : undefined;
+}
+
+/** Name a failure that arrived as data or as an HTTP error, from known values only. */
 function describeProviderData(error: unknown): string {
   if (isUnreadableEvent(error)) return "the provider sent a response that could not be read";
 
-  const { errorType, code, statusCode } = getModelFetchDiagnostics(error);
+  // An HTTP error keeps the provider's `type` and `code` in its parsed body, and its own status.
+  const failure = httpFailure(error);
+  const body = ownValue(failure, "data");
+  const diagnostics = getModelFetchDiagnostics(
+    failure === undefined ? error : (ownValue(body, "error") ?? body)
+  );
+  const { errorType, code } = diagnostics;
+  const statusCode = httpErrorStatus(failure) ?? diagnostics.statusCode;
   const known = [
     errorType === UNKNOWN ? undefined : errorType,
     code,
@@ -136,9 +150,11 @@ export function transformError(error: unknown, provider?: string, model?: string
   }
 
   // A provider failure inside a stream is not an `Error`: it is the provider's own object or text.
-  // The message names it from known fields only. The value itself stays on `details.originalError`
+  // Outside a stream it is an `Error` with an HTTP status, whose message is the provider's text.
+  // The message names either from known fields only. The value itself stays on `details.originalError`
   // for callers and retries, and nothing prints or logs `details`.
-  const isProviderData = !(error instanceof Error) || isUnreadableEvent(error);
+  const isProviderData =
+    !(error instanceof Error) || isUnreadableEvent(error) || httpFailure(error) !== undefined;
   // Read only to choose the mapping. An unreadable event's message is the provider's text.
   const searchable =
     error instanceof Error && !isUnreadableEvent(error)
@@ -179,8 +195,12 @@ export function transformError(error: unknown, provider?: string, model?: string
     );
   }
 
+  const from = getLoggableProvider(provider);
+  // An HTTP error is also told apart by provider. Messages for stream data are unchanged.
+  const source = httpFailure(error) !== undefined && from !== UNKNOWN ? `${from} ` : "";
+
   return new AICompletionError(
-    `AI completion failed: ${errorMessage}`,
+    `AI completion failed: ${source}${errorMessage}`,
     resolvedProvider,
     resolvedModel,
     "COMPLETION_ERROR",

@@ -166,6 +166,13 @@ export interface SessionMergeResult {
   taskUpdateError?: string;
   sessionUpdateError?: string;
   partialFailure?: boolean;
+  /**
+   * Open boxes of the task this merge closed, whichever sync set it to DONE.
+   * For information: the merge stands, and `partialFailure` does not count them.
+   */
+  openBoxes?: Array<{ id: string; text: string }>;
+  /** Why the one line about them could not be written into the task. */
+  openBoxesNoteError?: string;
 
   sessionCleanup?: {
     performed: boolean;
@@ -798,6 +805,9 @@ export async function mergeSessionPr(
       mergedAt: mergeInfo.mergeDate ?? new Date().toISOString(),
       cleanupSession: params.cleanupSession !== false,
       trigger: "session_pr_merge",
+      // If the webhook's sync removed the session record first, the task is
+      // still known here, and its open boxes are shown all the same.
+      taskId: sessionRecord.taskId,
     },
     { sessionDB, taskService }
   );

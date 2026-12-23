@@ -684,7 +684,9 @@ try {
     ops("ops-pod", "minsky_ops", {
       // As deploy/minikube/chart.ts sets them.
       ADOPTION_SWEEPER_ENABLED: "false",
-      TABLE_WRITES_ENABLED: "false",
+      TABLE_WRITES_ENABLED: "true",
+      TABLE_WRITES_EXECUTE: "true",
+      MINSKY_PROJECT: "edobry/minsky",
       PACKAGE_LIFECYCLE_ENABLED: "true",
       PACKAGE_LIFECYCLE_EXECUTE: "false",
     })

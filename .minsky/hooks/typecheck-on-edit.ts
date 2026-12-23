@@ -14,14 +14,9 @@
 
 import os from "os";
 import { appendFileSync } from "fs";
-import {
-  readInput,
-  writeOutput,
-  execSync,
-  resolveTsgoBinary,
-  typecheckRootsStateFile,
-} from "./types";
+import { readInput, writeOutput, resolveTsgoBinary, typecheckRootsStateFile } from "./types";
 import type { ToolHookInput } from "./types";
+import { checkRootWithProof, recordTypecheckRun } from "./typecheck-proof";
 import {
   extractEditedFilePaths,
   groupByProjectRoot,
@@ -93,10 +88,20 @@ for (const [projectRoot, editedFiles] of roots) {
     );
     continue;
   }
-  const result = execSync([tsgo, "--noEmit"], { cwd: projectRoot });
-  if (result.exitCode !== 0) {
-    const output = result.stdout || result.stderr;
-    messages.push(summarizeTypecheckOutput(output, projectRoot, editedFiles));
+  // mt#6165: through the proof library, without waiting for anybody (`waitDeadlineMs: 0`).
+  // A pass here is stored, so the Stop that follows the last edit of a turn does not run
+  // the same check a second time.
+  const startMs = Date.now();
+  const result = checkRootWithProof({ root: projectRoot, checker: tsgo, waitDeadlineMs: 0 });
+  recordTypecheckRun({
+    hook: "typecheck-on-edit",
+    sessionId: input.session_id,
+    root: projectRoot,
+    result,
+    durationMs: Date.now() - startMs,
+  });
+  if (result.kind === "fail") {
+    messages.push(summarizeTypecheckOutput(result.output, projectRoot, editedFiles));
   }
 }
 

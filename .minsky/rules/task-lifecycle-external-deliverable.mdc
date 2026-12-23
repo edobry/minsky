@@ -31,6 +31,12 @@ A task in `READY` status can transition directly to `DONE` without going through
 `session_start`/`session_pr_create`/`session_pr_merge` **when the task spec contains a
 `## Closeout evidence` section with non-empty content**.
 
+The evidence section is necessary, not sufficient. If the spec still has open boxes
+(`- [ ]`), `tasks_status_set` to `DONE` is refused until the same call says what became of
+them: `accounting: {"rest": "delivered: <where>"}`, with dropped or moved boxes named by the
+id the refusal lists. The same holds for `CLOSED`. See `docs/task-kinds.md`, "Closing by
+hand: open boxes".
+
 The status engine enforces this structurally:
 - The heading must match `## Closeout evidence` — or its investigation-shaped synonyms `## Findings`
   and `## Outcome` (mt#455) — case-insensitive, with or without trailing punctuation.
@@ -86,7 +92,7 @@ documenting the outcome. To close such a task via this path:
 
 1. Rename the section to `## Closeout evidence` (or add one if absent).
 2. Verify the content satisfies the requirements (verifiable reference, timestamp, description).
-3. Transition to `DONE` via `tasks_status_set`.
+3. Transition to `DONE` via `tasks_status_set`, with `accounting` if the spec has open boxes.
 
 ## Implementation reference
 

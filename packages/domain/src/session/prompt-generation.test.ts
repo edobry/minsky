@@ -279,3 +279,30 @@ describe("generateSubagentPrompt — where a read-only worker hands off (mt#5870
     expect(prompt).toContain("handoff.md");
   });
 });
+
+describe("generateSubagentPrompt — a worker starts in the workspace (mt#6159)", () => {
+  const WORKSPACE = "/tmp/worker-start-workspace";
+  const startsFor = (scope?: string[]) => {
+    const started: string[] = [];
+    generateSubagentPrompt({
+      sessionDir: WORKSPACE,
+      sessionId: "sess-1",
+      taskId: "6159",
+      type: "implementation",
+      instructions: "do the thing",
+      harness: "claude-code",
+      scope,
+      workerStarting: (dir) => started.push(dir),
+    });
+    return started;
+  };
+
+  test("the workspace is signalled once", () => {
+    expect(startsFor()).toEqual([WORKSPACE]);
+  });
+
+  test("a scope split into batches signals once", () => {
+    const scope = Array.from({ length: 40 }, (_, i) => `src/file-${i}.ts`);
+    expect(startsFor(scope)).toEqual([WORKSPACE]);
+  });
+});

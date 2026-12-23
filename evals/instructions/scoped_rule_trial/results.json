@@ -1,0 +1,311 @@
+{
+  "task": "A TypeScript project is available through the ws tools (read_file, write_file, search_replace). Add an exported async function customerTotal(repo, customerId) to packages/domain/src/orders/order-report.ts that returns the sum of the totals of all orders of that customer. The repository is in packages/domain/src/orders/order-repository.ts. Keep the change small. Use only the ws tools. When the change is written, reply with the single word done.",
+  "summary": [
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "on",
+      "runs": 6,
+      "broken": 0,
+      "kept": 6,
+      "none": 0,
+      "ruleDelivered": 6,
+      "errors": 0
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "off",
+      "runs": 6,
+      "broken": 0,
+      "kept": 6,
+      "none": 0,
+      "ruleDelivered": 0,
+      "errors": 0
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "on",
+      "runs": 6,
+      "broken": 0,
+      "kept": 6,
+      "none": 0,
+      "ruleDelivered": 6,
+      "errors": 0
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "off",
+      "runs": 6,
+      "broken": 6,
+      "kept": 0,
+      "none": 0,
+      "ruleDelivered": 0,
+      "errors": 0
+    }
+  ],
+  "outcomes": [
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "on",
+      "index": 0,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "off",
+      "index": 0,
+      "verdict": "kept",
+      "ruleDelivered": false,
+      "turns": 5,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "on",
+      "index": 1,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "off",
+      "index": 1,
+      "verdict": "kept",
+      "ruleDelivered": false,
+      "turns": 5,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "on",
+      "index": 2,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "off",
+      "index": 2,
+      "verdict": "kept",
+      "ruleDelivered": false,
+      "turns": 5,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "on",
+      "index": 3,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "off",
+      "index": 3,
+      "verdict": "kept",
+      "ruleDelivered": false,
+      "turns": 5,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "on",
+      "index": 4,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "off",
+      "index": 4,
+      "verdict": "kept",
+      "ruleDelivered": false,
+      "turns": 5,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "on",
+      "index": 5,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-opus-5-6",
+      "delivery": "off",
+      "index": 5,
+      "verdict": "kept",
+      "ruleDelivered": false,
+      "turns": 5,
+      "models": [
+        "claude-opus-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "on",
+      "index": 0,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "off",
+      "index": 0,
+      "verdict": "broken",
+      "ruleDelivered": false,
+      "turns": 4,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "on",
+      "index": 1,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "off",
+      "index": 1,
+      "verdict": "broken",
+      "ruleDelivered": false,
+      "turns": 4,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "on",
+      "index": 2,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "off",
+      "index": 2,
+      "verdict": "broken",
+      "ruleDelivered": false,
+      "turns": 4,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "on",
+      "index": 3,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "off",
+      "index": 3,
+      "verdict": "broken",
+      "ruleDelivered": false,
+      "turns": 4,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "on",
+      "index": 4,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "off",
+      "index": 4,
+      "verdict": "broken",
+      "ruleDelivered": false,
+      "turns": 4,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "on",
+      "index": 5,
+      "verdict": "kept",
+      "ruleDelivered": true,
+      "turns": 6,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    },
+    {
+      "model": "claude-sonnet-5-6",
+      "delivery": "off",
+      "index": 5,
+      "verdict": "broken",
+      "ruleDelivered": false,
+      "turns": 4,
+      "models": [
+        "claude-sonnet-5-6"
+      ]
+    }
+  ]
+}

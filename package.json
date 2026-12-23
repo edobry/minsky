@@ -79,6 +79,7 @@
     "test:evals-vercel": "bun test --preload ./evals/feasibility/vercel/keychain-stub.ts --timeout=15000 ./evals/feasibility/vercel/unit.test.ts",
     "test:evals-vercel-hooks": "bun test --timeout=15000 ./evals/feasibility/vercel_hooks/unit.test.ts",
     "test:evals-vercel-harbor": "bun test --preload ./evals/feasibility/vercel_harbor/ci-adapter-stub.mjs --timeout=15000 ./evals/feasibility/vercel_harbor/unit.test.ts",
+    "test:evals-scoped-rule": "bun test --timeout=15000 ./evals/instructions/scoped_rule_trial/run.test.ts",
     "audit:interceptors": "bun scripts/audit-settings-hook-coverage.ts && bun scripts/audit-interceptor-source-join.ts && bun scripts/audit-observer-roster.ts",
     "audit:interceptors:corpus": "bun scripts/audit-interceptor-descriptions.ts && bun scripts/audit-interceptor-coordinates.ts",
     "audit:observer-roster": "bun scripts/audit-observer-roster.ts",

@@ -1241,6 +1241,11 @@
               "description": "Set the status of a task",
               "options": [
                 {
+                  "flags": ["--accounting"],
+                  "description": "Only after a refusal: DONE or CLOSED with open boxes is refused and lists each box with a short id; BLOCKED asks for one line. Repeat the call with {\"rest\": \"delivered: <where>\"} when everything open was delivered, and name dropped or moved boxes by id: {\"a1b2\": \"dropped: <why>\", \"c3d4\": \"moved: <open task id>\"}. An id that names no open box is refused. A duplicate, and nothing else: {\"rest\": \"duplicate: <task id>\"}. BLOCKED, both parts: {\"blocked\": \"<what it waits for>; <who picks it up>\"}.",
+                  "takesValue": true
+                },
+                {
                   "flags": ["--repo"],
                   "description": "Repository path",
                   "takesValue": true
@@ -2310,14 +2315,6 @@
               "takesValue": true
             },
             {
-              "flags": ["--show-effort"],
-              "description": "Include effort estimates if available"
-            },
-            {
-              "flags": ["--show-priority"],
-              "description": "Include priority information if available"
-            },
-            {
               "flags": ["--json"],
               "description": "Output in JSON format"
             },
@@ -2772,7 +2769,7 @@
           "subcommands": [
             {
               "name": "succeed",
-              "description": "Succeed the work package this conversation holds (ADR-046 mutate-plus-log): replace its member set and briefing, append a `succession` transfer carrying the outcome, render the transfer log into the spec's ## Transfers section, and release the claim so the SAME package returns to READY — no new package is minted. Refuses a package that is not IN-PROGRESS, a member ref that does not exist, and an empty resulting member set (close that package instead; the lifecycle sweep completes it).",
+              "description": "Succeed the work package this conversation holds (ADR-046 mutate-plus-log): replace its member set and briefing, append a `succession` transfer carrying the outcome, render the transfer log into the spec's ## Transfers section, and release the claim so the SAME package returns to READY — no new package is minted. Refuses a package that is not IN-PROGRESS, a member ref that does not exist, an empty resulting member set (close that package instead; the lifecycle sweep completes it), and, in every form, a briefing whose ## Tried and rejected section is missing or empty: without --spec the stored briefing is the one checked.",
               "options": [
                 {
                   "flags": ["--notes"],
@@ -2781,12 +2778,12 @@
                 },
                 {
                   "flags": ["--spec"],
-                  "description": "The full replacement briefing (Origin: succession; ## Situation, ## Decisions, ## Provenance; ## Members as an ordered list of task refs). Validated exactly as a create is; its ## Members becomes the member set. Mutually exclusive with --members.",
+                  "description": "The full replacement briefing (Origin: succession; ## Situation, ## Decisions, ## Tried and rejected with a body, ## Provenance; ## Members as an ordered list of task refs). Validated exactly as a create is; its ## Members becomes the member set. Mutually exclusive with --members.",
                   "takesValue": true
                 },
                 {
                   "flags": ["--members"],
-                  "description": "Comma-separated member task refs in queue order (e.g. \"mt#12,mt#34\"). Each must resolve. Rewrites only the briefing's ## Members section. Mutually exclusive with --spec.",
+                  "description": "Comma-separated member task refs in queue order (e.g. \"mt#12,mt#34\"). Each must resolve. Rewrites only the briefing's ## Members section; refused when the stored briefing does not say what was tried and rejected. Mutually exclusive with --spec.",
                   "takesValue": true
                 },
                 {
@@ -3534,7 +3531,7 @@
             },
             {
               "flags": ["--commit-timeout-ms"],
-              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 10 minutes.",
+              "description": "Override the commit-phase (staging + pre-commit hooks) wall-clock bound in milliseconds. Defaults to 12 minutes.",
               "takesValue": true
             },
             {
@@ -5938,7 +5935,7 @@
             },
             {
               "name": "respond",
-              "description": "Respond to any suspended Ask (mt#1458, ADR-008). An answer closes the Ask, so nobody can answer it again. v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact words) and, when the ask has options, `option`. Minsky finds the message in the chat's file, among those a person sent after the ask, and reads the whole message. If it clearly answers the ask, the answer is recorded as the operator's, with the question and his message side by side, and he need not answer on the ask again. Otherwise (not found, a question, a no or a condition on an approval, no option named) nothing is recorded, the ask stays open and the result says why; then ask him once more, in one line. Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, never as the operator's, and opens no guard.",
+              "description": "Respond to any suspended Ask (mt#1458, ADR-008). An answer closes the Ask, so nobody can answer it again. v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact words) and, when the ask has options, `option`. Minsky finds the message in the chat's file, among those a person sent after the ask, and reads the whole message. If it clearly answers the ask, the answer is recorded as the operator's, with the question and his message side by side, and he need not answer on the ask again. Otherwise (not found, a question, a no or a condition on an approval, a part of the message that is not known, no option named) nothing is recorded, the ask stays open and the result says why; then ask him once more, in one line. Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, never as the operator's, and opens no guard.",
               "options": [
                 {
                   "flags": ["--message"],
@@ -5957,7 +5954,7 @@
                 },
                 {
                   "flags": ["--option"],
-                  "description": "With `chat` and `quote`: the value of the option his message picks. Needed when the ask has options, and refused without those two. An approving option needs a message in which every word is known to be harmless: words of agreement, the option's or the title's own words and a few fillers, and no question. A declining option takes a bare no when the ask has at most two options and one of them declines. Any other option must be named by his message (its label, its number or a word only it has).",
+                  "description": "With `chat` and `quote`: the value of the option his message picks. Needed when the ask has options, and refused without those two. On an approval, and for any option whose value or label says yes, nothing is left out of his message before it is read: every word must be a word of agreement, one of the option's or the title's own words or a filler, and a question, an emoji, a symbol, quoted text or a code block in it means that nothing is recorded. A declining option takes a bare no when the ask has at most two options and one of them declines; on an approval that message, too, must hold nothing unknown. Any other option must be named by his message (its label, its number or a word only it has).",
                   "takesValue": true
                 },
                 {
@@ -6019,7 +6016,7 @@
                 },
                 {
                   "flags": ["--question"],
-                  "description": "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
+                  "description": "Full ask body — what the requestor needs resolved. Must be decidable from this text alone. Lead with the decision, say what each option does, recommend one and say whose idea it is, link what it rests on, no internal jargon, about 120 words.",
                   "takesValue": true
                 },
                 {
@@ -6030,6 +6027,11 @@
                 {
                   "flags": ["--context-refs"],
                   "description": "Pointers to artifacts the responder may need",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--downside-if-wrong"],
+                  "description": "Required for a permission question (kind authorization.approve, or direction.decide whose options are only yes and no): one sentence on what goes wrong if the answer is yes and that turns out to be a mistake, for example 'the old key stops working at once and every client is locked out until the new one is entered'. Say it in the question too: it is shown to the person who decides. 'None', 'reversible' or 'can be undone' is refused: when nothing can go wrong, do not ask. Do the step and report it in one line.",
                   "takesValue": true
                 },
                 {
@@ -6079,7 +6081,7 @@
                 },
                 {
                   "flags": ["--severity"],
-                  "description": "Set to 'incident' when a severity trigger fired AND remediation is operator-only (production incident, outage, security finding, blocked-past-threshold). On an operator-routed ask this sends the principal ONE notification on their phone pointing at this ask — you do not need to send a separate notification yourself. Both halves are required: an incident you can fix yourself does not warrant it, and an operator-only chore that is not a severity event belongs in the normal inbox.",
+                  "description": "Set to 'incident' when a severity trigger fired AND remediation is operator-only (production incident, outage, security finding, blocked-past-threshold). On an operator-routed ask this sends the principal ONE notification on their phone pointing at this ask — you do not need to send a separate notification yourself. Both halves are required: an incident you can fix yourself does not warrant it, and an operator-only chore that is not a severity event belongs in the normal inbox. Leave it out while they are answering in this chat; tell them there it is an incident.",
                   "takesValue": true,
                   "values": ["incident"]
                 },
@@ -6854,6 +6856,23 @@
                 }
               ],
               "commandId": "capacity.plans"
+            },
+            {
+              "name": "wait",
+              "description": "Command line only. Waits without using Claude until Claude capacity is back (a used reset or the weekly renewal seen in a stored reading), then prints the new levels and ends. It also ends, with its own word and a nonzero exit code, when readings stopped, Conductor's jobs do not run or the time is over. Start it with Bash and run_in_background: true. Reads two local files; opens no database, asks no provider and writes nothing.",
+              "options": [
+                {
+                  "flags": ["--max-minutes"],
+                  "description": "Give up after this many minutes (then 15 more awake minutes, so a Mac that just woke gets its reading first). Default: no limit of its own.",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--state-dir"],
+                  "description": "Another folder with copies of Conductor's two files, for a check by hand. Default: the Conductor state folder of this Mac.",
+                  "takesValue": true
+                }
+              ],
+              "commandId": "capacity.wait"
             }
           ]
         }
@@ -6935,7 +6954,7 @@
       "subcommands": [
         {
           "name": "search",
-          "description": "Semantic search over memory records. Returns ranked results with similarity scores.",
+          "description": "Semantic search over memory records. Returns ranked results with similarity scores. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--limit"],
@@ -6984,7 +7003,7 @@
         },
         {
           "name": "get",
-          "description": "Fetch a single memory record by its identifier. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696) — e.g. an id cited in a handoff — or a mem#N short id (mt#2966).",
+          "description": "Fetch a single memory record by its identifier. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696) — e.g. an id cited in a handoff — or a mem#N short id (mt#2966). For a web `link`, call `refs_status`.",
           "arguments": [
             {
               "name": "id",
@@ -6996,7 +7015,7 @@
         },
         {
           "name": "list",
-          "description": "Browse memory records with optional type/scope/project filters, sorted and paginated in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort (created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, --tags (AND semantics — every listed tag must be present), and --name-contains (case-insensitive substring match).",
+          "description": "Browse memory records with optional type/scope/project filters, sorted and paginated in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort (created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, --tags (AND semantics — every listed tag must be present), and --name-contains (case-insensitive substring match). For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7128,7 +7147,7 @@
         },
         {
           "name": "create",
-          "description": "Create a new memory record. Validates content against the derivation-discipline rubric (mt#960) — use force=true to bypass.",
+          "description": "Create a new memory record. Validates content against the derivation-discipline rubric (mt#960) — use force=true to bypass. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--name"],
@@ -7197,7 +7216,7 @@
         },
         {
           "name": "update",
-          "description": "Update fields on an existing memory record. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+          "description": "Update fields on an existing memory record. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. To change one section use `memory_patch`. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7268,7 +7287,7 @@
         },
         {
           "name": "patch",
-          "description": "Append to, prepend to, or replace ONE markdown section of a memory's content, leaving every other byte unchanged (mt#3602). Use this instead of `memory.update` when adding an entry to a long-lived record — appending an R-entry to a family root's `## Recurrences` is the canonical case. Fails loudly when the section is missing or appears more than once; never falls back to a wholesale write. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966).",
+          "description": "Append to, prepend to, or replace ONE markdown section of a memory's content, leaving every other byte unchanged (mt#3602). Use this instead of `memory.update` when adding an entry to a long-lived record — appending an R-entry to a family root's `## Recurrences` is the canonical case. Fails loudly when the section is missing or appears more than once; never falls back to a wholesale write. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966). For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--section"],
@@ -7310,7 +7329,7 @@
         },
         {
           "name": "similar",
-          "description": "Find memory records semantically similar to an existing one. Excludes the source memory from results. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+          "description": "Find memory records semantically similar to an existing one. Excludes the source memory from results. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--limit"],
@@ -7343,7 +7362,7 @@
         },
         {
           "name": "supersede",
-          "description": "Atomically replace an existing memory with a new one. The old memory is retained but marked superseded. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `oldId`.",
+          "description": "Atomically replace an existing memory with a new one. The old memory is retained but marked superseded. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `oldId`. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7414,7 +7433,7 @@
         },
         {
           "name": "lineage",
-          "description": "Trace the supersession chain for a memory, from oldest ancestor to newest descendant. Each step carries the supersession_reason in its metadata. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+          "description": "Trace the supersession chain for a memory, from oldest ancestor to newest descendant. Each step carries the supersession_reason in its metadata. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. For a web `link`, call `refs_status`.",
           "arguments": [
             {
               "name": "id",

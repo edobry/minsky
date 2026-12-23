@@ -40,6 +40,11 @@ import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/
 import { log } from "@minsky/shared/logger";
 import { APPROVAL_TOKEN_EXAMPLES, isApproveShapedToken } from "@minsky/shared/ask-approval";
 import { emitAnsweredAskWakeBestEffort } from "./asks-answered-wake";
+import {
+  DOWNSIDE_PARAM_DESCRIPTION,
+  validatePermissionQuestionNamesDownside,
+  withDownsideMetadata,
+} from "./asks-downside-check";
 import { loadEntityLinkBases, withEntityLink } from "../entity-links";
 import {
   DrizzleAskRepository,
@@ -103,12 +108,14 @@ import { makeProductionGithubReviewClient } from "./asks-github-client";
 import { emitSystemEventBestEffort } from "./system-event-emit";
 import {
   OPERATOR,
+  TYPED_WORDS_HELP,
   describeAgentAnswer,
   machineTypedAnswerDeps,
   refuseStrayTypedParams,
   resolveAnswerSource,
   respondToAsk,
   respondWithTypedWords,
+  typedWordsParams,
   type RespondToAskResult,
 } from "./asks-respond";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
@@ -125,6 +132,7 @@ import {
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import {
   computeFormLintMatches,
+  computeFormWarnings,
   findSerializedParameterArtifact,
   type FormLintMatch,
 } from "@minsky/domain/ask/form-lint";
@@ -512,32 +520,7 @@ const asksRespondParams = {
       "and kept as the recorder's note, not as the operator's words.",
     required: false,
   },
-  chat: {
-    schema: z.string().trim().min(1),
-    description:
-      "Id of the Claude chat in which the operator typed the answer. Give it with `quote`: " +
-      "Minsky then finds his words in that chat's file and records the answer as his.",
-    required: false,
-  },
-  quote: {
-    schema: z.string().trim().min(1),
-    description:
-      "Some of the operator's exact words from that chat, in whole words. They only find his " +
-      "message, which must be newer than the ask and its last change. Whether it answers the " +
-      "ask is read from the whole message, not from this part.",
-    required: false,
-  },
-  option: {
-    schema: z.string().trim().min(1),
-    description:
-      "With `chat` and `quote`: the value of the option his message picks. Needed when the ask " +
-      "has options, and refused without those two. An approving option needs a message in which " +
-      "every word is known to be harmless: words of agreement, the option's or the title's own " +
-      "words and a few fillers, and no question. A declining option takes a bare no when the " +
-      "ask has at most two options and one of them declines. Any other option must be named by " +
-      "his message (its label, its number or a word only it has).",
-    required: false,
-  },
+  ...typedWordsParams,
   responder: {
     schema: z.string().trim().min(1),
     description:
@@ -680,6 +663,15 @@ const contextRefSchema = z.object({
 // "validate receives parsed params" pinning test in asks.test.ts (mt#3203
 // review R1) — rather than a hand-rolled duplicate parameter map that could
 // drift from the real one.
+// mt#6160: the tool list leaves `description` out, so these two sentences sit on the schema.
+const QUESTION_CHECKLIST =
+  "Lead with the decision, say what each option does, recommend one and say whose idea it is, " +
+  "link what it rests on, no internal jargon, about 120 words.";
+const SEVERITY_WHEN =
+  "Set it for a production incident (or other severity trigger) that only the user can end.";
+const SEVERITY_NOT_WHILE_ANSWERING =
+  "Leave it out while they are answering in this chat; tell them there it is an incident.";
+
 export const asksCreateParams = {
   waiterId: {
     schema: z.string().uuid(),
@@ -705,9 +697,8 @@ export const asksCreateParams = {
     required: true,
   },
   question: {
-    schema: z.string().min(1),
-    description:
-      "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
+    schema: z.string().min(1).describe(QUESTION_CHECKLIST),
+    description: `Full ask body — what the requestor needs resolved. Must be decidable from this text alone. ${QUESTION_CHECKLIST}`,
     required: true,
   },
   options: {
@@ -718,6 +709,11 @@ export const asksCreateParams = {
   contextRefs: {
     schema: z.array(contextRefSchema).optional(),
     description: "Pointers to artifacts the responder may need",
+    required: false,
+  },
+  downsideIfWrong: {
+    schema: z.string().optional(),
+    description: DOWNSIDE_PARAM_DESCRIPTION,
     required: false,
   },
   parentTaskId: {
@@ -779,14 +775,19 @@ export const asksCreateParams = {
     required: false,
   },
   severity: {
-    schema: z.enum(["incident"] as const).optional(),
+    schema: z
+      .enum(["incident"] as const)
+      .optional()
+      .describe(`${SEVERITY_WHEN} ${SEVERITY_NOT_WHILE_ANSWERING}`),
     description:
-      "Set to 'incident' when a severity trigger fired AND remediation is operator-only " +
-      "(production incident, outage, security finding, blocked-past-threshold). On an " +
-      "operator-routed ask this sends the principal ONE notification on their phone " +
-      "pointing at this ask — you do not need to send a separate notification yourself. " +
-      "Both halves are required: an incident you can fix yourself does not warrant it, " +
-      "and an operator-only chore that is not a severity event belongs in the normal inbox.",
+      `Set to 'incident' when a severity trigger fired AND remediation is operator-only ` +
+      `(production incident, outage, security finding, blocked-past-threshold). On an ` +
+      `operator-routed ask this sends the principal ONE notification on their phone ` +
+      `pointing at this ask — you do not need to send a separate notification yourself. ` +
+      `Both halves are required: an incident you can fix yourself does not warrant it, ` +
+      `and an operator-only chore that is not a severity event belongs in the normal inbox. ${
+        SEVERITY_NOT_WHILE_ANSWERING
+      }`,
     required: false,
   },
   // NOTE: `principalPagedAt` is deliberately absent from this schema. It is
@@ -1055,7 +1056,10 @@ export function filterBlockingFormLintMatches(matches: FormLintMatch[]): FormLin
       // partial by construction (see its pattern's doc comment). Blocking on a
       // check that cannot see half its own class would reject the authors who
       // phrase it one way and wave through the ones who phrase it another.
-      m.check !== "meta-lede"
+      m.check !== "meta-lede" &&
+      // mt#6145: a warning only. A title that starts with one of those words can
+      // be a noun.
+      m.check !== "imperative-title"
   );
 }
 
@@ -1592,6 +1596,7 @@ export async function createAskWithFormLint(
     // for a non-incident create, which keeps that check silent.
     severity: params.severity,
     openIncidentAsks,
+    title: params.title,
   });
   const created = { ask, formWarnings: formLintMatches.map((m) => m.message), formLintMatches };
   await workflow.onCreated?.(created);
@@ -1990,6 +1995,9 @@ export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk)
   waitCommand?: string;
 };
 
+/** What `asks.edit` returns: the edited ask, and the advisory form warnings on it. */
+export type AsksEditResult = { ask: Ask; formWarnings: string[]; packagingReminder: string };
+
 /**
  * Returned with every filed or edited ask (mt#5923). It stands where a standing
  * order to run `/escalation-packaging` before each question used to: said at the
@@ -2173,23 +2181,13 @@ export function registerAsksCommands(
       category: CommandCategory.TOOLS,
       name: "respond",
       description:
-        "Respond to any suspended Ask (mt#1458, ADR-008). " +
-        "An answer closes the Ask, so nobody can answer it again. " +
-        "v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. " +
-        "Pre-suspended (detected/classified/routed) and terminal " +
-        "(closed/cancelled/expired) states are rejected with a clear error. " +
-        "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-        "or an `ask#N` short id (mt#2965). " +
-        "An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact " +
-        "words) and, when the ask has options, `option`. Minsky finds the message in the chat's " +
-        "file, among those a person sent after the ask, and reads the whole message. If it " +
-        "clearly answers the ask, the answer is recorded as the operator's, with the question " +
-        "and his message side by side, and he need not answer on the ask again. Otherwise " +
-        "(not found, a question, a no or a condition on an approval, no option named) nothing " +
-        "is recorded, the ask stays open and the result says why; then ask him once more, in " +
-        "one line. " +
-        "Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, " +
-        "never as the operator's, and opens no guard.",
+        `Respond to any suspended Ask (mt#1458, ADR-008). ` +
+        `An answer closes the Ask, so nobody can answer it again. ` +
+        `v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. ` +
+        `Pre-suspended (detected/classified/routed) and terminal ` +
+        `(closed/cancelled/expired) states are rejected with a clear error. ` +
+        `\`id\` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), ` +
+        `or an \`ask#N\` short id (mt#2965). ${TYPED_WORDS_HELP}`,
       // requiresSetup: false — asks.respond depends only on the persistence
       // provider, not on global Minsky configuration. The execute() closure
       // surfaces a clear "AskRepository unavailable" error if persistence
@@ -2326,6 +2324,9 @@ export function registerAsksCommands(
         // authoring time, not at merge/guard-override time after the operator
         // has already approved.
         validateAuthorizationApproveOptions(params);
+        // mt#6154: a permission question must carry options and name what goes
+        // wrong if the yes was a mistake; otherwise there is nothing to ask.
+        validatePermissionQuestionNamesDownside(params);
         // mt#3326: reject a create whose question/options fail any form-lint
         // check, unless the caller explicitly acknowledges them. Runs last —
         // fixing form/wording is usually the last thing an author checks.
@@ -2388,7 +2389,10 @@ export function registerAsksCommands(
             parentTaskId: params.parentTaskId as string | undefined,
             parentSessionId: params.parentSessionId as string | undefined,
             deadline: params.deadline as string | undefined,
-            metadata: params.metadata as Record<string, unknown> | undefined,
+            metadata: withDownsideMetadata(
+              params.metadata as Record<string, unknown> | undefined,
+              params.downsideIfWrong as string | undefined
+            ),
             classifierVersion: params.classifierVersion as string | undefined,
             requestor: params.requestor as string | undefined,
             // mt#4476: the MCP server overwrote this with the resolved caller identity
@@ -2580,7 +2584,7 @@ export function registerAsksCommands(
           });
         }
       },
-      execute: async (params): Promise<{ ask: Ask; packagingReminder: string }> => {
+      execute: async (params): Promise<AsksEditResult> => {
         const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.edit"));
 
         // mt#2696: resolve a short-prefix citation before it ever reaches a
@@ -2628,7 +2632,19 @@ export function registerAsksCommands(
           metadata: params.metadata as Record<string, unknown> | undefined,
           editor: params.editor as string | undefined,
         });
-        return { ...edited, packagingReminder: PACKAGING_REMINDER };
+        return {
+          ...edited,
+          // mt#6145: the checks `asks.create` reports, on the ask as it now reads.
+          formWarnings: computeFormWarnings({
+            kind: edited.ask.kind,
+            question: edited.ask.question,
+            options: edited.ask.options,
+            forceImmediate: edited.ask.forceImmediate,
+            severity: edited.ask.severity,
+            title: edited.ask.title,
+          }),
+          packagingReminder: PACKAGING_REMINDER,
+        };
       },
     })
   );
