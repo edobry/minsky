@@ -147,6 +147,16 @@ export async function runFolderSuite(suite: FolderSuite, args: readonly string[]
       ...(suite.ignore ?? []).map((pattern) => `--path-ignore-patterns=${pattern}`),
       ...testArgs,
     ],
+    // The weights are checked in, so the split follows from the files and the two numbers alone.
+    repeat: {
+      command: [
+        "bun",
+        `scripts/${suite.script}`,
+        ...args.filter((arg) => !arg.startsWith("--shards=")),
+        `--shards=${shards}`,
+      ],
+      exactSplit: true,
+    },
   });
 }
 

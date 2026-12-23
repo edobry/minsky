@@ -10,7 +10,6 @@
  * scroll) and silently pass regardless of the fix.
  */
 import { describe, test, expect, afterEach, beforeEach, mock } from "bun:test";
-import { resetScrollportGeometry } from "../lib/scrollport-test-state";
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
 import { ConversationView } from "./ConversationView";
@@ -86,8 +85,6 @@ beforeEach(() => {
   });
 });
 
-beforeEach(resetScrollportGeometry);
-  afterEach(cleanup);
 afterEach(() => {
   cleanup();
   restoreScrollport();

@@ -1,0 +1,98 @@
+name: Test Order Sweep
+
+# mt#3575 — run the suites under many random test orders in one go, by hand.
+#
+# Every normal CI run already uses a random order (bunfig.toml sets
+# `[test] randomize = true`; the sharded runners print the seed and the command
+# that repeats it), so nothing here is needed to keep the suites independent of
+# the order. This is for the times when many orders are wanted at once: before
+# and after a Bun upgrade, after a change to how the files are split over the
+# processes, or to look for the test behind a red run that will not repeat.
+#
+# IT STARTS ONLY BY HAND. There is no `schedule` and no `pull_request` trigger,
+# so it costs nothing until somebody asks for it and it can never be a required
+# check. One job runs the seeds one after another, so a sweep of 20 seeds holds
+# one runner for about an hour, not twenty runners at once.
+#
+# A seed that is red here is not yet a test that depends on the order: the run
+# prints, for each failed process, the command that repeats that process in the
+# same order. docs/testing-patterns.md ("Test order is randomized") says how to
+# read the repeat.
+
+on:
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: "Seeds to run, separated by spaces"
+        required: false
+        default: "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20"
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    # About 3 minutes a seed for the three suites (the same suites take 1m30s to
+    # 2m in ci.yml, where two of them share the runner). 20 seeds need about an
+    # hour; the cap leaves room for a slow runner and stops a hung one.
+    timeout-minutes: 150
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Cache Bun install (shared root + services/reviewer)
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
+          restore-keys: |
+            bun-install-${{ runner.os }}-
+
+      - name: Install dependencies
+        timeout-minutes: 15
+        run: bun install --frozen-lockfile --no-progress
+
+      # ripgrep is a runtime dependency of session.grep_search (mt#3163). Kept
+      # identical to the step in ci.yml's test jobs on purpose.
+      - name: Install ripgrep (required by session.grep_search)
+        timeout-minutes: 12
+        run: |
+          for i in 1 2 3; do
+            if sudo timeout 90 apt-get update && sudo timeout 90 apt-get install -y ripgrep; then break; fi
+            if [ "$i" = 3 ]; then exit 1; fi
+            echo "ripgrep install failed or hung (mt#4300) - retry $i"; sleep 10
+          done
+
+      # The seeds reach the shell through the environment and are checked there,
+      # never pasted into the script. Each runner fails a process that did not
+      # print bun's own seed line, so a seed that passes here did shuffle.
+      - name: Run the suites under each seed
+        env:
+          SEEDS: ${{ inputs.seeds }}
+        run: |
+          red=""
+          for seed in $SEEDS; do
+            case "$seed" in
+              ''|*[!0-9]*) echo "::error::\"$seed\" is not a seed (a whole number)"; exit 2 ;;
+            esac
+            for suite in "test:sharded --ci-shards" "test:hooks --shards=2" "test:components --shards=2"; do
+              echo "::group::seed $seed: $suite"
+              # shellcheck disable=SC2086 # the suite is a command with its arguments
+              if ! bun run $suite --seed="$seed"; then
+                red="$red\n  seed $seed: $suite"
+                echo "::error::seed $seed: $suite failed"
+              fi
+              echo "::endgroup::"
+            done
+          done
+          if [ -n "$red" ]; then
+            printf 'Red under these seeds (each run above names the command that repeats it):%b\n' "$red"
+            exit 1
+          fi
+          echo "Every suite passed under every seed: $SEEDS"

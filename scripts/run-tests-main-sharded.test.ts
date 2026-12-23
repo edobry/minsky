@@ -954,6 +954,72 @@ describe("runShardedSuite", () => {
     },
     30000
   );
+
+  const TWO_SHARDS = [
+    ["packages/domain/src/tasks/task-id.test.ts"],
+    ["scripts/run-tests-sharded-prototype.test.ts"],
+  ];
+  const runTwoShards = async (args: string[]) => {
+    const reports: string[][] = [];
+    const exitCode = await runShardedSuite({
+      script: "test",
+      shardCountOption: "TEST_SHARD_COUNT",
+      files: TWO_SHARDS.flat(),
+      shards: TWO_SHARDS,
+      testArgs: [...BUN_TEST_PRELOAD_ARGS, ...args],
+      onReports: (paths) => reports.push(paths.map((path) => path.split("/").pop() ?? "")),
+    });
+    return { exitCode, reports };
+  };
+
+  it("runs in a random order: both shards pass only because bun printed the seed they got", async () => {
+    expect(await runTwoShards(["--seed=31"])).toEqual({
+      exitCode: 0,
+      reports: [["shard-0.xml", "shard-1.xml"]],
+    });
+  }, 60000);
+
+  it("--only-shard starts the one process of that number, with the split of the whole run", async () => {
+    expect(await runTwoShards(["--seed=31", "--only-shard=1"])).toEqual({
+      exitCode: 0,
+      reports: [["shard-1.xml"]],
+    });
+  }, 60000);
+
+  it.each([[["--only-shard=2"]], [["--seed=first"]], [["--seed=1", "--seed=2"]]])(
+    "refuses %p before it runs anything",
+    async (args) => {
+      expect(await runTwoShards(args)).toEqual({ exitCode: 1, reports: [] });
+    },
+    30000
+  );
+});
+
+describe("verifyShard: the random order", () => {
+  const shard = (stderr: string): ShardOutcome => ({
+    label: "shard-0",
+    stdout: "",
+    stderr,
+    exitCode: 0,
+    timedOut: false,
+    report: reportOf(5, 2),
+    expectedSeed: 31,
+  });
+  const counts = " 5 pass\n 0 fail\nRan 5 tests across 2 files. [12.00ms]\n";
+
+  it("passes a shard in whose output bun names the seed it was given", () => {
+    expect(verifyShard(shard(` --seed=31\n${counts}`)).passed).toBe(true);
+  });
+
+  it("fails a shard that passed every test in the order given: bun printed no seed", () => {
+    const verdict = verifyShard(shard(counts));
+    expect(verdict.passed).toBe(false);
+    expect(verdict.reason).toContain("did not print that seed");
+  });
+
+  it("fails a shard whose only seed line is another run's", () => {
+    expect(verifyShard(shard(` --seed=310\n${counts}`)).passed).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -226,50 +226,65 @@ original incident.
 - `bunfig.toml` — `[test]` defaults (`preload`, `randomize`, `pathIgnorePatterns`) used by
   bare `bun test`
 
-## Test order IS randomized (mt#3575)
-## Test order is NOT randomized right now (temporary)
+## Test order is randomized
 
-`bunfig.toml` sets `randomize = true`, so every run — yours, the pre-push gate's, and CI's —
-executes in a different order and prints the seed it used.
+`bunfig.toml` sets `[test] randomize = true`. Every `bun test` process shuffles the files it was
+given and the tests inside each file, and prints the seed it used as a line ` --seed=<N>` above its
+pass/fail counts. That holds for a single file you run by hand, the pre-commit and pre-push gates,
+and every suite in CI.
 
-**The history, because the setting lied for months.** It was `true` for a long time and was a
-**no-op**: test-order randomization landed in **Bun v1.2.23**, and this repo was on 1.2.21, which
-prints no seed and exposes neither `--seed` nor `--randomize`. The suite ran in declaration order
-the whole time while declaring otherwise. The upgrade in mt#3561 made the setting real, which
-immediately surfaced roughly nine clusters of order-dependent tests; the flag was set to `false`
-deliberately rather than blocking the upgrade on an open-ended sweep. mt#3575 then fixed the
-population and turned it back on.
+**What gets shuffled together.** Only tests that share a process can disturb one another. The
+sharded runners (`bun run test:sharded`, `test:hooks`, `test:components`) start several processes,
+each with a fixed list of files; the order is random inside each process and the lists themselves
+do not change with the seed. `bun run test` and the gates run one process over all their files.
 
-**A seed only takes effect through the bunfig key.** `bun test --seed=N` shuffles nothing while
-`[test] randomize` is `false`, and the `--randomize` CLI flag does NOT override the config —
-measured on 1.3.14. So a seed loop over a tree with the flag off is a probe that cannot fail: it
-reports a clean sweep having shuffled nothing.
-On Bun 1.2.21 a `true` setting was a **no-op** — that version prints
-no seed and exposes neither `--seed` nor `--randomize`, so the suite ran in declaration order while
-declaring otherwise. Bun 1.3.14 makes the setting real, which surfaces roughly **nine clusters** of
-order-dependent tests. They were fixed one at a time and a different cluster appeared each run, so
-the setting is off deliberately rather than blocking the Bun upgrade on an open-ended sweep.
+**One seed per sharded run.** A sharded runner picks one seed, hands it to every process, and names
+it in its first lines together with the command that repeats the run:
 
-Not handled yet: fixing the order-dependent population, restoring `true`, and adding a CI seed
-rotation so the next order-dependence fails loudly instead of lying dormant. Escalate if this is
-still open 10 days after the Bun 1.3.14 upgrade merged.
+```
+run-tests-main-sharded.ts: random test order, seed 2205576569. Repeat this order with:
+  TEST_SHARD_COUNT=4 bun scripts/run-tests-main-sharded.ts --ci-shards --part=1/1 --seed=2205576569
+```
 
-**Reproducing an order-dependent failure.** Read the seed off the failing run's output and pass it
-back: `bun test --preload ./tests/setup.ts --seed=<N> <files>`. If the failure only appears in a
-multi-file run, the polluter is another file — pass the same file list, since a seed reproduces an
-order only over the same set.
+For each process that failed it prints the same command with `--only-shard=<n>`, which runs that one
+process again and nothing else. Pass `--seed=<N>` yourself to choose the seed. A process whose output
+does not carry bun's own ` --seed=<N>` line fails: it means bun did not shuffle, and a run that says
+it was random when it was not must not pass.
 
-Prefer a **deterministic** reproducer to a seed where one exists. Constructing the collision
-directly — filtering to the block that inherits a precondition (`-t "<name>"`), or registering the
-id a test assumes is free — cannot go stale when the file gains a test, whereas a seed silently
-stops reproducing. mt#3575's `guardHealth` cluster is the worked example.
+The command repeats the order exactly when the split is fixed, which it is with `--ci-shards` and
+always for the hook and component suites. Without `--ci-shards` the main suite is split by this
+machine's timing history, which every run updates; the runner says so next to the command.
 
-**The nightly sweep.** `.github/workflows/seed-sweep-tests.yml` runs
-`bun scripts/run-tests-seed-sweep.ts` across several seeds and classifies what it finds on two axes:
-variance ACROSS seeds separates order-sensitive tests from the standing red set, and a repeat WITHIN
-a failing seed separates genuine order-dependence from load-sensitivity — a load-sensitive test
-varies across seeds too, so variance alone over-reports (mt#3501 / mt#3494 own that class). It is
-informational and never a required check. `bun run test:seed-sweep` runs it locally.
+For a single process, read the seed off bun's output and add `--seed=<N>` to the same command with
+the same files. The order follows from the seed and the list of files, in the order given.
+
+**Is a red run caused by the order?** Run the repeat command once.
+
+- It passes: the failure was random (load or timing), not the order.
+- It fails the same way: run it once more with a different `--seed`. If that passes, the test
+  depends on the order. If it fails under every seed and also when its file runs alone, the test or
+  the code is simply broken.
+
+**What this costs.** Nothing in CI time: no job was added, and each normal run is one more sample of
+the orders. The price is that a test which depends on the order can turn a pull request red that
+did not touch it. Running the job again picks a new seed and usually passes, so the cost to that
+pull request is one repeated job. Do not stop there: the failed run names its seed, so repeat it,
+find the test, and repair it or report it. Otherwise it will fail somebody else's run later.
+
+**Many orders at once.** `.github/workflows/test-order-sweep.yml` runs the three sharded suites
+under a list of seeds, one after another in one job. It starts only by hand (`workflow_dispatch`),
+so it costs nothing until it is asked for. Use it around a Bun upgrade or a change to how the files
+are split over the processes.
+
+**The bunfig key is the switch.** With `randomize = false` written in `bunfig.toml`, neither
+`--seed=<N>` nor `--randomize` on the command line shuffles anything (measured on Bun 1.5.0), and
+bun prints no seed line. A loop over seeds on such a tree reports a clean result and has tested
+nothing. Do not set the key back to `false` to make a test pass.
+
+Prefer a reproducer without a seed where one exists. Building the collision directly, by filtering
+to the block that inherits its starting state (`-t "<name>"`) or by running the two files that
+collide in the order that fails, keeps working when a file gains a test. A seed stops reproducing
+then, without saying so.
 
 **Write order-independent tests.** The failure shapes found, as a checklist for what to avoid:
 
@@ -284,21 +299,18 @@ informational and never a required check. `bun run test:seed-sweep` runs it loca
 4. **A module-global reset only in `afterEach`.** `bun test` shares one process across FILES, so
    this makes your test depend on every predecessor in the whole suite tidying up. Reset in
    `beforeEach` too — establish your own precondition rather than trusting the one you inherited.
+5. **Changing a shared registry without putting it back.** The mirror of shape 4. Registering into
+   `sharedCommandRegistry` in a `beforeEach` leaves your entries there for every later file, and
+   unregistering in teardown deletes whatever an earlier file registered. Record what each id held
+   before your first change, once, and restore exactly that in `afterAll`: an id that was absent is
+   unregistered again, an id that was taken gets the same object back. Worked example:
+   `src/adapters/shared/commands/debug.test.ts`.
+6. **Expecting a module's load-time effect.** A module that registers itself when it is first
+   imported does so once per process. A test that empties that registry and a test that expects the
+   registration cannot both rely on the import: the second one must register what it needs itself.
 
-5. **Displacing a shared REGISTRY without restoring it.** The mirror of shape 4, for a registry
-   rather than module state: registering into `sharedCommandRegistry` in a `beforeEach` leaves your
-   entries there for every later file, and unregistering in teardown deletes whatever an earlier
-   file registered. Neither direction is safe. Capture what each id held BEFORE your first
-   mutation, once, and restore exactly that in `afterAll` — an id that was absent owes an
-   unregister, an id that was occupied owes that same object back. The baseline must be write-once
-   and unreachable by anything that runs after it is taken, or a later `beforeEach` re-captures a
-   mid-file state and the teardown "restores" to that. Worked examples: mt#4076
-   (`src/commands/setup/index.test.ts`) and mt#3575 (`debug.test.ts`).
-
-To check a file is genuinely order-independent, run it across a range of seeds:
-`for i in $(seq 1 20); do bun test --preload ./tests/setup.ts --seed=$i <file>; done`. That is only
-meaningful while `[test] randomize` is `true` in `bunfig.toml` — the `--randomize` CLI flag does not
-force it on, so with the key off the loop shuffles nothing and passes regardless.
+To check that a file does not depend on the order, run it under a range of seeds:
+`for i in $(seq 1 20); do bun test --preload ./tests/setup.ts --seed=$i ./<file>; done`.
 
 ## Parallel-sharded test runner (`bun run test:sharded`)
 

@@ -15,8 +15,6 @@
  * `scripts/verify-conversation-orientation.ts`, which drives a real browser over
  * CDP. Everything below is state, not geometry, and belongs here.
  */
-import { describe, test, expect, afterEach, beforeEach } from "bun:test";
-import { resetScrollportGeometry } from "../lib/scrollport-test-state";
 import { createTestQueryClient } from "../test-utils/query-client";
 import { restoreScrollport } from "../test-utils/scrollport";
 import { describe, test, expect, afterEach } from "bun:test";
@@ -100,7 +98,6 @@ async function clickAndSettle(label: string, settled: () => boolean): Promise<vo
 }
 
 describe("ConversationView tail-first windowing (mt#2433)", () => {
-  beforeEach(resetScrollportGeometry);
   afterEach(cleanup);
 
   test("small transcript renders fully, and says so", () => {
@@ -199,8 +196,6 @@ describe("ConversationView tail-first windowing (mt#2433)", () => {
 });
 
 describe("ConversationView window stability while scrolled up (mt#3736)", () => {
-  beforeEach(resetScrollportGeometry);
-  afterEach(cleanup);
   afterEach(() => {
     cleanup();
     restoreScrollport();
@@ -331,7 +326,6 @@ describe("ConversationView window stability while scrolled up (mt#3736)", () => 
 });
 
 describe("ConversationView thread position readout (mt#3688)", () => {
-  beforeEach(resetScrollportGeometry);
   afterEach(cleanup);
 
   test("the denominator is the WHOLE transcript, not the rendered window", () => {
