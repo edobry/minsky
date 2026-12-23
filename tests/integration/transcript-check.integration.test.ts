@@ -174,8 +174,8 @@ describe.skipIf(!GATED)("chats stored late or with lines missing", () => {
   });
 
   test("an old gap and an unsaved end: the end is a delay while the chat is written, a loss once it is quiet, and counted once", async () => {
-    // Two days old, so from before the day from which lines count.
-    const chat = await newChat([...talk(2, -172_800), ...talk(3)]);
+    // Eight days old: older than the week that is reported, whatever today's date is.
+    const chat = await newChat([...talk(2, -8 * 86_400), ...talk(3)]);
     await ingest(chat.path, chat.id);
     await db.execute(
       sql`DELETE FROM transcript_lines WHERE agent_session_id = ${chat.id} AND line_ordinal = 1`
