@@ -16,6 +16,10 @@
  * the wake-bridge that resumes the waiting agent on a response. Sending a
  * question here instead would strand it outside the attention substrate, with
  * no record that a decision is pending.
+ *
+ * `principal.compose` (mt#6125) — writes the closing message for the principal
+ * from the calling agent's sheet of facts. It sends nothing: the agent posts the
+ * returned text in its own chat. Design and limits: `docs/architecture/principal-compose.md`.
  */
 
 import { z } from "zod";
@@ -36,6 +40,12 @@ import {
   type TelegramTopicDb,
 } from "@minsky/domain/notify/principal-channel";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
+import {
+  composeMessage,
+  createRealComposeDeps,
+  type ComposeDeps,
+} from "@minsky/domain/principal/compose-message";
+import { COMPOSE_SHEET_PARTS } from "@minsky/domain/principal/compose-instructions";
 
 const principalNotifyParams = {
   message: {
@@ -53,6 +63,38 @@ const principalNotifyParams = {
     description:
       "Post into the Telegram topic bound to this task, if one exists (mt#3507); otherwise " +
       "the standing conversation. Never creates a topic.",
+    required: false,
+  },
+  json: CommonParameters.json,
+} satisfies CommandParameterMap;
+
+function sheetPart(index: number) {
+  const part = COMPOSE_SHEET_PARTS[index];
+  if (!part) throw new Error(`principal.compose: the sheet has no part ${index + 1}`);
+  return {
+    schema: z.string().trim().min(1),
+    description: `Sheet part ${index + 1}: ${part.heading} Short lines. Write "None" if empty.`,
+    required: true,
+  } as const;
+}
+
+const principalComposeParams = {
+  asked: sheetPart(0),
+  trueNow: sheetPart(1),
+  decisions: sheetPart(2),
+  needed: sheetPart(3),
+  problems: sheetPart(4),
+  words: sheetPart(5),
+  lastMessages: {
+    schema: z.string().trim().min(1),
+    description:
+      "The last messages between the principal and you, word for word, oldest first. Only the " +
+      "last 6000 characters are used.",
+    required: true,
+  },
+  conversationId: {
+    schema: z.string().optional(),
+    description: "Id of the chat the message is for. Only written to the log.",
     required: false,
   },
   json: CommonParameters.json,
@@ -107,10 +149,16 @@ function getDbFromContainer(
  * The deps are MERGED under the taskId-derived `lookupTaskTopic` /
  * `markTopicDead` rather than replacing them, so injecting credential readers
  * does not silently disable topic routing.
+ *
+ * `composeDeps` is what `principal.compose` runs its writer with. Tests pass a
+ * fake run, so no test starts the CLI. It comes last and defaults to the real
+ * run because the one production caller, `./index.ts`, was written before it
+ * existed.
  */
 export function registerPrincipalCommands(
   channelDeps: PrincipalChannelDeps,
-  registry?: SharedCommandRegistry
+  registry?: SharedCommandRegistry,
+  composeDeps: ComposeDeps = createRealComposeDeps()
 ): void {
   const targetRegistry = registry ?? sharedCommandRegistry;
   targetRegistry.registerCommand({
@@ -194,6 +242,67 @@ export function registerPrincipalCommands(
         reason: result.reason,
         detail: result.detail,
         ...(succeeded ? {} : { error: result.detail }),
+      };
+    },
+  });
+
+  targetRegistry.registerCommand({
+    id: "principal.compose",
+    name: "compose",
+    description:
+      "Write your closing message for the principal after a longer piece of work. You pass a " +
+      "sheet of facts in six parts and the last messages; a writer that did not do the work " +
+      "returns the message. Post `message` unchanged as your closing message. If the result " +
+      "says it was not composed, post your own message. Sends nothing by itself and can take " +
+      "up to 45 seconds. Not for a direct question that needs a direct answer, and not while " +
+      "the work is unfinished.",
+    category: CommandCategory.PRINCIPAL,
+    parameters: principalComposeParams,
+    execute: async (params, ctx?: CommandExecutionContext) => {
+      const result = await composeMessage(
+        {
+          sheet: {
+            asked: params.asked,
+            trueNow: params.trueNow,
+            decisions: params.decisions,
+            needed: params.needed,
+            problems: params.problems,
+            words: params.words,
+          },
+          lastMessages: params.lastMessages,
+          ...(params.conversationId === undefined ? {} : { conversationId: params.conversationId }),
+          ...(ctx?.callSignal ? { signal: ctx.callSignal } : {}),
+        },
+        composeDeps
+      );
+      const human = !params.json && ctx?.format !== "json";
+
+      if (result.composed) {
+        if (human) log.cli(result.message);
+        return {
+          ...(human ? { printed: true } : {}),
+          success: true,
+          composed: true,
+          message: result.message,
+          seconds: result.seconds,
+          inputTokens: result.inputTokens,
+          outputTokens: result.outputTokens,
+          model: result.model,
+        };
+      }
+
+      // A failed writer is not a reason to stop: the agent's own message is the fallback, and
+      // the sentence that says so is the error text, so it is read wherever the failure is shown.
+      const error = `Not composed (${result.reason}: ${result.detail}). Post your own message.`;
+      if (human) log.cli(error);
+      return {
+        ...(human ? { printed: true } : {}),
+        success: false,
+        composed: false,
+        reason: result.reason,
+        detail: result.detail,
+        seconds: result.seconds,
+        error,
       };
     },
   });

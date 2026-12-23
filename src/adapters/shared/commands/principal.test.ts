@@ -37,6 +37,12 @@ import {
   clearPrincipalChannelCache,
   type PrincipalChannelDeps,
 } from "@minsky/domain/notify/principal-channel";
+import type {
+  ComposeDeps,
+  ComposeLogFields,
+  ComposeRunRequest,
+  ComposeRunResult,
+} from "@minsky/domain/principal/compose-message";
 
 const NOTIFY_ID = "principal.notify";
 const TOKEN_ENV_KEY = "TELEGRAM_BOT_TOKEN";
@@ -245,5 +251,120 @@ describe("principal.notify (mt#3228 base + mt#3507 taskId)", () => {
         })
       );
     });
+  });
+});
+
+/**
+ * `principal.compose` (mt#6125). The run is a fake: no test starts the CLI or reaches a model.
+ * The sheet is made up.
+ */
+describe("principal.compose (mt#6125)", () => {
+  const COMPOSE_ID = "principal.compose";
+  const MESSAGE = "The report is done: four pages, sent on Tuesday.";
+  const SHEET_PARAMS = {
+    asked: "Is the report done?",
+    trueNow: "Yes. Four pages, sent on Tuesday.",
+    decisions: "None",
+    needed: "None",
+    problems: "None",
+    words: "None",
+    lastMessages: "Person: Is the report done?",
+    json: true,
+  };
+
+  function composeRegistry(run: (request: ComposeRunRequest) => Promise<ComposeRunResult>) {
+    const requests: ComposeRunRequest[] = [];
+    const logged: ComposeLogFields[] = [];
+    const deps: ComposeDeps = {
+      run: async (request) => {
+        requests.push(request);
+        return run(request);
+      },
+      env: { PATH: "/bin", ANTHROPIC_API_KEY: "metered" },
+      makeWorkDir: async () => "/work/compose-test",
+      removeWorkDir: async () => undefined,
+      now: () => 0,
+      logEvent: (fields) => {
+        logged.push(fields);
+      },
+    };
+    const registry = createSharedCommandRegistry();
+    registerPrincipalCommands(FORCE_NOT_CONFIGURED, registry, deps);
+    const cmd = registry.getCommand(COMPOSE_ID);
+    if (!cmd) throw new Error(`${COMPOSE_ID} not registered`);
+    return { cmd, requests, logged };
+  }
+
+  const answered = async (): Promise<ComposeRunResult> => ({
+    exitCode: 0,
+    stdout: JSON.stringify({
+      is_error: false,
+      result: MESSAGE,
+      usage: { input_tokens: 40, output_tokens: 12 },
+    }),
+    stderr: "",
+    stopped: null,
+  });
+
+  test("takes the six parts of the sheet and the last messages", () => {
+    const { cmd } = composeRegistry(answered);
+    expect(Object.keys(cmd.parameters)).toEqual([
+      "asked",
+      "trueNow",
+      "decisions",
+      "needed",
+      "problems",
+      "words",
+      "lastMessages",
+      "conversationId",
+      "json",
+    ]);
+    for (const part of ["asked", "trueNow", "decisions", "needed", "problems", "words"]) {
+      expect(cmd.parameters[part]?.required).toBe(true);
+      expect(cmd.parameters[part]?.schema.safeParse("  ").success).toBe(false);
+    }
+  });
+
+  test("returns the finished message with seconds and tokens", async () => {
+    const { cmd, requests, logged } = composeRegistry(answered);
+    const result = (await cmd.execute(
+      { ...SHEET_PARAMS, conversationId: "chat-7" },
+      NO_CONTAINER
+    )) as Record<string, unknown>;
+    expect(result).toMatchObject({
+      success: true,
+      composed: true,
+      message: MESSAGE,
+      seconds: 0,
+      inputTokens: 40,
+      outputTokens: 12,
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.env).toEqual({ PATH: "/bin" });
+    expect(requests[0]?.stdin).toContain(SHEET_PARAMS.trueNow);
+    expect(logged[0]).toMatchObject({ chat: "chat-7", result: "composed" });
+  });
+
+  test("a failed run tells the agent to post its own message, with the reason", async () => {
+    const { cmd, logged } = composeRegistry(async () => ({
+      exitCode: null,
+      stdout: "",
+      stderr: "",
+      stopped: "timeout",
+    }));
+    const result = (await cmd.execute(SHEET_PARAMS, NO_CONTAINER)) as Record<string, unknown>;
+    expect(result).toMatchObject({ success: false, composed: false, reason: "timeout" });
+    expect(result["message"]).toBeUndefined();
+    expect(String(result["error"])).toMatch(
+      /^Not composed \(timeout: .+\)\. Post your own message\.$/
+    );
+    expect(logged[0]).toMatchObject({ chat: null, result: "timeout" });
+  });
+
+  test("the caller giving up reaches the run", async () => {
+    const { cmd, requests } = composeRegistry(answered);
+    const controller = new AbortController();
+    await cmd.execute(SHEET_PARAMS, { callSignal: controller.signal } as CommandExecutionContext);
+    expect(requests[0]?.signal).toBe(controller.signal);
   });
 });

@@ -1,0 +1,118 @@
+# The composing step: `principal.compose`
+
+After a longer piece of work, the message the principal gets is written as a step of its own. The
+agent that did the work fills in a sheet of facts. A writer that did not do the work, and sees
+only the sheet and the last messages, writes the message. The agent posts that text unchanged as
+its closing message.
+
+The principal compared four ways of writing a closing message on eight real pieces of work and
+picked this one in each of the four cases they were shown.
+
+## What is built
+
+The tool and the writer. An agent has to call the tool itself; nothing reminds it and nothing
+checks whether it did.
+
+Not built yet:
+
+- the count of tool calls that says when the step is due, and the note to the agent
+- the check at the end of a turn that logs composed, changed, missed or failed
+- showing the composed message first in the Cockpit
+- anything automatic under Codex, which runs none of the hooks
+
+## The tool
+
+`principal.compose` (MCP: `principal_compose`, CLI: `minsky principal compose`).
+
+| Parameter        | Part of the sheet                                                                         |
+| ---------------- | ----------------------------------------------------------------------------------------- |
+| `asked`          | 1. What Eugene last asked or wanted, in their words.                                      |
+| `trueNow`        | 2. What is true now (facts, with numbers and links that matter).                          |
+| `decisions`      | 3. Decisions made for Eugene, each with its reason, and what else was possible.           |
+| `needed`         | 4. What is needed from Eugene, with choices.                                              |
+| `problems`       | 5. What went wrong, what is not checked, what is still open.                              |
+| `words`          | 6. Words Eugene may not know, each with a plain explanation.                              |
+| `lastMessages`   | The last messages between the principal and the agent. The last 6000 characters are used. |
+| `conversationId` | Optional. The chat the message is for. Only logged.                                       |
+
+All six parts are required; an empty part is written as "None".
+
+On success the result carries `composed: true`, `message`, `seconds`, `inputTokens`,
+`outputTokens` and `model` (the model the CLI says it ran).
+
+On any failure the result carries `composed: false`, a `reason`, a `detail` and the error text
+`Not composed (<reason>: <detail>). Post your own message.` The reasons:
+
+| Reason            | Meaning                                                                                                   |
+| ----------------- | --------------------------------------------------------------------------------------------------------- |
+| `timeout`         | No answer within 45 seconds. The run is killed.                                                           |
+| `cancelled`       | The caller gave up on the call. The run is killed.                                                        |
+| `could-not-start` | The `claude` CLI is not installed, or no working directory.                                               |
+| `cli-failed`      | The CLI reported an error or exited with a non-zero code, for example a usage limit or a missing sign-in. |
+| `bad-output`      | The CLI's output was not the expected JSON.                                                               |
+| `empty-message`   | The writer returned no text.                                                                              |
+
+There is no second attempt and no other writer. The agent's own message is the fallback.
+
+The tool call in the chat's record is what marks the message after it as the composed one.
+
+## The writer
+
+The server starts the unmodified `claude` CLI in print mode:
+
+```
+claude -p --model claude-opus-5-6 --system-prompt <instructions> --tools "" \
+  --strict-mcp-config --disable-slash-commands --setting-sources "" \
+  --no-session-persistence --output-format json
+```
+
+The instructions (`packages/domain/src/principal/compose-instructions.ts`), the model and these
+arguments are the ones that were compared. A change to any of them makes a writer nobody has
+compared with anything, so a test pins the instructions by their SHA-256 and the arguments by
+value.
+
+The sheet and the last messages go in on standard input. The run's directory is an empty
+temporary one, removed afterwards.
+
+### Billing
+
+The run uses the Claude subscription the machine is signed in to. The child's environment is an
+allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `TMPDIR`,
+`XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN`. `ANTHROPIC_API_KEY` and
+every other provider variable are left out, and without settings no key helper is read, so the
+CLI cannot bill a metered key. The server's own model calls are not used, because they run on a
+metered key.
+
+The run counts against the subscription's limits like any other use of it.
+
+### It cannot start itself again, and it leaves no chat
+
+- Without settings sources, no hook runs in the child.
+- Without MCP servers and built-in tools, the child cannot call `principal.compose` or anything
+  else.
+- With `--no-session-persistence` no transcript is written, so the run does not appear among
+  the principal's chats.
+
+## The log
+
+One line per call, at info level, with the message `principal.compose`:
+
+| Field          | Content                                      |
+| -------------- | -------------------------------------------- |
+| `at`           | When the call started.                       |
+| `chat`         | `conversationId`, or null.                   |
+| `result`       | `composed`, or the failure reason.           |
+| `seconds`      | From the start of the call to its answer.    |
+| `inputTokens`  | Input tokens including cached ones, or null. |
+| `outputTokens` | Output tokens, or null.                      |
+| `model`        | The model the CLI says it ran, or null.      |
+
+No part of the sheet, of the last messages or of the composed message is logged.
+
+## Limits
+
+- It works only where the server runs on a machine with the `claude` CLI installed and signed
+  in. Elsewhere every call answers `could-not-start` or `cli-failed`.
+- The writer can only use what is on the sheet. What the agent leaves off the sheet is lost.
+- The agent may change the returned text before posting it. Nothing checks that yet.
+- If the server is down, there is no step.
