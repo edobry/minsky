@@ -12,6 +12,7 @@ import { log } from "@minsky/shared/logger";
 import { CALLER_ACTOR_ID_PARAM } from "../client-resolution";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import { directionsField } from "../tasks/direction-field";
+import { WORKER_INSTRUCTIONS_DESCRIPTION } from "./worker-instructions-description";
 import { resolveAgentHarness } from "@minsky/domain/runtime/harness-detection";
 import {
   conversationIdFromAgentId,
@@ -27,7 +28,7 @@ const promptCommandParams = {
   },
   instructions: {
     schema: z.string(),
-    description: "Specific work instructions for the subagent",
+    description: WORKER_INSTRUCTIONS_DESCRIPTION,
     required: true,
   },
   scope: {

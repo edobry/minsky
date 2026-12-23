@@ -56,7 +56,11 @@ export function registerTaskTools(
         description: `Get a specific task by ID. ${MANY_TO_READ}`,
       },
       "tasks.create": {
-        description: "Create a new task",
+        description:
+          "Create a new task. A task is for durable work: work that needs a spec, a status, " +
+          "a PR or an audit trail. Ephemeral items belong on your client's own to-do list. " +
+          "While a skill chain is driving the work, its task is the list: keep no second " +
+          "to-do list, and file no task just to track its steps.",
       },
       "tasks.edit": {
         description: `Edit task title and/or specification content with basic operations. Supports: title updates, complete spec replacement from content or file. For marker-based patching, use tasks.spec.patch instead. ${

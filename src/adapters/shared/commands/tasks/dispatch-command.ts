@@ -70,6 +70,7 @@ import {
 import { sessionStartCallerDir } from "../session/session-start-caller-dir";
 import { closingMintedTask, walkTaskToReady } from "./dispatch-minted-task";
 import type { MintedTask } from "./dispatch-minted-task";
+import { WORKER_INSTRUCTIONS_DESCRIPTION } from "../session/worker-instructions-description";
 import { startDispatchSession } from "./dispatch-session-start";
 import type { DispatchSessionStarter } from "./dispatch-session-start";
 
@@ -99,7 +100,7 @@ const tasksDispatchParams = {
   },
   instructions: {
     schema: z.string(),
-    description: "Work instructions for the subagent",
+    description: WORKER_INSTRUCTIONS_DESCRIPTION,
     required: true,
   },
   parentTaskId: {
