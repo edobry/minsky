@@ -66,9 +66,11 @@ their workers look the same to the server. Three things end the memory:
   `compact`, and that hook records the conversation, the source and the time in
   `conversation-by-pid/` in Minsky's state folder. The server reads those small files, at most
   once per five seconds, and shows again whatever it showed before that time. No database is read.
-- **A worker is started for the workspace.** `session_generate_prompt` and `tasks_dispatch` tell
-  the delivery so. Whatever was shown in that workspace, to anyone, is shown again to whoever
-  touches a matching file next, which is the worker the prompt was made for.
+- **A worker is started for the workspace.** The function that generates a worker's prompt
+  (`generateSubagentPrompt`) tells the delivery so, which covers `session_generate_prompt`,
+  `tasks_dispatch`, `tasks_dispatch-recover`, `tasks_prepare-claude-handoff` and the task
+  supervisor. Whatever was shown in that workspace, to anyone, is shown again to whoever touches a
+  matching file next, which is normally the worker the prompt was made for.
 - **One hour has passed.** This is for what the two signals do not cover.
 
 So one agent sees a rule once, and a second time only if it works on matching files for more than

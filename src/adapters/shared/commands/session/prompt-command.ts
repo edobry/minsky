@@ -11,7 +11,6 @@ import { CONNECTOR_PROMPT_CALLER_ID } from "../../../../mcp/connector-caller";
 import { log } from "@minsky/shared/logger";
 import { CALLER_ACTOR_ID_PARAM } from "../client-resolution";
 import { resolveAgentHarness } from "@minsky/domain/runtime/harness-detection";
-import { defaultScopedRuleDelivery } from "@minsky/domain/session/scoped-rule-delivery";
 import {
   conversationIdFromAgentId,
   resolveCallerActorId,
@@ -81,12 +80,7 @@ const promptCommandParams = {
   callerActorId: CALLER_ACTOR_ID_PARAM,
 };
 
-export function createSessionGeneratePromptCommand(
-  getDeps: LazySessionDeps,
-  /** mt#6159: a worker shares its parent's id; its start is what tells them apart. */
-  workerStarting: (sessionDir: string) => void = (sessionDir) =>
-    defaultScopedRuleDelivery().workerStarting(sessionDir)
-): CommandDefinition {
+export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): CommandDefinition {
   return {
     id: "session.generate_prompt",
     category: CommandCategory.SESSION,
@@ -143,10 +137,6 @@ export function createSessionGeneratePromptCommand(
         }),
         nameSkills: params.callerActorId === CONNECTOR_PROMPT_CALLER_ID,
       });
-
-      // mt#6159: the worker this prompt is for gets the workspace's path-scoped
-      // rules with its first matching file, whatever its parent was shown. Never throws.
-      workerStarting(sessionDir);
 
       // mt#2865: write the dispatch-intent declaration BEFORE the caller
       // dispatches the subagent (this call returns the prompt text; the

@@ -23,3 +23,10 @@ bun evals/instructions/scoped_rule_trial/run.ts --execute --runs 6 --parallel 1 
 ```
 
 Each run uses subscription quota. At most three run at a time.
+
+`delay.ts` measures what delivery adds to a file read, through the registered
+`session.read_file` handler on this checkout:
+
+```sh
+bun evals/instructions/scoped_rule_trial/delay.ts
+```

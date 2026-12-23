@@ -20,6 +20,8 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { resolve } from "node:path";
+import { createFileShownStore } from "@minsky/domain/session/scoped-rule-delivery";
 import { createSessionGeneratePromptCommand } from "./prompt-command";
 import { CONNECTOR_PROMPT_CALLER_ID } from "../../../../mcp/connector-caller";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
@@ -155,17 +157,16 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
 
   test("tells the rule delivery that a worker starts in the session's workspace (mt#6159)", async () => {
     const sessionDB = new FakeSessionProvider({ initialSessions: [buildSessionRecord()] });
-    const started: string[] = [];
-    const command = createSessionGeneratePromptCommand(buildGetDeps(sessionDB), (sessionDir) =>
-      started.push(sessionDir)
-    );
+    const command = createSessionGeneratePromptCommand(buildGetDeps(sessionDB));
+    const key = `worker-start|${resolve(await sessionDB.getRepoPath(buildSessionRecord()))}`;
+    const before = Date.now();
 
     await command.execute(
       { task: TASK_ID, type: "implementation", instructions: "do the thing" },
       {}
     );
 
-    expect(started).toEqual([await sessionDB.getRepoPath(buildSessionRecord())]);
+    expect(createFileShownStore().get(key)["start"]?.at ?? 0).toBeGreaterThanOrEqual(before);
   });
 
   test("R1 BLOCKING fix: writes the resolved session's own taskId, not a re-derived value from the raw task input", async () => {
