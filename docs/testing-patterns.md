@@ -815,3 +815,39 @@ for the repro). This check models them as anchored prefixes instead, which is st
 substring model counts more files as covered, so every error it made would hide a hole. The repo
 already prefixes generated file arguments with `./` precisely to anchor the match, so the strict
 model is also the accurate one.
+
+## A test server on a kernel-chosen port names 127.0.0.1
+
+`server.listen(0)` and `Bun.serve({ port: 0 })` with no host bind the wildcard
+address. On macOS the kernel can hand such a listener a port number that another
+program already holds on 127.0.0.1. Both binds succeed. A request to
+`127.0.0.1:<port>` then goes to the other program, because its socket is the
+more specific one, and the test reads that program's answer.
+
+It shows as a single request in a passing file getting a body the route never
+sends, for example `JSON Parse error: Unexpected identifier "not"` from a
+stranger's `not found`. The file passes alone and in hundreds of repetitions,
+because the kernel hands out ports in sequence and reaches a held number about
+once per round of the range. A developer machine has many long-lived loopback
+listeners (each Claude Code process holds one that answers `not found`), so the
+fault is far more likely there than on a CI runner.
+
+Name the address on both sides:
+
+```ts
+server.listen(0, "127.0.0.1", onListening);
+Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
+```
+
+A listener bound to 127.0.0.1 is never handed a held port.
+`tests/architecture/loopback-test-servers.test.ts` fails on a test file or a
+`*.test-helpers.ts` file that leaves the host out of `listen(0, ...)`,
+`listen({ port: 0 })` or `Bun.serve({ port: 0 })`. It does not see a port held
+in a variable, a `listen()` with no arguments, or a listener in another kind of
+helper file, so those are for the author to check. Scripts that are not tests
+are not read either. Also, `bun scripts/verify-loopback-port-collision.ts` shows
+both behaviours on the machine it runs on.
+
+When a response that must be JSON is not, say what answered (the address the
+server bound, the status, the headers, the first bytes) in place of a bare
+parse error. `src/cockpit/routes/conversation-rehydrate.test.ts` does.

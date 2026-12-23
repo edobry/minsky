@@ -79,6 +79,7 @@ export const ROSTER_TO_GUARDS: Record<string, readonly string[]> = {
     "inject-dispatch-watchdog",
   ],
   "Turn-starter notes": ["inject-turn-starter"],
+  "Composing step": ["compose-step"],
   "Memory-capture notice": ["inject-memory-capture"],
   "Answered-ask notice": ["inject-ask-responses"],
   "Ask-conversation stamp": ["stamp-ask-conversation"],

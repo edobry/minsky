@@ -129,8 +129,10 @@ mt#1552 audit found 7 such instances in a single sweep.
 2. For each flagged TODO/PLANNING child, read its spec briefly and confirm the
    failure mode it targets is structurally addressed by the delivering sibling.
 3. If superseded: close as CLOSED-superseded via \`mcp__minsky__tasks_status_set\`
-   with \`status: "CLOSED"\` and write a pointer to the delivering task into the spec
-   with \`tasks_spec_patch\`. If not: leave open and note the false positive.
+   with \`status: "CLOSED"\` and \`accounting: {"rest": "duplicate: <delivering task id>"}\`,
+   which checks that the delivering task exists and writes it into the spec's closing
+   record. (Without \`accounting\` the call is refused while the spec has open boxes.)
+   If not: leave open and note the false positive.
 4. The detector emits ≤2 false positives per epic in calibration (mt#1552), so
    bulk-close is operator-judgment driven, not automated.
 

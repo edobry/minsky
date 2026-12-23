@@ -53,11 +53,7 @@ export const HOOK_SUITE: FolderSuite = {
   script: "run-tests-hooks.ts",
   dir: HOOKS_DIR,
   preloads: ["./tests/setup.ts"],
-  runTogether: [
-    // Both run every guard's canary, and some canaries keep state under one fixed name in
-    // ~/.local/state/minsky/turn-end-scan and /tmp.
-    ["canary-runner", "guard-feedback-shape"],
-  ].map((names) => names.map((name) => `${HOOKS_DIR}/${name}.test.ts`)),
+  runTogether: [],
 };
 
 /** The names that `bun test <directory>` takes for test files. */

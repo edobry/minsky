@@ -61,8 +61,8 @@ describe("Phase 2b parity: UserPromptSubmit registry order", () => {
       "substrate-bypass-detector",
       // mt#3601 — sits immediately before retrospective-trigger-scanner: the two
       // are the fire/complete pair on one family, and keeping them adjacent is
-      // what makes the ordering readable. Log-only, so its position carries no
-      // injection-priority meaning.
+      // what makes the ordering readable. It sends a note since mt#6093; the
+      // merged block is ordered by contextPriority, not by this position.
       "retrospective-completeness-detector",
       "retrospective-trigger-scanner",
       "pre-narration-detector",

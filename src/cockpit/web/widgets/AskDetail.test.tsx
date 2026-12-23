@@ -77,6 +77,28 @@ function renderAsk(
   );
 }
 
+describe("AskDetail — the downside a permission question names (mt#6154)", () => {
+  test("shows the stored downside beside the question", () => {
+    renderAsk(
+      baseAsk({
+        kind: "authorization.approve",
+        state: "routed",
+        metadata: { downsideIfWrong: "The old key stops working and every client is locked out." },
+      })
+    );
+    const block = screen.getByTestId("ask-downside");
+    expect(block.textContent).toContain("If yes turns out to be a mistake");
+    expect(block.textContent).toContain(
+      "The old key stops working and every client is locked out."
+    );
+  });
+
+  test("renders no downside block when the ask stores none", () => {
+    renderAsk(baseAsk({ kind: "authorization.approve", state: "routed", metadata: {} }));
+    expect(screen.queryByTestId("ask-downside")).toBeNull();
+  });
+});
+
 describe("AskDetail — Shape 3: ask.parentTaskId (mt#3175)", () => {
   test("renders through <EntityRef> as a real link, not dead monospace text", async () => {
     global.fetch = mock(async (url: string) => {
@@ -98,6 +120,42 @@ describe("AskDetail — Shape 3: ask.parentTaskId (mt#3175)", () => {
     global.fetch = mock(async () => fallback()) as unknown as typeof fetch;
     const { container } = renderAsk(baseAsk());
     expect(container.querySelector('a[href^="/tasks/"]')).toBeNull();
+  });
+});
+
+describe("AskDetail — an answer he typed in a chat", () => {
+  const closed = (response: AskItem["response"]): AskItem =>
+    baseAsk({
+      state: "closed",
+      title: "Which colour for the door",
+      question: "Paint the door red or keep it green?",
+      response,
+    });
+  const inChat = {
+    chat: "0a1b2c3d-chat",
+    at: "2026-01-05T10:10:00.000Z",
+    lineId: "line-10",
+    quote: "red",
+    message: "Make it red, please.",
+    recordedBy: "com.anthropic.claude-code:conv:recorder",
+    title: "Which colour for the door",
+    question: "Paint the door red or keep it green?",
+    option: "red",
+    questionShownBefore: true,
+    saidBefore: "",
+  };
+
+  test("the ask page shows the question as it stood beside his words", () => {
+    renderAsk(closed({ responder: "operator", payload: { option: "red", chosen: "red" }, inChat }));
+    expect(screen.getByTestId("ask-in-chat-question").textContent).toContain(
+      "Paint the door red or keep it green?"
+    );
+    expect(screen.getByTestId("ask-in-chat-words").textContent).toContain("Make it red, please.");
+  });
+
+  test("an answer given another way shows no such panel", () => {
+    renderAsk(closed({ responder: "operator", payload: { option: "red", chosen: "red" } }));
+    expect(screen.queryByTestId("ask-in-chat-answer")).toBeNull();
   });
 });
 

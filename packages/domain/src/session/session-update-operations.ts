@@ -34,6 +34,10 @@ export interface UpdateSessionDependencies {
   getCurrentSession: (repoPath?: string) => Promise<string | undefined>;
   /** Fires when the caller gives up; a running push is then stopped (mt#3881). */
   callSignal?: AbortSignal;
+  /** Replaceable in tests: the directory the orphan self-repair inspects. */
+  getWorkingDirectory?: () => string;
+  /** Replaceable in tests: the dry run's conflict check, which otherwise runs git. */
+  predictConflicts?: typeof ConflictDetectionService.predictConflicts;
 }
 
 /**
@@ -298,7 +302,7 @@ export async function updateSessionImpl(
     // TASK #168 FIX: Self-repair logic for orphaned sessions
     if (!sessionRecord && sessionId) {
       log.debug("Session not found in database, attempting self-repair", { sessionId });
-      const currentDir = process.cwd();
+      const currentDir = (deps.getWorkingDirectory ?? (() => process.cwd()))();
 
       // Check if we're in a session workspace
       if (currentDir.includes("/sessions/") && currentDir.includes(sessionId)) {
@@ -546,7 +550,8 @@ export async function updateSessionImpl(
       if (dryRun) {
         log.cli("🔍 Performing dry run conflict check...");
 
-        const conflictPrediction = await ConflictDetectionService.predictConflicts(
+        const predictConflicts = deps.predictConflicts ?? ConflictDetectionService.predictConflicts;
+        const conflictPrediction = await predictConflicts(
           workdir,
           currentBranch,
           remoteBranchToMerge

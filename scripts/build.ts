@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { buildPage, PAGE_FOLDER } from "./build-cockpit-web";
 import { copyHooks } from "./build-copy-hooks";
+import { copySkills } from "./build-copy-skills";
 import { bunBuildArgs } from "./cli-entry";
 import { createStagingFolder, publishBuild } from "./lib/publish-build";
 import { run } from "./lib/run-build-step";
@@ -40,10 +41,16 @@ export function buildAll(): void {
       join(out, "storage/migrations/pg"),
       { recursive: true }
     );
+    // Postgres' parser, for the migration rule. The bundle cannot find this file by itself.
+    cpSync(
+      join(ROOT, "node_modules/libpg-query/wasm/libpg-query.wasm"),
+      join(out, "storage/libpg-query.wasm")
+    );
     cpSync(join(ROOT, "packages/domain/src/rules/corpus"), join(out, "rules/corpus"), {
       recursive: true,
     });
     copyHooks(ROOT, join(out, "hooks"));
+    copySkills(ROOT, join(out, "skills/corpus"));
     const page = join(out, "cockpit-web");
     buildPage(ROOT, page);
     if (commit) writeFileSync(join(out, ".build-stamp"), commit);

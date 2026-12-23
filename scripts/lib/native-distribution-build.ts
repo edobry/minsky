@@ -13,6 +13,7 @@ import {
   statSync,
 } from "fs";
 import { basename, dirname, join, resolve } from "path";
+import { copySkills } from "../build-copy-skills";
 import { receiptPath, verifiedDigest } from "./native-receipt";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
 
@@ -44,11 +45,17 @@ export function buildNativeAssets(
         (basename(path) === "meta.json" && basename(dirname(path)) === "bootstrap"),
     }
   );
+  // Postgres' parser, for the migration rule (`migration-rule.ts` looks for it here).
+  copyFileSync(
+    join(repoRoot, "node_modules/libpg-query/wasm/libpg-query.wasm"),
+    join(assetRoot, "storage/libpg-query.wasm")
+  );
   mkdirSync(join(assetRoot, "rules"), { recursive: true });
   cpSync(join(repoRoot, "packages/domain/src/rules/corpus"), join(assetRoot, "rules/corpus"), {
     recursive: true,
     filter: (path) => statSync(path).isDirectory() || path.endsWith(".mdc"),
   });
+  copySkills(repoRoot, join(assetRoot, "skills/corpus"));
   const hooks = join(assetRoot, "hooks");
   mkdirSync(hooks, { recursive: true });
   for (const fileName of BASELINE_INSTALL_FILES) {

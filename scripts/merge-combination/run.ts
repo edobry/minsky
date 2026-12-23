@@ -83,18 +83,25 @@ async function checkTree(exec: Exec, root: string, tests: string[], files: strin
 }
 
 /** Runs the test files again, each in a process of its own. */
-async function repeatAlone(exec: Exec, root: string, files: string[]): Promise<Finding[]> {
+export async function repeatAlone(exec: Exec, root: string, files: string[]): Promise<Finding[]> {
   const jobs = files.map((file) => async () => (await runTests(exec, root, [file])).failed);
   return (await runJobs(jobs, MOST_PROCESSES)).flat();
 }
 
-/** The same faults, looked for in the base branch alone. */
-async function lookInBase(
+/**
+ * The same faults, looked for in the base branch alone.
+ *
+ * @param tests Runs the failing test files that the base has too, in `folder`. Another one where
+ *   it matters how they run, such as in which time zone each of them failed.
+ */
+export async function lookInBase(
   exec: Exec,
   root: string,
   folder: string,
   base: string,
-  findings: Finding[]
+  findings: Finding[],
+  tests: (folder: string, files: string[]) => Promise<Finding[]> = (there, files) =>
+    repeatAlone(exec, there, files)
 ): Promise<{ findings: Finding[]; problems: string[] }> {
   await gitLines(exec, root, "worktree", "add", "--quiet", "--detach", folder, base);
   const installed = await installPackages(folder, exec);
@@ -105,7 +112,7 @@ async function lookInBase(
     findings.filter((f) => f.check === check && there.has(f.file)).map((f) => f.file);
   const outcomes = await runJobs<Outcome>(
     [
-      async () => ({ findings: await repeatAlone(exec, folder, filesOf("tests")) }),
+      async () => ({ findings: await tests(folder, filesOf("tests")) }),
       () => lint(exec, folder, filesOf("lint")),
       () => checkFormat(exec, folder, filesOf("format")),
       ...(filesOf("types").length > 0 ? await typeCheckJobs(exec, folder) : []),
