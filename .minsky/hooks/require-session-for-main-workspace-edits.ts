@@ -9,8 +9,8 @@
 // reverted and redone through a session.
 //
 // This hook enforces the rule structurally by denying Edit/Write/NotebookEdit
-// whose `file_path` resolves inside the main workspace and outside any session
-// workspace.
+// whose target (`file_path`, or `notebook_path` for NotebookEdit) resolves inside
+// the main workspace and outside any session workspace.
 //
 // Codex (mt#5425): Codex's `apply_patch` matches an `Edit`/`Write` matcher but
 // reports `tool_name: "apply_patch"` and carries no `file_path`; its targets are
@@ -209,8 +209,9 @@ export function checkFilePathDenial(
 /**
  * Every file a tool call would edit.
  *
- * Claude's edit tools name one `file_path`, returned exactly as given, so their decisions are
- * unchanged: a relative path still reaches `checkFilePathDenial` relative and is allowed there.
+ * Claude's edit tools name one file, returned exactly as given: a relative path reaches
+ * `checkFilePathDenial` relative and is allowed there. `NotebookEdit` names it `notebook_path`,
+ * the others `file_path`.
  * A Codex patch names each file in a header inside `tool_input.command` (Add, Update, Delete,
  * and the `Move to` destination of a rename). Those paths are resolved against the payload
  * `cwd`, which is the directory Codex applies a relative patch path against.
@@ -223,7 +224,7 @@ export function collectEditTargets(
   if (toolName === CODEX_PATCH_TOOL) {
     return extractEditedFilePaths({ tool_input: toolInput, cwd });
   }
-  const filePath = toolInput?.["file_path"];
+  const filePath = toolInput?.[toolName === "NotebookEdit" ? "notebook_path" : "file_path"];
   return typeof filePath === "string" && filePath.length > 0 ? [filePath] : [];
 }
 
