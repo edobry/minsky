@@ -6,6 +6,8 @@
 import { CommandCategory, type CommandDefinition } from "../../command-registry";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import { sessionStartCallerDir } from "./session-start-caller-dir";
+import { peerActivityFor, peerSourcesFrom, type ResolvePeerSources } from "../tasks/peer-activity";
+import type { SessionService } from "@minsky/domain/session/session-service";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import { directionsField } from "../tasks/direction-field";
 import type {
@@ -269,7 +271,14 @@ async function emitSessionStartedEvent(
 export function createSessionStartCommand(
   getDeps: LazySessionDeps,
   getPersistenceProvider?: () => PersistenceProvider | undefined,
-  getTaskGraphService?: () => TaskGraphService
+  getTaskGraphService?: () => TaskGraphService,
+  seams: {
+    peerSources?: ResolvePeerSources;
+    startSession?: (
+      deps: ConstructorParameters<typeof SessionService>[0],
+      args: Parameters<SessionService["start"]>[0]
+    ) => Promise<{ sessionId: string; taskId?: string }>;
+  } = {}
 ): CommandDefinition {
   return {
     id: "session.start",
@@ -285,6 +294,8 @@ export function createSessionStartCommand(
       }
 
       const { SessionService } = await import("@minsky/domain/session/session-service");
+      const startSession: NonNullable<typeof seams.startSession> =
+        seams.startSession ?? ((deps, args) => new SessionService(deps).start(args));
       const baseDeps = await getDeps();
 
       // ADR-021 / mt#2416: resolve the DB so session.start can stamp project_id
@@ -308,9 +319,8 @@ export function createSessionStartCommand(
       }
 
       const deps = resolvedDb ? { ...baseDeps, db: resolvedDb } : baseDeps;
-      const service = new SessionService(deps);
 
-      const session = await service.start({
+      const session = await startSession(deps, {
         sessionId: params.sessionId as string | undefined,
         task: params.task as string | undefined,
         description: params.description as string | undefined,
@@ -355,9 +365,20 @@ export function createSessionStartCommand(
           )
         : undefined;
 
+      // mt#6189: claims and sessions of other actors on the task this session is bound to.
+      const peerActivity = session.taskId
+        ? await peerActivityFor({
+            taskId: session.taskId,
+            callerActorId: resolveCallerActorId(params.callerActorId as string | undefined),
+            resolveSources: seams.peerSources ?? peerSourcesFrom(getPersistenceProvider),
+            ownSessionId: session.sessionId,
+          })
+        : undefined;
+
       return {
         success: true,
         session,
+        ...(peerActivity && { peerActivity }),
         ...(directions && { directions }),
         quiet: params.quiet,
         json: params.json,

@@ -150,3 +150,11 @@ describe("the fields an agent needs for an ask, as the tool list carries them (m
     for (const field of fields) expect(properties?.[field]?.description).toBeTruthy();
   });
 });
+
+describe("tasks.edit, as the tool list carries it (mt#6189)", () => {
+  test("does not offer `spec`, which opens an editor an agent cannot use", () => {
+    const properties = toolOf("tasks.edit")?.inputSchema.properties ?? {};
+    expect(Object.keys(properties)).toContain("specContent");
+    expect(Object.keys(properties)).not.toContain("spec");
+  });
+});

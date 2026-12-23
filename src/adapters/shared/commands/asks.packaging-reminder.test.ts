@@ -27,6 +27,16 @@ describe("asks packaging reminder", () => {
     expect(PACKAGING_REMINDER).toContain("/escalation-packaging");
   });
 
+  test("says when a question is written out in the chat, and when it is repeated", () => {
+    expect(PACKAGING_REMINDER).toContain(
+      "While the principal is replying, also write the whole question in the chat, in four " +
+        "lines: what is wanted, why now, options with a recommendation, what waits on it. " +
+        "A name or link is not enough. Once written out there, it counts as asked: repeat it " +
+        "only when they ask, its facts change, or they return after three or more reports, " +
+        "once each time. After a partial answer, name the rest in one line."
+    );
+  });
+
   test("asks.create and asks.edit return it", async () => {
     const repo = new FakeAskRepository();
     unregisterAsks();

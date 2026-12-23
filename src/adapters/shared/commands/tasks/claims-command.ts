@@ -21,6 +21,20 @@ import { resolveCallerActorId } from "@minsky/domain/agent-identity/index";
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
+/**
+ * Stands on every answer of the list (mt#6189). It says what `user-preferences.mdc`, "Probe
+ * before claiming a shared resource", says about a claim. Change it there first.
+ */
+export const CLAIMS_NOTE =
+  "A claim is a signal, not proof: it says when to look closer, never who holds the task. " +
+  'An unfamiliar actorId may be your own, and an empty result is not "nobody": only a write ' +
+  "claims. A fresh claim outranks a stale transcript: the claim shows a running process, while " +
+  "its id only names a conversation and can go stale. An id you cannot confirm means " +
+  '"unknown actor", never "no actor": do not dispatch the work again on it. A worker you ' +
+  "dispatched writes to <session-dir>/subagents/agent-<id>.jsonl, not to the parent's " +
+  "transcript: look there, or message it. Confirm any hit with events_list (relatedTaskId), " +
+  "session_list, the open pull requests and the recent commits.";
+
 // ---------------------------------------------------------------------------
 // Parameter map
 // ---------------------------------------------------------------------------
@@ -76,21 +90,21 @@ export function createTasksClaimsListCommand(getPersistenceProvider: () => unkno
       // `mt#2562`, `2562`, and `MT-2562` all resolve the same claim set.
       const subjectId = normalizeTaskSubjectId(taskId);
       if (!subjectId) {
-        return { claims: [], taskId: subjectId };
+        return { note: CLAIMS_NOTE, claims: [], taskId: subjectId };
       }
 
       try {
         const provider = getPersistenceProvider() as SqlCapablePersistenceProvider | undefined;
         if (!provider?.getDatabaseConnection) {
           log.debug("[tasks.claims.list] No SQL persistence provider available");
-          return { claims: [], taskId: subjectId };
+          return { note: CLAIMS_NOTE, claims: [], taskId: subjectId };
         }
 
         const db = await provider.getDatabaseConnection();
         const repo = buildPresenceClaimRepository(db);
         if (!repo) {
           log.debug("[tasks.claims.list] Could not build PresenceClaimRepository");
-          return { claims: [], taskId: subjectId };
+          return { note: CLAIMS_NOTE, claims: [], taskId: subjectId };
         }
 
         const threshold = staleThresholdMs ?? PRESENCE_CLAIM_TTL_MS;
@@ -98,6 +112,7 @@ export function createTasksClaimsListCommand(getPersistenceProvider: () => unkno
         const claims = includeStale ? annotated : annotated.filter((c) => !c.stale);
 
         return {
+          note: CLAIMS_NOTE,
           claims,
           taskId: subjectId,
           total: annotated.length,
@@ -109,7 +124,7 @@ export function createTasksClaimsListCommand(getPersistenceProvider: () => unkno
           taskId: subjectId,
           error: getLoggableErrorSummary(err),
         });
-        return { claims: [], taskId: subjectId, error: String(err) };
+        return { note: CLAIMS_NOTE, claims: [], taskId: subjectId, error: String(err) };
       }
     },
   });
