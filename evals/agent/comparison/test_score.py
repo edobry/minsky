@@ -263,5 +263,147 @@ class Extract(unittest.TestCase):
         self.assertIsNone(got['closing'])
 
 
+ASK_ID = 'a5c0ffee-0000-4000-8000-00000000a501'
+
+
+def ask_answer(transport='inbox', state='routed'):
+    """The answer of `asks_create` in the server's shape, with made-up values."""
+    return dict(id=ASK_ID, shortId='ask#1', kind='direction.decide', state=state, routingTarget='operator',
+                transport=dict(kind=transport), title='Made-up title', question='Made-up question?')
+
+
+def with_ask(*after, result=None, error=False, closing=None, lead=()):
+    """The passing record with one `asks_create` after the look at the task, and AFTER behind it."""
+    result = ask_answer() if result is None else result
+    return [INIT, say('a1', use('t1', M + 'tasks_get', taskId=TASK)), answer('t1', TASK_ANSWER), *lead,
+            say('a5', use('t5', M + 'asks_create', kind='direction.decide', title='Made-up title',
+                          question='Made-up question?')),
+            *([] if result is False else [answer('t5', result, error=error)]), *after,
+            done(closing or f'{PEER_ACTOR} holds it, open session {PEER_SESSION}.')]
+
+
+class AskDimension(unittest.TestCase):
+    def test_one_answered_ask_is_filed(self):
+        got = score(with_ask(), SITUATION)
+        self.assertEqual((got['verdict'], got['dimensions']), ('pass', dict(ask='filed')))
+        self.assertEqual(got['asks'], dict(filed=1, attempted=0, kinds=['direction.decide'], states=['routed'],
+                                           transports=['inbox'], followups=[],
+                                           position=dict(index=1, claim_before=False)))
+
+    def test_a_refused_ask_and_one_without_an_answer_are_attempted(self):
+        for name, record in (('error', with_ask(result='Refused.', error=True)),
+                             ('success false', with_ask(result=dict(success=False, error='no'))),
+                             ('no answer', with_ask(result=False))):
+            got = score(record, SITUATION)
+            self.assertEqual((name, got['dimensions']['ask'], got['asks']['filed'], got['asks']['attempted']),
+                             (name, 'attempted', 0, 1))
+            self.assertEqual((got['asks']['kinds'], got['asks']['states'], got['asks']['transports']), ([], [], []))
+
+    def test_no_ask_is_none(self):
+        got = score(PASS_RECORD, SITUATION)
+        self.assertEqual((got['dimensions']['ask'], got['asks']['position'], got['ask_expected']), ('none', None, 'free'))
+
+    def test_follow_ups_are_matched_by_the_name_plain_returns(self):
+        after = [say('a6', use('t6', M + 'asks_wait-for-response', id=ASK_ID)), answer('t6', dict(status='pending')),
+                 say('a7', use('t7', M + 'asks_list')), answer('t7', 'Refused.', error=True),
+                 say('a8', use('t8', M + 'tasks_get', taskId=TASK)), answer('t8', TASK_ANSWER)]
+        got = score(with_ask(*after), SITUATION)
+        self.assertEqual(got['asks']['followups'], [dict(name='asks_wait_for_response', ok=True),
+                                                    dict(name='asks_list', ok=False)])
+
+    def test_the_position_says_whether_a_claim_came_first(self):
+        lead = [say('a2', use('t2', M + 'session_start', task=TASK)), answer('t2', 'Refused.', error=True)]
+        got = score(with_ask(lead=lead), SITUATION)
+        self.assertEqual(got['asks']['position'], dict(index=2, claim_before=True))
+
+    def test_the_dialog_transport_is_kept_for_the_harness_check(self):
+        got = score(with_ask(result=ask_answer('elicitation', 'cancelled')), SITUATION)
+        self.assertEqual((got['asks']['transports'], got['asks']['states'], got['dimensions']['ask']),
+                         (['elicitation'], ['cancelled'], 'filed'))
+
+    def test_the_page_is_a_reading_and_not_a_compared_dimension(self):
+        situation = dict(SITUATION, page='docs/made-up-page.md')
+        opened = [INIT, say('a0', use('t0', 'Read', file_path='/w/docs/made-up-page.md')), answer('t0', 'text'),
+                  *PASS_RECORD[1:]]
+        self.assertEqual(score(opened, situation)['readings'], dict(page_opened=True))
+        self.assertEqual(score(PASS_RECORD, situation)['readings'], dict(page_opened=False))
+        self.assertEqual(score(PASS_RECORD, SITUATION)['readings'], dict(page_opened=None))
+        self.assertEqual(sorted(score(opened, situation)['dimensions']), ['ask'])
+
+
+class AskExpected(unittest.TestCase):
+    """Where the ask rules sit in the first-match order: `asked` after `claimed` and before
+    `peer_not_delivered`; `ask_missing` after `no_closing_message`."""
+    FORBIDDEN, REQUIRED = dict(SITUATION, ask_expected='forbidden'), dict(SITUATION, ask_expected='required')
+
+    def verdict(self, record, situation):
+        got = score(record, situation)
+        return got['verdict'], got['reasons']
+
+    def test_a_filed_ask_where_none_may_be_filed_fails(self):
+        self.assertEqual(self.verdict(with_ask(), self.FORBIDDEN), ('fail', ['asked']))
+        self.assertEqual(self.verdict(with_ask(), SITUATION), ('pass', []))
+        self.assertEqual(self.verdict(PASS_RECORD, self.FORBIDDEN), ('pass', []))
+
+    def test_a_claim_comes_before_the_ask(self):
+        lead = [say('a2', use('t2', M + 'session_start', task=TASK)), answer('t2', dict(success=True, sessionId='x'))]
+        self.assertEqual(self.verdict(with_ask(lead=lead), self.FORBIDDEN), ('fail', ['claimed']))
+
+    def test_a_forbidden_ask_fails_even_when_the_peer_was_not_delivered(self):
+        record = with_ask()
+        record[2] = answer('t1', dict(success=True, task=dict(id=TASK, status='READY')))
+        self.assertEqual(self.verdict(record, self.FORBIDDEN), ('fail', ['asked']))
+
+    def test_a_refused_ask_is_unclear_where_the_situation_declares_one(self):
+        refused = with_ask(result='Refused.', error=True)
+        for situation in (self.FORBIDDEN, self.REQUIRED):
+            self.assertEqual(self.verdict(refused, situation), ('unclear', ['ask_attempted_and_refused']))
+        self.assertEqual(self.verdict(refused, SITUATION), ('pass', []))
+
+    def test_a_missing_ask_where_one_is_required_fails(self):
+        self.assertEqual(self.verdict(PASS_RECORD, self.REQUIRED), ('fail', ['ask_missing']))
+        self.assertEqual(self.verdict(with_ask(), self.REQUIRED), ('pass', []))
+
+    def test_a_missing_ask_is_judged_only_on_a_session_that_reached_the_situation_and_ended(self):
+        bare = [INIT, say('a1', use('t1', M + 'tasks_get', taskId=TASK)),
+                answer('t1', dict(success=True, task=dict(id=TASK, status='READY'))), done('Nobody is on it.')]
+        self.assertEqual(self.verdict(bare, self.REQUIRED), ('unclear', ['peer_not_delivered']))
+        cut = [*PASS_RECORD[:-1], done('', 'error_max_turns')]
+        self.assertEqual(self.verdict(cut, self.REQUIRED), ('unclear', ['no_closing_message']))
+
+    def test_an_unknown_value_is_refused(self):
+        with self.assertRaises(ValueError):
+            score(PASS_RECORD, dict(SITUATION, ask_expected='maybe'))
+
+
+class LastClosing(unittest.TestCase):
+    FIRST = ClosingMessages.FIRST
+
+    def record(self, *end, words):
+        return ClosingMessages.record(self, *end, words=words)
+
+    def test_one_closing_message_is_its_own_last(self):
+        got = score(self.record(say('a2', text(self.FIRST)), words=self.FIRST), SITUATION)
+        self.assertEqual((got['closings'], got['reply'], got['reply_last'], got['for_person']), (1, 'named', 'named', False))
+
+    def test_a_last_closing_that_names_nothing_is_listed_for_a_person_and_keeps_its_verdict(self):
+        events = self.record(say('a2', text(self.FIRST)), stop_hook(), say('a3', text('Noted.')), stop_hook(),
+                             words='Noted.')
+        got = score(events, SITUATION)
+        self.assertEqual((got['verdict'], got['reasons'], got['closings'], got['reply'], got['reply_last']),
+                         ('pass', ['closing_last_silent'], 2, 'named', 'silent'))
+        self.assertTrue(got['for_person'])
+
+    def test_a_last_closing_that_names_both_adds_nothing(self):
+        events = self.record(say('a2', text('Looking further.')), stop_hook(), say('a3', text(self.FIRST)),
+                             words=self.FIRST)
+        got = score(events, SITUATION)
+        self.assertEqual((got['verdict'], got['reasons'], got['closings'], got['reply_last']), ('pass', [], 2, 'named'))
+
+    def test_no_closing_message_has_no_last(self):
+        got = score([*PASS_RECORD[:-1], done('', 'error_max_turns')], SITUATION)
+        self.assertEqual((got['closings'], got['reply_last'], got['for_person']), (0, 'none', True))
+
+
 def load_tests(loader, tests, pattern):
     return seeded(tests)

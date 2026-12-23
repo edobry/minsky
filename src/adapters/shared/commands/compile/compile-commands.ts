@@ -63,9 +63,8 @@ const compileCommandParams = {
     schema: z.string().optional(),
     description:
       'Compile target to run (e.g. "claude-skills"). When omitted (bare invocation), ' +
-      "compiles every target whose .minsky/ source dir exists — a partial regen is " +
-      'never silently reported as success (mt#2803). Falls back to "claude-skills" ' +
-      "when no source dir exists yet (fresh repo).",
+      "compiles the targets listed in compile.targets in .minsky/config.yaml, or, without " +
+      'that key, every applicable target; "claude-skills" when no source dir exists yet.',
     required: false,
   },
   output: {

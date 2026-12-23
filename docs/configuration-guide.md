@@ -106,6 +106,46 @@ minsky init --backend minsky --disable json-parsing,git-safety
 
 Optional rules stay installed until you remove them, so a project nobody reviews keeps the full set.
 
+## Compile Targets (`compile.targets`)
+
+Without this key, a bare `minsky compile` picks its targets partly by what is already on disk:
+`CLAUDE.md` is written only when a generated one is there, and the Codex outputs only when
+`.codex/` is there. A checkout without the outputs therefore gets fewer of them. Declare the list to
+get the same files in every checkout:
+
+```yaml
+compile:
+  targets:
+    - claude.md
+    - claude-rules
+```
+
+- The list is read from the committed `.minsky/config.yaml` only. In any other configuration source
+  (`.minsky/config.local.yaml`, the user configuration file, an environment variable, or another
+  file name for the project configuration) the key is accepted and has no effect.
+- A `.minsky/config.yaml` that cannot be read or parsed stops the compile.
+- A list with `claude-rules` and without `claude.md` puts the always-apply rules in
+  `.claude/rules/`. It is refused while a `CLAUDE.md` that Minsky generated is still there, because
+  nothing would keep that file up to date.
+- It replaces the checks for existing outputs and for the recorded harness. A `CLAUDE.md` or
+  `AGENTS.md` that Minsky did not generate is still left alone.
+- The targets run in a fixed order, whatever order the list has.
+- A name that is not a compile target, or a target with no source folder under `.minsky/`, stops the
+  compile with a message naming it.
+- `minsky compile --check`, the commit check and `config doctor` use the same list.
+
+In a checkout of the Minsky repository itself, the compile also runs without being asked, at four
+moments: after `bun install` (the `prepare` script), after a pull or merge (`.husky/post-merge`),
+after a branch checkout (`.husky/post-checkout`), and after a rebase or an amended commit
+(`.husky/post-rewrite`). The three git hooks compile only when the old and the new commit differ in
+a file the compile reads (the sources under `.minsky/`, the outputs, the compiler's code, the
+package files), or when that difference cannot be read. After a merge the compile runs before the
+dependency install, and once more after it if the first attempt failed or the install ran; the
+install that this hook starts does not compile a third time. A compile that fails is
+reported with the command to run by hand, `bun run src/cli.ts compile`: in CI (`CI` set) it fails the
+step, elsewhere the install or the git operation still finishes. Git operations run with `HUSKY=0`
+skip these hooks. The code is `src/hooks/compile-after-move.ts`.
+
 ## Task Backend Configuration
 
 ### `tasks.githubBackend.enabled` (default: `false`)

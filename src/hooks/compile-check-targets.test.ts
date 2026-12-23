@@ -595,6 +595,30 @@ describe("mt#573 SC8 — the pre-commit mapping matches the domain mapping exact
 
   const HARNESS_VALUES = [undefined, "claude-code", "cursor"] as const;
 
+  test("a declared list gives both the same targets, over what presence would pick", async () => {
+    const { minskyCompileTargetsWithGateReport } = await import(
+      "../../packages/domain/src/compile/compile"
+    );
+    const present = {
+      skills: true,
+      rules: true,
+      agents: true,
+      hooks: true,
+      harness: "claude-code",
+      codex: false,
+      ownership: { claudeMd: "absent", agentsMd: "foreign" },
+      declared: ["codex-hooks", "claude-rules", "claude.md", "agents.md"],
+    } as const;
+
+    const hook = compileCheckTargetsWithGateReport(present);
+    const domain = minskyCompileTargetsWithGateReport(present);
+
+    expect(hook.targets).toEqual(["claude.md", "claude-rules", "codex-hooks"]);
+    expect(domain.targets).toEqual(hook.targets);
+    expect(hook.gatedOut).toEqual(["agents.md"]);
+    expect(domain.gatedOut.map((g) => g.target)).toEqual(hook.gatedOut);
+  });
+
   test("every combination of inputs produces the same targets and the same gated-out set", async () => {
     // A deep relative path, matching how `pre-commit.ts` itself reaches the
     // domain package (`monolithicOwnershipForCheck` imports

@@ -10,6 +10,19 @@ repository:
     owner: "edobry"
     repo: "minsky"
 
+# What a bare `minsky compile` writes, whether or not the outputs are there yet.
+compile:
+  targets:
+    - claude-skills
+    - cursor-rules-ts
+    - claude.md
+    - agents.md
+    - claude-rules
+    - claude-agents
+    - claude-hooks
+    - codex-hooks
+    - codex-agents
+
 # Checked right before each merge: the pull request together with the newest base branch.
 # docs/merge-check.md says what a refusal means and how a person switches this off.
 merge:
