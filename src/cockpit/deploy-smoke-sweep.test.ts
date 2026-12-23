@@ -264,6 +264,21 @@ describe("deploy.smoke and the job's workflow run (mt#5852)", () => {
     }
   );
 
+  test("a run that failed on a sibling job is a failure although the smoke job passed", async () => {
+    const sibling = { name: "cold-start-migrate", status: "completed", conclusion: "failure" };
+    const jobs = [smoke("success"), sibling];
+    expect(await statusFor({ jobs, runs: [run("completed", "failure")] })).toBe("failure");
+  });
+
+  test("an unreadable check list is a tick that did not do its work", async () => {
+    const octokit = fakeChecksOctokit({ jobs: [], checksError: new Error("Bad Gateway") });
+    const outcome = await triggerDeploySmokeSweep(undefined, {
+      getCommitSha: () => "def456",
+      fetchChecksForSha: (sha) => fetchSmokeChecks(REPO, sha, octokit),
+    });
+    expect(outcome).toBe(false);
+  });
+
   test("another workflow that waits or failed does not change the answer", async () => {
     const runs = [run("completed", "success"), { ...run("waiting", null), name: "CI" }];
     expect(await statusFor({ jobs: [smoke("success")], runs })).toBe("success");

@@ -42,6 +42,14 @@ export interface PendingWorkflowRun {
   url: string;
 }
 
+/** A workflow run that completed without passing (mt#5852). */
+export interface FailedWorkflowRun {
+  id: number;
+  name: string;
+  conclusion: string;
+  url: string;
+}
+
 export interface ChecksResult {
   /** True when every check has passed (or been skipped/neutralised). */
   allPassed: boolean;
@@ -76,6 +84,12 @@ export interface ChecksResult {
    */
   pendingWorkflowRuns?: PendingWorkflowRun[];
   /**
+   * Workflow runs that completed without passing (mt#5852), including one whose
+   * failure a listed job already shows and so has no entry of its own in
+   * `checks`. A consumer that cares about one job reads its run's verdict here.
+   */
+  failedWorkflowRuns?: FailedWorkflowRun[];
+  /**
    * Set when the commit's workflow runs could not be read, so whether one is
    * still waiting is unknown. `allPassed` is false whenever this is present.
    */
@@ -91,6 +105,7 @@ export interface ChecksResult {
 // ── Internal GitHub API shapes ───────────────────────────────────────────
 
 interface RawCheckRun {
+  id?: number;
   name: string;
   status: string;
   conclusion: string | null;
@@ -151,9 +166,15 @@ async function listAllCheckRuns(
     }
   }
 
-  return runs.length < total
-    ? { runs, incomplete: `Only ${runs.length} of ${total} check runs could be read${failure}` }
-    : { runs };
+  // A list that gained a row between two page reads repeats one and drops
+  // another, so only distinct rows count towards the total.
+  const distinct = [...new Map(runs.map((run, i) => [run.id ?? `row ${i}`, run])).values()];
+  return distinct.length < total
+    ? {
+        runs: distinct,
+        incomplete: `Only ${distinct.length} of ${total} check runs could be read${failure}`,
+      }
+    : { runs: distinct };
 }
 
 /** Conclusions that are considered a non-blocking pass. */
@@ -195,9 +216,14 @@ function reconcileWorkflowRuns(
   runs: CommitWorkflowRun[],
   jobsBySuite: Map<number, RawCheckRun[]>,
   jobListIsComplete: boolean
-): { extraChecks: CheckRunResult[]; pendingRuns: PendingWorkflowRun[] } {
+): {
+  extraChecks: CheckRunResult[];
+  pendingRuns: PendingWorkflowRun[];
+  failedRuns: FailedWorkflowRun[];
+} {
   const extraChecks: CheckRunResult[] = [];
   const pendingRuns: PendingWorkflowRun[] = [];
+  const failedRuns: FailedWorkflowRun[] = [];
 
   for (const run of newestRunPerWorkflow(runs)) {
     const name = run.name || `workflow ${run.workflowId}`;
@@ -212,6 +238,8 @@ function reconcileWorkflowRuns(
         extraChecks.push({ ...entry, status, conclusion: null });
       }
     } else if (!PASSING_CONCLUSIONS.has(run.conclusion ?? "")) {
+      const conclusion = run.conclusion ?? "failure";
+      failedRuns.push({ id: run.id, name, conclusion, url: run.html_url });
       // The listed jobs need not show why the run failed: it may have failed to start, or the
       // job is on a page that was not read, or its rerun has already passed. A job that did not
       // pass, or is being rerun, already keeps the result from being all passed.
@@ -219,7 +247,7 @@ function reconcileWorkflowRuns(
         extraChecks.push({
           ...entry,
           status: "completed",
-          conclusion: run.conclusion ?? "failure",
+          conclusion,
         });
       }
     } else if (run.conclusion === "success" && jobListIsComplete && !jobs) {
@@ -227,7 +255,7 @@ function reconcileWorkflowRuns(
     }
   }
 
-  return { extraChecks, pendingRuns };
+  return { extraChecks, pendingRuns, failedRuns };
 }
 
 // ── Public API ───────────────────────────────────────────────────────────
@@ -333,7 +361,7 @@ export async function getCheckRunsForRef(
   }
 
   // --- Workflow runs that the check runs do not show (mt#5791) ---
-  const { extraChecks, pendingRuns } = reconcileWorkflowRuns(
+  const { extraChecks, pendingRuns, failedRuns } = reconcileWorkflowRuns(
     workflowRuns,
     jobsBySuite,
     jobListIsComplete
@@ -369,6 +397,7 @@ export async function getCheckRunsForRef(
     summary: { total: allChecks.length, passed, failed, pending },
     checks: allChecks,
     ...(pendingRuns.length > 0 ? { pendingWorkflowRuns: pendingRuns } : {}),
+    ...(failedRuns.length > 0 ? { failedWorkflowRuns: failedRuns } : {}),
     ...(workflowRunsUnreadable ? { workflowRunsUnreadable } : {}),
     ...(checkRunsIncomplete ? { checkRunsIncomplete } : {}),
   };

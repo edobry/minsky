@@ -87,11 +87,13 @@ export interface SmokeChecks {
   checks: CheckRunLike[];
   /** Workflow runs still unfinished. */
   pendingWorkflowRuns?: { name: string }[];
+  /** Workflow runs that completed without passing. */
+  failedWorkflowRuns?: { name: string }[];
   /** Set when the workflow runs could not be read. */
   workflowRunsUnreadable?: string;
+  /** Set when not every check run could be read, so the job may be unread. */
+  checkRunsIncomplete?: string;
 }
-
-const PASSING_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
 
 /**
  * Pure: derive the `deploy.smoke` status from a list of check-runs for a
@@ -113,18 +115,14 @@ const PASSING_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
 export function deriveSmokeStatus({
   checks,
   pendingWorkflowRuns,
+  failedWorkflowRuns,
   workflowRunsUnreadable,
 }: SmokeChecks): "success" | "failure" | null {
   const job = checks.find((c) => c.name === BUNDLE_BOOT_SMOKE_CHECK_NAME);
   if (!job || job.status !== "completed") return null;
-  if (pendingWorkflowRuns?.some((run) => run.name === BUNDLE_BOOT_SMOKE_WORKFLOW_NAME)) {
-    return null;
-  }
-  const runFailed = checks.some(
-    (c) =>
-      c.name === `${BUNDLE_BOOT_SMOKE_WORKFLOW_NAME} (workflow run)` &&
-      !PASSING_CONCLUSIONS.has(c.conclusion ?? "")
-  );
+  const isSmokeRun = (run: { name: string }) => run.name === BUNDLE_BOOT_SMOKE_WORKFLOW_NAME;
+  if (pendingWorkflowRuns?.some(isSmokeRun)) return null;
+  const runFailed = failedWorkflowRuns?.some(isSmokeRun);
   if (job.conclusion !== "success" || runFailed) return "failure";
   return workflowRunsUnreadable ? null : "success";
 }
@@ -275,12 +273,10 @@ export async function triggerDeploySmokeSweep(
 
     const checks = await resolvedDeps.fetchChecksForSha(sha);
     const status = deriveSmokeStatus(checks);
-    if (status === null && checks.workflowRunsUnreadable) {
-      // Work attempted and not done: without the runs, success cannot be told.
-      log.warn("deploy-smoke-sweep: workflow runs unreadable, will retry", {
-        sha,
-        reason: checks.workflowRunsUnreadable,
-      });
+    const unread = checks.workflowRunsUnreadable ?? checks.checkRunsIncomplete;
+    if (status === null && unread) {
+      // Work attempted and not done: what was not read may hold the answer.
+      log.warn("deploy-smoke-sweep: checks not all readable, will retry", { sha, reason: unread });
       return false;
     }
     if (status === null) {

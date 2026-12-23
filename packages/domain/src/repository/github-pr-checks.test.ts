@@ -500,6 +500,18 @@ describe("getCheckRunsForRef — more than one page of check runs (mt#5852)", ()
     expect(result.checkRunsIncomplete).toBe("Only 1000 of 1100 check runs could be read");
   });
 
+  test("a row repeated by a shifting list does not count twice towards the total", async () => {
+    const rows = fakeChecks(130).map((job, i) => ({ ...job, id: i }));
+    // A row added between the two reads pushes row 99 onto page two again, and row 129 off it.
+    const shifted = [...rows.slice(0, 100), ...rows.slice(99, 129)];
+    const { octokit } = makeRunsOctokit({ checkRuns: shifted });
+
+    const result = await getCheckRunsForRef(GH, HEAD_SHA, octokit);
+
+    expect(result.allPassed).toBe(false);
+    expect(result.checkRunsIncomplete).toBe("Only 129 of 130 check runs could be read");
+  });
+
   test("commit statuses that are cut off are not all passed", async () => {
     const { octokit } = makeRunsOctokit({ checkRuns: fakeChecks(1), statusesTotal: 101 });
 

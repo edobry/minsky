@@ -20,6 +20,7 @@ export function fakeChecksOctokit(opts: {
   jobs: FakeJob[];
   runs?: FakeWorkflowRun[];
   runsError?: Error;
+  checksError?: Error;
 }): Octokit {
   const runs = (opts.runs ?? []).map((run, i) => ({
     ...run,
@@ -34,16 +35,11 @@ export function fakeChecksOctokit(opts: {
   return {
     rest: {
       checks: {
-        listForRef: async () => ({
-          data: {
-            check_runs: opts.jobs.map((job) => ({
-              ...job,
-              html_url: null,
-              check_suite: { id: 1 },
-            })),
-            total_count: opts.jobs.length,
-          },
-        }),
+        listForRef: async () => {
+          if (opts.checksError) throw opts.checksError;
+          const rows = opts.jobs.map((job) => ({ ...job, html_url: null, check_suite: { id: 1 } }));
+          return { data: { check_runs: rows, total_count: rows.length } };
+        },
       },
       repos: {
         getCombinedStatusForRef: async () => ({ data: { statuses: [], total_count: 0 } }),
