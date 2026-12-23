@@ -123,6 +123,7 @@ try {
     "dist/mcp-shim.js",
     "dist/storage/migrations/pg/meta/_journal.json",
     "dist/rules/corpus/base.mdc",
+    "dist/skills/corpus/plan-task/SKILL.md",
     "dist/hooks/types.ts",
     "dist/cockpit-web/index.html",
     "scripts/cli-entry.ts",

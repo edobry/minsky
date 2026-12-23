@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { buildPage, PAGE_FOLDER } from "./build-cockpit-web";
 import { copyHooks } from "./build-copy-hooks";
+import { copySkills } from "./build-copy-skills";
 import { bunBuildArgs } from "./cli-entry";
 import { createStagingFolder, publishBuild } from "./lib/publish-build";
 import { run } from "./lib/run-build-step";
@@ -44,6 +45,7 @@ export function buildAll(): void {
       recursive: true,
     });
     copyHooks(ROOT, join(out, "hooks"));
+    copySkills(ROOT, join(out, "skills/corpus"));
     const page = join(out, "cockpit-web");
     buildPage(ROOT, page);
     if (commit) writeFileSync(join(out, ".build-stamp"), commit);
