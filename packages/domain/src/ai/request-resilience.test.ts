@@ -66,4 +66,14 @@ describe("isProviderHealthSignal on a transformed completion error (mt#6146)", (
     expect(transformed.message).not.toContain("maximum input length");
     expect(isProviderHealthSignal(transformed)).toBe(false);
   });
+
+  // OpenAI types a rejected key `invalid_request_error` too. That one is about the account.
+  test("still counts a rejected key against the provider", () => {
+    const rejected = Object.assign(new Error("Incorrect API key provided"), {
+      statusCode: 401,
+      data: { error: { type: "invalid_request_error", code: "invalid_api_key" } },
+    });
+
+    expect(isProviderHealthSignal(transformError(rejected, "openai", "m"))).toBe(true);
+  });
 });
