@@ -114,6 +114,72 @@ describe("boot recovery of a request whose pull request was never read", () => {
   });
 });
 
+describe("boot recovery and a 404 (mt#6144)", () => {
+  const failure = (status: number) =>
+    Object.assign(new Error(`HTTP ${status} (injected)`), { status });
+
+  /** The real lookup, over a client whose setup and pull request reads fail as told. */
+  function github(options: { setup?: number[]; get?: number[] }) {
+    const calls = { setups: 0, gets: 0 };
+    const octokit = {
+      rest: {
+        pulls: {
+          get: async () => {
+            const status = options.get?.[calls.gets++];
+            if (status !== undefined) throw failure(status);
+            return { data: { state: "open", draft: false, head: { sha: HEAD } } };
+          },
+          listReviews: async () => ({ data: [] }),
+        },
+      },
+      paginate: async () => [],
+    };
+    const lookup = createGithubPullRequestLookup({} as ReviewerConfig, {
+      createOctokit: async () => octokit as never,
+      getAppIdentity: async () => {
+        const status = options.setup?.[calls.setups++];
+        if (status !== undefined) throw failure(status);
+        return { login: "minsky-reviewer[bot]" } as never;
+      },
+    });
+    return { lookup, calls };
+  }
+
+  test("reads a missing pull request once and settles the request without a head", async () => {
+    const { lookup, calls } = github({ get: [404, 404] });
+    const result = await recover(lookup);
+    expect({ gets: calls.gets, ...result }).toEqual({
+      gets: 1,
+      reviewed: [],
+      outcomes: ["skipped"],
+    });
+  });
+
+  test("settles it when only a further try gets the answer", async () => {
+    const { lookup, calls } = github({ get: [502, 404] });
+    const result = await recover(lookup);
+    expect({ gets: calls.gets, ...result }).toEqual({
+      gets: 2,
+      reviewed: [],
+      outcomes: ["skipped"],
+    });
+  });
+
+  test("still reviews a push whose head is known", async () => {
+    const { lookup } = github({ get: [404] });
+    const result = await recover(lookup, [PUSH]);
+    expect(result.reviewed).toEqual([`recovered-push-1 ${HEAD}`]);
+    // The request without a head, then the review of the push.
+    expect(result.outcomes).toEqual(["skipped", "review_submitted"]);
+  });
+
+  test("keeps the request when the client setup answers 404", async () => {
+    const { lookup } = github({ setup: [404, 404, 404] });
+    const result = await recover(lookup);
+    expect(result).toEqual({ reviewed: [], outcomes: [] });
+  });
+});
+
 describe("boot recovery while GitHub does not answer", () => {
   test("starts a review whose head is known without waiting for the retries", async () => {
     const answer = Promise.withResolvers<void>();

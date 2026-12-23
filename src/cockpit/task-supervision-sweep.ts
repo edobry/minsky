@@ -15,7 +15,8 @@
  * sweeper has no harness, so calling it and assuming an agent appears is exactly
  * the premise mt#4571's planning pass falsified. What this module reuses from
  * that path is the PROMPT (`generateSubagentPrompt`), which is the part that
- * carries the operating envelope, the skills and the scope bounds.
+ * carries the operating envelope and the scope bounds. No skills are preloaded
+ * for the child; its instructions name the ones to load.
  *
  * Kept out of `sweepers.ts` (which is already 2,800+ lines) in the same split
  * every recent sweep uses — `dispatch-watchdog.ts`, `deploy-smoke-sweep.ts`,
