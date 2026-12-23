@@ -6,7 +6,11 @@ const sources = pilotSources();
 // Disposable effective settings, separate from the source and from the execution receipt.
 const lintConfig = "effective:eslint";
 const hookConfig = "effective:pre-tool-use";
-sources.set(lintConfig, "sample.test.ts custom/no-skipped-tests=error");
+sources.set(
+  lintConfig,
+  "sample.test.ts custom/no-skipped-tests=error\n" +
+    "service.ts custom/no-db-call-in-loop=error custom/no-unguarded-bulk-upsert=error"
+);
 sources.set(hookConfig, "Edit check-generated-file-edit");
 const CODEX: PilotTarget = "codex";
 const CLAUDE: PilotTarget = "claude";
@@ -111,6 +115,8 @@ describe("behavior pilot resolution", () => {
       [0, lintConfig],
       [1, hookConfig],
       [1, ".claude/settings.json"],
+      [2, lintConfig],
+      [2, "eslint-rules/db-call-detection.js"],
     ] as const) {
       const control = resolvePilot(CLAUDE, sources, {}).controls[index];
       if (!control) throw new Error("Missing control");

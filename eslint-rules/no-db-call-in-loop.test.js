@@ -37,6 +37,7 @@ tester.run("no-db-call-in-loop", rule, {
     },
     { code: inFunction("for (const rows of chunk(items, 500)) await db.insert(t).values(rows);") },
     { code: inFunction("for (const rows of idChunks) await db.insert(t).values(rows);") },
+    { code: inFunction("for (const rows of Array.from(chunks)) await db.insert(t).values(rows);") },
     {
       code: inFunction(
         "for (const [i, rows] of chunks.entries()) await db.insert(t).values(rows);"

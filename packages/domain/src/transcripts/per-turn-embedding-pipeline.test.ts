@@ -23,6 +23,7 @@ import {
 import type { EmbeddingService } from "../ai/embeddings/types";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { SQL } from "drizzle-orm";
+import { DrizzleQueryError } from "drizzle-orm/errors";
 import { PgDialect } from "drizzle-orm/pg-core";
 
 const SESSION_A = "aaaaaaaa-0000-0000-0000-000000000001";
@@ -88,7 +89,7 @@ function key(sid: string, idx: number): string {
  * The select returns rows with `embedding === null` and at least one non-null
  * text column (mirroring the SQL WHERE). The update is applied by the keys it carries.
  */
-function makeDb(seed: SeedTurn[], opts: { badTurns?: number[] } = {}) {
+function makeDb(seed: SeedTurn[], opts: { badTurns?: number[]; lost?: number } = {}) {
   const store = new Map<string, SeedTurn>();
   for (const s of seed) store.set(key(s.agentSessionId, s.turnIndex), { ...s });
   let selectOrder: string[] = [];
@@ -119,6 +120,16 @@ function makeDb(seed: SeedTurn[], opts: { badTurns?: number[] } = {}) {
         rows.push(params.slice(i, i + 3) as [string, number, string]);
       }
       writes.push(rows.length);
+      // The first `lost` statements meet a closed connection, as Drizzle and postgres.js
+      // report it: wrapped, and with `query` set on the driver's error.
+      if (writes.length <= (opts.lost ?? 0)) {
+        const driver = Object.defineProperty(
+          Object.assign(new Error("write CONNECTION_CLOSED"), { code: "CONNECTION_CLOSED" }),
+          "query",
+          { value: "update ..." }
+        );
+        return Promise.reject(new DrizzleQueryError("update ...", [], driver));
+      }
       if (rows.some(([, turn]) => opts.badTurns?.includes(turn))) {
         return Promise.reject(new Error("Simulated write failure"));
       }
@@ -470,6 +481,26 @@ describe("writing the embeddings (mt#6068)", () => {
     expect(writes).toEqual([10, 10, 5]);
     expect(result.turnsEmbedded).toBe(25);
     expect(store.get(key(SESSION_A, 24))?.embedding).toEqual(fakeEmbedding(25));
+  });
+
+  test("a lost connection is tried again, and nothing is lost", async () => {
+    const { db, writes } = makeDb(turns(3), { lost: 2 });
+
+    const result = await makePipeline(db, makeFakeEmbeddingService()).run();
+
+    expect(writes).toEqual([3, 3, 3]);
+    expect(result.turnsEmbedded).toBe(3);
+    expect(result.turnsErrored).toBe(0);
+  });
+
+  test("a database that stays away stops the run before more embeddings are bought", async () => {
+    const { db, writes } = makeDb(turns(6), { lost: 99 });
+
+    const result = await makePipeline(db, makeFakeEmbeddingService(), 3).run();
+
+    expect(writes).toEqual([3, 3, 3]);
+    expect(result.embeddingCallsMade).toBe(1);
+    expect(result.turnsErrored).toBe(3);
   });
 
   test("a row that cannot be written costs itself, not its batch", async () => {

@@ -73,6 +73,7 @@ import { getLoggableErrorSummary } from "../errors/index";
 import {
   classifyConnectionFailure,
   databaseConditionSqlStateClass,
+  sqlStateClass,
   type ConnectionFailureKind,
 } from "../persistence/connection-failure";
 import type { DiscoveredSession, RawTurnLine, TranscriptSource } from "./transcript-source";
@@ -313,6 +314,32 @@ const warnedDivergence = new WeakMap<PostgresJsDatabase, Map<string, string>>();
 /** How many of the divergent line ids the warning names. */
 const DIVERGENCE_SAMPLE_SIZE = 3;
 
+/**
+ * Failed attempts in a row to write a chat's turns, spawns and tool calls, by database handle
+ * and chat. In memory, and not in `ingest_failure_count`: that column belongs to quarantine,
+ * which stops storing a chat's lines. A new process tries three times again.
+ */
+const failedAttempts = new WeakMap<PostgresJsDatabase, Map<string, number>>();
+
+/** SQLSTATE classes that are about the written values: cardinality, data, constraint, size. */
+const CONTENT_SQLSTATE_CLASSES = new Set(["21", "22", "23", "54"]);
+
+/**
+ * True only when the failure is certainly not the database's: it refused the values
+ * themselves. Anything else, also an unknown cause, is not held against the chat.
+ */
+function failedOnContent(err: unknown): boolean {
+  let current: unknown = err;
+  for (let depth = 0; depth < 8 && current !== null && typeof current === "object"; depth++) {
+    const { code, cause } = current as { code?: unknown; cause?: unknown };
+    if (typeof code === "string") {
+      return CONTENT_SQLSTATE_CLASSES.has(sqlStateClass(code) ?? "");
+    }
+    current = cause;
+  }
+  return false;
+}
+
 /** The stored transcript with those inserted lines whose `uuid` it does not hold yet. */
 const appendNewByUuid = sql`COALESCE(${agentTranscriptsTable.transcript}, '[]'::jsonb) || (
   SELECT COALESCE(jsonb_agg(new_elem ORDER BY ord), '[]'::jsonb)
@@ -416,17 +443,15 @@ export class AgentTranscriptIngestService {
     let capturedOrdinalHighWater: number;
     // The lines are stored, but their turns may not be. See `UNFINISHED`.
     let isUnfinished = false;
-    // An error stands on the row, and so does the number of attempts that failed in a row.
-    // After INGEST_QUARANTINE_THRESHOLD of them the turns are not redone without new lines.
+    // An error stands on the row. `isUnfinished` is false all the same once this process has
+    // tried often enough (`failedAttempts`): then nothing is redone without new lines.
     let hasError = false;
-    let priorFailures = 0;
     try {
       const rows = await this.db
         .select({
           lastIngestedJsonlTimestamp: agentTranscriptsTable.lastIngestedJsonlTimestamp,
           ingestQuarantinedAt: agentTranscriptsTable.ingestQuarantinedAt,
           ingestLastError: agentTranscriptsTable.ingestLastError,
-          ingestFailureCount: agentTranscriptsTable.ingestFailureCount,
         })
         .from(agentTranscriptsTable)
         .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId))
@@ -450,8 +475,9 @@ export class AgentTranscriptIngestService {
 
       highWaterMark = rows[0]?.lastIngestedJsonlTimestamp ?? null;
       hasError = typeof rows[0]?.ingestLastError === "string";
-      priorFailures = rows[0]?.ingestFailureCount ?? 0;
-      isUnfinished = hasError && priorFailures < INGEST_QUARANTINE_THRESHOLD;
+      isUnfinished =
+        hasError &&
+        (failedAttempts.get(this.db)?.get(agentSessionId) ?? 0) < INGEST_QUARANTINE_THRESHOLD;
       capturedOrdinalHighWater = await readCapturedOrdinalHighWater(this.db, agentSessionId);
     } catch (err) {
       const hwmReadError = err instanceof Error ? err : new Error(String(err));
@@ -879,16 +905,10 @@ export class AgentTranscriptIngestService {
       // scanning for recent failures, which is exactly the misleading
       // signal this task exists to remove. The failure history lives in
       // the logs; these columns describe CURRENT state (PR #2373 R1).
-      // With an error on the row the count stays until the turns are written too
-      // (`setUnfinished`), or a chat whose turns always fail would never reach the threshold.
-      ...(hasError
-        ? {}
-        : {
-            ingestFailureCount: sql`0`,
-            ingestLastError: sql`NULL`,
-            ingestLastFailedAt: sql`NULL`,
-            ingestQuarantinedAt: sql`NULL`,
-          }),
+      ingestFailureCount: sql`0`,
+      ingestLastError: sql`NULL`,
+      ingestLastFailedAt: sql`NULL`,
+      ingestQuarantinedAt: sql`NULL`,
     };
 
     // ── 4a. Store the new lines, all or nothing (mt#5974) ────────────────────
@@ -1084,8 +1104,7 @@ export class AgentTranscriptIngestService {
 
     if (unfinished) this.tails?.forget(agentSessionId);
     let noteError: Error | undefined;
-    if (unfinished || hasNote)
-      noteError = await this.setUnfinished(agentSessionId, priorFailures, unfinished);
+    if (unfinished || hasNote) noteError = await this.setUnfinished(agentSessionId, unfinished);
 
     log.debug(
       `Ingested ${newLines.length} turn lines + ${newAttachmentRows.length} attachment rows for session ${agentSessionId}`,
@@ -1212,47 +1231,19 @@ export class AgentTranscriptIngestService {
   /**
    * Notes what an ingest could not write besides the lines, or that nothing is missing.
    * Returns the error when the database does not take the note.
-   *
-   * Counts the failures in a row, so that a chat that can never be written is left alone.
-   * Not through quarantine: that would stop storing its new lines too. A failure of the
-   * database says nothing about the chat and is not counted.
    */
   private async setUnfinished(
     agentSessionId: ConversationId,
-    priorFailures: number,
     reason?: Error
   ): Promise<Error | undefined> {
+    this.countAttempt(agentSessionId, reason);
     const summary = reason && getLoggableErrorSummary(reason);
     const text = safeTruncate(sanitizeForPostgres(String(summary ?? "")), INGEST_ERROR_TEXT_LIMIT);
     const note = reason ? text || UNFINISHED : null;
-    const counts =
-      reason !== undefined &&
-      isInfrastructureFailure(reason) === null &&
-      databaseConditionSqlStateClass(reason) === null;
-    if (counts && priorFailures + 1 === INGEST_QUARANTINE_THRESHOLD) {
-      log.error(
-        `Giving up on the turns, spawns and tool calls of session ${agentSessionId} until it has new lines`,
-        { error: summary }
-      );
-    }
     try {
       await this.db
         .update(agentTranscriptsTable)
-        .set(
-          reason === undefined
-            ? {
-                ingestLastError: null,
-                ingestFailureCount: 0,
-                ingestLastFailedAt: null,
-                ingestQuarantinedAt: null,
-              }
-            : {
-                ingestLastError: note,
-                ...(counts
-                  ? { ingestFailureCount: priorFailures + 1, ingestLastFailedAt: new Date() }
-                  : {}),
-              }
-        )
+        .set({ ingestLastError: note })
         .where(eq(agentTranscriptsTable.agentSessionId, agentSessionId));
       return undefined;
     } catch (err) {
@@ -1260,6 +1251,25 @@ export class AgentTranscriptIngestService {
         error: getLoggableErrorSummary(err),
       });
       return err instanceof Error ? err : new Error(String(err));
+    }
+  }
+
+  /** Counts towards leaving a chat alone, see `failedAttempts`. */
+  private countAttempt(agentSessionId: ConversationId, reason?: Error): void {
+    const attempts = failedAttempts.get(this.db) ?? new Map<string, number>();
+    failedAttempts.set(this.db, attempts);
+    if (!reason) {
+      attempts.delete(agentSessionId);
+      return;
+    }
+    if (!failedOnContent(reason)) return;
+    const count = (attempts.get(agentSessionId) ?? 0) + 1;
+    attempts.set(agentSessionId, count);
+    if (count === INGEST_QUARANTINE_THRESHOLD) {
+      log.error(
+        `Giving up on the turns, spawns and tool calls of session ${agentSessionId} until it has new lines`,
+        { error: getLoggableErrorSummary(reason) }
+      );
     }
   }
 

@@ -19,10 +19,11 @@ import {
 } from "./__fixtures__/ingest-service-fakes";
 import { WRITER_DIVERGENCE_SPECIMEN } from "./__fixtures__/writer-divergence-specimen";
 import { writeSpawnLinks } from "./spawn-link-writer";
+import type { ToolCallProjector } from "./agent-transcript-ingest-service";
 import type { RawTurnLine } from "./transcript-source";
 
 /** A chat whose spawns fail with `error` every time they are tried. */
-function failingChat(id: string, error: Error) {
+function failingChat(id: string, error: Error, projector?: ToolCallProjector) {
   const chat = conv(id);
   const source = new FakeTranscriptSource();
   source.addSession(chat, makeLines([TS1]));
@@ -30,38 +31,96 @@ function failingChat(id: string, error: Error) {
   const db = makeDb(state);
   db._primeSession(chat);
   const tried = { count: 0 };
-  const svc = makeSvc(db, source, {
-    runForSession: async () => {
-      tried.count++;
-      throw error;
+  const svc = makeSvc(
+    db,
+    source,
+    {
+      runForSession: async () => {
+        tried.count++;
+        if (projector) return NOOP_SPAWNS_RESULT;
+        throw error;
+      },
     },
-  });
+    projector
+  );
   const ingest = () => svc.ingestSession(makeDiscovered(chat));
-  return { chat, source, state, tried, ingest };
+  return { chat, source, state, db, tried, ingest };
 }
+
+/** The database refused the values: the only kind of failure that is held against a chat. */
+const refused = () =>
+  new Error("cannot be stored", {
+    cause: Object.assign(new Error("invalid byte sequence"), { code: "22021" }),
+  });
 
 describe("a chat whose turns can never be written (mt#6068)", () => {
   test("is left alone after the threshold, stays marked, and still gets new lines", async () => {
     const { chat, source, state, tried, ingest } = failingChat(
       "cccccccc-0000-0000-0000-000000000001",
-      new Error("cannot be stored")
+      refused()
     );
 
     for (let i = 0; i < INGEST_QUARANTINE_THRESHOLD + 2; i++) await ingest();
 
     expect(tried.count).toBe(INGEST_QUARANTINE_THRESHOLD);
-    expect(state.get(chat)).toMatchObject({
-      ingestFailureCount: INGEST_QUARANTINE_THRESHOLD,
-      ingestLastError: "cannot be stored",
-      // Not quarantined: that would stop storing the chat's lines.
-      ingestQuarantinedAt: null,
-    });
+    // The error stays on the row. The columns of quarantine are not used.
+    expect(state.get(chat)?.ingestLastError).toContain("cannot be stored");
+    expect(state.get(chat)).toMatchObject({ ingestFailureCount: 0, ingestQuarantinedAt: null });
 
     source.addSession(chat, makeLines([TS1, TS3]));
     const later = await ingest();
 
     expect(later.ingested).toBe(1);
     expect(tried.count).toBe(INGEST_QUARANTINE_THRESHOLD + 1);
+  });
+
+  test("an ordinary ingest failure after giving up does not quarantine it", async () => {
+    const { chat, source, state, db, ingest } = failingChat(
+      "cccccccc-0000-0000-0000-000000000004",
+      refused()
+    );
+    for (let i = 0; i < INGEST_QUARANTINE_THRESHOLD; i++) await ingest();
+
+    source.addSession(chat, makeLines([TS1, TS3]));
+    db.transaction = () => Promise.reject(new Error("one bad statement"));
+    await ingest();
+
+    expect(state.get(chat)).toMatchObject({ ingestFailureCount: 1, ingestQuarantinedAt: null });
+  });
+
+  test("lost connections during the orphan cleanup do not give up on a chat", async () => {
+    const lost = Object.assign(new Error("write CONNECTION_CLOSED"), { code: "CONNECTION_CLOSED" });
+    let projected = 0;
+    const { tried, ingest } = failingChat("cccccccc-0000-0000-0000-000000000005", lost, {
+      runForSession: async () => {
+        projected++;
+        return {
+          turnsScanned: 0,
+          toolCallsProjected: 0,
+          rowsWritten: 0,
+          turnsErrored: 0,
+          skippedNonArray: 0,
+          orphansDeleted: 0,
+          orphanDeleteFailed: true,
+          firstError: lost,
+        };
+      },
+    });
+
+    for (let i = 0; i < INGEST_QUARANTINE_THRESHOLD + 2; i++) await ingest();
+
+    expect([tried.count, projected]).toEqual([5, 5]);
+  });
+
+  test("a failure of unknown cause is not counted", async () => {
+    const { tried, ingest } = failingChat(
+      "cccccccc-0000-0000-0000-000000000006",
+      new Error("something")
+    );
+
+    for (let i = 0; i < INGEST_QUARANTINE_THRESHOLD + 2; i++) await ingest();
+
+    expect(tried.count).toBe(INGEST_QUARANTINE_THRESHOLD + 2);
   });
 
   test("a failure of the database is not counted", async () => {

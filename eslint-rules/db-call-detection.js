@@ -32,7 +32,15 @@ const CHUNKS_NAME = /chunks|batches|pages|slices/i;
 /** `chunk(rows, 500)`, `chunkArray(...)`, `batched(...)`. Not `rows.slice(...)`. */
 const CHUNKER_NAME = /^(?:chunk|batch)/i;
 /** Methods whose result holds the items of the list they are called on. */
-const SAME_ITEMS_METHODS = new Set(["entries", "values", "filter", "map", "slice", "concat"]);
+const SAME_ITEMS_METHODS = new Set([
+  "entries",
+  "values",
+  "from",
+  "filter",
+  "map",
+  "slice",
+  "concat",
+]);
 const CONSTANT_NAME = /^[A-Z][A-Z0-9_]*$/;
 const PER_ITEM_METHODS = new Set(["map", "forEach", "flatMap"]);
 const FUNCTION_TYPES = new Set([
@@ -143,7 +151,8 @@ function holdsChunks(node) {
   if (SAME_ITEMS_METHODS.has(methodName(source))) {
     const { object } = source.callee;
     // `Object.values(x)` and `Array.from(x)` take the list as an argument.
-    return holdsChunks(object.name === "Object" ? source.arguments[0] : object);
+    const takesList = object.name === "Object" || object.name === "Array";
+    return holdsChunks(takesList ? source.arguments[0] : object);
   }
   const name = receiverName(source.callee) ?? "";
   return CHUNKER_NAME.test(name) || CHUNKS_NAME.test(name);

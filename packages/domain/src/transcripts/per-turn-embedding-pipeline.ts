@@ -26,6 +26,10 @@ import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-t
 import { log } from "@minsky/shared/logger";
 import { getLoggableErrorSummary } from "../errors/index";
 import { withPgPoolRetry } from "../persistence/postgres-retry";
+import {
+  classifyConnectionFailure,
+  databaseConditionSqlStateClass,
+} from "../persistence/connection-failure";
 import type { EmbeddingService } from "../ai/embeddings/types";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -101,6 +105,18 @@ interface TurnEmbedding {
   agentSessionId: string;
   turnIndex: number;
   vector: number[];
+}
+
+/**
+ * A failure of the database, not of the rows. Reads the cause chain: Drizzle wraps the
+ * driver's error, and postgres.js sets `query` on it, which `isPgRetryableConnectionError`
+ * and `isDatabaseUnavailableError` both refuse, rightly for a write that may not be repeated.
+ */
+function isDatabaseFailure(err: unknown): boolean {
+  return (
+    classifyConnectionFailure(err).kind !== "unknown" ||
+    databaseConditionSqlStateClass(err) !== null
+  );
 }
 
 // ── Pipeline ──────────────────────────────────────────────────────────────────
@@ -234,7 +250,8 @@ export class PerTurnEmbeddingPipeline {
         if (vector) computed.push({ ...c, vector });
         else result.turnsErrored++;
       });
-      await this.writeBatch(computed, result);
+      // Without a database there is no use in paying for more embeddings.
+      if (!(await this.writeBatch(computed, result))) break;
     }
 
     // ── 4. Cost-summary log line ─────────────────────────────────────────────
@@ -246,14 +263,23 @@ export class PerTurnEmbeddingPipeline {
   /**
    * Write one batch with one statement. The embeddings cost money, so when that
    * statement fails each row is written alone: a bad row costs itself only.
+   *
+   * @returns false when the database itself fails, also after the retries.
    */
-  private async writeBatch(rows: TurnEmbedding[], result: PipelineRunResult): Promise<void> {
-    if (rows.length === 0) return;
+  private async writeBatch(rows: TurnEmbedding[], result: PipelineRunResult): Promise<boolean> {
+    if (rows.length === 0) return true;
     try {
       await this.writeEmbeddings(rows);
       result.turnsEmbedded += rows.length;
-      return;
+      return true;
     } catch (err) {
+      if (isDatabaseFailure(err)) {
+        result.turnsErrored += rows.length;
+        log.warn("PerTurnEmbeddingPipeline: database not available, run stopped", {
+          error: getLoggableErrorSummary(err),
+        });
+        return false;
+      }
       log.warn(
         `PerTurnEmbeddingPipeline: batch write of ${rows.length} failed, writing row by row`,
         { error: getLoggableErrorSummary(err) }
@@ -272,6 +298,7 @@ export class PerTurnEmbeddingPipeline {
         );
       }
     }
+    return true;
   }
 
   /** One `UPDATE ... FROM (VALUES ...)`. Safe to send again, so a lost connection is retried. */
@@ -282,16 +309,24 @@ export class PerTurnEmbeddingPipeline {
       ),
       sql`, `
     );
-    await withPgPoolRetry(
-      () =>
-        this.db.execute(sql`
-          UPDATE ${agentTranscriptTurnsTable} AS t
-          SET embedding = v.embedding::vector
-          FROM (VALUES ${values}) AS v(agent_session_id, turn_index, embedding)
-          WHERE t.agent_session_id = v.agent_session_id AND t.turn_index = v.turn_index
-        `),
-      "PerTurnEmbeddingPipeline.writeEmbeddings"
-    );
+    const statement = sql`
+      UPDATE ${agentTranscriptTurnsTable} AS t
+      SET embedding = v.embedding::vector
+      FROM (VALUES ${values}) AS v(agent_session_id, turn_index, embedding)
+      WHERE t.agent_session_id = v.agent_session_id AND t.turn_index = v.turn_index
+    `;
+    await withPgPoolRetry(async () => {
+      try {
+        await this.db.execute(statement);
+      } catch (err) {
+        if (!isDatabaseFailure(err)) throw err;
+        // The same values again change nothing, so this may be sent twice. The code is the
+        // one `withPgPoolRetry` retries.
+        throw Object.assign(new Error("the database failed", { cause: err }), {
+          code: "CONNECTION_CLOSED",
+        });
+      }
+    }, "PerTurnEmbeddingPipeline.writeEmbeddings");
   }
 }
 

@@ -62,7 +62,8 @@ export const PILOTS = [
     version: VERSION,
     rules: BATCH.rules,
     effective: "effective:eslint",
-    mechanisms: [...checkFiles(BATCH), "eslint.config.js"],
+    // Both rules import their detection from db-call-detection.js.
+    mechanisms: [...checkFiles(BATCH), "eslint-rules/db-call-detection.js", "eslint.config.js"],
   },
 ] as const satisfies readonly Sidecar[];
 

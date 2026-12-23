@@ -258,7 +258,7 @@ export class ToolCallProjectionPipeline {
       (row) => row.ordinal >= (callsPerTurn.get(row.turnIndex) ?? 0)
     );
     if (result.turnsErrored === 0 && mayHaveOrphans) {
-      const turnRowCount = await this.countTurnRows(agentSessionId);
+      const turnRowCount = await this.countTurnRows(agentSessionId, result);
       if (turnRowCount === null) {
         // The presence probe could not answer, so the delete must not run —
         // but reporting that as a clean no-op would hide it. See
@@ -268,6 +268,7 @@ export class ToolCallProjectionPipeline {
         const outcome = await this.removeOrphanedRows(agentSessionId);
         result.orphansDeleted = outcome.deleted;
         result.orphanDeleteFailed = outcome.failed;
+        result.firstError ??= outcome.error;
         if (outcome.deleted > 0) {
           log.warn(
             `ToolCallProjectionPipeline: removed ${outcome.deleted} orphaned projection row(s) ` +
@@ -298,7 +299,10 @@ export class ToolCallProjectionPipeline {
    * delete must not run — and the caller reports that as `orphanDeleteFailed`
    * rather than as a clean no-op.
    */
-  private async countTurnRows(agentSessionId: string): Promise<number | null> {
+  private async countTurnRows(
+    agentSessionId: string,
+    result: ToolCallProjectionRunResult
+  ): Promise<number | null> {
     try {
       // The selected field is named for what it counts (rather than a generic
       // `n`) so this query is distinguishable from `countSkippedNonArray`'s —
@@ -315,6 +319,7 @@ export class ToolCallProjectionPipeline {
           `skipping orphan removal rather than risking a delete on an unknown state`,
         { error: getLoggableErrorSummary(err) }
       );
+      result.firstError ??= err;
       return null;
     }
   }
@@ -359,7 +364,7 @@ export class ToolCallProjectionPipeline {
    */
   private async removeOrphanedRows(
     agentSessionId: string
-  ): Promise<{ deleted: number; failed: boolean }> {
+  ): Promise<{ deleted: number; failed: boolean; error?: unknown }> {
     try {
       const deleted = await this.db
         .delete(agentToolCallProjectionTable)
@@ -393,7 +398,7 @@ export class ToolCallProjectionPipeline {
         `ToolCallProjectionPipeline: failed to remove orphaned projection rows for ${agentSessionId}`,
         { error: getLoggableErrorSummary(err) }
       );
-      return { deleted: 0, failed: true };
+      return { deleted: 0, failed: true, error: err };
     }
   }
 
