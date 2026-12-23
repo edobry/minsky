@@ -283,6 +283,16 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "compose-step",
+    {
+      description:
+        "Counts the tool calls of a turn the principal started and, at the 15th, tells the agent once to compose its closing message with `principal.compose`. At the end of the turn it logs whether the message was composed, changed, missed or failed.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("compose-step"), HOOK_OBSERVERS_RULE],
+      stratum: "standalone",
+    },
+  ],
+  [
     "record-connector-call",
     {
       description:

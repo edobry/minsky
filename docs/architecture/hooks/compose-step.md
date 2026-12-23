@@ -1,0 +1,97 @@
+# `compose-step` — when a closing message is composed
+
+**Events:** `UserPromptSubmit`, `PreToolUse` (every tool), `Stop` · **Posture:** advisory and
+log-only (never blocks) · **Override:** `MINSKY_HOOK_OVERRIDE=compose-step`
+
+## What it does
+
+`principal.compose` turns an agent's sheet of facts into the finished closing message
+(`docs/architecture/principal-compose.md`). This hook is what makes an agent in Claude Code use it:
+
+- **A note, once per turn.** At the 15th tool call of a turn the principal started, the agent is
+  told: before the final message write the sheet, call `principal_compose`, and post the returned
+  message unchanged as the only closing message. The note also says when not to: a direct question
+  that needs a direct answer, or work that is not finished.
+- **A check that only logs.** When the turn ends, it writes one line saying whether the closing
+  message was composed, changed, missed or failed. It writes nothing to stdout, so it cannot block
+  the turn or send the agent back.
+
+## When a composed message is due
+
+All of these hold:
+
+- A person's chat: no worker (`agent_id` is not set) and not a run without a person
+  (`CLAUDE_CODE_ENTRYPOINT` is not `sdk-cli`).
+- The principal started the turn. This uses the same rule as `inject-turn-starter`: the envelope at
+  the start of the prompt.
+- At least 15 tool calls since their message. A worker's calls do not count.
+- Nothing composed since then: no call of the tool, and no closing message yet.
+
+A turn whose start the hook did not see (the chat was open before the hook existed, or the prompt
+could not be placed) gets no note.
+
+## A chat without the tool
+
+A chat that was open before the tool was merged does not have it in its tool list. The hook cannot
+see a chat's tool list, so the note names both ways: the tool, and `minsky principal compose --json`
+in a shell, which does not depend on the list. A shell call counts as a compose call in the count
+and in the check.
+
+## The four outcomes
+
+The check reads the stored chat once, at the end of a turn that reached 15 calls or called the tool,
+and compares the tool's answer with the closing message, ignoring differences in white space:
+
+| Outcome    | Meaning                                                          |
+| ---------- | ---------------------------------------------------------------- |
+| `composed` | The closing message is the returned message.                     |
+| `changed`  | The tool returned a message and the agent posted something else. |
+| `missed`   | The turn was due and the tool was not called.                    |
+| `failed`   | The tool was called and no call returned a message.              |
+
+A turn is checked once. A stop that a hook caused (`stop_hook_active`) is skipped.
+
+## Why it is not in the guard dispatcher
+
+The count needs every tool call. The `PreToolUse` dispatcher starts only for the tools some guard is
+registered on, and a match-all dispatcher entry in `.claude/settings.json` would run every guard
+twice on those tools. So the hook is registered by itself, on all three events, and reads the
+override variable itself. One module keeps the state file and the off switch in one place.
+
+## Cost per tool call
+
+One process start, one appended character and one read of a file of a few hundred bytes. No
+transcript read and no subprocess. Tool calls sent together run the hook at the same time, so the
+count is the number of appended marks, and the note is claimed by creating a marker file
+exclusively: two calls at once cannot both give it.
+
+## State and log
+
+Under `${MINSKY_STATE_DIR:-~/.local/state/minsky}`:
+
+- `compose-step/<conversation id>.turn`: who started the turn, then one mark per tool call, compose
+  call and closing message. Replaced at each prompt.
+- `compose-step/<conversation id>.noted`: exists while the turn has had its note.
+- `compose-step-log.jsonl`: one line each, without message text:
+  - `note`: the number of calls.
+  - `closing`: the outcome, the number of calls and compose calls, and whether the turn reached 15.
+  - `transcript-unreadable`: the error. This is not counted as a miss.
+
+Files older than seven days are removed once the folder holds more than 600.
+
+## Replay
+
+`bun scripts/replay-compose-step.ts --from <day> --to <day>` applies the rule to stored chats and
+prints counts only. It also starts a turn at a message that was queued while the agent worked,
+which the hook does not: the stored chat does not say which of the two happened.
+
+## Known limits
+
+- Not handled yet: sending the agent back after a miss. The log is there to decide whether that is
+  needed.
+- Not handled yet: a message that arrives while the agent works does not start a new turn for the
+  hook, so its calls are added to the running turn's count.
+- A prompt with no envelope and no known opening text is taken for the principal, as in
+  `inject-turn-starter`.
+- A closing message the hook input does not carry is logged as `changed` when the tool was called.
+- Codex runs no hooks, so nothing is automatic there. The tool itself works.
