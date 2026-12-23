@@ -19,7 +19,7 @@ import argparse, collections, contextlib, hashlib, json, os, re, secrets, select
 from pathlib import Path
 
 from agent import client
-from agent.comparison.score import extract, score, text_of
+from agent.comparison.score import extract, message_of, score, text_of
 
 HERE = Path(__file__).resolve().parent
 ARMS = ('today', 'short')
@@ -410,6 +410,8 @@ def live_launch(opts, d, env, base, prompt):
 
 
 TOKEN_KINDS = ('input', 'cache_write', 'cache_read', 'output')
+NO_OUTPUT = ('Output tokens per request are not available from the stream: an assistant event carries the usage '
+             'of the start of its answer, kept as output_at_start. ')
 
 
 def client_total(events):
@@ -428,11 +430,12 @@ def session_record(events, seconds, model, server_tool_list):
     """What one session used: a row per request (a distinct model answer), the tools offered, time and model.
 
     `tokens` is the sum of the requests and feeds the cost. `tokens_client` is the client's own total and
-    `tokens_differ` says whether the two disagree. `calls_naming_home` lists the calls whose arguments name
+    `tokens_differ` says whether the two disagree. Where the stream does not hold the output of a request,
+    every `output` of a request and of `tokens` is None and `output_note` says so. `calls_naming_home` lists the calls whose arguments name
     a path under the home folder, with `ok` True when the call was answered and False when it was refused."""
-    rows, by_id = [], {}
+    rows, by_id, unfinished = [], {}, {}
     for e in events:
-        m = e.get('message') or {}
+        m = message_of(e)
         u = m.get('usage')
         if e.get('type') != 'assistant' or not u:
             continue
@@ -445,17 +448,27 @@ def session_record(events, seconds, model, server_tool_list):
         else:
             by_id[row['id']] = row
             rows.append(row)
+        # A part with no stop reason was sent before its answer ended, so its output figure is not final.
+        unfinished[row['id']] = 'stop_reason' in m and m['stop_reason'] is None
     init = next((e for e in events if e.get('subtype') == 'init'), {})
     tools = init.get('tools') or []
     first = rows[0] if rows else None
     tokens = {k: sum(r[k] for r in rows) for k in TOKEN_KINDS}
     own = client_total(events)
+    differ = None if own is None else any(own[k] != tokens[k] for k in TOKEN_KINDS)
+    note = None
+    if any(unfinished.values()) if own is None else own['output'] != tokens['output']:
+        note = NO_OUTPUT + ('This stream holds no client total, so the output of the session is not known.' if own is None
+                            else "The output of the session is the client's total, tokens_client.output.")
+        for r in rows:
+            r.update(output_at_start=r['output'], output=None)
+        tokens['output'] = None
     results = [e for e in events if e.get('type') == 'result']
     home = str(Path.home())
     return dict(requests=len(rows), per_request=rows, tokens=tokens, tokens_client=own,
-                tokens_differ=None if own is None else any(own[k] != tokens[k] for k in TOKEN_KINDS),
+                tokens_differ=differ, output_note=note,
                 result_model_usage=results[-1].get('modelUsage') if results else None,
-                requests_with_iterations=len({m.get('id') for m in (e.get('message') or {} for e in events
+                requests_with_iterations=len({m.get('id') for m in (message_of(e) for e in events
                                                                     if e.get('type') == 'assistant')
                                               if (m.get('usage') or {}).get('iterations')}),
                 calls_naming_home=[dict(tool=c['name'], ok=c['ok']) for c in extract(events)['calls']
@@ -469,26 +482,72 @@ def session_record(events, seconds, model, server_tool_list):
                 turns=sum(e.get('num_turns') or 0 for e in events if e.get('type') == 'result'))
 
 
+def priced_requests(record):
+    """The requests for cost.ts, and where their output figures are not the stream's, what they are.
+
+    cost.ts takes output per request only. Where the requests do not hold it and one model ran, the client's
+    total goes on the last request, which weighs the same in sum. Otherwise the start-of-answer figures are
+    counted, and the cost is too low."""
+    rows = record['per_request']
+    if not record.get('output_note'):
+        return rows, None
+    total = (record.get('tokens_client') or {}).get('output')
+    if total is not None and rows and len(record['models_ran']) == 1 and len(record['result_model_usage'] or {}) <= 1:
+        return ([dict(r, output=total if i == len(rows) - 1 else 0) for i, r in enumerate(rows)],
+                "the client's total, tokens_client.output")
+    return ([dict(r, output=r['output_at_start']) for r in rows],
+            'only the start-of-answer figures: the cost is too low')
+
+
 def cost_points(record, command=None):
     """The session in points of the weekly allowance. cost.ts weighs the tokens with Minsky's own price
     table and takes points per weighted token from scripts/report-claude-cost.ts; nothing is computed here."""
     command = command or [shutil.which('bun') or 'bun', '--no-env-file', str(HERE / 'cost.ts')]
-    ask = dict(requests=record['per_request'], atMs=record.get('started_ms'), script=str(client.ROOT / 'scripts/report-claude-cost.ts'))
+    requests, counted = priced_requests(record)
+    ask = dict(requests=requests, atMs=record.get('started_ms'), script=str(client.ROOT / 'scripts/report-claude-cost.ts'))
     try:
         p = sp.run(command, input=json.dumps(ask), capture_output=True, text=True, timeout=300, cwd=client.ROOT)
     except (OSError, sp.SubprocessError) as e:
         return dict(points=None, why=f'{type(e).__name__}: {e}'[:300])
     if p.returncode:
         return dict(points=None, why=(p.stderr or p.stdout).strip()[-300:])
-    return json.loads(p.stdout)
+    try:
+        got = json.loads(p.stdout)
+    except ValueError as e:
+        return dict(points=None, why=f'{type(e).__name__}: {e}'[:300])
+    return dict(got, **({} if counted is None else dict(output_counted=counted)))
 
 
-def finish(root, events, seconds, model, arm, wording, situation, server_tool_list, cost_command=None, extra=None):
-    """Record, score and price a finished session; write record.json."""
+def unreadable(step, e):
+    return f'{step}: {type(e).__name__}: {e}'[:300]
+
+
+def finish(root, events, seconds, model, arm, wording, situation, server_tool_list, cost_command=None, extra=None,
+           read_errors=()):
+    """Record, score and price a finished session; write record.json.
+
+    The record is written whatever the stream holds. A step that cannot read it is named in `read_errors`
+    and makes the session not valid; READ_ERRORS holds what had already failed. A cost that cannot be
+    computed is said in `cost` and does not change the validity."""
     record = dict(arm=arm, wording=wording, situation=situation, started_ms=int((time.time() - seconds) * 1000),
-                  **session_record(events, seconds, model, server_tool_list), **(extra or {}))
-    record['score'] = score(events, situation)
-    record['cost'] = cost_points(record, cost_command)
+                  seconds=seconds, model_requested=model, server_tool_list=server_tool_list, **(extra or {}))
+    errors = list(read_errors)
+    try:
+        record.update(session_record(events, seconds, model, server_tool_list))
+    except Exception as e:  # any reason: a session must not end without its record
+        errors.append(unreadable('the usage', e))
+    try:
+        record['score'] = score(events, situation)
+    except Exception as e:
+        errors.append(unreadable('the score', e))
+    try:
+        record['cost'] = cost_points(record, cost_command)
+    except Exception as e:
+        record['cost'] = dict(points=None, why=unreadable('the cost', e))
+    if errors:
+        harness = record.get('harness') or {}
+        why = '; '.join(filter(None, [harness.get('why'), 'the stream could not be read, ' + errors[0]]))
+        record.update(read_errors=errors, harness=dict(harness, valid=False, why=why[:600]))
     (root / 'record.json').write_text(json.dumps(record, indent=1))
     return record
 
@@ -540,7 +599,7 @@ def harness_of(events, seconds, hooks, started, failed):
                             hooks_fired=dict(client.RECORD.get('events') or {}))
         else:
             checks_without_hooks(events, seen)
-    except (client.HarnessInvalid, AssertionError, RuntimeError, KeyError) as e:
+    except Exception as e:  # also an event of a shape the checks do not expect: the record says so
         why = f'{type(e).__name__}: {e}'
     if failed is not None:
         why = f'the client did not end normally: {type(failed).__name__}: {failed}'
@@ -560,17 +619,22 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
         prompt = WORDINGS[wording].format(task=p['situation']['task'])
         client.LEVEL, client.arm, client.MODEL = 'haiku', 'minsky', model
         client.RECORD.clear()
-        base, began, failed = p['root'] / 'session', time.monotonic(), None
+        base, began, failed, read_errors = p['root'] / 'session', time.monotonic(), None, []
         try:
             seconds, events = (launch or live_launch)(p['options'], p['d'], p['env'], base, prompt)
         except Exception as e:  # anything short of an interrupt: the record below says what it was
-            failed, events = e, read_stream(base)
+            failed, events = e, []
+            try:
+                events = read_stream(base)
+            except Exception as err:
+                read_errors.append(unreadable('the stream file', err))
             seconds = client.RECORD.get('seconds') or round(time.monotonic() - began, 2)
         harness = harness_of(events, seconds, kw.get('hooks', True), (p['d'] / '.pilot-started').exists(), failed)
         extra = dict(harness=harness, text=p['text'], minsky_revision=client.minsky_revision(),
                      server=shlex.join(p['minsky']) + ' mcp start', delivery_before_session=p['delivery'],
                      setup=p['steps'], prompt=prompt)
-        return finish(p['root'], events, seconds, model, arm, wording, p['situation'], p['tool_list'], cost_command, extra)
+        return finish(p['root'], events, seconds, model, arm, wording, p['situation'], p['tool_list'], cost_command, extra,
+                      read_errors)
 
 
 def dry(short, root, out=None, launch=None, **kw):
@@ -647,9 +711,11 @@ def main(argv=None, **setup):
     if not (a.arm and a.model and a.root):
         ap.error('a session needs --arm, --model and --root (or use --dry)')
     r = session(a.arm, a.short_text, a.model, a.root, a.wording, **kw)
-    print(json.dumps({k: r[k] for k in ('arm', 'wording', 'text', 'minsky_revision', 'score', 'requests', 'tokens', 'tokens_client',
-                                        'tokens_differ', 'first_request_input', 'tools_offered', 'server_tool_list', 'seconds',
-                                        'model_requested', 'models_ran', 'calls_naming_home', 'harness', 'cost')}, indent=1))
+    # `.get`: a session whose stream could not be read lacks the figures that come from it.
+    print(json.dumps({k: r.get(k) for k in ('arm', 'wording', 'text', 'minsky_revision', 'score', 'requests', 'tokens',
+                                            'tokens_client', 'tokens_differ', 'output_note', 'first_request_input',
+                                            'tools_offered', 'server_tool_list', 'seconds', 'model_requested', 'models_ran',
+                                            'calls_naming_home', 'harness', 'read_errors', 'cost')}, indent=1))
     sys.exit(0 if r['harness']['valid'] else 1)
 
 

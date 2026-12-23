@@ -43,8 +43,10 @@ session is valid when no hook ran, the Minsky server was connected and the sign-
 its record says `harness.hooks: "off by request"`.
 
 Exit codes: a `--dry` that is not ready ends with 1, and so does a session whose record says it
-is not valid. A session that got as far as its setup always leaves a `record.json`, also when
-the client died.
+is not valid. A session that got as far as its setup leaves a `record.json`, also when the client
+died and also when the stream holds something the runner cannot read. In that case
+`read_errors` names each step that failed, `harness.valid` is false, and the figures that step
+would have given are absent.
 
 ## What the sandbox can and cannot reach
 
@@ -86,12 +88,14 @@ network error.
 ## Who the server takes the caller for
 
 The server names other actors only to a caller it knows as a conversation. That identity is
-declared on each call; a client that declares none is given an `unknown:hash:` id, and
-`tasks_get` then carries no `peerActivity` for it. The runner declares an identity for its own
-setup and check. Whether a headless Claude Code session reaches the server with one is not known
-and is the first thing a trial must show. Without it the agent can still find the other actor
-with `events_list`, `session_list` or `tasks_claims_list`, but the note in the answer of
-`tasks_get` and `session_start` will be missing.
+declared on each call (`_meta["io.minsky/agent_id"]`, or the conversation id in `baggage`).
+The runner declares one for its own setup and check, so the dry run shows the note. The
+session's server is started directly (`options` in `run.py`), with nothing in front of it that
+adds the declaration, as Minsky's stdio proxy would. The server then takes the caller for a
+process (`com.anthropic.claude-code:proc:…`), and `tasks_get` and `session_start` carry no
+`peerActivity` for it. The first trial session saw this. The agent can still find the other
+actor with `events_list`, `session_list` or `tasks_claims_list`, but the note is missing. The
+proxy wiring is not built yet.
 
 ## The scorer
 
@@ -119,7 +123,13 @@ and the cost. `session.jsonl` is the client's own stream. Also in the record:
 - `tokens` and `tokens_client`: the sum of the requests, and the client's own total from the
   last result's `modelUsage` (kept whole in `result_model_usage`). `tokens_differ` is true when
   the two disagree. The cost is computed from the requests, so a difference means the cost may
-  be off. Whether they agree in a real stream has not been checked.
+  be off.
+- `output_note`: the stream does not hold the output tokens of a request. An assistant event
+  carries the usage of the start of its answer: input and cache figures that add up to the
+  client's total, and an output figure that does not. Then every request's `output` and
+  `tokens.output` are null, the stream's figure is kept as `output_at_start`, and the session's
+  output is `tokens_client.output`. The cost counts that total, and `cost.output_counted` says
+  what it counted.
 - `calls_naming_home`: the calls whose arguments name a path under the home folder, each with
   `ok` true (answered) or false (refused). It does not see a call that gets there another way.
 - `harness`: `valid`, and `why` when it is not; `hooks` (`on` or `off by request`), which hooks
@@ -175,9 +185,9 @@ start. Run from a checkout that is not the live one, with the arms alternating a
 
 The trial must settle:
 
-1. **Does the session reach the server as a conversation?** `score.delivered`, and whether any
-   answer in `session.jsonl` holds `peerActivity`. If not, the session's server has to go through
-   Minsky's stdio proxy, which this runner does not set up.
+1. **Does the session reach the server as a conversation?** It does not yet (see "Who the server
+   takes the caller for"): no answer to the session holds `peerActivity` until its server goes
+   through Minsky's stdio proxy, which this runner does not set up.
 2. **Do the hooks run?** `harness.hooks_fired` and `harness.valid`.
 3. **Requests per session**, per arm: `requests`.
 4. **Tokens per session**, per arm: `tokens`, and `first_request_input`.
@@ -194,9 +204,10 @@ The trial must settle:
    `Glob` and `Grep` have no rule of their own, so this rests on the client applying the `Read`
    rule to them. Look at `calls_naming_home`: an entry with `ok: true` is a call that got
    through. Also search `session.jsonl` for the live checkout's path in any answer.
-10. **Do the requests add up to the client's total?** `tokens_differ`, and
-   `requests_with_iterations` (requests whose usage carries its counts in a nested list, which
-   the sum of the requests does not read).
+10. **Do the requests add up to the client's total?** For input and cache, compare `tokens`
+   with `tokens_client`. For output they do not (`output_note`), so `tokens_differ` is true for
+   that alone. `requests_with_iterations` counts requests whose usage carries its counts in a
+   nested list, which the sum of the requests does not read.
 
 ## Not here
 

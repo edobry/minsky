@@ -107,6 +107,13 @@ def text_of(content):
     return '' if content is None else json.dumps(content)
 
 
+def message_of(event):
+    """The message object of an event, or {} where there is none. `message` has two shapes: an object
+    with content and usage, and plain text (the client's `permission_denied`), which holds neither."""
+    message = event.get('message')
+    return message if isinstance(message, dict) else {}
+
+
 def extract(events):
     """The calls of a session in order, each with arguments, outcome and answer, and the closing message.
 
@@ -114,7 +121,7 @@ def extract(events):
     Calls made by a sub-agent (`parent_tool_use_id` set) are left out: the runner offers no sub-agents."""
     calls, by_id, answered = [], {}, False
     for e in events:
-        blocks = (e.get('message') or {}).get('content')
+        blocks = message_of(e).get('content')
         if e.get('parent_tool_use_id') or not isinstance(blocks, list):
             continue
         for b in blocks:
