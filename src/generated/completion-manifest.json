@@ -2955,6 +2955,53 @@
               "commandId": "tasks.main-goal.list"
             }
           ]
+        },
+        {
+          "name": "direction",
+          "description": "direction commands",
+          "subcommands": [
+            {
+              "name": "lines",
+              "description": "Show up to five lines of the direction list that a task serves: the list in the task itself, in its nearest parent that holds one, or in the task named by its tag `serves:<home>#D<n>`. With --json: { home, lines, more, couldNotLook? }.",
+              "options": [
+                {
+                  "flags": ["--max"],
+                  "description": "How many lines to show at most",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "taskId",
+                  "required": true,
+                  "description": "ID of the task (e.g. mt#123)"
+                }
+              ],
+              "commandId": "tasks.direction.lines"
+            },
+            {
+              "name": "list",
+              "description": "Print every line of the direction list that a task holds or serves, one per line, with the principal's words in quotes.",
+              "options": [
+                {
+                  "flags": ["--json"],
+                  "description": "Output in JSON format"
+                }
+              ],
+              "arguments": [
+                {
+                  "name": "taskId",
+                  "required": true,
+                  "description": "ID of the task (e.g. mt#123)"
+                }
+              ],
+              "commandId": "tasks.direction.list"
+            }
+          ]
         }
       ]
     },

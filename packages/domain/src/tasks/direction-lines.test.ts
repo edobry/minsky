@@ -313,6 +313,19 @@ describe("pickDirectionLines", () => {
     expect(picked.more).toBe(9);
   });
 
+  test("words that say nothing about a subject do not count as shared", () => {
+    const lines = fourteen();
+    const picked = pickDirectionLines(lines, {
+      title: "What should this have been about, and where would that have made more sense",
+      summary: "Paint.",
+      tags: [],
+      ancestorTags: [],
+      home: HOME,
+    });
+    // Only "paint" is shared, and only D1 holds it: the other words rank nothing.
+    expect(ids(picked)).toEqual(["D3", "D9", "D1", "D14", "D13"]);
+  });
+
   test("a tag for another home names no line here, and max is honoured", () => {
     const picked = pickDirectionLines(
       fourteen(),

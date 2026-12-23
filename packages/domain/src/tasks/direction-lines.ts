@@ -351,14 +351,32 @@ function servedLines(tags: readonly string[], home: string): string[] {
     .map((tag) => tag.line);
 }
 
-/** Words of four letters or more, lower case: the same idea as `similarity` in `plan-loss.ts`. */
+/**
+ * Words of four letters or more that say nothing about a subject. Without this
+ * list two texts "share" mostly these, and a line about something else outranks
+ * the line the task is about.
+ */
+const EMPTY_WORDS: ReadonlySet<string> = new Set(
+  (
+    "about after again also always because been before being both could does doing done down " +
+    "each else even ever every from have having here into just like made make many maybe more " +
+    "most much must need never only other over same should since some such than that their them " +
+    "then there these they this those through until very want were what when where which while " +
+    "will with without would your"
+  ).split(" ")
+);
+
+/**
+ * Words of four letters or more, lower case, without the empty ones: the same
+ * idea as `similarity` in `plan-loss.ts`.
+ */
 function longWords(text: string): Set<string> {
   return new Set(
     text
       .toLowerCase()
       .replace(/[^a-z0-9#]+/g, " ")
       .split(" ")
-      .filter((word) => word.length >= 4)
+      .filter((word) => word.length >= 4 && !EMPTY_WORDS.has(word))
   );
 }
 

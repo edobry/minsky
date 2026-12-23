@@ -22,6 +22,7 @@ import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detect
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
 import { renderScopedRulesSection, type ScopedRuleLoader } from "./scoped-rules";
+import type { DirectionLines } from "../tasks/direction-lines";
 
 export type PromptType = "implementation" | "refactor" | "review" | "cleanup" | "audit";
 
@@ -142,6 +143,13 @@ export interface GeneratePromptParams {
    * path, so the returned `suggestedModel` carried no caller intent at all.
    */
   model?: string;
+  /**
+   * The lines of the direction list this task serves (mt#6168), as
+   * `directionLinesFor` returns them. The caller looks them up; this function
+   * only prints them. Omitted, or without a home, the prompt is byte-identical
+   * to one from before this field existed.
+   */
+  directions?: DirectionLines;
 }
 
 export interface GeneratePromptResult {
@@ -353,6 +361,33 @@ Use the session-scoped file tools for every file operation in this session — t
 Task ${displayId}: ${params.type.charAt(0).toUpperCase() + params.type.slice(1)} work
 
 ${params.instructions}`;
+}
+
+/**
+ * Section header for the lines of the direction list a task serves (mt#6168).
+ * Its own section, near the top, and not one the cockpit folds away.
+ */
+export const DIRECTION_HEADER = "## Direction this serves";
+
+/** "" when the task serves no recorded direction, so that nothing is added to the brief. */
+function renderDirectionSection(directions: DirectionLines | undefined, taskId: string): string {
+  if (!directions) return "";
+  if (directions.couldNotLook !== undefined) {
+    return `
+${DIRECTION_HEADER}
+
+The list of what the principal wants in this area could not be read (${directions.couldNotLook}). Look before you decide anything that it could bear on: \`minsky tasks direction lines ${normalizeTaskIdForDisplay(taskId)}\`.`;
+  }
+  if (directions.home === null || directions.lines.length === 0) return "";
+  const rest =
+    directions.more > 0
+      ? `\n- and ${directions.more} more: \`minsky tasks direction list ${directions.home}\``
+      : "";
+  return `
+${DIRECTION_HEADER}
+
+What the principal wants in this area, from the list kept in ${directions.home}. The text in quotes is the principal's own wording; where your task and a line disagree, say so instead of choosing.
+${directions.lines.map((line) => `- ${line}`).join("\n")}${rest}`;
 }
 
 /**
@@ -602,6 +637,12 @@ function generateSinglePrompt(
     sections.push(`${header}\n\n**Batch ${batchIndex} of ${totalBatches}**`);
   } else {
     sections.push(header);
+  }
+
+  // mt#6168: rendered from `params`, so every batch of a batched brief carries the lines.
+  const directionSection = renderDirectionSection(params.directions, taskId);
+  if (directionSection) {
+    sections.push(directionSection);
   }
 
   if (readOnlyIntent) {
