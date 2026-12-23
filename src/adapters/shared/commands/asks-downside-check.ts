@@ -21,29 +21,36 @@
  * incident has to reach a person whatever its form.
  *
  * What this does NOT do: it does not judge whether a named downside is true or
- * large enough. A sentence that describes any consequence passes. The field
- * makes the author answer the question; the rule text decides the rest
+ * large enough. A sentence that describes any consequence passes, however it
+ * begins, and a sentence the check cannot place passes too: a refused real
+ * question costs more than a needless one that gets through. The field makes
+ * the author answer the question; the rule text decides the rest
  * (`.minsky/rules/humility.mdc` §Stakes filter).
+ *
+ * The downside is stored on the ask's metadata and shown to the person who
+ * decides (`@minsky/shared/ask-downside`).
  *
  * Callers that build their asks in code (credential, app-grant and ACP
  * permission requests) do not go through `asks.create` and are not checked.
  */
 import { ValidationError } from "@minsky/domain/errors/index";
 import { APPROVAL_TOKEN } from "@minsky/shared/ask-approval";
+import { ASK_DOWNSIDE_METADATA_KEY } from "@minsky/shared/ask-downside";
 import type { AskKind } from "@minsky/domain/ask/types";
 
 /** Parameter name on `asks.create`, and the name every refusal uses. */
 export const DOWNSIDE_PARAM = "downsideIfWrong";
 
 /** Metadata key the downside is stored under on the ask row. */
-export const DOWNSIDE_METADATA_KEY = "downsideIfWrong";
+export const DOWNSIDE_METADATA_KEY = ASK_DOWNSIDE_METADATA_KEY;
 
 export const DOWNSIDE_PARAM_DESCRIPTION =
   "Required for a permission question (kind authorization.approve, or direction.decide whose " +
   "options are only yes and no): one sentence on what goes wrong if the answer is yes and that " +
   "turns out to be a mistake, for example 'the old key stops working at once and every client " +
-  "is locked out until the new one is entered'. 'None', 'reversible' or 'can be undone' is " +
-  "refused: when nothing can go wrong, do not ask. Do the step and report it in one line.";
+  "is locked out until the new one is entered'. Say it in the question too: it is shown to the " +
+  "person who decides. 'None', 'reversible' or 'can be undone' is refused: when nothing can go " +
+  "wrong, do not ask. Do the step and report it in one line.";
 
 export interface PermissionQuestionInput {
   kind?: AskKind;
@@ -60,10 +67,34 @@ export interface PermissionQuestionInput {
 
 const DECLINE_TOKEN = /^(no|den(y|ied)|declined?|reject(ed)?|refused?|hold|not now|don'?t)$/i;
 
-function isYesOrNo(value: unknown): boolean {
-  if (typeof value !== "string") return false;
-  const token = value.trim();
-  return APPROVAL_TOKEN.test(token) || DECLINE_TOKEN.test(token);
+/**
+ * A label that begins with a yes or a no: "Yes, go ahead", "No - keep the name".
+ * The word must end there, so "No-downtime path" is an alternative, not a no.
+ */
+const YES_LEAD =
+  /^\W*(yes|yep|yeah|yup|ok|okay|sure|approved?|allow|go ahead|do it|proceed)(?![\w-])/i;
+const NO_LEAD =
+  /^\W*(no|nope|nah|den(y|ied)|declined?|reject(ed)?|refused?|hold|not now|don'?t|do not|leave it|cancel)(?![\w-])/i;
+
+type Answer = "yes" | "no" | undefined;
+
+function answerOfText(text: unknown): Answer {
+  if (typeof text !== "string") return undefined;
+  const token = text.trim();
+  if (APPROVAL_TOKEN.test(token) || YES_LEAD.test(token)) return "yes";
+  if (DECLINE_TOKEN.test(token) || NO_LEAD.test(token)) return "no";
+  return undefined;
+}
+
+/**
+ * Whether an option is a yes, a no, or something else. The value decides when
+ * it says either; otherwise the label does. `asks.create` copies a missing
+ * value from the label, so "Yes, go ahead" arrives in both places.
+ */
+function answerOfOption(option: { label?: string; value?: unknown }): Answer {
+  if (option.value === true) return "yes";
+  if (option.value === false) return "no";
+  return answerOfText(option.value) ?? answerOfText(option.label);
 }
 
 /**
@@ -76,21 +107,35 @@ export function isPermissionQuestion(
 ): boolean {
   if (params.kind === "authorization.approve") return true;
   if (params.kind !== "direction.decide") return false;
-  const options = params.options ?? [];
-  if (options.length === 0) return false;
-  const hasYes = options.some(
-    (option) => typeof option.value === "string" && APPROVAL_TOKEN.test(option.value.trim())
-  );
-  return hasYes && options.every((option) => isYesOrNo(option.value));
+  const answers = (params.options ?? []).map(answerOfOption);
+  return answers.includes("yes") && answers.every((answer) => answer !== undefined);
 }
 
 // ---------------------------------------------------------------------------
 // Does the downside name anything?
 // ---------------------------------------------------------------------------
 
-/** Says outright that the step cannot be taken back. Always a downside. */
-const IRREVERSIBLE =
-  /\b(cannot|can't|can not|could not|couldn't|won't|will not|not) be (undone|reverted|restored|recovered|rolled back)\b|\birreversibl|\bfor good\b|\bpermanent/i;
+const UNDONE = "(?:undone|reverted|reversed|restored|recovered|rolled back|recalled|taken back)";
+const UNDOABLE = "(?:reversible|revertible|undoable|recoverable|restorable)";
+
+/**
+ * Says outright that the step cannot be taken back, or only at a price:
+ * "cannot be undone", "not reversible", "no backup", "undone only by hand".
+ * Always a downside. Read before the denials below, so that "not reversible"
+ * is never taken for "reversible".
+ */
+const IRREVERSIBLE = new RegExp(
+  [
+    `\\b(?:cannot|can't|can not|could not|couldn't|won't|will not|not|never) be (?:easily |ever |simply )?${UNDONE}\\b`,
+    `(?:\\bnot|n't|\\bnever|\\bhardly|\\bbarely|\\bno longer)\\s+(?:\\w+\\s+){0,2}?${UNDOABLE}\\b`,
+    `\\b(?:${UNDONE}|undo|revert|restore|recover) (?:it |this |that )?only\\b`,
+    `\\bonly (?:be )?${UNDONE}\\b`,
+    "\\birreversibl|\\bunrecoverabl|\\bfor good\\b|\\bpermanent",
+    "\\bno way (?:back|to (?:undo|restore|recover|revert|reverse))\\b",
+    "\\bno (?:backup|copy|undo)\\b",
+  ].join("|"),
+  "i"
+);
 
 /** "nothing permanent", "not irreversible": the opposite of the above. */
 const NEGATED_IRREVERSIBLE =
@@ -102,27 +147,45 @@ const PLACEHOLDER =
 
 /**
  * Phrases that deny a downside or only say the step can be taken back. Each is
- * removed before the remaining words are counted, and finding one means the
- * text must go on to name something after a "but".
+ * removed before the remaining words are judged.
+ *
+ * The bare word at the start counts only when it stands alone ("None.", "No,
+ * ..."). "No one can sign in" and "Nothing can restore the rows" are downsides
+ * that happen to begin with that word.
  */
 const DENIALS: RegExp[] = [
-  /^\W*(none|nothing|nil|nope|no)\b/i,
+  /^\W*(none|nothing|nil|nope|nah|no|not really|not much)(\s+(really|at all|whatsoever|that i (can|could) (see|think of)|i (can|could) think of|as far as i (know|can tell)))?\s*(?=[.;:,!—–]|$)/i,
   /\bno (real |actual |meaningful |known |significant |serious |practical |lasting |obvious |particular )?(downsides?|risks?|harm|damage|drawbacks?|problems?|issues?|consequences?|impact|costs?)\b/gi,
   /\bnothing (goes|can go|will go|would go|could go) wrong\b/gi,
   /\bnothing (breaks|changes|happens|is lost|is deleted|is removed|bad)\b/gi,
+  /\bno (\w+ ){1,2}(is|are|gets?|will be|would be) (lost|deleted|removed|changed|touched|affected|harmed|broken)\b/gi,
   /\b(fully |easily |completely |entirely |trivially )?(reversible|revertible|undoable|harmless|risk-free|riskless)\b/gi,
   /\b(is|it's|its|are|perfectly|completely|totally|quite) safe\b/gi,
   /^\W*safe\b/i,
   /\b(low|minimal|negligible|no|little|zero)[- ]risk\b/gi,
   /(^|[.;,:]\s*)(minimal|negligible|trivial|minor|tiny|small|low|not much)\s*(?=[.;,:]|$)/gi,
   /\b(can|could|may) (easily |always |simply |just )?be (undone|reverted|removed|restored|rolled back|taken out|taken back|changed back|deleted again)( again| later| at any time| any time| easily)?/gi,
-  /\b(i|we|you) can (easily |always |simply |just )?(undo|revert|remove|restore|roll back|take) (it|this|that|them)( out| back)?( again| later| at any time| any time| easily)?/gi,
+  /\b(i|we|you) can (easily |always |simply |just )?(undo|revert|remove|restore|roll back|roll|take) (it|this|that|them)( out| back)?( again| later| at any time| any time| easily)?/gi,
   /\beas(y|ily) to (undo|revert|reverse|remove)\b/gi,
   /\b(easily|simply|quickly) (reverted|undone|removed|restored)\b/gi,
 ];
 
+/** Remove every denial; report whether one was found. */
+function stripDenials(text: string): { rest: string; denied: boolean } {
+  let rest = text;
+  for (const pattern of DENIALS) rest = rest.replace(pattern, " ");
+  return { rest, denied: rest !== text };
+}
+
 /** Where a sentence turns from "no harm" to the harm it does name. */
 const CONTRAST = /\b(but|however|except|although|though|yet|apart from|other than)\b/i;
+
+/**
+ * Words that name harm. Consulted only when the text also denies a downside
+ * and has no "but": "No downside for you, the team loses the staging box".
+ */
+const HARM =
+  /\b(los[te]s?|losing|loss|gone|down|downtime|outage|offline|unavailable|breaks?|breaking|broken|fail(s|ed|ing|ure)?|lock(ed|s)? out|locked|stops?|stopped|delet\w+|eras\w+|wip\w+|overwrit\w+|corrupt\w*|leak\w*|expos\w+|costs?|charg\w+|bill(ed|s|ing)?|paid|pays?|paying|dollars?|spen[dt]\w*|cannot|can't|unable|no longer|interrupt\w*|block\w*|crash\w*|unreviewed|miss(es|ed|ing)?|drop(s|ped)?|stale|wrong|stuck|expir\w+|revok\w+|duplicat\w+|visible|public|restart\w*|disconnect\w*|kill\w*|slow\w*|quota|limit|refused|errors?)\b|\$\s?\d/i;
 
 const STOPWORDS = new Set(
   (
@@ -140,36 +203,50 @@ function contentWordCount(text: string): number {
   return new Set(words.filter((word) => !STOPWORDS.has(word))).size;
 }
 
-/** Fewest distinct content words that can describe a consequence ("deletes the backup folder"). */
-const MIN_CONTENT_WORDS = 3;
+/** Fewest distinct content words that can describe a consequence ("the service restarts"). */
+const MIN_CONTENT_WORDS = 2;
+
+/** Fewest after a "but": the denial before it has to be outweighed ("but Docker is down"). */
+const MIN_CONTENT_WORDS_AFTER_CONTRAST = 3;
+
+/** A first sentence this long, free of denials, is taken as the consequence itself. */
+const MIN_LEADING_SENTENCE_WORDS = 4;
 
 /**
  * True when `text` names no downside: empty, a placeholder, a denial ("none",
  * "no real downside"), or only the statement that the step can be undone.
  *
- * A denial followed by a contrast still passes when what follows the contrast
- * names something: "no risk to data, but the service is down for a minute".
+ * A text that also denies or mentions the way back still passes when it names
+ * something, in any of three shapes:
+ *
+ *   - after a contrast: "no risk to data, but the service is down for a minute";
+ *   - with a word of harm: "No downside for you, the team loses the staging box";
+ *   - as a first sentence of its own, before the way back: "Deploys pause for
+ *     the whole team. I can revert it afterwards."
+ *
+ * When none of the rules places the text, it passes.
  */
 export function isEmptyDownside(text: string | undefined): boolean {
   const trimmed = (text ?? "").trim();
   if (trimmed.length === 0) return true;
   if (PLACEHOLDER.test(trimmed)) return true;
-  if (IRREVERSIBLE.test(trimmed) && !NEGATED_IRREVERSIBLE.test(trimmed)) {
-    return contentWordCount(trimmed) < 2;
-  }
+  if (IRREVERSIBLE.test(trimmed) && !NEGATED_IRREVERSIBLE.test(trimmed)) return false;
 
-  let denied = false;
-  let rest = trimmed;
-  for (const pattern of DENIALS) {
-    const stripped = rest.replace(pattern, " ");
-    if (stripped !== rest) denied = true;
-    rest = stripped;
-  }
-  if (!denied) return contentWordCount(rest) < MIN_CONTENT_WORDS;
+  const { rest, denied } = stripDenials(trimmed);
+  if (!denied) return contentWordCount(rest) < MIN_CONTENT_WORDS && !HARM.test(rest);
 
   const turn = CONTRAST.exec(rest);
-  if (!turn) return true;
-  return contentWordCount(rest.slice(turn.index + turn[0].length)) < MIN_CONTENT_WORDS;
+  if (
+    turn &&
+    contentWordCount(rest.slice(turn.index + turn[0].length)) >= MIN_CONTENT_WORDS_AFTER_CONTRAST
+  ) {
+    return false;
+  }
+  if (HARM.test(rest) && contentWordCount(rest) >= MIN_CONTENT_WORDS) return false;
+
+  const firstSentence = trimmed.split(/[.;!?\n]/, 1)[0] ?? "";
+  const lead = stripDenials(firstSentence);
+  return lead.denied || contentWordCount(lead.rest) < MIN_LEADING_SENTENCE_WORDS;
 }
 
 // ---------------------------------------------------------------------------
@@ -180,7 +257,7 @@ const RESERVED_SUBJECTS: Array<{ label: string; pattern: RegExp }> = [
   {
     label: "deleting for good",
     pattern:
-      /\bdelet|\berase|\bwipe|\bpurge|\bfor good\b|\bpermanent|\bcannot be undone|\bdrop (the )?(table|database|column)/i,
+      /\bdelet|\beras|\bwip(e|es|ed|ing)\b|\bpurg|\bremov|\btruncat|\boverwrit|\bdestroy|\bdiscard|\bforce[- ]?push|\bget(s|ting)? rid of|\bclear(s|ed|ing)? out|\bthrow(s|ing)? away|\bempt(y|ies|ied|ying) (the |my |your |a )?\w+|\brm -rf?\b|\bfor good\b|\bpermanent|\bcannot be undone|\bdrop(s|ped|ping)? (the |a )?(table|database|column|volume|bucket|index)/i,
   },
   {
     label: "keys or credentials",
@@ -218,18 +295,28 @@ const RESERVED_SUBJECTS: Array<{ label: string; pattern: RegExp }> = [
 /** Link targets name hosts, not subjects: a link to a commit is not a question about GitHub. */
 const LINK_TARGET = /\]\([^)]*\)|\bhttps?:\/\/\S+|\b[a-z]+:\/\/\S+/gi;
 
-/** "nothing is deleted", "no production change": the clause says the subject is NOT touched. */
-const NEGATED_CLAUSE = /\b(nothing|not|no|never)\b[^.;,:\n]{0,25}/gi;
+/**
+ * "nothing is deleted", "no production change", "does not touch the key": the
+ * clause says the subject is NOT touched. A bare "not" is left alone: "Why not
+ * delete the old backups?" proposes the deletion.
+ */
+const NEGATED_CLAUSE =
+  /\b(nothing|no|never|(?:does|do|did|will|would|is|are|was|were|has|have)(?: not|n't))\b[^.;,:\n?]{0,25}/gi;
 
 /**
  * Labels of the still-a-question subjects the text mentions.
  *
  * Used only to choose the refusal's wording, so it errs toward naming a
- * subject: a wrong label costs a more careful message, a missed one could read
- * as leave to go ahead with a deletion.
+ * subject: a wrong label costs a more careful message, a missed one gets the
+ * message that says to go ahead when nothing can go wrong. It is a word list
+ * and cannot be complete, which is why both messages name the full list of
+ * what still needs a question.
+ *
+ * Statements that the step can be taken back ("can be removed again") are
+ * dropped first: they are not a deletion.
  */
 export function reservedSubjects(text: string): string[] {
-  const cleaned = text.replace(LINK_TARGET, " ").replace(NEGATED_CLAUSE, " ");
+  const cleaned = stripDenials(text.replace(LINK_TARGET, " ")).rest.replace(NEGATED_CLAUSE, " ");
   return RESERVED_SUBJECTS.filter(({ pattern }) => pattern.test(cleaned)).map(({ label }) => label);
 }
 
@@ -248,7 +335,12 @@ const WHAT_A_DOWNSIDE_IS =
   `\`${DOWNSIDE_PARAM}\` must say in one sentence what goes wrong if the answer is yes and that ` +
   "turns out to be a mistake (for example: 'the old key stops working at once and every " +
   "client is locked out until the new one is entered'). 'None', 'reversible' and 'can be " +
-  "undone' name no downside.";
+  "undone' name no downside. Say the downside in the question too: the person who decides " +
+  "reads the question.";
+
+const READS_AS_DENIAL =
+  "What the field holds now reads as a denial or as a statement that the step can be undone. " +
+  "Begin with what goes wrong, then say how it could be undone.";
 
 /**
  * Refuse a permission question that carries no options or names no downside.
@@ -271,6 +363,7 @@ export function validatePermissionQuestionNamesDownside(params: PermissionQuesti
   }
 
   if (!isEmptyDownside(params.downsideIfWrong)) return;
+  const fieldNote = (params.downsideIfWrong ?? "").trim().length > 0 ? ` ${READS_AS_DENIAL}` : "";
 
   const subjects = reservedSubjects(
     [params.title, params.question, params.downsideIfWrong].filter(Boolean).join("\n")
@@ -279,14 +372,16 @@ export function validatePermissionQuestionNamesDownside(params: PermissionQuesti
     throw new ValidationError(
       `asks.create refused: this permission question names no downside. It mentions ` +
         `${subjects.join(", ")}, which still needs asking, so keep the question and fill in ` +
-        `the field. ${WHAT_A_DOWNSIDE_IS} ${STILL_A_QUESTION} Only if the step itself does ` +
-        `none of these and nothing can go wrong: do not ask, do it and report it in one ` +
+        `the field. ${WHAT_A_DOWNSIDE_IS}${fieldNote} ${STILL_A_QUESTION} This check reads ` +
+        `words and cannot see the step. Only if the step itself does none of these, the word ` +
+        `came up in passing and nothing can go wrong: do not ask, do it and report it in one ` +
         `line, what you did and how to undo it.`
     );
   }
 
   throw new ValidationError(
-    `asks.create refused: this permission question names no downside. ${WHAT_A_DOWNSIDE_IS} ` +
+    `asks.create refused: this permission question names no downside. ${WHAT_A_DOWNSIDE_IS}` +
+      `${fieldNote} ` +
       "If you can name none, do not ask. Do the step, then report it in one line: what you " +
       `did and how to undo it. ${STILL_A_QUESTION} For one of those, ask and name the downside.`
   );

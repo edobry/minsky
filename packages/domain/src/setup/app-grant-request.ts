@@ -149,12 +149,11 @@ export function buildAppGrantRequestAsk(input: BuildAppGrantRequestInput): AppGr
  * human — the failure this feature must never wait on silently.
  *
  * **The same history as the credential request.** Until mt#6154
- * `authorization.approve` was the sole member of `POLICY_ELIGIBLE_KINDS`
- * (`../ask/policy.ts`), so the one kind that reaches the operator inbox was also
- * the one kind phase-1 policy consultation could short-circuit — a path that
- * fired repeatedly (mt#3233) on well-formed questions. The set is empty now, so
- * a new request cannot be closed this way; the check stays for stored rows and
- * against a kind being added back.
+ * `authorization.approve`, the one kind that reaches the operator inbox, was also
+ * the one kind the router's phase-1 policy consultation could short-circuit — a
+ * path that fired repeatedly (mt#3233) on well-formed questions. That phase and
+ * its matcher are removed, so a new request cannot be closed this way; the check
+ * stays for stored rows.
  *
  * Because resolution here is by COVERAGE PRESENCE, a policy close cannot produce
  * a false "satisfied" — it produces a request that never resolves at all, while

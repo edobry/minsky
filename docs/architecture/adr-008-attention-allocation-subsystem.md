@@ -58,7 +58,7 @@ We introduce the **Ask subsystem** as a new domain layer at `packages/domain/src
 1. An `Ask` entity (typed + persisted) with a classified `kind`
 2. A seven-kind taxonomy with per-kind routing, SLA, and sync/async posture
 3. An eight-stage lifecycle (detection → accounting) with per-kind state machines
-4. A router that consults policy first, then routes by kind to the appropriate transport
+4. A router that routes by kind to the appropriate transport. As first accepted it consulted policy first and closed what policy covered; that close path is retired (see §Router and the amendment of 2026-12-22 under research question 9)
 5. An attention-accounting model that records cost per kind and per task
 
 ### The Ask entity
@@ -152,22 +152,22 @@ export interface ContextRef {
 Notes:
 
 - **`classifierVersion`** is carried on each Ask so the taxonomy can evolve without orphaning historical rows. Ask reclassification happens as a background migration, not in the hot path.
-- **`routingTarget = "operator"`** and **`"policy"`** are pseudo-agents, not a stringly-typed hack: they represent the two non-agent resolvers and are treated as first-class routing targets with their own SLAs.
+- **`routingTarget = "operator"`** and **`"policy"`** are pseudo-agents, not a stringly-typed hack: they represent the two non-agent resolvers and are treated as first-class routing targets with their own SLAs. The router no longer selects `"policy"` (see §Router); the value stays in the type because stored Asks carry it.
 - The entity is **generic across transports**. An Ask that ends up routed to AG-UI and one routed to the inbox have the same schema; the difference is a function of `kind` × `routingTarget` × the transport adapter.
 
 ### The 7 ask kinds
 
 Naming is `{domain}.{verb}`. The taxonomy is deliberately narrow — each kind is a distinct routing/SLA/posture cluster, not a UX category.
 
-| Kind                    | What it asks                                                                | Sync/Async                   | Default target                                | Cost register                                   |
-| ----------------------- | --------------------------------------------------------------------------- | ---------------------------- | --------------------------------------------- | ----------------------------------------------- |
-| `capability.escalate`   | Thinker is not smart enough — bigger model, specialist subagent             | Sync, seconds                | Subagent (Opus / specialist)                  | Token; no operator cost unless escalation fails |
-| `information.retrieve`  | Missing a fact — docs, search, a prior artifact                             | Mostly sync, seconds–minutes | Retriever (RAG/docs); operator iff uncaptured | Token; operator only on gap                     |
-| `authorization.approve` | Can act, shouldn't without permission — policy first; user if policy silent | Sync, seconds–hours          | Policy → operator                             | Operator attention (quick)                      |
-| `direction.decide`      | Preference-bound choice — architectural, precedent-setting, scope-level     | Async, hours–days            | Operator (rarely automatable)                 | Operator attention (deep)                       |
-| `coordination.notify`   | Peer might be affected — informational, not blocking                        | Fire-and-forget              | Peer agents, mesh broadcast                   | None on operator                                |
-| `quality.review`        | Output needs validation — tests, reviewers, taste                           | Async-OK, minutes–hours      | Reviewer agent → operator for taste           | Mixed; operator only for subjective dimensions  |
-| `stuck.unblock`         | Multiple attempts failed, fresh eyes needed                                 | Sync if critical-path        | Opus → peer → operator                        | Operator only as last resort                    |
+| Kind                    | What it asks                                                            | Sync/Async                   | Default target                                | Cost register                                   |
+| ----------------------- | ----------------------------------------------------------------------- | ---------------------------- | --------------------------------------------- | ----------------------------------------------- |
+| `capability.escalate`   | Thinker is not smart enough — bigger model, specialist subagent         | Sync, seconds                | Subagent (Opus / specialist)                  | Token; no operator cost unless escalation fails |
+| `information.retrieve`  | Missing a fact — docs, search, a prior artifact                         | Mostly sync, seconds–minutes | Retriever (RAG/docs); operator iff uncaptured | Token; operator only on gap                     |
+| `authorization.approve` | Can act, shouldn't without permission, and a real downside can be named | Sync, seconds–hours          | Operator                                      | Operator attention (quick)                      |
+| `direction.decide`      | Preference-bound choice — architectural, precedent-setting, scope-level | Async, hours–days            | Operator (rarely automatable)                 | Operator attention (deep)                       |
+| `coordination.notify`   | Peer might be affected — informational, not blocking                    | Fire-and-forget              | Peer agents, mesh broadcast                   | None on operator                                |
+| `quality.review`        | Output needs validation — tests, reviewers, taste                       | Async-OK, minutes–hours      | Reviewer agent → operator for taste           | Mixed; operator only for subjective dimensions  |
+| `stuck.unblock`         | Multiple attempts failed, fresh eyes needed                             | Sync if critical-path        | Opus → peer → operator                        | Operator only as last resort                    |
 
 These are **orthogonal routing clusters**, not an exhaustive ontology. A newly discovered ask that doesn't map onto one of the seven is a signal that the taxonomy needs extension, not that the ask has the wrong kind.
 
@@ -178,8 +178,8 @@ Detection → Classification → Routing → Packaging → Suspension → Respon
 ```
 
 - **Detection** — a callsite emits a raw `AskIntent` (pre-classification). Current detection sites: 2-strikes rule, PR merge attempt, System 3\* detector (future). **A session commit is not one.** A routine commit is inside the standing delegation boundary, so it is not a decision point, and `authorization.approve` means "can act, shouldn't without permission". Commits did file one such Ask each, created before the commit ran and gating nothing; consulting policy first and recording covered commits as `authorization.policy_covered` events only hid them while the policy matcher happened to match. `sessionCommit` therefore files neither: a refused commit returns the refusal to its caller, and its changes stay in the session workspace. Stored Asks and events of both kinds remain readable. `quality.review` Asks whose PR never merges are retired by a recurring reconciliation sweep (`packages/domain/src/ask/stale-suspended-close.ts`, run by the cockpit daemon) once their parent task is terminal. The sweep never closes an `authorization.approve` Ask, because its subject can outlive the parent task.
-- **Classification** — the classifier assigns `kind` and sets `classifierVersion`. Starting policy: **agent self-declaration with policy override**. The caller emits its best guess; the router verifies it against policy coverage and can overwrite before dispatch. Confidence is not modeled numerically at v1; the router logs disagreements for audit.
-- **Routing** — policy is consulted first (see §Router below). If policy covers the decision, the Ask short-circuits to `closed` with `responder = "policy"`. Otherwise the router picks a target by kind and operator preference.
+- **Classification** — the classifier assigns `kind` and sets `classifierVersion`. The policy that holds: **agent self-declaration**. The caller emits its best guess and the router routes by it. The override against policy coverage that this ADR first described went with the policy close path (§Router). Confidence is not modeled numerically at v1. A permission question (an `authorization.approve` Ask, or a `direction.decide` Ask whose options are only a yes and a no) is refused at creation unless it carries options and names what goes wrong if the yes was a mistake: when nothing can go wrong, the agent does the step and reports it, and no Ask is filed.
+- **Routing** — the router picks a target by kind and operator preference (see §Router below). It closes nothing by itself: every Ask that reaches it is routed. Stored Asks with `responder = "policy"` date from the retired policy close path.
 - **Packaging** — the router materializes the options, deadline, fallback, and context snapshot the responder will need. This is where a kind-specific `AskPayload` is built.
 - **Suspension** — the caller's execution stalls waiting for the response. Sync asks block the current turn; async asks return control and resume on response.
 - **Response** — the responder produces a payload. The router validates the shape against the kind's `AskResponse` discriminated union.
@@ -188,7 +188,7 @@ Detection → Classification → Routing → Packaging → Suspension → Respon
 
 For sync cases with an attached AG-UI client, stages 5 and 7 are carried by `RUN_FINISHED outcome=interrupt` + `resume`. The Ask subsystem owns the other six stages in every case; AG-UI is one transport among several.
 
-### Router: policy-first → escalate-if-uncovered
+### Router: route by kind, close nothing
 
 ```typescript
 // packages/domain/src/ask/router.ts
@@ -204,16 +204,13 @@ export interface RoutedAsk extends Ask {
 }
 ```
 
-The router is a two-phase decision:
+The router makes one decision: **transport dispatch**. It picks a target by kind using the table above, overridable per-Ask via `routingTarget`. An Ask with `severity: "incident"` goes to the operator whatever its kind.
 
-1. **Policy consultation** — does existing policy cover the action the Ask is about?
+**What the router does not do any more.** As first accepted, the router was a two-phase decision, and phase 1 was policy consultation: it read CLAUDE.md rules, project rules (`.claude/rules/*`) and task-spec constraints, and when a statement there _named the action or its category_ and _named the authority under which it resolves_, it closed the Ask as `responder = "policy"` with the citation in the response payload. Phase 1 is removed, together with its matcher and its file reads. The router reads no policy text, selects `"policy"` for no Ask and closes none. The measurement behind this is in the amendment of 2026-12-22 under research question 9: no stored policy close cited a statement that granted anything.
 
-   - Policy sources (in order): CLAUDE.md rules → project rules (`.claude/rules/*`) → task-spec constraints → long-lived memories → `.minsky/policy/*` (future).
-   - **Coverage semantics (starting position; revisable):** an action is "covered" if a policy statement _names the action or its category_ AND _names the authority under which it resolves_. Name-match alone is not enough (avoids false green-lights from incidental mentions). Category-match requires the category to be explicitly enumerated.
-   - If covered, the router closes the Ask as `responder = "policy"` with the policy citation in the response payload.
-   - No emit site consults policy at detection time now: `sessionCommit` did until it stopped (see §The 8-stage lifecycle, Detection). Policy is consulted only in the router's phase 1, which an Ask with `severity: "incident"` skips.
+Policy is still where an agent looks before it asks. It no longer answers in the principal's place. No emit site consults policy at detection time either: `sessionCommit` did until it stopped (see §The 8-stage lifecycle, Detection).
 
-2. **Transport dispatch** — for uncovered asks, the router picks a target by kind using the table above, overridable per-Ask via `routingTarget`.
+A close path may come back only with a caller that names the action and a statement that names the authority under which it resolves.
 
 ### Transport-binding matrix
 
@@ -221,7 +218,7 @@ The router is a two-phase decision:
 | ----------------------- | ---------------------------------------------------------- | --------------------------------------------------- | -------------------------------------------------------- |
 | `capability.escalate`   | Subagent dispatch (via Task tool)                          | —                                                   | Session metadata only                                    |
 | `information.retrieve`  | Retriever API (docs, RAG) → AG-UI interrupt iff uncaptured | —                                                   | Session metadata; operator-escalated entries go to Inbox |
-| `authorization.approve` | Policy-resolver → AG-UI interrupt (sync) / Inbox (async)   | Mesh notify on resolve                              | Inbox                                                    |
+| `authorization.approve` | AG-UI interrupt (sync) / Inbox (async)                     | Mesh notify on resolve                              | Inbox                                                    |
 | `direction.decide`      | Inbox                                                      | AG-UI interrupt if operator has an attached session | Inbox                                                    |
 | `coordination.notify`   | Mesh signal (LISTEN/NOTIFY + SSE)                          | —                                                   | Signal log                                               |
 | `quality.review`        | Reviewer subagent → Inbox for operator taste pass          | AG-UI interrupt for inline review                   | Inbox for operator entries                               |
@@ -232,7 +229,7 @@ Notes on this matrix:
 - **AG-UI is a format, not a kind.** It is the sync wire format when an interactive client is attached; its `RUN_FINISHED outcome=interrupt` event carries asks that a sync-capable client can resolve. This matches the AG-UI evaluation's recommendation: adopt the interrupt pattern, not the enum.
 - **The Inbox is the async backbone** for anything routed to the operator without an attached sync client. The Inbox schema requires no changes beyond the additions listed in its spec (kind field, classifier version, attention cost).
 - **The mesh is exclusively `coordination.notify`** — fire-and-forget peer notification. The mesh decision (Postgres LISTEN/NOTIFY + SSE) stands; no changes.
-- **Policy as transport** is a formal target (not a bypass): the router records a policy-resolved Ask with the citation, preserving the attention-cost ledger (cost = 0 but recorded). That suits a decision that would otherwise reach the operator. It does not suit a routine action: per-commit ask rows (~3,300 of them) buried live decisions, which is the evidence that "cost = 0 but recorded" as an Ask row was not actually cost-0.
+- **Policy as transport** is retired. It was a formal target: the router recorded a policy-resolved Ask with the citation, preserving the attention-cost ledger (cost = 0 but recorded). No Ask is resolved this way any more (§Router); stored rows keep the shape. It never suited a routine action: per-commit ask rows (~3,300 of them) buried live decisions, which is the evidence that "cost = 0 but recorded" as an Ask row was not actually cost-0.
 
 ### Attention accounting
 
@@ -276,30 +273,30 @@ Each question from the original spec, mapped to the decisions above.
 
 **2. State machine.** Covered in §The 8-stage lifecycle. Sync vs async does not require structurally different state machines; the distinction is in whether `suspension` blocks the caller or returns control. Per-kind specializations are expressed via `AskPayload` and `AskResponse` discriminated unions, not separate state machines.
 
-**3. Classifier.** v1 policy: **agent self-declaration with policy override**. The caller emits a best-guess kind; the router re-checks against policy coverage and can overwrite. Confidence is not modeled numerically at v1 — disagreements are logged for audit. Future: a supervisor-classifier subagent for unasked-direction detection.
+**3. Classifier.** **Agent self-declaration.** The caller emits a best-guess kind and the router routes by it. The re-check against policy coverage first described here is gone with the policy close path (§Router). Confidence is not modeled numerically at v1. Future: a supervisor-classifier subagent for unasked-direction detection.
 
-**4. Router.** Covered in §Router. Policy-first → escalate-if-uncovered. Policy sources are ordered (CLAUDE.md → project rules → task spec → memories → `.minsky/policy/*`). Priority/escalation chains are kind-specific (e.g., `stuck.unblock`: Opus → peer → Inbox → operator).
+**4. Router.** Covered in §Router. Route by kind; the router closes nothing. The ordered policy sources of the first version (CLAUDE.md → project rules → task spec → memories → `.minsky/policy/*`) are no longer read. Priority/escalation chains are kind-specific (e.g., `stuck.unblock`: Opus → peer → Inbox → operator).
 
 **5. Packaging.** Covered in §The 8-stage lifecycle (Packaging stage) and materialized via per-kind `AskPayload` types. Every packaged Ask carries: options (when the kind is decision-like), deadline, fallback, context snapshot (diffs/files/specs). Kind-specific: `authorization.approve` carries the action's diff; `direction.decide` carries alternatives with tradeoffs; `quality.review` carries the artifact under review.
 
-**6. Transport binding.** Covered in §Transport-binding matrix. The AG-UI evaluation's decision holds: AG-UI for sync-client subset, Inbox for async, mesh for notify, subagent dispatch for escalate/stuck, policy-resolver as a first-class transport.
+**6. Transport binding.** Covered in §Transport-binding matrix. The AG-UI evaluation's decision holds: AG-UI for sync-client subset, Inbox for async, mesh for notify, subagent dispatch for escalate/stuck. The policy-resolver, first accepted as a transport of its own, is retired (§Router).
 
 **7. Attention accounting.** Covered in §Attention accounting. Coarse ordinal + frequency-per-kind-per-task at v1. Budgets are observational, not enforced. System 3\* detector consumes this data.
 
 **8. Task-lifecycle integration.** Covered in §Task-lifecycle integration. `BLOCKED` gains rendering-time subtypes tied to the open Ask. Non-task-scoped asks live in Inbox without a task parent.
 
-**9. Policy-coverage semantics.** Starting position in §Router: explicit action-name AND authority-citation required. Category-match needs explicit enumeration. Name-match alone insufficient. **This is the most contested semantics in the subsystem.**
+**9. Policy-coverage semantics.** The starting position was: explicit action-name AND authority-citation required; category-match needs explicit enumeration; name-match alone insufficient. **This was the most contested semantics in the subsystem.** Both consumers of it are retired, in the two steps below, and §Router states what holds now.
 
-**Resolved by retirement.** The false-positive data showed that refinement was not the answer. Measured over the policy-coverage detector's 1,760-record log: **97.7% "covered"** (1,658), with the two largest match groups — 971 records between them — citing CLAUDE.md paragraphs unrelated to the writes they green-lit (the out-of-band-merge override; git's transient-operation markers), and 137 records whose two required signals were the SAME word. The implementation checked only that an authority token appeared _somewhere in the same statement_, never that it governed the action, so §Router's "names the authority **under which it resolves**" was never actually implemented. The detector surface is retired rather than repaired, for reasons that outlive the implementation: the System 3\* detector postulated its target problem from training dynamics and cited zero incidents, and the two failure families that named the detector as their backstop are read-side and justification-side failures a write-time coverage check cannot observe. **These §Router semantics remain the record for the policy-first close path**, which is unaffected; what is retired is the one consumer that tried to mechanize them at PreToolUse.
+**Resolved by retirement.** The false-positive data showed that refinement was not the answer. Measured over the policy-coverage detector's 1,760-record log: **97.7% "covered"** (1,658), with the two largest match groups — 971 records between them — citing CLAUDE.md paragraphs unrelated to the writes they green-lit (the out-of-band-merge override; git's transient-operation markers), and 137 records whose two required signals were the SAME word. The implementation checked only that an authority token appeared _somewhere in the same statement_, never that it governed the action, so §Router's "names the authority **under which it resolves**" was never actually implemented. The detector surface is retired rather than repaired, for reasons that outlive the implementation: the System 3\* detector postulated its target problem from training dynamics and cited zero incidents, and the two failure families that named the detector as their backstop are read-side and justification-side failures a write-time coverage check cannot observe. At that point the policy-first close path was left standing, as the other consumer of these semantics; the amendment below retires it.
 
-**Amendment, 2026-12-22: the policy-first close path is retired too.** The paragraph above left it standing because nobody had measured it. Measured since: every stored policy close of an approval request (1,716 on 2026-09-09, 516 more in December 2026) cited a statement that granted nothing, among them section headings, generated file headers and prohibitions. Nearly all were per-commit records, which are no longer filed; the others were real questions the principal never saw. Of the three options considered (remove the kind; keep phase 1 only for callers that name their action; keep it and accept the risk), the first was taken: the set of kinds eligible for a policy close is now empty, so the router routes every ask and closes none. The second option had one caller, the commit path, and that caller is gone. Policy is still where an agent looks before it asks; it no longer answers in the principal's place. A kind may come back only with a caller that names the action and a statement that names the authority under which it resolves.
+**Amendment, 2026-12-22: the policy-first close path is retired too.** The paragraph above left it standing because nobody had measured it. Measured since: every stored policy close of an approval request (1,716 on 2026-09-09, 516 more in December 2026) cited a statement that granted nothing, among them section headings, generated file headers and prohibitions. Nearly all were per-commit records, which are no longer filed; the others were real questions the principal never saw. Of the three options considered (remove the kind; keep phase 1 only for callers that name their action; keep it and accept the risk), the first was taken, and then carried through: the policy phase, its matcher and its file reads are removed from the router, so it routes every ask and closes none. The second option had one caller, the commit path, and that caller is gone. Policy is still where an agent looks before it asks; it no longer answers in the principal's place. A close path may come back only with a caller that names the action and a statement that names the authority under which it resolves. §Router, the lifecycle's Routing stage, the kinds table and the transport-binding matrix above are corrected to match.
 
 ## Consequences
 
 ### Benefits
 
 - **Scattered HITL unifies.** Inbox, mesh, AG-UI, PR approval, `BLOCKED`, and the 2-strikes rule all become transports for the same Ask entity. Cross-cutting changes (e.g., "add deadline to all HITL asks") become a one-place edit.
-- **Routing failures become visible.** The Waste/Usurp failure modes become measurable: Waste = asks that policy covered but were escalated anyway; Usurp = direction decisions that closed without an operator response (auto-classifier drift).
+- **Routing failures become visible.** The Waste/Usurp failure modes become measurable: Waste = asks that named no real downside and were escalated anyway; Usurp = direction decisions that closed without an operator response (auto-classifier drift).
 - **Attention debt is first-class.** A task's operator-attention cost is recoverable from the Ask log, not a metric the operator has to reconstruct mentally.
 - **New HITL features reuse plumbing.** Adding a new detector (System 3\*) or a new transport (e.g., Slack notify) is a leaf addition, not a new subsystem.
 - **Positioning sharpens.** Minsky is publicly "an attention-allocation system with a first-class Ask taxonomy" rather than "an agent platform with HITL somewhere." Humility becomes an advertised property, not an implicit norm.
@@ -307,8 +304,8 @@ Each question from the original spec, mapped to the decisions above.
 ### Trade-offs
 
 - **New subsystem surface.** Ask entity + router + transport adapters = a nontrivial addition. The risk is over-engineering for v1 before real usage shapes the taxonomy.
-  - Mitigation: v1 is scoped to entity + persistence + router skeleton + two transports (policy-resolver and Inbox). Other transports land incrementally.
-- **Policy-coverage semantics are fuzzy.** "Explicit action-name + authority citation" excludes a lot of sensible implicit coverage and may over-escalate. Too permissive in the other direction and the router will false-green-light.
+  - Mitigation: v1 was scoped to entity + persistence + router skeleton + two transports (policy-resolver and Inbox). Other transports landed incrementally; the policy-resolver is retired (§Router).
+- **Policy-coverage semantics are fuzzy.** "Explicit action-name + authority citation" excludes a lot of sensible implicit coverage and may over-escalate. Too permissive in the other direction and the router will false-green-light. This risk came true in the second direction, which is why the close path is retired (research question 9).
   - Mitigation: start strict; false-positive data from the System 3\* detector tunes the semantics (see question 9 for what that data showed).
 - **Classifier quality is the long-pole.** Agent self-declaration relies on the agent recognizing its own ask correctly — exactly the failure mode the noticing corollary warns about.
   - Mitigation: the System 3\* detector exists specifically to detect unasked directions; this ADR depends on that detector for classifier reliability in the `direction.decide` kind.
@@ -328,7 +325,7 @@ Each question from the original spec, mapped to the decisions above.
 This ADR is research. The implementation decomposes into the child tasks below. Each child is scoped to a single component and has its own success criteria.
 
 1. **Ask entity + persistence** — DB schema, TypeScript types, CRUD, `classifierVersion` migration path. Scope: ~400 lines domain + 1 migration. Depends on nothing.
-2. **Router skeleton + policy-resolver transport** — Router interface, policy consultation, `responder = "policy"` close path. No other transports yet. Depends on child #1.
+2. **Router skeleton + policy-resolver transport** — Router interface, policy consultation, `responder = "policy"` close path. No other transports yet. Depends on child #1. (Built as described; the policy consultation and close path were later retired, see §Router.)
 3. **Inbox transport binding (Inbox integration)** — adapt the existing Inbox design to be the persistence for `direction.decide` / async `authorization.approve` / async `quality.review`. Owned by the Inbox work; depends on child #1 landing first.
 4. **AG-UI transport binding (Layer 2 executor integration)** — sync interrupt emitter for `authorization.approve` and sync `quality.review`. Owned by the Layer 2 executor work; depends on child #1 landing first.
 5. **Mesh transport binding (mesh push integration)** — `coordination.notify` routing. Owned by the mesh push work; depends on child #1 landing first.

@@ -20,6 +20,7 @@ import { join } from "path";
 import { tmpdir } from "os";
 
 import { policyFirstRoute, buildPolicyClosedEvent } from "./router";
+import * as policyModule from "./policy";
 import { closeWithPolicy } from "./transports/policy-resolver";
 import type { TransportBinding } from "./router";
 import type { Ask } from "./types";
@@ -61,6 +62,15 @@ function makeAsk(kind: Ask["kind"], title = "test ask"): Ask {
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+describe("the retired policy phase", () => {
+  it("leaves no matcher and no file loader to call: the policy module holds types only", () => {
+    // The router used to read CLAUDE.md and every rule file for each ask, to
+    // reach a result that was always "not covered". With nothing exported
+    // here there is nothing left for the router to read with.
+    expect(Object.keys(policyModule)).toEqual([]);
+  });
+});
 
 describe("policyFirstRoute", () => {
   let tmpDir: string;

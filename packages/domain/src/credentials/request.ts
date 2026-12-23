@@ -140,15 +140,13 @@ export function buildCredentialRequestAsk(
  * True when the router resolved this ask in-policy rather than routing it to a
  * human — the failure this feature must never wait on silently.
  *
- * **Why this check exists.** Until mt#6154 `authorization.approve` was the sole
- * member of `POLICY_ELIGIBLE_KINDS` (`../ask/policy.ts`), so the one kind that
- * reaches the operator inbox was also the one kind phase-1 policy consultation
- * could short-circuit. That path fired repeatedly (mt#3233), closing
- * operator-bound asks in ~150ms against topically unrelated citations, with
- * `tokenCost: 0` and no operator ever seeing them. The set is empty now and the
- * router closes nothing, so a NEW request cannot be closed this way. The check
- * stays for rows closed before that, and so that re-adding a kind cannot make
- * this feature wait in silence again.
+ * **Why this check exists.** Until mt#6154 `authorization.approve`, the one kind
+ * that reaches the operator inbox, was also the one kind the router's phase-1
+ * policy consultation could short-circuit. That path fired repeatedly (mt#3233),
+ * closing operator-bound asks in ~150ms against topically unrelated citations,
+ * with `tokenCost: 0` and no operator ever seeing them. That phase and its
+ * matcher are removed and the router closes nothing, so a NEW request cannot be
+ * closed this way. The check stays for rows closed before that.
  *
  * For a credential request the consequence is worse than for a decision ask.
  * Resolution here is by credential PRESENCE, so a policy close cannot produce a
@@ -314,7 +312,7 @@ export function classifyCredentialRequest(
   }
 
   // A phase-1 policy close is NOT a decline, and the difference is the whole
-  // point of the distinction. Until mt#6154 emptied POLICY_ELIGIBLE_KINDS, this
+  // point of the distinction. Until mt#6154 removed the policy phase, this
   // request's own kind was the one the router could auto-resolve against an
   // unrelated citation in ~150ms with nobody ever seeing it (mt#3233), and such
   // rows are still stored. Reporting that as "the principal declined" would attribute to

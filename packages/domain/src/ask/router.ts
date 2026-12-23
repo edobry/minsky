@@ -1,11 +1,13 @@
 /**
  * Ask router — ADR-008 §Router.
  *
- * Three-phase decision:
- *   Phase 1: policy consultation — if an existing policy covers the Ask,
- *            short-circuit to closed with responder="policy".
- *   Phase 2: for uncovered asks, pick routingTarget and transport by kind
- *            per the ADR-008 transport-binding matrix.
+ * Three phases, of which one is left:
+ *   Phase 1: RETIRED (mt#6154). The router used to consult policy text and
+ *            close an ask it found covered, with responder="policy". No
+ *            stored close ever cited a statement that granted anything, so
+ *            the router closes nothing by itself and reads no policy file.
+ *   Phase 2: pick routingTarget and transport by kind per the ADR-008
+ *            transport-binding matrix.
  *   Phase 3: RETIRED (mt#4427). The service-window selector (mt#1490) used to
  *            suspend a `scheduled` ask until its window opened and a
  *            `deadline-bound` ask until its deadline came within
@@ -14,20 +16,16 @@
  *            the dispatch below for why the branches were dead even while the
  *            reaper ran.
  *
- * This module does NOT dispatch to non-policy transports. Inbox, AG-UI,
- * mesh, and subagent dispatch are separate child tasks (mt#1070, mt#454,
- * mt#700, mt#1001). The router produces a RoutedAsk or SuspendedAsk;
- * transport adapters consume it.
+ * This module does NOT dispatch. Inbox, AG-UI, mesh, and subagent dispatch
+ * are separate child tasks (mt#1070, mt#454, mt#700, mt#1001). The router
+ * produces a RoutedAsk; transport adapters consume it.
  *
  * Reference: docs/architecture/adr-008-attention-allocation-subsystem.md §Router
  */
 
-import { log } from "@minsky/shared/logger";
 import type { Ask, AgentId, TransportKind, AskKind } from "./types";
 import { assertNever } from "./types";
-import { loadAllPolicySources, isCovered, type CoverageResult } from "./policy";
 import type { PolicyCitation } from "./policy";
-import { closeWithPolicy } from "./transports/policy-resolver";
 import type { ClientCapabilityRegistry } from "../client-capabilities";
 import type { SystemEventInput } from "../storage/schemas/system-events-schema";
 
@@ -324,14 +322,15 @@ function packagePayload(ask: Ask): AskPayload {
  */
 export interface PolicyFirstRouteOptions {
   /**
-   * Workspace root for loading policy sources (CLAUDE.md, project rules).
-   * Defaults to `process.cwd()` when not provided.
+   * No longer read (mt#6154). It named the directory whose `CLAUDE.md` and
+   * rule files the retired policy phase loaded. Kept so existing callers
+   * compile; passing it changes nothing.
    */
   workspaceRoot?: string;
 
   /**
-   * Task spec text for policy coverage.
-   * Pass `null` to skip task-spec consultation.
+   * No longer read (mt#6154). It carried the task spec text for the retired
+   * policy phase. Kept so existing callers compile; passing it changes nothing.
    */
   specContent?: string | null;
 
@@ -357,16 +356,14 @@ export interface PolicyFirstRouteOptions {
 }
 
 /**
- * A router that consults policy first, then routes by kind, then evaluates
- * the service-window selector.
+ * The router. It routes by kind and closes nothing.
  *
- * Phase 1: Load all policy sources and check coverage via `isCovered`.
- *   - If covered: return a closed RoutedAsk with responder="policy" and citation.
- *   - Log if the Ask's self-declared kind disagrees with the policy response
- *     (classifier-vs-policy disagreement audit).
+ * The name is historical: until mt#6154 it consulted policy first and closed
+ * an ask it found covered (Phase 1). That phase is gone, with the matcher and
+ * the file loads behind it, so every ask that comes in goes out routed.
  *
- * Phase 2: For uncovered asks, pick routingTarget and transport via the
- *   transport-binding matrix.
+ * Phase 2: pick routingTarget and transport via the transport-binding matrix.
+ *   An ask with `severity: "incident"` goes to the operator whatever its kind.
  *
  * Phase 3: retired (mt#4427). Every strategy returns a RoutedAsk immediately;
  *   `serviceStrategy`, `windowKey`, `deadline` and `forceImmediate` ride through
@@ -376,62 +373,13 @@ export async function policyFirstRoute(
   ask: Ask,
   options: PolicyFirstRouteOptions = {}
 ): Promise<RouterResult> {
-  const workspaceRoot = options.workspaceRoot ?? process.cwd();
-  const specContent = options.specContent ?? null;
-
-  // -----------------------------------------------------------------------
-  // Phase 1: policy consultation
-  // -----------------------------------------------------------------------
-
   // An incident-severity ask names an operator-only remediation, so it must
-  // reach a human regardless of what policy appears to say about the action
-  // (mt#3714 criterion 3). Before this, `severity: "incident"` did not affect
-  // routing at all: the originating incident's re-filed ask carried both
-  // `severity` and `forceImmediate` and was auto-closed identically to the
-  // first, leaving the agent no way to force a human into the loop.
-  //
-  // This flag governs BOTH phases, and the second half was missing until
-  // mt#3851. Skipping the policy phase is sufficient only for a kind whose
-  // Phase-2 default is already the operator — `authorization.approve` (the kind
-  // mt#3714 verified against) and `direction.decide`. For the other five,
-  // Phase 2 bound them to a subagent / retriever / peer / reviewer no matter
-  // what severity said, so an incident ask still never reached a human. It is
-  // passed to `pickTransport` below as `forceOperator`.
+  // reach a human whatever its kind (mt#3714 criterion 3, mt#3851). For
+  // `authorization.approve` and `direction.decide` the Phase-2 default is the
+  // operator already. For the other five, Phase 2 would bind them to a
+  // subagent / retriever / peer / reviewer, so the flag is passed to
+  // `pickTransport` below as `forceOperator`.
   const severityForcesOperator = ask.severity === "incident";
-
-  // Skip the policy load entirely when severity already decides the outcome —
-  // loadAllPolicySources reads CLAUDE.md and the spec from disk, and nothing
-  // downstream consumes them on this path.
-  let coverage: CoverageResult = { covered: false };
-  if (severityForcesOperator) {
-    log.debug("ask.router: severity forces operator routing, policy phase skipped", {
-      askId: ask.id,
-      kind: ask.kind,
-    });
-  } else {
-    const sources = await loadAllPolicySources(workspaceRoot, specContent);
-    coverage = isCovered(ask, sources);
-  }
-
-  if (coverage.covered && coverage.citation) {
-    // Policy covers this Ask — short-circuit to closed.
-    const closed = closeWithPolicy(ask, coverage.citation);
-
-    // Classifier-vs-policy audit: if the Ask wasn't already targeted at
-    // "policy", log the disagreement. This is observational at v1 — no
-    // enforcement, just audit trail.
-    if (ask.routingTarget !== "policy") {
-      log.debug("ask.router: classifier-policy disagreement", {
-        askId: ask.id,
-        kind: ask.kind,
-        classifierTarget: ask.routingTarget ?? "(unset)",
-        resolvedBy: "policy",
-        citationSource: coverage.citation.source,
-      });
-    }
-
-    return closed;
-  }
 
   // -----------------------------------------------------------------------
   // Phase 2: route by kind (capability-aware via mt#1457)

@@ -6011,7 +6011,7 @@
                 },
                 {
                   "flags": ["--downside-if-wrong"],
-                  "description": "Required for a permission question (kind authorization.approve, or direction.decide whose options are only yes and no): one sentence on what goes wrong if the answer is yes and that turns out to be a mistake, for example 'the old key stops working at once and every client is locked out until the new one is entered'. 'None', 'reversible' or 'can be undone' is refused: when nothing can go wrong, do not ask. Do the step and report it in one line.",
+                  "description": "Required for a permission question (kind authorization.approve, or direction.decide whose options are only yes and no): one sentence on what goes wrong if the answer is yes and that turns out to be a mistake, for example 'the old key stops working at once and every client is locked out until the new one is entered'. Say it in the question too: it is shown to the person who decides. 'None', 'reversible' or 'can be undone' is refused: when nothing can go wrong, do not ask. Do the step and report it in one line.",
                   "takesValue": true
                 },
                 {

@@ -27,11 +27,11 @@ import type { Ask, AskKind, AskOption } from "./types";
  * human can actually see the tool call and decide.
  *
  * Carried the same exposure `../credentials/request.ts` documents:
- * `authorization.approve` was the sole member of `POLICY_ELIGIBLE_KINDS`
- * (`../ask/policy.ts`) until mt#6154 emptied it, so phase-1 policy consultation
- * could close this ask against an unrelated citation before a human ever saw it
- * (mt#3233). The router closes nothing now; the guard below stays for stored
- * rows and against a kind being added back. For a
+ * until mt#6154 `authorization.approve` was the one kind the router's phase-1
+ * policy consultation could close, so this ask could be closed against an
+ * unrelated citation before a human ever saw it (mt#3233). That phase and its
+ * matcher are removed and the router closes nothing; the guard below stays for
+ * stored rows. For a
  * permission request the failure direction is worse than for a credential
  * request: a silent policy close must NEVER read as "approved" — see
  * {@link isPolicyResolved} and {@link classifyAcpPermissionResponse}'s

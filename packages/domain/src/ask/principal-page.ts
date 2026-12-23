@@ -38,6 +38,7 @@
  * @see mem#268 — match ADR-008 primitives by semantics, not nearest slot
  */
 
+import { askDownsideLine } from "@minsky/shared/ask-downside";
 import type { Ask } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -174,10 +175,14 @@ export function excerptQuestion(question: string): string {
 export function buildPageMessage(ask: Ask): PageMessage {
   const label = ask.shortId ? `ask#${ask.shortId}` : ask.id.slice(0, 8);
   const deeplink = `minsky://ask/${ask.id}`;
+  // mt#6154: the stored downside goes with the excerpt, so the person paged
+  // sees what a yes risks before opening the ask.
+  const downside = askDownsideLine(ask.metadata);
   const lines = [
     ask.title.trim(),
     "",
     excerptQuestion(ask.question),
+    ...(downside === undefined ? [] : ["", excerptQuestion(downside)]),
     "",
     `Please reply here: [${label}](${deeplink})`,
   ];

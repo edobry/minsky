@@ -19,6 +19,11 @@ const KIND_APPROVE = "authorization.approve" as const;
 const KIND_DECIDE = "direction.decide" as const;
 const KIND_NOTIFY = "coordination.notify" as const;
 
+const DELETING = "deleting for good";
+const TIDY_TITLE = "Tidy my scratch notes?";
+const TIDY_QUESTION = "May I tidy my scratch notes?";
+const RENAME_TITLE = "Rename my scratch file?";
+
 const YES_NO = [
   { label: "Yes", value: "approve" },
   { label: "No", value: "deny" },
@@ -88,6 +93,83 @@ describe("isEmptyDownside: a real downside passes, short or long", () => {
   }
 });
 
+describe("isEmptyDownside: a serious downside passes however the sentence begins (review round 2)", () => {
+  // Made-up sentences. Each names something that goes wrong, in a shape the
+  // first version of the check read as a denial: it begins with "no" or
+  // "nothing", says "not reversible", or adds how the step could be undone.
+  const real = [
+    "The change is not reversible and the old rows are lost.",
+    "Not reversible: the migration drops the old column with its values.",
+    "No one can sign in until the new key is entered.",
+    "No backup exists, so the data is lost.",
+    "Nothing can restore the rows once the table is emptied.",
+    "None of the forty clients can connect until they get the new token.",
+    "No way back once the bucket is emptied.",
+    "The old key stops working at once and every client is locked out. I can undo it by restoring the old key.",
+    "It could be undone only by restoring last night's copy, which loses a day of entries.",
+    "This can be undone only by hand, one record at a time.",
+    "It isn't reversible once the invoices are sent to customers.",
+    "Never reversible: the vendor keeps the phone number after the transfer.",
+    "The folder is hardly recoverable after the cleanup runs.",
+    "Deploys pause for the whole team while the flag flips. I can revert it afterwards.",
+    "The mail goes out to 300 people and cannot be recalled.",
+    "No downside for you, the team loses the staging box for a day.",
+    "Reversible in theory, but the search index takes six hours to rebuild.",
+    "Nothing is lost except the last hour of logs on the old host.",
+    "Safe for the stored data; the dashboard shows stale numbers until the next sync.",
+    "No review happens before the change reaches main.",
+    "Not much: one paid seat is added to the plan, about 20 dollars a month.",
+    "I can undo it, though the published package version stays visible to everyone.",
+    "Nobody can read the old reports after the rename breaks their links.",
+    "No more than a minute of downtime, during which running jobs fail.",
+    "Not reversible.",
+    "Cannot be undone.",
+    "Spends about 2 dollars.",
+    "The service restarts.",
+  ];
+  for (const phrase of real) {
+    test(`real: ${JSON.stringify(phrase)}`, () => {
+      expect(isEmptyDownside(phrase)).toBe(false);
+    });
+  }
+
+  // The other kind: every one of these denies a downside or only says the
+  // step can be taken back, in words the examples above come close to.
+  const empty = [
+    "No.",
+    "No, none.",
+    "None at all.",
+    "None that I can see.",
+    "Nothing really.",
+    "No downside that I can think of.",
+    "Not really, it can be reverted.",
+    "No risk at all, it is easily reversible.",
+    "It only adds a line to my own records and can be removed again.",
+    "I can undo it by taking the line out again.",
+    "It is reversible and nothing is lost.",
+    "Fully reversible; I can restore it at any time.",
+    "No data is lost and nothing changes for anyone.",
+    "Nothing bad, it is safe.",
+    "Trivial.",
+    "Zero risk.",
+    "Easy to undo.",
+    "Harmless and easily reverted.",
+    "Could be reverted later.",
+    "We can always roll it back.",
+    "Not sure.",
+    "N/A",
+    "It is not irreversible.",
+    "No clients are affected.",
+    "Should be fine.",
+    "It adds a note to my records. I can remove it.",
+  ];
+  for (const phrase of empty) {
+    test(`empty: ${JSON.stringify(phrase)}`, () => {
+      expect(isEmptyDownside(phrase)).toBe(true);
+    });
+  }
+});
+
 describe("reservedSubjects", () => {
   test("an amount of money is a reserved subject, the word 'costs' alone is not", () => {
     expect(reservedSubjects("It costs about 3 dollars.")).toContain("money or usage");
@@ -108,9 +190,33 @@ describe("reservedSubjects", () => {
     expect(reservedSubjects("The test is about public clients.")).toEqual([]);
   });
 
+  test("deletion in other words is still deletion", () => {
+    for (const text of [
+      "May I remove the old backups from disk?",
+      "May I remove the folder for good?",
+      "May I wipe the cache volume?",
+      "May I purge the old rows?",
+      "May I truncate the events table?",
+      "May I overwrite the saved copy?",
+      "May I force-push the branch?",
+      "May I get rid of the old exports?",
+      "May I clear out the archive?",
+      "May I empty the trash?",
+      "May I throw away the old snapshots?",
+      "May I destroy the test volume?",
+    ]) {
+      expect(reservedSubjects(text)).toContain(DELETING);
+    }
+  });
+
+  test("a question that suggests the deletion keeps its subject", () => {
+    expect(reservedSubjects("Why not delete the old backups?")).toContain(DELETING);
+    expect(reservedSubjects("Should we not purge the old rows first?")).toContain(DELETING);
+  });
+
   test("names each subject the text mentions", () => {
     expect(reservedSubjects("Delete the folder and rotate the access key on GitHub.")).toEqual([
-      "deleting for good",
+      DELETING,
       "keys or credentials",
       "GitHub or something people outside can see",
     ]);
@@ -134,6 +240,80 @@ describe("isPermissionQuestion", () => {
         ],
       })
     ).toBe(true);
+  });
+
+  test("direction.decide with boolean values is one", () => {
+    expect(
+      isPermissionQuestion({
+        kind: KIND_DECIDE,
+        options: [
+          { label: "Yes", value: true },
+          { label: "No", value: false },
+        ],
+      })
+    ).toBe(true);
+    expect(
+      isPermissionQuestion({
+        kind: KIND_DECIDE,
+        options: [
+          { label: "Do it", value: true },
+          { label: "Leave it", value: false },
+        ],
+      })
+    ).toBe(true);
+  });
+
+  test("direction.decide with yes and no labels is one, whatever follows the word", () => {
+    const shapes = [
+      ["Yes, go ahead", "No, leave it"],
+      ["Yes - rename it", "No - keep the name"],
+      ["Yes.", "No."],
+      ["yes please", "no thanks"],
+      ["Yep", "Nope"],
+      ["Approve", "Decline"],
+      ["Go ahead", "Don't"],
+      ["OK", "Not now"],
+    ];
+    for (const [yes, no] of shapes) {
+      // `asks.create` copies a missing value from the label, so both shapes occur.
+      expect(
+        isPermissionQuestion({ kind: KIND_DECIDE, options: [{ label: yes }, { label: no }] })
+      ).toBe(true);
+      expect(
+        isPermissionQuestion({
+          kind: KIND_DECIDE,
+          options: [
+            { label: yes, value: yes },
+            { label: no, value: no },
+          ],
+        })
+      ).toBe(true);
+    }
+  });
+
+  test("two declines, or two alternatives that only begin like yes and no, are not one", () => {
+    expect(
+      isPermissionQuestion({
+        kind: KIND_DECIDE,
+        options: [{ label: "No, leave it" }, { label: "Not now" }],
+      })
+    ).toBe(false);
+    expect(
+      isPermissionQuestion({
+        kind: KIND_DECIDE,
+        options: [{ label: "No-downtime path" }, { label: "Rolling restart" }],
+      })
+    ).toBe(false);
+    expect(
+      isPermissionQuestion({
+        kind: KIND_DECIDE,
+        options: [
+          { label: "Yes, go ahead" },
+          { label: "No, leave it" },
+          { label: "Only the first half" },
+        ],
+      })
+    ).toBe(false);
   });
 
   test("direction.decide with a real alternative is not", () => {
@@ -189,8 +369,8 @@ describe("validatePermissionQuestionNamesDownside", () => {
   test("the refusal lists what still needs a question", () => {
     const message = refusal({
       kind: KIND_APPROVE,
-      title: "Tidy my scratch notes?",
-      question: "May I tidy my scratch notes?",
+      title: TIDY_TITLE,
+      question: TIDY_QUESTION,
       options: YES_NO,
     });
     for (const word of ["for good", "live data", "money", "account", "scope", "protection"]) {
@@ -222,6 +402,67 @@ describe("validatePermissionQuestionNamesDownside", () => {
     }
   });
 
+  test("a deletion asked in other words is never told to go ahead", () => {
+    for (const question of [
+      "May I remove the old backups from disk?",
+      "Why not delete the old backups?",
+      "May I truncate the events table?",
+    ]) {
+      const message = refusal({
+        kind: KIND_APPROVE,
+        title: "Permission needed",
+        question,
+        options: YES_NO,
+        downsideIfWrong: "none",
+      });
+      expect(message).toContain("still needs asking, so keep the question");
+      expect(message).not.toContain("If you can name none, do not ask");
+    }
+  });
+
+  test("a field that reads as a denial is told to begin with what goes wrong", () => {
+    const message = refusal({
+      kind: KIND_APPROVE,
+      title: TIDY_TITLE,
+      question: TIDY_QUESTION,
+      options: YES_NO,
+      downsideIfWrong: "None, it is reversible.",
+    });
+    expect(message).toContain("reads as");
+    expect(message).toContain("Begin with what goes wrong");
+  });
+
+  test("the refusal says the question itself must state the downside", () => {
+    const message = refusal({
+      kind: KIND_APPROVE,
+      title: TIDY_TITLE,
+      question: TIDY_QUESTION,
+      options: YES_NO,
+    });
+    expect(message).toContain("in the question too");
+  });
+
+  test("direction.decide with yes and no labels needs the downside too", () => {
+    const message = refusal({
+      kind: KIND_DECIDE,
+      title: RENAME_TITLE,
+      question: "Should I rename my scratch file?",
+      options: [{ label: "Yes, go ahead" }, { label: "No, leave it" }],
+    });
+    expect(message).toContain("downsideIfWrong");
+    expect(
+      refusal({
+        kind: KIND_DECIDE,
+        title: RENAME_TITLE,
+        question: "Should I rename my scratch file?",
+        options: [
+          { label: "Yes", value: true },
+          { label: "No", value: false },
+        ],
+      })
+    ).toContain("downsideIfWrong");
+  });
+
   test("a step the tools' own permission check refused passes when the field says so", () => {
     expect(() =>
       validatePermissionQuestionNamesDownside({
@@ -251,7 +492,7 @@ describe("validatePermissionQuestionNamesDownside", () => {
   test("direction.decide with only yes and no needs the downside too", () => {
     const message = refusal({
       kind: KIND_DECIDE,
-      title: "Rename my scratch file?",
+      title: RENAME_TITLE,
       question: "Should I rename my scratch file?",
       options: YES_NO,
     });

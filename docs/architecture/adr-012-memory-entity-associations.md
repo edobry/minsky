@@ -37,12 +37,12 @@ indexed, and audited without text-parsing memory content.
 
 ### Near-term use cases (planned, not yet implemented)
 
-| #   | Use case                             | Direction                | Consumer                                           | Status                                                                        |
-| --- | ------------------------------------ | ------------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------- |
-| 8   | **Ask policy evidence**              | memory → ask             | `packages/domain/src/ask/policy.ts:loadMemories()` | Stub returning `[]`; deferred to the attention-allocation subsystem (ADR-008) |
-| 9   | **Reviewer-bot evidence**            | memory → PR review       | `.claude/agents/reviewer.md`                       | Blocked by Chinese-wall design; may move to pre-review enrichment             |
-| 10  | **Memory-as-source on rule edits**   | memory → rule            | Rules compile pipeline                             | No mechanism; provenance is one-way (rule cites memory, not vice versa)       |
-| 11  | **Transcript extraction provenance** | memory → transcript turn | Transcript ingest pipeline                         | `sourceSessionId` partially covers; no turn-level granularity                 |
+| #   | Use case                             | Direction                | Consumer                                           | Status                                                                                |
+| --- | ------------------------------------ | ------------------------ | -------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| 8   | **Ask policy evidence**              | memory → ask             | `packages/domain/src/ask/policy.ts:loadMemories()` | Removed: the stub went with the ask policy matcher (ADR-008, amendment of 2026-12-22) |
+| 9   | **Reviewer-bot evidence**            | memory → PR review       | `.claude/agents/reviewer.md`                       | Blocked by Chinese-wall design; may move to pre-review enrichment                     |
+| 10  | **Memory-as-source on rule edits**   | memory → rule            | Rules compile pipeline                             | No mechanism; provenance is one-way (rule cites memory, not vice versa)               |
+| 11  | **Transcript extraction provenance** | memory → transcript turn | Transcript ingest pipeline                         | `sourceSessionId` partially covers; no turn-level granularity                         |
 
 ### Access pattern summary
 
@@ -286,7 +286,7 @@ not match queries using the canonical form.
   `id` in the injected output (enables agents to cite memories structurally)
 - Update the `/verify-task` bridge-memory audit step to query `associations.tracksTask`
   instead of body-text grep
-- Update `loadMemories()` stub in ask policy loader to use association-based queries
+- ~~Update `loadMemories()` stub in ask policy loader to use association-based queries~~ (the loader was removed with the ask policy matcher; see ADR-008, amendment of 2026-12-22)
   when the ask subsystem matures
 
 ## Consequences

@@ -83,8 +83,11 @@ person who could lift it?"
 restrictions. The stopping test is whether the action is destructive, or falls under a nameable
 category in `principal-context.mdc §Decisions Eugene reserves` — and "nameable" is doing the work,
 per the same positive-citation test the chain-walk halt conditions use. If no category is
-nameable and the principal would plausibly just say yes, the restriction is a default and the
-correct move is to ask. If one IS nameable, stop and route it through the Ask substrate.
+nameable, apply `humility.mdc §Stakes filter`: a habit or an inferred default is no limit, so a
+harmless step that is easy to undo is done and reported in one line. A limit the principal set
+and a refusal by a guard or permission check stay, and the question goes to the principal only
+when the work cannot go on without the step. If a category IS nameable, stop and route it through
+the Ask substrate.
 
 **Tier.** Prose, deliberately and with a known weakness: the corpus's own measurement is that
 prose checklist items contain their class poorly. The mechanizable sibling is the

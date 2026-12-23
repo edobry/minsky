@@ -84,7 +84,8 @@ letters, premise-audit labels, or criterion tables (\`user-preferences.mdc §Pla
    is self-citation (\`claim-confidence.mdc §The corpus is agent-authored\`).
 
    **An open question that itself falls in a category is the principal's even without such an act,
-   unless a wrong answer costs only a quick edit** (\`humility.mdc §Stakes filter\`). File the Ask
+   unless a wrong answer costs only a quick edit** or no downside can be named (\`humility.mdc
+   §Stakes filter\`). File the Ask
    BEFORE anything is built on it; its answer is the act. An agent's note that something is reserved
    counts neither way: judge the question itself.
 

@@ -168,11 +168,11 @@ export function createCredentialRequestRegistration(container?: AppContainerInte
       // Read the ask back and fail loudly if phase-1 policy consultation
       // resolved it instead of routing it to a human.
       //
-      // Until mt#6154 `authorization.approve` was the sole member of
-      // POLICY_ELIGIBLE_KINDS, so the kind chosen for its operator-inbox binding
-      // was the one kind that path could short-circuit, in ~150ms with an
-      // unrelated citation and nobody ever seeing it (mt#3233). The set is empty
-      // now; this read-back stays so that adding a kind back fails loudly. Resolution
+      // Until mt#6154 the kind chosen for its operator-inbox binding,
+      // `authorization.approve`, was the one kind that path could short-circuit,
+      // in ~150ms with an unrelated citation and nobody ever seeing it
+      // (mt#3233). The phase is removed; this read-back stays for the case that
+      // a close path is ever added again, which then fails loudly. Resolution
       // here is presence-based, so such a close produces no false "satisfied";
       // it produces a request that never resolves while the row reads as settled
       // at zero operator cost. Waiting on that is a permanent silent stall, so

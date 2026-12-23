@@ -558,17 +558,17 @@ Operational corollaries already in force below are instances of this one princip
 ## Stakes filter
 
 **Ask only when you can name a real downside.** Easy to undo, does no damage, and you would
-recommend it: do it without asking, and report in one line what you did and how to undo it. A
+recommend it: do it, and report in one line what you did and how to undo it. A
 choice whose wrong answer costs a 30-second edit is the same case: decide it, take a reasonable
-default, and say what you picked.
+default, and say what you picked. Real rework or a precedent is a downside: ask.
 
 **Still a question:** deleting for good; damage to live data; spending money or a usage reset;
-keys, sign-ins, accounts and vendor commitments; a change of scope; weakening a protection; GitHub
-settings and anything else people outside can see; taste or naming that is the principal's. These
-are what "shared / production state changes" means in `principal-context.mdc §Decisions Eugene
-reserves`, the closed set a halt must cite. `asks_create` refuses a permission question that names
-no downside. Asking where nothing can go wrong fails this principle as much as deciding what is the
-principal's.
+keys, sign-ins and accounts; a change of scope; weakening a protection, or a step a guard or
+permission check refused; GitHub settings and anything else people outside can see; taste or
+naming that is the principal's; and the rest of `principal-context.mdc §Decisions Eugene
+reserves`, the closed set a halt must cite (vendor commitments, product-surface architecture,
+framework choices, durable defaults). Its "shared / production state changes" are those on this
+list, not every stored entry. Asking where nothing can go wrong fails this principle too.
 
 ### Subjective quality is not yours to certify
 
@@ -647,7 +647,7 @@ choice to surface.
 
 ## Escalation packaging
 
-An escalation must be **self-contained**: the principal should be able to decide from the message alone, without round-tripping for context. Identifying a decision as principal-level is necessary but not sufficient — completeness and *form* are both required, and a message can be complete and still unusable.
+An escalation must be **self-contained**: the principal should be able to decide from the message alone, without round-tripping for context. Identifying a decision as principal-level is necessary but not sufficient — completeness and *form* are both required.
 
 The two checklists that enforce this — content (does it carry what a decision needs?) and form (can it be read and acted on?) — live in the **`/escalation-packaging`** skill.
 
@@ -754,8 +754,8 @@ agent-authored`). Corollary: **selecting an option endorses its LABEL**, not a s
 in the preview text you wrote.
 
 **An open question that itself falls in a category is the principal's even without such an act,
-unless a wrong answer costs only a quick edit** (`humility.mdc §Stakes filter`). File the Ask before
-anything is built on it; its answer is the act. An agent's note that something is reserved counts
+unless a wrong answer costs only a quick edit** or no downside can be named (`humility.mdc §Stakes
+filter`). File the Ask before anything is built on it; its answer is the act. An agent's note that something is reserved counts
 neither way: judge the question itself.
 
 **The first condition is a positive citation test too (mt#3855).** Quote the principal's words AND
@@ -873,7 +873,7 @@ execution`, principal-level decisions stay with Eugene:
 - **Framework choices** when stakes are principal-level
 - Preferences that set a **durable default** — the default model, a standing tool or format
   choice, anything a later turn inherits. A ONE-OFF preference call is the agent's: make it and
-  say what you picked. The durability, not the taste, is what makes it reserved.
+  say what you picked.
 
 ### What Eugene knows — pitch vocabulary at its edge
 
@@ -1164,7 +1164,7 @@ Incidents, worked examples, and extended rationale live in
 
   **Canonical probe sequence** (in order; first hit unblocks): 1. **CLI** — `which <cli> && <cli> whoami` (or an equivalent auth check). 2. **Skill** — search the available-skills list for `<service>:*` (e.g., `railway:use-railway`). 3. **Repo** — `scripts/<service>/`, `services/<service>/<service>.config.ts`, or similar declarative config. 4. **Memory** — `mcp__minsky__memory_search` for the service keyword.
 
-  **For a standing instruction the probe is: ASK, in this turn.** A restriction is a default, not a wall. **Filing a follow-up task to own work you were not actually blocked on is the failure, not the mitigation.** The restriction is real for an action that is destructive or falls under a nameable category in `principal-context.mdc §Decisions Eugene reserves`; if the principal would plausibly just say yes, it is a question, not a boundary. This licenses asking, not acting through real boundaries.
+  **For a standing instruction the probe is `humility.mdc §Stakes filter`.** A habit or inferred default is no limit: do a harmless, undoable step you would recommend and report in one line. **Filing a follow-up task to own work you were not actually blocked on is the failure, not the mitigation.** A limit the principal set, a guard's or permission check's refusal, and that section's list stay: never act through one or around it; ask, naming the downside, when the work cannot go on without it.
 
   **"Tooling is available" does NOT override scope or safety.** Proceed only when the action is in-scope under the task's acceptance criteria and carries no destructive side-effect the spec hasn't authorized, and no scope beyond what was planned. **When you do defer, name the probe results AND the scope/safety basis inline** ("Probed: which gh → not on PATH. Deferred: needs org-admin access.").
 

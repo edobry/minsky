@@ -10,6 +10,7 @@ import { DOWNSIDE_METADATA_KEY } from "./asks-downside-check";
 
 const CREATE = "asks.create";
 const KIND_APPROVE = "authorization.approve";
+const NO_DOWNSIDE = "names no downside";
 const YES_NO = [
   { label: "Yes", value: "approve" },
   { label: "No", value: "deny" },
@@ -54,8 +55,51 @@ describe("asks.create: permission questions must name a downside", () => {
       question: "May I save two notes about the plan in my local records?",
       options: YES_NO,
     });
-    expect(message).toContain("names no downside");
+    expect(message).toContain(NO_DOWNSIDE);
     expect(message).toContain("Do the step");
+  });
+
+  test("validate refuses a yes/no decision whose options are labels or booleans", async () => {
+    unregisterAsks();
+    registerAsksCommands(undefined, { repo: new FakeAskRepository() });
+    const base = {
+      kind: "direction.decide",
+      title: "I need a decision on renaming my scratch file",
+      question: "Should I rename my scratch file?",
+    };
+    const byLabel = await validationMessage({
+      ...base,
+      options: [{ label: "Yes, go ahead" }, { label: "No, leave it" }],
+    });
+    expect(byLabel).toContain(NO_DOWNSIDE);
+    const byBoolean = await validationMessage({
+      ...base,
+      options: [
+        { label: "Yes", value: true },
+        { label: "No", value: false },
+      ],
+    });
+    expect(byBoolean).toContain(NO_DOWNSIDE);
+  });
+
+  test("validate passes a downside that begins with 'No' or says how to undo the step", async () => {
+    unregisterAsks();
+    registerAsksCommands(undefined, { repo: new FakeAskRepository() });
+    for (const downsideIfWrong of [
+      "No one can sign in until the new key is entered.",
+      "The old key stops working at once and every client is locked out. I can undo it by restoring the old key.",
+      "The change is not reversible and the old rows are lost.",
+    ]) {
+      const message = await validationMessage({
+        kind: KIND_APPROVE,
+        title: "I need permission to replace the connector's access key",
+        question:
+          "May I replace the access key of the connector? Every client is locked out until the new one is entered.",
+        options: YES_NO,
+        downsideIfWrong,
+      });
+      expect(message).toBe("");
+    }
   });
 
   test("validate refuses an approval question without options", async () => {
