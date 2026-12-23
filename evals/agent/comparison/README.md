@@ -112,8 +112,8 @@ compare the arms on `action` first, since it does not depend on the word list.
 ## What a session records
 
 `record.json` in the session's folder: the arm, the wording, the situation, the number of
-requests (distinct model answers), new, cache-written, cache-read and output tokens for each
-request, the size of the first request, the tools the client was offered, the size of the tool
+requests (distinct model answers), new, cache-written and cache-read tokens for each request
+(output tokens per request where the stream holds them, see `output_note`), the size of the first request, the tools the client was offered, the size of the tool
 list the server offers, wall time, the model asked for and the models that answered, the score
 and the cost. `session.jsonl` is the client's own stream. Also in the record:
 
@@ -122,14 +122,20 @@ and the cost. `session.jsonl` is the client's own stream. Also in the record:
   tracked files there were changed, and the server command.
 - `tokens` and `tokens_client`: the sum of the requests, and the client's own total from the
   last result's `modelUsage` (kept whole in `result_model_usage`). `tokens_differ` is true when
-  the two disagree. The cost is computed from the requests, so a difference means the cost may
-  be off.
-- `output_note`: the stream does not hold the output tokens of a request. An assistant event
-  carries the usage of the start of its answer: input and cache figures that add up to the
-  client's total, and an output figure that does not. Then every request's `output` and
-  `tokens.output` are null, the stream's figure is kept as `output_at_start`, and the session's
-  output is `tokens_client.output`. The cost counts that total, and `cost.output_counted` says
-  what it counted.
+  the two disagree on input or a cache figure; the cost is computed from the requests for those,
+  so it may then be off. `output_differs` is true when they disagree on output, which they do
+  for any stream like the one described next.
+- `output_note`: what to know about output tokens, null when there is nothing. An assistant
+  event carries the usage of the start of its answer: input and cache figures in full, and an
+  output figure that is not the answer's. Where the stream shows this (an answer with no
+  `stop_reason`, or a sum below the total with no answer that says it ended), every request's
+  `output` and `tokens.output` are null, the stream's figure is kept as `output_at_start`, and
+  the session's output is `tokens_client.output`. The cost counts that total, per model where
+  more than one ran, and `cost.output_counted` says what it counted and whether the cost is too
+  low. Requests after the last result are in `tokens_client` with their start-of-answer figures
+  (`tokens_client.source` ends in `+assistant.tail`), so the total is then a lower bound. A
+  difference the stream does not explain leaves the figures as they are and is noted as
+  "cause not shown".
 - `calls_naming_home`: the calls whose arguments name a path under the home folder, each with
   `ok` true (answered) or false (refused). It does not see a call that gets there another way.
 - `harness`: `valid`, and `why` when it is not; `hooks` (`on` or `off by request`), which hooks
@@ -204,10 +210,10 @@ The trial must settle:
    `Glob` and `Grep` have no rule of their own, so this rests on the client applying the `Read`
    rule to them. Look at `calls_naming_home`: an entry with `ok: true` is a call that got
    through. Also search `session.jsonl` for the live checkout's path in any answer.
-10. **Do the requests add up to the client's total?** For input and cache, compare `tokens`
-   with `tokens_client`. For output they do not (`output_note`), so `tokens_differ` is true for
-   that alone. `requests_with_iterations` counts requests whose usage carries its counts in a
-   nested list, which the sum of the requests does not read.
+10. **Do the requests add up to the client's total?** `tokens_differ` answers it for input and
+   cache, `output_differs` and `output_note` for output. `requests_with_iterations` counts
+   requests whose usage carries its counts in a nested list, which the sum of the requests does
+   not read.
 
 ## Not here
 

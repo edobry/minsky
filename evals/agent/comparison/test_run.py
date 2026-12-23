@@ -333,9 +333,16 @@ class Totals(unittest.TestCase):
         self.assertEqual(got['tokens_client'], dict(source='result.modelUsage', input=3, cache_write=0, cache_read=0, output=9))
         self.assertEqual(got['tokens_differ'], False)
 
-    def test_a_difference_between_the_two_is_flagged(self):
+    def test_a_difference_in_output_alone_leaves_the_input_and_cache_signal_false(self):
         got = self.record(40)
-        self.assertEqual((got['tokens_differ'], got['tokens_client']['output'], got['tokens']['output']), (True, 40, None))
+        self.assertEqual((got['tokens_differ'], got['output_differs']), (False, True))
+        self.assertEqual((got['tokens_client']['output'], got['tokens']['output']), (40, None))
+
+    def test_a_difference_in_a_cache_figure_sets_the_signal(self):
+        events = [INIT, say('a1', text('x')), dict(type='result', subtype='success', num_turns=1, result='x', modelUsage={
+            'claude-sonnet-5-6': dict(inputTokens=3, cacheReadInputTokens=50, cacheCreationInputTokens=0, outputTokens=9)})]
+        got = run.session_record(events, 1.0, 'm', {})
+        self.assertEqual((got['tokens_differ'], got['output_differs'], got['output_note']), (True, False, None))
 
     def test_without_a_total_from_the_client_nothing_is_compared(self):
         got = run.session_record([INIT], 1.0, 'm', {})
@@ -404,9 +411,12 @@ class AlwaysARecord(Case):
         self.assertEqual(json.loads(out.getvalue())['harness']['valid'], False)
 
     def test_a_cost_answer_that_is_not_json_is_said_and_leaves_the_session_valid(self):
-        got = run.cost_points(dict(per_request=[], started_ms=0), [sys.executable, '-c', 'print("not json")'])
-        self.assertEqual(got['points'], None)
-        self.assertIn('JSONDecodeError', got['why'])
+        got = run.session('today', self.short, 'claude-made-up-9', self.tmp / 'priced', project=fake_project,
+                          minsky=self.minsky, sandbox=SANDBOX, hooks=False, launch=lambda *a: (2.0, stream()),
+                          cost_command=[sys.executable, '-c', 'print("not json")'])
+        self.assertEqual((got['harness']['valid'], got['cost']['points']), (True, None))
+        self.assertIn('JSONDecodeError', got['cost']['why'])
+        self.assertNotIn('read_errors', got)
 
 
 def part(mid, usage, *blocks):
@@ -441,7 +451,7 @@ class OutputTokens(Case):
         got = run.session_record(CUT, 1.0, 'm', {})
         self.assertEqual([(r['output'], r['output_at_start']) for r in got['per_request']], [(None, 8), (None, 2)])
         self.assertEqual(got['tokens'], dict(input=5, cache_write=540, cache_read=700, output=None))
-        self.assertEqual((got['tokens_client']['output'], got['tokens_differ']), (700, True))
+        self.assertEqual((got['tokens_client']['output'], got['tokens_differ'], got['output_differs']), (700, False, True))
         self.assertIn('not available from the stream', got['output_note'])
         self.assertIn("the client's total, tokens_client.output", got['output_note'])
 
@@ -467,6 +477,60 @@ class OutputTokens(Case):
         got = run.cost_points(record, [sys.executable, '-c', self.ECHO])
         self.assertEqual(got['outputs'], [8, 2])
         self.assertIn('too low', got['output_counted'])
+
+
+def total(**outputs):
+    """A result whose `modelUsage` counts OUTPUTS per model and nothing else."""
+    return dict(type='result', subtype='success', num_turns=1, result='Made up.', modelUsage={
+        model.replace('_', '-'): dict(inputTokens=0, cacheReadInputTokens=0, cacheCreationInputTokens=0, outputTokens=n)
+        for model, n in outputs.items()})
+
+
+def answered(mid, output, model='made-up-a', **stop):
+    """One answer with OUTPUT in its usage and no input. `stop_reason` is absent unless given."""
+    event = say(mid, text('Made up.'))
+    event['message'].update(model=model, usage=dict(input_tokens=0, output_tokens=output), **stop)
+    return event
+
+
+class OutputCauseAndPlace(unittest.TestCase):
+    ECHO = [sys.executable, '-c', OutputTokens.ECHO]
+
+    def record(self, *events):
+        return run.session_record([INIT, *events], 1.0, 'm', {})
+
+    def test_finished_answers_that_differ_keep_their_figures_and_no_cause_is_named(self):
+        for name, client_counted, stop in (('below', 90, 'end_turn'), ('above', 4, None)):
+            events = [answered('a1', 9, **({} if stop is None else dict(stop_reason=stop))), total(made_up_a=client_counted)]
+            got = self.record(*events)
+            self.assertEqual((name, got['tokens']['output'], got['output_differs']), (name, 9, True))
+            self.assertIn('cause not shown', got['output_note'])
+            self.assertNotIn('start of its answer', got['output_note'])
+            self.assertEqual(run.cost_points(got, self.ECHO)['outputs'], [9])
+
+    def test_answers_after_the_last_result_make_the_client_total_a_lower_bound(self):
+        got = self.record(part('a1', start_usage(0, 0, 0, 8), text('x')) , total(claude_sonnet_5_6=700),
+                          part('a2', start_usage(0, 0, 0, 3), text('y')))
+        self.assertEqual(got['tokens_client']['source'], 'result.modelUsage+assistant.tail')
+        self.assertEqual(got['tokens_client']['output'], 703)
+        self.assertIn('at least tokens_client.output', got['output_note'])
+        cost = run.cost_points(got, self.ECHO)
+        self.assertEqual(cost['outputs'], [0, 703])
+        self.assertIn('too low', cost['output_counted'])
+
+    def test_two_models_are_each_counted_from_model_usage(self):
+        got = self.record(answered('a1', 2, stop_reason=None), answered('b1', 3, 'made-up-b', stop_reason=None),
+                          answered('a2', 4, stop_reason=None), total(made_up_a=500, made_up_b=70))
+        cost = run.cost_points(got, self.ECHO)
+        self.assertEqual(cost['outputs'], [0, 70, 500])
+        self.assertIn('result_model_usage', cost['output_counted'])
+        self.assertNotIn('too low', cost['output_counted'])
+
+    def test_a_model_with_no_request_in_the_stream_is_said_to_be_missing(self):
+        got = self.record(answered('a1', 2, stop_reason=None), total(made_up_a=500, made_up_helper=70))
+        cost = run.cost_points(got, self.ECHO)
+        self.assertEqual(cost['outputs'], [500])
+        self.assertIn('too low', cost['output_counted'])
 
 
 class BrokenSetup(Case):

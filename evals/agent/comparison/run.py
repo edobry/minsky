@@ -410,6 +410,8 @@ def live_launch(opts, d, env, base, prompt):
 
 
 TOKEN_KINDS = ('input', 'cache_write', 'cache_read', 'output')
+# `tokens_differ` compares these: the stream carries them in full. Output is reported apart.
+INPUT_KINDS = tuple(k for k in TOKEN_KINDS if k != 'output')
 NO_OUTPUT = ('Output tokens per request are not available from the stream: an assistant event carries the usage '
              'of the start of its answer, kept as output_at_start. ')
 
@@ -426,14 +428,37 @@ def client_total(events):
                 cache_write=u['cache_write_input_tokens'], cache_read=u['cached_input_tokens'], output=u['output_tokens'])
 
 
+def output_note(own, summed, stops):
+    """What the record says about output tokens, or None. OWN is the client's total, SUMMED the requests' sum,
+    STOPS the `stop_reason` of each request ('absent' where the event has no such key).
+
+    It starts with NO_OUTPUT only where the stream shows that its figures are those of the start of an
+    answer: an answer without a stop reason, or a sum below the total with no answer that says it ended."""
+    unfinished = None in stops
+    finished = any(s not in (None, 'absent') for s in stops)
+    if own is None:
+        return NO_OUTPUT + 'This stream holds no client total, so the output of the session is not known.' if unfinished else None
+    tail = own['source'].endswith('+assistant.tail')
+    differs = own['output'] != summed
+    if (unfinished and (differs or tail)) or (summed < own['output'] and not finished):
+        if tail:
+            return (NO_OUTPUT + 'The output of the session is at least tokens_client.output: that total ends with the '
+                    'figures the stream carries for the requests after the last result.')
+        return NO_OUTPUT + "The output of the session is the client's total, tokens_client.output."
+    if differs:
+        return f"The requests' output, {summed}, differs from the client's total, tokens_client.output; cause not shown."
+    return None
+
+
 def session_record(events, seconds, model, server_tool_list):
     """What one session used: a row per request (a distinct model answer), the tools offered, time and model.
 
-    `tokens` is the sum of the requests and feeds the cost. `tokens_client` is the client's own total and
-    `tokens_differ` says whether the two disagree. Where the stream does not hold the output of a request,
-    every `output` of a request and of `tokens` is None and `output_note` says so. `calls_naming_home` lists the calls whose arguments name
-    a path under the home folder, with `ok` True when the call was answered and False when it was refused."""
-    rows, by_id, unfinished = [], {}, {}
+    `tokens` is the sum of the requests and feeds the cost. `tokens_client` is the client's own total.
+    `tokens_differ` says whether the two disagree on input or a cache figure, `output_differs` whether they
+    disagree on output. Where the stream does not hold the output of a request, every `output` of a request
+    and of `tokens` is None and `output_note` says so. `calls_naming_home` lists the calls whose arguments
+    name a path under the home folder, with `ok` True when the call was answered and False when it was refused."""
+    rows, by_id, stops = [], {}, {}
     for e in events:
         m = message_of(e)
         u = m.get('usage')
@@ -448,25 +473,23 @@ def session_record(events, seconds, model, server_tool_list):
         else:
             by_id[row['id']] = row
             rows.append(row)
-        # A part with no stop reason was sent before its answer ended, so its output figure is not final.
-        unfinished[row['id']] = 'stop_reason' in m and m['stop_reason'] is None
+        stops[row['id']] = m.get('stop_reason', 'absent')
     init = next((e for e in events if e.get('subtype') == 'init'), {})
     tools = init.get('tools') or []
     first = rows[0] if rows else None
     tokens = {k: sum(r[k] for r in rows) for k in TOKEN_KINDS}
     own = client_total(events)
-    differ = None if own is None else any(own[k] != tokens[k] for k in TOKEN_KINDS)
-    note = None
-    if any(unfinished.values()) if own is None else own['output'] != tokens['output']:
-        note = NO_OUTPUT + ('This stream holds no client total, so the output of the session is not known.' if own is None
-                            else "The output of the session is the client's total, tokens_client.output.")
+    differ = None if own is None else any(own[k] != tokens[k] for k in INPUT_KINDS)
+    output_differs = None if own is None else own['output'] != tokens['output']
+    note = output_note(own, tokens['output'], list(stops.values()))
+    if note and note.startswith(NO_OUTPUT):
         for r in rows:
             r.update(output_at_start=r['output'], output=None)
         tokens['output'] = None
     results = [e for e in events if e.get('type') == 'result']
     home = str(Path.home())
     return dict(requests=len(rows), per_request=rows, tokens=tokens, tokens_client=own,
-                tokens_differ=differ, output_note=note,
+                tokens_differ=differ, output_differs=output_differs, output_note=note,
                 result_model_usage=results[-1].get('modelUsage') if results else None,
                 requests_with_iterations=len({m.get('id') for m in (message_of(e) for e in events
                                                                     if e.get('type') == 'assistant')
@@ -485,18 +508,41 @@ def session_record(events, seconds, model, server_tool_list):
 def priced_requests(record):
     """The requests for cost.ts, and where their output figures are not the stream's, what they are.
 
-    cost.ts takes output per request only. Where the requests do not hold it and one model ran, the client's
-    total goes on the last request, which weighs the same in sum. Otherwise the start-of-answer figures are
-    counted, and the cost is too low."""
+    cost.ts takes output per request only. Where the requests do not hold it, the client's totals are put on
+    requests: with one model the whole total on the last one, with more each model's total from
+    `result_model_usage` on that model's last request. The weight of each sum is the same."""
     rows = record['per_request']
-    if not record.get('output_note'):
+    if not rows or 'output_at_start' not in rows[0]:
         return rows, None
-    total = (record.get('tokens_client') or {}).get('output')
-    if total is not None and rows and len(record['models_ran']) == 1 and len(record['result_model_usage'] or {}) <= 1:
-        return ([dict(r, output=total if i == len(rows) - 1 else 0) for i, r in enumerate(rows)],
-                "the client's total, tokens_client.output")
-    return ([dict(r, output=r['output_at_start']) for r in rows],
-            'only the start-of-answer figures: the cost is too low')
+    own = record.get('tokens_client')
+    usage = {model: u for model, u in (record.get('result_model_usage') or {}).items()
+             if isinstance(u, dict) and 'outputTokens' in u}
+    if own is None or (len(record['models_ran']) > 1 and not usage):
+        return ([dict(r, output=r['output_at_start']) for r in rows],
+                'only the start-of-answer figures: the cost is too low')
+    placed, missing = [0] * len(rows), 0
+    short = ['the total ends with start-of-answer figures'] if own['source'].endswith('+assistant.tail') else []
+    if len(record['models_ran']) == 1 and len(usage) <= 1:
+        placed[-1], said = own['output'], "the client's total, tokens_client.output"
+    else:
+        said, unmatched = "the client's total per model, from result_model_usage", {r['model'] for r in rows}
+        for model, u in usage.items():
+            names = {model, u.get('canonicalModel')}
+            at = [i for i, r in enumerate(rows) if r['model'] in names]
+            unmatched -= names
+            if at:
+                placed[at[-1]] += u['outputTokens']
+            else:
+                missing += u['outputTokens']
+        # What the total holds beyond `modelUsage` came after the last result.
+        placed[-1] += own['output'] - sum(u['outputTokens'] for u in usage.values())
+        if missing:
+            short.append(f'{missing} output tokens of a model with no request in the stream are not counted')
+        if unmatched:
+            short.append('result_model_usage has no total for ' + ', '.join(sorted(map(str, unmatched))))
+    if short:
+        said += '; ' + '; '.join(short) + ': the cost is too low'
+    return [dict(r, output=n) for r, n in zip(rows, placed)], said
 
 
 def cost_points(record, command=None):
@@ -713,7 +759,8 @@ def main(argv=None, **setup):
     r = session(a.arm, a.short_text, a.model, a.root, a.wording, **kw)
     # `.get`: a session whose stream could not be read lacks the figures that come from it.
     print(json.dumps({k: r.get(k) for k in ('arm', 'wording', 'text', 'minsky_revision', 'score', 'requests', 'tokens',
-                                            'tokens_client', 'tokens_differ', 'output_note', 'first_request_input',
+                                            'tokens_client', 'tokens_differ', 'output_differs',
+                                            'output_note', 'first_request_input',
                                             'tools_offered', 'server_tool_list', 'seconds', 'model_requested', 'models_ran',
                                             'calls_naming_home', 'harness', 'read_errors', 'cost')}, indent=1))
     sys.exit(0 if r['harness']['valid'] else 1)
