@@ -17,8 +17,14 @@ minsky tasks main-goal list
 ```
 
 The mark is the tag `main-goal:<chat name>` on the task. A chat has one main goal: setting a
-new one takes the mark off the earlier task, and the answer names that task. The steps of a
-goal are its child tasks. Work on a task that is not a child of the goal does not count for it.
+new one takes the mark off the earlier task, and the answer names that task. The new mark is
+written first. If the old one then cannot be taken off, the error says that both tasks carry it,
+and the same command again repairs it. A task that is DONE or CLOSED cannot be marked.
+
+The steps of a goal are the tasks below it that could be started themselves. An umbrella, a
+work package and a task with an open child task are never started themselves: their open child
+tasks are the steps, at every depth. Work on such a task in between counts for the goal. Work
+on a task that is not below the goal does not count for it.
 
 ## What the check says
 
@@ -40,7 +46,11 @@ For every marked goal it prints one of:
 A goal that stood still for three hours is overdue. With one hour, more than a third of the
 reports in a replay of three days were about work that came back by itself within the hour.
 The chat "would be told" when the goal is overdue and the chat is busy: tool calls of the chat
-or its workers in at least three five-minute stretches of the last hour.
+or its workers in at least three five-minute stretches of the last hour. A worker of the chat
+that has not reported its end makes the chat busy for its first hour only.
+
+Under a step it names, the dry run shows when the step was last edited and claimed, marked as
+not counted as work.
 
 ## What does not count as movement
 
@@ -55,7 +65,12 @@ or its workers in at least three five-minute stretches of the last hour.
 - A step that was never filed as a child task, unless the goal has no open child task at all.
 - A step without a workspace that the chat does itself, without a worker. The chat can say
   what the step waits for, which counts for twelve hours.
-- A worker that died without an end notice counts as running for eight hours.
+- A worker that died without an end notice counts as running on its step for eight hours.
+  More than half of the worker records get no end notice, so a step can read as moving for
+  hours after its worker stopped.
+- A worker that was started without a task. It counts for no step, whatever its prompt says,
+  and so does use of a workspace that the database did not record.
+- A step that was closed and reopened is read as open all along when looking at a past day.
 - A worker that runs and gets nowhere.
 - A chat in a client whose calls Minsky cannot tie to a chat: its goal is listed, its workers
   and whether it is busy are not known.
