@@ -98,8 +98,9 @@ export const SUITES: readonly Suite[] = [
   ...TIME_ZONES.map(testSuite),
   {
     name: "lint",
-    jobs: ({ root, tree, programs }) => [
-      () => lint(programs.exec, root, selectForLint(tree.files, changedOnly(tree))),
+    // The linter of the whole repository starts helpers of its own. They count too.
+    jobs: ({ root, tree, programs, processes }) => [
+      () => lint(programs.exec, root, selectForLint(tree.files, changedOnly(tree)), processes),
     ],
   },
   {

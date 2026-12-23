@@ -74,15 +74,23 @@ interface LintedFile {
 /** For the whole repository. Eight took 14 s where four took 23 s, on a Mac with 16 cores. */
 const LINT_PROCESSES = Math.max(2, Math.min(8, Math.floor(availableParallelism() / 2)));
 
-/** `files` undefined: the whole repository. */
-export async function lint(run: Exec, root: string, files?: string[]): Promise<Outcome> {
+/**
+ * @param files Undefined: the whole repository.
+ * @param processes How many the linter may start for the whole repository.
+ */
+export async function lint(
+  run: Exec,
+  root: string,
+  files?: string[],
+  processes = LINT_PROCESSES
+): Promise<Outcome> {
   if (files?.length === 0) return { findings: [] };
   const { exitCode, stdout, stderr } = await run(
     [
       ...["node_modules/.bin/eslint", "--format", "json", "--no-warn-ignored"],
       // `checkFormat` does the same with a third of the work.
       ...["--rule", "prettier/prettier: off"],
-      ...(files ?? [".", "--concurrency", String(LINT_PROCESSES)]),
+      ...(files ?? [".", "--concurrency", String(processes)]),
     ],
     root
   );

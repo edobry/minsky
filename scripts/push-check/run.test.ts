@@ -221,7 +221,7 @@ test("a new lint rule is tried on every file, and what it refuses is found", asy
   pushed.lint[UNRELATED] = ["Do not do this"];
   const result = await check();
   expect(result.selection.lint).toBe("all");
-  expect(ran("eslint")[0]).toContain(" . ");
+  expect(ran("eslint")[0]).toContain(" . --concurrency 6");
   expect(result).toMatchObject({ verdict: "fail", failures: [{ check: "lint", file: UNRELATED }] });
 });
 
