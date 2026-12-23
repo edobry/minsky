@@ -105,24 +105,38 @@ export interface SharedDraw {
   readonly drawPercent: number | null;
   readonly statedDemandPercent: number | null;
   readonly headroomPercent: number | null;
+  /** Set when the allowance renews before the job ends; the draw stops there. */
+  readonly renewsAfterMinutes?: number;
+  /** Set with it: the stated demand that falls before the renewal, assuming even use. */
+  readonly statedBeforeRenewalPercent?: number;
 }
 
 function sharedDrawOf(w: WindowFit, { durationMinutes, bound }: Workload): SharedDraw {
   const { recentPerHour } = w.pace;
+  const renewsIn = w.remainingMs === null ? null : w.remainingMs / 60_000;
+  const renewsFirst =
+    renewsIn !== null && renewsIn > 0 && durationMinutes !== null && renewsIn < durationMinutes;
+  const drawMinutes = renewsFirst ? renewsIn : durationMinutes;
+  const stated = w.demandPercent?.[bound] ?? null;
   return {
     allowance: { scope: w.allowance.scope, durationMinutes: w.allowance.durationMinutes },
     recentPerHour,
     drawPercent:
-      recentPerHour === null || durationMinutes === null
-        ? null
-        : recentPerHour * (durationMinutes / 60),
-    statedDemandPercent: w.demandPercent?.[bound] ?? null,
+      recentPerHour === null || drawMinutes === null ? null : recentPerHour * (drawMinutes / 60),
+    statedDemandPercent: stated,
     headroomPercent: w.headroomPercent,
+    ...(renewsFirst ? { renewsAfterMinutes: renewsIn } : {}),
+    ...(renewsFirst && stated !== null
+      ? { statedBeforeRenewalPercent: stated * (renewsIn / durationMinutes) }
+      : {}),
   };
 }
 
 const show = (n: number): string => String(Math.round(n * 10) / 10);
 const plural = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+const beforeRenewal = (minutes: number): string =>
+  minutes < 1 ? "in less than a minute" : `in the ${plural(Number(show(minutes)), "minute")}`;
 
 function whoIsRunning(work: RunningWork): string {
   if (work.status === "known") {
@@ -145,7 +159,9 @@ function whatItDraws(draws: readonly SharedDraw[], durationMinutes: number | nul
   );
   // The allowance that would have the fewest points left once this job has run too.
   const left = (d: (typeof paced)[number]) =>
-    d.headroomPercent - (d.drawPercent ?? 0) - (d.statedDemandPercent ?? 0);
+    d.headroomPercent -
+    (d.drawPercent ?? 0) -
+    (d.statedBeforeRenewalPercent ?? d.statedDemandPercent ?? 0);
   const tightest = paced.sort((a, b) => left(a) - left(b))[0];
   if (tightest === undefined) return "recent pace unknown";
   const { allowance, recentPerHour, drawPercent, statedDemandPercent, headroomPercent } = tightest;
@@ -153,11 +169,22 @@ function whatItDraws(draws: readonly SharedDraw[], durationMinutes: number | nul
   if (drawPercent === null || durationMinutes === null) {
     return `use of ${name} is growing ${show(recentPerHour)} points an hour`;
   }
-  const job =
-    statedDemandPercent === null ? "" : `, beside ${show(statedDemandPercent)} stated for this job`;
+  const { renewsAfterMinutes, statedBeforeRenewalPercent } = tightest;
+  const span =
+    renewsAfterMinutes === undefined
+      ? `in ${plural(durationMinutes, "minute")}`
+      : `${beforeRenewal(renewsAfterMinutes)} before it renews`;
+  let job = "";
+  if (statedBeforeRenewalPercent !== undefined && statedDemandPercent !== null) {
+    job =
+      `, beside ${show(statedBeforeRenewalPercent)} of the ${show(statedDemandPercent)} stated ` +
+      "for this job, the part before it renews";
+  } else if (statedDemandPercent !== null) {
+    job = `, beside ${show(statedDemandPercent)} stated for this job`;
+  }
   return (
-    `at the recent pace all use together would draw ${show(drawPercent)} points of ${name} in ` +
-    `${plural(durationMinutes, "minute")}${job}, with ${show(headroomPercent)} left`
+    `at the recent pace all use together would draw ${show(drawPercent)} points of ${name} ` +
+    `${span}${job}, with ${show(headroomPercent)} left`
   );
 }
 
