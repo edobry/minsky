@@ -13,7 +13,7 @@ export const GIT_COMMANDS = {
   REV_PARSE_HEAD: "git rev-parse HEAD",
   CONFIG_USER_NAME: "git config user.name",
   PUSH_ORIGIN_MAIN: "git push origin main",
-  REV_PARSE_ABBREV_REF_HEAD: "rev-parse --abbrev-ref HEAD",
+  REV_PARSE_ABBREV_REF_HEAD: "git rev-parse --abbrev-ref HEAD",
   BRANCH_SHOW_CURRENT: "branch --show-current",
   COMMIT_EXAMPLE: "abc123 feat: add new feature",
   DIFF_NAME_ONLY: "diff --name-only",
