@@ -285,13 +285,37 @@ function ChecksSection({
             )}
           </div>
 
+          {checks.notConfirmed && (
+            <p className="mt-2 text-xs text-warn-amber">CI not confirmed — {checks.notConfirmed}</p>
+          )}
+
+          {checks.unfinishedRuns && checks.unfinishedRuns.length > 0 && (
+            <ul className="mt-2 space-y-1" aria-label="Unfinished workflow runs">
+              {checks.unfinishedRuns.map((run) => (
+                <li key={run.url} className="flex items-center gap-2 text-xs">
+                  <span className="text-muted-foreground">{run.status}</span>
+                  <a
+                    href={run.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-primary hover:underline"
+                  >
+                    {run.name} (workflow run)
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+
           {/* Only the failing checks are enumerated — a wall of 18 green rows
               is inventory, not signal. */}
           {failing.length > 0 && (
             <ul className="mt-2 space-y-1">
               {failing.map((c) => (
-                <li key={c.name} className="flex items-center gap-2 text-xs">
-                  <span className="text-destructive">{checkConclusionLabel(c.status, c.conclusion)}</span>
+                <li key={`${c.name} ${c.url}`} className="flex items-center gap-2 text-xs">
+                  <span className="text-destructive">
+                    {checkConclusionLabel(c.status, c.conclusion)}
+                  </span>
                   {c.url ? (
                     <a
                       href={c.url}

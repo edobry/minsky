@@ -99,9 +99,34 @@ export function useThreadWindow({
   sessionKey,
   scrollportRef,
   pinnedRef,
+  unfetchedTurns = 0,
+  olderCursor,
 }: {
-  /** Every renderable turn in the transcript, hidden ones included. */
+  /** Every renderable turn the client HOLDS, hidden ones included. */
   totalTurns: number;
+  /**
+   * Renderable turns the SERVER still holds above everything fetched (mt#5358).
+   *
+   * Read by the position readout ONLY, never by the window arithmetic. The two
+   * are different scales on purpose: the window decides what to mount out of
+   * what the client has, and a turn that was never fetched cannot be mounted,
+   * so folding it into `totalTurns` would derive a `hiddenBefore` pointing at
+   * turns that do not exist in memory. The readout is the opposite case — it
+   * says where the reader stands in the WHOLE conversation, and until this
+   * parameter existed it was drawn against the fetched pages alone, so a reader
+   * of a 600-turn conversation opened on `~50 / 50`.
+   */
+  unfetchedTurns?: number;
+  /**
+   * The server's paging cursor for older turns (`window.nextBefore`): turns
+   * below it have not been fetched. `null` once nothing older remains;
+   * `undefined` for a snapshot that was never paged.
+   *
+   * The ONLY signal that a page landed above the reader (PR #3929 R1). It moves
+   * when, and only when, an older page arrives, whereas `unfetchedTurns` is a
+   * readout estimate that a live append at the tail also lowers.
+   */
+  olderCursor?: number | null;
   /** Changing this resets the window back to the tail. */
   sessionKey: string | undefined;
   /** The element that actually scrolls the thread; resolved by the consumer. */
@@ -204,8 +229,8 @@ export function useThreadWindow({
    * every callback below stable, so the consumer's scroll listener can stay
    * keyed on its scrollport alone rather than re-binding on every chunk.
    */
-  const windowStateRef = useRef({ hiddenBefore, totalTurns, renderEnd });
-  windowStateRef.current = { hiddenBefore, totalTurns, renderEnd };
+  const windowStateRef = useRef({ hiddenBefore, totalTurns, renderEnd, unfetchedTurns });
+  windowStateRef.current = { hiddenBefore, totalTurns, renderEnd, unfetchedTurns };
 
   /**
    * Mount an earlier slice of the transcript.
@@ -338,6 +363,59 @@ export function useThreadWindow({
     port.scrollTop += port.scrollHeight - pending.previousScrollHeight;
   });
 
+  /**
+   * The thread as of the last commit: its scroll height, and how many turns the
+   * server still held above it. Read by the fetched-page hold below.
+   */
+  const lastCommitRef = useRef<{
+    sessionKey: string | undefined;
+    olderCursor: number | null | undefined;
+    scrollHeight: number;
+  } | null>(null);
+
+  /**
+   * Hold the reader's position across a FETCHED page, too (mt#5358).
+   *
+   * Since mt#4263 there are two ways turns arrive above the reader: a reveal
+   * mounts turns the client already holds (corrected by the effect above), and
+   * a page fetch brings in turns the client never had. The second lands as a
+   * prop change rather than through `reveal`, so `revealPendingRef` is never
+   * set and nothing corrected it — every page scrolled to the top shoved the
+   * reader down by the whole page's height. Measured against a real 954-block
+   * transcript: 126px prepended, scroll offset moved 0px.
+   *
+   * A page has landed exactly when the older-turns cursor ADVANCES within one
+   * session: it was a number and is now smaller, or `null` (the last page).
+   * Keyed on the cursor rather than on `unfetchedTurns` because that estimate
+   * also drops when a live turn appends at the TAIL, and correcting for growth
+   * below a reader parked in history would move them (PR #3929 R1).
+   * The baseline is the scroll height at the PREVIOUS commit, which is the last
+   * point the DOM is known to have measured pre-page; the same known bound as
+   * the reveal correction applies (other height changes in that interval are
+   * counted too). A session switch is not a page landing, so it re-baselines
+   * instead of correcting.
+   */
+  useLayoutEffect(() => {
+    const port = scrollportRef.current;
+    const previous = lastCommitRef.current;
+    if (
+      port &&
+      previous &&
+      previous.sessionKey === sessionKey &&
+      typeof previous.olderCursor === "number" &&
+      (olderCursor === null ||
+        (typeof olderCursor === "number" && olderCursor < previous.olderCursor)) &&
+      !revealPendingRef.current
+    ) {
+      port.scrollTop += port.scrollHeight - previous.scrollHeight;
+    }
+    lastCommitRef.current = {
+      sessionKey,
+      olderCursor,
+      scrollHeight: port?.scrollHeight ?? 0,
+    };
+  });
+
   const positionFillRef = useRef<HTMLSpanElement>(null);
   const positionReadoutRef = useRef<HTMLSpanElement>(null);
 
@@ -351,17 +429,24 @@ export function useThreadWindow({
    * the React tree.
    */
   const paintPosition = useCallback((port: Element | null) => {
-    const { hiddenBefore: hidden, totalTurns: total, renderEnd: end } = windowStateRef.current;
+    const {
+      hiddenBefore: hidden,
+      totalTurns: held,
+      renderEnd: end,
+      unfetchedTurns: unfetched,
+    } = windowStateRef.current;
+    // The whole conversation is what the client holds plus what it has not
+    // fetched (mt#5358), and every unfetched turn sits ABOVE every held one —
+    // the fetch is tail-first — so the held-scale position shifts by exactly
+    // that many.
+    const total = held + unfetched;
     // The rendered count is passed explicitly because the freeze's cap can make
-    // it smaller than `total - hidden` (mt#3736). Deriving it would put the
+    // it smaller than `held - hidden` (mt#3736). Deriving it would put the
     // readout on a scale the scrollport no longer has, and a reader parked in
     // capped history would be told they are further along than they are.
-    const position = threadPositionFromScroll(
-      scrollFraction(port),
-      hidden,
-      total,
-      Math.max(0, end - hidden)
-    );
+    const position =
+      unfetched +
+      threadPositionFromScroll(scrollFraction(port), hidden, held, Math.max(0, end - hidden));
     if (positionFillRef.current) {
       // Drawn against the WHOLE transcript, deliberately NOT against the scroll
       // range. Those are different scales, and the track already carries the

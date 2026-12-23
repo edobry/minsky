@@ -8,9 +8,151 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { mapComposedToReviewInlineComments } from "./guarded-submit";
+import type { Octokit } from "@octokit/rest";
+import {
+  hasCurrentReviewerApproval,
+  reviewerHeadMarker,
+} from "@minsky/domain/repository/review-verdict";
+import { parseReviewFindings } from "@minsky/domain/session/commands/pr-wait-for-review-subcommand";
+import { mapComposedToReviewInlineComments, submitReviewWithGuards } from "./guarded-submit";
+import {
+  isBotReviewerEntry,
+  summarizePriorReviews,
+  countBlockingFindings,
+} from "./prior-review-summary";
+import { sanitizeReviewBody } from "./sanitize";
+import { parsePriorReviewFindings } from "./severity-recovery";
+import { parseFindingsWithText } from "./refutation-recovery";
+import { parseProvenance, serializeProvenance, extractProvenance } from "./review-provenance";
 import type { ComposedInlineComment } from "./compose-review";
 import { partitionInlineComments, parseRightSideAnchorableLines } from "./anchor-validation";
+
+describe("submitReviewWithGuards", () => {
+  const headSha = "a".repeat(40);
+  const provenance = extractProvenance([]);
+  const body = `**Independent adversarial review (Chinese-wall)**\nApproved\n${serializeProvenance(provenance)}`;
+
+  async function submit(
+    repo: string,
+    baseBranch: string,
+    event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT" = "APPROVE",
+    text = body
+  ) {
+    const requests: { body: string; commit_id?: string }[] = [];
+    const octokit = {
+      rest: {
+        pulls: {
+          createReview: async (request: (typeof requests)[number]) => {
+            requests.push(request);
+            return { data: { id: 52, html_url: "https://example.test/review/52" } };
+          },
+        },
+      },
+    } as unknown as Octokit;
+    await submitReviewWithGuards({
+      octokit,
+      owner: "edobry",
+      repo,
+      baseBranch,
+      prNumber: 1,
+      event,
+      body: text,
+      composedInlineComments: [],
+      diff: "",
+      headSha,
+      timeoutMs: 30_000,
+    });
+    expect(requests).toHaveLength(1);
+    const request = requests[0];
+    if (!request) throw new Error("Missing review submission");
+    return request;
+  }
+
+  test("pins approval to the reviewed head and preserves prior-review provenance", async () => {
+    const request = await submit("minsky", "main");
+    expect(request.commit_id).toBe(headSha);
+    expect(request.body).toBe(`<!-- minsky-reviewed-head:${headSha} -->\n${body}`);
+    const login = "minsky-reviewer[bot]";
+    const review = {
+      ...request,
+      user: { login, id: 278512143 },
+      state: "APPROVED",
+      submitted_at: "2026-12-01T10:00:00Z",
+    };
+    expect(isBotReviewerEntry({ ...review, userLogin: login })).toBe(true);
+    expect(parseProvenance(request.body)).toEqual(provenance);
+    expect(hasCurrentReviewerApproval([review], headSha)).toBe(true);
+    const moved = "b".repeat(40);
+    expect(hasCurrentReviewerApproval([{ ...review, commit_id: moved }], moved)).toBe(false);
+  });
+
+  // What reads the text of earlier reviews must not see a difference (mt#6041).
+  const findingsBody = [
+    "**Independent adversarial review (Chinese-wall)**",
+    "Reviewer: `minsky-reviewer[bot]` via `openai:gpt-5`",
+    "Tier: 3",
+    "",
+    "---",
+    "",
+    "## Findings",
+    "",
+    "- [BLOCKING] src/a.ts:10 \u2014 Wrong value",
+    "  It returns the old one.",
+    "",
+    serializeProvenance(provenance),
+  ].join("\n");
+
+  function read(text: string) {
+    const prior = {
+      id: 1,
+      state: "CHANGES_REQUESTED" as const,
+      submittedAt: "2026-12-01T10:00:00Z",
+      commitId: headSha,
+      userLogin: "minsky-reviewer[bot]",
+      body: sanitizeReviewBody(text).body,
+    };
+    return {
+      included: isBotReviewerEntry({ ...prior, body: text }),
+      sanitized: sanitizeReviewBody(text).action,
+      sameHead: summarizePriorReviews([prior], headSha).markdown,
+      olderHead: summarizePriorReviews([prior], "b".repeat(40)).markdown,
+      findings: parsePriorReviewFindings([prior.body]),
+      findingsWithText: parseFindingsWithText(prior.body),
+      blocking: countBlockingFindings(prior.body),
+      waitTool: parseReviewFindings(prior.body),
+      provenance: parseProvenance(text),
+      approved: hasCurrentReviewerApproval(
+        [
+          {
+            body: text,
+            commit_id: headSha,
+            state: "CHANGES_REQUESTED",
+            submitted_at: prior.submittedAt,
+            user: { login: prior.userLogin, id: 278512143 },
+          },
+        ],
+        headSha
+      ),
+    };
+  }
+
+  for (const event of ["REQUEST_CHANGES", "COMMENT"] as const) {
+    test(`${event} carries the reviewed head, and readers of it see no difference`, async () => {
+      const request = await submit("minsky", "main", event, findingsBody);
+      expect(request.commit_id).toBe(headSha);
+      expect(request.body).toBe(`${reviewerHeadMarker(headSha)}\n${findingsBody}`);
+      expect(read(request.body)).toEqual(read(findingsBody));
+      expect(read(request.body).findings).toHaveLength(1);
+    });
+  }
+
+  test("leaves review submission unchanged for other repositories or bases", async () => {
+    for (const request of [await submit("other", "main"), await submit("minsky", "next")]) {
+      expect(request.body).toBe(body);
+      expect(request).not.toHaveProperty("commit_id");
+    }
+  });
+});
 
 describe("mapComposedToReviewInlineComments", () => {
   test("maps file→path and preserves body", () => {

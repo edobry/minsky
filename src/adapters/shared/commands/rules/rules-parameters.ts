@@ -6,9 +6,7 @@ import { type CommandParameterMap } from "../../command-registry";
 import {
   RULE_CONTENT_DESCRIPTION,
   RULE_DESCRIPTION_DESCRIPTION,
-  RULE_FORMAT_DESCRIPTION,
   RULE_NAME_DESCRIPTION,
-  OVERWRITE_DESCRIPTION,
 } from "../../../../utils/option-descriptions";
 import { CommonParameters, RulesParameters, composeParams } from "../../common-parameters";
 
@@ -37,89 +35,10 @@ export const rulesListCommandParams = composeParams(
   }
 ) satisfies CommandParameterMap;
 
-export const rulesIndexEmbeddingsParams = composeParams(
-  {
-    limit: {
-      schema: z.number().int().positive().optional(),
-      description: "Limit number of rules to index (for debugging)",
-      required: false,
-    },
-    force: {
-      schema: z.boolean(),
-      description: "Force reindex even if content hash matches",
-      required: false,
-      defaultValue: false,
-    },
-  },
-  {
-    json: CommonParameters.json,
-    debug: CommonParameters.debug,
-  }
-) satisfies CommandParameterMap;
-
 export const rulesGetCommandParams = composeParams(
   {
     id: RulesParameters.id,
     format: RulesParameters.format,
-  },
-  {
-    json: CommonParameters.json,
-    debug: CommonParameters.debug,
-  }
-) satisfies CommandParameterMap;
-
-export const rulesGenerateCommandParams = composeParams(
-  {
-    interface: {
-      schema: z.enum(["cli", "mcp", "hybrid"]),
-      description: "Interface preference for generated rules (cli, mcp, or hybrid)",
-      required: false,
-      defaultValue: "cli",
-    },
-    rules: {
-      schema: z.string().optional(),
-      description:
-        "Comma-separated list of specific rule templates to generate " +
-        "(if not specified, generates all available templates)",
-      required: false,
-    },
-    outputDir: {
-      schema: z.string().optional(),
-      description:
-        "Output directory for generated rules (defaults to .cursor/rules " +
-        "for cursor format, .ai/rules for openai format)",
-      required: false,
-    },
-    dryRun: {
-      schema: z.boolean(),
-      description: "Show what would be generated without actually creating files",
-      required: false,
-      defaultValue: false,
-    },
-    overwrite: {
-      schema: z.boolean(),
-      description: OVERWRITE_DESCRIPTION,
-      required: false,
-      defaultValue: false,
-    },
-    format: {
-      schema: z.enum(["cursor", "generic", "minsky"]),
-      description: RULE_FORMAT_DESCRIPTION,
-      required: false,
-      defaultValue: "cursor",
-    },
-    preferMcp: {
-      schema: z.boolean(),
-      description: "In hybrid mode, prefer MCP commands over CLI commands",
-      required: false,
-      defaultValue: false,
-    },
-    mcpTransport: {
-      schema: z.enum(["stdio", "http"]),
-      description: "MCP transport method (only relevant when interface is mcp or hybrid)",
-      required: false,
-      defaultValue: "stdio",
-    },
   },
   {
     json: CommonParameters.json,
@@ -183,11 +102,9 @@ export const rulesCompileCommandParams = {
   target: {
     schema: z.string().optional(),
     description:
-      "Target file type to compile to (e.g., agents.md, claude.md, cursor-rules). " +
-      "When omitted (bare invocation), compiles every target whose output already " +
-      "exists on disk with the generated banner — a partial regen is never silently " +
-      "reported as success (mt#2803). Falls back to agents.md when none exist yet " +
-      "(fresh repo / init flows).",
+      "Legacy compile target: agents.md, claude.md, or claude-rules. When omitted, nothing " +
+      "is compiled or checked: the command says no legacy targets remain and exits 0. " +
+      "Use `minsky compile` to regenerate CLAUDE.md, AGENTS.md and .claude/rules.",
     required: false,
   },
   output: {
@@ -249,7 +166,7 @@ export const rulesSearchCommandParams = composeParams(
     },
     threshold: {
       schema: z.number().optional(),
-      help: "Optional distance threshold (lower is closer)",
+      help: "Optional minimum score from 0 to 1 (higher is closer)",
       required: false,
     },
     details: {

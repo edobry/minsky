@@ -77,7 +77,7 @@ cp -r "src-tauri/target/release/bundle/macos/Minsky Cockpit.app" /Applications/
 
 ### First launch — unsigned-app gatekeeper warning
 
-The app is **not code-signed or notarized** (deferred — see mt#2201). On first
+The app is **not code-signed or notarized** (it is distributed unsigned). On first
 launch macOS Gatekeeper will block it as from an "unidentified developer". Either:
 
 - **Right-click** `Minsky Cockpit.app` in Finder → **Open** → **Open** in the dialog
@@ -95,28 +95,28 @@ After the first approved launch, the app opens normally.
 - Shows a menu bar icon (Minsky logo, template-tinted to match light/dark mode)
   with the cockpit daemon's status (running / stopped / starting / port-conflict)
 - Polls `http://localhost:3737/api/health` every 5 seconds (each poll on a fresh
-  connection — mt#2225)
+  connection)
 - Menu actions: Open Cockpit (in-app window), Open in Browser, Start/Stop/Restart
   Daemon, Quit
 - Keeps the served cockpit-web bundle fresh automatically (rebuilds at startup and
   on source changes) so the operator never sees a stale UI after pulling main —
-  see _Bundle auto-rebuild_ below (mt#2297)
+  see _Bundle auto-rebuild_ below
 - Keeps the running daemon fresh against **backend** source automatically (restarts
   a stale adopted daemon at startup and on backend `.ts` changes) so new widgets /
   routes are never silently missing, with a "Daemon uptime" line showing currency —
-  see _Backend auto-restart_ below (mt#2299)
+  see _Backend auto-restart_ below
 
-### Daemon lifecycle (supervisor model — mt#2241, ADR-014)
+### Daemon lifecycle (supervisor model, ADR-014)
 
 The tray app is the **canonical owner/supervisor** of the cockpit daemon:
 
 - **Spawn** — on launch, if nothing is serving `:3737`, the app starts
   `bun run src/cli.ts cockpit start --no-dev-chromium --port 3737` as a managed
   child process (the **source** entry, matching the launchd plist — the `minsky`
-  bundle has a web-bundle path bug, mt#2283), with the child's stdout/stderr
+  bundle has a web-bundle path bug), with the child's stdout/stderr
   appended to `~/.local/state/minsky/logs/cockpit-{stdout,stderr}.log`. The child
   runs in the **Minsky repo root** so `src/cli.ts`, the web bundle, and minsky's
-  git-based repo-backend detection all resolve (mt#2282); the root is resolved
+  git-based repo-backend detection all resolve; the root is resolved
   from the launchd plist's `WorkingDirectory` (`minsky cockpit install`) or, failing
   that, by canonicalizing the `minsky` bin symlink (`<repo>/scripts/cli-entry.ts`
   → `<repo>`), requiring `src/cli.ts` to be present. If no repo root (or `bun`) can
@@ -128,18 +128,30 @@ The tray app is the **canonical owner/supervisor** of the cockpit daemon:
   actual running daemon. A listener on `:3737` that does _not_ answer our health
   endpoint is treated as a conflict (the app won't spawn over it or claim it).
 - **Supervise** — a daemon the app spawned is respawned if it exits unexpectedly,
-  throttled to once per 5s (mirrors launchd `KeepAlive` + `ThrottleInterval`).
+  throttled to once per 5s (mirrors launchd `KeepAlive` + `ThrottleInterval`). If
+  another process of the same service has the port, the app adopts that one instead.
+  It decides this from a health check made after the exit and from the process that
+  holds the port, so the last answer of the exiting daemon does not count.
+- **Take over** — when an adopted daemon stops answering and its port is free, the
+  app starts its own after 45 seconds. The wait leaves room for a person who is
+  restarting the daemon by hand. While something still holds the port, the app
+  starts nothing.
 - **Tear down** — quitting the app stops the daemon it spawned. An _adopted_
   (externally started) daemon is left running.
 - **Login Item** — release builds register the app as a macOS Login Item so it
   (and thus the daemon) auto-starts at login. Remove it via System Settings →
-  General → Login Items, or `osascript`/the autostart API.
+  General → Login Items, or `osascript`/the autostart API. The entry is
+  `~/Library/LaunchAgents/Minsky Cockpit.plist`. The autostart plugin writes it
+  again at every start, and the app then sets `ProcessType` to `Interactive` in it.
+  Without that key macOS gives the app, every service it starts and every command
+  those run a low priority. `ps -axo pid,pri,comm` shows it: 20 is low, 31 and above
+  is normal. macOS reads the entry at login, so a change applies from the next login.
 
 The launchd path (`minsky cockpit install`) and the app honor a single invariant:
 **one daemon owns `:3737` at a time** — whichever binds first wins; the other adopts
 or defers. Don't run both in spawn mode simultaneously.
 
-### Bundle auto-rebuild (mt#2297)
+### Bundle auto-rebuild
 
 The daemon serves the **pre-built production bundle** (`src/cockpit/web/dist`). On a
 source checkout that bundle drifts stale when source changes (typically after
@@ -166,12 +178,12 @@ UI. The tray keeps it fresh:
   with **no** prior bundle to serve refuses to spawn (`Cockpit daemon: start failed`) and
   shows `Build FAILED (...) - nothing to serve`. Full build output is appended to
   `~/.local/state/minsky/logs/cockpit-build.log`. A failure also fires a macOS
-  **notification** (OS toast) with the error summary (mt#2306), in addition to the
+  **notification** (OS toast) with the error summary, in addition to the
   status label and "Last build" line. The toast requires notification permission
   (requested best-effort on first launch); if it's denied, the label + "Last build"
   menu line remain the reliable surface.
 
-### Backend auto-restart (mt#2299)
+### Backend auto-restart
 
 The **server-side** complement to the bundle rebuild above. The daemon loads its
 widget registry and route table **at process start**, so when backend source
@@ -184,18 +196,34 @@ keeps the daemon current:
 
 - **Startup staleness (adopted daemon).** When the tray adopts an already-running
   daemon, it reads that daemon's start time (`ps -o etime=`) and compares it against
-  the newest backend-source mtime under `src/cockpit/**` (excluding `web/**`,
-  `node_modules`, `.git`, `dist`, and `*.test.ts`). If source is newer — the daemon
-  predates the current code — the tray restarts it before reporting ready. This is
-  the originating 2026-06-04 case: an 8-day-old daemon that missed two merged
-  feature PRs. A daemon the tray spawns fresh is trivially current, so no check is
-  needed there.
+  the newest backend-source mtime across every watched root — `src/**` plus each
+  discovered `packages/*/src` — excluding `web/**`,
+  `node_modules`, `.git`, `dist`, the fixture/mock/test directory family, and
+  `*.test.*` / `*.spec.*` files. If source is newer — the daemon predates the current
+  code — the tray restarts it before reporting ready. This catches a
+  long-running daemon that missed merged feature PRs. A daemon
+  the tray spawns fresh is trivially current, so no check is needed there.
 - **Runtime watcher.** While the daemon runs, a debounced (~2s — larger than the
-  web rebuild's 500ms, since a restart is more disruptive) filesystem watcher on
-  `src/cockpit/**` restarts the daemon on any relevant backend `.ts` change. `web/**`
-  is excluded (the mt#2297 rebuild path owns it), so a frontend edit rebuilds the
-  bundle without bouncing the daemon, and a backend edit restarts the daemon without
-  a build.
+  web rebuild's 500ms, since a restart is more disruptive) filesystem watcher on the
+  same source restarts the daemon on any relevant backend module change
+  (`.ts`/`.mts`/`.cts`/`.json`). `web/**` is excluded (the bundle rebuild path owns
+  it), so a frontend edit rebuilds the bundle without bouncing the daemon, and a
+  backend edit restarts the daemon without a build. The debounce is per file, so one
+  merge can arrive as several groups. They make one restart: a group joins a restart
+  that is still waiting, and a group that did not change after the running daemon was
+  started is dropped.
+- **Why the roots are trees, not a list.** The daemon is
+  `bun run src/cli.ts`, so its import closure is `src/**` plus `packages/**`. The
+  watcher therefore covers the whole `src/` tree and each package's
+  `packages/*/src`, including a package added while the tray runs (it watches
+  `packages/` and keeps only changes under a package's `src/`), and its module class includes `.json` as well as `.ts`. Watching
+  only a subdirectory such as `src/cockpit` leaves most of the closure unwatched
+  (`src/adapters`, `src/mcp`, `src/generated`, …), and a `.ts`-only module class
+  misses the generated `.json` imports even where they are watched. A tree root is a
+  superset of the closure by construction and cannot drift as new subdirectories
+  appear; the cost is a spurious restart on an edit to a `src/` module the daemon
+  never loads, which the debounce absorbs and which is far cheaper than serving
+  stale code with nothing to notice.
 - **Source-presence gate.** Like the rebuild path, all of the above is gated on a
   source checkout; a packaged / no-source install skips it.
 - **"Daemon uptime" line.** The tray menu shows how long the daemon has run plus the
@@ -205,11 +233,11 @@ keeps the daemon current:
 - **Restart-failure surface.** If a restarted daemon crash-loops (e.g. a syntax error
   in `server.ts` makes the new process fail to bind), the status line shows
   `Cockpit daemon: start failed: <stderr tail> (see logs)` rather than a silent "stopped".
-- **Restart confirmation (mt#4233).** Clicking **Restart** on a daemon's submenu
+- **Restart confirmation.** Clicking **Restart** on a daemon's submenu
   fires a macOS notification naming what was restarted — `Restarted MCP daemon`
   ("Serving :\<port\>."), or `Could not restart MCP daemon` carrying the status
-  line's reason. Before this, every tray notification fired on FAILURE only, so a
-  restart that hit the wrong daemon looked exactly like one that worked.
+  line's reason. The success toast exists because a restart that hit the wrong
+  daemon would otherwise look exactly like one that worked.
 
   The success toast waits for a **healthy poll**, not for the spawn: a daemon
   that crash-loops on bind is spawned and dead moments later, so reporting at
@@ -222,7 +250,151 @@ keeps the daemon current:
   Only the menu click notifies: a source-change auto-restart would toast on every
   save, and the not-ready watchdog already raises its own alert.
 
-Operators running through the tray never need to manually `kill <pid>` or know that
+### Transfer Reviewer or package lifecycle offline
+
+For separate native PostgreSQL roles see the [database handoff](local-database.md).
+
+The tray reads `local-service-ownership.json` once at startup from its absolute
+`MINSKY_STATE_DIR` or, by default, `~/.local/state/minsky`. Use the directory
+seen by the **login app**. A shell override may point somewhere else. A missing
+file selects both native defaults. Each field independently accepts `native`
+or `external`. For example, this delegates Reviewer alone.
+
+```json
+{ "version": 1, "reviewer": "external", "packageLifecycle": "native" }
+```
+
+Cockpit checks the same selection on each Reviewer status poll. Keep Cockpit
+and the tray on the same state directory. Change ownership only offline as
+described below, since a running tray retains its startup selection. Leave
+`MINSKY_REVIEWER_HEALTH_URL` unset for this check. An explicit override still
+probes just that URL and bypasses ownership selection.
+
+With a local deployment and external Reviewer, Cockpit checks `/health` on the
+cluster's port (51284) and at the public address, and leaves out the tray's restart
+history. If only the public check fails, check the tunnel's destination. If the local
+check fails, check the Reviewer in the cluster while keeping the native one stopped.
+The commands that move the public address are in
+[The Reviewer's public address](../docs/reviewer-address.md).
+
+An unreadable, linked, malformed or unsupported record, or a relative state
+path, shows a repair notice, omits Reviewer and disables package lifecycle on
+new Ops children. Keep external work off until the record is fixed and the tray
+has restarted. A missing file after a restore can silently restore native defaults.
+
+1. Keep external work and ingress disabled. Drain affected native work, stop the
+   affected services and confirm they exited. Quit the tray and verify no old
+   tray, adopted process, login item or legacy `local.minsky.reviewer` job can
+   restart them. Quit alone cannot establish this. Do not rely on a menu Stop
+   surviving a restart.
+2. Back up the prior selection. Write the complete JSON to a private regular
+   file beside the destination and rename it into place atomically. Set
+   `packageLifecycle` to `external` to delegate that loop. Start only a
+   compatible tray with the same state directory.
+3. Verify each requested exclusion before enabling any external work.
+   For Reviewer, expect the external notice and no Reviewer controls. Confirm
+   independently that the native listener and launchd job are absent. The tray
+   leaves even an existing Reviewer alone, including on Quit.
+   For package lifecycle, expect native Ops running and **package: disabled**
+   after a fresh poll. Check the expected local Ops PID and its
+   `127.0.0.1:48767/health` response. Require one `package-lifecycle` row with
+   `enabled`, `scheduled` and `isRunning` all false and verify the other host
+   loops retain their settings. An adopted Ops process keeps its original
+   environment. If active, unknown or missing, keep external work off, identify
+   and drain the incumbent, restart native Ops and check again.
+4. Repeat the checks after a controlled restart. Health JSON and a port holder
+   cannot authenticate ownership or prove another worker is absent. Require
+   independent confirmation from the service owner before activation.
+
+**Updates and rollback.** The local installer quits the app and replaces the
+bundle or just its executable. Neither path writes this state file. Treat each
+update as an offline handoff and recheck the running version and exclusions.
+Older binaries ignore the file. Never launch one, including through login or
+a deep link, while any external owner is active. There is no downgrade lock.
+
+To roll back, disable external ingress and scheduling, drain the external work
+and confirm the owner is stopped and cannot restart. Keep the exclusions until
+then. Drain and stop affected native Ops, quit the tray, restore the prior file
+or set the returning role to `native`. Remove the file only to restore **both**
+defaults. Restart and verify the native Reviewer listener and/or fresh Ops
+loop settings before resuming work. Native restores the daemon defaults and
+inherited configuration, including any independent loop overrides.
+
+### The reviewer entry
+
+When native, the **Reviewer daemon** entry runs the PR reviewer (`minsky-reviewer[bot]`) on
+port 3000: `bun scripts/local-start.ts` from `services/reviewer`, so the
+service's `.env.local` loads. It differs from the other two entries in three
+ways:
+
+- **Stop and Restart wait for in-flight reviews.** The tray polls `/health`
+  for `inflightCount` to reach zero, up to 290s. Start cancels this wait in
+  place. The tray then sends TERM to the launcher, which forwards it to Reviewer.
+  The tray allows 300s for the application to drain (default 280s) before forcing
+  termination. Menu Quit skips the preflight and waits for the drain. For both
+  Reviewer and Ops, Start after TERM requests one replacement after exit and
+  port release. Other daemons stay supervised during a Stop or Restart.
+- **Nothing restarts it on a source change.** Only the menu, or a crash respawn,
+  restarts it; a restart is a deliberate act because it can interrupt a review.
+- **Check the launchd owner.** With native database roles configured, the
+  tray refuses startup while the legacy job is loaded or its absence cannot
+  be verified. Drain and unload it independently before handoff.
+  In legacy mode, bringing the entry up removes the old
+  `local.minsky.reviewer` launchd job if it is loaded and waits for launchd to
+  confirm it gone, so the two supervisors never contend for the port. If the
+  job will not go, the status line reads `Reviewer daemon: launchd job still
+loaded (see logs)`. The tray then does nothing to the reviewer — no stop,
+  restart, poll or quit — until **Start** or **Restart**, which retry the
+  removal. A failed `launchctl` lookup counts as "may still be loaded".
+- **Its port is pinned.** The tray sets `PORT=3000` in the reviewer's
+  environment, so an inherited or `.env.local` value cannot move the reviewer
+  off the port the tray probes and Funnel forwards to.
+
+### The ops entry
+
+The **Ops daemon** entry runs the background loops of the `minsky-ops` service
+(adoption sweeper, toil miner, remainder expiry, package-lifecycle sweep) as
+`bun run src/cli.ts ops start --local-daemon` from the repo root, and probes
+`/health` on port 48767 for `service: "minsky-ops"`. The tray supervises it as follows.
+
+- **Nothing here restarts it on a source change.** The daemon watches the
+  checkout itself and exits 0 once new commits touch code it loads and no loop
+  is mid-run; the tray respawns a clean exit at once, so the tray log shows
+  those as `clean-stop` exits followed by a `respawn`.
+- **Stop and Restart wait for a running loop.** The tray polls `/health` until
+  no loop reports `isRunning`, up to 90s. This still matters because the native
+  app's default drain after TERM is only 5s. Menu Quit skips that preflight.
+  The tray allows up to 100s after TERM, including for a longer app budget.
+  This ceiling cannot extend the app's own timeout. A loop that is cut short
+  leaves a start with no finish in `~/.local/state/minsky/ops-loops.json`,
+  which the next host disregards.
+- **Stopping it stops native loops.** The tray has no native fallback,
+  so they stay stopped until **Start** or **Restart**. Due times are kept in
+  the state file, so a loop that came due while the daemon was stopped runs on
+  its first check after the start.
+- **External package lifecycle** adds only `PACKAGE_LIFECYCLE_ENABLED=false`
+  on each spawn. The tray leaves all execute flags and other loop settings alone.
+- **If another program holds its port, it is not started, and the row does
+  not keep saying why.** When the tray refuses to start it, the row reads
+  `Ops daemon: :48767 held by pid <N> (not started by tray)` until the next
+  poll, five seconds later, and `Ops daemon: stopped` from then on. What lasts
+  is one `not spawning Ops daemon: port 48767 is held by pid <N>` line in the
+  tray log, and a notification about a minute later that the daemon's health
+  endpoint is unreachable, repeated every fifteen minutes. No loop runs while
+  the port is held. The port is fixed in code (`OPS_PORT` here,
+  `OPS_LOCAL_DAEMON_PORT` in `src/commands/ops/local-daemon.ts`, and the port
+  in `services/minsky-ops/deploy.config.ts`), so the remedy is to free the
+  port or change all three.
+
+**Stop means stopped, for every entry.** After **Stop**, nothing automatic
+brings that daemon back — not a source-change restart, not a child exit, not
+the takeover of a free port — until the operator clicks **Start** or
+**Restart**.
+
+With native database roles configured, the tray does not adopt, stop or
+restart unverified port owners. Resolve those conflicts independently.
+
+In legacy mode, operators running through the tray never need to manually `kill <pid>` or know that
 backend changes require a process restart — with one caveat: restart/stop of an
 **adopted** daemon (one the tray didn't spawn) infers the holder via `lsof`/`ps` and
 sends a `SIGTERM`. If those tools are unavailable or the kill is permission-gated on a
@@ -231,45 +403,49 @@ killing a foreign listener, and manual intervention may be needed in that edge c
 
 ### Status-line labels
 
-There is one status line **per supervised daemon** (mt#3815), each prefixed with
-that daemon's own name — `Cockpit daemon: …` and `MCP daemon: …`. Both names
-carry the class word since mt#4233: before it the cockpit's line read plain
-`Cockpit: …` and its lifecycle submenu was titled just "Cockpit", so of the two
-entries only the MCP one said "daemon" — which is how "the daemon entry →
-Restart" sent an operator to the wrong process on 2026-08-17.
+There is one status line **per supervised daemon**, each prefixed with
+that daemon's own name — `Cockpit daemon: …`, `MCP daemon: …` and
+`Reviewer daemon: …`. Every name carries the class word "daemon" so that an
+instruction like "the daemon entry → Restart" cannot send an operator to the
+wrong process.
+
+The dropdown groups each daemon's lines with its controls. Open Cockpit and
+Open in Browser come first. Then each daemon gets a block of its own, set off by
+separators: its status line, its uptime line (plus **Last build** for the
+cockpit), and its Start / Stop / Restart submenu. Quit comes last.
 
 The cockpit daemon's line shows one of:
 
-| Label                                                         | Meaning                                                                                                                                                    | Remediation                                                                                                                                              |
-| ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Cockpit daemon: running`                                     | A daemon is serving `:3737` (spawned or adopted).                                                                                                          | —                                                                                                                                                        |
-| `Cockpit daemon: stopped`                                     | Nothing is serving `:3737`.                                                                                                                                | Use **Cockpit daemon → Start**.                                                                                                                          |
-| `Cockpit daemon: starting...`                                 | A spawned daemon is booting (not yet healthy).                                                                                                             | Wait a few seconds.                                                                                                                                      |
-| `Cockpit daemon: rebuilding bundle...`                        | A startup pre-flight `cockpit:build` is running before spawn (mt#2297).                                                                                    | Wait for the build to finish; progress/outcome shows on the **Last build** line.                                                                         |
-| `Cockpit daemon: :3737 held by pid <N> (not started by tray)` | Some other process holds `:3737` (mt#2299 names the holder pid; falls back to `:3737 in use (not cockpit)` if the pid can't be read).                      | Free the port; Stop/Restart won't kill a foreign listener.                                                                                               |
-| `Cockpit daemon: repo not found`                              | No Minsky repo root with `src/cli.ts` could be resolved, so the app refused to spawn.                                                                      | Run `minsky cockpit install` (records the repo in the launchd plist), or ensure the `minsky` bin symlinks into the repo (`<repo>/scripts/cli-entry.ts`). |
-| `Cockpit daemon: bun not found`                               | `bun` is not resolvable on PATH.                                                                                                                           | Install Bun (`curl -fsSL https://bun.sh/install \| bash`) so it lands on `~/.bun/bin`.                                                                   |
-| `Cockpit daemon: start failed (see logs)`                     | The spawn was attempted but errored (including a startup rebuild with no servable bundle).                                                                 | Check `~/.local/state/minsky/logs/cockpit-stderr.log` and `cockpit-build.log`.                                                                           |
-| `Cockpit daemon: start failed: <tail> (see logs)`             | A spawned daemon crash-looped (exited within the respawn-throttle window — e.g. a syntax error in `server.ts`); the stderr tail is shown inline (mt#2299). | Check `~/.local/state/minsky/logs/cockpit-stderr.log`; fix the backend error (the runtime watcher restarts on the next save).                            |
+| Label                                                         | Meaning                                                                                                                                          | Remediation                                                                                                                                              |
+| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Cockpit daemon: running`                                     | A daemon is serving `:3737` (spawned or adopted).                                                                                                | —                                                                                                                                                        |
+| `Cockpit daemon: stopped`                                     | Nothing is serving `:3737`.                                                                                                                      | Use **Cockpit daemon → Start**.                                                                                                                          |
+| `Cockpit daemon: starting...`                                 | A spawned daemon is booting (not yet healthy).                                                                                                   | Wait a few seconds.                                                                                                                                      |
+| `Cockpit daemon: rebuilding bundle...`                        | A startup pre-flight `cockpit:build` is running before spawn.                                                                                    | Wait for the build to finish; progress/outcome shows on the **Last build** line.                                                                         |
+| `Cockpit daemon: :3737 held by pid <N> (not started by tray)` | Some other process holds `:3737` (names the holder pid; falls back to `:3737 in use (not cockpit)` if the pid can't be read).                    | Free the port; Stop/Restart won't kill a foreign listener.                                                                                               |
+| `Cockpit daemon: repo not found`                              | No Minsky repo root with `src/cli.ts` could be resolved, so the app refused to spawn.                                                            | Run `minsky cockpit install` (records the repo in the launchd plist), or ensure the `minsky` bin symlinks into the repo (`<repo>/scripts/cli-entry.ts`). |
+| `Cockpit daemon: bun not found`                               | `bun` is not resolvable on PATH.                                                                                                                 | Install Bun (`curl -fsSL https://bun.sh/install \| bash`) so it lands on `~/.bun/bin`.                                                                   |
+| `Cockpit daemon: start failed (see logs)`                     | The spawn was attempted but errored (including a startup rebuild with no servable bundle).                                                       | Check `~/.local/state/minsky/logs/cockpit-stderr.log` and `cockpit-build.log`.                                                                           |
+| `Cockpit daemon: start failed: <tail> (see logs)`             | A spawned daemon crash-looped (exited within the respawn-throttle window — e.g. a syntax error in `server.ts`); the stderr tail is shown inline. | Check `~/.local/state/minsky/logs/cockpit-stderr.log`; fix the backend error (the runtime watcher restarts on the next save).                            |
 
 A separate **Last build** dropdown line shows the bundle's last rebuild outcome
 (`Last build: HH:MM:SS UTC`, `Rebuilding bundle...`, or `Build FAILED (...)`). A
-**Daemon uptime** line (mt#2299) shows how long the daemon has run + the source
+**Daemon uptime** line shows how long the daemon has run + the source
 mtime it was started against (`Daemon uptime: 3m 12s (src @ 14:30:00 UTC)`), or
 `Daemon uptime: —` when nothing is running.
 
-### `minsky://` deep links (mt#2528)
+### `minsky://` deep links
 
 The tray registers the `minsky://` custom URL scheme, so clicking a
-`minsky://<type>/<id>` link — e.g. a terminal deeplink (mt#2519) or
+`minsky://<type>/<id>` link — e.g. a terminal deeplink or
 `open minsky://task/mt%232370` — **focuses the cockpit window and navigates it**
 to that entity's page. If the tray app is closed, macOS Launch Services
 **launches it first**, then delivers the URL (click-to-launch).
 
 - **Routing:** `task` → `/tasks/<id>`, `ask` → `/ask/<id>`, `memory` →
   `/memory/<id>`, `session` → `/agents/<id>`; `pr`/`changeset`/unknown → no-op
-  (no route yet, mt#2410). All mappings come from the shared codec
-  (`src/cockpit/web/lib/entity-codec.ts`, mt#2518) — never hardcoded.
+  (no route exists for them). All mappings come from the shared codec
+  (`src/cockpit/web/lib/entity-codec.ts`) — never hardcoded.
 - **How it works (ADR-023):** the cockpit window is an untrusted external-URL
   webview, so the deep-link plugin's JS `onOpenUrl` listener is unavailable. The
   Rust `on_open_url` handler shows/focuses the window and forwards the URL via
@@ -277,7 +453,7 @@ to that entity's page. If the tray app is closed, macOS Launch Services
   (JSON-encoded; retried until the webview is ready so a cold start doesn't drop
   the link). No Tauri IPC / `remote` capability is granted to the SPA — see
   `docs/architecture/adr-023-cockpit-ui-delivery-native-boundary.md`.
-- **Cold-start / dead-window recovery (mt#2688):** on a cold start the window
+- **Cold-start / dead-window recovery:** on a cold start the window
   is created before the daemon is listening, so the initial page load fails
   (connection refused) and the document is blank. The recovery loop behind
   every deep link (and behind the menu's Open Cockpit) TCP-probes the daemon
@@ -294,7 +470,7 @@ to that entity's page. If the tray app is closed, macOS Launch Services
   `cockpit-tray/scripts/verify-deeplink-coldstart.sh`.
 - **macOS-only:** registration uses `CFBundleURLTypes` / Launch Services
   (auto-generated from `tauri.conf.json` → `plugins.deep-link.desktop.schemes`).
-  Windows/Linux scheme registration differs and is a follow-up.
+  Windows/Linux scheme registration differs and is not implemented.
 - **Cannot be tested in `tauri dev`** (no `.app` bundle → the scheme is
   unregistered; macOS registers schemes from `Info.plist` at INSTALL time, not at
   runtime). Verify on a real build + install — use the lean installer (app-only
@@ -310,7 +486,112 @@ to that entity's page. If the tray app is closed, macOS Launch Services
   cockpit-tray/scripts/verify-deeplink-hotstart.sh
   ```
 
-## Testing (mt#2226)
+## Tray log
+
+The app's own diagnostics (supervisor decisions, watchdog alerts, deep-link recovery, hotkey and
+window failures) are appended to `~/.local/state/minsky/logs/tray.log`, beside the daemons' logs.
+The app is normally started by LaunchServices or as a Login Item, which give it `/dev/null` for
+stderr, so this file is the only place those lines exist. Under `bun run dev` they are also printed
+to the terminal.
+
+Read the recent lines:
+
+```bash
+tail -n 50 ~/.local/state/minsky/logs/tray.log | jq -r '"\(.ts) \(.level) \(.target): \(.msg)"'
+```
+
+Only what went wrong:
+
+```bash
+jq -r 'select(.level != "info") | "\(.ts) \(.level) \(.target): \(.msg)"' ~/.local/state/minsky/logs/tray.log
+```
+
+The restart history of one daemon:
+
+```bash
+jq -c 'select(.event != null and .daemon == "mcp")' ~/.local/state/minsky/logs/tray.log
+```
+
+### Format
+
+One JSON object per line. Every line has these fields:
+
+| Field    | Meaning                                                                                     |
+| -------- | ------------------------------------------------------------------------------------------- |
+| `ts`     | Wall-clock time, UTC, RFC 3339 with milliseconds                                            |
+| `tsMs`   | The same instant as Unix epoch milliseconds                                                 |
+| `level`  | `info` (routine transition), `warn` (degraded, fallback, alert), `error` (something failed) |
+| `target` | The source module: `supervisor`, `deeplink`, `hotkey`, `menu`, …                            |
+| `msg`    | The diagnostic, for a person                                                                |
+
+Lifecycle records are lines with an `event` field and typed fields beside it. Code that reads the
+log should filter on `event` and read those fields, not match `msg`, which may be reworded.
+
+| `event`                   | Written when                                               | Fields                                                 |
+| ------------------------- | ---------------------------------------------------------- | ------------------------------------------------------ |
+| `daemon.exit`             | a supervised daemon process ended                          | `daemon`, `exitClass`, `exitCode`, `cause`, `operator` |
+| `daemon.spawn`            | the tray started a daemon process                          | `daemon`, `pid`, `cause`, `operator`                   |
+| `daemon.external-restart` | a daemon the tray did not spawn came back as a new process | `daemon`, `previousStartedAtMs`, `startedAtMs`         |
+| `daemon.source-change`    | the tray restarts a daemon because its source changed      | `daemon`, `commit`, `fileCount`, `files`               |
+| `tray.start`              | the tray launched                                          | `pid`, `version`, `schema`                             |
+
+- `daemon` is `cockpit`, `mcp`, `reviewer` or `ops`.
+- `exitClass` is the supervisor's classification of an exit it observed: `crash`, `clean-stop`,
+  `ceiling-kill`, `conflict` or `adopted-incumbent`. It is `stopped` when the tray stopped the
+  process itself.
+- `exitCode` is the process's exit code, or `null` when it died by signal or was not the tray's
+  child.
+- `cause` says why. On an exit: `unprompted`, `operator-restart`, `operator-stop`,
+  `source-change`, `watchdog-not-ready`, `stale-adoption`, `shutdown`. On a spawn: `boot`,
+  `operator-start`, `operator-restart`, `respawn`, `source-change`, `watchdog-not-ready`,
+  `stale-adoption`, `takeover`.
+- `daemon.source-change` comes right before the exit and the start it causes. `commit` is the one
+  the checkout was on, or `null` when git did not say. `files` holds the first five of `fileCount`.
+- `operator` is `true` only when a tray-menu action is behind it. When a menu Start or Restart
+  finds an out-of-date daemon and replaces it, the exit is `cause: "stale-adoption"` with
+  `operator: true`, and the spawn carries the menu action as its cause.
+- A `daemon.exit` is written only for an exit the tray observed. For a process it spawned, that is
+  the process being reaped. For an adopted daemon it stopped, that is the port being released; if
+  the port stays held, a `warn` line says so and no exit is recorded.
+
+Example, a crash and its respawn:
+
+```json
+{"ts":"2026-12-19T22:30:54.123Z","tsMs":1797719454123,"level":"warn","target":"supervisor","msg":"mcp daemon exited: class crash, code 1, cause unprompted","event":"daemon.exit","daemon":"mcp","exitClass":"crash","exitCode":1,"cause":"unprompted","operator":false}
+{"ts":"2026-12-19T22:30:54.130Z","tsMs":1797719454130,"level":"info","target":"supervisor","msg":"mcp daemon spawned: pid 4242, cause respawn","event":"daemon.spawn","daemon":"mcp","pid":4242,"cause":"respawn","operator":false}
+```
+
+Limits of the record:
+
+- On menu Quit the tray waits for native Reviewer and Ops, including verified adopted
+  processes. Other adopted daemons only get a signal and an `info` line. If Quit overtakes
+  an existing drain, the exit record retains the cause that sent TERM.
+- A `takeover` spawn has no matching `daemon.exit`: the daemon that went away was adopted, so the
+  tray never held its process.
+- The tray cannot tell who ended a daemon from outside it (`kill`, `minsky cockpit restart`,
+  `minsky mcp restart`). What it records depends on whether it spawned the daemon:
+  - **A daemon the tray spawned** gets a `daemon.exit` with `cause: "unprompted"`, the same as a
+    daemon that restarts itself onto new code. Its class follows its exit code. The daemons handle
+    SIGTERM and exit 0, which is `exitClass: "clean-stop"`: counted as a restart, not as a crash. An
+    exit with a non-zero code or none is `exitClass: "crash"` (or `conflict` when another process
+    holds the port). SIGKILL is one such case: it leaves no exit code, or 137 when a wrapper
+    reports it.
+  - **A daemon the tray adopted** gets no `daemon.exit`, because the tray holds no process for it.
+    When it comes back as a new process the tray writes `daemon.external-restart`, which counts as
+    a restart and never as a crash; when nothing comes back the tray spawns one with
+    `cause: "takeover"`.
+- Nothing is recorded while the tray is not running. A `tray.start` record marks where each run
+  begins.
+
+### Rotation
+
+At 5 MiB the file is renamed to `tray.log.1`, replacing the previous one, and a new `tray.log` is
+started. To read a full time window, read `tray.log.1` and then `tray.log`. A second tray process
+(a relaunch the single-instance guard turns away still writes its `tray.start` line) shares the
+file safely: every write (the check, any rotation and the append) runs under an advisory lock on
+`tray.log.lock`, and each writer reopens the file if another one rotated it.
+
+## Testing
 
 Three tiers; standard Tauri WebDriver e2e does **not** apply (it is Windows/Linux-only
 — no macOS WKWebView driver — and this app has no webview window to drive).
@@ -322,24 +603,23 @@ Three tiers; standard Tauri WebDriver e2e does **not** apply (it is Windows/Linu
 2. **CI build + unit-test smoke** — `.github/workflows/cockpit-tray-ci.yml` runs on
    macOS for any `cockpit-tray/**` change: `cargo test` + `bun run tauri build` +
    bundle-exists assertion. Catches the "compiles in dev but never built" / compile-error
-   class (mt#2200). A tray app cannot be boot-smoke-tested headlessly (no WindowServer on
+   class. A tray app cannot be boot-smoke-tested headlessly (no WindowServer on
    hosted runners), so live boot/menu behavior is tier 3, not CI.
 3. **Local Accessibility status check** — `cockpit-tray/scripts/smoke-status.sh` reads the
    **dropdown status line** via the macOS Accessibility API and asserts it matches the live
-   daemon state. This is the check that would have caught mt#2240 (the line was frozen while
-   only the tooltip updated). Local-only — reading another process's menu needs Accessibility
+   daemon state. This catches a status line that is frozen while
+   only the tooltip updates. Local-only — reading another process's menu needs Accessibility
    (TCC) permission for your terminal, which CI can't grant. Run with the app running:
    ```bash
    open "/Applications/Minsky Cockpit.app"
    cockpit-tray/scripts/smoke-status.sh   # exit 0 = matches, 1 = mismatch, 2 = skipped
    ```
 
-### Post-restructure operator smoke (mt#2628)
+### Operator smoke after install
 
-The mt#2628 module split (`main.rs` → `menu`/`supervisor`/`watcher_web`/
-`watcher_backend`/`deeplink`/`launchd`) is tier-1/2 verified only — GUI smoke
-cannot run from a session workspace or CI. After the next
-`install-local.sh` rebuild+reinstall, the operator verifies once:
+GUI behavior is not covered by tiers 1 and 2, and GUI smoke cannot run from a
+session workspace or CI. After an `install-local.sh` rebuild+reinstall, the
+operator verifies by hand:
 
 - [ ] Menu renders and items function (status line, open cockpit, quit)
 - [ ] Clicking a `minsky://` link opens the cockpit window
@@ -347,19 +627,19 @@ cannot run from a session workspace or CI. After the next
 
 ## Architecture
 
-Tauri v2 app, tray-only by default (it can open an in-app cockpit window on demand,
-mt#2219). The Rust backend (`src-tauri/src/main.rs`) handles:
+Tauri v2 app, tray-only by default (it can open an in-app cockpit window on demand).
+The Rust backend (`src-tauri/src/main.rs`) handles:
 
 - System tray icon and menu (`TrayIconBuilder`, `image-png` feature for the PNG icon)
 - A single **supervisor thread** (background tokio runtime) that owns the daemon
-  `Child`: it runs the health poll (`reqwest`, fresh connection per poll — mt#2225)
+  `Child`: it runs the health poll (`reqwest`, fresh connection per poll)
   and the spawn / adopt / respawn-with-throttle / teardown lifecycle, driven by a
   command channel from the menu handler (Start/Stop/Restart/Shutdown)
-- Cockpit-web bundle freshness (mt#2297): a startup pre-flight rebuild + a
+- Cockpit-web bundle freshness: a startup pre-flight rebuild + a
   `notify-debouncer-mini` filesystem watcher that sends a debounced `Rebuild`
   command to the supervisor; the build runner shells out to `bun run cockpit:build`
 - Login Item registration via `tauri-plugin-autostart` (LaunchAgent mode, release builds)
-- Single-instance guard (mt#3770) via `tauri-plugin-single-instance`, registered
+- Single-instance guard via `tauri-plugin-single-instance`, registered
   FIRST in the plugin chain (the plugin's own requirement) and **release builds
   only**: the debug and release binaries share the `com.minsky.cockpit-tray`
   identifier the guard keys its `/tmp/*_si.sock` rendezvous on, so enabling it in
@@ -367,7 +647,7 @@ mt#2219). The Rust backend (`src-tauri/src/main.rs`) handles:
   refused second launch fronts the first instance's cockpit window — unless it
   arrives within 60 s of startup, which is the login race (the autostart
   LaunchAgent and LaunchServices both firing) and must not pop a window open.
-- Global summon hotkey (mt#2676) via `tauri-plugin-global-shortcut`: toggles the
+- Global summon hotkey via `tauri-plugin-global-shortcut`: toggles the
   cockpit window (show+focus / hide) from anywhere, even when another app is
   frontmost. Default binding lives in `src-tauri/src/hotkey.rs`.
 - Synchronous teardown of the spawned daemon on `RunEvent::Exit`

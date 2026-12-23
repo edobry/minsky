@@ -8,9 +8,11 @@ import { DrivenSessionComposer } from "./DrivenSessionComposer";
 afterEach(cleanup);
 
 describe("DrivenSessionComposer", () => {
-  test("submitting sends {\"text\":...} and clears the input", () => {
+  test('submitting sends {"text":...} and clears the input', () => {
     const onSend = mock(() => {});
-    render(<DrivenSessionComposer interactionState="awaiting-input" onSend={onSend} onStop={() => {}} />);
+    render(
+      <DrivenSessionComposer interactionState="awaiting-input" onSend={onSend} onStop={() => {}} />
+    );
 
     const textarea = screen.getByLabelText("Message to this session") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "hello there" } });
@@ -23,7 +25,9 @@ describe("DrivenSessionComposer", () => {
 
   test("Enter (no shift) submits; Shift+Enter does not", () => {
     const onSend = mock(() => {});
-    render(<DrivenSessionComposer interactionState="awaiting-input" onSend={onSend} onStop={() => {}} />);
+    render(
+      <DrivenSessionComposer interactionState="awaiting-input" onSend={onSend} onStop={() => {}} />
+    );
     const textarea = screen.getByLabelText("Message to this session") as HTMLTextAreaElement;
 
     fireEvent.change(textarea, { target: { value: "line one" } });
@@ -37,7 +41,9 @@ describe("DrivenSessionComposer", () => {
 
   test("empty/whitespace-only text does not send", () => {
     const onSend = mock(() => {});
-    render(<DrivenSessionComposer interactionState="awaiting-input" onSend={onSend} onStop={() => {}} />);
+    render(
+      <DrivenSessionComposer interactionState="awaiting-input" onSend={onSend} onStop={() => {}} />
+    );
     const textarea = screen.getByLabelText("Message to this session") as HTMLTextAreaElement;
 
     fireEvent.change(textarea, { target: { value: "   " } });
@@ -76,13 +82,21 @@ describe("DrivenSessionComposer", () => {
 
   test("Stop button calls onStop while awaiting-input or streaming", () => {
     const onStop = mock(() => {});
-    render(<DrivenSessionComposer interactionState="streaming" onSend={() => {}} onStop={onStop} />);
+    render(
+      <DrivenSessionComposer interactionState="streaming" onSend={() => {}} onStop={onStop} />
+    );
     fireEvent.click(screen.getByText("Stop"));
     expect(onStop).toHaveBeenCalledTimes(1);
   });
 
   test("Send stays disabled with empty input even when awaiting-input", () => {
-    render(<DrivenSessionComposer interactionState="awaiting-input" onSend={() => {}} onStop={() => {}} />);
+    render(
+      <DrivenSessionComposer
+        interactionState="awaiting-input"
+        onSend={() => {}}
+        onStop={() => {}}
+      />
+    );
     expect((screen.getByText("Send") as HTMLButtonElement).disabled).toBe(true);
   });
 });

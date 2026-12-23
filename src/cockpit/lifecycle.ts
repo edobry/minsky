@@ -18,7 +18,7 @@
 
 import fs from "fs";
 import path from "path";
-import { getMinskyStateDir, getSessionsDir } from "@minsky/shared/paths";
+import { getMinskyStateDirWithOverride, getSessionsDir } from "@minsky/shared/paths";
 
 // ---------------------------------------------------------------------------
 // State directory
@@ -26,7 +26,8 @@ import { getMinskyStateDir, getSessionsDir } from "@minsky/shared/paths";
 // Precedence (matches what `cockpit-design` skill's auto-start snippet polls):
 //   1. MINSKY_STATE_DIR (documented Minsky-wide override, shared with
 //      disconnect-tracker, daemon-state, and historical port-recovery)
-//   2. XDG_STATE_HOME-aware fallback via paths.ts:getMinskyStateDir(),
+//   2. XDG_STATE_HOME-aware fallback via paths.ts:getMinskyStateDir(), (both
+//      steps are paths.ts:getMinskyStateDirWithOverride(); `getStateDir` aliases it)
 //      which uses XDG_STATE_HOME if set, else $HOME/.local/state/minsky
 //
 // The XDG layer is added in mt#1925 R2 to match the architecture doc's
@@ -36,11 +37,7 @@ import { getMinskyStateDir, getSessionsDir } from "@minsky/shared/paths";
 // with XDG_STATE_HOME set.
 // ---------------------------------------------------------------------------
 
-export function getStateDir(): string {
-  const envDir = process.env["MINSKY_STATE_DIR"];
-  if (envDir) return envDir;
-  return getMinskyStateDir();
-}
+export const getStateDir = getMinskyStateDirWithOverride;
 
 export function getCockpitStateDir(): string {
   return path.join(getStateDir(), "cockpit");

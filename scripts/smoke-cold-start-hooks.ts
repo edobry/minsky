@@ -7,7 +7,7 @@
  * hooks into a fresh project via `minsky init`.
  *
  * This is the hooks analog of `scripts/smoke-cold-start-migrate.ts` (mt#2369,
- * the Phase 0 portability floor): bundler-emits-assets (`build:copy-hooks`) +
+ * the Phase 0 portability floor): bundler-emits-assets (`scripts/build-copy-hooks.ts`) +
  * ordered-candidate resolver (`resolveHookSourceDir`, mt#3499) + this
  * cold-start test. Until mt#3578, the resolver's bundled-layout candidate
  * (`./hooks` beside the module) was UNVERIFIED — nothing emitted it, and
@@ -34,7 +34,7 @@
  *
  * @see mt#3578 — install-channel decision + asset inventory
  * @see mt#3499 — the provisioning + resolver this verifies
- * @see .github/workflows/cold-start-hooks.yml — CI gate running this script
+ * @see .github/workflows/bundle-boot-smoke.yml — CI gate running this script
  */
 
 import { spawnSync } from "child_process";
@@ -46,6 +46,7 @@ import {
   BASELINE_INSTALL_FILES,
   OBSERVABILITY_BASELINE_HOOKS,
 } from "../packages/domain/src/setup/hook-provisioning";
+import { createIsolatedServices } from "../src/utils/test-utils/isolated-services";
 
 // Separator-agnostic repo-root derivation (PR #2572 R1 — no POSIX-only replace).
 const repoRoot = resolve(import.meta.dir, "..");
@@ -59,7 +60,7 @@ if (!existsSync(bundlePath)) {
 }
 if (!existsSync(join(distDir, "hooks", OBSERVABILITY_BASELINE_HOOKS[0]))) {
   console.error("ERROR: dist/hooks/ is missing or incomplete.");
-  console.error("Run 'bun run build' (which includes build:copy-hooks) first.");
+  console.error("Run 'bun run build' first.");
   process.exit(1);
 }
 
@@ -69,6 +70,9 @@ const tempRoot = mkdtempSync(join(tmpdir(), "minsky-cold-start-hooks-"));
 const installDir = join(tempRoot, "install");
 const projectDir = join(tempRoot, "project");
 const stateDir = join(tempRoot, "state");
+
+const services = createIsolatedServices();
+const place = services.place({ MINSKY_STATE_DIR: stateDir });
 
 let failures = 0;
 const fail = (msg: string): void => {
@@ -99,12 +103,27 @@ try {
     // (developer-local setup), which `initializeProject` skips entirely when
     // MCP is explicitly disabled. Provisioning-under-MCP-disabled is a product
     // coupling decision (ask#6671), not a smoke concern.
-    [join(installDir, "minsky.js"), "init", "--repo", projectDir, "--backend", "minsky"],
+    //
+    // `--client cursor` (mt#5153): a CI runner has no harness in its
+    // environment and no MCP client installed, and `init` no longer guesses in
+    // that state — it refuses and names the flag. `cursor` is what this smoke
+    // silently got before, so the exercised path is unchanged; the harness is
+    // not this smoke's subject, hook provisioning is.
+    [
+      join(installDir, "minsky.js"),
+      "init",
+      "--repo",
+      projectDir,
+      "--backend",
+      "minsky",
+      "--client",
+      "cursor",
+    ],
     {
       cwd: projectDir,
       encoding: "utf8",
       timeout: 120_000,
-      env: { ...process.env, MINSKY_STATE_DIR: stateDir },
+      env: place.env,
     }
   );
   if (initResult.status !== 0) {
@@ -169,7 +188,7 @@ try {
       encoding: "utf8",
       timeout: 30_000,
       input: JSON.stringify(syntheticEvents[hookName] ?? { hook_event_name: "Unknown" }),
-      env: { ...process.env, MINSKY_STATE_DIR: stateDir },
+      env: place.env,
     });
     if (run.status === 0) {
       pass(`executes from installed location: ${hookName}`);
@@ -181,6 +200,7 @@ try {
   }
 } finally {
   rmSync(tempRoot, { recursive: true, force: true });
+  services.removeFolder();
 }
 
 if (failures > 0) {

@@ -2,6 +2,21 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
+import { formatRelative } from "../lib/format";
+import { Row } from "../components/WidgetRow";
+import { AnomalyBanner } from "../components/AnomalyBanner";
+import {
+  ServiceRuntimeBanners,
+  ServiceRuntimeRows,
+  describeUnreachable,
+  probeStatus,
+  type ServiceRuntimePayload,
+} from "../components/ServiceRuntimeRows";
+import {
+  RestartLoopBanner,
+  ServiceRestartRows,
+  type ServiceRestartPayload,
+} from "../components/ServiceRestartRows";
 
 // Mirrors ReviewerBotStatusPayload in src/cockpit/widgets/reviewer-bot-status.ts.
 // No server imports on the frontend (cockpit web is a separate module graph).
@@ -22,6 +37,8 @@ interface ReviewerDbStats {
   staleInflightCount: number;
   rateLimitHitCount24h: number;
   lastWebhookReceivedAt: string | null;
+  /** When the most recently started review of the last 24h began; absent from older servers. */
+  lastReviewStartedAt?: string | null;
   medianTokens24h: number | null;
   medianTokens7d: number | null;
   medianCostUsd24h: number | null;
@@ -41,6 +58,7 @@ interface ReviewerDbStats {
 }
 
 interface ReviewerBotStatusPayload {
+  remedy?: string | null;
   health: {
     ok: boolean;
     statusCode: number | null;
@@ -51,6 +69,10 @@ interface ReviewerBotStatusPayload {
     tier2Enabled: boolean | null;
   };
   db: ReviewerDbStats | null;
+  /** Runtime facts shared with the MCP card; absent from older servers. */
+  runtime?: ServiceRuntimePayload | null;
+  /** Restart rows shared with the MCP card; absent from older servers. */
+  restarts?: ServiceRestartPayload | null;
   anomalies: {
     a1ServiceUnreachable: boolean;
     a2StaleInflight: boolean;
@@ -58,6 +80,10 @@ interface ReviewerBotStatusPayload {
     a4LatencyRegression: boolean;
     a5CostTrend: boolean;
     a6VerdictDrift: boolean;
+    a7RestartOverdue?: boolean;
+    a8SchemaNotCurrent?: boolean;
+    a9WebhooksNotArriving?: boolean;
+    a10RestartLoop?: boolean;
   };
 }
 
@@ -65,17 +91,10 @@ interface ReviewerBotStatusPayload {
 // Utility helpers
 // ---------------------------------------------------------------------------
 
-function formatRelative(isoTimestamp: string | null): string {
+/** Relative time; "—" for null, "unknown" for an unparseable timestamp (the shared helper's string). */
+export function formatTimestampAgo(isoTimestamp: string | null): string {
   if (!isoTimestamp) return "—";
-  const diffMs = Date.now() - new Date(isoTimestamp).getTime();
-  if (isNaN(diffMs)) return "unknown";
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
+  return formatRelative(isoTimestamp);
 }
 
 function formatLatencyMs(ms: number | null): string {
@@ -114,36 +133,6 @@ function verdictRatio(counts: VerdictCounts, key: keyof VerdictCounts): number |
   return total > 0 ? counts[key] / total : null;
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-center justify-between py-1.5 border-b border-border last:border-0 text-sm">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="tabular-nums text-right max-w-[60%]">{children}</dd>
-    </div>
-  );
-}
-
-function AnomalyBanner({
-  message,
-  variant = "error",
-}: {
-  message: string;
-  variant?: "error" | "warning";
-}) {
-  return (
-    <div
-      className={cn(
-        "mb-2 rounded px-2 py-1 text-xs",
-        variant === "error"
-          ? "bg-destructive/10 text-destructive"
-          : "bg-amber-500/10 text-amber-500"
-      )}
-    >
-      {message}
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Body (chrome-agnostic)
 // ---------------------------------------------------------------------------
@@ -167,6 +156,21 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
 
   const payload = query.data.payload as ReviewerBotStatusPayload;
   const { health, db, anomalies } = payload;
+  // The process probe when the server reports the two probes apart; otherwise
+  // the one probe an older server made.
+  const processProbe = payload.runtime?.reachability.process ?? health;
+  // Answering, but behind its checkout or its schema: not "Healthy".
+  const outOfDate = Boolean(anomalies.a7RestartOverdue || anomalies.a8SchemaNotCurrent);
+  // Answering between crashes is not "Healthy" either, and it is the more urgent of the two.
+  const restartLoop = Boolean(anomalies.a10RestartLoop);
+  const failing = !health.ok || restartLoop;
+  const badgeLabel = !health.ok
+    ? "Unreachable"
+    : restartLoop
+      ? "Restart loop"
+      : outOfDate
+        ? "Out of date"
+        : "Healthy";
 
   return (
     <>
@@ -175,17 +179,21 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         <span
           className={cn(
             "inline-block h-2 w-2 rounded-full",
-            health.ok ? "bg-emerald-500" : "bg-destructive"
+            failing ? "bg-destructive" : outOfDate ? "bg-amber-500" : "bg-emerald-500"
           )}
-          aria-label={health.ok ? "Status: Healthy" : "Status: Unreachable"}
+          aria-label={`Status: ${badgeLabel}`}
         />
         <span
           className={cn(
             "text-xs px-1.5 py-0.5 rounded",
-            health.ok ? "bg-emerald-500/10 text-emerald-500" : "bg-destructive/10 text-destructive"
+            failing
+              ? "bg-destructive/10 text-destructive"
+              : outOfDate
+                ? "bg-amber-500/10 text-amber-500"
+                : "bg-emerald-500/10 text-emerald-500"
           )}
         >
-          {health.ok ? "Healthy" : "Unreachable"}
+          {badgeLabel}
         </span>
       </div>
 
@@ -223,7 +231,29 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
       {/* Anomaly banners */}
       {anomalies.a1ServiceUnreachable && (
         <AnomalyBanner
-          message={`A1 — Service unreachable (status: ${health.statusCode ?? "no response"}). Check Railway logs.`}
+          message={
+            payload.runtime
+              ? `A1 — ${describeUnreachable(payload.runtime)}${
+                  payload.runtime.reachability.process.ok
+                    ? ""
+                    : ` ${payload.remedy ?? "Check the service's logs."}`
+                }`
+              : `A1 — Service unreachable (status: ${health.statusCode ?? "no response"}). ${payload.remedy ?? "Check the service's logs."}`
+          }
+        />
+      )}
+      <ServiceRuntimeBanners
+        runtime={payload.runtime}
+        codes={{ restartOverdue: "A7", schemaNotCurrent: "A8" }}
+      />
+      <RestartLoopBanner active={anomalies.a10RestartLoop} code="A10" restarts={payload.restarts} />
+      {anomalies.a9WebhooksNotArriving && db && (
+        <AnomalyBanner
+          message={`A9 — GitHub's webhooks may not be arriving: the reviewer answers and a review started ${formatTimestampAgo(db.lastReviewStartedAt ?? null)}, but ${
+            db.lastWebhookReceivedAt
+              ? `the last webhook arrived ${formatTimestampAgo(db.lastWebhookReceivedAt)}`
+              : "no webhook is on record"
+          }. A review held in the queue reads the same, so confirm in the GitHub App's recent deliveries and check its webhook URL.`}
         />
       )}
       {anomalies.a2StaleInflight && db && (
@@ -261,16 +291,19 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         {/* Field 1: Health check (with probe recency) */}
         <Row label="Health check">
           <span className="flex flex-col items-end gap-0.5">
-            {health.ok ? (
+            {processProbe.ok ? (
               <span className="text-emerald-500">200 OK</span>
             ) : (
-              <span className="text-destructive">{health.statusCode ?? "no response"}</span>
+              <span className="text-destructive">{probeStatus(processProbe)}</span>
             )}
             <span className="text-xs text-muted-foreground" title={health.lastProbeAt}>
-              probed {formatRelative(health.lastProbeAt)}
+              probed {formatTimestampAgo(health.lastProbeAt)}
             </span>
           </span>
         </Row>
+
+        <ServiceRuntimeRows runtime={payload.runtime} />
+        <ServiceRestartRows restarts={payload.restarts} />
 
         {/* Field 2: In-flight count (from /health) */}
         <Row label="In-flight reviews">
@@ -390,7 +423,15 @@ function ReviewerBotStatusBody({ query }: ReviewerBotStatusBodyProps) {
         {/* Field 14: Last webhook received */}
         <Row label="Last webhook">
           {db !== null && db.lastWebhookReceivedAt ? (
-            <span title={db.lastWebhookReceivedAt}>{formatRelative(db.lastWebhookReceivedAt)}</span>
+            <span
+              className={anomalies.a9WebhooksNotArriving ? "text-amber-500" : undefined}
+              title={db.lastWebhookReceivedAt}
+            >
+              {formatTimestampAgo(db.lastWebhookReceivedAt)}
+              {anomalies.a9WebhooksNotArriving ? " · possibly not arriving" : ""}
+            </span>
+          ) : anomalies.a9WebhooksNotArriving ? (
+            <span className="text-amber-500">none on record · possibly not arriving</span>
           ) : (
             <span className="text-muted-foreground">—</span>
           )}

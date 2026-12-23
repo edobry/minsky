@@ -39,11 +39,10 @@
  * | `bun run src/cli.ts mcp call …` | `…/.bun/bin/bun` | `…/src/cli.ts` |
  * | `bun run dist/minsky.js mcp start` | `…/.bun/bin/bun` | `…/dist/minsky.js` |
  *
- * `bun run build` emits `dist/minsky.js`, a bundle run under bun — not a
- * self-contained executable. The single-element branch below is therefore
- * DEFENSIVE cover for a `bun build --compile` artifact this repo does not
- * currently produce, not a live path. It is kept because the cost is one
- * comparison and its absence would be a silent breakage if that ever changes.
+ * `bun run build` emits `dist/minsky.js`, a bundle run under Bun. The optional
+ * AOT entry records its actual executable path separately: on Bun 1.5 AOT,
+ * argv[0] is `bun` and Bun.main is a virtual file inside `$bunfs`. Those values
+ * cannot launch the native distribution again.
  *
  * ## `process.argv[0]`, not `process.execPath`
  *
@@ -53,6 +52,8 @@
  * string[]; … }'` — verified with a throwaway probe rather than taken from the
  * memory on faith. `argv[0]` carries the same value.
  */
+
+import { getNativeExecutablePath } from "@minsky/shared/native-distribution";
 
 /**
  * The argv prefix that re-invokes this same Minsky build.
@@ -68,7 +69,7 @@
  * command and no explanation.
  */
 export function resolveMinskyCommand(): string[] {
-  return resolveMinskyCommandFrom(process.argv[0], Bun.main);
+  return resolveMinskyCommandFrom(process.argv[0], Bun.main, getNativeExecutablePath());
 }
 
 /**
@@ -83,13 +84,15 @@ export function resolveMinskyCommand(): string[] {
  * function of its inputs needs no patching at all.
  *
  * @param executable `process.argv[0]` — the running interpreter or binary.
- * @param entry      `Bun.main` — the entry script, or the binary itself when
- *                   compiled single-file.
+ * @param entry      `Bun.main` — the entry script.
+ * @param nativeExecutable The actual executable path recorded by the native launcher.
  */
 export function resolveMinskyCommandFrom(
   executable: string | undefined,
-  entry: string | undefined
+  entry: string | undefined,
+  nativeExecutable?: string
 ): string[] {
+  if (nativeExecutable) return [nativeExecutable];
   if (!executable) return ["minsky"];
   if (!entry || entry === executable) return [executable];
   return [executable, entry];

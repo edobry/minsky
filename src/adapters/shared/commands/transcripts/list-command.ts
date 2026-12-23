@@ -46,8 +46,9 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../../command-registry";
 import type { SharedCommandRegistry } from "../../command-registry";
+import { requireSqlDatabase } from "../resolve-sql-database";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getErrorMessage, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { ListTruncationMetadata } from "@minsky/domain/utils/list-pagination";
 import type { TranscriptListRow } from "@minsky/domain/transcripts/transcript-list-service";
@@ -159,29 +160,7 @@ export function registerTranscriptListCommand(
       const checkDiskCoverage = (params.checkDiskCoverage as boolean | undefined) ?? false;
 
       // ── Resolve DB from DI container ─────────────────────────────────────
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. " +
-            "Ensure the container was initialized before running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. " +
-            "transcripts.list requires a PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "transcripts.list");
 
       // ── Fetch base list + enrichment (zero disk access) ──────────────────
       const { TranscriptListService } = await import(
@@ -334,7 +313,7 @@ async function resolveTaskTitles(
     const tasks = await taskService.getTasks(Array.from(ids));
     return { titles: new Map(tasks.map((t) => [t.id, t.title])), degradedNoTaskService: false };
   } catch (err) {
-    log.warn(`transcripts.list: task title resolution failed: ${getErrorMessage(err)}`);
+    log.warn(`transcripts.list: task title resolution failed: ${getLoggableErrorSummary(err)}`);
     return { titles: new Map(), degradedNoTaskService: false };
   }
 }
@@ -390,7 +369,7 @@ async function buildDiskCoverage(allKnownIds: string[]): Promise<TranscriptListC
     };
   } catch (err) {
     // Coverage is informational — never fail the whole list on a disk-scan error.
-    log.warn(`transcripts.list: disk-coverage sweep failed: ${getErrorMessage(err)}`);
+    log.warn(`transcripts.list: disk-coverage sweep failed: ${getLoggableErrorSummary(err)}`);
     return {
       diskCoverageChecked: false,
       note: `Disk-discovery sweep failed and was skipped: ${getErrorMessage(err)}`,

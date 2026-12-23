@@ -38,9 +38,16 @@
 // `dispatch-messagedisplay.ts` entrypoint with a transform-shaped outcome —
 // not a second settings.json command.
 //
-// Consequences for everything below: no domain bootstrap, no DB, no network, no
-// transcript read. The only IO is one small state file, and it exists solely
-// because a code fence opens in one delta and closes in another.
+// Consequences for everything below: no DB, no network, no transcript read. The
+// IO per delta is a few small state files.
+//
+// ## Claude app chats (mt#5964)
+//
+// The app drops `minsky://` links, so there the hook writes the web address the
+// Minsky tools return as `link` (`mcp.entityLinks`). Reading that address means
+// loading configuration, which costs far more than the rest of the hook, so it
+// is cached in a state file and loaded again once the record is older than
+// LINK_BASES_MAX_AGE_MS. A terminal reads neither.
 //
 // Override: MINSKY_SKIP_TERMINAL_LINKIFY=1 displays every delta unchanged.
 //
@@ -49,14 +56,21 @@
 // @see docs/architecture/adr-029-numeric-short-ids-foundation.md — why short ids are out of scope
 // @see mt#2565 — this task; mt#3459 — the decision
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
+import { createHash } from "crypto";
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 
 import { readInput, writeOutput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
-import { addCounts, emptyCounts, linkifyDelta } from "./entity-linkify";
-import type { FenceState, LinkifyCounts, ShortIdMap } from "./entity-linkify";
+import { addCounts, emptyCounts, isClaudeAppChat, linkifyDelta } from "./entity-linkify";
+import type { FenceState, LinkFor, LinkifyCounts, ShortIdMap } from "./entity-linkify";
+import {
+  buildEntityLink,
+  normalizeLinkBase,
+  type EntityLinkBases,
+} from "../../src/adapters/shared/entity-link-build";
 
 export const TERMINAL_LINKIFY_OVERRIDE_ENV = "MINSKY_SKIP_TERMINAL_LINKIFY";
 
@@ -189,11 +203,7 @@ export const UNKNOWN_MESSAGE_ID = "(unknown)";
 
 /** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
 export function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || path.join(process.env["HOME"] || os.homedir(), ".local/state");
-  return path.join(xdgStateHome, "minsky");
+  return getMinskyStateDirWithOverride();
 }
 
 export function getFenceStatePath(): string {
@@ -405,10 +415,189 @@ export function readShortIdMap(): ShortIdMap | undefined {
   }
 }
 
+/**
+ * The record for one folder. The address can come from that folder's project
+ * configuration, so one file for the whole machine let a chat in a folder
+ * without an address switch off the links of every other chat (mt#6067). One
+ * file per folder, not one with an entry each: chats write at the same time.
+ */
+function linkBasesFilename(cwd: string): string {
+  const folder = createHash("sha256").update(cwd).digest("hex").slice(0, 16);
+  return `${LINK_BASES_PREFIX}-${folder}.json`;
+}
+
+const LINK_BASES_PREFIX = "entity-link-bases";
+const LINK_BASES_KEPT_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Which files of the state dir are address records, or remains of one, that nobody has written
+ * for a day. If another chat writes one just before it is removed, that chat loads once more.
+ */
+export function unusedLinkBasesFiles(
+  files: ReadonlyArray<{ name: string; mtimeMs: number }>,
+  nowMs: number
+): string[] {
+  return files
+    .filter((f) => f.name.startsWith(LINK_BASES_PREFIX) && nowMs - f.mtimeMs > LINK_BASES_KEPT_MS)
+    .map((f) => f.name);
+}
+
+/** Every new workspace is a new folder, so without this the files would pile up. */
+function removeUnusedLinkBasesFiles(dir: string): void {
+  const names = fs.readdirSync(dir).filter((name) => name.startsWith(LINK_BASES_PREFIX));
+  const files = names.flatMap((name) => {
+    const stat = fs.statSync(path.join(dir, name), { throwIfNoEntry: false });
+    return stat ? [{ name, mtimeMs: stat.mtimeMs }] : [];
+  });
+  for (const name of unusedLinkBasesFiles(files, Date.now())) {
+    fs.rmSync(path.join(dir, name), { force: true });
+  }
+}
+
+/**
+ * How long a cached address is used. The address changes rarely (a new host or
+ * port), so this is how long links may point at the old one; loading it again
+ * costs one slow delta.
+ */
+export const LINK_BASES_MAX_AGE_MS = 10 * 60 * 1000;
+
+export interface LinkBasesCacheDeps {
+  /** The stored record, or `null` when there is none. */
+  read: () => string | null;
+  write: (record: string) => void;
+  /** Load the configured origins. The slow path. */
+  load: () => Promise<EntityLinkBases>;
+  nowMs: number;
+}
+
+function usableBases(bases: EntityLinkBases): EntityLinkBases {
+  return {
+    cockpitUrl: normalizeLinkBase(bases.cockpitUrl),
+    bridgeUrl: normalizeLinkBase(bases.bridgeUrl),
+  };
+}
+
+/** The configured web origins, from the cache when it is recent enough. */
+export async function cachedLinkBases(deps: LinkBasesCacheDeps): Promise<EntityLinkBases> {
+  try {
+    const stored = deps.read();
+    if (stored !== null) {
+      const record = JSON.parse(stored) as { refreshedAt?: unknown; bases?: EntityLinkBases };
+      const age = deps.nowMs - Number(record.refreshedAt);
+      if (record.bases && age >= 0 && age <= LINK_BASES_MAX_AGE_MS) {
+        return usableBases(record.bases);
+      }
+    }
+  } catch {
+    // intentional-swallow: a torn or malformed record is the same as none.
+  }
+
+  let bases: EntityLinkBases = {};
+  try {
+    // Normalized before it is stored, so a base carrying credentials never
+    // reaches the file.
+    bases = usableBases(await deps.load());
+  } catch (err) {
+    // Stored as "no address" all the same: retrying on every delta would make
+    // each one pay the load that just failed.
+    process.stderr.write(
+      `[linkify-message-display] link address unavailable: ${err instanceof Error ? err.message : String(err)}\n`
+    );
+  }
+  deps.write(JSON.stringify({ refreshedAt: deps.nowMs, bases }));
+  return bases;
+}
+
+/** Load the configured origins in this process. */
+async function loadLinkBasesFromConfig(): Promise<EntityLinkBases> {
+  // Any extra byte on stdout makes the client discard the hook's output, and the
+  // configuration loader may log there.
+  const stdoutWrite = process.stdout.write;
+  process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+  try {
+    const { ensureHookDomainBootstrap } = await import("./domain-bootstrap");
+    const boot = await ensureHookDomainBootstrap();
+    if (!boot.ok) throw new Error(boot.error);
+    const { loadEntityLinkBases } = await import("../../src/adapters/shared/entity-links");
+    return await loadEntityLinkBases();
+  } finally {
+    process.stdout.write = stdoutWrite;
+  }
+}
+
+/** Where the records live, by file name. `read` gives `null` when there is none. */
+export interface LinkBasesStore {
+  read: (filename: string) => string | null;
+  write: (filename: string, record: string) => void;
+}
+
+const stateDirStore: LinkBasesStore = {
+  read: (filename) => {
+    try {
+      return fs.readFileSync(path.join(getStateDir(), filename), "utf8");
+    } catch {
+      // intentional-swallow: no record yet.
+      return null;
+    }
+  },
+  write: (filename, record) => {
+    try {
+      const target = path.join(getStateDir(), filename);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      // Renamed into place, so a chat in the same folder never reads half a record.
+      const partial = `${target}.${process.pid}.tmp`;
+      fs.writeFileSync(partial, record);
+      fs.renameSync(partial, target);
+      removeUnusedLinkBasesFiles(path.dirname(target));
+    } catch {
+      // intentional-swallow: without the record the next delta loads again;
+      // the display must not fail over it.
+    }
+  },
+};
+
+/** The configured web origins for a chat that runs in `cwd`. */
+export function folderLinkBases(
+  cwd: string,
+  load: LinkBasesCacheDeps["load"],
+  store: LinkBasesStore = stateDirStore,
+  nowMs: number = Date.now()
+): Promise<EntityLinkBases> {
+  const filename = linkBasesFilename(cwd);
+  return cachedLinkBases({
+    read: () => store.read(filename),
+    write: (record) => store.write(filename, record),
+    load,
+    nowMs,
+  });
+}
+
+/** `process.cwd()` because that is the folder the configuration is loaded for. */
+function readCachedOrLoadLinkBases(): Promise<EntityLinkBases> {
+  return folderLinkBases(process.cwd(), loadLinkBasesFromConfig);
+}
+
+/** An id the transform might rewrite; a delta without one needs no address. */
+const MAY_HOLD_REF = /\b(?:mt|ask|mem|ws)#\d|\bPR #\d/;
+
+/**
+ * Where this delta's refs should point: `undefined` keeps the transform's
+ * `minsky://` default, and in a Claude app chat it is the configured web address
+ * (none configured leaves every ref bare).
+ */
+export async function linkTargetFor(
+  delta: string,
+  env: Record<string, string | undefined> = process.env,
+  loadBases: () => Promise<EntityLinkBases> = readCachedOrLoadLinkBases
+): Promise<LinkFor | undefined> {
+  if (!isClaudeAppChat(env)) return undefined;
+  if (!MAY_HOLD_REF.test(delta)) return () => undefined;
+  const bases = await loadBases();
+  return (type, id) => buildEntityLink(type, id, bases);
+}
+
 function isOverrideTruthy(value: string | undefined): boolean {
-  if (!value) return false;
-  const normalized = value.toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes";
+  return isTruthyEnvValue(value);
 }
 
 /**
@@ -423,7 +612,8 @@ export function decideDisplay(
   input: MessageDisplayInput,
   stored: StoredFenceState | null,
   shortIdMap?: ShortIdMap,
-  now: () => string = () => new Date().toISOString()
+  now: () => string = () => new Date().toISOString(),
+  linkFor?: LinkFor
 ): {
   display: string | null;
   nextState: StoredFenceState | null;
@@ -457,7 +647,11 @@ export function decideDisplay(
     return { display: null, nextState: null, flush: buildFlush() };
   }
 
-  const result = linkifyDelta(delta, carried, { final: input.final === true, shortIdMap });
+  const result = linkifyDelta(delta, carried, {
+    final: input.final === true,
+    shortIdMap,
+    linkFor,
+  });
   addCounts(totals, result.counts);
   deltas += 1;
 
@@ -485,7 +679,14 @@ async function main(): Promise<void> {
   }
   if (input.hook_event_name !== "MessageDisplay") return;
 
-  const { display, nextState, flush } = decideDisplay(input, readStoredState(), readShortIdMap());
+  const linkFor = await linkTargetFor(input.delta ?? "");
+  const { display, nextState, flush } = decideDisplay(
+    input,
+    readStoredState(),
+    readShortIdMap(),
+    undefined,
+    linkFor
+  );
   writeStoredState(nextState);
   // Both writes land BEFORE the single stdout JSON below, and neither touches
   // stdout — mem#832 measured that ANY extra stdout byte makes the harness

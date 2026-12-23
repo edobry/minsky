@@ -1,0 +1,104 @@
+{
+  "task": "instance_ansible__ansible-e9e6001263f51103e96e58ad382660df0f3d0e39-v30a923fb5c164d6cd18280c02422f75e611e8fb2",
+  "status": "supported",
+  "reasons": [],
+  "checked_at": "2026-12-19T18:07:11+00:00",
+  "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "hashed_files": 10,
+  "checks": {
+    "baseline_lines": 0,
+    "negative_control": "lib/ansible/preflight_control.py:1: SyntaxError: invalid syntax",
+    "public_unchanged": {
+      "exit": 0,
+      "executed": 36,
+      "failing_files": []
+    },
+    "public_reference_original": {
+      "exit": 1,
+      "executed": 36,
+      "failing_files": [
+        "test/units/plugins/connection/test_winrm.py"
+      ]
+    },
+    "public_reference_updated": {
+      "exit": 0,
+      "executed": 28,
+      "failing_files": []
+    },
+    "reference_original_diagnostics": "",
+    "reference_updated_diagnostics": "",
+    "obsolete_test_diagnostics": [],
+    "obsolete_test_files_runtime": [
+      "test/units/plugins/connection/test_winrm.py"
+    ]
+  },
+  "controls": {
+    "job": "jobs/preflight-ansible-88d28a62-20261219T180800Z",
+    "oracle": {
+      "reward": "1",
+      "executed": 28,
+      "passed": 28
+    },
+    "nop": {
+      "reward": "0",
+      "executed": 28,
+      "passed": 20
+    }
+  },
+  "flags": [
+    "obsolete-test"
+  ],
+  "repository": "ansible",
+  "image": "ghcr.io/scaleapi/swe-bench_pro-v2:instance_ansible__ansible-e9e6001263f51103e96e58ad382660df0f3d0e39-v30a923fb5c164d6cd18280c02422f75e611e8fb2",
+  "language": "python",
+  "roots": [
+    "lib",
+    "test"
+  ],
+  "editable": [
+    "lib"
+  ],
+  "public_tests": [
+    "test/units/plugins/connection/test_winrm.py"
+  ],
+  "hidden_tests": [],
+  "check": [
+    "python",
+    "-c",
+    "import pathlib,sys\nbad=0\nfor p in sorted(pathlib.Path('lib').rglob('*.py')):\n    try: compile(p.read_bytes(),str(p),'exec')\n    except (SyntaxError,ValueError) as e: bad=1; print(f'{p}:{getattr(e,\"lineno\",0)}: {type(e).__name__}: {getattr(e,\"msg\",e)}')\nsys.exit(bad)\n"
+  ],
+  "lint": [
+    "python",
+    "-m",
+    "py_compile"
+  ],
+  "test": [
+    "python",
+    "-m",
+    "pytest",
+    "-p",
+    "no:cacheprovider",
+    "-rfE",
+    "-q",
+    "--tb=short"
+  ],
+  "runner": "pytest",
+  "mounts": [],
+  "env": {
+    "CI": "true",
+    "PYTHONPATH": "/app/lib:/app/test/lib",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "compose": [],
+  "hook_typecheck": false,
+  "control": [
+    "lib/ansible/preflight_control.py",
+    "def preflight_control(:\n",
+    "SyntaxError"
+  ],
+  "revision": "bddb9a7490b5e9475d0d01a8d906332e81789cde",
+  "baseline": "",
+  "assets": [
+    "changelogs/fragments"
+  ]
+}

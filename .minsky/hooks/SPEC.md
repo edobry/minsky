@@ -117,23 +117,23 @@ catches fixture names reaching the real log.
 ### Interface
 
 - **Event**: PostToolUse (Write, Edit, session_write_file, session_edit_file, session_search_replace)
-- **Input (stdin JSON)**: `tool_input.file_path`, `tool_input.path`, `tool_result.filePath`, `session_id`, `agent_id`
+- **Input (stdin JSON)**: `tool_input.file_path`, `tool_input.path`, `tool_result.filePath`, and — for a Codex `apply_patch` — the patch text in `tool_input.command` (also `input` / `patch`, as a string or argv array); plus `cwd`, `session_id`, `agent_id`
 - **Output (stdout JSON)**: `hookSpecificOutput` with `additionalContext` on type errors
 - **Exit code**: Always 0 (informational only, never blocks)
 - **Timeout**: 30s
 
 ### Behavior
 
-1. Reads stdin JSON via `Bun.stdin.json()`
-2. Extracts file path from `tool_input.file_path`, falling back to `tool_input.path`, then `tool_result.filePath`
-3. Exits silently if file is not `.ts` or `.tsx`
-4. **Session-aware root detection**: if file path starts with `$HOME/.local/state/minsky/sessions/`, extracts session root; otherwise uses `$CLAUDE_PROJECT_DIR`
-5. **State tracking**: appends `project_root` to `/tmp/claude-typecheck-roots-${session_id}-${agent_id}.txt` (or `-main.txt` if no agent_id)
-6. Runs `bunx @typescript/native-preview --noEmit` (tsgo) in the project root
-7. On tsgo failure, filters errors into two categories:
-   - **File errors**: lines starting with `${relative_path}(` — errors in the edited file
+1. Reads stdin JSON via `readInput`; unparseable input, or valid JSON that is not an object (`null`, a number, an array), exits 0 silently
+2. Collects every edited path (`edited-file-paths.ts`): the direct path from `tool_input.file_path` → `tool_input.path` → `tool_result.filePath`, plus every file header of a Codex patch (`*** Add File:` / `Delete File:` / `Update File:` / `Move to:`, at column 0, only after a `*** Begin Patch` line). Relative paths resolve against `cwd`. De-duplicated
+3. Keeps only `.ts` / `.tsx` paths; with none left, exits silently before any spawn
+4. **Per-file root detection** (`projectRootFor`): a file under `$HOME/.local/state/minsky/sessions/<uuid>/` roots at that session; a file inside the project dir (`$CLAUDE_PROJECT_DIR`, else the payload `cwd`) roots at the project dir, nested tsconfigs notwithstanding; any other file roots at its nearest ancestor holding a `tsconfig.json`, falling back to the project dir when there is none
+5. Groups the files by root. **State tracking**: appends each root once to `/tmp/claude-typecheck-roots-${session_id}-${agent_id}.txt` (or `-main.txt` if no agent_id)
+6. Runs the pinned `<root>/node_modules/.bin/tsgo --noEmit` once per root; a missing binary skips that root's check and says so in the output
+7. On tsgo failure, filters that root's errors into two categories:
+   - **File errors**: lines starting with `${relative_path}(` for each edited file in the root
    - **Cascade errors**: remaining errors in other files
-8. Outputs structured JSON with error preview (first 10 lines of file errors) and cascade count
+8. Outputs one `additionalContext` joining each root's message. The file-error preview is a 10-line budget split across the edited files that have errors (at least 2 lines each), with `(+ N more in <file>)` for any file's overflow, so every affected file is named
 
 ### Output format (on errors in edited file)
 
@@ -170,39 +170,48 @@ Handles both **Stop** and **SubagentStop** events. Determines which state file t
 ### Interface
 
 - **Event**: Stop, SubagentStop
-- **Input (stdin JSON)**: `session_id`, `agent_id`, `hook_event_name`, `cwd`
-- **Output (stdout JSON)**: `hookSpecificOutput` with error details on failure
-- **Exit code**: 0 (pass) or 2 (fail — forces Claude to continue)
+- **Input (stdin JSON)**: `session_id`, `agent_id`, `hook_event_name`, `cwd`, `stop_hook_active`
+- **Output (stdout JSON)**: a block (`decision: "block"` + `reason`) or, at the repeat bound, an unresolved end (`continue: false` + `stopReason` + `systemMessage`)
+- **Output (stderr, block only)**: the same `reason` text. On exit 2 the harness reads stderr, not stdout: Claude Code feeds it to the model, and Codex records exit 2 with empty stderr as a **failed** hook and ends the turn without blocking (mt#5431, observed live on Codex 0.177.4)
+- **Exit code**: 0 (pass, or unresolved end) or 2 (block — forces the agent to continue; requires the stderr reason above)
 - **Timeout**: 60s
 
 ### Behavior
 
 1. Reads stdin JSON, determines state file path from `session_id` and `agent_id`
 2. Reads unique project roots from state file (deduplication via `Set`)
-3. Falls back to `cwd` then `CLAUDE_PROJECT_DIR` if no state file
-4. For each root:
-   - Skips if directory doesn't exist
-   - Skips if no `tsconfig.json`
-   - Runs `bunx @typescript/native-preview --noEmit` (tsgo, full check) and captures output
-   - Counts errors matching `): error TS`
-   - Collects errors with `=== ${root} ===` header
-5. If any root failed: outputs JSON with first 60 lines of errors + total count, exits 2
-6. If all passed: deletes state file, exits 0
+3. Adds roots retained in `<stateFile>.fallback` (failing fallback roots and timed-out roots from an earlier Stop), and — only when no edit-tracked roots exist — the current `cwd` then `CLAUDE_PROJECT_DIR` fallback
+4. For each root: skips a missing directory or one without `tsconfig.json`; otherwise runs the local `tsgo --noEmit` and collects `error TS<n>` lines, with or without a file position. A failure that printed no TS diagnostic is identified by its whole normalized output, so two different unclassified failures never look identical
+   - `<stateFile>.fallback` is rewritten each Stop with the fallback-origin roots that still fail plus every root (any origin) whose check timed out — unverified is not clean. Roots now clean, or no longer checkable, are dropped. This file, never the edit-tracked roots file, carries them, because a non-empty edit-tracked file would suppress a later Stop's own `cwd` fallback
+5. If any root failed, computes a signature (sha256 over the sorted roots and their normalized diagnostics) and reads `<stateFile>.repeat.json` (`{signature, count}`):
+   - `count` increments only when the signature is unchanged AND `stop_hook_active` is not `false` (a fresh user turn resets it to 1)
+   - `count < REPEAT_BOUND` (3): writes the repeat file, emits a block (the JSON on stdout and the same `reason` text on stderr), fire-logs `deny`, exits 2. From the second check on, the reason says "Unchanged error set — check k of 3"
+   - `count >= REPEAT_BOUND`: deletes the repeat file (keeps the roots file), emits the unresolved end, fire-logs `warn`, exits 0
+6. If no root failed: deletes the roots file and the repeat file (timed-out roots were already carried into `<stateFile>.fallback`), fire-logs `allow`, exits 0
 
-### Output format (on failure)
+### Output format
+
+Block — stdout:
+
+```json
+{ "decision": "block", "reason": "TypeScript errors must be fixed before completing: ..." }
+```
+
+Block — stderr: the `reason` string above, verbatim and unwrapped. This is the channel that actually blocks: on exit 2 both Claude Code and Codex read stderr, and Codex ignores stdout entirely (mt#5431).
+
+Unresolved end (mt#5424):
 
 ```json
 {
-  "hookSpecificOutput": {
-    "hookEventName": "Stop|SubagentStop",
-    "additionalContext": "TypeScript errors must be fixed before completing:\n<first 60 lines>\n\nTotal: N error(s). Fix all type errors before returning."
-  }
+  "continue": false,
+  "stopReason": "UNRESOLVED: N TypeScript error(s) remain in <roots> after 3 identical checks with no change. ... <first 5 errors>",
+  "systemMessage": "UNRESOLVED: ... <first 5 errors>"
 }
 ```
 
-### Critical: exit 2 semantics
+### Why the bound
 
-Exit code 2 is a **blocking error** in Claude Code — the agent is forced to continue and fix the errors. This is the correctness gate.
+Exit 2 is a **blocking error** — the agent is forced to continue. When the agent cannot or will not change the error set (e.g. the error is in a file it was told not to edit), repeated blocks only burn turns, and Claude Code's own consecutive-continuation cap eventually overrides the block silently. The bound replaces that silent override with a loud, explicit UNRESOLVED end. It is never reported as a pass: the roots file is kept, so the next turn's Stop re-checks the same roots.
 
 ---
 
@@ -211,15 +220,21 @@ Exit code 2 is a **blocking error** in Claude Code — the agent is forced to co
 ### Interface
 
 - **Event**: PreToolUse (mcp**minsky**session_pr_merge)
-- **Input (stdin JSON)**: `tool_input.task`
+- **Input (stdin JSON)**: `tool_input.task`, `cwd`, and `tool_input.sessionId` (workspace ID)
 - **Output (stdout JSON)**: `permissionDecision: "deny"` with reason, or nothing (allow)
 - **Exit code**: Always 0
 - **Timeout**: 15s
 
 ### Behavior
 
-1. Extracts `task` from `tool_input` — exits silently if empty
-2. Constructs branch name: `task/${task.replace("#", "-")}`
+1. All five merge guards prefer an explicit task, then a canonical task branch in
+   `cwd`, then the branch of the workspace named by a safe `sessionId`. Canonical
+   branches use `task/mt-<digits>` or `task/mt#<digits>`. If resolution fails, the
+   guards warn that the PR was not evaluated. A readable but unrecognized branch
+   gets a different warning from an unavailable workspace.
+2. For a named workspace on `codex/mt-<digits>` with an optional hyphen-separated
+   alphanumeric slug, use that exact PR head even from main. For explicit tasks
+   and canonical branches the review guard constructs `task/${task.replace("#", "-")}`.
 3. Looks up PR number and head SHA via `gh pr list --json number,headRefOid`
 4. Exits silently if no PR found
 5. Fetches reviews via `gh api repos/.../pulls/<pr>/reviews`
@@ -264,7 +279,7 @@ This hook is one layer of a three-layer enforcement stack — it covers only the
 | ----- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | 1     | Claude Code tool invocations (`mcp__minsky__session_pr_merge`, agent `gh api PUT /merge`) | This hook (`require-review-before-merge.ts`)                                 |
 | 2     | Operator-terminal commands, GitHub web UI                                                 | GitHub branch protection (`required_status_checks` + `enforce_admins: true`) |
-| 3     | Universal post-merge backstop                                                             | `.github/workflows/main-watch.yml` — opens P0 issue on red main CI           |
+| 3     | Universal post-merge backstop                                                             | `.github/workflows/main-watch.yml` — one open P0 issue per failing workflow  |
 
 Claude Code hooks cannot see operator-terminal shell invocations of `gh api PUT /merge`. The operator-API path that produced the originating incident (PR #1163) is structurally outside this hook's reach; layer 2 (branch protection with `enforce_admins: true`) is the load-bearing fix for that path. Layer 3 catches anything that gets past layers 1 and 2.
 
@@ -293,16 +308,41 @@ import without triggering the stdin-blocking entry point. See
 - **Event**: PostToolUse (session_pr_merge, merge_pull_request)
 - **Input**: None used from stdin
 - **Env vars**: `CLAUDE_PROJECT_DIR`
-- **Output (stdout)**: Plain text warning if MCP server source changed
-- **Exit code**: Always 0
-- **Timeout**: 20s
+- **Output (stdout)**: Plain text warning if MCP server source changed. If the checkout could not be
+  updated, or there is something else to say about it, one JSON object instead (`systemMessage` +
+  `additionalContext`), which reaches the agent and the user and also carries the warning
+- **Output (stderr)**: None, except the shared exec helper's warning if git cannot be started
+- **Exit code**: Always 0, the documented one for JSON output; a failed pull is reported in the JSON
+- **Timeout**: 20s; the hook stops its own pull at 17s and any other git command at 19s, so that it
+  can report
 
 ### Behavior
 
-1. Records HEAD before pull: `git rev-parse HEAD`
-2. Pulls: `git pull --ff-only origin main` (ignores errors)
-3. Records HEAD after pull
-4. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
+Uncommitted edits stay in the working tree throughout. The hook creates no stash entries and never
+applies, pops or drops one.
+
+If another git process holds a lock, any git command here waits and tries again, with pauses of 0.1s
+to 2s and no new attempt after 14s. The pull also tries again if another fetch moved the ref under
+it. No other failure is retried.
+
+1. Names any `post-merge-pull: auto-stash` entry less than a day old, left by the version of this
+   hook that stashed
+2. Records HEAD before pull: `git rev-parse HEAD`
+3. Pulls: `git pull --ff-only origin main`, which goes around edits to files the update leaves alone
+4. If git refuses because the same files changed: merges the edits onto the new main as a tree
+   object, moves the files straight to it, advances the branch, then runs the post-merge git hook.
+   If they conflict, or a file changes meanwhile, leaves everything as it was and says so
+5. If the branch was locked, git has moved the files but not the branch. Finishes with
+   `git merge --ff-only <that commit>` once the lock is gone
+6. If the pull failed in any other way, or step 5 did: says that the checkout is behind, why, and
+   which command updates it. For a lock it names the lock file and says not to delete it. If files
+   of the update may already be in the checkout, it says so and names the command that finishes
+   that update first. It leaves them there, because taking them back could take a local edit with
+   them. If the checkout has the update although the pull
+   failed, says that instead, and that the post-merge git hook may be unfinished. For a git command
+   that `block-git-gh-cli` refuses, it says what agents do instead: use a tool, or tell the user
+7. Records HEAD after pull
+8. If HEAD changed AND `src/` files were modified in the diff: prints warning about stale MCP server
 
 ---
 
@@ -376,13 +416,13 @@ path is live-verified by `scripts/smoke-transcript-ingest-hook.ts`.
 ## Behavioral Contract
 
 1. **Exit codes**: edit hook always 0; stop hooks 0 or 2; review hook always 0; merge hook always 0
-2. **JSON output schema**: `hookSpecificOutput` structure must match exactly — Claude Code parses it
-3. **State file paths**: `/tmp/claude-typecheck-roots-${session_id}-${agent_id|main}.txt` — edit writes, stop reads+deletes
+2. **JSON output schema**: each hook must emit exactly the schema its event uses — Claude Code parses it. Hooks emitting `hookSpecificOutput` must match that structure exactly; `typecheck-on-stop` uses the Stop schema instead (top-level `decision`/`reason` to block, `continue`/`stopReason`/`systemMessage` for the unresolved end). A Stop hook that blocks with exit 2 MUST also write its reason to stderr — on exit 2 the harness reads stderr, and Codex treats an empty stderr as a failed hook that does not block (mt#5431)
+3. **State file paths**: `/tmp/claude-typecheck-roots-${session_id}-${agent_id|main}.txt` — edit writes; stop reads it, deletes it on a clean check, and keeps it on a block or an unresolved end. Failing `cwd`-fallback roots and timed-out roots are retained separately in `<roots-file>.fallback` and re-checked alongside the current fallback. Repeat state lives beside it in `<roots-file>.repeat.json`: written on a block, cleared on a clean check and on an unresolved end
 4. **Session root detection**: `$HOME/.local/state/minsky/sessions/<uuid>/` prefix check
-5. **tsgo**: `--noEmit` for both edit and stop; edit checks single root (fast feedback), stop checks all tracked roots (correctness gate)
+5. **tsgo**: `--noEmit` for both edit and stop; edit checks each edited root once (fast feedback), stop checks all tracked roots (correctness gate)
 6. **Error filtering**: edit hook separates file-local vs cascade errors; stop hook aggregates all
 7. **Review gate**: five gates in fixed order — review presence → spec verification → documentation impact → review freshness (covers HEAD) → CI check_runs presence (mt#1309). API/parse failures on the CI gate produce a distinct deny reason from the webhook-miss case.
-8. **Post-merge pull**: ff-only, warns only if src/ changed
+8. **Post-merge pull**: ff-only, never takes local edits out of the working tree, waits for a held lock, warns if src/ changed or the update failed
 
 ## Deferred follow-ups
 

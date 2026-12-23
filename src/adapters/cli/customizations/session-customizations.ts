@@ -182,7 +182,10 @@ export function getSessionCustomizations(): {
               description: "Skip proactive conflict detection (use with --advanced)",
             },
             draft: {
-              description: "Create draft PR (GitHub only, skips session update)",
+              description: "Create a draft PR (GitHub only). Refused without --draft-reason",
+            },
+            draftReason: {
+              description: "Why the user asked for a draft. Written into the PR body",
             },
           },
         },

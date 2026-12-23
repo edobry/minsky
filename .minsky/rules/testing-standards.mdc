@@ -2,6 +2,7 @@
 description: Declarative standards for writing tests — structure, organization, testable design, and CLI output testing
 globs:
   - '**/*.test.ts'
+  - '**/*.test.tsx'
 alwaysApply: false
 tags:
   - testing
@@ -21,13 +22,11 @@ Declarative "what good tests look like." For boundaries (what to test / what NOT
 
 Co-locate tests with the module they test. Use file-name suffixes to distinguish layers:
 
-| Location                           | Purpose                    | Example                                |
-| ---------------------------------- | -------------------------- | -------------------------------------- |
-| `src/domain/[module].test.ts`      | Domain service tests       | `session.test.ts`                      |
-| `src/domain/[module].commands.test.ts` | Domain command tests   | `session.commands.test.ts`             |
-| `src/adapters/cli/[module].adapter.test.ts` | CLI adapter tests | `session.adapter.test.ts`              |
-| `src/adapters/mcp/[module].adapter.test.ts` | MCP adapter tests | `session.adapter.test.ts`              |
-| `tests/[feature]-integration.test.ts` | Complex cross-module integration | `cli-mcp-integration.test.ts` |
+| Location                                          | Purpose                          | Example                          |
+| ------------------------------------------------- | -------------------------------- | -------------------------------- |
+| `packages/domain/src/[module].test.ts`            | Domain service tests             | `session.test.ts`                |
+| `src/adapters/shared/commands/[area]/[command].test.ts` | Tests of the command function | `pr-create-command.test.ts`      |
+| `tests/[feature]-integration.test.ts`             | Complex cross-module integration | `cli-mcp-integration.test.ts`    |
 
 **Never create bug-specific or feature-narrow test files** (e.g., `session-dir-task-lookup-bug.test.ts`, `session-create-only.test.ts`). Add new coverage to the existing file for the module; use nested `describe` blocks to group.
 
@@ -35,7 +34,7 @@ Co-locate tests with the module they test. Use file-name suffixes to distinguish
 
 Structure source code so tests don't need complex mocking:
 
-- **Separate concerns.** Put business logic in `src/domain/`. Interface modules (`src/adapters/cli/`, `src/adapters/mcp/`) handle parsing input, setting up environment, calling domain, formatting output. The domain layer must not know about CLI or MCP concerns.
+- **Separate concerns.** Put business logic in `packages/domain/src/`. Interface modules (`src/adapters/cli/`, `src/adapters/mcp/`) handle parsing input, setting up environment, calling domain, formatting output. The domain layer must not know about CLI or MCP concerns.
 - **Inject dependencies.** Accept dependencies as parameters or constructor arguments. Do not import concrete implementations inside functions you want to test.
   ```typescript
   // ❌ Hard to test
@@ -152,7 +151,7 @@ entry point in the same file fails to thread (rule 2 above).
 
 ## CLI Testing
 
-Prefer **integration tests over E2E** for CLI commands: invoke the command handler directly with injected dependencies. Reserve E2E (spawning a subprocess) for critical user flows that cannot be covered by integration tests.
+Preserve existing assertions. Never skip or delete tests to get green. Test CLI behavior through handlers by default. Reserve end-to-end checks for critical behavior that cannot be covered through handlers. The same holds for MCP tools: test the methods behind them by default. Handler tests inject dependencies; end-to-end spawns a subprocess.
 
 When E2E is warranted:
 
@@ -165,13 +164,9 @@ For the "don't test interactive prompts" rule, see [testing-boundaries](mdc:.cur
 
 ## No Skipped Tests
 
-Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(true).toBe(true)`) are forbidden. Every test must PASS or be DELETED. Enforced by ESLint; remediation is covered by the `fix-skipped-tests` skill.
+Zero tolerance: `.skip()`, `test.todo()`, and placeholder assertions (`expect(true).toBe(true)`) are forbidden. Every test must PASS. Fix it, or delete it if what it tests is gone; never delete it because it fails. Enforced by ESLint; remediation is covered by the `testing-guide` skill.
 
 ## See Also
 
-- [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc) — what to test and what NOT to test
-- [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) — centralized test utilities (`src/utils/test-utils/`)
-- [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc) — mocking recipes and patterns
-- `testing-guide` skill — entry-point decision guide
-- `debug-tests` skill — systematic failure investigation
+- `testing-guide` skill — entry point, debugging, skipped tests
 - `test-driven-bugfix` skill — TDD bug-fix methodology

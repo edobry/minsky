@@ -18,7 +18,7 @@ to know about using the system.
 The system uses **qualified task IDs** that include the backend prefix:
 
 ```bash
-mt#123      # Minsky database backend, task 123
+mt#NNNN      # Minsky database backend, task 123
 gh#456      # GitHub Issues backend, issue 456
 ```
 
@@ -27,14 +27,14 @@ gh#456      # GitHub Issues backend, issue 456
 ### Session Names
 
 ```bash
-task-mt#123     # Session for Minsky task 123
+task-mt#NNNN     # Session for Minsky task 123
 task-gh#456     # Session for GitHub issue 456
 ```
 
 ### Git Branch Names
 
 ```bash
-task-mt#123     # Git-compatible branch name
+task-mt#NNNN     # Git-compatible branch name
 task-gh#456     # Same format as session names
 ```
 
@@ -46,11 +46,11 @@ All CLI commands accept qualified task IDs:
 
 ```bash
 # Get task from specific backend
-minsky tasks get mt#123
+minsky tasks get mt#NNNN
 minsky tasks get gh#456
 
 # Update task status
-minsky tasks status mt#123 IN-PROGRESS
+minsky tasks status mt#NNNN IN-PROGRESS
 
 # Create session for qualified task
 minsky session start --task gh#456
@@ -66,7 +66,7 @@ minsky tasks create --backend minsky "Fix bug in parser"
 minsky tasks create --backend github "Add new feature"
 
 # Default backend (minsky) if not specified
-minsky tasks create "Update documentation"  # → mt#124
+minsky tasks create "Update documentation"  # → mt#NNNN
 ```
 
 #### Cross-Backend Operations
@@ -88,13 +88,13 @@ minsky tasks search "authentication" --backends mt,gh
 
 ```bash
 # Create task (defaults to minsky backend)
-minsky tasks create "Implement feature X"  # → mt#125
+minsky tasks create "Implement feature X"  # → mt#NNNN
 
 # Start session
-minsky session start --task mt#125
+minsky session start --task mt#NNNN
 
 # Work on task
-cd ~/.local/state/minsky/sessions/task-mt#125
+cd ~/.local/state/minsky/sessions/task-mt#NNNN
 # ... make changes ...
 
 # Create PR
@@ -148,7 +148,7 @@ minsky tasks migrate-backend --from minsky --to github --execute
 
 ### 2. Task ID Usage
 
-- **Use qualified IDs** (`mt#123`, `gh#456`) in documentation and commit messages for clarity
+- **Use qualified IDs** (`mt#NNNN`, `gh#456`) in documentation and commit messages for clarity
 
 ### 3. Git Workflow
 
@@ -190,7 +190,7 @@ minsky session list  # Shows all sessions with qualified names
 minsky init --github-repo owner/repo
 ```
 
-#### Task reads error instead of returning results (mt#3636)
+#### Task reads error instead of returning results
 
 Task reads **fail closed** when no task backend could be registered. They raise rather than
 returning an empty list, because an empty list would be indistinguishable from a database that
@@ -212,18 +212,18 @@ cause — `Last re-registration attempt 2026-08-21T19:30:00.000Z also failed (co
 That distinction is the point: without it, "stuck since boot" and "still retrying against a real
 outage" read identically (ADR-035 rule 4).
 
-**Read the tense carefully — it is deliberate (mt#4379).** This message describes what happened
-**when the backend was registered**, not what is true now. The wording used to assert "The database
-is unreachable" in the present tense, and that sentence was false often enough to be expensive: in
-mt#4379 persistence had long since recovered, `minsky persistence check` returned "All checks
-passed" seconds before this error rendered, and two separate agent sessions each opened their
-diagnosis at a perfectly healthy database.
+**Read the tense carefully — it is deliberate.** This message describes what happened
+**when the backend was registered**, not what is true now. A present-tense claim that "The database
+is unreachable" would often be false: persistence may have recovered, `minsky persistence check`
+can return "All checks passed" seconds before this error renders, and a diagnosis that opens at
+the database then starts at a perfectly healthy component.
 
-Before mt#3636 this state answered `{"tasks": [], "total": 0}` with exit 0, and
-`tasks status get` reported an existing task as "not found" — which invited agents and scripts to
-act on the emptiness (re-creating tasks that already exist, concluding a dependency was missing).
+Answering this state with `{"tasks": [], "total": 0}` and exit 0 (or reporting an existing task as
+"not found" from `tasks status get`) would invite agents and scripts to act on the emptiness
+(re-creating tasks that already exist, concluding a dependency was missing), which is why reads
+fail closed.
 
-### A status WRITE reports what it actually changed (mt#4457)
+### A status WRITE reports what it actually changed
 
 `tasks status set` returns a `recordsAffected` count alongside `success`, `taskId` and `status`.
 Read it rather than `success` alone when a script's next step depends on the write having landed:
@@ -234,11 +234,9 @@ Read it rather than `success` alone when a script's next step depends on the wri
 | `0`               | The write did **not** persist and the task's status is unchanged. The command raises `StatusWriteDidNotPersistError` rather than returning this, so a caller should never observe it in a success payload. |
 | `>1`              | More records changed than the one task addressed — a corruption signal. The command raises rather than reporting success.                                                                                  |
 
-The `changed` field in the CLI/MCP envelope is **derived from this count**, not asserted. Until
-2026-08-25 it was the literal `true`, which meant the payload read identically whether or not the
-update reached the row: on 2026-08-23 three task rows were reported as transitioned by writes that
-never committed. A Postgres `UPDATE` matching zero rows raises nothing, so the count is the only
-signal that distinguishes the two.
+The `changed` field in the CLI/MCP envelope is **derived from this count**, not asserted. A literal
+`true` would read identically whether or not the update reached the row, and a Postgres `UPDATE`
+matching zero rows raises nothing, so the count is the only signal that distinguishes the two.
 
 **Backend caveat.** The Minsky (Postgres) backend derives the count from the UPDATE itself, so it
 is exact. The GitHub Issues backend has no rowcount and reports `1` for any successful API call —
@@ -247,10 +245,10 @@ including a transition to a status the issue already held. Do not read `changed:
 
 The error text distinguishes two causes, which need opposite responses:
 
-| Error says                                                      | Cause                                                    | What to do                                                                                                                                                                                                                                                                                                                      |
-| --------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| "…was configured but failed to initialize AT BOOT (`<reason>`)" | Postgres IS configured; the connection failed at startup | Fix connectivity if it is still down. **A restart is no longer required** (mt#4379): the zero-backend service now marks itself a degraded substitute, so the container re-registers it on a later `get()`. Note `minsky persistence check` may PASS here — it probes the live connection, while this reports registration time. |
-| "persistence is not configured (`<reason>`)"                    | No connection string anywhere                            | Set `persistence.postgres.connectionString`, or export `MINSKY_PERSISTENCE_POSTGRES_URL`                                                                                                                                                                                                                                        |
+| Error says                                                      | Cause                                                    | What to do                                                                                                                                                                                                                                                                                                      |
+| --------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "…was configured but failed to initialize AT BOOT (`<reason>`)" | Postgres IS configured; the connection failed at startup | Fix connectivity if it is still down. **A restart is not required**: the zero-backend service now marks itself a degraded substitute, so the container re-registers it on a later `get()`. Note `minsky persistence check` may PASS here — it probes the live connection, while this reports registration time. |
+| "persistence is not configured (`<reason>`)"                    | No connection string anywhere                            | Set `persistence.postgres.connectionString`, or export `MINSKY_PERSISTENCE_POSTGRES_URL`                                                                                                                                                                                                                        |
 
 **The diagnostic surface stays available** while reads are failing, so you can diagnose without a
 working database:
@@ -261,12 +259,12 @@ minsky debug systemInfo      # answers normally
 minsky config list           # answers normally
 ```
 
-`session` and `memory` commands also fail loudly in this state — they always did. A boot failure is
+`session` and `memory` commands also fail loudly in this state. A boot failure is
 additionally logged at error level at startup, but note that it goes to **stderr**, so an MCP client
 sees only the tool result; that is precisely why the read path had to carry the cause itself.
 
-**The wording above is not specific to task reads (mt#4383).** Three separate renderers describe this
-one state, and mt#4379 corrected only the first:
+**The wording above is not specific to task reads.** Three separate renderers describe this
+one state:
 
 | Renderer                                         | Reaches                                                                                                               |
 | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
@@ -274,7 +272,7 @@ one state, and mt#4379 corrected only the first:
 | `describePersistenceUnavailability`              | the canonical helper — `session` / `memory` commands, task routing, cockpit widgets, schema readiness, the toil-miner |
 | `describeFailedPersistenceInit`                  | the cockpit, where a failed init is PROPAGATED rather than substituted                                                |
 
-All three now agree on the two things that matter: no claim that the database is currently
+All three agree on the two things that matter: no claim that the database is currently
 unreachable, and no instruction to restart. `minsky persistence check` PASSING while one of these
 fails is expected, not contradictory — it probes the live connection, they report a failed
 initialization.
@@ -297,7 +295,7 @@ minsky tasks detect-collisions
 
 ```bash
 # Update status for multiple tasks
-minsky tasks status mt#123,gh#456 DONE
+minsky tasks status mt#NNNN,gh#456 DONE
 ```
 
 ## API and MCP Integration
@@ -308,7 +306,7 @@ The multi-backend system works seamlessly across all interfaces:
 
 ```typescript
 // MCP tools automatically support qualified IDs
-await mcp.call("tasks.get", { taskId: "mt#123" });
+await mcp.call("tasks.get", { taskId: "mt#NNNN" });
 await mcp.call("session.start", { taskId: "gh#456" });
 ```
 
@@ -326,7 +324,7 @@ await mcp.call("session.start", { taskId: "gh#456" });
 minsky config validate
 
 # Debug task resolution
-minsky tasks get mt#123 --debug
+minsky tasks get mt#NNNN --debug
 
 # Check schema compatibility
 minsky session validate

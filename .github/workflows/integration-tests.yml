@@ -2,37 +2,20 @@ name: Integration Tests
 
 # mt#2634 — CI wiring decision for tests/integration/*.integration.test.ts.
 #
-# These tests are gated behind RUN_INTEGRATION_TESTS=1 (and, for two of the
-# four files, real external credentials/infra). Before this workflow existed
-# they were reachable only via `bun run test:integration` /
-# `test:integration:docker` run by hand — no CI signal ever ran them.
-#
-# This workflow is intentionally NOT part of branch protection's required
-# `build` check (see ci.yml). It is informational: every job below either
-# runs against real external services (flaky by nature) or needs secrets
-# that may not be configured on this repo. Treat a red job here as a
-# heads-up, not a merge blocker.
+# The GitHub suites run offline. Other suites can require explicit opt-in,
+# credentials or Docker. This workflow is informational and separate from
+# branch protection's required build check.
 #
 # Coverage decision per file (see the task spec for the full rationale):
 #
 #   - session-edit-file-cursor-parity.integration.test.ts
-#       Needs only RUN_INTEGRATION_TESTS=1 (no external creds — internally
-#       skips its Morph-API-dependent assertions when no Morph key is
-#       configured). Cheapest candidate; runs unconditionally on every
-#       matching PR via the `credential-free` job below.
+#       Needs only RUN_INTEGRATION_TESTS=1. Exercises the production edit path
+#       against a loopback Morph stand-in on every matching PR. No live coverage.
 #
 #   - github-api.integration.test.ts / github-issues-backend.integration.test.ts
-#       Create/close real issues against a DEDICATED test repo
-#       (owner/repo default to edobry/minsky-test, overridable via
-#       GITHUB_TEST_OWNER/GITHUB_TEST_REPO env vars). The built-in
-#       `secrets.GITHUB_TOKEN` is scoped ONLY to this repo (edobry/minsky)
-#       and cannot authenticate against a different repo, so a dedicated
-#       PAT secret is required: `INTEGRATION_TEST_GITHUB_TOKEN` (repo scope
-#       on the test repo). The `github-api` job below is skipped entirely
-#       when that secret is not configured (see the `check-secrets` gate
-#       job — GitHub Actions does not allow referencing `secrets.*` directly
-#       in a job `if:`, so presence is checked inside a job step and
-#       exposed as a job output instead).
+#       Exercise Octokit and the GitHub backend using in-memory responses.
+#       Runs without credentials on matching PRs. This does not check live
+#       connectivity or repository permissions.
 #
 #   - postgres-pool-saturation.supabase.integration.test.ts
 #       Needs a live Supabase branch database (SUPABASE_INTEGRATION_BRANCH_URL).
@@ -55,8 +38,16 @@ name: Integration Tests
 #       `run_docker_suite` workflow_dispatch input, or locally via
 #       `bun run test:integration:docker`.
 #
-# Manual fallback for everything in this file: `bun run test:integration`
-# (credential-free + GitHub-API files, if creds are exported locally) or
+#   - engprod-ledger-suppression-verdict.integration.test.ts and
+#     transcript-divergence-verdict-update.integration.test.ts
+#       Need the migrated Postgres. Run in the Postgres step on every matching PR.
+#
+#   - services/reviewer/src/inflight-marker-conflict.testcontainer.integration.test.ts
+#       Needs Docker and its own postgres:17 server. Runs in the `docker-suite`
+#       job (nightly and manual), which the manual fallback below does not cover.
+#
+# Manual fallback for the tests/integration files in this file: `bun run test:integration`
+# (including the offline GitHub suites) or
 # `bun run test:integration:docker` (the Docker suite).
 
 on:
@@ -66,13 +57,16 @@ on:
       - "tests/integration/**"
       - "src/**"
       - "packages/**"
+      # The migration guard suite below runs the Reviewer's own migration code.
+      - "services/reviewer/src/db/**"
+      - "services/reviewer/migrations/**"
       - "package.json"
       - "bun.lock"
       - ".github/workflows/integration-tests.yml"
   workflow_dispatch:
     inputs:
       run_docker_suite:
-        description: "Also run the Docker/testcontainer Postgres-saturation suite"
+        description: "Also run the Docker suites (testcontainer, and the reviewer in-flight marker)"
         type: boolean
         default: false
   # Nightly, for the `docker-suite` job ONLY (mt#4347). Every other job in this
@@ -80,75 +74,71 @@ on:
   # see the `github.event_name != 'schedule'` guards below.
   #
   # Why: the Docker suite was reachable only by a deliberate workflow_dispatch
-  # with an explicit input, AND is continue-on-error, so a failure in it had no
-  # audience at all. It went 119 days with a red test nobody could see (mt#4347).
-  # A nightly run does not make it a merge blocker — it just means a failure
-  # lands somewhere with a timestamp.
+  # with an explicit input, and went 119 days with a red test nobody could see
+  # (mt#4347). A nightly run does not make it a merge blocker — it means a
+  # failure lands somewhere with a timestamp.
   #
   # 07:17 UTC = 03:17 EDT, off-hours for the operator; offset from the hour
   # because scheduled runs bunch up and get delayed at :00.
   schedule:
     - cron: "17 7 * * *"
 
-env:
-  # Secondary hedge for the mt#3623 install flake: disables the streaming
-  # tarball path implicated upstream (oven-sh/bun#34821; fix PR #34827 is still
-  # unmerged, so no release carries a fix). Measured at 0 failures in 10
-  # cold-cache installs with the flag set, against a 3-in-10 unmitigated
-  # baseline -- mt#3623 records both runs and the method. The per-step retry
-  # loops remain the load-bearing mitigation.
-  # Remove both when a bun release carries the upstream fix.
-  BUN_FEATURE_FLAG_DISABLE_STREAMING_INSTALL: "1"
+# mt#5285: cancel a run that a newer push to the same PR has superseded; runs on
+# `main` (and scheduled / manual runs) are never cancelled. Same block and same
+# reasoning as ci.yml — see the note there.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Presence-check gate. GitHub Actions does not support referencing the
-  # `secrets` context directly in a job-level `if:` (see
-  # https://github.com/actions/runner/issues/520) — the workaround is to
-  # read the secret into a step's `env:` inside a job, test THAT with
-  # `env.X != ''`, and publish the boolean as a job output for downstream
-  # jobs to consume via `needs.<job>.outputs.<name>`.
-  check-secrets:
-    name: Check optional integration-test secrets
+  # Every suite that runs on a matching PR, one named step each (mt#5781). They
+  # were four jobs that each spent about 25s installing dependencies to run
+  # tests that take one to four seconds.
+  #
+  # The Postgres suites (mt#3349) need a REAL Postgres but NOT Supabase. They are
+  # apart from the `supabase` job below on purpose. That one is gated on the
+  # SUPABASE_INTEGRATION_BRANCH_URL secret because its test asserts on the
+  # `XX000 "max clients reached"` shape SUPAVISOR emits under pooler exhaustion
+  # — the pooler is its system under test. (That secret is currently unset, so
+  # the job never runs; see mt#3356.)
+  integration:
+    name: Integration
     # Opt OUT of the nightly schedule (mt#4347): that trigger exists for
-    # `docker-suite` alone. Skipping this job also skips `github-api` and
-    # `supabase`, which both `needs:` it — so the nightly run's blast radius
-    # stays exactly one job. Whether those should ALSO run nightly is a real
-    # question and deliberately not decided here.
+    # `docker-suite` alone. The dependent Supabase job also skips that run.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     outputs:
-      has_github_token: ${{ steps.check.outputs.has_github_token }}
       has_supabase_url: ${{ steps.check.outputs.has_supabase_url }}
+
+    env:
+      # Composed from parts so gitleaks doesn't flag a hardcoded URL with a
+      # password. Test-only credentials with no reach outside this job's
+      # ephemeral container.
+      INTEGRATION_POSTGRES_URL: ${{ format('postgres://{0}:{1}@{2}:5432/{3}', 'minsky_test', 'minsky_test', 'localhost', 'minsky_integration') }}
+
     steps:
-      - name: Check secret presence
+      # GitHub Actions does not support referencing the `secrets` context
+      # directly in a job-level `if:` (see
+      # https://github.com/actions/runner/issues/520) — the workaround is to
+      # read the secret into a step's `env:`, test THAT, and publish the boolean
+      # as a job output for the Supabase job to consume.
+      - name: Check optional integration-test secrets
         id: check
         env:
-          GH_TOKEN_VALUE: ${{ secrets.INTEGRATION_TEST_GITHUB_TOKEN }}
           SUPABASE_URL_VALUE: ${{ secrets.SUPABASE_INTEGRATION_BRANCH_URL }}
         run: |
-          if [ -n "$GH_TOKEN_VALUE" ]; then
-            echo "has_github_token=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_github_token=false" >> "$GITHUB_OUTPUT"
-          fi
           if [ -n "$SUPABASE_URL_VALUE" ]; then
             echo "has_supabase_url=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_supabase_url=false" >> "$GITHUB_OUTPUT"
           fi
 
-  credential-free:
-    name: Integration (credential-free)
-    # Opt OUT of the nightly schedule — see check-secrets above (mt#4347).
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-    steps:
       - uses: actions/checkout@v4
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3.14"
+          bun-version: "1.5.0"
 
       - name: Cache Bun install
         uses: actions/cache@v4
@@ -159,158 +149,67 @@ jobs:
             bun-install-${{ runner.os }}-
 
       - name: Install dependencies
-        run: for i in 1 2 3; do if bun install --frozen-lockfile --no-progress; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
+        run: bun install --frozen-lockfile --no-progress
 
-      - name: Run credential-free integration test
+      # `!cancelled()` on the two offline suites and on the start of the Postgres
+      # suites, so that a failure in one never hides the others.
+      - name: Integration (credential-free)
+        if: ${{ !cancelled() }}
         env:
           RUN_INTEGRATION_TESTS: "1"
         run: |
           bun test --preload ./tests/setup.ts --timeout=30000 \
             tests/integration/session-edit-file-cursor-parity.integration.test.ts
 
-  github-api:
-    name: Integration (GitHub API — real minsky-test repo)
-    needs: check-secrets
-    if: needs.check-secrets.outputs.has_github_token == 'true'
-    runs-on: ubuntu-latest
-    # Real external API + a separate repo's issue state — treat as flaky
-    # by nature. Never a hard block (this workflow isn't a required check
-    # either way, but continue-on-error keeps the job's own summary honest
-    # about "flaky external dependency" vs. "real regression").
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.14"
-
-      - name: Cache Bun install
-        uses: actions/cache@v4
-        with:
-          path: $HOME/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: for i in 1 2 3; do if bun install --frozen-lockfile --no-progress; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
-
-      - name: Run GitHub API integration tests
-        env:
-          RUN_INTEGRATION_TESTS: "1"
-          GITHUB_TOKEN: ${{ secrets.INTEGRATION_TEST_GITHUB_TOKEN }}
+      - name: Integration (GitHub API, offline)
+        if: ${{ !cancelled() }}
         run: |
           bun test --preload ./tests/setup.ts --timeout=30000 \
             tests/integration/github-api.integration.test.ts \
             tests/integration/github-issues-backend.integration.test.ts
 
-  supabase:
-    name: Integration (Supabase branch DB)
-    needs: check-secrets
-    if: needs.check-secrets.outputs.has_supabase_url == 'true'
-    runs-on: ubuntu-latest
-    # Real external Postgres over the network — flaky by nature; never a
-    # hard block.
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.14"
-
-      - name: Cache Bun install
-        uses: actions/cache@v4
-        with:
-          path: $HOME/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: for i in 1 2 3; do if bun install --frozen-lockfile --no-progress; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
-
-      - name: Run Supabase pool-saturation integration test
-        env:
-          RUN_INTEGRATION_TESTS: "1"
-          SUPABASE_INTEGRATION_BRANCH_URL: ${{ secrets.SUPABASE_INTEGRATION_BRANCH_URL }}
+      # A step and not `services:`, because a service container that fails to
+      # start ends the job before the offline suites run.
+      #
+      # pgvector image: the schema uses the `vector` type, so `persistence
+      # migrate` fails on vanilla postgres:16. Pulled from the GHCR mirror of
+      # pgvector/pgvector:pg16, not Docker Hub (mt#5281). `cluster_name` marks the
+      # server as a throwaway, so it accepts a migration this branch adds
+      # (packages/domain/src/persistence/live-database.ts).
+      - name: Start an empty Postgres (Postgres suites)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
         run: |
-          bun test --preload ./tests/setup.ts --timeout=60000 \
-            tests/integration/postgres-pool-saturation.supabase.integration.test.ts
+          set -euo pipefail
+          docker run -d --name integration-postgres -p 5432:5432 \
+            -e POSTGRES_USER=minsky_test \
+            -e POSTGRES_PASSWORD=minsky_test \
+            -e POSTGRES_DB=minsky_integration \
+            ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16 \
+            -c cluster_name=minsky-throwaway
+          # Ask over TCP: while the image initializes, a temporary server answers
+          # on the socket only.
+          for _ in $(seq 60); do
+            if docker exec integration-postgres pg_isready -q -h 127.0.0.1 -U minsky_test; then exit 0; fi
+            sleep 1
+          done
+          echo "::error::Postgres did not become ready within 60s"
+          docker logs --tail 50 integration-postgres
+          exit 1
 
-  # mt#3349 — integration tests that need a REAL Postgres but NOT Supabase.
-  #
-  # Distinct from the `supabase` job above on purpose. That one is gated on the
-  # SUPABASE_INTEGRATION_BRANCH_URL secret because its test asserts on the
-  # `XX000 "max clients reached"` shape SUPAVISOR emits under pooler exhaustion
-  # — the pooler is its system under test. (That secret is currently unset, so
-  # the job never runs; see mt#3356.)
-  #
-  # Tests here need only ordinary Postgres semantics, so they run against a
-  # service container: free, no secret, and on EVERY pull request. Mirrors
-  # `.github/workflows/cold-start-migrate.yml`, which established this pattern.
-  postgres-service:
-    name: Integration (Postgres service container)
-    # Opt OUT of the nightly schedule — see check-secrets above (mt#4347).
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
-
-    services:
-      postgres:
-        # pgvector image, matching cold-start-migrate.yml: the schema uses the
-        # `vector` type, so `persistence migrate` fails on vanilla postgres:16.
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: minsky_test
-          POSTGRES_PASSWORD: minsky_test
-          POSTGRES_DB: minsky_integration
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
-    env:
-      # Composed from parts so gitleaks doesn't flag a hardcoded URL with a
-      # password (same rationale as cold-start-migrate.yml). Test-only
-      # credentials with no reach outside this job's ephemeral container.
-      INTEGRATION_POSTGRES_URL: ${{ format('postgres://{0}:{1}@{2}:5432/{3}', 'minsky_test', 'minsky_test', 'localhost', 'minsky_integration') }}
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.3.14"
-
-      - name: Cache Bun install
-        uses: actions/cache@v4
-        with:
-          path: $HOME/.bun/install/cache
-          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
-          restore-keys: |
-            bun-install-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: for i in 1 2 3; do if bun install --frozen-lockfile --no-progress; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
-
-      - name: Apply migrations
+      - name: Apply migrations (Postgres suites)
+        if: ${{ !cancelled() }}
         # The tests write real rows, so the schema has to exist. Run from source
         # rather than the bundle — this job is not testing bundle packaging
-        # (cold-start-migrate.yml owns that), so there is no reason to pay for a
-        # build here.
+        # (the cold-start-migrate check owns that), so there is no reason to pay
+        # for a build here.
         env:
           MINSKY_PERSISTENCE_BACKEND: postgres
           MINSKY_POSTGRES_URL: ${{ format('postgres://{0}:{1}@{2}:5432/{3}', 'minsky_test', 'minsky_test', 'localhost', 'minsky_integration') }}
         run: bun src/cli.ts persistence migrate --execute
 
-      - name: Verify agent_transcripts table exists
+      - name: Verify agent_transcripts table exists (Postgres suites)
+        if: ${{ !cancelled() }}
         # Belt-and-suspenders: if migrations silently no-op, the test below would
         # fail with a confusing driver error instead of a clear one.
         #
@@ -318,7 +217,7 @@ jobs:
         # today's ubuntu-latest — this step ran green with `count 0 (1 row)` in
         # run 30564350726 before this change — but the runner image shipping a
         # postgres client is not a contract, and this repo already has a real
-        # Postgres driver in the lockfile. `cold-start-migrate.yml` still uses
+        # Postgres driver in the lockfile. The cold-start-migrate check still uses
         # `psql` for its equivalent assertion; the divergence is deliberate, and
         # if that one ever breaks on a runner-image change, this is the pattern
         # to move it to.
@@ -337,13 +236,17 @@ jobs:
             }
           '
 
-      - name: Run Postgres-backed integration tests
+      - name: Integration (Postgres)
+        if: ${{ !cancelled() }}
         env:
           RUN_INTEGRATION_TESTS: "1"
         run: |
           bun test --preload ./tests/setup.ts --timeout=60000 \
             tests/integration/transcript-metadata-fill-if-null.integration.test.ts \
-            tests/integration/postgres-client-bounded-socket.integration.test.ts
+            tests/integration/transcript-tail-ingest.integration.test.ts \
+            tests/integration/postgres-client-bounded-socket.integration.test.ts \
+            tests/integration/engprod-ledger-suppression-verdict.integration.test.ts \
+            tests/integration/transcript-divergence-verdict-update.integration.test.ts
 
         # HELD OUT until mt#3509 lands (mt#3482 / PR #2503 R1):
         #
@@ -360,6 +263,53 @@ jobs:
         # these two depend on. Until then both remain runnable locally against a
         # database that has the table; see the mt#3482 PR body for their output.
 
+      # Starts its own two servers, from the image the step above pulled.
+      - name: Integration (unmerged-migration guard)
+        if: ${{ !cancelled() }}
+        env:
+          RUN_INTEGRATION_TESTS: "1"
+          RUN_TESTCONTAINER_TESTS: "1"
+          GUARD_TEST_POSTGRES_IMAGE: ghcr.io/edobry/minsky-ci-mirror/pgvector:pg16
+        run: |
+          bun test --preload ./tests/setup.ts --timeout=120000 \
+            tests/integration/unmerged-migration-guard.integration.test.ts
+
+  supabase:
+    name: Integration (Supabase branch DB)
+    needs: integration
+    # `!cancelled()` so that a failed suite in `integration` does not skip this.
+    if: ${{ !cancelled() && needs.integration.outputs.has_supabase_url == 'true' }}
+    runs-on: ubuntu-latest
+    # Real external Postgres over the network — flaky by nature; never a
+    # hard block.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Cache Bun install
+        uses: actions/cache@v4
+        with:
+          path: $HOME/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/reviewer/bun.lock') }}
+          restore-keys: |
+            bun-install-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --no-progress
+
+      - name: Run Supabase pool-saturation integration test
+        env:
+          RUN_INTEGRATION_TESTS: "1"
+          SUPABASE_INTEGRATION_BRANCH_URL: ${{ secrets.SUPABASE_INTEGRATION_BRANCH_URL }}
+        run: |
+          bun test --preload ./tests/setup.ts --timeout=60000 \
+            tests/integration/postgres-pool-saturation.supabase.integration.test.ts
+
   docker-suite:
     name: Integration (Docker/testcontainer — nightly + manual)
     # NOTE: `inputs.run_docker_suite == true` (boolean comparison) is correct
@@ -375,20 +325,19 @@ jobs:
     # sat red for 119 days. Nightly gives it one without making it a blocker.
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_docker_suite == true)
     runs-on: ubuntu-latest
-    # Cold image pull + documented Bun/testcontainers quirks (see the test
-    # file's header) make this the most flake-prone suite; never a hard block.
-    #
-    # Keep continue-on-error even now that it runs nightly: the deliberate
-    # decision is that a flaky container suite must not gate merges. What
-    # changed is that the run happens at all — visibility, not enforcement.
-    continue-on-error: true
+    # No `continue-on-error`: a failure here fails the run, and main-watch.yml
+    # files an issue for a failed run on `main`. It was set so that a flaky
+    # container suite could not gate merges. This job never runs on a pull
+    # request and no required check names it, so it gates nothing either way,
+    # and the flag only hid failures: nightly runs stayed green while two
+    # tests in this job failed, at least from 2026-12-10 to 2026-12-21.
     steps:
       - uses: actions/checkout@v4
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3.14"
+          bun-version: "1.5.0"
 
       - name: Cache Bun install
         uses: actions/cache@v4
@@ -399,7 +348,33 @@ jobs:
             bun-install-${{ runner.os }}-
 
       - name: Install dependencies
-        run: for i in 1 2 3; do if bun install --frozen-lockfile --no-progress; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
+        run: bun install --frozen-lockfile --no-progress
 
-      - name: Run Docker/testcontainer pool-saturation integration test
+      - name: Run the Docker/testcontainer suites under tests/integration
         run: bun run test:integration:docker
+
+      # The one Docker-gated file outside tests/integration, so the glob above
+      # does not reach it. The reviewer's per-PR suite loads it without
+      # RUN_TESTCONTAINER_TESTS, where it defines no tests, so it really runs
+      # only here. Nightly and not per PR, because it needs its own image.
+      # `bun test` exits 0 when a loaded file defines no tests, so the step
+      # counts them and fails on none.
+      - name: Reviewer in-flight marker against real Postgres
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        working-directory: services/reviewer
+        env:
+          RUN_INTEGRATION_TESTS: "1"
+          RUN_TESTCONTAINER_TESTS: "1"
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile --no-progress
+          # The throwaway server is started with `--pull never`.
+          docker pull --quiet postgres:17
+          log="$RUNNER_TEMP/inflight-marker.log"
+          bun test --preload ../../tests/setup.ts --timeout=180000 \
+            src/inflight-marker-conflict.testcontainer.integration.test.ts 2>&1 | tee "$log"
+          if ! grep -Eq '^Ran [1-9][0-9]* tests? across' "$log"; then
+            echo "::error::inflight-marker-conflict ran no tests"
+            exit 1
+          fi

@@ -91,6 +91,10 @@ import { buildPersistableOutcomes } from "./lib/guard-canary-persistence-mapping
 // Isolate state BEFORE importing anything that might read these env vars at
 // module load or first invocation (mt#2876 class).
 const CANARY_STATE_DIR = mkdtempSync(join(tmpdir(), "mt2889-guard-canaries-"));
+// On `exit`, not in a `finally` around `main()`'s body: `process.exit()` ends the
+// process without unwinding, so a `finally` there never ran and every run left
+// this folder behind (mt#5853). `exit` also covers a failed import below.
+process.once("exit", () => rmSync(CANARY_STATE_DIR, { recursive: true, force: true }));
 process.env["MINSKY_STATE_DIR"] = CANARY_STATE_DIR;
 process.env["CLAUDE_PROJECT_DIR"] = CANARY_STATE_DIR;
 // Canary-mode gate (mt#3004, PR #2145 R1): the test-only guard seams
@@ -227,40 +231,36 @@ async function main(): Promise<void> {
   const jsonMode = process.argv.includes("--json");
   const persist = !process.argv.includes("--no-persist");
 
-  try {
-    const registryResults = await runAllRegistryCanaries();
-    const standaloneResults = await runAllStandaloneCanaries(STANDALONE_GUARD_CANARIES);
-    const combined = [...registryResults, ...standaloneResults];
-    const report = summarizeCanaryResults(combined);
+  const registryResults = await runAllRegistryCanaries();
+  const standaloneResults = await runAllStandaloneCanaries(STANDALONE_GUARD_CANARIES);
+  const combined = [...registryResults, ...standaloneResults];
+  const report = summarizeCanaryResults(combined);
 
-    if (jsonMode) {
-      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    } else {
-      for (const r of report.results) {
-        console.log(formatCanaryResult(r));
-      }
-      console.log("");
-      console.log(
-        `Total: ${report.total}  Passed: ${report.passed}  Failed: ${report.failed}  Missing: ${report.missing}`
-      );
-      console.log(
-        report.allPassed
-          ? "PASS — every declared canary fired as expected."
-          : "FAIL — at least one canary did not fire as expected (see FAIL lines above)."
-      );
+  if (jsonMode) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    for (const r of report.results) {
+      console.log(formatCanaryResult(r));
     }
-
-    // mt#4007: persist AFTER stdout is fully written, so a slow/failing DB
-    // write can never delay or corrupt the report a caller is reading from
-    // stdout. Exit code below is unconditional on this succeeding (SC5).
-    if (persist) {
-      await persistCanaryRun(report);
-    }
-
-    process.exit(report.allPassed ? 0 : 1);
-  } finally {
-    rmSync(CANARY_STATE_DIR, { recursive: true, force: true });
+    console.log("");
+    console.log(
+      `Total: ${report.total}  Passed: ${report.passed}  Failed: ${report.failed}  Missing: ${report.missing}`
+    );
+    console.log(
+      report.allPassed
+        ? "PASS — every declared canary fired as expected."
+        : "FAIL — at least one canary did not fire as expected (see FAIL lines above)."
+    );
   }
+
+  // mt#4007: persist AFTER stdout is fully written, so a slow/failing DB
+  // write can never delay or corrupt the report a caller is reading from
+  // stdout. Exit code below is unconditional on this succeeding (SC5).
+  if (persist) {
+    await persistCanaryRun(report);
+  }
+
+  process.exit(report.allPassed ? 0 : 1);
 }
 
 await main();

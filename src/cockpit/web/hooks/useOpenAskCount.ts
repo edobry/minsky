@@ -16,7 +16,7 @@
  * digest widget it borrows from).
  */
 import { useQuery } from "@tanstack/react-query";
-import { fetchWidgetData } from "../lib/widget-client";
+import { fetchWidgetPayload } from "../lib/widget-client";
 import { useProject } from "../lib/project-context";
 
 interface AttentionPayload {
@@ -24,11 +24,7 @@ interface AttentionPayload {
 }
 
 async function fetchOpenAskCount(queryParam?: { project: string }): Promise<number> {
-  const data = await fetchWidgetData("attention", queryParam);
-  if (data.state !== "ok") {
-    throw new Error(`attention widget: ${data.reason}`);
-  }
-  const payload = data.payload as AttentionPayload;
+  const payload = await fetchWidgetPayload<AttentionPayload>("attention", queryParam);
   return payload.totalPending;
 }
 
@@ -74,10 +70,8 @@ export function useUnscopedOpenAskCount(options?: { enabled?: boolean }) {
 }
 
 async function fetchOpenAskCountUnscoped(): Promise<number> {
-  const data = await fetchWidgetData("attention", undefined, { global: true });
-  if (data.state !== "ok") {
-    throw new Error(`attention widget: ${data.reason}`);
-  }
-  const payload = data.payload as AttentionPayload;
+  const payload = await fetchWidgetPayload<AttentionPayload>("attention", undefined, {
+    global: true,
+  });
   return payload.totalPending;
 }

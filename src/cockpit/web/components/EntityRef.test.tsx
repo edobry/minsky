@@ -12,10 +12,11 @@
  * useTaskLabel/useEntityLabels -> fetch), not just the pure extraction
  * helpers (see use-entity-index.test.ts for those in isolation).
  */
+import { createTestQueryClient, jsonResponse } from "../test-utils/query-client";
 import { describe, test, expect, afterEach, mock } from "bun:test";
 import { render, cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { EntityRef, truncateLabel } from "./EntityRef";
 
 const originalFetch = global.fetch;
@@ -25,17 +26,9 @@ afterEach(() => {
   global.fetch = originalFetch;
 });
 
-function jsonResponse(body: unknown, ok = true): Response {
-  return { ok, json: async () => body } as Response;
-}
-
 /** Fallback for any URL a given test doesn't care about — degrades safely. */
 function fallback(): Response {
   return jsonResponse({ state: "degraded", reason: "not mocked" });
-}
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
 function renderRef(ui: React.ReactElement) {

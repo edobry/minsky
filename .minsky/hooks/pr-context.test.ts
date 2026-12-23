@@ -5,14 +5,13 @@
 // fetchPrContext, fetchCheckRunsRaw/fetchBranchProtectionRaw/fetchReviewsRaw,
 // resolvePrRefByBranch, resolvePrBodyFromTask, fetchPrBody, withCallCounter).
 // The MOVED-verbatim back-compat surface (parseGitHubRemoteUrl,
-// deriveRepoFromGit, resolvePrNumber, makeProdPrDeps/fetchPrFiles) keeps its
+// deriveRepoFromGit, makeProdPrDeps/fetchPrFiles) keeps its
 // existing coverage in require-execution-evidence-before-merge.test.ts via
 // re-export — duplicating that coverage here would test the same code twice.
 
 import { describe, expect, it } from "bun:test";
 import {
   withCallCounter,
-  fetchPrMetaByCurrentBranch,
   fetchPrMetaByBranch,
   fetchPrMetaByNumber,
   resolvePrMetaForTask,
@@ -47,6 +46,7 @@ const PR_META_JSON = JSON.stringify({
   body: "## Summary\n\nConsolidates the fetch layer.",
   headSha: "abc1234def",
   baseBranch: "main",
+  author: "app/minsky-ai",
 });
 
 /** Builds an ExecFn that returns canned responses based on command prefix (matches
@@ -98,46 +98,33 @@ describe("withCallCounter", () => {
 // fetchPrMetaBy* — single-call meta resolution
 // ---------------------------------------------------------------------------
 
-describe("fetchPrMetaByCurrentBranch", () => {
-  it("parses a full PrMeta object from a successful gh pr view call", () => {
-    const exec = makeExecFn([{ match: "pr view", exitCode: 0, stdout: PR_META_JSON }]);
-    const meta = fetchPrMetaByCurrentBranch(REPO, { cwd: CWD, exec });
-    expect(meta).toEqual({
+describe("fetchPrMetaByBranch", () => {
+  it("returns the whole metadata object from ONE gh call", () => {
+    const { exec, count } = withCallCounter(
+      makeExecFn([{ match: "pr list", exitCode: 0, stdout: PR_META_JSON }])
+    );
+    expect(fetchPrMetaByBranch(REPO, "task/mt-2617", { cwd: CWD, exec })).toEqual({
       number: 1234,
-      title: "feat: consolidate PR fetch",
+      title: PR_TITLE,
       body: "## Summary\n\nConsolidates the fetch layer.",
       headSha: "abc1234def",
       baseBranch: "main",
+      author: "app/minsky-ai",
     });
-  });
-
-  it("returns null on non-zero exit", () => {
-    const exec = makeExecFn([{ match: "pr view", exitCode: 1, stdout: "" }]);
-    expect(fetchPrMetaByCurrentBranch(REPO, { cwd: CWD, exec })).toBeNull();
-  });
-
-  it("returns null on malformed JSON", () => {
-    const exec = makeExecFn([{ match: "pr view", exitCode: 0, stdout: "not json" }]);
-    expect(fetchPrMetaByCurrentBranch(REPO, { cwd: CWD, exec })).toBeNull();
-  });
-
-  it("returns null when a required field is missing", () => {
-    const exec = makeExecFn([
-      { match: "pr view", exitCode: 0, stdout: JSON.stringify({ number: 1 }) },
-    ]);
-    expect(fetchPrMetaByCurrentBranch(REPO, { cwd: CWD, exec })).toBeNull();
-  });
-
-  it("issues exactly one gh call", () => {
-    const { exec, count } = withCallCounter(
-      makeExecFn([{ match: "pr view", exitCode: 0, stdout: PR_META_JSON }])
-    );
-    fetchPrMetaByCurrentBranch(REPO, { cwd: CWD, exec });
     expect(count()).toBe(1);
   });
-});
 
-describe("fetchPrMetaByBranch", () => {
+  it("returns null when gh fails, or answers something that is not a pull request", () => {
+    for (const answer of [
+      { exitCode: 1, stdout: "" },
+      { exitCode: 0, stdout: "not json" },
+      { exitCode: 0, stdout: JSON.stringify({ number: 1 }) },
+    ]) {
+      const exec = makeExecFn([{ match: "pr list", ...answer }]);
+      expect(fetchPrMetaByBranch(REPO, "task/mt-2617", { cwd: CWD, exec })).toBeNull();
+    }
+  });
+
   it("parses meta from a gh pr list --head call", () => {
     const exec = makeExecFn([{ match: "pr list", exitCode: 0, stdout: PR_META_JSON }]);
     const meta = fetchPrMetaByBranch(REPO, "task/mt-2617", { cwd: CWD, exec });
@@ -170,13 +157,13 @@ describe("fetchPrMetaByNumber", () => {
 });
 
 // ---------------------------------------------------------------------------
-// resolvePrMetaForTask — the consolidated resolvePrNumber+fetchPrMeta replacement
+// resolvePrMetaForTask — PR number and metadata in one lookup
 // ---------------------------------------------------------------------------
 
 describe("resolvePrMetaForTask", () => {
-  it("resolves via current branch in ONE call (primary path)", () => {
+  it("resolves by the task's own branch in ONE call", () => {
     const { exec, count } = withCallCounter(
-      makeExecFn([{ match: "pr view", exitCode: 0, stdout: PR_META_JSON }])
+      makeExecFn([{ match: "--head task/mt-2617 ", exitCode: 0, stdout: PR_META_JSON }])
     );
     const { meta, warning } = resolvePrMetaForTask(REPO, TASK, { cwd: CWD, exec });
     expect(meta?.number).toBe(1234);
@@ -184,43 +171,27 @@ describe("resolvePrMetaForTask", () => {
     expect(count()).toBe(1);
   });
 
-  it("falls back to branch-name lookup in exactly TWO calls when current-branch fails", () => {
+  it("never takes the pull request of the folder in cwd for the task's", () => {
+    // Replaces the "current branch first" order. The real gh refuses that first lookup, so it
+    // never answered; this fake answers it, to show that an answer would no longer count.
+    const otherTasksPr = JSON.stringify({ ...JSON.parse(PR_META_JSON), number: 9 });
     const { exec, count } = withCallCounter(
       makeExecFn([
-        { match: "pr view --repo", exitCode: 1, stdout: "" },
+        { match: "pr view --repo", exitCode: 0, stdout: otherTasksPr },
         { match: "pr list", exitCode: 0, stdout: PR_META_JSON },
       ])
     );
     const { meta, warning } = resolvePrMetaForTask(REPO, TASK, { cwd: CWD, exec });
     expect(meta?.number).toBe(1234);
     expect(warning).toBeUndefined();
-    expect(count()).toBe(2);
+    expect(count()).toBe(1);
   });
 
-  it("uses task-derived branch (task/<id>) in the fallback call", () => {
-    const seenCmds: string[] = [];
-    const exec: ExecFn = (cmd) => {
-      seenCmds.push(cmd.join(" "));
-      if (cmd.join(" ").includes("pr view")) return { exitCode: 1, stdout: "", stderr: "" };
-      if (cmd.join(" ").includes("pr list"))
-        return { exitCode: 0, stdout: PR_META_JSON, stderr: "" };
-      return { exitCode: 1, stdout: "", stderr: "" };
-    };
-    resolvePrMetaForTask(REPO, TASK, { cwd: CWD, exec });
-    const listCmd = seenCmds.find((c) => c.includes("pr list"));
-    expect(listCmd).toContain("task/mt-2617");
-  });
-
-  it("returns a warning when both paths fail", () => {
-    const exec = makeExecFn([
-      { match: "pr view", exitCode: 1, stdout: "" },
-      { match: "pr list", exitCode: 1, stdout: "" },
-    ]);
+  it("returns a warning that names the branch it looked for", () => {
+    const exec = makeExecFn([{ match: "pr list", exitCode: 1, stdout: "" }]);
     const { meta, warning } = resolvePrMetaForTask(REPO, TASK, { cwd: CWD, exec });
     expect(meta).toBeNull();
-    expect(warning).toBeDefined();
-    expect(warning).toContain("gh pr view");
-    expect(warning).toContain("gh pr list");
+    expect(warning).toContain("gh pr list --head task/mt-2617");
   });
 });
 
@@ -234,18 +205,48 @@ describe("resolvePrRefByBranch", () => {
       makeExecFn([{ match: "pr list", exitCode: 0, stdout: PR_META_JSON }])
     );
     const ref = resolvePrRefByBranch(REPO, "task/mt-2617", { cwd: CWD, exec });
-    expect(ref).toEqual({ pr: "1234", headSha: "abc1234def", baseBranch: "main" });
+    expect(ref).toEqual({
+      status: "found",
+      pr: "1234",
+      headSha: "abc1234def",
+      baseBranch: "main",
+      author: "app/minsky-ai",
+    });
     expect(count()).toBe(1);
   });
 
-  it("returns null (not an error object) when no PR is found — matches silent-exit contract", () => {
-    const exec = makeExecFn([{ match: "pr list", exitCode: 0, stdout: "null" }]);
-    expect(resolvePrRefByBranch(REPO, "task/mt-2617", { cwd: CWD, exec })).toBeNull();
+  it("asks gh for the author and reads its login", () => {
+    let command = "";
+    resolvePrRefByBranch(REPO, "task/mt-2617", {
+      cwd: CWD,
+      exec: (args) => {
+        command = args.join(" ");
+        return { exitCode: 0, stdout: PR_META_JSON, stderr: "" };
+      },
+    });
+    expect(command).toContain("headRefOid,baseRefName,author");
+    expect(command).toContain("author: .author.login");
   });
 
-  it("returns null on transport failure too — matches pre-mt#2617 `if (!pr) exit(0)`", () => {
-    const exec = makeExecFn([{ match: "pr list", exitCode: 1, stdout: "" }]);
-    expect(resolvePrRefByBranch(REPO, "task/mt-2617", { cwd: CWD, exec })).toBeNull();
+  it("tells an answer without a pull request apart from no answer", () => {
+    // The object is what gh 2.108.0 prints for a branch without an open pull request.
+    const none = { baseBranch: null, body: "", headSha: null, number: null, title: null };
+    const lookup = (result: ReturnType<ExecFn>) =>
+      resolvePrRefByBranch(REPO, "task/mt-2617", { cwd: CWD, exec: () => result });
+    for (const stdout of [JSON.stringify(none), "null"])
+      expect(lookup({ exitCode: 0, stdout, stderr: "" })).toEqual({ status: "none" });
+
+    expect(lookup({ exitCode: 1, stdout: "", stderr: `${GH_503_STDERR}\nmore` })).toEqual({
+      status: "failed",
+      error: GH_503_STDERR,
+    });
+    for (const result of [
+      { exitCode: 0, stdout: "", stderr: "" },
+      { exitCode: 0, stdout: "<html>", stderr: "" },
+      { exitCode: 0, stdout: JSON.stringify({ number: 1 }), stderr: "" },
+      { exitCode: 0, stdout: JSON.stringify(none), stderr: "", timedOut: true },
+    ])
+      expect(lookup(result).status).toBe("failed");
   });
 });
 
@@ -612,6 +613,14 @@ describe("fetchFileSizeAtRef", () => {
 // ---------------------------------------------------------------------------
 
 describe("fetchPrContext", () => {
+  it("targets the workspace head even if cwd has its own PR", () => {
+    const headBranch = "codex/mt-5717-reviewer-polling";
+    const exec = makeExecFn([{ match: `--head ${headBranch}`, exitCode: 0, stdout: PR_META_JSON }]);
+    const options = { task: "mt#5717", headBranch, exec };
+    expect(fetchPrContext(REPO, options)).toMatchObject({ ok: true, ghCallCount: 1 });
+    expect(resolvePrBodyFromTask(REPO, options.task, options)).toMatchObject({ ok: true });
+  });
+
   it("resolves by prNumber in ONE call when files are not requested", () => {
     const exec = makeExecFn([{ match: "pr view 1234", exitCode: 0, stdout: PR_META_JSON }]);
     const result = fetchPrContext(REPO, { prNumber: 1234, cwd: CWD, exec });
@@ -625,8 +634,8 @@ describe("fetchPrContext", () => {
     }
   });
 
-  it("resolves by task via current-branch primary path in ONE call", () => {
-    const exec = makeExecFn([{ match: "pr view", exitCode: 0, stdout: PR_META_JSON }]);
+  it("resolves by task in ONE call", () => {
+    const exec = makeExecFn([{ match: "pr list", exitCode: 0, stdout: PR_META_JSON }]);
     const result = fetchPrContext(REPO, { task: TASK, cwd: CWD, exec });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.ghCallCount).toBe(1);
@@ -634,7 +643,7 @@ describe("fetchPrContext", () => {
 
   it("fetches files in a SECOND call when include.files is set", () => {
     const exec = makeExecFn([
-      { match: "pr view", exitCode: 0, stdout: PR_META_JSON },
+      { match: "pr list", exitCode: 0, stdout: PR_META_JSON },
       {
         match: FILES_ENDPOINT_MATCH,
         exitCode: 0,
@@ -650,11 +659,11 @@ describe("fetchPrContext", () => {
   });
 
   it("total calls for execution-evidence-shaped usage (meta+files) is 2, down from up to 3", () => {
-    // Pre-mt#2617: resolvePrNumber (1-2 calls) + fetchPrMeta (1 call) + fetchPrFiles
+    // Pre-mt#2617: PR number (1-2 calls) + fetchPrMeta (1 call) + fetchPrFiles
     // (1 call) = up to 4 on the fallback path, 3 on the happy path.
-    // Post-mt#2617: resolvePrMetaForTask (1 call happy path) + fetchPrFiles (1 call) = 2.
+    // Post-mt#2617: resolvePrMetaForTask (1 call) + fetchPrFiles (1 call) = 2.
     const exec = makeExecFn([
-      { match: "pr view", exitCode: 0, stdout: PR_META_JSON },
+      { match: "pr list", exitCode: 0, stdout: PR_META_JSON },
       {
         match: FILES_ENDPOINT_MATCH,
         exitCode: 0,
@@ -672,7 +681,7 @@ describe("fetchPrContext", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.warning).toBeDefined();
-      expect(result.ghCallCount).toBe(2); // current-branch attempt + branch-name fallback
+      expect(result.ghCallCount).toBe(1);
     }
   });
 
@@ -687,7 +696,7 @@ describe("fetchPrContext", () => {
 
   it("propagates a fetchPrFiles warning without failing the whole context", () => {
     const exec = makeExecFn([
-      { match: "pr view", exitCode: 0, stdout: PR_META_JSON },
+      { match: "pr list", exitCode: 0, stdout: PR_META_JSON },
       { match: FILES_ENDPOINT_MATCH, exitCode: 1, stdout: "" },
     ]);
     const result = fetchPrContext(REPO, { task: TASK, cwd: CWD, exec, include: { files: true } });

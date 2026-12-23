@@ -35,6 +35,8 @@ import type {
   TimestampISO,
   TranscriptSource,
 } from "./transcript-source";
+import { readJsonlObjects, readLastJsonlObjects, type FilePosition } from "./jsonl-lines";
+import { parseJsonlLine } from "./transcript-line-fields";
 
 /**
  * JSONL line types preserved from Claude Code transcripts.
@@ -111,6 +113,8 @@ const SUBAGENTS_DIR = "subagents";
 export const MAX_SUBAGENT_TREE_DEPTH = 3;
 
 const JSONL_EXT = ".jsonl";
+/** Reaches past the last line of almost every file; most lines have a few kilobytes. */
+const LAST_LINES_BYTES = 64 * 1024;
 
 /**
  * `.jsonl` basenames under a session tree that are NOT conversations (mt#4480).
@@ -203,20 +207,20 @@ export class ClaudeCodeTranscriptSource implements TranscriptSource {
    */
   async *readSessionRaw(
     agentSessionId: AgentSessionId,
-    jsonlPath?: string
-  ): AsyncIterable<RawTurnLine> {
+    jsonlPath?: string,
+    from?: FilePosition
+  ): AsyncGenerator<RawTurnLine, FilePosition | undefined> {
     const path = jsonlPath ?? (await this.locateSessionFile(agentSessionId));
-    if (!path) return;
+    if (!path) return undefined;
+    const lines = readJsonlObjects(path, from) as AsyncGenerator<
+      RawTurnLine,
+      FilePosition | undefined
+    >;
+    return yield* lines;
+  }
 
-    const raw = await safeReadFile(path);
-    if (raw === null) return;
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const parsed = parseJsonlLine(trimmed);
-      if (!parsed) continue;
-      yield parsed as RawTurnLine;
-    }
+  readLastLines(jsonlPath: string): Promise<RawTurnLine[]> {
+    return readLastJsonlObjects(jsonlPath, LAST_LINES_BYTES) as Promise<RawTurnLine[]>;
   }
 
   /**
@@ -437,7 +441,7 @@ function findCwdInLines(text: string): string | undefined {
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
-    const parsed = parseJsonlLine(trimmed);
+    const parsed = parseJsonlLine(trimmed) as JsonlLine | null;
     if (!parsed) continue;
     const cwd = parsed.cwd;
     if (typeof cwd === "string" && cwd.length > 0) return cwd;
@@ -491,16 +495,6 @@ function findProjectDirName(parentDir: string): string | undefined {
   return undefined;
 }
 
-function parseJsonlLine(line: string): JsonlLine | null {
-  try {
-    const parsed: unknown = JSON.parse(line);
-    if (typeof parsed !== "object" || parsed === null) return null;
-    return parsed as JsonlLine;
-  } catch {
-    return null;
-  }
-}
-
 async function safeReaddir(dir: string): Promise<Dirent[]> {
   try {
     return await fs.readdir(dir, { withFileTypes: true });
@@ -531,18 +525,5 @@ async function safeGlob(pattern: string, cwd: string): Promise<string[]> {
     return await glob(pattern, { cwd, absolute: true });
   } catch {
     return [];
-  }
-}
-
-/**
- * Wraps `fs.readFile` in the same swallow-and-return-null pattern. A file that
- * is deleted, rotated, or temporarily unreadable between discovery and read
- * yields `null` instead of throwing.
- */
-async function safeReadFile(path: string): Promise<string | null> {
-  try {
-    return String(await fs.readFile(path, "utf-8"));
-  } catch {
-    return null;
   }
 }

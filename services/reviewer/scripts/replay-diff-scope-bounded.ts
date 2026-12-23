@@ -35,7 +35,6 @@ import {
   isLineInScope,
 } from "../src/diff-scoper";
 import { parsePriorBodyFindings } from "../src/severity-recovery";
-import { ALLOWED_REVIEWER_BOT_LOGINS, CHINESE_WALL_MARKER } from "../src/prior-review-summary";
 
 // ---------------------------------------------------------------------------
 // Environment gates
@@ -51,6 +50,7 @@ if (!dbUrl) {
 }
 
 import { resolveGitHubTokenOrSkip, getAuthSource } from "./harness-auth";
+import { fetchBotReviews } from "./replay-github";
 const githubToken = resolveGitHubTokenOrSkip();
 
 // ---------------------------------------------------------------------------
@@ -92,50 +92,6 @@ function parseArgs(): ParsedArgs {
 // ---------------------------------------------------------------------------
 // GitHub helpers
 // ---------------------------------------------------------------------------
-
-interface PriorReviewRecord {
-  id: number;
-  state: string;
-  submittedAt: string;
-  commitId: string;
-  userLogin: string;
-  body: string;
-}
-
-/**
- * Fetch all bot reviews on a PR (oldest-first), including DISMISSED.
- */
-async function fetchBotReviews(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
-  prNumber: number
-): Promise<PriorReviewRecord[]> {
-  const allReviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
-    owner,
-    repo,
-    pull_number: prNumber,
-    per_page: 100,
-  });
-
-  return allReviews
-    .map(
-      (r): PriorReviewRecord => ({
-        id: r.id,
-        state: r.state,
-        submittedAt: r.submitted_at ?? new Date(0).toISOString(),
-        commitId: r.commit_id ?? "",
-        userLogin: r.user?.login ?? "",
-        body: r.body ?? "",
-      })
-    )
-    .filter((r) => {
-      if (r.state === "PENDING") return false;
-      if (!ALLOWED_REVIEWER_BOT_LOGINS.has(r.userLogin)) return false;
-      return r.body.includes(CHINESE_WALL_MARKER);
-    })
-    .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
-}
 
 /**
  * Fetch the PR diff from GitHub.

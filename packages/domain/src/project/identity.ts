@@ -42,9 +42,10 @@
 import { existsSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { execSync as defaultExecSync } from "child_process";
-import { parse as yamlParse } from "yaml";
+import { parseYamlText } from "../configuration/parse-config-text";
 import { log } from "@minsky/shared/logger";
 import { deriveSlugFromGitRemote, extractOwnerRepo } from "./slug";
+import { getLoggableErrorSummary } from "../errors/index";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Public types
@@ -280,7 +281,7 @@ export function readConfigSlug(
 
   try {
     const content = deps.readFileSync(configPath, "utf8");
-    const parsed = yamlParse(content) as Record<string, unknown> | null;
+    const parsed = parseYamlText(content) as Record<string, unknown> | null;
     if (!parsed) return null;
 
     const project = parsed.project;
@@ -293,7 +294,7 @@ export function readConfigSlug(
   } catch (err) {
     log.debug("[project-identity] Failed to read config slug", {
       configPath,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return null;
   }

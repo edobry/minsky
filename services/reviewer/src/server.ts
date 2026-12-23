@@ -16,9 +16,15 @@
 import "reflect-metadata";
 import { Webhooks } from "@octokit/webhooks";
 import type { ReviewerConfig } from "./config";
+import { sharedSubscriptionTokenSource } from "./openai-subscription-auth";
+import { exclusiveSubscription, ownSubscription, requireStoredGrant } from "./subscription-owner";
+import { claudeSignIn } from "./claude-sign-in";
 import { loadConfig, parsePositiveIntEnv } from "./config";
 import { log } from "./logger";
+import { reconcileApprovalCheck } from "./approval-check";
+import { withTimeout } from "./with-timeout";
 import type { ReviewResult } from "./review-worker";
+import { ReviewDrain } from "./review-drain";
 import { runReview } from "./review-worker";
 import { loadSweeperConfig, startSweeper } from "./sweeper";
 import { buildAlertSink, loadAlertSinkConfig, type AlertSink } from "./alert-sink";
@@ -36,19 +42,44 @@ import {
   startFindingsAggregationScheduler,
 } from "./findings-aggregation";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
-import { callMcp } from "./mcp-client";
+import { runAtMergeStateSync, type AtMergeSyncDeps } from "./at-merge-sync";
+import { captureRuntimeIdentity, readGitHead } from "./runtime-identity";
+import { reportAiRoutes } from "./ai-routes-report";
+import { StalenessExit, exitForRestart } from "./staleness-exit";
+import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import { declareDatabaseService } from "@minsky/domain/configuration/local-cli-selection";
 import { loadMergeStateSweeperConfig, startMergeStateSweeper } from "./merge-state-sweeper";
 import { loadAdoptionSweeperConfig, startAdoptionSweeper } from "./adoption-sweeper";
+import { loadTimeoutRegimeWatchConfig, startTimeoutRegimeWatch } from "./timeout-regime-watch";
 import { getDb, type ReviewerDb } from "./db/client";
-import { applyMigrations } from "./db/migrate";
-import { recoverPendingReviews, loadBootRecoveryConfig } from "./boot-recovery";
-import { bootDomainContainer, type DomainServices } from "./domain-container";
+import { REVIEWER_MIGRATIONS_ENV_VAR, prepareReviewerDatabase } from "./db/migrate";
+import {
+  HELD_REQUEST_ACTION,
+  READY_FOR_REVIEW,
+  REVIEW_TRIGGER_ACTIONS,
+  readPullRequestState,
+  staleReviewReason,
+  type PullRequestState,
+  recoverPendingReviews,
+  loadBootRecoveryConfig,
+  createGithubPullRequestLookup,
+  isNotFoundError,
+  retryPullRequestRead,
+  PR_READ_RETRY_BASE_MS,
+} from "./boot-recovery";
+import {
+  bootDomainContainer,
+  buildReviewDomainDeps,
+  type DomainServices,
+} from "./domain-container";
 import {
   recordWebhookReceipt,
   updateOutcome,
   pruneOldRows,
   extractPersistedHeaders,
 } from "./webhook-events";
+import type { WebhookOutcome } from "./db/schemas/webhook-events-schema";
+import { sleep } from "@minsky/shared/sleep";
 import { recordReviewFailure } from "./failure-alert";
 import { DomainAskEmitter, makeContainerAskRepoProvider, type AskEmitter } from "./ask-emitter";
 import { publishCheckRun } from "./check-run-publisher";
@@ -69,6 +100,7 @@ import {
   buildSkippedBody,
   buildResolvedBody,
 } from "./status-comment";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 interface PullRequestPayload {
   pull_request: {
@@ -129,6 +161,18 @@ const ALLOWED_ASSOCIATIONS = new Set(["COLLABORATOR", "MEMBER", "OWNER"]);
  * ample headroom. Configurable via REVIEWER_DRAIN_TIMEOUT_MS.
  */
 const DEFAULT_DRAIN_TIMEOUT_MS = 280_000;
+/** How often a stop looks whether the running reviews have ended. */
+const STOP_POLL_MS = 100;
+const BODY_TIMEOUT_MS = 10_000;
+const rejecting = () => new Response("service draining", { status: 503 });
+
+async function readRequestBody(request: Request): Promise<string | Response> {
+  try {
+    return await withTimeout("reviewer.body", BODY_TIMEOUT_MS, () => request.text());
+  } catch {
+    return new Response("request body unavailable", { status: 408 });
+  }
+}
 
 /**
  * Type guard: payload is a closed+merged PR event.
@@ -217,6 +261,14 @@ export interface TerminalCheckRunPublication {
  */
 export type TerminalCheckRunPublisher = (p: TerminalCheckRunPublication) => Promise<void>;
 
+/**
+ * Captured once at module load, which is process start (or a hot reload, which
+ * loads new code and so should re-capture). A later `git pull` in the checkout
+ * must not change what /health reports, because the running code is unchanged.
+ */
+const CHECKOUT_COMMIT = readGitHead(import.meta.dir);
+const RUNTIME_IDENTITY = captureRuntimeIdentity({ readHead: () => CHECKOUT_COMMIT });
+
 export function createApp(
   cfg: ReviewerConfig,
   runReviewFn: RunReviewFn = runReview,
@@ -228,26 +280,46 @@ export function createApp(
   alertSink?: AlertSink | null,
   // mt#4271: injected only by tests; production leaves it undefined and the
   // real Octokit + publishCheckRun path runs.
-  terminalCheckRunPublisher?: TerminalCheckRunPublisher
+  terminalCheckRunPublisher?: TerminalCheckRunPublisher,
+  lookupReadiness: (owner: string, repo: string, prNumber: number) => Promise<PullRequestState> = (
+    owner,
+    repo,
+    prNumber
+  ) =>
+    withTimeout("reviewer.readiness", cfg.githubTimeoutMs, async (signal) =>
+      readPullRequestState(await createOctokit(cfg), { owner, repo, pull_number: prNumber }, signal)
+    ),
+  // mt#2842: injected only by tests. Production leaves it undefined and the
+  // at-merge handler builds its deps from `domainServices`.
+  atMergeSyncDeps?: AtMergeSyncDeps,
+  drainTimeoutMs = parsePositiveIntEnv("REVIEWER_DRAIN_TIMEOUT_MS", DEFAULT_DRAIN_TIMEOUT_MS),
+  reconcileCheck = reconcileApprovalCheck,
+  // The longest this process may take to exit after SIGTERM (mt#5914). Whoever sends the signal
+  // decides that, so there is no wait before the drain unless the setting says so.
+  stopLimitMs = parsePositiveIntEnv("REVIEWER_STOP_LIMIT_SECONDS", 0) * 1000 || drainTimeoutMs,
+  // Injected only by tests: the GitHub client of `/retrigger` and of the comment commands.
+  retriggerOctokit: typeof createOctokit = createOctokit,
+  // Injected only by tests: the first pause before a failed read for `/review` is tried again.
+  prReadRetryBaseMs = PR_READ_RETRY_BASE_MS
 ): {
   server: ReturnType<typeof Bun.serve>;
   gracefulShutdown: () => Promise<void>;
+  /** `gracefulShutdown`, but first the running reviews get the time that `stopLimitMs` leaves. */
+  stopAfterReviews: () => Promise<void>;
+  stopLimitMs: number;
+  /** Active reviews, or one while other accepted work remains. Matches what `/health` reports. */
+  inflightCount: () => number;
+  work: ReviewDrain;
+  /** The bound `gracefulShutdown` waits for running work. */
+  drainTimeoutMs: number;
+  /** Have `/health` report what `source` says is holding a restart (mt#5830). */
+  reportRestartWait: (source: () => RestartWait | null) => void;
 } {
+  const drainMs = Math.min(drainTimeoutMs, stopLimitMs);
+  let restartWaitSource: () => RestartWait | null = () => null;
   const webhooks = new Webhooks({ secret: cfg.webhookSecret });
 
-  /** Module-scope set of in-flight review promises within this app instance. */
-  const inflight: Set<Promise<unknown>> = new Set();
-
-  /**
-   * Set true once gracefulShutdown has been invoked (mt#2799 Layer 1 drain
-   * gate). Gates the /webhook route: new work is rejected with 503 while
-   * draining, so GitHub's automatic redelivery (or Railway's overlap
-   * routing to the newly-active deployment) picks it up instead of racing
-   * a process that is about to exit. In-flight reviews already tracked in
-   * `inflight` are unaffected — they continue to completion (bounded by the
-   * drain window in gracefulShutdown below).
-   */
-  let draining = false;
+  const work = new ReviewDrain();
 
   /**
    * mt#4881: operator alerting for reviewer failures that never reach submission.
@@ -314,7 +386,7 @@ export function createApp(
         pr: prNumber,
         headSha,
         detail,
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
     }
   }
@@ -433,7 +505,7 @@ export function createApp(
             delivery_id: deliveryId,
             pr: prNumber,
             threadId: thread.id,
-            error: err instanceof Error ? err.message : String(err),
+            error: getLoggableErrorSummary(err),
           });
         }
       }
@@ -442,7 +514,7 @@ export function createApp(
         event: "resolve_command.thread_fetch_failed",
         delivery_id: deliveryId,
         pr: prNumber,
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
     }
 
@@ -474,7 +546,7 @@ export function createApp(
             delivery_id: deliveryId,
             pr: prNumber,
             reviewId: review.id,
-            error: err instanceof Error ? err.message : String(err),
+            error: getLoggableErrorSummary(err),
           });
         }
       }
@@ -483,7 +555,7 @@ export function createApp(
         event: "resolve_command.review_fetch_failed",
         delivery_id: deliveryId,
         pr: prNumber,
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
     }
 
@@ -504,41 +576,6 @@ export function createApp(
   }
 
   /**
-   * MCP tool caller for the at-merge webhook handler.
-   *
-   * Thin adapter over the shared {@link callMcp} helper (mt#1821) — preserves
-   * the legacy `string | null` return shape so the at-merge handler callsites
-   * don't change. The shared helper performs the MCP initialize handshake
-   * and caches the session id; without it the server rejected every
-   * `tools/call` with `-32600 "first request must be initialize"` and the
-   * at-merge state-sync silently no-op'd.
-   *
-   * Timeout: 15s, matching the prior in-file `AbortController` + `setTimeout`
-   * implementation (per PR #1010 R1 — without a timeout, a hung MCP call
-   * kept the detached promise in `inflight` indefinitely). Passed explicitly
-   * so any future change to the helper's default does not silently regress
-   * the inflight-drain behavior on shutdown.
-   *
-   * Observability: `callMcp` emits structured `log.warn` events with the
-   * `at_merge_handler.mcp` prefix; the legacy
-   * `at_merge_handler.mcp_fetch_error` event is preserved.
-   */
-  async function callMcpToolLocal(
-    mcpUrl: string,
-    mcpToken: string,
-    toolName: string,
-    args: Record<string, unknown>
-  ): Promise<string | null> {
-    const result = await callMcp(
-      toolName,
-      args,
-      { mcpUrl, mcpToken },
-      { logPrefix: "at_merge_handler.mcp", timeoutMs: 15_000 }
-    );
-    return result.ok ? result.contentText : null;
-  }
-
-  /**
    * Schedule a review as a detached promise. Calling code returns 200
    * immediately — never await this.
    *
@@ -555,38 +592,27 @@ export function createApp(
     prNumber: number,
     prAuthor: string,
     headSha: string,
-    deliveryId: string
+    deliveryId: string,
+    requestRow?: string
   ): void {
     // Mark that the reviewer was called (detached review started).
     if (db !== undefined) {
-      void updateOutcome(db, deliveryId, "reviewer_called");
+      work.follow(updateOutcome(db, deliveryId, "reviewer_called"));
     }
+    settleRequest(requestRow, "reviewer_called");
 
-    void updateStatusCommentSafe(owner, repo, prNumber, buildInProgressBody());
+    work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildInProgressBody()));
 
     const reviewStartMs = Date.now();
-    const promise: Promise<unknown> = runReviewFn(
-      cfg,
-      owner,
-      repo,
-      prNumber,
-      prAuthor,
-      deliveryId,
-      headSha,
-      {
-        ...(db !== undefined ? { db } : {}),
-        ...(domainServices
-          ? {
-              taskService: domainServices.taskService,
-              persistenceProvider: domainServices.persistenceProvider,
-              // mt#3964: mem#N / ask#N / ws#N criteria-reference resolution.
-              memoryLookup: domainServices.memoryLookup,
-              askLookup: domainServices.askLookup,
-              sessionLookup: domainServices.sessionProvider,
-            }
-          : {}),
-      }
-    )
+    const promise = work
+      .review(() =>
+        runReviewFn(cfg, owner, repo, prNumber, prAuthor, deliveryId, headSha, {
+          ...(db !== undefined ? { db } : {}),
+          // mt#4998: one builder for all three runReview entry points. Assembling
+          // this list by hand is what let the sweeper's copy omit it entirely.
+          ...buildReviewDomainDeps(domainServices),
+        })
+      )
       .then((result) => {
         log.info("review_result", {
           event: "review_result",
@@ -607,50 +633,57 @@ export function createApp(
         });
 
         const durationMs = Date.now() - reviewStartMs;
+        // The request row never ends as failed: `failure-alert.ts` would count one failure
+        // twice. It stays open while another process reviews this head, which may end without a
+        // result; boot recovery then looks whether the head has a review.
+        if (result.reason !== "concurrent_inflight") {
+          settleRequest(requestRow, result.status === "reviewed" ? "review_submitted" : "skipped");
+        }
         if (result.status === "reviewed") {
-          void updateStatusCommentSafe(
-            owner,
-            repo,
-            prNumber,
-            buildCompletedBody(result, durationMs)
+          work.follow(
+            updateStatusCommentSafe(owner, repo, prNumber, buildCompletedBody(result, durationMs))
           );
         } else if (result.status === "skipped") {
-          void updateStatusCommentSafe(owner, repo, prNumber, buildSkippedBody(result.reason));
+          work.follow(
+            updateStatusCommentSafe(owner, repo, prNumber, buildSkippedBody(result.reason))
+          );
           // mt#4271: and the durable half. Without this the skip sets no
           // check-run conclusion, so `reviewerCheckRunState` reads `absent` —
           // indistinguishable from reviewer silence, which is a bypass condition.
-          void publishSkipCheckRunSafe(
-            owner,
-            repo,
-            prNumber,
-            headSha,
-            result.reason ?? "unspecified"
+          work.follow(
+            publishSkipCheckRunSafe(owner, repo, prNumber, headSha, result.reason ?? "unspecified")
           );
         } else {
-          void updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(result.reason));
+          work.follow(
+            updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(result.reason))
+          );
         }
 
         // Persist final outcome: review_submitted on success, failed_at_reviewer otherwise.
         if (db !== undefined) {
           const reason = result.reason ?? "review did not complete with status=reviewed";
           if (result.status === "reviewed") {
-            void updateOutcome(db, deliveryId, "review_submitted");
+            work.follow(updateOutcome(db, deliveryId, "review_submitted"));
           } else if (result.status === "skipped") {
             // Unchanged pre-existing behavior: a skip resolved AFTER dispatch
             // lands as failed_at_reviewer here (the dedicated "skipped" outcome
             // is written on the pre-dispatch path). Deliberately NOT alerted —
             // a skip is not a failure, and `concurrent_inflight` is the common
             // one (it appears in the measured 88 for exactly this reason).
-            void updateOutcome(db, deliveryId, "failed_at_reviewer", {
-              message: reason,
-              stage: "reviewer",
-            });
+            work.follow(
+              updateOutcome(db, deliveryId, "failed_at_reviewer", {
+                message: reason,
+                stage: "reviewer",
+              })
+            );
           } else {
             // mt#4881: the non-thrown error path (empty output / CoT leakage).
-            void recordReviewFailure(
-              db,
-              { owner, repo, prNumber, headSha, deliveryId, stage: "reviewer", message: reason },
-              { askEmitter }
+            work.follow(
+              recordReviewFailure(
+                db,
+                { owner, repo, prNumber, headSha, deliveryId, stage: "reviewer", message: reason },
+                { askEmitter }
+              )
             );
           }
         }
@@ -659,7 +692,8 @@ export function createApp(
         const message = err instanceof Error ? err.message : String(err);
         const stack = err instanceof Error ? err.stack?.slice(0, 500) : undefined;
 
-        void updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(message));
+        work.follow(updateStatusCommentSafe(owner, repo, prNumber, buildErrorBody(message)));
+        settleRequest(requestRow, "skipped");
 
         log.error("review_error", {
           event: "review_error",
@@ -684,24 +718,28 @@ export function createApp(
         // Ask. This is the THROWN path — the dominant classes (provider errors,
         // the GitHub diff 406, the tool-loop timeout) all arrive here.
         if (db !== undefined) {
-          void recordReviewFailure(
-            db,
-            { owner, repo, prNumber, headSha, deliveryId, stage: "reviewer", message, stack },
-            { askEmitter }
+          work.follow(
+            recordReviewFailure(
+              db,
+              { owner, repo, prNumber, headSha, deliveryId, stage: "reviewer", message, stack },
+              { askEmitter }
+            )
           );
         }
 
         // mt#4881 SC7 / ADR-030 channel 2: leave a DURABLE in-PR mark. The
         // status comment updated above is overwritten in place by the next
         // review; a check-run conclusion is not.
-        void publishTerminalCheckRunSafe({
-          kind: "failure",
-          owner,
-          repo,
-          prNumber,
-          headSha,
-          detail: message,
-        });
+        work.follow(
+          publishTerminalCheckRunSafe({
+            kind: "failure",
+            owner,
+            repo,
+            prNumber,
+            headSha,
+            detail: message,
+          })
+        );
         log.error("webhook_processing_failed", {
           event: "webhook_processing_failed",
           delivery_id: deliveryId,
@@ -712,17 +750,110 @@ export function createApp(
           stage: "reviewer",
           error: message,
         });
-      })
-      .finally(() => {
-        inflight.delete(promise);
       });
+    work.follow(promise);
+  }
 
-    inflight.add(promise);
+  /**
+   * Move the stored row of a `/review` request along (mt#6129). A failed review ends it as
+   * `skipped`: the failure is recorded on the delivery's own row, and boot recovery reads neither.
+   */
+  function settleRequest(requestRow: string | undefined, outcome: WebhookOutcome): void {
+    if (db !== undefined && requestRow !== undefined) {
+      work.follow(updateOutcome(db, requestRow, outcome));
+    }
+  }
+
+  /** The row of a requested review, in the shape of a pull request webhook. */
+  function storeRequest(
+    rowId: string,
+    owner: string,
+    repo: string,
+    prNumber: number,
+    prAuthor: string,
+    headSha: string | undefined
+  ): Promise<boolean> {
+    if (db === undefined) return Promise.resolve(false);
+    return recordWebhookReceipt(
+      db,
+      rowId,
+      "pull_request",
+      {},
+      {
+        action: HELD_REQUEST_ACTION,
+        pull_request: {
+          number: prNumber,
+          user: { login: prAuthor },
+          head: headSha === undefined ? {} : { sha: headSha },
+        },
+        repository: { owner: { login: owner }, name: repo },
+      }
+    );
+  }
+
+  /** Webhook deliveries whose record failed, while their handlers run. */
+  const unrecordedDeliveries = new Set<string>();
+
+  /**
+   * Start a requested review, or leave it to the next process while a restart is due (mt#5914).
+   *
+   * Boot recovery starts what it finds in the records of pull request webhooks. A webhook is
+   * recorded before its handler runs. A review that somebody asked for by name has no such record
+   * (`recorded` false), and neither has a webhook whose record failed, so it gets one. Without a
+   * record the next process knows nothing of the request, so this one reviews it (mt#6029).
+   */
+  async function requestReview(
+    owner: string,
+    repo: string,
+    prNumber: number,
+    prAuthor: string,
+    headSha: string,
+    deliveryId: string,
+    recorded: boolean,
+    requestRow?: string
+  ): Promise<void> {
+    await updateStatusCommentSafe(owner, repo, prNumber, buildPendingBody());
+
+    if (db === undefined || !work.held) {
+      startDetachedReview(owner, repo, prNumber, prAuthor, headSha, deliveryId, requestRow);
+      return;
+    }
+    if (!recorded) {
+      const stored = await storeRequest(
+        `held-${deliveryId}`,
+        owner,
+        repo,
+        prNumber,
+        prAuthor,
+        headSha
+      );
+      if (!stored) {
+        log.warn("held_request_not_stored", {
+          event: "held_request_not_stored",
+          delivery_id: deliveryId,
+          pr: prNumber,
+          owner,
+          repo,
+          sha: headSha,
+        });
+        startDetachedReview(owner, repo, prNumber, prAuthor, headSha, deliveryId);
+        return;
+      }
+    }
+    log.info("review_left_to_next_process", {
+      event: "review_left_to_next_process",
+      delivery_id: deliveryId,
+      pr: prNumber,
+      owner,
+      repo,
+      sha: headSha,
+    });
   }
 
   async function handlePullRequestEvent(
     payload: PullRequestPayload,
-    deliveryId: string
+    deliveryId: string,
+    action: (typeof REVIEW_TRIGGER_ACTIONS)[number]
   ): Promise<void> {
     const prNumber = payload.pull_request.number;
     const owner = payload.repository.owner.login;
@@ -738,234 +869,65 @@ export function createApp(
       });
       // Persist skip outcome for draft PRs.
       if (db !== undefined) {
-        void updateOutcome(db, deliveryId, "skipped");
+        work.follow(updateOutcome(db, deliveryId, "skipped"));
       }
       return;
     }
 
-    await updateStatusCommentSafe(owner, repo, prNumber, buildPendingBody());
+    if (action === READY_FOR_REVIEW) {
+      const current = await lookupReadiness(owner, repo, prNumber);
+      const reason = staleReviewReason(current, payload.pull_request.head.sha);
+      if (reason) {
+        log.info("skip_stale_readiness", {
+          event: "skip_stale_readiness",
+          delivery_id: deliveryId,
+          pr: prNumber,
+          owner,
+          repo,
+          reason,
+        });
+        if (db !== undefined) work.follow(updateOutcome(db, deliveryId, "skipped"));
+        return;
+      }
+    }
 
-    startDetachedReview(
+    await requestReview(
       owner,
       repo,
       prNumber,
       payload.pull_request.user.login,
       payload.pull_request.head.sha,
-      deliveryId
+      deliveryId,
+      !unrecordedDeliveries.has(deliveryId)
     );
   }
 
-  /**
-   * Call the Minsky MCP to apply post-merge state sync for a task.
-   *
-   * First looks up the session by taskId, then calls
-   * session.apply_post_merge_state_sync with the session ID.
-   * Errors are non-fatal — the merge-state sweeper will catch misses.
-   */
-  async function runMergeStateSyncViaTaskId(
-    mcpUrl: string,
-    mcpToken: string,
-    taskId: string,
-    mergeSha: string | undefined,
-    mergedAt: string | undefined,
-    deliveryId: string
-  ): Promise<void> {
-    // Look up session by taskId.
-    const sessionLookupText = await callMcpToolLocal(mcpUrl, mcpToken, "session.get", {
-      task: taskId,
+  // Signed deliveries only wake reconciliation. They cannot grant approval,
+  // even on a delayed redelivery. Include base edits and same-SHA PR opens.
+  webhooks.on(["pull_request_review", "pull_request"], ({ payload, name }) => {
+    if (
+      name === "pull_request" &&
+      payload.action !== "edited" &&
+      !REVIEW_TRIGGER_ACTIONS.some((action) => action === payload.action)
+    )
+      return;
+    const { pull_request: pr, repository } = payload;
+    if (!pr?.base?.ref || !pr.head?.sha || !repository?.owner?.login || !repository.name) return;
+    work.follow(
+      reconcileCheck(() => createOctokit(cfg), cfg, {
+        owner: repository.owner.login,
+        repo: repository.name,
+        baseBranch: pr.base.ref,
+        headSha: pr.head.sha,
+      })
+    );
+  });
+
+  for (const action of REVIEW_TRIGGER_ACTIONS) {
+    webhooks.on(`pull_request.${action}`, async ({ id, payload }) => {
+      await handlePullRequestEvent(payload as PullRequestPayload, id, action);
     });
-
-    if (!sessionLookupText) {
-      log.warn("at_merge_handler.session_lookup_failed", {
-        event: "at_merge_handler.session_lookup_failed",
-        delivery_id: deliveryId,
-        taskId,
-        reason: "no_content",
-      });
-      return;
-    }
-
-    let sessionId: string | null = null;
-    try {
-      const parsed = JSON.parse(sessionLookupText) as {
-        success?: boolean;
-        session?: { sessionId?: string };
-        sessionId?: string;
-      };
-      sessionId = parsed.session?.sessionId ?? parsed.sessionId ?? null;
-    } catch {
-      log.warn("at_merge_handler.session_lookup_parse_error", {
-        event: "at_merge_handler.session_lookup_parse_error",
-        delivery_id: deliveryId,
-        taskId,
-      });
-      return;
-    }
-
-    if (!sessionId) {
-      log.warn("at_merge_handler.session_not_found", {
-        event: "at_merge_handler.session_not_found",
-        delivery_id: deliveryId,
-        taskId,
-      });
-      return;
-    }
-
-    // Call apply_post_merge_state_sync. The MCP command reads `params.sessionId`
-    // (not `params.session`) — passing the wrong key throws ResourceNotFoundError
-    // at runtime. PR #1010 R2 fix.
-    const syncArgs: Record<string, unknown> = {
-      sessionId,
-      trigger: "webhook",
-    };
-    if (mergeSha) syncArgs["mergeSha"] = mergeSha;
-    if (mergedAt) syncArgs["mergedAt"] = mergedAt;
-
-    // PR #1121 R1 BLOCKING #1: spec requires fix-or-retry, not observability
-    // alone. Retry the apply_post_merge_state_sync MCP call with bounded
-    // backoff when it reports partial failure. The function is idempotent, so
-    // retries are safe; success-path semantics are unchanged (no retry when
-    // the first call succeeds). Max wall-clock ~13s (1+3+9), well under
-    // Railway's webhook-response budget.
-    //
-    // The sweeper (mt#1752) still backstops within 10 min if all retries are
-    // exhausted; the in-band retry covers the immediate window so the missed
-    // sync doesn't accumulate operator-visible drift.
-    const RETRY_DELAYS_MS = [1_000, 3_000, 9_000];
-    const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
-
-    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      const syncText = await callMcpToolLocal(
-        mcpUrl,
-        mcpToken,
-        "session.apply_post_merge_state_sync",
-        syncArgs
-      );
-
-      if (!syncText) {
-        // Tool unavailable on every attempt would be the same outcome; no
-        // point retrying. The sweeper picks this up.
-        log.warn("at_merge_handler.sync_tool_unavailable", {
-          event: "at_merge_handler.sync_tool_unavailable",
-          delivery_id: deliveryId,
-          taskId,
-          sessionId,
-          attempt,
-          message:
-            "session.apply_post_merge_state_sync returned no content. " +
-            "The merge-state sweeper will catch this.",
-        });
-        return;
-      }
-
-      // PR #1121 R1 BLOCKING #2: treat JSON parse failure as indeterminate, NOT
-      // success. The handler's decision gate is sensitive to strict JSON; a
-      // non-JSON response (or unexpected shape) must not silently emit
-      // sync_complete.
-      let parsedSync: Record<string, unknown> | null = null;
-      try {
-        parsedSync = JSON.parse(syncText) as Record<string, unknown>;
-      } catch (parseErr) {
-        const errMsg = parseErr instanceof Error ? parseErr.message : String(parseErr);
-        log.warn("at_merge_handler.sync_parse_error", {
-          event: "at_merge_handler.sync_parse_error",
-          delivery_id: deliveryId,
-          taskId,
-          sessionId,
-          attempt,
-          error: errMsg,
-          message:
-            "apply_post_merge_state_sync returned non-JSON or malformed response. " +
-            "Treating as indeterminate (not success). The merge-state sweeper will backstop.",
-        });
-        return;
-      }
-
-      // Extract partial-failure signals. Prefer the top-level `partialFailure`
-      // boolean (PR #1121); fall back to the individual error fields when
-      // older MCP responses don't yet include the boolean.
-      const sessionUpdateError =
-        typeof parsedSync.sessionUpdateError === "string"
-          ? parsedSync.sessionUpdateError
-          : undefined;
-      const taskUpdateError =
-        typeof parsedSync.taskUpdateError === "string" ? parsedSync.taskUpdateError : undefined;
-      const partialFailure =
-        parsedSync.partialFailure === true ||
-        sessionUpdateError !== undefined ||
-        taskUpdateError !== undefined;
-
-      // Also require an affirmative `success: true` for sync_complete — if the
-      // response lacks the field entirely (e.g., a schema-drift response shape),
-      // treat as indeterminate rather than implicit success.
-      const success = parsedSync.success === true;
-
-      if (!partialFailure && success) {
-        log.info("at_merge_handler.sync_complete", {
-          event: "at_merge_handler.sync_complete",
-          delivery_id: deliveryId,
-          taskId,
-          sessionId,
-          mergeSha,
-          mergedAt,
-          attempt,
-        });
-        return;
-      }
-
-      // Partial failure or missing success affirmation. Retry if attempts remain.
-      const attemptsRemaining = MAX_ATTEMPTS - 1 - attempt;
-      if (attemptsRemaining > 0) {
-        const delayMs = RETRY_DELAYS_MS[attempt] ?? 0;
-        log.warn("at_merge_handler.sync_partial_failure_retry", {
-          event: "at_merge_handler.sync_partial_failure_retry",
-          delivery_id: deliveryId,
-          taskId,
-          sessionId,
-          mergeSha,
-          mergedAt,
-          attempt,
-          attemptsRemaining,
-          delayMs,
-          sessionUpdateError,
-          taskUpdateError,
-          missingSuccess: !success,
-        });
-        await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
-        continue;
-      }
-
-      // All attempts exhausted. The sweeper (mt#1752) still backstops.
-      log.error("at_merge_handler.sync_retry_exhausted", {
-        event: "at_merge_handler.sync_retry_exhausted",
-        delivery_id: deliveryId,
-        taskId,
-        sessionId,
-        mergeSha,
-        mergedAt,
-        attempts: MAX_ATTEMPTS,
-        sessionUpdateError,
-        taskUpdateError,
-        missingSuccess: !success,
-        message:
-          "apply_post_merge_state_sync reported partial failure on every retry. " +
-          "The merge-state sweeper will backstop on its next cycle (mt#1752).",
-      });
-      return;
-    }
   }
-
-  webhooks.on("pull_request.opened", async ({ id, payload }) => {
-    await handlePullRequestEvent(payload as PullRequestPayload, id);
-  });
-
-  webhooks.on("pull_request.synchronize", async ({ id, payload }) => {
-    await handlePullRequestEvent(payload as PullRequestPayload, id);
-  });
-
-  webhooks.on("pull_request.reopened", async ({ id, payload }) => {
-    await handlePullRequestEvent(payload as PullRequestPayload, id);
-  });
 
   /**
    * Handle issue_comment.created events for /review comment commands (mt#2127).
@@ -1047,23 +1009,38 @@ export function createApp(
       triggeredBy: commentUser?.["login"] as string | undefined,
     });
 
-    try {
-      const octokit = await createOctokit(cfg);
-      const { data: pr } = await octokit.pulls.get({
-        owner: repoOwner,
-        repo: repoName,
-        pull_number: prNumber,
+    const readPullRequest = () =>
+      withTimeout("comment_command.pr_fetch", cfg.githubTimeoutMs, async (signal) => {
+        const octokit = await retriggerOctokit(cfg);
+        const { data } = await octokit.pulls.get({
+          owner: repoOwner,
+          repo: repoName,
+          pull_number: prNumber,
+          request: { signal },
+        });
+        return { octokit, pr: data };
       });
 
-      if (pr.draft) {
-        log.info("comment_command.skip_draft", {
-          event: "comment_command.skip_draft",
+    // A /review is stored before the pull request is read, so that boot recovery finds it when
+    // this process ends while GitHub does not answer (mt#6129). /resolve starts no review.
+    const rowId = `held-${deliveryId}`;
+    const author = (issueUser?.["login"] as string | undefined) ?? "unknown";
+    const stored =
+      isReviewCmd && (await storeRequest(rowId, repoOwner, repoName, prNumber, author, undefined));
+    const requestRow = stored ? rowId : undefined;
+
+    const act = async ({ octokit, pr }: Awaited<ReturnType<typeof readPullRequest>>) => {
+      if (pr.draft || pr.state === "closed") {
+        const event = pr.draft ? "comment_command.skip_draft" : "comment_command.skip_not_open";
+        log.info(event, {
+          event,
           command: commandName,
           delivery_id: deliveryId,
           pr: prNumber,
           owner: repoOwner,
           repo: repoName,
         });
+        settleRequest(requestRow, "skipped");
         return;
       }
 
@@ -1072,18 +1049,21 @@ export function createApp(
         return;
       }
 
-      await updateStatusCommentSafe(repoOwner, repoName, prNumber, buildPendingBody());
-
-      startDetachedReview(
+      await requestReview(
         repoOwner,
         repoName,
         prNumber,
-        pr.user?.login ?? (issueUser?.["login"] as string) ?? "unknown",
+        pr.user?.login ?? author,
         pr.head.sha,
-        deliveryId
+        deliveryId,
+        stored,
+        requestRow
       );
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
+    };
+
+    // `willRetry: false` says that this process will not try again. With `stored`,
+    // the next one still finds the request.
+    const fetchFailed = (err: unknown, willRetry = false) => {
       log.error("comment_command.pr_fetch_failed", {
         event: "comment_command.pr_fetch_failed",
         command: commandName,
@@ -1091,9 +1071,36 @@ export function createApp(
         pr: prNumber,
         owner: repoOwner,
         repo: repoName,
-        error: message,
+        stored,
+        willRetry,
+        error: getLoggableErrorSummary(err),
       });
+      // Anything else keeps the stored request, for the next process.
+      if (isNotFoundError(err)) settleRequest(requestRow, "skipped");
+    };
+
+    let first: Awaited<ReturnType<typeof readPullRequest>>;
+    try {
+      first = await readPullRequest();
+    } catch (err: unknown) {
+      const willRetry = isReviewCmd && !isNotFoundError(err);
+      fetchFailed(err, willRetry);
+      if (!willRetry) return;
+      // The webhook is answered now. The tries go on apart from it, and the drain does not wait
+      // for them: the stored request is what a shutdown leaves to the next process.
+      void sleep(prReadRetryBaseMs)
+        .then(async () => {
+          const read = await retryPullRequestRead(
+            readPullRequest,
+            prReadRetryBaseMs,
+            () => !work.closed
+          );
+          if (!work.closed) await act(read);
+        })
+        .catch((retryErr: unknown) => fetchFailed(retryErr));
+      return;
     }
+    await act(first).catch((actErr: unknown) => fetchFailed(actErr));
   });
 
   /**
@@ -1105,13 +1112,14 @@ export function createApp(
    * Gate: only fire when pull_request.merged === true (closed-and-merged).
    * A PR closed without merge (e.g., rejected) does not trigger state sync.
    *
-   * Implementation: call the Minsky MCP session.apply_post_merge_state_sync
-   * tool via the same HTTP pattern as the PR-watch and Asks-reconcile schedulers.
-   * The MCP server owns the domain logic; this handler is a thin trigger layer.
+   * Implementation: `runAtMergeStateSync` (at-merge-sync.ts) resolves the
+   * session through the domain session provider and calls
+   * `applyPostMergeStateSync` directly — the same seam the merge-state sweeper
+   * uses. Until mt#2842 this went over HTTP to the hosted Minsky MCP server.
    *
-   * Task-lookup path: head branch `task/mt-N` → taskId → sessionId via Minsky
-   * MCP session.getByTaskId. If head branch doesn't match the task-branch
-   * pattern, we log and return without error (may be a non-Minsky PR).
+   * Task-lookup path: head branch `task/mt-N` → taskId → sessionId via
+   * `sessionProvider.getSessionByTaskId`. If head branch doesn't match the
+   * task-branch pattern, we log and return without error (may be a non-Minsky PR).
    *
    * TOCTOU analysis (§7b):
    * - Read atomicity: the payload carries merged=true already when we read it.
@@ -1171,52 +1179,60 @@ export function createApp(
       return;
     }
 
-    // Call applyPostMergeStateSync via Minsky MCP (fire-and-forget, detached).
-    // The MCP path keeps the domain logic in Minsky core, not the reviewer service.
-    if (!cfg.mcpUrl || !cfg.mcpToken) {
-      log.warn("at_merge_handler.mcp_not_configured", {
-        event: "at_merge_handler.mcp_not_configured",
+    // Apply the post-merge state sync through the domain services
+    // (fire-and-forget, detached).
+    const syncDeps: AtMergeSyncDeps | undefined =
+      atMergeSyncDeps ??
+      (domainServices
+        ? {
+            sessionProvider: domainServices.sessionProvider,
+            taskService: domainServices.taskService,
+          }
+        : undefined);
+    if (!syncDeps) {
+      log.warn("at_merge_handler.domain_services_unavailable", {
+        event: "at_merge_handler.domain_services_unavailable",
         delivery_id: deliveryId,
         pr: prNumber,
         taskId,
         message:
-          "MINSKY_MCP_URL or MINSKY_MCP_AUTH_TOKEN not set — cannot call apply_post_merge_state_sync. " +
-          "The merge-state sweeper will catch this when it next runs.",
+          "The domain container did not boot, so the post-merge state sync cannot run. " +
+          "Look for domain_container_boot_failed at startup.",
       });
       return;
     }
 
-    const syncPromise: Promise<void> = runMergeStateSyncViaTaskId(
-      cfg.mcpUrl,
-      cfg.mcpToken,
-      taskId,
-      mergeSha,
-      mergedAt,
-      deliveryId
-    ).catch((err: unknown) => {
-      const message = err instanceof Error ? err.message : String(err);
-      log.error("at_merge_handler.sync_error", {
-        event: "at_merge_handler.sync_error",
-        delivery_id: deliveryId,
-        pr: prNumber,
-        taskId,
-        error: message,
+    void work
+      .review(() =>
+        runAtMergeStateSync(syncDeps, {
+          taskId,
+          mergeSha,
+          mergedAt,
+          deliveryId,
+        })
+      )
+      .catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        log.error("at_merge_handler.sync_error", {
+          event: "at_merge_handler.sync_error",
+          delivery_id: deliveryId,
+          pr: prNumber,
+          taskId,
+          error: message,
+        });
       });
-    });
-
-    inflight.add(syncPromise);
-    syncPromise.finally(() => inflight.delete(syncPromise));
   });
 
-  const server = Bun.serve({
-    port: cfg.port,
-    async fetch(request) {
+  const routes = {
+    async fetch(request: Request, admit: () => boolean) {
       const url = new URL(request.url);
 
-      if (request.method === "GET" && url.pathname === "/health") {
+      if (request.method === "GET" && (url.pathname === "/health" || url.pathname === "/ready")) {
+        const unavailable = url.pathname === "/ready" && work.closed;
+        const restartWait = restartWaitSource();
         return new Response(
           JSON.stringify({
-            status: "ok",
+            status: unavailable ? "draining" : "ok",
             // mt#3148: a bare `status: "ok"` cannot distinguish "this service is
             // healthy" from "a DIFFERENT application is answering on this host".
             // mt#3142 is the proof: the Minsky MCP server was deployed onto the
@@ -1227,9 +1243,17 @@ export function createApp(
             provider: cfg.provider,
             model: cfg.providerModel,
             tier2Enabled: cfg.tier2Enabled,
-            inflightCount: inflight.size,
+            inflightCount: work.busyCount,
+            // Requests are recorded for the next process and no review starts (mt#5914).
+            onHold: work.held,
+            // The tray waits this long after SIGTERM before it kills the process (mt#6000).
+            stopLimitSeconds: stopLimitMs / 1000,
+            // mt#5327: which build is answering. A local deploy target has no
+            // platform record of what was deployed, so this is the record.
+            ...RUNTIME_IDENTITY,
+            ...(restartWait ? { restartWait } : {}),
           }),
-          { headers: { "content-type": "application/json" } }
+          { status: unavailable ? 503 : 200, headers: { "content-type": "application/json" } }
         );
       }
 
@@ -1243,18 +1267,23 @@ export function createApp(
       // webhook HMAC secret. The webhook secret stays GitHub->reviewer signature
       // verification only (see the Webhooks handler above), so on-demand
       // triggering never requires spreading the signing secret to operators.
+      // A locally supervised reviewer holds the same value as cfg.retriggerToken,
+      // which opens this route only (mt#5786).
       if (request.method === "POST" && url.pathname === "/retrigger") {
+        const retriggerToken = cfg.retriggerToken ?? cfg.mcpToken;
         // Fail closed when the MCP auth token isn't configured on the service,
         // rather than silently falling back to the webhook secret. The caller
         // gets a generic message (don't leak the internal env-var name to an
         // unauthenticated caller); the specific cause is logged server-side so
         // an operator can diagnose it in headless runs.
-        if (!cfg.mcpToken) {
+        if (!retriggerToken) {
           log.error("retrigger.auth_not_configured", {
             event: "retrigger.auth_not_configured",
             message:
-              "POST /retrigger received but MINSKY_MCP_AUTH_TOKEN is unset on the reviewer " +
-              "service; retrigger auth is unavailable until it is configured.",
+              "POST /retrigger received but neither REVIEWER_RETRIGGER_TOKEN nor " +
+              "MINSKY_MCP_AUTH_TOKEN is set on the reviewer service; retrigger auth is " +
+              "unavailable until one is configured. Run locally, set mcp.auth.token in the " +
+              "Minsky config and restart the reviewer.",
           });
           return new Response(JSON.stringify({ error: "retrigger auth not configured" }), {
             status: 503,
@@ -1262,17 +1291,20 @@ export function createApp(
           });
         }
         const authHeader = request.headers.get("authorization");
-        const expectedToken = `Bearer ${cfg.mcpToken}`;
-        if (authHeader !== expectedToken) {
+        if (authHeader !== `Bearer ${retriggerToken}`) {
           return new Response(JSON.stringify({ error: "unauthorized" }), {
             status: 401,
             headers: { "content-type": "application/json" },
           });
         }
 
+        if (work.closed) return rejecting();
+
+        const raw = await readRequestBody(request);
+        if (raw instanceof Response) return raw;
         let body: { pr?: number; owner?: string; repo?: string };
         try {
-          body = (await request.json()) as { pr?: number; owner?: string; repo?: string };
+          body = JSON.parse(raw) as { pr?: number; owner?: string; repo?: string };
         } catch {
           return new Response(JSON.stringify({ error: "invalid json" }), {
             status: 400,
@@ -1301,13 +1333,14 @@ export function createApp(
           });
         }
 
+        if (!admit()) return rejecting();
         const prNumber = body.pr;
         const owner = body.owner;
         const repo = body.repo;
         const deliveryId = `retrigger-${crypto.randomUUID()}`;
 
         try {
-          const octokit = await createOctokit(cfg);
+          const octokit = await retriggerOctokit(cfg);
           const { data: pr } = await octokit.pulls.get({
             owner,
             repo,
@@ -1328,15 +1361,14 @@ export function createApp(
             });
           }
 
-          await updateStatusCommentSafe(owner, repo, prNumber, buildPendingBody());
-
-          startDetachedReview(
+          await requestReview(
             owner,
             repo,
             prNumber,
             pr.user?.login ?? "unknown",
             pr.head.sha,
-            deliveryId
+            deliveryId,
+            false
           );
 
           return new Response(JSON.stringify({ ok: true, pr: prNumber, deliveryId }), {
@@ -1359,8 +1391,9 @@ export function createApp(
 
       // POST /alert-test — on-demand test send through the DEPLOYED alert sink
       // (mt#2451). Proves the production env-config → sink → Telegram → operator
-      // path without waiting for a real circuit-breaker trip. Same bearer auth
-      // as /retrigger (cfg.mcpToken, from MINSKY_MCP_AUTH_TOKEN).
+      // path without waiting for a real circuit-breaker trip. Bearer auth with
+      // cfg.mcpToken (from MINSKY_MCP_AUTH_TOKEN); cfg.retriggerToken does not
+      // open this route.
       if (request.method === "POST" && url.pathname === "/alert-test") {
         // Fail closed when the MCP auth token isn't configured (mirror /retrigger).
         if (!cfg.mcpToken) {
@@ -1438,13 +1471,15 @@ export function createApp(
       }
 
       if (request.method === "POST" && url.pathname === "/webhook") {
-        // mt#2799 Layer 1: reject new work once draining has started. Return
-        // 503 (not a hard connection close) so GitHub's delivery-retry logic
-        // treats this as a transient failure and redelivers — the newly
-        // active deployment (up during Railway's overlap window) picks it up.
-        if (draining) {
+        // mt#2799 Layer 1: reject new work once draining has started. GitHub
+        // does not retry a failed delivery automatically; the 503 marks the
+        // delivery failed in the App's delivery log (where it can be
+        // redelivered by hand), and the open-PR sweeper re-reviews a PR whose
+        // HEAD has no review. Comment commands (/review, /resolve) rejected
+        // here are not recovered.
+        if (work.closed) {
           log.info("webhook_rejected_draining", { event: "webhook_rejected_draining" });
-          return new Response("service draining", { status: 503 });
+          return rejecting();
         }
 
         const signature = request.headers.get("x-hub-signature-256");
@@ -1462,7 +1497,8 @@ export function createApp(
         // in the webhook_received log. Body reads are cheap for legitimate
         // payloads; malicious-volume attacks are handled downstream by signature
         // verification rejecting invalid payloads.
-        const body = await request.text();
+        const body = await readRequestBody(request);
+        if (body instanceof Response) return body;
 
         // Best-effort extract `action` from the JSON body for observability.
         // If the body is not valid JSON or has no `action` field, we emit null.
@@ -1523,7 +1559,7 @@ export function createApp(
           log.warn("webhook_verify_threw", {
             event: "webhook_verify_threw",
             delivery_id: deliveryId,
-            error: err instanceof Error ? err.message : String(err),
+            error: getLoggableErrorSummary(err),
           });
         }
 
@@ -1536,6 +1572,8 @@ export function createApp(
           return new Response("invalid signature", { status: 401 });
         }
 
+        if (!admit()) return rejecting();
+
         // Persist webhook receipt for forensic investigation (mt#1372) AND,
         // as of mt#2799, as the durable row boot-time recovery reads to
         // resume a review interrupted by a redeploy. AWAITED (not
@@ -1547,13 +1585,14 @@ export function createApp(
         // throws), so awaiting it cannot turn a persistence failure into a
         // webhook-handling failure.
         if (db !== undefined) {
-          await recordWebhookReceipt(
+          const stored = await recordWebhookReceipt(
             db,
             deliveryId,
             eventName,
             extractPersistedHeaders((name) => request.headers.get(name)),
             parsedBody ?? { raw: safeTruncate(body, 1000, "head") }
           );
+          if (!stored) unrecordedDeliveries.add(deliveryId);
         }
 
         try {
@@ -1587,15 +1626,25 @@ export function createApp(
             error: message,
           });
 
+          // A verified readiness delivery can fail while fetching the current
+          // draft state. Keep its receipt non-terminal for boot recovery and
+          // signal that the sender can retry without a new commit.
+          if (!isSignatureError && eventName === "pull_request" && action === READY_FOR_REVIEW) {
+            return new Response("readiness check unavailable", { status: 503 });
+          }
+
           // Persist failure outcome and surface as operator-visible alert (mt#1372).
-          // A row now definitely exists at this point (persisted above, after
-          // verification succeeded), so this update always has a target row.
+          // The row was inserted above, after verification succeeded. If that
+          // insert failed (`webhook_event_record_failed`), there is no row and
+          // this update changes nothing.
           if (db !== undefined) {
-            void updateOutcome(
-              db,
-              deliveryId,
-              isSignatureError ? "failed_at_signature" : "failed_at_tier_resolve",
-              { message, stage: isSignatureError ? "signature" : "dispatch" }
+            work.follow(
+              updateOutcome(
+                db,
+                deliveryId,
+                isSignatureError ? "failed_at_signature" : "failed_at_tier_resolve",
+                { message, stage: isSignatureError ? "signature" : "dispatch" }
+              )
             );
           }
           if (!isSignatureError) {
@@ -1612,60 +1661,83 @@ export function createApp(
           return new Response(isSignatureError ? "invalid signature" : "internal error", {
             status: isSignatureError ? 401 : 500,
           });
+        } finally {
+          unrecordedDeliveries.delete(deliveryId);
         }
       }
 
       return new Response("not found", { status: 404 });
     },
+  };
+
+  const server = Bun.serve({
+    port: cfg.port,
+    async fetch(request) {
+      // Reserve only after authentication and validation, with a second
+      // closed check after the body read. No await between check and reserve.
+      let release: (() => void) | undefined;
+      try {
+        return await routes.fetch(request, () => {
+          if (work.closed) return false;
+          release = work.reserve();
+          return true;
+        });
+      } finally {
+        release?.();
+      }
+    },
   });
 
+  let stopping: Promise<void> | undefined;
+  function gracefulShutdown(): Promise<void> {
+    return (stopping ??= stop());
+  }
+
   /**
-   * Graceful shutdown for this server instance (mt#2799 Layer 1 drain).
-   *
-   * 1. Sets `draining = true` (synchronously, before any await) so the
-   *    /webhook route starts rejecting new work with 503 immediately.
-   * 2. Logs drain start with current inflight count.
-   * 3. Waits for all in-flight reviews to settle, bounded by
-   *    REVIEWER_DRAIN_TIMEOUT_MS (default 280s — see DEFAULT_DRAIN_TIMEOUT_MS).
-   * 4. Stops accepting connections (the HTTP server itself) now that the
-   *    drain window has elapsed or all work settled — kept open THROUGH the
-   *    drain window (unlike the pre-mt#2799 behavior of stopping it
-   *    immediately) so /health stays reachable while this deployment winds
-   *    down during Railway's overlap window.
-   * 5. Logs drain complete — including the remaining inflight count and
-   *    whether the drain window was exhausted — and sets exitCode = 0.
+   * Stop the way a restart after a merge does: start no more reviews, record requests for the next
+   * process and let the running reviews finish. A call to `gracefulShutdown` ends the wait.
    */
-  async function gracefulShutdown(): Promise<void> {
-    draining = true;
+  async function stopAfterReviews(): Promise<void> {
+    work.hold();
+    const drainAt = performance.now() + stopLimitMs - drainMs;
+    while (!work.closed && work.busyCount > 0 && performance.now() < drainAt) {
+      await Bun.sleep(STOP_POLL_MS);
+    }
+    return gracefulShutdown();
+  }
+
+  async function stop(): Promise<void> {
+    const drained = work.close(drainMs);
 
     log.info("shutdown_drain_start", {
       event: "shutdown_drain_start",
-      inflightCount: inflight.size,
+      inflightCount: work.busyCount,
     });
-
-    const drainTimeoutMs = parsePositiveIntEnv(
-      "REVIEWER_DRAIN_TIMEOUT_MS",
-      DEFAULT_DRAIN_TIMEOUT_MS
-    );
-
-    const drain = Promise.allSettled(Array.from(inflight)).then(() => "drained" as const);
-    const timeout = new Promise<"timed_out">((resolve) =>
-      setTimeout(() => resolve("timed_out"), drainTimeoutMs)
-    );
-    const outcome = await Promise.race([drain, timeout]);
-
+    const outcome = await drained;
     server.stop(true);
 
     log.info("shutdown_drain_complete", {
       event: "shutdown_drain_complete",
-      remainingInflightCount: inflight.size,
+      remainingInflightCount: work.inflightCount,
+      remainingWork: work.pending,
       timedOut: outcome === "timed_out",
     });
 
-    process.exitCode = 0;
+    if (outcome === "timed_out") throw new Error("Reviewer shutdown drain timed out");
   }
 
-  return { server, gracefulShutdown };
+  return {
+    server,
+    work,
+    gracefulShutdown,
+    stopAfterReviews,
+    stopLimitMs,
+    inflightCount: () => work.busyCount,
+    drainTimeoutMs: drainMs,
+    reportRestartWait: (source) => {
+      restartWaitSource = source;
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1677,19 +1749,42 @@ export function createApp(
 // ---------------------------------------------------------------------------
 
 if (import.meta.main) {
+  if (exclusiveSubscription(process.env)) {
+    const { path, store } = ownSubscription(process.env);
+    requireStoredGrant(store.read);
+    sharedSubscriptionTokenSource(path, store);
+  }
   const config = loadConfig();
+  const claude = claudeSignIn(process.env);
+  if (claude) {
+    const { event, message, usable } = claude;
+    if (usable) log.info(event, { event, message });
+    else log.warn(event, { event, message });
+  }
 
-  // Apply reviewer migrations before starting the server.
+  // Prepare the schema before starting the server.
   // Fail-fast: if migrations error, log and exit non-zero.
   let db;
   try {
+    const rawMode = process.env[REVIEWER_MIGRATIONS_ENV_VAR];
     db = getDb();
-    await applyMigrations(db);
-    log.info("migrations_applied", { event: "migrations_applied" });
+    const { mode, pending, newer } = await prepareReviewerDatabase(
+      db,
+      rawMode,
+      undefined,
+      process.env.MINSKY_AUTO_MIGRATE
+    );
+    const events = {
+      apply: "migrations_applied",
+      verify: "migrations_verified",
+      report: "migrations_reported",
+    };
+    const event = events[mode];
+    log.info(event, { event, pending, newer });
   } catch (err: unknown) {
     log.error("migration_error", {
       event: "migration_error",
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     process.exit(1);
   }
@@ -1700,6 +1795,9 @@ if (import.meta.main) {
   // if the domain container fails to boot (e.g., DB unreachable), the
   // service starts without domain services and falls back gracefully.
   let domainServices: DomainServices | undefined;
+  // Here and not in bootDomainContainer, which scripts call too: only the running service
+  // is exempt from a maintenance hold (mt#6014).
+  declareDatabaseService();
   try {
     domainServices = await bootDomainContainer();
     log.info("domain_container_booted", { event: "domain_container_booted" });
@@ -1754,7 +1852,8 @@ if (import.meta.main) {
       : null
   );
 
-  const { server, gracefulShutdown } = createApp(config, runReview, db, domainServices, alertSink);
+  const app = createApp(config, runReview, db, domainServices, alertSink);
+  const { server, work, gracefulShutdown, inflightCount } = app;
 
   log.info("server_started", {
     event: "server_started",
@@ -1764,6 +1863,9 @@ if (import.meta.main) {
     tier2Enabled: config.tier2Enabled,
     domainServicesEnabled: Boolean(domainServices),
   });
+
+  // mt#5904: record which plans and keys reviews use, for `capacity plans`.
+  reportAiRoutes(config);
 
   // Boot-time recovery (mt#2799 Layer 2): re-dispatch any pull_request
   // review interrupted by the PREVIOUS process's restart before it reached
@@ -1779,28 +1881,19 @@ if (import.meta.main) {
     config,
     loadBootRecoveryConfig(),
     runReview,
-    {
-      ...(domainServices
-        ? {
-            taskService: domainServices.taskService,
-            persistenceProvider: domainServices.persistenceProvider,
-            // mt#3964: mem#N / ask#N / ws#N criteria-reference resolution.
-            memoryLookup: domainServices.memoryLookup,
-            askLookup: domainServices.askLookup,
-            sessionLookup: domainServices.sessionProvider,
-          }
-        : {}),
-    },
+    // mt#4998: shared builder — see the webhook site above.
+    buildReviewDomainDeps(domainServices),
     // mt#4881: a recovered review that fails must reach the operator the same
     // way a live one does. Built here from the same container the sweeper and
     // createApp use; undefined when no container booted.
     domainServices
       ? new DomainAskEmitter(makeContainerAskRepoProvider(domainServices.container))
-      : undefined
+      : undefined,
+    { lookupPullRequest: createGithubPullRequestLookup(config), work }
   ).catch((err: unknown) => {
     log.error("boot_recovery.unhandled_error", {
       event: "boot_recovery.unhandled_error",
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   });
 
@@ -1809,24 +1902,36 @@ if (import.meta.main) {
   // restart-cause investigations can see WHICH signal triggered the shutdown,
   // then stop accepting new connections, drain in-flight reviews (bounded by
   // REVIEWER_DRAIN_TIMEOUT_MS, default 280s — mt#2799), then exit.
+  // SIGTERM lets running reviews finish before that, as far as
+  // REVIEWER_STOP_LIMIT_SECONDS allows (mt#5914). A further signal ends the wait.
   //
   // The shutdown_signal log line was the load-bearing observability gap during
   // mt#1963 — the 2026-05-20 restart window showed no signal in retained logs,
   // making the restart cause invisible. Adding the log on signal arrival closes
   // that gap for future incidents.
+  let stopping = false;
   function handleShutdownSignal(signal: "SIGTERM" | "SIGINT" | "SIGHUP"): void {
+    const repeated = stopping;
+    stopping = true;
     const uptimeSec = process.uptime();
     log.warn("shutdown_signal", {
       event: "shutdown_signal",
       signal,
+      repeated,
+      inflightCount: inflightCount(),
       uptime_sec: Math.round(uptimeSec * 1000) / 1000,
     });
-    gracefulShutdown()
+    if (repeated) {
+      // intentional-swallow: whoever began the shutdown reports its failure and exits.
+      gracefulShutdown().catch(() => {});
+      return;
+    }
+    (signal === "SIGTERM" ? app.stopAfterReviews() : gracefulShutdown())
       .catch((err: unknown) => {
         log.error("shutdown_error", {
           event: "shutdown_error",
           signal,
-          error: err instanceof Error ? err.message : String(err),
+          error: getLoggableErrorSummary(err),
         });
         process.exitCode = 1;
       })
@@ -1846,6 +1951,48 @@ if (import.meta.main) {
   process.on("SIGTERM", () => handleShutdownSignal("SIGTERM"));
   process.on("SIGINT", () => handleShutdownSignal("SIGINT"));
   process.on("SIGHUP", () => handleShutdownSignal("SIGHUP"));
+
+  // Hold without a stop (mt#5914), for a rollout: the Reviewer stays reachable and records requests
+  // while its reviews finish, and is replaced once `/health` counts none. It must not exit by
+  // itself then, because Kubernetes would start the old image again. If nobody replaces it, it stops
+  // after the usual limit, since a Reviewer on hold reviews nothing.
+  process.once("SIGUSR2", () => {
+    work.hold();
+    log.warn("hold_signal", {
+      event: "hold_signal",
+      inflightCount: inflightCount(),
+      stopLimitSeconds: app.stopLimitMs / 1000,
+    });
+    setTimeout(() => {
+      if (!stopping) handleShutdownSignal("SIGTERM");
+    }, app.stopLimitMs);
+  });
+
+  // Restart onto new code. Under the tray app nothing redeploys the reviewer on
+  // merge; it restarts itself instead: once the checkout's HEAD has moved and a
+  // file of the reviewer's changed, it starts no more reviews, lets the running
+  // ones finish and exits 0, and the tray respawns it from the updated checkout. Off when the
+  // process did not start from a git checkout (a container image). See
+  // staleness-exit.ts.
+  const staleness = new StalenessExit({
+    // Not the commit in /health: in an image that is the build's, and there is nothing to watch.
+    startCommit: CHECKOUT_COMMIT,
+    inflightCount,
+    drainTimeoutMs: app.drainTimeoutMs,
+    onPending: () => work.hold(),
+    log,
+    requestExit: (request) => {
+      if (stopping) return;
+      stopping = true;
+      void exitForRestart(request, {
+        gracefulShutdown,
+        exit: (code) => process.exit(code),
+        log,
+      });
+    },
+  });
+  app.reportRestartWait(() => staleness.restartWait());
+  staleness.start();
 
   // Uncaught-exception and unhandled-rejection handlers (mt#1966 SC#3).
   // These fire on bugs the normal try/catch chain doesn't reach. Without
@@ -1895,7 +2042,11 @@ if (import.meta.main) {
   // `undefined`) — so it never blocks startup either way. See sweeper.ts
   // module-header "Boot catch-up sweep" for the diagnosis of why the
   // pre-mt#2660 sweeper missed PR #1812's webhook for 25+ minutes.
-  startSweeper(config, loadSweeperConfig(), db, domainServices?.container, alertSink);
+  // mt#4998: pass the whole DomainServices, not just its container — the
+  // sweeper's retriggers must resolve the same tier and bound-task spec a
+  // webhook review does. Passing `.container` alone is what left every
+  // sweeper-initiated review posting `Tier: unknown` with no spec verification.
+  startSweeper(config, loadSweeperConfig(), db, domainServices, alertSink, undefined, work);
 
   // Start the PR-watch scheduler (mt#1618 / mt#1899).
   // Uses domain imports (mt#2121) via the booted domain container — no MCP-over-HTTP.
@@ -1961,6 +2112,18 @@ if (import.meta.main) {
   // Disabled by default; set ADOPTION_SWEEPER_ENABLED=true to activate.
   startAdoptionSweeper(config, loadAdoptionSweeperConfig());
 
+  // Start the timeout-regime watch (mt#4988).
+  // mt#4996 accepted the 120s toolloop-timeout cadence on a measured baseline
+  // and recorded three conditions under which that question should be REOPENED.
+  // Nothing evaluated them; this does, daily, over a 30-day window of
+  // review_timing. It notifies through the alert sink at `warn` rather than
+  // minting an operator incident — a drifted baseline is not an outage and is
+  // not operator-only to resolve.
+  // Configurable via TIMEOUT_REGIME_WATCH_ENABLED, TIMEOUT_REGIME_WATCH_INTERVAL_MS,
+  // TIMEOUT_REGIME_WATCH_WINDOW_DAYS, and the three threshold vars.
+  // Opt-in: disabled by default; set TIMEOUT_REGIME_WATCH_ENABLED=true to activate.
+  startTimeoutRegimeWatch(db, loadTimeoutRegimeWatchConfig(), alertSink);
+
   // Start the webhook-event retention pruner (mt#1372).
   // Deletes reviewer_webhook_events rows older than MINSKY_REVIEWER_WEBHOOK_EVENT_RETENTION_DAYS
   // (default: 90 days). Runs once every 24 hours. The first prune fires after
@@ -1982,7 +2145,7 @@ if (import.meta.main) {
     pruneOldRows(db, webhookRetentionDays).catch((err: unknown) => {
       log.error("webhook_retention_prune_error", {
         event: "webhook_retention_prune_error",
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
     });
   }, PRUNE_INTERVAL_MS);

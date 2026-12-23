@@ -24,13 +24,7 @@ import {
   type InterceptorEntry,
   type InterceptorFamily,
 } from "../hooks/useInterceptors";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "./ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
 /** Sentinel for "no constraint on this facet". */
 export const ANY = "__any__";
@@ -232,7 +226,11 @@ export function FamilyChips({ entry }: { entry: InterceptorEntry }) {
   return (
     <span className="flex flex-wrap gap-1" data-testid="interceptor-family-classified">
       {entry.families.map((f) => (
-        <span key={f} className="rounded bg-muted px-1 py-px text-foreground" title={FAMILY_LABELS[f]}>
+        <span
+          key={f}
+          className="rounded bg-muted px-1 py-px text-foreground"
+          title={FAMILY_LABELS[f]}
+        >
           {f}
         </span>
       ))}
@@ -249,7 +247,11 @@ export function AxisChips({ entry }: { entry: InterceptorEntry }) {
           {entry.point}
         </span>
       ) : (
-        <span className="text-warn-amber" data-testid="interceptor-point-gap" title="No declaring source establishes where this sits.">
+        <span
+          className="text-warn-amber"
+          data-testid="interceptor-point-gap"
+          title="No declaring source establishes where this sits."
+        >
           point undeclared
         </span>
       )}

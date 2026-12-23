@@ -87,6 +87,10 @@ describe("published manifest resolvability (mt#3949)", () => {
     expect(shipsUnderFiles(moduleEntry, manifest.files ?? [])).toBe(true);
   });
 
+  test("the optional native executable is excluded from the portable package", () => {
+    expect(manifest.files).toContain("!dist/minsky-aot");
+  });
+
   test("the bin entry ships in the published file set", () => {
     const binEntry = manifest.bin?.minsky ?? "";
     expect(binEntry).not.toBe("");

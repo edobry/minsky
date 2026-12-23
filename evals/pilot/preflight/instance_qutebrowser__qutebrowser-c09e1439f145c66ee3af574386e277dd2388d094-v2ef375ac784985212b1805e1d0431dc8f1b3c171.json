@@ -1,0 +1,104 @@
+{
+  "task": "instance_qutebrowser__qutebrowser-c09e1439f145c66ee3af574386e277dd2388d094-v2ef375ac784985212b1805e1d0431dc8f1b3c171",
+  "status": "supported",
+  "reasons": [],
+  "checked_at": "2026-12-20T00:21:13+00:00",
+  "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "hashed_files": 10,
+  "checks": {
+    "baseline_lines": 0,
+    "negative_control": "qutebrowser/preflight_control.py:1: SyntaxError: invalid syntax",
+    "public_unchanged": {
+      "exit": 0,
+      "executed": 112,
+      "failing_files": []
+    },
+    "public_reference_original": {
+      "exit": 0,
+      "executed": 112,
+      "failing_files": []
+    },
+    "public_reference_updated": {
+      "exit": 0,
+      "executed": 116,
+      "failing_files": []
+    },
+    "reference_original_diagnostics": "",
+    "reference_updated_diagnostics": "",
+    "obsolete_test_diagnostics": [],
+    "obsolete_test_files_runtime": []
+  },
+  "controls": {
+    "job": "jobs/preflight-qutebrowser-0d578ec0-20261220T002343Z",
+    "nop": {
+      "reward": "0",
+      "executed": 105,
+      "passed": 100
+    },
+    "oracle": {
+      "reward": "1",
+      "executed": 105,
+      "passed": 105
+    }
+  },
+  "flags": [],
+  "repository": "qutebrowser",
+  "image": "ghcr.io/scaleapi/swe-bench_pro-v2:instance_qutebrowser__qutebrowser-c09e1439f145c66ee3af574386e277dd2388d094-v2ef375ac784985212b1805e1d0431dc8f1b3c171",
+  "language": "python",
+  "roots": [
+    "qutebrowser",
+    "tests"
+  ],
+  "editable": [
+    "qutebrowser"
+  ],
+  "public_tests": [
+    "tests/unit/completion/test_models.py",
+    "tests/unit/misc/test_guiprocess.py"
+  ],
+  "hidden_tests": [],
+  "check": [
+    "python",
+    "-c",
+    "import pathlib,sys\nbad=0\nfor p in sorted(q for r in ('qutebrowser',) for q in pathlib.Path(r).rglob('*.py')):\n    try: compile(p.read_bytes(),str(p),'exec')\n    except (SyntaxError,ValueError) as e: bad=1; print(f'{p}:{getattr(e,\"lineno\",0)}: {type(e).__name__}: {getattr(e,\"msg\",e)}')\nsys.exit(bad)\n"
+  ],
+  "lint": [
+    "python",
+    "-m",
+    "py_compile"
+  ],
+  "test": [
+    "xvfb-run",
+    "-a",
+    "python",
+    "-m",
+    "pytest",
+    "-p",
+    "no:cacheprovider",
+    "-rfE",
+    "-q",
+    "--tb=short",
+    "-p",
+    "no:xvfb",
+    "--benchmark-disable"
+  ],
+  "runner": "pytest",
+  "mounts": [],
+  "env": {
+    "CI": "true",
+    "QT_QPA_PLATFORM": "offscreen",
+    "PYTHONDONTWRITEBYTECODE": "1"
+  },
+  "compose": [],
+  "hook_typecheck": false,
+  "control": [
+    "qutebrowser/preflight_control.py",
+    "def preflight_control(:\n",
+    "SyntaxError"
+  ],
+  "revision": "ea60bcfc2ae1e018559031a4c8a26b29caec1c59",
+  "baseline": "",
+  "assets": [
+    "doc/help"
+  ]
+}

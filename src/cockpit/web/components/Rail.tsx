@@ -65,6 +65,8 @@ import {
   MessagesSquare,
   Bell,
   Cpu,
+  ChartNoAxesCombined,
+  Server,
   Brain,
   Layers,
   Settings,
@@ -124,6 +126,7 @@ const BROWSE: NavItem[] = [
   // Cmd-K-findable via the CommandPalette's entity index (mt#2769), which
   // reads the context-inspector source directly rather than via this rail.
   { to: "/agents", label: "Agents", icon: Bot },
+  { to: "/conductor", label: "Conductor", icon: ChartNoAxesCombined },
   // mt#4874 — cross-session peer messages, sent and delivered, against each
   // other. In the rail beside Agents rather than nested under a conversation:
   // the question it answers ("did that message land, and what else has been
@@ -136,6 +139,8 @@ const BROWSE: NavItem[] = [
   // tasks grouped by mining run, with accept/reject wiring.
   { to: "/proposals", label: "Proposals", icon: Wrench },
   { to: "/activity", label: "Activity", icon: Bell },
+  // mt#5482 — status of every service while healthy (home shows only anomalies).
+  { to: "/services", label: "Services", icon: Server },
   { to: "/embeddings", label: "Embeddings", icon: Cpu },
   { to: "/memories", label: "Memories", icon: Brain },
   // mt#4024 — the inventory of conversations published as public read-only

@@ -25,15 +25,19 @@
  *    register). Table-cell/badge text migrates text-xs -> text-small,
  *    row-title text-sm -> text-body — same pixel sizes, named tokens.
  */
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { Check } from "lucide-react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Button } from "../components/ui/button";
+import { ErrorState } from "../components/ErrorState";
+import { PaginationBar, formatCountLabel } from "../components/PaginationBar";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { useListControls, readListControlsState, type SortDir } from "../lib/useListControls";
 import { SortIndicator } from "../components/SortIndicator";
 import { statusStyle } from "../lib/status-colors";
+import { TaskStatusBadge } from "../components/TaskStatusBadge";
 import {
   useProject,
   shouldShowProjectIndicator,
@@ -50,19 +54,13 @@ import {
 } from "../components/ui/select";
 
 // ---------------------------------------------------------------------------
-// Types — mirror of server TaskListItem / TaskListPayload
+// Types — TaskListItem is the server's own type (type-only import, erased at
+// build time); TaskListPayload is the web-side view of the same payload.
 // ---------------------------------------------------------------------------
 
-export interface TaskListItem {
-  id: string;
-  title: string;
-  status: string;
-  kind: string;
-  tags: string[];
-  parentId: string | null;
-  /** Owning project's slug, or null for a legacy/unscoped row (mt#4729 SC1). */
-  project: string | null;
-}
+import type { TaskListItem } from "../../widgets/task-list";
+
+export type { TaskListItem } from "../../widgets/task-list";
 
 interface TaskListPayload {
   tasks: TaskListItem[];
@@ -156,22 +154,6 @@ function toggleStatus(current: string, status: string): string {
     selected.add(status);
   }
   return selected.size === 0 ? "all" : [...selected].join(",");
-}
-
-// ---------------------------------------------------------------------------
-// Status badge — colors come from the shared ../lib/status-colors module
-// ---------------------------------------------------------------------------
-
-function StatusBadge({ status }: { status: string }) {
-  const s = statusStyle(status);
-  return (
-    <span
-      className="text-small px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap"
-      style={{ background: s.background, color: s.color, border: `1px solid ${s.border}` }}
-    >
-      {status}
-    </span>
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -387,77 +369,36 @@ function TaskListControlBar({
         {ALL_STATUSES.map((s) => {
           const isSelected = selectedStatuses.has(s);
           const style = statusStyle(s);
+          // READY's shared border is drawn for its filled state and is
+          // invisible on the bare page, so its outlined state borrows the fill.
+          const outline = !isSelected && s === "READY" ? style.background : style.border;
           return (
             <button
               key={s}
               onClick={() => onToggleStatus(s)}
-              className="text-small px-1.5 py-0.5 rounded-full font-medium transition-opacity"
+              // Selected pills trade side padding for the check mark, so a
+              // toggle does not change the pill's width or reflow the row
+              // (mt#5660).
+              // No color transition: READY's text turns near-black on selection,
+              // and fading it in step with the fill passes through unreadable
+              // in-between colors.
+              className={`text-small inline-flex items-center py-0.5 rounded-full font-medium ${
+                isSelected ? "px-1" : "px-2.5 text-muted-foreground hover:text-foreground"
+              }`}
               style={{
                 background: isSelected ? style.background : "transparent",
-                color: isSelected ? style.color : style.background,
-                border: `1px solid ${style.border}`,
-                opacity: selectedStatuses.size === 0 || isSelected ? 1 : 0.4,
+                color: isSelected ? style.color : undefined,
+                border: `1px solid ${outline}`,
               }}
               aria-pressed={isSelected}
               aria-label={`Filter by ${s}`}
             >
+              {isSelected && <Check className="size-3" aria-hidden="true" />}
               {s}
             </button>
           );
         })}
       </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Pagination bar
-// ---------------------------------------------------------------------------
-
-interface PaginationBarProps {
-  page: number;
-  pageCount: number;
-  filteredCount: number;
-  totalCount: number;
-  onPage: (p: number) => void;
-}
-
-function PaginationBar({ page, pageCount, filteredCount, totalCount, onPage }: PaginationBarProps) {
-  if (pageCount <= 1 && filteredCount === totalCount) return null;
-  return (
-    <div className="flex items-center justify-between pt-2 mt-1 border-t border-border">
-      <span className="text-small text-muted-foreground">
-        {filteredCount === totalCount
-          ? `${totalCount} task${totalCount === 1 ? "" : "s"}`
-          : `${filteredCount} of ${totalCount} shown`}
-      </span>
-      {pageCount > 1 && (
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page - 1)}
-            disabled={page <= 1}
-            className="h-6 px-2 text-xs"
-            aria-label="Previous page"
-          >
-            ←
-          </Button>
-          <span className="text-small text-muted-foreground px-1 tabular-nums">
-            {page} / {pageCount}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page + 1)}
-            disabled={page >= pageCount}
-            className="h-6 px-2 text-xs"
-            aria-label="Next page"
-          >
-            →
-          </Button>
-        </div>
-      )}
     </div>
   );
 }
@@ -476,7 +417,9 @@ function TaskTableHeader({
   onSort: (key: TaskSortKey) => void;
 }) {
   return (
-    <div className="flex items-center gap-3 py-1.5 mb-0.5 border-b border-border">
+    // Hidden on a narrow list, where the rows have no columns to label. The
+    // control bar's "Sort:" buttons offer the same four keys (mt#5659).
+    <div className="hidden items-center gap-3 py-1.5 mb-0.5 border-b border-border [@container_(min-width:56rem)]:flex">
       <button
         onClick={() => onSort("status")}
         className="text-eyebrow font-mono uppercase text-muted-foreground flex-shrink-0 w-24 text-left hover:text-foreground transition-colors"
@@ -531,22 +474,32 @@ function TaskRowItem({
     <div className="border-b border-border last:border-0">
       <Link
         to={`/tasks/${encodeURIComponent(task.id)}`}
-        className="flex items-center gap-3 py-1.5 w-full text-left hover:bg-muted/30 transition-colors rounded-sm"
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 w-full text-left [@container_(min-width:56rem)]:flex-nowrap hover:bg-muted/30 transition-colors rounded-sm"
       >
-        <div className="flex-shrink-0 w-24">
-          <StatusBadge status={task.status} />
+        <div className="flex-shrink-0 [@container_(min-width:56rem)]:w-24">
+          <TaskStatusBadge status={task.status} className="text-small whitespace-nowrap" />
         </div>
-        <span className="text-small font-mono text-muted-foreground flex-shrink-0 w-20">
+        <span className="text-small font-mono text-muted-foreground flex-shrink-0 [@container_(min-width:56rem)]:w-20">
           {task.id}
         </span>
-        <div className="flex-1 min-w-0 flex items-center gap-2">
-          <span className="text-body truncate">{task.title}</span>
+        {/* `contents` on a narrow list, so the title can take the whole first
+            line while the badge joins the other metadata below it. */}
+        <div className="contents [@container_(min-width:56rem)]:flex [@container_(min-width:56rem)]:min-w-0 [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:items-center [@container_(min-width:56rem)]:gap-2">
+          <span className="order-first min-w-0 basis-full text-body [overflow-wrap:anywhere] [@container_(min-width:56rem)]:order-none [@container_(min-width:56rem)]:basis-auto [@container_(min-width:56rem)]:truncate">
+            {task.title}
+          </span>
           {projectLabel && <ProjectBadge label={projectLabel} className="flex-shrink-0" />}
         </div>
-        <span className="text-small text-muted-foreground flex-shrink-0 w-28 truncate">
+        <span className="text-small text-muted-foreground flex-shrink-0 truncate [@container_(min-width:56rem)]:w-28">
           {task.kind}
         </span>
-        <span className="text-small font-mono text-muted-foreground flex-shrink-0 w-16">
+        <span
+          className={`text-small font-mono text-muted-foreground flex-shrink-0 [@container_(min-width:56rem)]:block [@container_(min-width:56rem)]:w-16 ${
+            task.parentId ? "" : "hidden"
+          }`}
+        >
+          {/* Without a column header, a bare second id would not say what it is. */}
+          {task.parentId && <span className="[@container_(min-width:56rem)]:hidden">parent </span>}
           {task.parentId ?? "—"}
         </span>
       </Link>
@@ -609,17 +562,32 @@ export function taskSortFn(
   return dir === "asc" ? cmp : -cmp;
 }
 
+/**
+ * Whether `tasks` answers the current filters. While it does not, `tasks` is
+ * the last payload this project returned, kept so the control bar stays mounted
+ * and keyboard focus stays on the filter that was toggled (mt#5811).
+ */
+type ResultsState =
+  | { kind: "ready" }
+  | { kind: "loading"; keepRows: boolean }
+  | { kind: "failed"; message: string };
+
 // ---------------------------------------------------------------------------
 // Inner widget (hooks after payload guard)
 // ---------------------------------------------------------------------------
 
 function TaskListInner({
   tasks,
+  results,
+  selectedSlug,
   showProjectBadge,
   projects,
   onIncludeTerminalChange,
 }: {
   tasks: TaskListItem[];
+  results: ResultsState;
+  /** The project `tasks` belongs to, or `null` for all projects. */
+  selectedSlug: string | null;
   showProjectBadge: boolean;
   projects: ProjectSummary[];
   onIncludeTerminalChange: (needed: boolean) => void;
@@ -670,6 +638,28 @@ function TaskListInner({
     prefix: "tl",
   });
 
+  // The rows last shown for data that answered its filters. A filter that is
+  // still loading keeps these on screen: applying it to the older payload
+  // would empty the list for DONE or CLOSED, which that payload omits. They are
+  // tagged with their project: the list stays mounted through a switch to a
+  // project that is already cached, and they must not show under it (mt#6058).
+  const view = { pageItems, page, pageCount, filteredCount, totalCount };
+  const settledView = useRef<{ slug: string | null; view: typeof view } | null>(null);
+  useEffect(() => {
+    if (results.kind === "ready") settledView.current = { slug: selectedSlug, view };
+  });
+  const shown =
+    results.kind === "ready"
+      ? view
+      : results.kind === "loading" && results.keepRows && settledView.current?.slug === selectedSlug
+        ? settledView.current.view
+        : null;
+
+  // A project whose only tasks are finished has none in the default payload;
+  // once shown, the bar stays so turning a filter off cannot remove it.
+  const [hasShownBar, setHasShownBar] = useState(false);
+  if (totalCount > 0 && !hasShownBar) setHasShownBar(true);
+
   const handleToggleStatus = useCallback(
     (status: string) => {
       const next = toggleStatus(filters.status, status);
@@ -679,8 +669,8 @@ function TaskListInner({
       // active-only payload, which shows "No tasks match these filters" — a
       // flash of the exact misleading message this task removes. Updating the
       // parent here changes the query key in the same batch, so that render
-      // never happens: TanStack has no data for the new key and the body's
-      // own loading branch covers the gap.
+      // never happens: TanStack has no data for the new key, and the results
+      // area shows the previous rows as loading until it does.
       onIncludeTerminalChange(selectionNeedsTerminal(next));
       setFilter("status", next);
     },
@@ -699,7 +689,7 @@ function TaskListInner({
 
   return (
     <>
-      {totalCount > 0 && (
+      {hasShownBar && (
         <TaskListControlBar
           sortKey={sortKey}
           sortDir={sortDir}
@@ -717,19 +707,28 @@ function TaskListInner({
         />
       )}
 
-      {totalCount === 0 ? (
-        <p className="text-body text-muted-foreground">No tasks</p>
-      ) : filteredCount === 0 ? (
-        <div className="py-6 text-center">
-          <p className="text-body text-muted-foreground">No tasks match these filters</p>
-          <Button variant="ghost" size="sm" onClick={clearFilters} className="mt-2 text-xs">
-            Clear filters
-          </Button>
-        </div>
+      {/* Always mounted: a live region announces changes to its content, not
+          its own arrival. */}
+      <p role="status" className="text-body text-muted-foreground">
+        {results.kind === "loading" ? "Loading tasks…" : ""}
+      </p>
+      {results.kind === "failed" && <ErrorState message={results.message} className="text-body" />}
+
+      {shown === null ? null : shown.totalCount === 0 ? (
+        results.kind === "ready" && <p className="text-body text-muted-foreground">No tasks</p>
+      ) : shown.filteredCount === 0 ? (
+        results.kind === "ready" && (
+          <div className="py-6 text-center">
+            <p className="text-body text-muted-foreground">No tasks match these filters</p>
+            <Button variant="ghost" size="sm" onClick={clearFilters} className="mt-2 text-xs">
+              Clear filters
+            </Button>
+          </div>
+        )
       ) : (
-        <div>
+        <div className="[container-type:inline-size]" aria-busy={results.kind === "loading"}>
           <TaskTableHeader sortKey={sortKey} sortDir={sortDir} onSort={setSort} />
-          {pageItems.map((task) => (
+          {shown.pageItems.map((task) => (
             <TaskRowItem
               key={task.id}
               task={task}
@@ -738,11 +737,13 @@ function TaskListInner({
             />
           ))}
           <PaginationBar
-            page={page}
-            pageCount={pageCount}
-            filteredCount={filteredCount}
-            totalCount={totalCount}
+            page={shown.page}
+            pageCount={shown.pageCount}
             onPage={setPage}
+            label={formatCountLabel("task", shown.filteredCount, shown.totalCount)}
+            spacingClassName="pt-2 mt-1"
+            textClassName="text-small"
+            hidden={shown.pageCount <= 1 && shown.filteredCount === shown.totalCount}
           />
         </div>
       )}
@@ -756,6 +757,8 @@ function TaskListInner({
 
 interface TaskListBodyProps {
   query: UseQueryResult<WidgetData, Error>;
+  /** The project `query` is scoped to, or `null` for all projects. */
+  selectedSlug: string | null;
   showProjectBadge: boolean;
   projects: ProjectSummary[];
   /**
@@ -768,31 +771,55 @@ interface TaskListBodyProps {
 
 function TaskListBody({
   query,
+  selectedSlug,
   showProjectBadge,
   projects,
   onIncludeTerminalChange,
 }: TaskListBodyProps) {
-  if (query.isError) {
-    return (
-      <p className="text-muted-foreground text-body">Failed to load tasks: {query.error.message}</p>
+  const { data } = query;
+  const current =
+    data && data.state !== "degraded" && isTaskListPayload(data.payload)
+      ? data.payload.tasks
+      : undefined;
+
+  // The last payload, tagged with its project so it can never be shown under
+  // another one. Not `placeholderData`: TanStack Query applies that only while
+  // a query is pending, so a failed load would still unmount the filters.
+  const [held, setHeld] = useState<{ slug: string | null; tasks: TaskListItem[] }>();
+  if (current && (held?.tasks !== current || held.slug !== selectedSlug)) {
+    setHeld({ slug: selectedSlug, tasks: current });
+  }
+  const tasks = current ?? (held && held.slug === selectedSlug ? held.tasks : undefined);
+
+  const failure = query.isError
+    ? `Failed to load tasks: ${query.error.message}`
+    : data?.state === "degraded"
+      ? data.reason
+      : data && !current
+        ? "Unexpected payload shape"
+        : undefined;
+
+  if (!tasks) {
+    return failure ? (
+      <ErrorState message={failure} className="text-body" />
+    ) : (
+      <p className="text-muted-foreground text-body">Loading…</p>
     );
   }
-  if (query.isLoading || !query.data) {
-    return <p className="text-muted-foreground text-body">Loading…</p>;
-  }
 
-  const data = query.data;
-
-  if (data.state === "degraded") {
-    return <p className="text-muted-foreground text-body">{data.reason}</p>;
-  }
-  if (!isTaskListPayload(data.payload)) {
-    return <p className="text-muted-foreground text-body">Unexpected payload shape</p>;
-  }
+  // A retry of a load that already failed does not bring the older rows back,
+  // or they would flash in and out on every polling interval.
+  const results: ResultsState = failure
+    ? { kind: "failed", message: failure }
+    : current
+      ? { kind: "ready" }
+      : { kind: "loading", keepRows: query.errorUpdatedAt === 0 };
 
   return (
     <TaskListInner
-      tasks={data.payload.tasks}
+      tasks={tasks}
+      results={results}
+      selectedSlug={selectedSlug}
       showProjectBadge={showProjectBadge}
       projects={projects}
       onIncludeTerminalChange={onIncludeTerminalChange}
@@ -858,6 +885,7 @@ export function TaskList({ variant = "card", title = "Tasks" }: TaskListProps = 
     <WidgetShell variant={variant} title={title}>
       <TaskListBody
         query={query}
+        selectedSlug={selectedSlug}
         showProjectBadge={showProjectBadge}
         projects={projects}
         onIncludeTerminalChange={setIncludeTerminal}

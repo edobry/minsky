@@ -1,5 +1,6 @@
 import { validateProcess } from "../schemas/runtime";
 import { runGitCommandWithLockHandling, type LockDependencies } from "./lock-operations";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 /**
  * Options for pull operations.
@@ -33,11 +34,6 @@ export interface PullImplResult {
  * Dependencies for pull operations
  */
 export type PullDependencies = LockDependencies;
-
-// POSIX shell single-quote escape: wrap in '...', and replace each ' with '\''.
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
 
 /**
  * Parse conflicting file paths from `git pull --ff-only` stderr.
@@ -83,9 +79,9 @@ export async function pullImpl(
   const remote = options.remote || "origin";
   const branch = options.branch || "main";
   const workdir = options.repoPath ?? validateProcess(process).cwd();
-  const qWorkdir = shellQuote(workdir);
-  const qRemote = shellQuote(remote);
-  const qBranch = shellQuote(branch);
+  const qWorkdir = safeShellQuote(workdir);
+  const qRemote = safeShellQuote(remote);
+  const qBranch = safeShellQuote(branch);
 
   try {
     const { stdout } = await runGitCommandWithLockHandling(

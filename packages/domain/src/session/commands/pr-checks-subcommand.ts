@@ -6,18 +6,21 @@
  * (or the timeout is reached).
  */
 
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { sleep as defaultSleep } from "@minsky/shared/sleep";
+import { resolveSessionRecord } from "./resolve-session-record";
 import type { SessionProviderInterface } from "../types";
 import {
   MinskyError,
   ResourceNotFoundError,
   ValidationError,
   getErrorMessage,
+  getLoggableErrorSummary,
 } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
 import type { CheckRunResult, ChecksResult, RepositoryBackend } from "../../repository/index";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
 import { withDeadline, DeadlineExceededError } from "../../utils/deadline";
+import { ENDED_FOR_RESTART, pauseOrRestart } from "../../utils/server-restart";
 
 // ── Trimmed checks payload (mt#2656) ────────────────────────────────────
 
@@ -33,6 +36,8 @@ import { withDeadline, DeadlineExceededError } from "../../utils/deadline";
 export interface TrimmedChecksResult {
   allPassed: boolean;
   timedOut?: boolean;
+  /** Carried through from {@link ChecksResult} (mt#6021). */
+  notFinished?: string;
   summary: ChecksResult["summary"];
   /** Present (possibly empty) only when `allPassed` is false. */
   failingChecks?: CheckRunResult[];
@@ -43,6 +48,12 @@ export interface TrimmedChecksResult {
    * which reads as "nothing is wrong and nothing ran" for a conflicted PR.
    */
   mergeBlocked?: string;
+  /** Carried through from {@link ChecksResult} (mt#5791). */
+  pendingWorkflowRuns?: ChecksResult["pendingWorkflowRuns"];
+  /** Carried through from {@link ChecksResult} (mt#5791). */
+  workflowRunsUnreadable?: string;
+  /** Carried through from {@link ChecksResult} (mt#5852). */
+  checkRunsIncomplete?: string;
 }
 
 /** A check counts as "not passing" for the failingChecks filter below. */
@@ -72,7 +83,13 @@ export function trimChecksResult(result: ChecksResult): TrimmedChecksResult {
   return {
     allPassed: false,
     ...(result.timedOut ? { timedOut: true as const } : {}),
+    ...(result.notFinished ? { notFinished: result.notFinished } : {}),
     ...(result.mergeBlocked ? { mergeBlocked: result.mergeBlocked } : {}),
+    ...(result.pendingWorkflowRuns ? { pendingWorkflowRuns: result.pendingWorkflowRuns } : {}),
+    ...(result.workflowRunsUnreadable
+      ? { workflowRunsUnreadable: result.workflowRunsUnreadable }
+      : {}),
+    ...(result.checkRunsIncomplete ? { checkRunsIncomplete: result.checkRunsIncomplete } : {}),
     summary: result.summary,
     failingChecks: result.checks.filter(isFailingOrPending),
   };
@@ -177,8 +194,7 @@ export async function sessionPrChecks(
 ): Promise<ChecksResult> {
   const { sessionDB } = deps;
   const now = deps.now ?? (() => Date.now());
-  const sleep =
-    deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = deps.sleep ?? defaultSleep;
   const createBackend = deps.createBackend ?? createRepositoryBackendFromSession;
   const timeoutMs = (params.timeoutSeconds ?? 600) * 1000;
   const intervalMs = (params.intervalSeconds ?? 30) * 1000;
@@ -187,8 +203,8 @@ export async function sessionPrChecks(
   // any setup work runs — so `timeoutSeconds` bounds session resolution and
   // backend construction too, not just the poll loop below. mt#2677 bounded
   // every fetchChecks() call inside the loop to a deadline computed AFTER
-  // setup completed; that left setup itself (resolveSessionContextWithFeedback
-  // and sessionDB.getSession — both unbounded DB round-trips; createBackend's
+  // setup completed; that left setup itself (resolveSessionRecord's
+  // session resolution and getSession — both unbounded DB round-trips; createBackend's
   // GitHubBackend construction is synchronous and was ruled out by reading
   // it) able to hang with no bound and no onProgress reachable at all. The
   // observed incident (PR #2891) sat silent for 1824s against a 900s
@@ -206,18 +222,7 @@ export async function sessionPrChecks(
      * fetchChecks() calls, not a separate unbounded budget.
      */
     async function runSetup(): Promise<{ prNumber: number; backend: RepositoryBackend }> {
-      const resolvedContext = await resolveSessionContextWithFeedback({
-        sessionId: params.sessionId,
-        task: params.task,
-        repo: params.repo,
-        sessionProvider: sessionDB,
-        allowAutoDetection: true,
-      });
-
-      const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-      if (!sessionRecord) {
-        throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-      }
+      const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
       // Require an existing PR
       const prNumber = sessionRecord.pullRequest?.number;
@@ -291,7 +296,7 @@ export async function sessionPrChecks(
           "mt#4182: could not read PR merge state; leaving the checks verdict as observed",
           {
             prNumber,
-            error: getErrorMessage(prReadError),
+            error: getLoggableErrorSummary(prReadError),
           }
         );
         return checks;
@@ -343,22 +348,27 @@ export async function sessionPrChecks(
       };
     }
 
-    while (!result.allPassed && result.summary.pending > 0 && now() < deadline) {
+    // mt#5791 / mt#5852: an unreadable run or check list is worth another read
+    // unless a check has already failed, which settles the verdict without it.
+    const isUnsettled = (r: ChecksResult): boolean =>
+      !r.allPassed &&
+      (r.summary.pending > 0 ||
+        (!!(r.workflowRunsUnreadable || r.checkRunsIncomplete) && r.summary.failed === 0));
+
+    while (isUnsettled(result) && now() < deadline) {
       const remaining = deadline - now();
       const sleepMs = Math.min(intervalMs, remaining);
       if (sleepMs <= 0) break;
 
-      log.info(
-        `Waiting for ${result.summary.pending} pending check(s)... ` +
-          `(${Math.round(remaining / 1000)}s remaining)`
-      );
+      const waitingFor =
+        result.summary.pending > 0
+          ? `${result.summary.pending} pending check(s)`
+          : "the checks and workflow runs to be readable";
+      log.info(`Waiting for ${waitingFor}... (${Math.round(remaining / 1000)}s remaining)`);
       // mt#2677: once per poll interval — see SessionPrChecksDependencies.onProgress.
-      deps.onProgress?.(
-        `Waiting for ${result.summary.pending} pending check(s) ` +
-          `(${Math.round(remaining / 1000)}s remaining)`
-      );
+      deps.onProgress?.(`Waiting for ${waitingFor} (${Math.round(remaining / 1000)}s remaining)`);
 
-      await sleep(sleepMs);
+      if (await pauseOrRestart(sleepMs, sleep)) return { ...result, ...ENDED_FOR_RESTART };
 
       try {
         result = await withDeadline(fetchChecks(), Math.max(0, deadline - now()));
@@ -368,7 +378,7 @@ export async function sessionPrChecks(
       }
     }
 
-    if (!result.allPassed && result.summary.pending > 0) {
+    if (isUnsettled(result)) {
       return { ...result, timedOut: true };
     }
 

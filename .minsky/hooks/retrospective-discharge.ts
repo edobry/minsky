@@ -74,7 +74,7 @@ const DISCHARGE_TOOL_RE = /(?:memory_create|memory_patch|tasks_create)$/i;
 
 /** File-writing tools whose target PATH decides whether they count. */
 const FILE_WRITE_TOOL_RE =
-  /(?:^|_)(?:Write|Edit)$|(?:session_write_file|session_search_replace|session_edit_file)$/i;
+  /(?:^|_)(?:Write|Edit)$|(?:session_write_file|session_search_replace|session_edit_file|session_edit-file)$/i;
 
 /** Input keys naming a written file, across the two tool families. */
 const FILE_PATH_INPUT_KEYS = ["file_path", "path"] as const;

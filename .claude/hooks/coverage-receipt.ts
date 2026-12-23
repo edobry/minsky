@@ -35,8 +35,8 @@
 
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
 import { getMinskyStateDir } from "@minsky/shared/paths";
+import { projectStateKey } from "@minsky/shared/calibration-review-store-paths";
 import { findRepoRoot } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -90,18 +90,6 @@ const REAL_FS: CoverageFsDeps = { existsSync, readFileSync };
 // Path resolution — mirrors the dispatcher's D4 `calibrationLogPath`
 // (dispatcher.ts): state dir, project-keyed (mt#4748 SC1).
 // ---------------------------------------------------------------------------
-
-/**
- * Derive a stable, filesystem-safe key for a repo root — duplicated (not
- * imported) from `dispatcher.ts` / `ingest-runtime.ts`'s `projectStateKey`
- * for the same reason those two don't share one either: each module tree
- * stays free of a dependency on the others by convention. Must compute the
- * IDENTICAL value from the IDENTICAL input for this reader to ever find what
- * the dispatcher wrote (mt#4748).
- */
-function projectStateKey(repoRoot: string): string {
-  return createHash("sha256").update(repoRoot).digest("hex").slice(0, 16);
-}
 
 /**
  * Resolve the calibration JSONL path for a logical detector name (e.g.
@@ -203,16 +191,35 @@ export function resolveDetectorsToCheck(
 // Reading (pure read of the on-disk JSONL — fail-safe, never throws)
 // ---------------------------------------------------------------------------
 
-function isEntryShape(item: unknown): item is CoverageCalibrationEntry {
-  if (!item || typeof item !== "object") return false;
-  const r = item as Record<string, unknown>;
-  return typeof r.timestamp === "string";
+/**
+ * One record as this gate windows it: the on-disk object with its timestamp
+ * under the ONE spelling the rest of this module reads, or null when it has no
+ * timestamp under either.
+ *
+ * ADR-028 §D4's shared schema names the field `timestamp`, and 35 of the 52
+ * live logs write it; 17 write `ts` (mt#4984). Testing `timestamp` alone
+ * dropped every record of those seventeen BEFORE the window was applied, so
+ * `[DORMANT]` — the healthy verdict, "the entry point runs and had nothing to
+ * report" — was reported for all of them unconditionally: 17 of the check's
+ * 22 Dormant lines on 2026-09-14, against logs holding 9 to 5,501 records in
+ * the trailing 7 days. A probe that returns the same answer whether or not the
+ * detector fires carries no information (mem#704). `timestamp` wins when both
+ * are present; `ts` is dropped from the normalized entry so nothing downstream
+ * can read the wrong key by accident (PR #3757 R1); nothing else is touched.
+ * Module-private: `readCalibrationEntries` is the seam tests and callers use.
+ */
+function normalizeEntryTimestamp(item: unknown): CoverageCalibrationEntry | null {
+  if (!item || typeof item !== "object") return null;
+  const { ts, ...r } = item as Record<string, unknown>;
+  const timestamp = typeof r.timestamp === "string" ? r.timestamp : ts;
+  if (typeof timestamp !== "string") return null;
+  return { ...r, timestamp } as CoverageCalibrationEntry;
 }
 
 /**
  * Read + parse a calibration JSONL log. Malformed lines are skipped; a
- * missing file yields `[]` (no throw). Entries without a `timestamp` string
- * are dropped (they cannot be windowed).
+ * missing file yields `[]` (no throw). Entries without a `timestamp` or `ts`
+ * string are dropped (they cannot be windowed).
  */
 export function readCalibrationEntries(
   logPath: string,
@@ -226,8 +233,8 @@ export function readCalibrationEntries(
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (isEntryShape(parsed)) entries.push(parsed);
+        const entry = normalizeEntryTimestamp(JSON.parse(trimmed));
+        if (entry !== null) entries.push(entry);
       } catch {
         // Skip malformed line.
       }

@@ -1,20 +1,19 @@
 # MCP daemon source freshness (`debug_systemInfo.sourceFreshness`)
 
 The `mcp__minsky__debug_systemInfo` response includes a `sourceFreshness` object
-(mt#2335) that reports whether the running MCP daemon's code is current with the
+that reports whether the running MCP daemon's code is current with the
 repository's `HEAD`. It exists to distinguish two states that otherwise look
 identical from the outside:
 
 - **Rebuild latency (benign, self-healing).** Just after a merge, a tool whose
   code just changed can still return pre-merge behavior. The `minsky` binary runs
-  the bundled `dist/minsky.js` via `scripts/cli-entry.ts` (mt#1740), which rebuilds
-  the bundle lazily on the next staleness-respawn (mt#1714). Until that rebuild
+  the bundled `dist/minsky.js` via `scripts/cli-entry.ts`, which rebuilds
+  the bundle lazily on the next staleness-respawn. Until that rebuild
   completes, the daemon serves the old bundle. This resolves itself.
 - **Permanent staleness (a real bug).** The loaded code is genuinely wrong and will
   not self-heal.
 
-Before this field, the only way to tell them apart was a prose diagnostic ladder
-(operator memory: "post-merge MCP staleness") requiring a multi-step shell probe
+Without this field, telling them apart takes a multi-step shell probe
 (`cat dist/.build-stamp` vs `git rev-parse HEAD`). `sourceFreshness` collapses that
 into one field on a tool agents already call.
 
@@ -45,16 +44,28 @@ into one field on a tool agents already call.
   `MINSKY_PACKAGE_ROOT` into process env **before** it `import()`s the bundle (it
   cannot call into a module inside the bundle before importing it). The three vars
   are registered in `HOOK_ONLY_ENV_VARS` so the env-var-to-config parser skips them
-  at boot (mt#1785 class).
+  at boot.
 - `src/mcp/source-freshness.ts` reads those vars and computes `currentHead` at call
   time (short-circuiting the git call when `loadedCommit` is unknown, with a short
   TTL cache so repeated `systemInfo` calls do not re-spawn git).
 - `src/adapters/shared/commands/debug.ts` adds the field to the `systemInfo` payload.
 
+## What counts as a source change
+
+`sourceFreshness` above REPORTS drift; the `staleness_exit` mechanism ACTS on it.
+`StalenessDetector` (`src/mcp/staleness-detector.ts`) records `HEAD` at startup and, on each
+tool call (debounced to once a minute), checks whether `HEAD` moved AND whether the server loads any
+file that differs between the two commits.
+
+Which files it loads is worked out from its imports, by the rule in
+[deployment-platforms.md, "Which files restart a local service"](deployment-platforms.md#which-files-restart-a-local-service).
+Following about 1,200 modules takes a moment, so it runs beside the tool calls. The restart begins
+when it is done, without waiting for another call. A decision that fails counts as stale.
+
+A change confined to tests, documentation, the hook tree, another service or another command group
+of the CLI does not end the server.
+
 ## Cross-references
 
-- mt#1740 — `cli-entry.ts` lazy bundle-rebuild-on-startup.
-- mt#1714 — stdio respawn proxy (absorbs `staleness_exit`, triggers the rebuild).
-- mt#1322 — daemon `staleness_exit` mechanism.
 - `.minsky/rules/mcp-disconnect-cadence.mdc` — sibling `systemInfo` diagnostic
   (`mcpDisconnects`).

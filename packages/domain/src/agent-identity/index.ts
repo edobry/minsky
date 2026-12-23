@@ -10,7 +10,12 @@
  */
 
 // Format (parser/serializer)
-export { parseAgentId, serializeAgentId, isValidAgentId } from "./format";
+export {
+  parseAgentId,
+  serializeAgentId,
+  isValidAgentId,
+  conversationIdFromAgentId,
+} from "./format";
 export type { ParsedAgentId, AgentIdScope } from "./format";
 
 // Kind normalization
@@ -46,7 +51,12 @@ export {
 } from "./baggage";
 
 // Priority resolver
-export { resolveAgentId, resolveAgentIdParsed, resolveAgentIdWithLayer } from "./resolve";
+export {
+  isConversationGrain,
+  resolveAgentId,
+  resolveAgentIdParsed,
+  resolveAgentIdWithLayer,
+} from "./resolve";
 export type {
   ResolveAgentIdInputs,
   AgentIdResolution,

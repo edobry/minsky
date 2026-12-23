@@ -92,12 +92,14 @@ export function annotateReviewBody(
   output: { provider: string; model: string },
   tier: AuthorshipTier,
   isSelfReview: boolean,
-  toolCalls?: ReadonlyArray<ReviewToolCall>
+  toolCalls?: ReadonlyArray<ReviewToolCall>,
+  /** A routing note for the header, e.g. that this is a fallback reviewer. */
+  note?: string
 ): string {
   const header =
     `**Independent adversarial review (Chinese-wall)**\n` +
     `Reviewer: \`minsky-reviewer[bot]\` via \`${output.provider}:${output.model}\`\n` +
-    `Tier: ${tier ?? "unknown"}${
+    `Tier: ${tier ?? "unknown"}${note ? `\n${note}` : ""}${
       isSelfReview
         ? `\n\n⚠️ Reviewer identity matches PR author (same App). Event forced to COMMENT per GitHub self-approval restriction. This is a misconfiguration — Sprint A's architecture requires distinct implementer and reviewer Apps.`
         : ""

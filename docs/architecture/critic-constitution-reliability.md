@@ -8,13 +8,13 @@ response and `submitReview` — boundary checks that catch known failure modes
 before they reach GitHub.
 
 The calibration concern (is the reviewer's rigor right for the PR?) lives in
-mt#1110 and the prompt itself (`prompt.ts`). The reliability concern (is the
+the reviewer calibration data and the prompt itself (`prompt.ts`). The reliability concern (is the
 reviewer's output even well-formed?) lives here. They are independent — a
 calibration change should not require touching this file, and vice versa.
 
-## Guard 1 — Empty-output (mt#1125)
+## Guard 1 — Empty-output
 
-**Failure observed.** GPT-5 reasoning exhausts `max_completion_tokens` before
+**Failure mode.** GPT-5 reasoning exhausts `max_completion_tokens` before
 producing visible output. The provider returns `text === ""`. Without a guard,
 the reviewer would post a review body consisting only of the header annotation
 (`**Independent adversarial review (Chinese-wall)**` + reviewer line + tier) —
@@ -32,10 +32,10 @@ record it as a failure rather than a successful review.
 (prompt/completion/reasoning/total), so operators can see whether the model
 ran out of output budget, ran out of reasoning budget, or something else.
 
-## Guard 2 — Chain-of-thought leakage (mt#1212)
+## Guard 2 — Chain-of-thought leakage
 
-**Failure observed.** On PR #743 (2026-04-24) the reviewer posted a body whose
-first few pages were raw model scratch:
+**Failure mode.** The reviewer posts a body whose first few pages are raw
+model scratch, for example:
 
 > I will review AI types.
 >
@@ -46,16 +46,11 @@ first few pages were raw model scratch:
 > This time for sure.
 
 … followed by hundreds of blank lines, and only then the actual `## Findings`
-section. (The `src/domain/ai/types.ts` path inside that quote is the model's own
-words from 2026-04-24 and is deliberately NOT repointed to its current location at
-`packages/domain/src/ai/types.ts` — mt#4716 swept the rest of this directory; a
-quotation is evidence, and correcting it would falsify the record.) This is distinct from the empty-output class: the model produced
+section. This is distinct from the empty-output class: the model produced
 content, but part of it was internal reasoning that was supposed to stay
-inside the scratchpad and leaked into the visible output. Observed once on
-PR #743, then again in a different form on PR #753 (tool-loop fallback
-narration: "I'll just proceed to next checks to save time"). The PR #753
-calibration row in `project_mt1110_calibration_data.md` has the full
-comparison.
+inside the scratchpad and leaked into the visible output. A second form is
+tool-loop fallback narration, for example "I'll just proceed to next checks to
+save time".
 
 **Guard.** `sanitizeReviewBody` in `sanitize.ts` detects the pattern by
 scanning the prefix of the model output (everything before the first
@@ -99,11 +94,11 @@ apostrophes in prose, so scratch phrases like `I'll`, `I'll`, `Let's`,
 endings. The `Calling <tool>` narration pattern requires either a
 snake_case tool name or an `on <path>` segment, avoiding false positives
 on ordinary prose like "Calling maintainers,". Trailing punctuation on the
-`Calling` pattern is optional — the earlier stricter form missed
-"Calling read_file\n" without a period.
+`Calling` pattern is optional, so "Calling read_file\n" without a period
+matches.
 
 **Error-path return shape.** On the sanitize=errored path, the worker
-follows the mt#1125 empty-output precedent: `submitReview` is wrapped in
+follows the empty-output precedent: `submitReview` is wrapped in
 `try/catch` (so a secondary posting failure doesn't mask the primary CoT
 error), and the returned `ReviewResult.review` field is NOT populated.
 Downstream consumers must key on `status === "reviewed"` rather than the
@@ -111,15 +106,14 @@ presence of a `review` object to determine whether a successful review
 was recorded. This matches the empty-output error path and keeps both
 reliability guards structurally consistent.
 
-**Secondary-failure observability (mt#1370).** The defensive `try/catch` blocks
+**Secondary-failure observability.** The defensive `try/catch` blocks
 around `submitReview` (one in the empty-output path, one in the CoT-error
 path) log a structured `console.log` event when `submitReview` throws,
 rather than silently swallowing the secondary failure. Without this, a
 primary CoT leak followed by a posting failure would leave zero trace on
 GitHub and only the primary `outcome.reason` in Railway logs — operators
 could not distinguish "bot tried and failed" from "bot never tried at
-all." Symptom case: PR #830 on 2026-04-27, second commit `7e7be76a9`
-silent on GitHub for 11+ minutes after a re-trigger push. Event names:
+all." Event names:
 `reviewer.submit_skip_notice_failed` (empty-output path) and
 `reviewer.submit_error_notice_failed` (CoT-error path). Both go to
 **stdout** (matching the convention of `reviewer.cot_leak_detected` and
@@ -150,18 +144,18 @@ structured event `reviewer.cot_leak_detected` with:
   cross-provider comparisons are possible if/when we route to a
   non-OpenAI reviewer
 
-These logs feed the mt#1110 calibration data file when a new leak class
+These logs feed the reviewer calibration data file when a new leak class
 appears.
 
 ## Non-guards (out of scope for this file)
 
-- Prompt-level changes to the Critic Constitution itself → mt#1110.
+- Prompt-level changes to the Critic Constitution itself → the reviewer calibration work.
 - Model-internal reasoning-token handling → upstream provider.
 - Tool-call scaffolding that correlates with the tool-loop-fallback
-  sub-pattern → mt#1126 (tool wiring) and mt#1189 (cross-model
-  convergence) are the relevant tickets.
+  sub-pattern → tool wiring and cross-model convergence work, tracked
+  outside this file.
 
-## NARRATIVE_TOLERANCE_CHARS calibration (mt#1264)
+## NARRATIVE_TOLERANCE_CHARS calibration
 
 The `NARRATIVE_TOLERANCE_CHARS = 300` threshold in `services/reviewer/src/sanitize.ts`
 controls when a narrative-scratch phrase (`I will` / `I'll` / `I am going to`)
@@ -169,7 +163,7 @@ in the prefix-before-first-structural-heading fires the `long-narrative-prefix`
 CoT signal. Below the threshold, the phrase is assumed to be legitimate intro
 prose; above, it's treated as scratch leakage.
 
-**Calibration methodology (2026-04-26):**
+**Calibration methodology:**
 
 `services/reviewer/scripts/calibrate-tolerance.ts` replays every
 `minsky-reviewer[bot]` PR review body in the `edobry/minsky` repo through
@@ -184,7 +178,7 @@ ONLY the `long-narrative-prefix` signal (stripped solely by narrative length).
 GITHUB_TOKEN=<pat> bun run services/reviewer/scripts/calibrate-tolerance.ts
 ```
 
-**Results (run 2026-04-26):**
+**Results of the calibration run:**
 
 - Total bot reviews: 171 across 26 PR pages
 - At-risk zone count: **0 samples**
@@ -201,9 +195,8 @@ threshold change OR move to config-tunable.
 
 **Event enrichment:**
 
-The `reviewer.cot_leak_detected` log payload now includes `prefixSnippet`
+The `reviewer.cot_leak_detected` log payload includes `prefixSnippet`
 (first ~200 chars of the raw model output, with URLs and email addresses
-redacted via `redactForLog`). This closes the previous gap where calibration
-required only event metadata + had to refetch full bodies from GitHub. Going
-forward, future tuning can use the redacted snippet directly from the event
+redacted via `redactForLog`). Calibration therefore needs no refetch of full
+bodies from GitHub: tuning can use the redacted snippet directly from the event
 stream without a corpus replay.

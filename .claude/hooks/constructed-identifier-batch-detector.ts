@@ -63,6 +63,7 @@
 //      is the standalone-invocable twin (same convention as every sibling
 //      detector in this family).
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
@@ -82,6 +83,7 @@ import {
 import type { ArtifactCapture } from "./judged-input-capture";
 import { ensureHookDomainBootstrap } from "./domain-bootstrap";
 import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/persistence/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Calibration gate — v1 is log-only, no injection (mt#3125 SC3)
@@ -233,14 +235,8 @@ export function extractToolUseBlocksByMessage(turnLines: TranscriptLine[]): Tool
  * and the ordering pass indexed a filtered array as if it were the raw lines.
  */
 function blocksForLine(line: TranscriptLine): ToolUseBlock[] {
-  // Positive assistant-line check (mirrors transcript.ts's extractAssistantText /
-  // extractToolUseNames convention) — an assistant line is identified by EITHER
-  // discriminator; only skip when NEITHER matches. Written as an explicit `isAssistantLine`
-  // boolean rather than the De Morgan-equivalent `type !== "assistant" && role !== "assistant"`
-  // continue-guard so the "OR to identify, not to exclude" intent is unambiguous at a glance
-  // (PR #2244 R1).
-  const isAssistantLine = line.type === "assistant" || line.message?.role === "assistant";
-  if (!isAssistantLine) return [];
+  // The type alone decides, as in transcript.ts's extractAssistantText.
+  if (line.type !== "assistant") return [];
   const content = line.message?.content;
   if (!Array.isArray(content)) return [];
   const blocks: ToolUseBlock[] = [];
@@ -723,10 +719,7 @@ export async function run(
   ctx: DispatchContext
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -843,10 +836,7 @@ function orderRecords(matches: ConsumeBeforeMintMatch[]): Array<Record<string, u
 
 export async function main(): Promise<void> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -873,7 +863,7 @@ export async function main(): Promise<void> {
     lines = resolveParentTranscriptLinesForPath(transcriptPath, input.agent_id);
   } catch (err) {
     console.error(
-      `[constructed-identifier-batch-detector] Failed to read transcript: ${err instanceof Error ? err.message : String(err)}`
+      `[constructed-identifier-batch-detector] Failed to read transcript: ${getLoggableErrorSummary(err)}`
     );
     process.exit(0);
   }
@@ -893,7 +883,7 @@ export async function main(): Promise<void> {
     orderMatches = detectConsumeBeforeMint(turnLines, priorTextFor(lines, turnLines));
   } catch (err) {
     console.error(
-      `[constructed-identifier-batch-detector] Detection error: ${err instanceof Error ? err.message : String(err)}`
+      `[constructed-identifier-batch-detector] Detection error: ${getLoggableErrorSummary(err)}`
     );
     process.exit(0);
   }

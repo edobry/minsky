@@ -1,7 +1,5 @@
 # Project Identity: MCP Multi-Repo Resolution (v1)
 
-**Task:** mt#2414 (Phase 1.1 of mt#2391)
-
 ## Background
 
 `resolveProjectIdentity()` (in `packages/domain/src/project/identity.ts`) is the
@@ -61,7 +59,5 @@ asserts the v1 behavior: two concurrent `resolveProjectIdentity()` calls with di
 
 - `packages/domain/src/project/identity.ts` — resolver implementation (full module-level
   JSDoc restates the decision above)
-- mt#2414 — this task
-- mt#2391 — Phase 1 parent
-- mt#2415 — Phase 1.2 (adds `project_id` / `project_slug` columns to the DB schema)
-- mt#2416 — Phase 1.3 (query scoping by project)
+- Phase 1.2 adds `project_id` / `project_slug` columns to the DB schema.
+- Phase 1.3 adds query scoping by project.

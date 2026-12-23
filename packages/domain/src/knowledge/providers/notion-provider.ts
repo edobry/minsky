@@ -8,6 +8,7 @@
 import type { KnowledgeDocument, KnowledgeSourceProvider, ListOptions } from "../types";
 import { IntelligentRetryService } from "../../ai/intelligent-retry-service";
 import { isRetryableAIError } from "../../ai/request-resilience";
+import { matchesExcludePattern, type FetchFn } from "./provider-common";
 
 // Notion API version
 const NOTION_API_VERSION = "2022-06-28";
@@ -84,12 +85,6 @@ interface NotionSearchResponse {
   has_more: boolean;
   next_cursor?: string | null;
 }
-
-// ---------------------------------------------------------------------------
-// Fetch function type for DI
-// ---------------------------------------------------------------------------
-
-export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
 // ---------------------------------------------------------------------------
 // Block rendering helpers
@@ -250,22 +245,6 @@ function extractPageTitle(page: NotionPage): string {
   }
 
   return page.id;
-}
-
-// ---------------------------------------------------------------------------
-// Helper: check if a title path matches any exclude pattern
-// ---------------------------------------------------------------------------
-
-function matchesExcludePattern(titlePath: string, patterns: string[]): boolean {
-  return patterns.some((pattern) => {
-    // Support simple glob-like wildcards (* matches any characters)
-    const regexStr = pattern
-      .split("*")
-      .map((segment) => segment.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-      .join(".*");
-    const regex = new RegExp(`^${regexStr}$`, "i");
-    return regex.test(titlePath);
-  });
 }
 
 // ---------------------------------------------------------------------------

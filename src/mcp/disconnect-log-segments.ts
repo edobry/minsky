@@ -42,6 +42,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 
 /**
  * Size at which the active file rolls even mid-month.
@@ -121,13 +122,9 @@ export function monthOfSegmentPath(activePath: string, candidate: string): strin
   const base = path.basename(activePath, ext);
   const name = path.basename(candidate);
   const match = new RegExp(
-    `^${escapeForRegExp(base)}-(\\d{4}-\\d{2})(?:-\\d+)?${escapeForRegExp(ext)}$`
+    `^${escapeRegExp(base)}-(\\d{4}-\\d{2})(?:-\\d+)?${escapeRegExp(ext)}$`
   ).exec(name);
   return match?.[1] ?? "";
-}
-
-function escapeForRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**

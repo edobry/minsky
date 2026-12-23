@@ -127,6 +127,18 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "authorship.recompute": "mutates", // provenanceService.recomputeAll
   "provenance.get": "reads",
 
+  // --- capacity -----------------------------------------------------------
+  // Reads local client state; its only write is the private local snapshot cache (mt#5511).
+  "capacity.assess": "reads",
+  // Reads local client state like assess; recommends only and dispatches nothing (mt#5587).
+  "capacity.recommend": "reads",
+  // Writes only the private local promotion history, and only with execute (mt#5692).
+  "capacity.promotion": "mutates",
+  // Reads the private local promotion history (mt#5692).
+  "capacity.promotions": "reads",
+  // Reads the local sign-ins and returns plan names only (mt#5961).
+  "capacity.plans": "reads",
+
   // --- changesets ---------------------------------------------------------
   "changeset.get": "reads",
   "changeset.info": "reads",
@@ -248,6 +260,7 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "pr.watch.cancel": "mutates",
   "pr.watch.run": "mutates", // fires notifications and updates watch state
   "pr.watch.list": "reads",
+  "principal.compose": "reads", // returns a text; sends and stores nothing
   "principal.notify": "mutates", // sends the principal a message
 
   // --- refs / repo ----------------------------------------------------------
@@ -266,8 +279,6 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "rules.create": "mutates",
   "rules.disable": "mutates",
   "rules.enable": "mutates",
-  "rules.generate": "mutates",
-  "rules.index-embeddings": "mutates",
   "rules.migrate": "mutates",
   "rules.update": "mutates",
   "rules.config": "reads",
@@ -332,6 +343,8 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   "tasks.deps.add": "mutates",
   "tasks.deps.rm": "mutates",
   "tasks.dispatch": "mutates",
+  // mt#5591: may start a session workspace for the task; starts no model, edits no status.
+  "tasks.prepare-claude-handoff": "mutates",
   "tasks.edit": "mutates",
   "tasks.embeddings-repair": "mutates",
   "tasks.index-embeddings": "mutates",
@@ -351,6 +364,26 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
   // a transfer-log row).
   "tasks.claim": "mutates",
   "tasks.release": "mutates",
+  "tasks.pointings.declare": "mutates",
+  "tasks.pointings.archive": "mutates",
+  "tasks.pointings.list": "reads",
+  "tasks.pointings.candidates": "reads",
+  "tasks.expire-remainder": "mutates",
+  // mt#5132: the package-lifecycle sweep (close + release; dry-run default)
+  // and the SessionEnd hook's conversation-scoped release.
+  "tasks.packages.sweep": "mutates",
+  "tasks.release-conversation": "mutates",
+  // mt#5133: succession rewrites the held package's members/briefing, appends a
+  // transfer, and (by default) releases it — the same class as tasks.release.
+  "tasks.package.succeed": "mutates",
+  // mt#5143: one-shot `## Transfers` re-render (dry-run default; --execute rewrites specs).
+  "tasks.packages.refresh-transfers": "mutates",
+  // mt#5326: the three context commands share one handler
+  // (`context-commands.ts` `createContextCommand`) that reads the task, its spec
+  // and graph, and returns a generated prompt. Nothing is written back.
+  "tasks.analyze": "reads",
+  "tasks.decompose": "reads",
+  "tasks.estimate": "reads",
   "tasks.available": "reads",
   "tasks.children": "reads",
   "tasks.claims.list": "reads",
@@ -426,9 +459,6 @@ export const MCP_COMMAND_EFFECTS: Readonly<Record<string, ToolEffect>> = {
  * had no way to make.
  */
 export const KNOWN_UNCLASSIFIED: readonly string[] = [
-  "tasks.analyze", // description alone does not say whether it writes analysis back
-  "tasks.decompose", // may create subtasks; handler indirection hid the call
-  "tasks.estimate", // same shape as analyze
   "tasks.dispatch-recover", // "detect/classify/prepare" — the prepare half is unclear
   "provenance.recompute", // deprecated shim; delegates somewhere unread
   "session.focus", // description is a shared constant; effect on window state unread

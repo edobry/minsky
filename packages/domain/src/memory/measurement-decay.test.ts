@@ -193,6 +193,19 @@ describe("extractCitedSubsystems", () => {
 });
 
 describe("computeMeasurementDecay — the silence contract", () => {
+  test("intervening work triggers decay starting at five whole days", () => {
+    const measurement = mustExtract({
+      content: `Measured on prod 2026-08-16: \`${TURNS_TABLE}\` had 2,047 rows.`,
+    });
+    const work = [{ ...MT4345, rowUpdatedAt: "2026-08-19T00:00:00Z" }];
+    const dayFour = new Date("2026-08-20T00:00:00Z");
+    const dayFive = new Date("2026-08-21T00:00:00Z");
+
+    expect(computeMeasurementDecay(measurement, work, dayFour)).toBeUndefined();
+    expect(mustDecay(measurement, work, dayFive).ageDays).toBe(5);
+    expect(mustDecay(measurement, work, NOW).ageDays).toBe(6);
+  });
+
   test("returns NOTHING when nothing intervened", () => {
     // Age alone is not staleness. A measurement is stale when what it measured has changed.
     const m = mustExtract({ content: MEM773_SENTENCE });

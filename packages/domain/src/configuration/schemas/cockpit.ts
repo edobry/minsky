@@ -49,6 +49,43 @@ export const cockpitConfigSchema = z
     allowedHosts: z.array(z.string().min(1)).default([]),
 
     /**
+     * Operator-trusted HTTPS origins (mt#5617), each exactly
+     * `https://<hostname>:<port>` (explicit port, no path/credentials/wildcard).
+     * Needed when `tailscale serve --https=<port>` terminates TLS and forwards
+     * plain HTTP to the loopback daemon: the browser's Origin is then
+     * `https://<host>:<port>`, which the http-only same-origin check refuses.
+     * A listed origin admits authenticated mutations and the driven-session
+     * WebSocket ONLY when the request's Host equals that exact authority; http
+     * to it, other ports, and every unlisted origin stay rejected. The host
+     * must also appear in `allowedHosts`. Does NOT restore the cookie
+     * bootstrap for off-box Hosts. Override via
+     * `MINSKY_COCKPIT_TRUSTED_HTTPS_ORIGINS`. Malformed entries are rejected at
+     * daemon start (no trust is granted).
+     */
+    trustedHttpsOrigins: z.array(z.string().min(1)).default([]),
+
+    /**
+     * Optional, default OFF (mt#5618): let ONE Tailscale login answer asks
+     * (`POST /api/asks/<id>/resolve` only) from ONE HTTPS `tailscale serve`
+     * origin, using the identity header Serve sets — no pairing, no daemon
+     * token on the device. `origin` must also be in `trustedHttpsOrigins`;
+     * `backendPort` is a dedicated loopback listener that ONLY the approved
+     * HTTPS Serve listener may target (identity is honored on no other port).
+     * Config-file only (no env override), and read at start: remove it and
+     * restart to revoke. Threat model and assumptions:
+     * `src/cockpit/tailscale-identity-approval.ts` and docs/configuration-guide.md.
+     *
+     * Deliberately `unknown` here rather than a strict object: this schema is
+     * validated globally at CLI startup, so a strict shape would let a typo in
+     * an OPTIONAL feature stop every command from running. The shape
+     * (`{ ownerLogin: string, origin: string, backendPort: number }`, nothing
+     * else) is validated by
+     * `buildTailscaleIdentityApprovalPolicy` at daemon start, where a failure
+     * disables only this feature (logged as an error).
+     */
+    tailscaleIdentityApproval: z.unknown().optional(),
+
+    /**
      * TCP port the cockpit daemon serves on, and the port the tray supervises
      * (mt#3988). Override via `MINSKY_COCKPIT_PORT`; `cockpit start --port`
      * still wins over both.
@@ -100,6 +137,33 @@ export const cockpitConfigSchema = z
          * Adding it is an explicit operator decision, not an inherited one.
          */
         mcpServers: z.array(z.string().min(1)).default(["minsky", "github"]),
+      })
+      .optional(),
+
+    /**
+     * The Android Trusted Web Activity that opens `minsky://` links in this
+     * cockpit (mt#5429, `cockpit-android/`). When BOTH fields are set the
+     * daemon serves `GET /.well-known/assetlinks.json` declaring that app as
+     * allowed to show this origin full-screen; Chrome fetches that file from
+     * the phone and, if it does not match the APK's signing certificate,
+     * opens the page with browser controls visible instead.
+     *
+     * Unset (the default) means the route answers 404 — a cockpit that has
+     * not been paired with an APK declares nothing.
+     *
+     * Overrides: `MINSKY_COCKPIT_ANDROID_PACKAGE`,
+     * `MINSKY_COCKPIT_ANDROID_CERT_SHA256` (comma-separated).
+     */
+    androidApp: z
+      .strictObject({
+        /** Application id of the APK, e.g. `dev.minsky.cockpit`. */
+        packageName: z.string().min(1).optional(),
+        /**
+         * SHA-256 fingerprints of the APK signing certificate(s), in the
+         * colon-separated hex form `keytool -list -v` prints. More than one
+         * is allowed so a debug and a release key can both be paired.
+         */
+        sha256CertFingerprints: z.array(z.string().min(1)).default([]),
       })
       .optional(),
   })

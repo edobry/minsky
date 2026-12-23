@@ -33,6 +33,7 @@
 import { AIModel, AIProviderConfig } from "./types";
 import type { DefaultModelCacheService } from "./model-cache";
 import { log } from "@minsky/shared/logger";
+import { getAIErrorLogContext, getLoggableProvider } from "./completion-transforms";
 
 /**
  * Return the primary model definitions for a provider, using the
@@ -188,7 +189,7 @@ export async function refreshProviderModelsInBackground(
 ): Promise<void> {
   try {
     if (!providerConfig.apiKey) {
-      log.debug(`No API key for provider ${provider}, skipping refresh`);
+      log.debug("No API key, skipping refresh", { provider: getLoggableProvider(provider) });
       return;
     }
 
@@ -198,9 +199,9 @@ export async function refreshProviderModelsInBackground(
       timeout: 15000,
     });
 
-    log.debug(`Successfully refreshed models for provider ${provider} in background`);
+    log.debug("Refreshed models in background", { provider: getLoggableProvider(provider) });
   } catch (error) {
-    log.debug(`Background model refresh failed for provider ${provider}`, { error });
+    log.debug("Background model refresh failed", getAIErrorLogContext(error, provider));
     // Don't throw — this is a background operation
   }
 }

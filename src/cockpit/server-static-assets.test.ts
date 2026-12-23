@@ -78,6 +78,12 @@ async function startTestServer(overrideWebDistDir: string): Promise<{
 }
 
 describe("static asset serving (mt#2674)", () => {
+  test("an empty override cannot serve assets from the current directory", () => {
+    expect(() =>
+      createCockpitServer({ overrideWebDistDir: "", overrideToken: TEST_TOKEN })
+    ).toThrow("overrideWebDistDir must not be empty");
+  });
+
   let closeServer: (() => Promise<void>) | null = null;
 
   afterEach(async () => {
@@ -94,6 +100,23 @@ describe("static asset serving (mt#2674)", () => {
     const res = await fetch(`${url}/assets/chunk-abc123.js`);
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type") ?? "").toContain("javascript");
+  });
+
+  test("a page that a build brings in after the start is served with its scripts", async () => {
+    const lateDist = path.join(emptyDistDir, "late");
+    const { url, close } = await startTestServer(lateDist);
+    closeServer = close;
+    const page = async () => {
+      const health = (await (await fetch(`${url}/api/health`)).json()) as {
+        page: { present: boolean };
+      };
+      return { status: (await fetch(`${url}/`)).status, present: health.page.present };
+    };
+    expect(await page()).toEqual({ status: 404, present: false });
+
+    fs.cpSync(distDir, lateDist, { recursive: true });
+    expect(await page()).toEqual({ status: 200, present: true });
+    expect((await fetch(`${url}/assets/chunk-abc123.js`)).status).toBe(200);
   });
 
   test("missing asset returns 404 — never the text/html SPA fallback", async () => {

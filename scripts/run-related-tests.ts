@@ -12,10 +12,10 @@
  * them (scripts/find-related-tests.ts) and run ONLY those, well under the
  * 60-90s bypass-risk threshold.
  *
- * Fail-closed gating REUSES `evaluateBunTestSummary` from
- * scripts/run-tests-gated.ts (the mt#2716 gate) rather than reimplementing
- * it -- a silently truncated related-test run (exit 0, no completion
- * summary) fails this gate exactly like it fails the full-suite one.
+ * Fail-closed gating REUSES `evaluateReportedRun` from
+ * scripts/run-tests-gated.ts: each partition is judged by the JUnit report it
+ * wrote itself, as the full-suite gate judges its run. A silently truncated
+ * run (exit 0, no report) fails this gate, whatever its output says.
  *
  * Design choices (documented rather than silently applied):
  *   - Zero related tests for the staged change => exit 0 (nothing to run;
@@ -28,10 +28,6 @@
  *     overruns its budget is reported as a TIMEOUT and deferred to the
  *     pre-push/CI full-suite gate; it does not block the commit, and it is
  *     never rendered as a truncation (a different, silent failure).
- *   - Any related test under `src/mcp/**` runs in its own isolated `bun
- *     test` process, mirroring scripts/run-tests-mcp-isolated.ts -- per
- *     mt#2665, src/mcp test files are known to silently truncate when run
- *     in combination with other files.
  *   - Any related test under `src/cockpit/web/**` runs with the
  *     `tests/dom-setup.ts` preload instead of `tests/setup.ts` -- mirrors
  *     bunfig.toml's `pathIgnorePatterns` exclusion of that directory from
@@ -57,7 +53,7 @@
  * step (spawns this script and gates the commit on its exit code).
  */
 import { join } from "node:path";
-import { evaluateBunTestSummary } from "./run-tests-gated";
+import { evaluateReportedRun, runWithBunReport, type BunRunReport } from "./run-tests-gated";
 import { findRelatedTestFiles, type FsLike } from "./find-related-tests";
 import {
   spawnWithWatchdog,
@@ -69,6 +65,11 @@ import {
 export interface BunTestRunResult {
   exitCode: number;
   combined: string;
+  /**
+   * The partition's own JUnit report. Absent when `bun test` did not get to the end: a failure,
+   * except for a partition the watchdog stopped, which is deferred before the report is read.
+   */
+  report: BunRunReport | undefined;
   /** True when the wall-clock watchdog terminated the partition. */
   timedOut: boolean;
   elapsedMs: number;
@@ -95,6 +96,41 @@ export function toBunTestPath(file: string): string {
     : `./${file}`;
 }
 
+/**
+ * Git's repository-local environment variables: the list `git rev-parse
+ * --local-env-vars` prints, which is the set git itself clears before working
+ * in a nested repository (a submodule).
+ *
+ * A hook inherits some of these from the commit that runs it — `git commit -a`
+ * points `GIT_INDEX_FILE` at a temporary index. Tests that build their own
+ * throwaway repositories would otherwise write into THAT index, and the commit
+ * then fails building its tree on an object it never staged (mt#5381).
+ */
+export const GIT_REPO_LOCAL_ENV_VARS: readonly string[] = [
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_GRAFT_FILE",
+  "GIT_INDEX_FILE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_PREFIX",
+  "GIT_SHALLOW_FILE",
+  "GIT_COMMON_DIR",
+];
+
+/** The related-test child's extra env: `AGENT=1`, with every repo-local git variable unset. */
+export function relatedTestEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { AGENT: "1" };
+  for (const name of GIT_REPO_LOCAL_ENV_VARS) env[name] = undefined;
+  return env;
+}
+
 function getStagedFiles(): string[] {
   const proc = Bun.spawnSync(["git", "diff", "--cached", "--name-only", "--diff-filter=ACM"], {
     stdout: "pipe",
@@ -115,13 +151,12 @@ function getStagedFiles(): string[] {
  * actually executed a test.
  *
  * `--path-ignore-patterns` REPLACES the bunfig value rather than adding to it,
- * so naming only `services/**` here restores `src/cockpit/web/**`. This is the
- * same override `package.json`'s `test:components` script already uses; keep the
- * two in step.
+ * so naming only `services/**` here restores `src/cockpit/web/**`. The whole
+ * component suite, scripts/run-tests-components.ts, replaces the value too.
  */
 const COCKPIT_WEB_IGNORE_PATTERNS = "services/**";
 
-async function runBunTest(
+export async function runBunTest(
   files: string[],
   preload: string = "./tests/setup.ts",
   pathIgnorePatterns?: string,
@@ -133,10 +168,6 @@ async function runBunTest(
    */
   budgetMsOverride?: number
 ): Promise<BunTestRunResult> {
-  // Note (mt#3079/mt#3075): a colorized child process no longer needs to be
-  // avoided here -- evaluateBunTestSummary (scripts/run-tests-gated.ts) strips
-  // ANSI escape codes before matching, so this gate is agnostic to whether the
-  // inherited environment forces color on the spawned `bun test` process.
   const ignoreArgs = pathIgnorePatterns
     ? [`--path-ignore-patterns=${pathIgnorePatterns}`]
     : ([] as string[]);
@@ -147,21 +178,32 @@ async function runBunTest(
   // was the last test-runner surface mt#3156 never migrated.
   const budgetMs =
     budgetMsOverride ?? resolveWatchdogBudgetMs(WATCHDOG_BUDGETS_MS.RELATED_TESTS_PARTITION);
-  const result = await spawnWithWatchdog(
-    // mt#3704: deliberately NOT FULL_SUITE_PER_TEST_TIMEOUT_MS. This is the
-    // pre-commit related-test gate, whose partition budget is 60s
-    // (RELATED_TESTS_PARTITION) — a 100s per-test timer inside it would invert
-    // the outer > inner ordering the budget table depends on, and this gate
-    // runs a handful of related files rather than competing with 800+.
-    ["bun", "test", "--preload", preload, "--timeout=15000", ...ignoreArgs, ...files],
-    {
-      budgetMs,
-      env: { AGENT: "1" },
-      // mt#3776: service partitions run from the service directory so the
-      // root bunfig's pathIgnorePatterns (which prunes services/** even from
-      // explicitly-named paths) never applies. Undefined = inherit (root).
-      ...(cwd ? { cwd } : {}),
-    }
+  const { result, report } = await runWithBunReport((reportArgs) =>
+    spawnWithWatchdog(
+      // mt#3704: deliberately NOT FULL_SUITE_PER_TEST_TIMEOUT_MS. This is the
+      // pre-commit related-test gate, whose partition budget is 60s
+      // (RELATED_TESTS_PARTITION) — a 100s per-test timer inside it would invert
+      // the outer > inner ordering the budget table depends on, and this gate
+      // runs a handful of related files rather than competing with 800+.
+      [
+        "bun",
+        "test",
+        "--preload",
+        preload,
+        "--timeout=15000",
+        ...reportArgs,
+        ...ignoreArgs,
+        ...files,
+      ],
+      {
+        budgetMs,
+        env: relatedTestEnv(),
+        // mt#3776: service partitions run from the service directory so the
+        // root bunfig's pathIgnorePatterns (which prunes services/** even from
+        // explicitly-named paths) never applies. Undefined = inherit (root).
+        ...(cwd ? { cwd } : {}),
+      }
+    )
   );
   // No re-emit here: spawnWithWatchdog already writes captured stdout/stderr
   // through to this process (spawn-with-watchdog.ts:213-214) precisely so
@@ -170,6 +212,7 @@ async function runBunTest(
   return {
     exitCode: result.exitCode,
     combined: `${result.stdout}\n${result.stderr}`,
+    report,
     timedOut: result.timedOut,
     elapsedMs: result.elapsedMs,
     budgetMs,
@@ -207,10 +250,9 @@ async function runBunTest(
  *
  * Space-separated rather than comma-separated (the pass path's form) so the
  * tail can be pasted after a `bun test` invocation directly. Note the gate may
- * PARTITION the set — `src/mcp` files run isolated, `src/cockpit/web` gets the
- * dom-setup preload, `services/*` runs from the service directory — so a single
- * pasted command reproduces the selection, not necessarily every partition's
- * exact flags.
+ * PARTITION the set — `src/cockpit/web` gets the dom-setup preload, `services/*`
+ * runs from the service directory — so a single pasted command reproduces the
+ * selection, not necessarily every partition's exact flags.
  *
  * Rendered through `toBunTestPath`, the same anchoring the runner itself uses
  * (PR #3150 R1). Space-separation alone does NOT make the list pasteable: bun
@@ -259,8 +301,8 @@ export async function runFastRelatedTestGate(
    * Terminal decision for one partition, or null to continue to the next.
    *
    * The TIMEOUT branch is the one deliberate policy change in mt#3765, and it
-   * is deliberately NOT fail-closed. Fail-closed exists for the mt#2632 Bun
-   * defect, where a run truncates SILENTLY and its completeness is unknowable.
+   * is deliberately NOT fail-closed. Fail-closed exists for a run that ends
+   * early SILENTLY, with exit 0, so that its completeness is unknowable.
    * A watchdog kill is not silent: we know the budget, the elapsed time, and
    * which partition stopped. Treating a known, reported timeout as a commit
    * blocker made this gate unpassable for any change whose related set
@@ -270,8 +312,9 @@ export async function runFastRelatedTestGate(
    *
    * Deferring an unfinished local smoke to `.husky/pre-push` + CI is exactly
    * the under-inclusion trade find-related-tests.ts already documents as
-   * accepted. A missing summary WITHOUT a timeout still fails closed — that is
-   * the real truncation signal and it is untouched.
+   * accepted. A missing report WITHOUT a timeout still fails closed — that is
+   * the real truncation signal. A stopped partition has no report either,
+   * which is why the timeout is decided first.
    */
   // Total wall-clock across ALL partitions (PR #2733 R1). A per-partition
   // budget alone leaves the gate's total unbounded in the NUMBER of
@@ -296,12 +339,19 @@ export async function runFastRelatedTestGate(
 
   const terminalFor = (
     result: BunTestRunResult,
+    files: string[],
     failLabel: string
   ): { ok: boolean; reason: string; relatedCount: number; elapsedMs: number } | null => {
     if (result.timedOut) {
       return deferredForTimeout(result.timeoutMessage ?? "the partition was stopped.");
     }
-    const gate = evaluateBunTestSummary(result.combined, result.exitCode);
+    const gate = evaluateReportedRun({
+      output: result.combined,
+      exitCode: result.exitCode,
+      report: result.report,
+      // The report names files relative to the run's directory, without the "./".
+      files: files.map((file) => file.replace(/^\.\//, "")),
+    });
     if (!gate.ok) {
       return {
         ok: false,
@@ -336,10 +386,9 @@ export async function runFastRelatedTestGate(
       left
     );
     const result = await doRun(files, preload, ignore, cwd, partitionBudget);
-    return terminalFor(result, failLabel);
+    return terminalFor(result, files, failLabel);
   };
 
-  const mcpFiles = related.filter((f) => f.startsWith("src/mcp/"));
   const cockpitDomFiles = related.filter((f) => f.startsWith("src/cockpit/web/"));
   // mt#3776: services/<svc>/** tests must NOT go through the root-cwd
   // invocation -- bunfig's pathIgnorePatterns prunes them even when named
@@ -361,7 +410,7 @@ export async function runFastRelatedTestGate(
   }
   const serviceFileSet = new Set(serviceFiles);
   const regularFiles = related.filter(
-    (f) => !f.startsWith("src/mcp/") && !f.startsWith("src/cockpit/web/") && !serviceFileSet.has(f)
+    (f) => !f.startsWith("src/cockpit/web/") && !serviceFileSet.has(f)
   );
 
   if (regularFiles.length > 0) {
@@ -399,15 +448,6 @@ export async function runFastRelatedTestGate(
       "../../tests/setup.ts",
       undefined,
       serviceDir
-    );
-    if (terminal) return terminal;
-  }
-
-  // mt#2665: any related src/mcp test runs isolated, one file per process.
-  for (const file of mcpFiles) {
-    const terminal = await runPartition(
-      [toBunTestPath(file)],
-      `related test '${file}' FAILED (fail-closed, isolated run)`
     );
     if (terminal) return terminal;
   }

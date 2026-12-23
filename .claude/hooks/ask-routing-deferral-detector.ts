@@ -38,6 +38,7 @@
 //      is unchanged.
 
 import { readInput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   resolveParentTranscriptLinesForPath,
@@ -49,14 +50,14 @@ import type { TranscriptLine } from "./transcript";
 import { logCalibrationRecord, logEvaluationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { elideQuotedContexts, elideDoubleQuotedSpans } from "./elision";
-import {
-  CAPTURE_SCHEMA_FIELD,
-  CAPTURE_SCHEMA_VERSION,
-  extractMatchContext,
-} from "./judged-input-capture";
-import { createHash } from "node:crypto";
+import { captureFields, extractMatchContext } from "./judged-input-capture";
 import { cappedEvidenceLines, truncateToRenderedLength } from "./guard-feedback-format";
-import { STOP_INJECTED_OVERLAP_FAMILY, overlapTurnKey, readFlagged } from "./turn-end-scan-store";
+import {
+  STOP_INJECTED_OVERLAP_FAMILY,
+  overlapTurnKey,
+  readFlagged,
+  sha1Short,
+} from "./turn-end-scan-store";
 import { nominate } from "../../packages/domain/src/detectors/embedding-nomination";
 import type {
   ExemplarSet,
@@ -66,6 +67,7 @@ import { resolveNominationDeps } from "../../packages/domain/src/detectors/embed
 import { ensureHookDomainBootstrap } from "./domain-bootstrap";
 import { locateActionablesBlock, splitUnitClauses } from "./actionables-block";
 import type { ActionablesMarkerForm } from "./actionables-block";
+import { findEntityWebLinks } from "../../src/adapters/shared/entity-links";
 
 // ---------------------------------------------------------------------------
 // Public API: exported constants
@@ -315,12 +317,16 @@ export const RUNG2_NOMINATION_ENV_VAR = "MINSKY_ARD_RUNG2_NOMINATION";
 /** True when the operator has opted into the Rung-2 nomination path. */
 export function isRung2NominationEnabled(): boolean {
   const raw = process.env[RUNG2_NOMINATION_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 /** Outcome of scoring ONE match context against the settled-decision exemplars. */
 export type SettledNominationOutcome =
-  | { kind: "settled"; score: number }
+  // `segment` is the sentence that scored highest (mt#5450). Optional so an
+  // injected test nominator stays valid; the real one always sets it. A
+  // SUPPRESSOR never needs it — its match already has a context — but a
+  // nominator that ADDS a match has no other way to say which sentence it meant.
+  | { kind: "settled"; score: number; segment?: string }
   | { kind: "none" }
   | { kind: "degraded"; reason: string };
 
@@ -366,28 +372,38 @@ export function createNominator(
   exemplarSet: ExemplarSet,
   threshold: number
 ): SettledDecisionNominator {
-  let deps: NominationDeps | null | undefined;
+  let deps: NominationDeps | undefined;
   let latchedFailure: string | undefined;
 
   return async (context: string): Promise<SettledNominationOutcome> => {
     if (latchedFailure !== undefined) return { kind: "degraded", reason: latchedFailure };
 
     if (deps === undefined) {
+      let resolution: Awaited<ReturnType<typeof resolveNominationDeps>>;
       try {
         const bootstrap = await ensureHookDomainBootstrap();
         if (!bootstrap.ok) {
           latchedFailure = "bootstrap-failed";
           return { kind: "degraded", reason: latchedFailure };
         }
-        deps = await resolveNominationDeps();
+        resolution = await resolveNominationDeps();
       } catch (err) {
         latchedFailure = `resolve-threw: ${err instanceof Error ? err.message : String(err)}`;
         return { kind: "degraded", reason: latchedFailure };
       }
-    }
-    if (deps === null) {
-      latchedFailure = "provider-unconfigured";
-      return { kind: "degraded", reason: latchedFailure };
+      // mt#5051: the resolver now says WHICH degraded state it is in. The two
+      // labels are distinct on purpose (ADR-035 rule 3) — `provider-unconfigured`
+      // is the healthy no-key state; `provider-unavailable` is a fault and
+      // carries the provider plus the resolver's already-scrubbed cause.
+      if (resolution.kind === "unconfigured") {
+        latchedFailure = "provider-unconfigured";
+        return { kind: "degraded", reason: latchedFailure };
+      }
+      if (resolution.kind === "unavailable") {
+        latchedFailure = `provider-unavailable: ${resolution.provider}: ${resolution.reason}`;
+        return { kind: "degraded", reason: latchedFailure };
+      }
+      deps = resolution.deps;
     }
 
     // PR #3395 R1. `nominate` ALREADY refuses a non-semantic provider before it
@@ -416,7 +432,7 @@ export function createNominator(
     }
     const best = result.nominations[0];
     if (best === undefined) return { kind: "none" };
-    return { kind: "settled", score: best.score };
+    return { kind: "settled", score: best.score, segment: best.segment };
   };
 }
 
@@ -626,7 +642,7 @@ export const ACTIONABLES_NOMINATION_ENV_VAR = "MINSKY_ARD_ACTIONABLES_NOMINATION
 /** True when the operator has opted into the actionables-decision path. */
 export function isActionablesNominationEnabled(): boolean {
   const raw = process.env[ACTIONABLES_NOMINATION_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 /** Build the real-wired actionables-decision nominator. */
@@ -746,11 +762,6 @@ export type ActionablesEvaluationWriter = (record: Record<string, unknown>, cwd?
 export const defaultActionablesEvaluationWriter: ActionablesEvaluationWriter = (record, cwd) => {
   logEvaluationRecord(CALIBRATION_LOG_NAME, record, { fallbackCwd: cwd });
 };
-
-/** Short sha1, matching the Stop guard's key derivation. */
-function sha1Short(input: string): string {
-  return createHash("sha1").update(input).digest("hex").slice(0, 16);
-}
 
 // ---------------------------------------------------------------------------
 // Sub-class types
@@ -1765,7 +1776,11 @@ const ASK_CITATION_RE = /\bask#\d+\b|minsky:\/\/ask\/[0-9a-f-]{8,}/i;
  * whether a decision was actually routed.
  */
 export function citesFiledAsk(sentence: string): boolean {
-  return ASK_CITATION_RE.test(sentence);
+  // mt#5919: a Claude app chat cites an ask by its web address instead.
+  return (
+    ASK_CITATION_RE.test(sentence) ||
+    findEntityWebLinks(sentence).some((link) => link.type === "ask")
+  );
 }
 
 /**
@@ -1863,10 +1878,7 @@ export async function run(
   writeActionablesEvaluation: ActionablesEvaluationWriter = defaultActionablesEvaluationWriter
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -2017,7 +2029,28 @@ export async function run(
       timestamp: new Date().toISOString(),
       session_id: input.session_id,
       injection_enabled: INJECTION_ENABLED,
-      [CAPTURE_SCHEMA_FIELD]: CAPTURE_SCHEMA_VERSION,
+      // mt#3866: stamps the capture marker AND the distinct-fire digest
+      // together. Before this, all 58 records in the live window carried the
+      // marker and no identifier, so four byte-identical records could not be
+      // told apart from four genuine emissions of one sentence.
+      ...captureFields(assistantText),
+      // mt#3866 SC1's second half — "where the writer has it, a turn anchor".
+      // This path HAS one: the dispatcher resolves `recordedAnchor` once per
+      // invocation, and its `turnKey` is the opening prompt line's uuid.
+      //
+      // Stamped BESIDE the digest rather than instead of it, because the two
+      // answer different questions and only one is universal. The digest
+      // answers "same TEXT" and is available on every path; `turn_key` answers
+      // "same TURN", which is strictly what the ambiguity was about — two
+      // genuinely distinct turns emitting the identical sentence hash the same
+      // and would group as one, a limitation `captureFields`' own docblock
+      // names. The sweep still groups on the digest (see `countDistinctFires`)
+      // because a window mixing records with and without a turn key would
+      // split one turn across two grouping keys; this field is here for a
+      // reader or a replay that wants the finer answer.
+      ...(ctx.recordedAnchor?.turnKey !== undefined
+        ? { turn_key: ctx.recordedAnchor.turnKey }
+        : {}),
       matches: calibrationMatches(matches),
       suppressionReasons,
       // ADR-024's degraded MARKER. Present only when a nomination was attempted
@@ -2053,10 +2086,7 @@ export async function run(
 
 export async function main(): Promise<void> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -2165,7 +2195,9 @@ export async function main(): Promise<void> {
     timestamp: new Date().toISOString(),
     session_id: input.session_id,
     injection_enabled: INJECTION_ENABLED,
-    [CAPTURE_SCHEMA_FIELD]: CAPTURE_SCHEMA_VERSION,
+    // mt#3866 — see the sibling site in `run()` for why marker and digest are
+    // stamped by one call.
+    ...captureFields(assistantText),
     matches: calibrationMatches(matches),
     suppressionReasons,
     ...(settledRung2.degradedReason !== undefined

@@ -11,10 +11,20 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
-import { TranscriptWatcher } from "./transcript-watcher";
+import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
+
+import {
+  NeedsWholeChatError,
+  RetryIngestLaterError,
+  TranscriptWatcher,
+} from "./transcript-watcher";
 import { TranscriptWatcherTracker } from "./transcript-watcher-tracker";
+
+const ONE_LINE = '{"type":"user"}\n';
+/** The bound on one ingest. The one on the place of an ingest that was given up is longer. */
+const INGEST_BOUND_MS = 300_000;
 
 const userLine = (text: string, ts: string) =>
   JSON.stringify({
@@ -258,7 +268,9 @@ describe("TranscriptWatcher bounded ingest and in-flight visibility (mt#4492)", 
   /** A timeout arm that wins the race immediately — no real 90s wait. */
   const instantTimeout = async () => ({ timedOut: true }) as const;
 
-  const makeWatcher = (over: { timeoutSignal?: () => Promise<{ timedOut: true }> } = {}) =>
+  const makeWatcher = (
+    over: { timeoutSignal?: (ms: number) => Promise<{ timedOut: true }> } = {}
+  ) =>
     new TranscriptWatcher({
       claudeProjectsDir: root,
       tracker,
@@ -449,7 +461,9 @@ describe("TranscriptWatcher bounded ingest and in-flight visibility (mt#4492)", 
     // A timeout arm whose firing this test controls, one gate per ingest, so a
     // straggler can be made to time out AFTER the pause is already armed.
     const gates: Deferred[] = [];
-    const gatedTimeout = async () => {
+    const gatedTimeout = async (ms: number) => {
+      // Not this test's subject: an ingest that was given up frees its place at once.
+      if (ms > INGEST_BOUND_MS) return { timedOut: true } as const;
       const d = deferred();
       gates.push(d);
       await d.promise;
@@ -499,7 +513,9 @@ describe("TranscriptWatcher bounded ingest and in-flight visibility (mt#4492)", 
     for (const f of files) await writeLines(f, [userLine("x", "2026-08-24T00:00:00.000Z")]);
 
     const gates: Deferred[] = [];
-    const gatedTimeout = async () => {
+    const gatedTimeout = async (ms: number) => {
+      // Not this test's subject: an ingest that was given up frees its place at once.
+      if (ms > INGEST_BOUND_MS) return { timedOut: true } as const;
       const d = deferred();
       gates.push(d);
       await d.promise;
@@ -559,7 +575,9 @@ describe("TranscriptWatcher bounded ingest and in-flight visibility (mt#4492)", 
     for (const f of files) await writeLines(f, [userLine("x", "2026-08-24T00:00:00.000Z")]);
 
     const gates: Deferred[] = [];
-    const gatedTimeout = async () => {
+    const gatedTimeout = async (ms: number) => {
+      // Not this test's subject: an ingest that was given up frees its place at once.
+      if (ms > INGEST_BOUND_MS) return { timedOut: true } as const;
       const d = deferred();
       gates.push(d);
       await d.promise;
@@ -619,5 +637,339 @@ describe("TranscriptWatcher bounded ingest and in-flight visibility (mt#4492)", 
     expect(tracker.getSummary(clockMs).ingestPausedUntil).toBeNull();
 
     gate.resolve();
+  });
+});
+
+describe("TranscriptWatcher limits how much it ingests at once (mt#5909)", () => {
+  let root: string;
+  let tracker: TranscriptWatcherTracker;
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), "transcript-watcher-limit-"));
+    tracker = TranscriptWatcherTracker.resetForTest();
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const writeSessions = async (count: number): Promise<string[]> => {
+    const paths = Array.from({ length: count }, (_, i) => join(root, "proj", `sess-${i}.jsonl`));
+    for (const path of paths) await writeLines(path, [userLine("a", "2026-06-18T00:00:00.000Z")]);
+    return paths;
+  };
+
+  test.each(["ends", "never ends"])("an ingest that was given up and %s", async (how) => {
+    const [hangs, waits] = ["hangs", "waits"].map((name) => join(root, `${name}.jsonl`));
+    if (!hangs || !waits) throw new Error("no files");
+    for (const file of [hangs, waits]) await writeFile(file, ONE_LINE);
+    const begun: string[] = [];
+    let end = (): void => {};
+    let giveBack = (): void => {};
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      maxConcurrentIngests: 1,
+      startTimer: () => () => {},
+      // The first bound is over at once, the one for the place when the test says so.
+      timeoutSignal: (ms) =>
+        ms <= INGEST_BOUND_MS
+          ? Promise.resolve({ timedOut: true } as const)
+          : new Promise((resolve) => (giveBack = () => resolve({ timedOut: true }))),
+      ingestFile: async (file) => {
+        begun.push(basename(file, ".jsonl"));
+        if (file === hangs) await new Promise<void>((resolve) => (end = resolve));
+        return 1;
+      },
+    });
+
+    await watcher.processFile(hangs);
+    await appendFile(hangs, ONE_LINE);
+    await watcher.processFile(hangs); // it still runs, so it is not begun again
+    const second = watcher.processFile(waits);
+    await Bun.sleep(20);
+    expect(begun).toEqual(["hangs"]);
+    expect(tracker.getSummary(Date.now()).ingestsInFlight).toBe(1);
+
+    if (how === "ends") end();
+    else giveBack();
+    await second;
+    expect(begun).toEqual(["hangs", "waits"]);
+    await Bun.sleep(1);
+    expect(tracker.getSummary(Date.now()).ingestsInFlight).toBe(0);
+  });
+
+  test("chats that turn out to need more than their new lines queue as whole chats", async () => {
+    const names = ["a", "b", "c", "d", "e"];
+    const tails = new ChatTails();
+    let [running, most] = [0, 0];
+    const whole: string[] = [];
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      tails,
+      ingestFile: async (file, onlyNewLines) => {
+        const name = basename(file, ".jsonl");
+        tails.forget(name); // as the ingest does, which takes out what is kept
+        if (onlyNewLines) throw new NeedsWholeChatError();
+        most = Math.max(most, ++running);
+        await Bun.sleep(5);
+        running--;
+        whole.push(name);
+        return 1;
+      },
+    });
+    for (const name of names) {
+      tails.keep(name, { lastOrdinal: 0, launchKnown: false }, [], 0);
+      await writeFile(join(root, `${name}.jsonl`), ONE_LINE);
+    }
+
+    await Promise.all(names.map((name) => watcher.processFile(join(root, `${name}.jsonl`))));
+    expect(whole.sort()).toEqual(names);
+    expect(most).toBe(2);
+  });
+
+  test("nothing begins after a stop, neither what waits nor what is to be tried again", async () => {
+    const [first, second] = ["first", "second"].map((name) => join(root, `${name}.jsonl`));
+    if (!first || !second) throw new Error("no files");
+    for (const file of [first, second]) await writeFile(file, ONE_LINE);
+    const begun: string[] = [];
+    let timers = 0;
+    let fail = (): void => {};
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      maxConcurrentIngests: 1,
+      startTimer: () => {
+        timers++;
+        return () => {};
+      },
+      ingestFile: async (file) => {
+        begun.push(basename(file, ".jsonl"));
+        await new Promise<never>((_, reject) => (fail = () => reject(new RetryIngestLaterError())));
+        return 1;
+      },
+    });
+
+    const work = [first, second].map((file) => watcher.processFile(file));
+    while (begun.length === 0) await Bun.sleep(1);
+    watcher.stop();
+    fail();
+    await Promise.all(work);
+    // No name: each file is looked up on disk before it queues, so either can begin first.
+    expect({ begun: begun.length, timers }).toEqual({ begun: 1, timers: 0 });
+  });
+
+  test("new lines of a known chat do not wait for whole chats", async () => {
+    const [large, larger, small] = ["large", "larger", "small"].map((name) =>
+      join(root, `${name}.jsonl`)
+    );
+    const tails = new ChatTails();
+    tails.keep("small", { lastOrdinal: 0, launchKnown: false }, [], 0);
+    const ingested: string[] = [];
+    let release = (): void => {};
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      tails,
+      ingestFile: async (file) => {
+        if (file !== small) await released;
+        ingested.push(basename(file, ".jsonl"));
+        return 1;
+      },
+    });
+
+    const files = [large, larger, small].filter((file) => file !== undefined);
+    for (const file of files) await writeFile(file, ONE_LINE);
+    const wholeChats = [large, larger].map((file) => watcher.processFile(file ?? ""));
+    await watcher.processFile(small ?? "");
+    expect(ingested).toEqual(["small"]);
+
+    release();
+    await Promise.all(wholeChats);
+    expect(ingested.sort()).toEqual(["large", "larger", "small"]);
+  });
+
+  test("many files that change together are ingested two at a time, and each one is ingested", async () => {
+    const paths = await writeSessions(12);
+    let running = 0;
+    let mostAtOnce = 0;
+    const ingested: string[] = [];
+    // No ingest ends before every file has either started or queued, so a missing limit shows.
+    const allArrived = async () => {
+      for (;;) {
+        const load = tracker.describeIngests(() => 0);
+        if (ingested.length + load.running.length + load.waiting === paths.length) return;
+        await Bun.sleep(1);
+      }
+    };
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      ingestFile: async (path) => {
+        running++;
+        mostAtOnce = Math.max(mostAtOnce, running);
+        if (ingested.length === 0) await allArrived();
+        ingested.push(path);
+        running--;
+        return 1;
+      },
+    });
+
+    await Promise.all(paths.map((path) => watcher.processFile(path)));
+
+    expect(mostAtOnce).toBe(2);
+    expect(ingested.sort()).toEqual([...paths].sort());
+  });
+
+  test("a failed ingest gives its place to the next file", async () => {
+    const paths = await writeSessions(5);
+    const ingested: string[] = [];
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      maxConcurrentIngests: 1,
+      ingestFile: async (path) => {
+        ingested.push(path);
+        throw new Error("made-up failure");
+      },
+    });
+
+    await Promise.allSettled(paths.map((path) => watcher.processFile(path)));
+
+    expect(ingested.sort()).toEqual([...paths].sort());
+  });
+
+  test("a file that grew during its ingest is ingested again without a further event", async () => {
+    const [session] = await writeSessions(1);
+    if (!session) throw new Error("no session");
+    let ingests = 0;
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      ingestFile: async () => {
+        ingests++;
+        if (ingests === 1) {
+          await appendFile(session, `${userLine("b", "2026-06-18T00:00:01.000Z")}\n`);
+          await watcher.processFile(session); // the event for that append
+        }
+        return 1;
+      },
+    });
+
+    await watcher.processFile(session);
+
+    expect(ingests).toBe(2);
+  });
+
+  test("a failed ingest is tried again later, once, and with the same lines", async () => {
+    const [session] = await writeSessions(1);
+    if (!session) throw new Error("no session");
+    const timers: Array<{ run: () => Promise<void>; ms: number }> = [];
+    let databaseUp = false;
+    let ingests = 0;
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      startTimer: (run, ms) => {
+        timers.push({ run, ms });
+        return () => {};
+      },
+      ingestFile: async () => {
+        ingests++;
+        if (!databaseUp) throw new RetryIngestLaterError();
+        return 1;
+      },
+    });
+
+    await watcher.processFile(session);
+    await watcher.processFile(session); // a second event while the retry is due
+    expect(ingests).toBe(2);
+    expect(timers).toHaveLength(1);
+    expect(tracker.getActiveSessions()[0]?.lastIngestAt).toBeNull();
+
+    databaseUp = true;
+    await timers[0]?.run();
+
+    expect(ingests).toBe(3);
+    expect(tracker.getActiveSessions()[0]?.lastIngestAt).not.toBeNull();
+    expect(timers).toHaveLength(1);
+  });
+
+  test("a file whose ingest was given up is tried again, also after the pause that follows", async () => {
+    const [session] = await writeSessions(1);
+    if (!session) throw new Error("no session");
+    const timers: Array<() => Promise<void>> = [];
+    let clockMs = 0;
+    let answers = false;
+    let ingests = 0;
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      now: () => clockMs,
+      startTimer: (run) => {
+        timers.push(run);
+        return () => {};
+      },
+      timeoutSignal: () =>
+        answers ? new Promise<never>(() => {}) : Promise.resolve({ timedOut: true } as const),
+      ingestFile: async () => {
+        ingests++;
+        if (!answers) await new Promise<never>(() => {});
+        return 1;
+      },
+    });
+
+    await watcher.processFile(session);
+    await timers[0]?.();
+    await timers[1]?.(); // the third ingest that is given up starts the pause
+    expect(ingests).toBe(3);
+    expect(tracker.getSummary(clockMs).ingestPausedUntil).not.toBeNull();
+
+    await timers[2]?.(); // still pausing: no ingest, but the file is not forgotten
+    expect(ingests).toBe(3);
+
+    answers = true;
+    clockMs = 6 * 60_000;
+    await timers[3]?.();
+    expect(ingests).toBe(4);
+    expect(tracker.getActiveSessions()[0]?.lastIngestAt).not.toBeNull();
+    expect(timers).toHaveLength(4);
+  });
+
+  test("the tracker names the running ingests and counts the waiting ones", async () => {
+    const paths = await writeSessions(3);
+    const release = deferred();
+    const entered = deferred();
+    const watcher = new TranscriptWatcher({
+      claudeProjectsDir: root,
+      tracker,
+      maxConcurrentIngests: 1,
+      now: () => 1_000,
+      ingestFile: async () => {
+        entered.resolve();
+        await release.promise;
+        return 1;
+      },
+    });
+
+    const all = Promise.all(paths.map((path) => watcher.processFile(path)));
+    await entered.promise;
+    while (tracker.describeIngests(() => 0, 1_000).waiting < 2) await Bun.sleep(1);
+    const load = tracker.describeIngests(() => 3 * 1024 * 1024, 5_000);
+    release.resolve();
+    await all;
+
+    expect(load.running).toEqual([
+      { file: expect.stringMatching(/^sess-\d\.jsonl$/), megabytes: 3, ageMs: 4_000 },
+    ]);
+    expect(load.waiting).toBe(2);
+    expect(load.waitingMegabytes).toBe(6);
+    expect(tracker.describeIngests(() => 0, 5_000)).toEqual({
+      running: [],
+      waiting: 0,
+      waitingMegabytes: 0,
+    });
   });
 });

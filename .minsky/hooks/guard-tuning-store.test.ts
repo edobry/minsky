@@ -469,3 +469,75 @@ describe("readTunedThreshold — precedence", () => {
     expect(readTunedThreshold(KEY, DEFAULT, { env: {} })).toBe(DEFAULT);
   });
 });
+
+describe("a store that is there and cannot be read is not replaced (mt#6005)", () => {
+  const mutations = {
+    writeTunedValue: (deps: GuardTuningStoreFsDeps) =>
+      writeTunedValue(KEY, 300, {
+        appliedAt: LATER,
+        storePath: STORE_PATH,
+        fsDeps: deps,
+        lockDeps: makeLock(),
+      }),
+    revertTunedValue: (deps: GuardTuningStoreFsDeps) =>
+      revertTunedValue(KEY, {
+        appliedAt: LATER,
+        storePath: STORE_PATH,
+        fsDeps: deps,
+        lockDeps: makeLock(),
+      }),
+  };
+
+  for (const [name, mutate] of Object.entries(mutations)) {
+    test(`${name} leaves text that is no store as it is, and names the file`, () => {
+      for (const content of ["{not json", "[1,2,3]"]) {
+        const { deps, files } = makeFs({ [STORE_PATH]: content });
+
+        expect(() => mutate(deps)).toThrow(STORE_PATH);
+        expect(files[STORE_PATH]).toBe(content);
+      }
+    });
+
+    test(`${name} leaves a file whose read fails as it is`, () => {
+      const stored = JSON.stringify({ other: { value: 7, appliedAt: NOW } });
+      const { deps, files } = makeFs({ [STORE_PATH]: stored });
+      const failing: GuardTuningStoreFsDeps = {
+        ...deps,
+        readFileSync: () => {
+          throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+        },
+      };
+
+      expect(() => mutate(failing)).toThrow(STORE_PATH);
+      expect(files[STORE_PATH]).toBe(stored);
+    });
+  }
+
+  for (const [name, mutate] of Object.entries(mutations)) {
+    test(`${name} stores what the read it checked held, when a second read would fail`, () => {
+      const other = { value: 7, appliedAt: NOW };
+      const stored = JSON.stringify({ other, [KEY]: { value: 5, appliedAt: NOW } });
+      const { deps, files } = makeFs({ [STORE_PATH]: stored });
+      let reads = 0;
+      const once: GuardTuningStoreFsDeps = {
+        ...deps,
+        readFileSync: (p, e) => {
+          if (++reads > 1) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+          return deps.readFileSync(p, e);
+        },
+      };
+
+      mutate(once);
+
+      expect(JSON.parse(files[STORE_PATH] as string).other).toEqual(other);
+    });
+  }
+
+  for (const [name, mutate] of Object.entries(mutations)) {
+    test(`${name} takes an empty file for a missing one`, () => {
+      const { deps } = makeFs({ [STORE_PATH]: "\n" });
+
+      expect(() => mutate(deps)).not.toThrow();
+    });
+  }
+});

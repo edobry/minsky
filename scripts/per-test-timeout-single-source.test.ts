@@ -34,11 +34,7 @@ const CONSTANT_NAME = "FULL_SUITE_PER_TEST_TIMEOUT_MS";
 const OLD_LITERAL = "--timeout=15000";
 
 /** Runners that execute the FULL suite, and so must use the derived budget. */
-const FULL_SUITE_RUNNERS = [
-  "run-tests-main.ts",
-  "run-tests-mcp-isolated.ts",
-  "run-tests-main-sharded.ts",
-];
+const FULL_SUITE_RUNNERS = ["run-tests-main.ts", "run-tests-main-sharded.ts"];
 
 /**
  * The pre-commit related-test gate. It keeps 15s DELIBERATELY: its partition

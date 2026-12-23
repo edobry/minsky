@@ -33,7 +33,8 @@
 // @see src/mcp/daemon-state.ts — writes the daemon state file on startup
 // @see src/mcp/server.ts — calls writeDaemonState("minsky") in start()
 
-import { readInput, writeOutput, execWithPath, CANARY_MODE_ENV } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { readInput, writeOutput, execWithPath, CANARY_MODE_ENV, encodeProjectDir } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -266,14 +267,6 @@ export function resolveMinskyHomeDir(
 // ---------------------------------------------------------------------------
 
 /**
- * Encode a project directory path into a stable directory name.
- * Mirrors the pattern used by skill-staleness-detector.ts.
- */
-export function encodeProjectDir(absPath: string): string {
-  return absPath.replace(/[/\\]/g, "-").replace(/^-/, "");
-}
-
-/**
  * Resolve the per-session tracker file path.
  * Layout: ~/.claude/mcp-daemon-staleness/<encoded-cwd>/<session_id>.json
  */
@@ -412,8 +405,7 @@ export function decideAndUpdate(args: {
     args.trackerPathOverride ?? resolveTrackerPath(args.projectDir, args.sessionId, home);
 
   // Opt-out short-circuit.
-  const optOut = (args.env[OPT_OUT_ENV] ?? "").toLowerCase();
-  if (optOut === "1" || optOut === "true" || optOut === "yes") {
+  if (isTruthyEnvValue(args.env[OPT_OUT_ENV])) {
     return {
       injection: null,
       newTracker: null,

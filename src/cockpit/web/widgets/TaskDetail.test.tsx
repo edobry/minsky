@@ -7,11 +7,12 @@
  * Unconverted class: no hover card, no resolved label. TaskIdChip (shared by
  * the Parent section, Children rows, and both Dependencies lists) now routes
  * through the shared <EntityRef> in children mode — the row already shows
- * the referenced task's title + <StatusBadge> adjacent, so default mode's
+ * the referenced task's title + <TaskStatusBadge> adjacent, so default mode's
  * derived "id · label" text would duplicate that.
  *
  * Run via: bun run test:components
  */
+import { jsonResponse } from "../test-utils/query-client";
 import { describe, test, expect, afterEach, mock } from "bun:test";
 import { render, cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -24,10 +25,6 @@ afterEach(() => {
   cleanup();
   global.fetch = originalFetch;
 });
-
-function jsonResponse(body: unknown, ok = true): Response {
-  return { ok, json: async () => body } as Response;
-}
 
 function fallback(): Response {
   return jsonResponse({ state: "degraded", reason: "not mocked" });

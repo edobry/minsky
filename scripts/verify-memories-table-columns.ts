@@ -43,17 +43,25 @@
  * be satisfied by a data slice with zero tagged rows would be exactly the
  * kind of probe that returns the same verdict whether or not the system is
  * broken (mem#704). So this scans the first `ROWS_TO_SCAN` rows and requires
- * at least one with a non-empty tags cell — if none is found, that is
- * recorded as a failure and the script exits 1, never a silent pass.
+ * at least one with a non-empty tags cell, and at least one of those inside
+ * the viewport for the paint-order assertion. Either missing means the check
+ * could not be exercised, which is never a silent pass.
  *
- * Note that this collapses "the check could not run" into the same exit code
- * as "the check ran and found overlap". Both fail closed, which is the
- * property that matters, but a caller cannot currently tell them apart from
- * the exit code alone — only from the message. `EXIT_INCOMPLETE` (2) is
- * already exported from `./lib/verify-preflight` and the preflight uses it
- * for its own could-not-run case, so adopting it here for the zero-tagged-rows
- * case would be a small, self-contained improvement rather than a cross-script
- * change. Tracked at mt#4786.
+ * Exit codes. "Could not run" and "ran and found a defect" call for different
+ * responses, so they get different codes:
+ *
+ *   - 0 `PASS:` — both assertions ran on tagged rows and held.
+ *   - 1 `FAIL:` — an assertion found overlap, the rows never rendered, a row
+ *     is missing its Created or Tags cell (the markup this script measures
+ *     changed), or the run itself broke (CDP socket, tab, or a measurement
+ *     exception). A real
+ *     failure always wins: one is reported as `FAIL:` even when the other
+ *     viewport could not be exercised.
+ *   - 2 `INCOMPLETE:` — `EXIT_INCOMPLETE`, shared with the preflight's own
+ *     could-not-run case. No tagged row among the first `ROWS_TO_SCAN`, or no
+ *     tagged row inside the viewport, so an assertion had nothing to measure.
+ *   - 0 `SKIP:` / 2 `INCOMPLETE:` from the preflight, before any of the above,
+ *     when the cockpit or CDP endpoint is absent or too slow.
  *
  * Usage:
  *   bun scripts/verify-memories-table-columns.ts
@@ -85,7 +93,9 @@
  * Sibling: `scripts/verify-cockpit-shell-scroll.ts` (mt#3335/mt#3338), whose
  * CDP plumbing and preflight usage this follows.
  */
-import { preflightCockpit } from "./lib/verify-preflight";
+import { cdp, evaluate, openTab, sleep } from "./lib/cdp-tab";
+import { EXIT_INCOMPLETE, preflightCockpit } from "./lib/verify-preflight";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
 const CDP = process.env["MINSKY_CDP_URL"] ?? "http://127.0.0.1:9222";
@@ -99,48 +109,6 @@ const WIDE = { width: 1920, height: 1100 };
 await preflightCockpit({ cockpitUrl: COCKPIT, cdpUrl: CDP });
 
 // --- CDP plumbing (shape follows verify-cockpit-shell-scroll.ts) ----------
-
-type CdpResult = { result?: { value?: string }; exceptionDetails?: unknown };
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(ws: WebSocket, expression: string): Promise<string> {
-  const r = await cdp(ws, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result?.value ?? "";
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function navigate(ws: WebSocket, url: string): Promise<void> {
   await cdp(ws, "Page.enable");
@@ -222,7 +190,8 @@ async function checkViewport(
   ws: WebSocket,
   label: string,
   viewport: { width: number; height: number },
-  failures: string[]
+  failures: string[],
+  incomplete: string[]
 ): Promise<void> {
   await cdp(ws, "Emulation.setDeviceMetricsOverride", {
     width: viewport.width,
@@ -244,10 +213,25 @@ async function checkViewport(
   await sleep(500);
 
   const rows = JSON.parse(await evaluate(ws, READ_ROWS)) as RowMeasurement[];
-  const withTags = rows.filter((r) => r.hasCells && r.hasTagChips);
+
+  // Every row renders both cells, so a missing one means the page no longer
+  // has the structure this script measures. That is a failure, checked BEFORE
+  // the tag-data precondition below: filtered out first, a renamed or removed
+  // column would otherwise read as "no tagged rows" and exit 2 instead of 1.
+  const missingCells = rows.filter((r) => !r.hasCells);
+  if (missingCells.length > 0) {
+    failures.push(
+      `${label}: ${missingCells.length}/${rows.length} scanned rows have no ` +
+        `[data-col="created"] or [data-col="tags"] cell (rows ` +
+        `${missingCells.map((r) => r.index).join(", ")}) — the table markup changed`
+    );
+    return;
+  }
+
+  const withTags = rows.filter((r) => r.hasTagChips);
 
   if (withTags.length === 0) {
-    failures.push(
+    incomplete.push(
       `${label}: none of the first ${ROWS_TO_SCAN} rows had any tag chips — cannot exercise the ` +
         `overlap this script checks for (data-dependent; not a pass)`
     );
@@ -258,7 +242,7 @@ async function checkViewport(
 
   const withTagsInViewport = withTags.filter((r) => r.inViewport);
   if (withTagsInViewport.length === 0) {
-    failures.push(
+    incomplete.push(
       `${label}: no tagged row among the first ${ROWS_TO_SCAN} is inside the viewport — cannot ` +
         `run the paint-order assertion (data/layout-dependent; not a pass)`
     );
@@ -297,6 +281,7 @@ async function checkViewport(
 // --- Run -------------------------------------------------------------------
 
 const failures: string[] = [];
+const incomplete: string[] = [];
 const teardown: Array<() => Promise<unknown>> = [];
 async function teardownAll(): Promise<void> {
   for (const step of teardown.reverse()) await step().catch(() => {});
@@ -304,32 +289,19 @@ async function teardownAll(): Promise<void> {
 
 let ws: WebSocket;
 try {
-  const newRes = await fetch(`${CDP}/json/new?about:blank`, { method: "PUT" });
-  const target = (await newRes.json()) as { id: string; webSocketDebuggerUrl: string };
-  teardown.push(() => fetch(`${CDP}/json/close/${target.id}`));
-  ws = new WebSocket(target.webSocketDebuggerUrl);
-  teardown.push(async () => ws.close());
-  await new Promise<void>((res, rej) => {
-    const timer = setTimeout(() => rej(new Error("CDP socket did not open within 15s")), 15_000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timer);
-      res();
-    });
-    ws.addEventListener("error", () => {
-      clearTimeout(timer);
-      rej(new Error("CDP socket failed"));
-    });
-  });
+  const tab = await openTab({ cdpUrl: CDP, url: "about:blank" });
+  teardown.push(tab.close);
+  ws = tab.ws;
 } catch (err) {
   await teardownAll();
-  console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
+  console.error(`FAIL: ${getLoggableErrorSummary(err)}`);
   process.exit(1);
 }
 
 try {
-  await cdp(ws, "Runtime.enable");
-  await checkViewport(ws, "1440x1000 (AT1)", NARROW_AT1, failures);
-  await checkViewport(ws, "1920x1100 (reported regression width)", WIDE, failures);
+  // openTab has already enabled Runtime and focus emulation (mt#4349).
+  await checkViewport(ws, "1440x1000 (AT1)", NARROW_AT1, failures, incomplete);
+  await checkViewport(ws, "1920x1100 (reported regression width)", WIDE, failures, incomplete);
 } catch (err) {
   failures.push(`measurement error: ${err instanceof Error ? err.message : String(err)}`);
 } finally {
@@ -339,7 +311,19 @@ try {
 if (failures.length > 0) {
   console.error(`\nFAIL: ${failures.length} column-overlap assertion(s) failed:`);
   for (const f of failures) console.error(`  - ${f}`);
+  if (incomplete.length > 0) {
+    console.error(`\nAlso could not be exercised:`);
+    for (const f of incomplete) console.error(`  - ${f}`);
+  }
   process.exit(1);
+}
+
+if (incomplete.length > 0) {
+  console.error(
+    `\nINCOMPLETE: the column-overlap check was NOT performed in ${incomplete.length} case(s):`
+  );
+  for (const f of incomplete) console.error(`  - ${f}`);
+  process.exit(EXIT_INCOMPLETE);
 }
 
 console.log(

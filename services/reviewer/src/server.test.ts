@@ -13,12 +13,13 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { createOctokit } from "./github-client";
 import { sign } from "@octokit/webhooks-methods";
 import type { ReviewerConfig } from "./config";
 import type { ReviewResult } from "./review-worker";
 import { createApp, type RunReviewFn, type TerminalCheckRunPublication } from "./server";
 import type { AlertSink } from "./alert-sink";
-import { recoverPendingReviews } from "./boot-recovery";
+import { READY_FOR_REVIEW, recoverPendingReviews } from "./boot-recovery";
 
 // ---------------------------------------------------------------------------
 // Shared test fixtures
@@ -57,11 +58,13 @@ const STUB_REVIEW_RESULT: ReviewResult = {
   tier: 3,
 };
 
-/** Build a minimal pull_request.opened payload. */
-function buildPRPayload(overrides: Partial<{ draft: boolean; prNumber: number }> = {}): string {
-  const { draft = false, prNumber = 42 } = overrides;
+/** Build a minimal pull_request payload. */
+function buildPRPayload(
+  overrides: Partial<{ action: string; draft: boolean; prNumber: number }> = {}
+): string {
+  const { action = "opened", draft = false, prNumber = 42 } = overrides;
   return JSON.stringify({
-    action: "opened",
+    action,
     pull_request: {
       number: prNumber,
       user: { login: "author" },
@@ -169,6 +172,53 @@ function findLogEvent(logs: string[], eventName: string): Record<string, unknown
 // Webhook handler: returns 200 quickly
 // ---------------------------------------------------------------------------
 
+test("signed review submissions and dismissals reconcile the current PR head without a model run", async () => {
+  const targets: unknown[] = [];
+  const reviews: number[] = [];
+  const { server } = createApp(
+    BASE_CONFIG,
+    async (_cfg, _owner, _repo, pr) => {
+      reviews.push(pr);
+      return STUB_REVIEW_RESULT;
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async (_client, _config, target) => {
+      targets.push(target);
+    }
+  );
+  const target = { owner: "edobry", repo: "minsky", baseBranch: "main", headSha: "a".repeat(40) };
+  try {
+    for (const action of ["submitted", "dismissed"]) {
+      const body = JSON.stringify({
+        action,
+        repository: { owner: { login: target.owner }, name: target.repo },
+        pull_request: {
+          number: 42,
+          base: { ref: target.baseBranch },
+          head: { sha: target.headSha },
+        },
+        review: { commit_id: "b".repeat(40) },
+      });
+      const result = await sendWebhook(
+        `http://localhost:${server.port}`,
+        body,
+        "pull_request_review"
+      );
+      expect(result.status).toBe(200);
+    }
+    expect(targets).toEqual([target, target]);
+    expect(reviews).toEqual([]);
+  } finally {
+    server.stop(true);
+  }
+});
+
 describe("webhook handler", () => {
   let server: ReturnType<typeof Bun.serve>;
   let baseUrl: string;
@@ -212,6 +262,42 @@ describe("webhook handler", () => {
 
     // Wait for the review to have been kicked off (resolveReview will be called)
     await reviewStarted;
+  });
+
+  async function deliverReadiness(draft: boolean, headSha = "abc123") {
+    const reviews: Array<{ pr: number; sha?: string }> = [];
+    const { server: reviewer } = createApp(
+      BASE_CONFIG,
+      async (_cfg, _owner, _repo, pr, _author, _id, sha) => {
+        reviews.push({ pr, sha });
+        return STUB_REVIEW_RESULT;
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => ({ state: "open", draft, headSha })
+    );
+    try {
+      const url = `http://localhost:${reviewer.port}`;
+      const response = await sendWebhook(url, buildPRPayload({ action: READY_FOR_REVIEW }));
+      expect(response.status).toBe(200);
+      return reviews;
+    } finally {
+      reviewer.stop(true);
+    }
+  }
+
+  test("reviews the existing head exactly once when a draft becomes ready without a push", async () => {
+    expect(await deliverReadiness(false)).toEqual([{ pr: 42, sha: "abc123" }]);
+  });
+
+  test("ignores a delayed readiness event after conversion back to draft on the same head", async () => {
+    expect(await deliverReadiness(true)).toEqual([]);
+  });
+
+  test("ignores a delayed readiness event for a superseded head", async () => {
+    expect(await deliverReadiness(false, "def456")).toEqual([]);
   });
 
   test("responds 400 when signature header is absent", async () => {
@@ -348,6 +434,18 @@ describe("webhook handler", () => {
 
     await webhookPromise;
   });
+
+  test("/health reports which build is answering (mt#5327)", async () => {
+    const healthRes = await fetch(`${baseUrl}/health`);
+    expect(healthRes.status).toBe(200);
+    const healthBody = (await healthRes.json()) as Record<string, unknown>;
+    expect(healthBody["service"]).toBe("minsky-reviewer");
+    // The test runs inside a git checkout, so HEAD resolves to a full SHA.
+    expect(healthBody["commit"]).toMatch(/^[0-9a-f]{40}$/);
+    expect(Number.isNaN(Date.parse(String(healthBody["startedAt"])))).toBe(false);
+    expect(typeof healthBody["host"]).toBe("string");
+    expect((healthBody["host"] as string).length > 0).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -425,6 +523,31 @@ describe("terminal check-run publication wiring (mt#4271)", () => {
 });
 
 describe("gracefulShutdown", () => {
+  test("a stalled review causes one explicit shutdown failure across repeated calls", async () => {
+    const active = Promise.withResolvers<ReviewResult>();
+    const { server, gracefulShutdown } = createApp(
+      BASE_CONFIG,
+      () => active.promise,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      5
+    );
+    try {
+      const base = `http://localhost:${server.port}`;
+      expect((await sendWebhook(base, buildPRPayload())).status).toBe(200);
+      const stop = gracefulShutdown();
+      expect(gracefulShutdown()).toBe(stop);
+      await expect(stop).rejects.toThrow("Reviewer shutdown drain timed out");
+    } finally {
+      active.resolve(STUB_REVIEW_RESULT);
+      server.stop(true);
+    }
+  });
+
   test("logs shutdown_drain_start with correct inflightCount, then shutdown_drain_complete", async () => {
     const { logs, restore } = captureConsoleLogs();
 
@@ -517,6 +640,167 @@ describe("gracefulShutdown", () => {
 // ---------------------------------------------------------------------------
 
 describe("drain gate rejects new webhook work (mt#2799 SC#2)", () => {
+  test("health stays busy until the accepted review's terminal write completes", async () => {
+    const pending = Promise.withResolvers<void>();
+    const { server, work, gracefulShutdown, inflightCount } = createApp(
+      BASE_CONFIG,
+      async () => STUB_REVIEW_RESULT
+    );
+    try {
+      await work.review(async () => {
+        work.follow(pending.promise);
+      });
+      const response = await fetch(`http://localhost:${server.port}/health`);
+      const body = (await response.json()) as { inflightCount: number };
+      expect(body.inflightCount).toBeGreaterThan(0);
+      expect(inflightCount()).toBe(body.inflightCount);
+    } finally {
+      pending.resolve();
+      await gracefulShutdown();
+    }
+    expect(inflightCount()).toBe(0);
+  });
+
+  test("a partially read webhook cannot hold a drain open or dispatch after verification", async () => {
+    const body = buildPRPayload();
+    const signature = await signPayload(body);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let reviews = 0;
+    const { server, work, gracefulShutdown } = createApp(BASE_CONFIG, async () => {
+      reviews++;
+      return STUB_REVIEW_RESULT;
+    });
+    const request = new Request("http://localhost/webhook", {
+      method: "POST",
+      headers: { [HEADER_SIGNATURE]: signature, [HEADER_EVENT]: "pull_request" },
+      body: new ReadableStream({
+        async pull(controller) {
+          started.resolve();
+          await release.promise;
+          controller.enqueue(new TextEncoder().encode(body));
+          controller.close();
+        },
+      }),
+    });
+    try {
+      const delivery = server.fetch(request);
+      await started.promise;
+      expect(work.pending).toBe(0);
+      const stop = gracefulShutdown();
+      release.resolve();
+      expect((await delivery).status).toBe(503);
+      await stop;
+      expect(reviews).toBe(0);
+    } finally {
+      release.resolve();
+      server.stop(true);
+    }
+  });
+
+  test("an unrelated alert request cannot consume the review shutdown budget", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const sink: AlertSink = {
+      notify: () => {
+        entered.resolve();
+        return release.promise;
+      },
+    };
+    const { server, work, gracefulShutdown } = createApp(
+      { ...BASE_CONFIG, mcpToken: "alert-only" },
+      async () => STUB_REVIEW_RESULT,
+      undefined,
+      undefined,
+      sink
+    );
+    const alert = fetch(`http://localhost:${server.port}/alert-test`, {
+      method: "POST",
+      headers: { authorization: "Bearer alert-only" },
+    });
+    try {
+      await entered.promise;
+      expect(work.pending).toBe(0);
+    } finally {
+      release.resolve();
+      await alert;
+      await gracefulShutdown();
+    }
+  });
+
+  test("rejects authenticated retriggers and fails readiness throughout a single drain", async () => {
+    const active = Promise.withResolvers<ReviewResult>();
+    const token = "synthetic-mcp-token";
+    const { server, gracefulShutdown } = createApp(
+      { ...BASE_CONFIG, mcpToken: token },
+      () => active.promise
+    );
+    const base = `http://localhost:${server.port}`;
+    try {
+      expect((await fetch(`${base}/ready`)).status).toBe(200);
+      expect((await sendWebhook(base, buildPRPayload())).status).toBe(200);
+      const shutdown = gracefulShutdown();
+      expect(gracefulShutdown()).toBe(shutdown);
+      const trigger = (bearer: string) =>
+        fetch(`${base}/retrigger`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${bearer}` },
+          // Reject before parsing, without a GitHub call even on a regression.
+          body: "{}",
+        });
+      expect((await trigger("incorrect")).status).toBe(401);
+      expect((await trigger(token)).status).toBe(503);
+      expect((await fetch(`${base}/ready`)).status).toBe(503);
+      expect((await fetch(`${base}/health`)).status).toBe(200);
+      active.resolve(STUB_REVIEW_RESULT);
+      await shutdown;
+    } finally {
+      active.resolve(STUB_REVIEW_RESULT);
+      server.stop(true);
+    }
+  });
+
+  test("drains a request admitted before its readiness lookup and the review it starts", async () => {
+    const entered = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const active = Promise.withResolvers<ReviewResult>();
+    const { server, gracefulShutdown, inflightCount } = createApp(
+      BASE_CONFIG,
+      () => active.promise,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        entered.resolve();
+        await proceed.promise;
+        return { state: "open", draft: false, headSha: "abc123" };
+      }
+    );
+    try {
+      const delivery = sendWebhook(
+        `http://localhost:${server.port}`,
+        buildPRPayload({ action: READY_FOR_REVIEW })
+      );
+      await entered.promise;
+      let stopped = false;
+      const shutdown = gracefulShutdown().then(() => {
+        stopped = true;
+      });
+      proceed.resolve();
+      expect((await delivery).status).toBe(200);
+      expect(inflightCount()).toBe(1);
+      expect(stopped).toBe(false);
+      active.resolve(STUB_REVIEW_RESULT);
+      await shutdown;
+      expect(inflightCount()).toBe(0);
+    } finally {
+      proceed.resolve();
+      active.resolve(STUB_REVIEW_RESULT);
+      server.stop(true);
+    }
+  });
+
   test("returns 503 for /webhook once gracefulShutdown has begun draining, then completes after release", async () => {
     let releaseReviews: () => void = () => {};
     const reviewsBlocked = new Promise<void>((res) => {
@@ -584,7 +868,295 @@ describe("drain gate rejects new webhook work (mt#2799 SC#2)", () => {
 // before the 200 ACK returns, not fire-and-forget.
 // ---------------------------------------------------------------------------
 
+describe("while a restart is due (mt#5914)", () => {
+  test("a push is answered and recorded, and its review is left to the next process", async () => {
+    const outcomes: string[] = [];
+    const db = {
+      insert: () => ({
+        values: ({ outcome }: { outcome: string }) => ({
+          onConflictDoNothing: async () => outcomes.push(outcome),
+        }),
+      }),
+      update: () => ({
+        set: ({ outcome }: { outcome: string }) => ({
+          where: async () => outcomes.push(outcome),
+        }),
+      }),
+    };
+    const reviews: number[] = [];
+    const { server, work } = createApp(
+      BASE_CONFIG,
+      async (_config, _owner, _repo, pr) => {
+        reviews.push(pr);
+        return STUB_REVIEW_RESULT;
+      },
+      db as unknown as Parameters<typeof createApp>[2]
+    );
+    const baseUrl = `http://localhost:${server.port}`;
+    try {
+      work.hold();
+      const res = await sendWebhook(baseUrl, buildPRPayload({ prNumber: 7 }));
+
+      expect(res.status).toBe(200);
+      expect(reviews).toEqual([]);
+      // Boot recovery reads the records that are still "received".
+      expect(outcomes).toEqual(["received"]);
+    } finally {
+      server.stop(true);
+    }
+  });
+});
+
+describe("a held request that cannot be stored (mt#6029)", () => {
+  const TOKEN = "synthetic-mcp-token";
+  const LEFT = "review_left_to_next_process";
+
+  /** An app on hold, whose inserts fail for the delivery ids that `fails` picks. */
+  function heldApp(fails: (deliveryId: string) => boolean) {
+    const stored: string[] = [];
+    const reviews: number[] = [];
+    const db = {
+      insert: () => ({
+        values: ({ deliveryId }: { deliveryId: string }) => ({
+          onConflictDoNothing: async () => {
+            if (fails(deliveryId)) throw new Error("insert failed (injected)");
+            stored.push(deliveryId);
+          },
+        }),
+      }),
+      update: () => ({ set: () => ({ where: async () => {} }) }),
+    };
+    const github = {
+      pulls: {
+        get: async () => ({
+          data: { state: "open", draft: false, user: { login: "a" }, head: { sha: "abc123" } },
+        }),
+      },
+    };
+    const app = createApp(
+      { ...BASE_CONFIG, mcpToken: TOKEN },
+      async (_config, _owner, _repo, pr) => {
+        reviews.push(pr);
+        return STUB_REVIEW_RESULT;
+      },
+      db as unknown as Parameters<typeof createApp>[2],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      async () => github as unknown as Awaited<ReturnType<typeof createOctokit>>
+    );
+    app.work.hold();
+    const base = `http://localhost:${app.server.port}`;
+    const retrigger = () =>
+      fetch(`${base}/retrigger`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}` },
+        body: JSON.stringify({ pr: 7, owner: "edobry", repo: "minsky" }),
+      });
+    const push = () => sendWebhook(base, buildPRPayload({ prNumber: 7 }));
+    return { ...app, retrigger, push, stored, reviews };
+  }
+
+  async function run(
+    fails: (deliveryId: string) => boolean,
+    send: "retrigger" | "push"
+  ): Promise<{ status: number; reviews: number[]; stored: string[]; left: boolean }> {
+    const app = heldApp(fails);
+    const { logs, restore } = captureConsoleLogs();
+    try {
+      const { status } = await app[send]();
+      return {
+        status,
+        reviews: app.reviews,
+        stored: app.stored,
+        left: findLogEvent(logs, LEFT) !== null,
+      };
+    } finally {
+      restore();
+      app.server.stop(true);
+    }
+  }
+
+  test("a stored /retrigger is left to the next process", async () => {
+    const result = await run(() => false, "retrigger");
+    expect(result).toMatchObject({ status: 200, reviews: [], left: true });
+    expect(result.stored).toHaveLength(1);
+  });
+
+  test("a /retrigger that was not stored is reviewed by this process", async () => {
+    const result = await run(() => true, "retrigger");
+    expect(result).toMatchObject({ status: 200, reviews: [7], stored: [], left: false });
+  });
+
+  test("a push whose webhook record failed gets a record of its own", async () => {
+    const result = await run((id) => !id.startsWith("held-"), "push");
+    expect(result).toMatchObject({ status: 200, reviews: [], left: true });
+    expect(result.stored).toEqual(["held-delivery-001"]);
+  });
+
+  test("a push that cannot be stored at all is reviewed by this process", async () => {
+    const result = await run(() => true, "push");
+    expect(result).toMatchObject({ status: 200, reviews: [7], stored: [], left: false });
+  });
+});
+
+describe("stopAfterReviews (mt#5914)", () => {
+  /** An app whose reviews run until `finish()`, with a drain of 5 ms. */
+  function blockedApp(stopLimitMs: number | undefined) {
+    const active = Promise.withResolvers<ReviewResult>();
+    const reviews: number[] = [];
+    const db = {
+      insert: () => ({ values: () => ({ onConflictDoNothing: async () => {} }) }),
+      update: () => ({ set: () => ({ where: async () => {} }) }),
+    };
+    const app = createApp(
+      BASE_CONFIG,
+      (_config, _owner, _repo, pr) => {
+        reviews.push(pr);
+        return active.promise;
+      },
+      db as unknown as Parameters<typeof createApp>[2],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      5,
+      undefined,
+      stopLimitMs
+    );
+    const base = `http://localhost:${app.server.port}`;
+    const push = async (prNumber: number) =>
+      (await sendWebhook(base, buildPRPayload({ prNumber }))).status;
+    const health = async () =>
+      (await (await fetch(`${base}/health`)).json()) as {
+        onHold: boolean;
+        stopLimitSeconds: number;
+      };
+    return { ...app, push, health, reviews, finish: () => active.resolve(STUB_REVIEW_RESULT) };
+  }
+
+  test("a running review finishes, and a push meanwhile is accepted but not started", async () => {
+    const app = blockedApp(10_000);
+    try {
+      expect(await app.push(1)).toBe(200);
+      expect(await app.health()).toMatchObject({ onHold: false, stopLimitSeconds: 10 });
+      let stopped = false;
+      const stop = app.stopAfterReviews().then(() => {
+        stopped = true;
+      });
+      expect(await app.push(2)).toBe(200);
+      expect(await app.health()).toMatchObject({ onHold: true });
+      await Bun.sleep(150);
+      expect(stopped).toBe(false);
+
+      app.finish();
+      await stop;
+      expect(app.reviews).toEqual([1]);
+    } finally {
+      app.finish();
+      app.server.stop(true);
+    }
+  });
+
+  test("a review that outlasts the limit is cut off", async () => {
+    const app = blockedApp(50);
+    try {
+      expect(await app.push(1)).toBe(200);
+      await expect(app.stopAfterReviews()).rejects.toThrow("Reviewer shutdown drain timed out");
+    } finally {
+      app.finish();
+      app.server.stop(true);
+    }
+  });
+
+  test("gracefulShutdown ends the wait", async () => {
+    const app = blockedApp(60_000);
+    try {
+      expect(await app.push(1)).toBe(200);
+      const stop = app.stopAfterReviews();
+      stop.catch(() => {});
+      await expect(app.gracefulShutdown()).rejects.toThrow("drain timed out");
+      await expect(stop).rejects.toThrow("drain timed out");
+    } finally {
+      app.finish();
+      app.server.stop(true);
+    }
+  });
+
+  test("without a limit there is the drain and nothing before it", async () => {
+    const app = blockedApp(undefined);
+    try {
+      expect(await app.push(1)).toBe(200);
+      expect(await app.health()).toMatchObject({ stopLimitSeconds: 0.005 });
+      const stop = app.stopAfterReviews();
+      expect(app.work.closed).toBe(true);
+      await expect(stop).rejects.toThrow("drain timed out");
+    } finally {
+      app.finish();
+      app.server.stop(true);
+    }
+  });
+
+  test("a limit shorter than the drain shortens the drain", () => {
+    const app = blockedApp(2);
+    try {
+      expect(app.drainTimeoutMs).toBe(2);
+    } finally {
+      app.finish();
+      app.server.stop(true);
+    }
+  });
+});
+
 describe("pre-ACK webhook persistence (mt#2799 SC#3)", () => {
+  test("leaves a signed readiness delivery recoverable when the GitHub lookup fails", async () => {
+    const outcomes: string[] = [];
+    const db = {
+      insert: () => ({
+        values: ({ outcome }: { outcome: string }) => ({
+          onConflictDoNothing: async () => outcomes.push(outcome),
+        }),
+      }),
+      update: () => ({
+        set: ({ outcome }: { outcome: string }) => ({
+          where: async () => outcomes.push(outcome),
+        }),
+      }),
+    };
+    let reviews = 0;
+    const { server } = createApp(
+      BASE_CONFIG,
+      async () => {
+        reviews++;
+        return STUB_REVIEW_RESULT;
+      },
+      db as unknown as Parameters<typeof createApp>[2],
+      undefined,
+      undefined,
+      undefined,
+      async () => {
+        throw new Error("GitHub 502");
+      }
+    );
+    try {
+      const res = await sendWebhook(
+        `http://localhost:${server.port}`,
+        buildPRPayload({ action: READY_FOR_REVIEW })
+      );
+      expect(outcomes).toEqual(["received"]);
+      expect(reviews).toBe(0);
+      expect(res.status).toBe(503);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("recordWebhookReceipt is AWAITED before the 200 response returns", async () => {
     let insertSettled = false;
 
@@ -655,7 +1227,7 @@ describe("verify-before-persist ordering (mt#2799 PR #1990 R1)", () => {
       select: () => ({
         from: () => ({
           where: () => ({
-            limit: () => Promise.resolve(rows),
+            orderBy: () => ({ limit: () => Promise.resolve(rows) }),
           }),
         }),
       }),
@@ -842,6 +1414,56 @@ describe("/retrigger auth (mt#2346)", () => {
       server.stop(true);
     }
   });
+
+  // A locally supervised reviewer gets only this token (mt#5786).
+  describe("with a retrigger token and no MCP token", () => {
+    const RETRIGGER_TOKEN = "test-retrigger-token";
+    const CONFIG: ReviewerConfig = { ...BASE_CONFIG, retriggerToken: RETRIGGER_TOKEN };
+
+    test("accepts the retrigger token (400 from body validation, not 503)", async () => {
+      const { server } = createApp(CONFIG, noopRunReview);
+      try {
+        const res = await postRetrigger(
+          `http://localhost:${server.port}`,
+          `Bearer ${RETRIGGER_TOKEN}`,
+          {}
+        );
+        expect(res.status).toBe(400);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test("rejects a wrong token with 401", async () => {
+      const { server } = createApp(CONFIG, noopRunReview);
+      try {
+        const res = await postRetrigger(`http://localhost:${server.port}`, "Bearer wrong", {
+          pr: 1,
+          owner: "o",
+          repo: "r",
+        });
+        expect(res.status).toBe(401);
+      } finally {
+        server.stop(true);
+      }
+    });
+
+    test("leaves /alert-test switched off", async () => {
+      const { server } = createApp(CONFIG, noopRunReview, undefined, undefined, null);
+      try {
+        const res = await fetch(`http://localhost:${server.port}/alert-test`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${RETRIGGER_TOKEN}` },
+        });
+        expect(res.status).toBe(503);
+        expect(((await res.json()) as { error: string }).error).toBe(
+          "alert-test auth not configured"
+        );
+      } finally {
+        server.stop(true);
+      }
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -985,4 +1607,59 @@ describe("/alert-test (mt#2451)", () => {
       server.stop(true);
     }
   });
+});
+
+// ---------------------------------------------------------------------------
+// inflightCount: the idle signal the staleness exit waits on. It must be the
+// same number /health reports, because the tray's restart gate reads that one
+// and the two must agree on what "idle" means.
+// ---------------------------------------------------------------------------
+
+describe("createApp inflightCount", () => {
+  test("is 0 at rest, counts a review in flight like /health does, and returns to 0", async () => {
+    let releaseReviews: () => void = () => {};
+    const reviewsBlocked = new Promise<void>((res) => {
+      releaseReviews = res;
+    });
+    const blockingRunReview: RunReviewFn = async () => {
+      await reviewsBlocked;
+      return STUB_REVIEW_RESULT;
+    };
+
+    const { server, gracefulShutdown, inflightCount } = createApp(BASE_CONFIG, blockingRunReview);
+    const baseUrl = `http://localhost:${server.port}`;
+
+    try {
+      expect(inflightCount()).toBe(0);
+
+      await sendWebhook(baseUrl, buildPRPayload({ prNumber: 1 }));
+      await new Promise<void>((r) => setTimeout(r, 20));
+      expect(inflightCount() >= 1).toBe(true);
+
+      const health = (await (await fetch(`${baseUrl}/health`)).json()) as Record<string, unknown>;
+      expect(health["inflightCount"]).toBe(inflightCount());
+
+      releaseReviews();
+      await gracefulShutdown();
+      expect(inflightCount()).toBe(0);
+    } finally {
+      server.stop(true);
+    }
+  });
+});
+
+test("/health reports what is holding a restart, only while something is (mt#5830)", async () => {
+  const app = createApp(BASE_CONFIG, async () => STUB_REVIEW_RESULT);
+  const health = async () =>
+    (await (await fetch(`http://localhost:${app.server.port}/health`)).json()) as {
+      restartWait?: unknown;
+    };
+  const wait = { waitsFor: "running-work", waitedSeconds: 3, maxWaitSeconds: 2080 } as const;
+  try {
+    expect(await health()).not.toHaveProperty("restartWait");
+    app.reportRestartWait(() => wait);
+    expect((await health()).restartWait).toEqual(wait);
+  } finally {
+    app.server.stop(true);
+  }
 });

@@ -9,10 +9,13 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- the mt#3393 default-resolution test below must read the REAL tree; injecting a mock fs there would only re-assert the injected tests
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   emitHookFiredOnDeny,
+  encodeProjectDir,
+  formatAge,
+  typecheckRootsStateFile,
   writeOutput,
   execSync,
   execWithPath,
@@ -20,6 +23,7 @@ import {
   __resetGitBinaryCacheForTests,
   HOOK_MINSKY_CLI_PG_CONNECT_TIMEOUT_SEC,
   normalizeToolResult,
+  canonicalMinskyToolName,
   findRepoRoot,
   deriveHookRepoRoot,
   readPositiveIntEnv,
@@ -33,6 +37,7 @@ import type {
 } from "./types";
 import { decideReminderFromPayload } from "./drive-pr-to-convergence";
 import { isDoneTransition } from "./bridge-memory-retirement";
+import { minskyToolNames, withToolNameList } from "../../scripts/generate-hook-tool-names";
 
 // ---------------------------------------------------------------------------
 // Injectable spawn fakes (mt#3630)
@@ -597,6 +602,47 @@ describe("normalizeToolResult heals previously-dead hooks end-to-end (mt#3308 AT
   });
 });
 
+describe("canonicalMinskyToolName", () => {
+  const CONNECTOR_ID = "446a1d19-081a-48fd-8fd8-f4c89a5a1c9d";
+
+  test("every Minsky tool has one name, whatever the server is called", () => {
+    for (const tool of minskyToolNames()) {
+      for (const server of ["minsky", "minsky-server", CONNECTOR_ID, "plugin_a__b"]) {
+        expect(canonicalMinskyToolName(`mcp__${server}__${tool}`)).toBe(`mcp__minsky__${tool}`);
+      }
+    }
+  });
+
+  test("the spelling with dots becomes the one with underscores", () => {
+    for (const server of ["minsky", CONNECTOR_ID]) {
+      expect(canonicalMinskyToolName(`mcp__${server}__session.pr.merge`)).toBe(
+        "mcp__minsky__session_pr_merge"
+      );
+    }
+  });
+
+  test.each([
+    "mcp__github__merge_pull_request",
+    "mcp__supabase__execute_sql",
+    "mcp__plugin_Notion_notion__notion-update-page",
+    "mcp__nobody__my_session_exec",
+    "mcp__nobody__session_exec_all",
+    "mcp__minsky__no_such_tool",
+    "mcp__session_exec",
+    "session_exec",
+    "Bash",
+    "",
+  ])("%p stays as it is", (name) => {
+    expect(canonicalMinskyToolName(name)).toBe(name);
+  });
+
+  test("the list of tools is the one in the code (else run scripts/generate-hook-tool-names.ts)", () => {
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- the committed list is the subject.
+    const source = readFileSync(join(import.meta.dir, "types.ts"), "utf8");
+    expect(withToolNameList(source)).toBe(source);
+  });
+});
+
 describe("deriveHookRepoRoot (mt#3393)", () => {
   // Built with `resolve`/`join` rather than POSIX string literals: findRepoRoot
   // normalizes through `resolve()`, so a hardcoded "/Users/..." expectation
@@ -686,5 +732,45 @@ describe("readPositiveIntEnv", () => {
     // The ceiling scales with the guard's own default, not an absolute number.
     expect(readPositiveIntEnv("X", 10, { X: "100" })).toBe(100);
     expect(readPositiveIntEnv("X", 10, { X: "101" })).toBe(10);
+  });
+});
+
+describe("formatAge", () => {
+  test.each([
+    [5 * 60000, "5m"],
+    [90 * 60000, "1h"],
+    [49 * 3600000, "2d"],
+    [0, "0m"],
+  ] as const)("%i ms -> %s", (ms, expected) => {
+    expect(formatAge(ms)).toBe(expected);
+  });
+
+  test("negative/NaN -> unknown", () => {
+    expect(formatAge(-1)).toBe("unknown");
+    expect(formatAge(NaN)).toBe("unknown");
+  });
+});
+
+describe("encodeProjectDir", () => {
+  test("replaces forward slashes with dashes and strips leading dash", () => {
+    expect(encodeProjectDir("/Users/edobry/Projects/minsky")).toBe("Users-edobry-Projects-minsky");
+  });
+
+  test("replaces backslashes with dashes (Windows-style paths)", () => {
+    expect(encodeProjectDir("C:\\Users\\edobry\\Projects\\minsky")).toBe(
+      "C:-Users-edobry-Projects-minsky"
+    );
+  });
+});
+
+describe("typecheckRootsStateFile", () => {
+  test("keys by session id, with a main suffix when there is no agent id", () => {
+    expect(typecheckRootsStateFile("s1", undefined)).toBe(
+      "/tmp/claude-typecheck-roots-s1-main.txt"
+    );
+  });
+
+  test("keys by session id and agent id for a subagent", () => {
+    expect(typecheckRootsStateFile("s1", "a9")).toBe("/tmp/claude-typecheck-roots-s1-a9.txt");
   });
 });

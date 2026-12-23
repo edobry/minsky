@@ -62,6 +62,7 @@
 // @see docs/architecture/adr-024-detection-mechanism-ladder-for-guidance-hooks.md — the ladder this extends
 // @see mem#561 — the memory that named this coverage hole; mem#734 R2 — the recurrence that widened it
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { isTestFile } from "./pr-file-predicates";
 import {
   captureArtifact,
@@ -247,7 +248,7 @@ export const RENDER_PATH_CALIBRATION_LOG = `.minsky/${RENDER_PATH_STREAM}-calibr
 /** True when the render-path check is skipped via env var. */
 export function isRenderPathSkipped(env: NodeJS.ProcessEnv = process.env): boolean {
   const v = env[RENDER_PATH_SKIP_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(v);
 }
 
 /** Result of running the render-path calibration surface for one merge attempt. */

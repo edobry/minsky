@@ -8,6 +8,7 @@ import {
   ValidationResult,
 } from "./types";
 import { DefaultAICompletionService } from "./completion-service";
+import { getAIErrorLogContext } from "./completion-transforms";
 import { IntelligentRetryService } from "./intelligent-retry-service";
 import { RateLimitError, ServerError, NetworkError } from "./enhanced-error-types";
 import { log } from "@minsky/shared/logger";
@@ -26,37 +27,27 @@ export class EnhancedAICompletionService implements AICompletionService {
   }
 
   async complete(params: AICompletionRequest): Promise<AICompletionResponse> {
-    const { provider: _provider, model: _model } = params;
-
     try {
       return await this.retryService.execute(
         async () => {
           return this.defaultCompletionService.complete(params);
         },
         (error) => {
-          if (error instanceof RateLimitError) {
-            log.warn("Rate limit error encountered, retrying...", {
-              error: error.message,
-              retryAfter: error.retryAfterSeconds,
-            });
-            return true; // Retry on rate limit
+          const retry =
+            error instanceof RateLimitError ||
+            error instanceof NetworkError ||
+            (error instanceof ServerError && error.statusCode >= 500);
+          if (retry) {
+            log.warn("Retrying AI completion", getAIErrorLogContext(error, params.provider));
           }
-          if (error instanceof NetworkError) {
-            log.warn("Network error encountered, retrying...", { error: error.message });
-            return true; // Retry on network errors
-          }
-          if (error instanceof ServerError && error.statusCode && error.statusCode >= 500) {
-            log.warn("Server error encountered, retrying...", {
-              error: error.message,
-              statusCode: error.statusCode,
-            });
-            return true; // Retry on 5xx server errors
-          }
-          return false; // Do not retry on other errors (e.g., AuthenticationError, client errors)
+          return retry;
         }
       );
     } catch (error) {
-      log.error("Failed to complete AI request after retries", { error });
+      log.error(
+        "Failed to complete AI request after retries",
+        getAIErrorLogContext(error, params.provider)
+      );
       throw error; // Re-throw the final error
     }
   }

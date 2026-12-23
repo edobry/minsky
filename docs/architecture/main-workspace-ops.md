@@ -3,15 +3,15 @@
 ## Background
 
 Minsky's hook system blocks raw `git` CLI in the main workspace to prevent
-agent-driven mutations that bypass session provenance (mt#1103). Session-scoped
+agent-driven mutations that bypass session provenance. Session-scoped
 operations have first-class MCP equivalents (`session_update`, `session_commit`,
-`session_pr_create`, etc.). Before mt#1549, the _main workspace itself_ had no
-first-class equivalents for legitimate maintenance operations (stash, pull,
+`session_pr_create`, etc.). The _main workspace itself_ needs first-class
+equivalents for legitimate maintenance operations (stash, pull,
 restore, reset, status).
 
-The gap was surfaced during mt#1509 / mt#1503 (2026-05-01): a lock-file drift
-(`skills-lock.json`) blocked a `git pull --ff-only` that was required to pick up
-a diagnostic fix merged on GitHub, and every obvious escape route was hook-denied
+The gap these tools close is a deadlock: a lock-file drift
+(`skills-lock.json`) blocks a `git pull --ff-only` that is required to pick up
+a fix merged on GitHub, and every obvious escape route is hook-denied
 with no MCP alternative.
 
 ---
@@ -34,14 +34,14 @@ Each tool below maps to the deadlock-class it was added to unblock.
 | `mcp__minsky__git_repair_refs` | `git update-ref -d <ref>` + `git fetch --prune` | A corrupt/stale remote-tracking ref (`fatal: bad object refs/remotes/...`) | `confirm: true` required for repair (read-only scan/identify otherwise) |
 
 Every write-class tool above (`git_pull`/`git_status`/`git_stash`/`git_stash_pop`/
-`git_restore`/`git_reset`) also accepts an optional `repairLock: boolean` param
-(mt#2820): when `true`, a blocked `.git/index.lock` is auto-repaired
+`git_restore`/`git_reset`) also accepts an optional `repairLock: boolean` param:
+when `true`, a blocked `.git/index.lock` is auto-repaired
 (confirm-gated internally — only removed when provably stale) and the
 operation retried once; when omitted, a lock-blocked call throws an enriched
 error (age + owning-process liveness) pointing at `git_repair_lock` instead of
 the raw git fatal.
 
-### `git_status` upstream fields (mt#3164)
+### `git_status` upstream fields
 
 `git_status` returns `upstream`, `ahead`, and `behind`, and **all three are
 nullable**:
@@ -53,10 +53,10 @@ nullable**:
 | Upstream configured, diverged | `"origin/foo"` | e.g. `2` / `3`     |
 
 **`null` means the question does not apply, not zero.** Git emits its
-ahead/behind record only when the branch has an upstream, so before mt#3164
-these defaulted to `0` — making a branch that had never been pushed report the
-same `ahead: 0, behind: 0` as one perfectly in sync. That ambiguity is how three
-branches sat committed-but-unpushed without it being visible in tool output.
+ahead/behind record only when the branch has an upstream, so defaulting to `0`
+would make a branch that had never been pushed report the
+same `ahead: 0, behind: 0` as one perfectly in sync, leaving committed-but-unpushed
+branches invisible in tool output.
 
 Consumers must not coerce `null` to `0`; doing so rebuilds the ambiguity one
 layer up. To test "is my work pushed?", check `upstream !== null` first, then the
@@ -164,9 +164,9 @@ re-thrown unchanged so the caller can inspect the raw stderr.
 
 ---
 
-## mt#1509 Deadlock Resolution Pattern
+## Deadlock Resolution Pattern
 
-The canonical workflow that was blocked before mt#1549 and is now first-class:
+The canonical lock-file-drift workflow, first-class through these tools:
 
 ```
 1. Detect conflict
@@ -192,11 +192,11 @@ For simple lock-file drift (when the local content is not worth preserving),
 
 ---
 
-## Git-State Repair Affordances (mt#2820)
+## Git-State Repair Affordances
 
-MCP git tools used to relay raw git fatals for repairable repo-state
-problems verbatim, forcing ad hoc shell forensics (`ls -la` + `ps aux` +
-manual `rm`, or a raw `git update-ref -d` via `session_exec`). mt#2820 added
+Relaying raw git fatals verbatim for repairable repo-state
+problems would force ad hoc shell forensics (`ls -la` + `ps aux` +
+manual `rm`, or a raw `git update-ref -d` via `session_exec`). The MCP git tools instead provide
 detection + confirm-gated repair for the two most common cases, covering
 BOTH the main workspace and session workspaces (these tools operate on
 whatever `repo`/`session` path resolves — there is nothing main-workspace-
@@ -220,8 +220,8 @@ two:
   conclusively, liveness is `undetermined` and repair refuses for safety.
 
 A lock is removed ONLY when **both** conditions hold: no live owning process
-AND age >= `LOCK_STALE_THRESHOLD_MS` (10 minutes, grounded in the mt#2820
-incident data — the originating lock was zero-byte and ~22 hours old when
+AND age >= `LOCK_STALE_THRESHOLD_MS` (10 minutes, grounded in
+incident data — an abandoned lock was zero-byte and ~22 hours old when
 discovered; every git\_\* main-workspace op this repairs is a short local
 operation that never legitimately holds the lock anywhere near that long).
 A lock held by a live process is reported busy and never removed, regardless
@@ -230,7 +230,7 @@ of the `confirm` param. The 10-minute default can be overridden per-call via
 legitimate git\_\* operations routinely run longer or shorter than the
 incident-grounded default.
 
-**Liveness determination (PR #1986 R1).** Only `lsof -t -- <lockfile>` —
+**Liveness determination.** Only `lsof -t -- <lockfile>` —
 which inspects the lock file's own open file descriptors directly — is
 trusted to declare "not live"; a clean run finding zero holders is
 self-sufficient. The secondary `ps`-based probe (scanning for a running
@@ -243,7 +243,7 @@ to the repo path at all). If `lsof` itself can't run cleanly (missing,
 denied, erroring), liveness is `undetermined` regardless of what `ps` finds
 — repair refuses rather than trusting the weaker signal alone.
 
-**Pre-unlink TOCTOU guard (PR #1986 R1).** Between diagnosis and removal, a
+**Pre-unlink TOCTOU guard.** Between diagnosis and removal, a
 legitimate process could have replaced the lock (finished, cleaned up, and a
 new operation acquired a fresh lock at the same path) or newly acquired the
 still-same lock. `git_repair_lock`'s repair path re-stats the lock
@@ -294,57 +294,51 @@ corrupt.
 
 ### Root cause of the originating incident
 
-The mt#2820 investigation traced the abandoned-lock incident to a burst of
-`staleness_exit` MCP server respawns (mt#1315's stale-source mechanism)
-during the lock's creation window — evidenced in
-`~/.local/state/minsky/mcp-disconnect-log.json`. `mt#2701`'s single-process
+An abandoned lock traces to a burst of `staleness_exit` MCP server respawns (the stale-source
+mechanism) during the lock's creation window — evidenced in
+`~/.local/state/minsky/mcp-disconnect-log.json`. The single-process
 staleness-drain (`triggerStaleSignal`/`scheduleStaleExitAfterDrain` in
-`src/mcp/server.ts`) already prevents an in-flight tool call's OWN git
+`src/mcp/server.ts`) prevents an in-flight tool call's OWN git
 subprocess from being orphaned by ITS process exiting — but has no
 visibility across separate MCP server processes. `git-params-facade.ts`'s
-`defaultExecDeps` now bounds every git\_\* subprocess to a 60s timeout (there
-was previously none), giving git's own SIGTERM-triggered lockfile cleanup a
-chance to fire on a hang rather than running unbounded. The residual
-cross-process race (two respawned MCP server processes both writing to the
-same repo's `index.lock` during a rapid respawn burst) was tracked
-separately in mt#2886, which investigated and closed it — see below.
+`defaultExecDeps` bounds every git\_\* subprocess to a 60s timeout, giving git's own
+SIGTERM-triggered lockfile cleanup a chance to fire on a hang rather than running unbounded. The
+residual cross-process race (two respawned MCP server processes both writing to the
+same repo's `index.lock` during a rapid respawn burst) is addressed by the retry-backoff described
+below.
 
-### Cross-process mutual exclusion for the residual race (mt#2886)
+### Cross-process mutual exclusion for the residual race
 
-mt#2886 investigated whether the residual cross-process race — a dying MCP
+The residual cross-process race — a dying MCP
 server process's untracked/fire-and-forget git subprocess still winding
 down, overlapping with a freshly spawned sibling process's new `git_*`
-call against the SAME repo — is actually reachable, and if so, closed it.
+call against the SAME repo — is reachable, and is closed by the mechanism below.
 
-**Investigation (CONFIRMED reachable).** A dual-mode repro harness
-(`scripts/repro-mt2886-lock-race.ts`) reproduced the class two ways against
+**Reachability (confirmed).** A dual-mode repro harness
+(`scripts/repro-mt2886-lock-race.ts`) reproduces the class two ways against
 a scratch git repository (never the main workspace):
 
 1. **Natural race**: two independent OS processes running tight commit
-   loops against the same repo concurrently produced raw `index.lock: File
+   loops against the same repo concurrently produce raw `index.lock: File
 exists` collisions even at modest iteration counts — confirming the
    underlying mechanism (`.git/index.lock`'s `O_CREAT|O_EXCL` acquire) is a
    real, observable race between any two independent processes, not merely
    theoretical.
 2. **Controlled residual-window reproduction**: a process holding
    `.git/index.lock` open for a short window (simulating a dying process's
-   still-winding-down subprocess) reliably caused an immediately-following
+   still-winding-down subprocess) reliably causes an immediately-following
    git write from a second process (simulating the freshly spawned
-   sibling's new call) to fail raw — deterministically demonstrating the
-   exact scenario this task's spec named.
+   sibling's new call) to fail raw.
 
-Note: mt#2830 (merged the same day as this task's plan decision,
-2026-07-17) added idle-gap-sequenced staleness exits, which NARROWS the
-naive respawn-churn overlap window mt#2886's spec evidence originally
-described. It does not CLOSE the cross-process gap — a fresh process's call
-can still race a winding-down process's untracked subprocess — so the
-harness models this residual window, not the pre-mt#2830 naive churn.
+Idle-gap-sequenced staleness exits NARROW the naive respawn-churn overlap window. They do not
+CLOSE the cross-process gap — a fresh process's call can still race a winding-down process's
+untracked subprocess — so the harness models this residual window, not naive churn.
 
-**Mechanism shipped: bounded retry-backoff, not a second lock.**
+**Mechanism: bounded retry-backoff, not a second lock.**
 `runGitCommandWithLockHandling` (`packages/domain/src/git/lock-operations.ts`)
-now retries a lock-blocked command up to 3 times over a ~2s backoff
+retries a lock-blocked command up to 3 times over a ~2s backoff
 schedule (`LOCK_RETRY_BACKOFF_MS`) BEFORE falling through to the existing
-(unchanged) `repairLock`/actionable-busy-error handling. This treats
+`repairLock`/actionable-busy-error handling. This treats
 `.git/index.lock`'s own existence as the mutex — every git process,
 Minsky-internal or external, already honors it via git's own locking
 protocol — rather than introducing a second lock (an OS `flock`, or a
@@ -352,9 +346,9 @@ lease file under `~/.local/state/minsky/`) that would only coordinate
 Minsky-internal processes while leaving the actually-contended resource
 guarded by a mechanism external git processes ignore.
 
-**Non-regression preserved.** A genuinely persistent lock hold (an actual
+**Non-regression.** A genuinely persistent lock hold (an actual
 external git process, or a wedged one) still surfaces the SAME actionable
-busy error as before — just bounded by the ~2s retry budget rather than
+busy error — just bounded by the ~2s retry budget rather than
 firing instantly. The repro harness's Phase 4 confirms this: a 6-second
 external-style hold still produces the busy error, bounded at ~2-2.5s
 elapsed (not immediate, not indefinite, not silently swallowed).
@@ -362,7 +356,7 @@ elapsed (not immediate, not indefinite, not silently swallowed).
 Both `retryBackoffMs` and the internal `sleep` function are injectable on
 `LockAwareExecOptions` for testability; production callers use the
 defaults. Scope: the same write-class `git_*` main-workspace-ops family as
-mt#2820 (status/restore/pull/stash+pop/reset) — `lock-operations.ts` coexists
+the repair affordances above (status/restore/pull/stash+pop/reset) — `lock-operations.ts` coexists
 with (does not replace) the detect/repair tooling, which remains the
 correct response to a lock from ANY cause, not just this specific
 Minsky-internal race.
@@ -371,26 +365,14 @@ Minsky-internal race.
 
 ## Cross-References
 
-- mt#1509 — live deadlock evidence trail (2026-05-01)
-- mt#1503 — originating incident context
-- mt#1549 — implementation task for all eight tools
-- mt#1103 — main-workspace edit hook (the structural enforcement that blocks raw edits)
 - `packages/domain/src/git/pull-operations.ts` — `pullImpl` domain function
 - `packages/domain/src/git/stash-operations.ts` — `stashImpl`, `stashPopImpl`, `stashListImpl`, `stashDropImpl`
 - `packages/domain/src/git/restore-operations.ts` — `restoreImpl`
 - `packages/domain/src/git/reset-operations.ts` — `resetImpl`
 - `packages/domain/src/git/status-operations.ts` — `statusImpl`
 - `packages/domain/src/git/mt1509-deadlock.test.ts` — integration test reproducing the scenario
-- `.claude/hooks/block-git-gh-cli.ts` — denial messages point at the new tools
-- mt#2820 — git-state repair affordances (index.lock detection/repair, remote-ref
-  repair, git-exec timeout hardening); evidence trail: conversations 4b019e33,
-  3c8cd612 (lock), c01f89af (bad ref)
-- mt#2886 — cross-process mutual exclusion for the residual root-cause gap
-  mt#2820's investigation surfaced but did not close: confirmed the race is
-  reachable and shipped a bounded retry-backoff (see the dedicated section
-  above)
-- mt#2830 — idle-gap-sequenced staleness exits (narrows, but does not close,
-  the respawn-churn overlap window mt#2886's harness models)
+- `.claude/hooks/block-git-gh-cli.ts` — denial messages point at these tools; the structural
+  enforcement that blocks raw main-workspace edits
 - `packages/domain/src/git/lock-operations.ts` — `detectIndexLock`,
   `repairIndexLock`, `runGitCommandWithLockHandling`, `LOCK_RETRY_BACKOFF_MS`
 - `packages/domain/src/git/lock-operations.test.ts` — retry-backoff unit
@@ -398,7 +380,7 @@ Minsky-internal race.
   non-lock-errors-not-retried)
 - `packages/domain/src/git/ref-repair-operations.ts` — `checkRef`,
   `scanForBadRefs`, `repairBadRef`
-- `scripts/smoke-git-repair.ts` — end-to-end smoke covering all three mt#2820
-  acceptance tests through the full command-registry execute path
+- `scripts/smoke-git-repair.ts` — end-to-end smoke covering the
+  three repair affordances through the full command-registry execute path
 - `scripts/repro-mt2886-lock-race.ts` — dual-mode cross-process race repro
   harness (race-reachability + fixed-behavior, against a scratch repo)

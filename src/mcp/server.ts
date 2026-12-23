@@ -1,23 +1,47 @@
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import { Server, isInitializeRequest, ProtocolError } from "@modelcontextprotocol/server";
+import { clientCancelSignal } from "./call-signal";
+import { CLOSED_DURING_CALL_MESSAGE, OpenCalls } from "./open-calls";
 import type { ServerNotification } from "@modelcontextprotocol/server";
 import { log } from "@minsky/shared/logger";
 import type { ProjectContext } from "../types/project";
 import { createProjectContextFromCwd } from "../types/project";
-import { getErrorMessage, getErrorMessageWithCause } from "@minsky/domain/errors/index";
-import { StalenessDetector } from "./staleness-detector";
+import {
+  getErrorMessage,
+  getErrorMessageWithCause,
+  getLoggableErrorSummary,
+} from "@minsky/domain/errors/index";
+import { setProcessStalenessDetector, StalenessDetector } from "./staleness-detector";
+import { callLimitMs } from "./call-limits";
+import { waitForRunningCalls, type RunningCall } from "./restart-wait";
+// mt#4938 PR #3615 R2 (CI): a VALUE import here (`createProdStateTouchRefresherForProvider`)
+// made this a static edge, so loading `server.ts` — deliberately kept SDK-light for cold-start
+// (see the dynamic `await import("../../mcp/server")` in `start-command.ts` and its own
+// comment on why) — pulled in this module's own import of `../cockpit/sweepers.ts` (~2900
+// lines, many unrelated sweep implementations) eagerly, before `server.start()`. That shifted
+// boot timing enough to break `tests/mcp/logger-broken-pipe-exit.test.ts`'s EPIPE-on-closed-
+// stdout assertion (CI: `build` and `test-forced-tz`, ~45.6s, `exited` false) — the extra
+// synchronous parse/eval work in the child process changed whether the guard's stdout write
+// race still landed inside the test's bound. `getProdStateTouchRefresher()` below now loads
+// this module the same way `start-command.ts` already does: a dynamic `import()`, kept off
+// the static graph. Only the TYPE is imported here (erased at build time, no runtime edge).
+import type { ProdStateTouchRefresher } from "./prod-state-boot-refresh";
 import { createDiagnosticCapture, type DiagnosticCapture } from "./diagnostic-capture";
 import { toClaudeDesktopName, shouldEmitDesktopAliases } from "./tool-name";
 import type { Request, Response } from "express";
 import { randomUUID } from "crypto";
 import { hostname } from "os";
 import {
+  isConversationGrain,
   resolveAgentIdWithLayer,
   type IdentityFallbackEvent,
 } from "@minsky/domain/agent-identity/resolve";
+import type { ParsedAgentId } from "@minsky/domain/agent-identity/format";
 import { buildDeclaredIdentityKeys } from "@minsky/domain/agent-identity/declared";
-import { redactAgentId } from "@minsky/domain/agent-identity/format";
+import { identityFallbackLogDetail, type IdentityFallbackLogDetail } from "./identity-fallback-log";
+import { connectorCaller } from "./connector-caller";
+import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 
 /**
  * How many distinct Layer 1 agentIds the identity-fallback reporter remembers
@@ -37,6 +61,7 @@ import { SingleConnectionCapabilityRegistry } from "./client-capabilities";
 import type { ClientCapabilityRegistry } from "@minsky/domain/client-capabilities";
 import type { MemoryServiceSurface } from "@minsky/domain/memory/memory-service";
 import { emitBraintrustEvent } from "@minsky/domain/observability/braintrust";
+import { ServerRestart } from "@minsky/domain/utils/server-restart";
 import { enrichToolResponse } from "./middleware/memory-enrichment";
 import { boundToolResponseText, type ResponseSizeGuardDeps } from "./response-size-guard";
 import {
@@ -46,13 +71,22 @@ import {
 } from "./middleware/wake-enrichment";
 import { DisconnectTracker, STDIO_SESSION_KEY } from "./disconnect-tracker";
 import { writeDaemonState } from "./daemon-state";
+import { ActivityLedger } from "./event-loop-stalls";
 import type { InFlightToolCall } from "./memory-capture";
 import { formatAdmissionRefusal, type AdmissionGate } from "./daemon/memory-admission";
 import type { InitController } from "./init-retry";
+import { processMcpTransports } from "./transport-locality";
 import {
   type PresenceClaimRepository,
   normalizeTaskSubjectId,
 } from "@minsky/domain/presence/index";
+import {
+  TaskCreationLedger,
+  createdTaskIdOf,
+  decideTaskClaim,
+  isPreviewCall,
+  isTaskCreateTool,
+} from "./presence-claim-policy";
 
 /**
  * Transport type for MCP server
@@ -60,20 +94,15 @@ import {
 export type MCPTransportType = "stdio" | "http";
 
 /**
+ * Everyday work on a session and its pull request, which a stale server still accepts (mt#5927).
+ * Refusing it was cheap while a stale server lived for seconds. It now lives until its running
+ * calls are done, and refusing commits for that long would stop everyone who is working.
+ */
+const SESSION_WORK = /^session\.(commit|update|pr\.)/;
+
+/**
  * HTTP transport configuration
  */
-/**
- * What the server tracks about a tool call while it runs (mt#3973).
- *
- * `startedAtMs` alone was enough for the graceful-drain check that originally
- * owned this map; `toolName` is what a resident-memory capture needs to be a
- * lead rather than an observation.
- */
-interface InFlightRequestState {
-  toolName: string;
-  startedAtMs: number;
-}
-
 export interface MCPHttpTransportConfig {
   /** Port to listen on @default 3000 */
   port?: number;
@@ -156,6 +185,14 @@ export interface MinskyMCPServerOptions {
    * @see mt#1625 — server-side memory injection via MCP `instructions`
    */
   instructions?: string;
+
+  /**
+   * Ends the process once an out-of-date server has finished its open requests.
+   * Tests pass their own through `createTestServer`: the default would end the
+   * whole test run (mt#5856).
+   * @default process.exit
+   */
+  exit?: (code: number) => void;
 }
 
 // Tool definitions for MCP server
@@ -204,6 +241,9 @@ const CALIBRATION_REVIEW_TOOL_NAME = "observability.calibration-review";
  * workspace session — and it has to be server-stamped rather than caller-supplied,
  * because the adjacent caller-supplied field (`requestor`) demonstrates what happens
  * otherwise: its docblock promises an AgentId and a live sample held `"claude-opus-5"`.
+ *
+ * `asks.respond` needs it so an agent's answer is stored under the agent's id and
+ * never as the operator's (mt#2898); the other two check who owns a blocking wait.
  */
 const ASKS_CREATE_TOOL_NAME = "asks.create";
 
@@ -224,6 +264,12 @@ const CLAIMS_RELEASE_TOOL_NAME = "tasks.claims.release";
  */
 const WORK_PACKAGE_CLAIM_TOOL_NAME = "tasks.claim";
 const WORK_PACKAGE_RELEASE_TOOL_NAME = "tasks.release";
+/**
+ * Succession (mt#5133) records the caller as `by_conversation` on the
+ * `succession` transfer and on the release that follows it — the successor
+ * linkage a handoff exists to leave behind, deliverable only this way.
+ */
+const WORK_PACKAGE_SUCCEED_TOOL_NAME = "tasks.package.succeed";
 
 /**
  * `tasks.create` records the caller as `by_conversation` on a work-package's
@@ -233,15 +279,49 @@ const WORK_PACKAGE_RELEASE_TOOL_NAME = "tasks.release";
 const TASKS_CREATE_TOOL_NAME = "tasks.create";
 
 /**
+ * `session.start` stamps the caller as `actor` on the `session.started` event it
+ * emits (mt#5086), so `warn-peer-task-activity` can tell a reader which PROCESS
+ * created a session instead of leaving it to be inferred from timing — the
+ * inference that misattributed a peer conversation's session to a subagent
+ * (mt#5055 retraction). Same delivery need as the claim tools: only the resolved
+ * MCP identity can supply it on this path.
+ */
+const SESSION_START_TOOL_NAME = "session.start";
+
+/**
+ * `init`, `setup` and `tasks.dispatch` derive the caller's HARNESS from this id
+ * (mt#5153; closes mt#4510's detection half). The fourth reason in this set, and
+ * the one the daemon's own environment can never supply: `process.env` here is
+ * whatever spawned the daemon — nothing on 2026-08-24 / 09-03 (`standalone`
+ * for Claude Code callers), `CLAUDECODE=1` on 2026-09-14 from a tray relaunched
+ * out of an agent's Bash (`claude-code` for any caller). ADR-006 Layer 1 puts
+ * the client's kind on the id at `initialize`, so the id is the witness.
+ */
+const INIT_AND_SETUP_TOOL_NAMES = ["init", "setup"] as const;
+const TASKS_DISPATCH_TOOL_NAME = "tasks.dispatch";
+/**
+ * `config.doctor`'s project-scope harness check (mt#5154) compares the recorded
+ * `workspace.harness` against the CALLER's harness — the same witness `init`
+ * and `setup` use to write it, for the same reason.
+ */
+const CONFIG_DOCTOR_TOOL_NAME = "config.doctor";
+/**
+ * `session.generate_prompt` picks the prompt's SHAPE from the harness (mt#5413):
+ * a Claude Code caller gets the lean prompt, anything else gets skill bodies
+ * embedded inline. Read from the caller's identity, for the reason above.
+ */
+const SESSION_GENERATE_PROMPT_TOOL_NAME = "session.generate_prompt";
+
+/**
  * Tools the server injects the resolved caller `agentId` into as
  * `callerActorId` (mt#3121, extended mt#4408).
  *
- * Membership is EXACT-match on the canonical dotted name and its
- * Claude-Desktop underscore alias — never a substring — so a tool whose name
- * merely CONTAINS one of these cannot receive the param. Built once at module
- * load rather than per request.
+ * Membership is EXACT-match on the REGISTERED name — dotted for a namespaced
+ * command (`tasks.create`), plain for a top-level one (`init`, `setup`; PR #3759
+ * R1) — never a substring, so a tool whose name merely CONTAINS one of these
+ * cannot receive the param. Built once at module load rather than per request.
  *
- * Why a set rather than a second `if`: the injection is now seven tools wide and
+ * Why a set rather than a second `if`: the injection is now twelve tools wide and
  * the matching rule (exact match on the resolved name, server overwrites any
  * caller-supplied value) is the part that must not drift between them. One
  * membership test cannot disagree with itself.
@@ -272,10 +352,19 @@ const CALLER_ACTOR_ID_TOOL_NAMES: ReadonlySet<string> = new Set([
   DISPATCH_RECOVER_TOOL_NAME,
   CALIBRATION_REVIEW_TOOL_NAME,
   ASKS_CREATE_TOOL_NAME,
+  "asks.list",
+  "asks.respond",
+  "asks.wait-for-response",
   CLAIMS_RELEASE_TOOL_NAME,
   WORK_PACKAGE_CLAIM_TOOL_NAME,
   WORK_PACKAGE_RELEASE_TOOL_NAME,
+  WORK_PACKAGE_SUCCEED_TOOL_NAME,
   TASKS_CREATE_TOOL_NAME,
+  SESSION_START_TOOL_NAME,
+  ...INIT_AND_SETUP_TOOL_NAMES,
+  TASKS_DISPATCH_TOOL_NAME,
+  CONFIG_DOCTOR_TOOL_NAME,
+  SESSION_GENERATE_PROMPT_TOOL_NAME,
 ]);
 
 const DI_FREE_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -299,6 +388,13 @@ const DI_FREE_TOOL_NAMES: ReadonlySet<string> = new Set([
  */
 export type ToolProgressReporter = (message: string) => void;
 
+type ToolHandler = (
+  args: Record<string, unknown>,
+  progress?: ToolProgressReporter,
+  callerCapabilities?: ClientCapabilityRegistry,
+  callSignal?: AbortSignal
+) => Promise<unknown>;
+
 export interface ToolDefinition {
   name: string;
   description: string;
@@ -316,12 +412,11 @@ export interface ToolDefinition {
    * for the originating case (a harness-side 1800s MCP idle timeout killed
    * connections that were still correctly polling within their own
    * server-side timeout).
+   *
+   * `callSignal` (mt#3881) fires when the client cancels the call, so that a
+   * tool can stop what it started. See `call-signal.ts`.
    */
-  handler?: (
-    args: Record<string, unknown>,
-    progress?: ToolProgressReporter,
-    callerCapabilities?: ClientCapabilityRegistry
-  ) => Promise<unknown>;
+  handler?: ToolHandler;
   /**
    * mt#1792: lazy handler thunk — defers handler-module loading until first
    * invocation. Mutually exclusive with `handler` at registration time: provide
@@ -332,13 +427,7 @@ export interface ToolDefinition {
    * When both are provided, the legacy `handler` takes precedence and
    * `getHandler` is ignored — backward-compatible coexistence.
    */
-  getHandler?: () => Promise<
-    (
-      args: Record<string, unknown>,
-      progress?: ToolProgressReporter,
-      callerCapabilities?: ClientCapabilityRegistry
-    ) => Promise<unknown>
-  >;
+  getHandler?: () => Promise<ToolHandler>;
   /**
    * PR #1103 R1 NON-BLOCKING: in-flight thunk-resolution promise. Set on first
    * call when `getHandler` resolution starts; subsequent concurrent first
@@ -346,13 +435,7 @@ export interface ToolDefinition {
    * Cleared on success (resolved value cached on `handler`) and on rejection
    * (so retry can occur). Internal; not part of the registration API.
    */
-  __resolving?: Promise<
-    (
-      args: Record<string, unknown>,
-      progress?: ToolProgressReporter,
-      callerCapabilities?: ClientCapabilityRegistry
-    ) => Promise<unknown>
-  >;
+  __resolving?: Promise<ToolHandler>;
   /**
    * When true, this tool performs external side effects (e.g. GitHub PR
    * create/edit/merge, force-push, session-update). The server will refuse
@@ -409,7 +492,7 @@ export function buildProgressReporter(
       params: { progressToken, progress, message },
     } satisfies ServerNotification).catch((err) => {
       log.debug("mt#2677: progress notification failed (non-blocking)", {
-        error: getErrorMessage(err),
+        error: getLoggableErrorSummary(err),
       });
     });
   };
@@ -449,6 +532,34 @@ export class MinskyMCPServer {
   private stalenessDetector: StalenessDetector;
   private diag: DiagnosticCapture;
   private container: AppContainerInterface | undefined;
+  /**
+   * mt#4938 SC1: the tool-path prod-state refresh trigger. Lazily built (and cached) by
+   * {@link getProdStateTouchRefresher} once the container exposes a persistence provider — see
+   * that method's doc comment for why this MUST be a single long-lived instance rather than
+   * rebuilt per call.
+   */
+  private prodStateTouchRefresher: ProdStateTouchRefresher | undefined;
+  /**
+   * In-flight dynamic `import("./prod-state-boot-refresh")` (mt#4938 PR #3615 R2), memoized so
+   * concurrent tool calls before the module resolves share ONE import rather than each kicking
+   * off their own. See the import comment above `ProdStateTouchRefresher` for why this is
+   * dynamic rather than a static top-level import.
+   */
+  private prodStateBootRefreshModule:
+    | Promise<typeof import("./prod-state-boot-refresh")>
+    | undefined;
+  /**
+   * The RESOLVED module value, set once by the promise above's own continuation (mt#4938 PR
+   * #3615 R3). Reading this — rather than trying to synchronously unwrap
+   * `prodStateBootRefreshModule` — is what lets `getProdStateTouchRefresher()` stay
+   * synchronous: a `Promise` cannot be read without `await`, but a plain field can be checked
+   * on every call for free. Only ever set to a resolved module; never caches "not ready yet"
+   * or "failed" as a value here (both stay `undefined`, indistinguishable from "not attempted
+   * yet" — a later call always re-attempts).
+   */
+  private prodStateBootRefreshModuleResolved:
+    | typeof import("./prod-state-boot-refresh")
+    | undefined;
   /**
    * Memory service for the mt#1588 spike enrichment middleware. Optional —
    * when absent, enrichment middleware is a no-op (the dispatcher behaves
@@ -519,6 +630,8 @@ export class MinskyMCPServer {
    * write path is a no-op (graceful degradation).
    */
   private presenceClaimRepo: PresenceClaimRepository | undefined;
+  /** Which actor created which task, for the creator follow-up window (mt#5326). */
+  private readonly taskCreationLedger = new TaskCreationLedger();
   /**
    * Latches once the conflicting-ambient-conversation warning has been emitted
    * (mt#3945 PR #2847 R1). The check sits on the presence write path, which
@@ -537,16 +650,35 @@ export class MinskyMCPServer {
    * (PR #2877 R1).
    */
   private reportedIdentityFallbacks = new Set<string>();
+  private identityFallbackObserver:
+    | ((detail: IdentityFallbackLogDetail, isFirst: boolean) => void)
+    | undefined;
 
   // For HTTP transport: map sessionId → {server, transport, lastActiveAt}.
   // Each MCP session owns its own Server instance because the SDK's Server
   // class binds 1:1 with a Transport and rejects a second connect().
   // `lastActiveAt` feeds the idle-timeout reaper so abandoned sessions
   // (client POSTed initialize but never closed) don't accumulate indefinitely.
+  // It records client traffic and the end of a request; `openCalls` below says
+  // which sessions have a request running right now.
   private httpSessions: Map<
     string,
     { server: Server; transport: NodeStreamableHTTPServerTransport; lastActiveAt: number }
   > = new Map();
+
+  // mt#5879: requests in progress per HTTP session. The reaper never closes a
+  // session that has one.
+  private readonly openCalls = new OpenCalls<object>();
+
+  // mt#5879: why this process is about to close a per-session Server, so the
+  // disconnect log can name it. Absent means the close was not ours.
+  private readonly closeCauses = new WeakMap<
+    Server,
+    import("./disconnect-tracker").McpDisconnectCause
+  >();
+
+  // How long close() waits for the error replies it sends to leave the process.
+  private readonly CLOSE_REPLY_FLUSH_MS = 500;
 
   // Maximum concurrent HTTP sessions. When set, new initialize requests are
   // rejected with 503 Service Unavailable once the cap is reached. Configured
@@ -568,13 +700,11 @@ export class MinskyMCPServer {
   // Idle-timeout reaper for HTTP sessions. A client can POST initialize, get a
   // sessionId, and never call close() — leaving the Server+Transport pair
   // pinned in memory. The reaper periodically drops sessions whose
-  // lastActiveAt is older than SESSION_IDLE_TIMEOUT_MS. Timeout is deliberately
-  // generous so long-running tool calls / SSE streams aren't killed mid-flight
-  // — lastActiveAt is also refreshed on every transport.onmessage so any
-  // client→server protocol traffic counts as activity. Pure server→client SSE
-  // streams with no client traffic for the full timeout window will still be
-  // reaped; tune MINSKY_MCP_SESSION_IDLE_TIMEOUT_MS (milliseconds) for workloads
-  // with very long-running streams.
+  // lastActiveAt is older than SESSION_IDLE_TIMEOUT_MS. A session with a request
+  // in progress is never idle, however long the request runs (mt#5879); the
+  // idle clock restarts when its last request ends. The GET/SSE stream a client
+  // may hold open is not a request, so a session whose only activity is that
+  // stream is still reaped. Tune with MINSKY_MCP_SESSION_IDLE_TIMEOUT_MS.
   private sessionReaperTimer: ReturnType<typeof setInterval> | null = null;
   private readonly SESSION_IDLE_TIMEOUT_MS: number =
     Number.parseInt(process.env.MINSKY_MCP_SESSION_IDLE_TIMEOUT_MS ?? "", 10) || 2 * 60 * 60 * 1000;
@@ -602,7 +732,9 @@ export class MinskyMCPServer {
   // value. The tool name is what makes a resident-memory capture actionable:
   // "this process was at 40 GB" is an observation, "this process was at 40 GB
   // 90 seconds into transcripts_search-text" is a lead (mt#3885).
-  private inFlightRequests = new Map<number, InFlightRequestState>();
+  private inFlightRequests = new Map<number, RunningCall & { toolName: string }>();
+  /** Tool calls and background jobs, for the log line a frozen event loop leaves (mt#5905). */
+  readonly activity = new ActivityLedger();
   // True ONLY during a genuine graceful shutdown initiated by `drain()`
   // (the SIGTERM/SIGINT signal path in start-command.ts). New tool calls are
   // rejected while this is true (see the `tools/call` handler gate) because
@@ -639,9 +771,9 @@ export class MinskyMCPServer {
   // tool calls in the meantime — new requests arriving during this window are
   // served normally (on the currently-loaded, "old" code; the freshness
   // guarantee only applies to calls made AFTER the process actually exits and
-  // is respawned by the stdio proxy). `scheduleStaleExitAfterDrain` polls
-  // `inFlightRequests` for the first idle gap; `staleDrainCapMs` bounds how
-  // long a continuously-busy server can postpone the exit.
+  // is respawned by its supervisor). `scheduleStaleExitAfterDrain` polls
+  // `inFlightRequests` for the first idle gap, and bounds how long a
+  // continuously-busy server can postpone the exit.
   private pendingStaleExit = false;
   // mt#2830 R1 fix: set the MOMENT the exit decision is taken (the poll
   // observes `inFlightRequests.size === 0`, or the hard cap elapses) —
@@ -660,10 +792,8 @@ export class MinskyMCPServer {
   // sent bytes, not to accept new requests.
   private exitCommitted = false;
 
-  // mt#2701: max time to wait for in-flight tool calls to drain before a
-  // staleness exit force-terminates. Overridable in tests. A wedged request
-  // cannot keep a stale server alive past this cap.
-  private staleDrainCapMs = 30_000;
+  /** Every tool call runs in this, so that waits end when a restart is due (mt#6021). */
+  private readonly restart = new ServerRestart();
 
   /**
    * Disconnect/reconnect event tracker for cadence measurement (mt#1645).
@@ -671,8 +801,8 @@ export class MinskyMCPServer {
    * and exposes a summary via `debug.systemInfo`.
    */
   private disconnectTracker: DisconnectTracker;
-  /** Indirection for process.exit so tests can intercept without spawning a process. */
-  private exit = (code: number) => process.exit(code);
+  /** See `MinskyMCPServerOptions.exit`. */
+  private readonly exit: (code: number) => void;
 
   /**
    * Whether SIGTERM/SIGINT/SIGHUP listeners have been installed in this
@@ -694,6 +824,8 @@ export class MinskyMCPServer {
       transportType: "stdio",
       ...options,
     };
+    processMcpTransports.record(this.options.transportType);
+    this.exit = options.exit ?? ((code) => process.exit(code));
 
     // Set up project context
     this.projectContext = options.projectContext || createProjectContextFromCwd();
@@ -730,6 +862,7 @@ export class MinskyMCPServer {
     this.stalenessDetector = new StalenessDetector(
       this.projectContext.repositoryPath || process.cwd()
     );
+    setProcessStalenessDetector(this.stalenessDetector);
 
     // mt#1645: disconnect/reconnect cadence tracker. Server name is the
     // MCP server name as configured (e.g. "Minsky MCP Server", "minsky",
@@ -792,18 +925,17 @@ export class MinskyMCPServer {
    *
    * **This gate is a race-window backstop, not the primary staleness mechanism
    * (mt#3924).** Detecting staleness already makes the server remove itself:
-   * `triggerStaleSignal` records a `staleness_exit`, sets `pendingStaleExit` and
-   * schedules the process to exit at the first idle gap (mt#2830), after which the
-   * stdio proxy respawns it on the current build (mt#1714 + mt#1740). What this
-   * gate covers is the span between the flag latching and that exit landing —
-   * calls keep being served normally in the meantime, by design.
+   * `triggerStaleSignal` sets `pendingStaleExit` and schedules the process to exit
+   * at the first idle gap (mt#2830), after which its supervisor starts it again on
+   * the current build. What this gate covers is the span between the flag latching
+   * and that exit landing — calls keep being served normally in the meantime, by
+   * design.
    *
-   * That window is why the measured numbers look mismatched and are not: 2,492
-   * staleness exits in the 30 days to 2026-08-11 (89/day) produced 3 gate refusals
-   * in ~70 days of transcripts. Both sides of the refusal set's scope are priced
-   * against the window, not against the exit rate — see mt#3924's `## Outcome` for
-   * the decision and `CommandDefinition.mutating`'s docblock for what the set
-   * covers and what it deliberately leaves out.
+   * mt#3924 chose the refusal set when that span was seconds and a refusal cost one
+   * retry; see its `## Outcome` and `CommandDefinition.mutating`'s docblock. Since
+   * mt#5927 the span lasts until the running calls are done, which can be half an
+   * hour, so {@link SESSION_WORK} passes. The rest (deletes, discards, bulk edits,
+   * migrations) stays refused: those are rare and cannot be undone.
    *
    * Public so unit tests can exercise the real check without going through the
    * full MCP transport. The dispatcher in createConfiguredServer's
@@ -814,8 +946,9 @@ export class MinskyMCPServer {
    *
    * @throws Error with the loaded vs workspace commits and reconnect guidance
    */
-  public checkDriftGate(tool: { mutating?: boolean }): void {
+  public checkDriftGate(tool: { name?: string; mutating?: boolean }): void {
     if (!tool.mutating || !this.stalenessDetector.isCurrentlyStale()) return;
+    if (SESSION_WORK.test(tool.name ?? "")) return;
     const staleMessage = this.stalenessDetector.getStaleWarning() ?? "";
     const loadedMatch = /commit ([0-9a-f]{7,8})/i.exec(staleMessage);
     const headMatch = /now at ([0-9a-f]{7,8})/i.exec(staleMessage);
@@ -824,9 +957,11 @@ export class MinskyMCPServer {
     throw new Error(
       `MCP server is stale relative to workspace (loaded ${loaded}, workspace ${head}). ` +
         `This call is refused because its effect is irreversible, bulk, or schema-migrating ` +
-        `and this build predates the workspace. Retry in ~30s: the server schedules its own ` +
-        `exit at the next idle gap and the stdio proxy respawns it on the current build. ` +
-        `Only if minsky runs WITHOUT the proxy does this need a manual /mcp reconnect.`
+        `and this build predates the workspace. Nothing was done. Retry later: the server ` +
+        `restarts on the current build once its running calls are done, at the latest about ` +
+        `${Math.ceil(callLimitMs(undefined, undefined) / 60_000)} minutes after it noticed. The ` +
+        `\`minsky\` CLI runs the current code now. Only if nothing supervises this server does ` +
+        `it need a manual /mcp reconnect.`
     );
   }
 
@@ -929,6 +1064,12 @@ export class MinskyMCPServer {
    * This handles both GET and POST requests on a single endpoint
    */
   async handleHttpRequest(req: Request, res: Response): Promise<void> {
+    if (this.exitCommitted) {
+      // Dropped before anything runs, so a client can safely send it again. The shim does, until
+      // the next server answers (mt#5927). An error reply would be passed on as the call's result.
+      req.socket.destroy();
+      return;
+    }
     if (this.options.transportType !== "http") {
       res.status(400).json({ error: "Server not configured for HTTP transport" });
       return;
@@ -1174,7 +1315,7 @@ export class MinskyMCPServer {
             server.close().catch((error) => {
               log.warn("Error closing per-session MCP Server", {
                 sessionId: closedId,
-                error: getErrorMessage(error),
+                error: getLoggableErrorSummary(error),
               });
             });
           }
@@ -1206,6 +1347,13 @@ export class MinskyMCPServer {
 
       session = entry;
     }
+
+    // mt#5879: registered before the request is handled, so the session counts as
+    // busy from the moment the call can start running.
+    const tracked = session;
+    this.openCalls.track(tracked, req.body, res, () => {
+      tracked.lastActiveAt = Date.now();
+    });
 
     // Handle the request
     await session.transport.handleRequest(req, res, req.body);
@@ -1248,20 +1396,22 @@ export class MinskyMCPServer {
 
   /**
    * Sweep httpSessions for entries whose lastActiveAt is older than
-   * SESSION_IDLE_TIMEOUT_MS. Closes the transport and paired Server for each
-   * idle entry. Runs on an interval scheduled in the HTTP-mode constructor.
+   * SESSION_IDLE_TIMEOUT_MS and which have no request in progress. Closes the
+   * transport and paired Server for each idle entry. Runs on an interval scheduled in the HTTP-mode constructor.
    */
   private async reapIdleSessions(): Promise<void> {
     const now = Date.now();
     const idle: string[] = [];
     for (const [id, session] of this.httpSessions.entries()) {
-      if (now - session.lastActiveAt > this.SESSION_IDLE_TIMEOUT_MS) {
+      if (this.isIdle(session, now)) {
         idle.push(id);
       }
     }
     for (const id of idle) {
       const session = this.httpSessions.get(id);
-      if (!session) continue;
+      // Re-checked: closing the earlier entries yields, and a request can arrive.
+      if (!session || !this.isIdle(session, Date.now())) continue;
+      this.closeCauses.set(session.server, "idle_timeout");
       // Mark external initiator so onclose doesn't also call server.close().
       (session as typeof session & { markExternalClose?: () => void }).markExternalClose?.();
       this.httpSessions.delete(id);
@@ -1275,7 +1425,7 @@ export class MinskyMCPServer {
       } catch (error) {
         log.warn("Error closing idle HTTP transport", {
           sessionId: id,
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
       }
       try {
@@ -1283,10 +1433,54 @@ export class MinskyMCPServer {
       } catch (error) {
         log.warn("Error closing idle per-session MCP Server", {
           sessionId: id,
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
       }
     }
+  }
+
+  private isIdle(session: { lastActiveAt: number }, now: number): boolean {
+    return (
+      !this.openCalls.isBusy(session) && now - session.lastActiveAt > this.SESSION_IDLE_TIMEOUT_MS
+    );
+  }
+
+  /**
+   * Tell every caller still waiting on this session that the connection is being
+   * closed under its call (mt#5879). Without a reply the caller only sees the
+   * stream end. Nothing is retried: the call may already have taken effect.
+   */
+  private async failOpenCalls(
+    sessionId: string,
+    entry: { transport: NodeStreamableHTTPServerTransport }
+  ): Promise<void> {
+    const ids = this.openCalls.pendingIds(entry);
+    if (ids.length === 0) return;
+    const flushed = this.openCalls.whenAllClosed(entry);
+    for (const id of ids) {
+      try {
+        await entry.transport.send({
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32000, message: CLOSED_DURING_CALL_MESSAGE },
+        });
+      } catch (error) {
+        // The stream is gone or was already answered; there is nobody to tell.
+        log.debug("Could not send close notice for an open call", {
+          sessionId,
+          requestId: id,
+          error: getLoggableErrorSummary(error),
+        });
+      }
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      flushed,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, this.CLOSE_REPLY_FLUSH_MS);
+      }),
+    ]);
+    clearTimeout(timer);
   }
 
   /**
@@ -1382,11 +1576,20 @@ export class MinskyMCPServer {
       this.inFlightRequests.set(trackingId, {
         toolName: request.params.name,
         startedAtMs: Date.now(),
+        limitMs: callLimitMs(
+          this.tools.get(request.params.name)?.inputSchema,
+          request.params.arguments
+        ),
       });
+      const endActivity = this.activity.begin(request.params.name);
 
       // Resolve agentId once per tool call — used for last-touched-by semantics
-      const callerIdentity = this.resolveCallerIdentity(server, ctx as RequestExtras | undefined);
-      const agentId = callerIdentity.agentId;
+      const callerIdentity = this.resolveCallerIdentity(
+        server,
+        ctx as RequestExtras | undefined,
+        sessionKey
+      );
+      let agentId = callerIdentity.agentId;
 
       // mt#1884: per-tool dispatch latency instrumentation (flat Braintrust event).
       // Start timestamp captured at dispatch entry; the event is emitted once in the
@@ -1483,7 +1686,10 @@ export class MinskyMCPServer {
           // The server overwrites any caller-supplied value, so it cannot be spoofed.
           if (CALLER_ACTOR_ID_TOOL_NAMES.has(tool.name)) {
             const injectedArgs = (request.params.arguments ?? {}) as Record<string, unknown>;
-            injectedArgs.callerActorId = agentId;
+            // mt#5989: on the claude.ai connector, throws unless a Code chat's hook vouches.
+            const clientName = server.getClientVersion()?.name;
+            const caller = { clientName, tool: tool.name, args: injectedArgs, agentId };
+            ({ agentId, callerActorId: injectedArgs.callerActorId } = connectorCaller(caller));
             request.params.arguments = injectedArgs;
           }
 
@@ -1504,16 +1710,20 @@ export class MinskyMCPServer {
           const callerCapabilities: ClientCapabilityRegistry =
             new SingleConnectionCapabilityRegistry(server);
 
-          const result = await tool.handler(
-            request.params.arguments || {},
-            progress,
-            callerCapabilities
+          const { handler } = tool;
+          const result = await this.restart.run(() =>
+            handler(
+              request.params.arguments || {},
+              progress,
+              callerCapabilities,
+              clientCancelSignal(ctx.mcpReq.signal)
+            )
           );
 
           // Write agentId to any touched session record (fire-and-forget, non-blocking)
           this.writeAgentIdToSession(request.params.arguments || {}, agentId).catch((err) => {
             log.debug("agentId session update failed (non-blocking)", {
-              error: getErrorMessage(err),
+              error: getLoggableErrorSummary(err),
               tool: request.params.name,
             });
           });
@@ -1522,21 +1732,35 @@ export class MinskyMCPServer {
           // Fires whenever args.task or args.taskId is present — no Minsky session required.
           // mt#3889: except for presence-READ tools, which must not refresh the very
           // claims they were asked to report.
-          this.writeTaskClaim(request.params.arguments || {}, agentId, tool.readsPresence).catch(
-            (err) => {
-              log.debug("presence claim write failed (non-blocking)", {
-                error: getErrorMessage(err),
-                tool: request.params.name,
-              });
+          // mt#5326: reads and the filer's own follow-ups write no claim
+          // (`presence-claim-policy.ts`). Record the create FIRST so a follow-up
+          // racing this response already finds it.
+          if (isTaskCreateTool(tool.name)) {
+            const createdId = createdTaskIdOf(result);
+            const createdSubject = createdId ? normalizeTaskSubjectId(createdId) : null;
+            if (createdSubject) {
+              this.taskCreationLedger.record(createdSubject, agentId, Date.now());
             }
-          );
+          }
+          this.writeTaskClaim(
+            request.params.arguments || {},
+            agentId,
+            tool.readsPresence,
+            tool.name,
+            isPreviewCall(request.params.arguments || {}, tool.inputSchema)
+          ).catch((err) => {
+            log.debug("presence claim write failed (non-blocking)", {
+              error: getLoggableErrorSummary(err),
+              tool: request.params.name,
+            });
+          });
 
           // mt#2284: Write session-grain runtime-attachment claim (fire-and-forget).
           // Session-SCOPED (unlike writeTaskClaim) — requires a resolvable session,
           // same resolution priority as writeAgentIdToSession.
           this.writeSessionAttachment(request.params.arguments || {}, agentId).catch((err) => {
             log.debug("session attachment write failed (non-blocking)", {
-              error: getErrorMessage(err),
+              error: getLoggableErrorSummary(err),
               tool: request.params.name,
             });
           });
@@ -1569,10 +1793,15 @@ export class MinskyMCPServer {
 
           // Check for staleness after building the response — trigger fires
           // notification + clean exit after the current response is returned.
-          const staleWarning = this.stalenessDetector.getStaleWarning();
-          if (staleWarning !== null && !this.hasTriggeredStaleSignal) {
-            this.triggerStaleSignal(server);
-          }
+          this.checkForNewCode(server);
+
+          // mt#4938 SC1: request-driven prod-state cache refresh trigger — the second
+          // writer's tool-path leg, sitting beside the staleness check above. Debounced
+          // (60s) and single-flight internally, so this call is cheap on every tool
+          // dispatch: no file read unless the debounce window has elapsed, and no DB
+          // round trip unless that read finds the cache stale. Never awaited — a broken
+          // or slow refresh must never delay the tool response it rides along on.
+          this.getProdStateTouchRefresher()?.touch();
 
           // mt#1588 spike: memory enrichment middleware. For allowlisted tools,
           // append a second `{type:"text"}` content block carrying top-K
@@ -1623,7 +1852,10 @@ export class MinskyMCPServer {
             this.wakeService,
             this.wakeSessionResolver,
             {
-              callerAgentId: callerIdentity.layer === 1 ? undefined : callerIdentity.agentId,
+              // mt#5446: keyed on scope as well as layer — see isConversationGrain.
+              callerAgentId: isConversationGrain(callerIdentity)
+                ? callerIdentity.agentId
+                : undefined,
             }
           );
 
@@ -1654,10 +1886,7 @@ export class MinskyMCPServer {
 
           // Check for staleness on error path too — trigger fires notification
           // + clean exit after the error is thrown to the caller.
-          const staleWarning = this.stalenessDetector.getStaleWarning();
-          if (staleWarning !== null && !this.hasTriggeredStaleSignal) {
-            this.triggerStaleSignal(server);
-          }
+          this.checkForNewCode(server);
 
           // Preserve structured McpError instances (e.g. StructuredMcpError with
           // machine-readable data payload) so the SDK propagates `code` and `data`
@@ -1683,6 +1912,7 @@ export class MinskyMCPServer {
         throw dispatchError;
       } finally {
         this.inFlightRequests.delete(trackingId);
+        endActivity();
 
         // mt#1884: emit the per-tool dispatch latency event (fire-and-forget).
         // `void` preserves the handler's control flow; the shared emitter never
@@ -1741,7 +1971,7 @@ export class MinskyMCPServer {
       } catch (error) {
         log.error("Resource read failed", {
           uri: request.params.uri,
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
         throw new Error(`Resource read failed: ${getErrorMessage(error)}`);
       }
@@ -1783,7 +2013,7 @@ export class MinskyMCPServer {
       } catch (error) {
         log.error("Prompt generation failed", {
           prompt: request.params.name,
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
         throw new Error(`Prompt generation failed: ${getErrorMessage(error)}`);
       }
@@ -1807,6 +2037,17 @@ export class MinskyMCPServer {
    */
   setMemoryService(service: MemoryServiceSurface): void {
     this.memoryService = service;
+  }
+
+  /**
+   * Set the memory bundle appended to the `instructions` of every SDK Server
+   * created from now on (mt#5325). Used when the bundle could not be composed
+   * at boot because persistence was down; HTTP sessions opened after recovery
+   * get it. A stdio server built in the constructor keeps what it was given,
+   * since its handshake has already happened.
+   */
+  setInstructionsBundle(bundle: string): void {
+    this.instructionsBundle = bundle;
   }
 
   /**
@@ -1892,8 +2133,9 @@ export class MinskyMCPServer {
    */
   private resolveCallerIdentity(
     server: Server,
-    extras: RequestExtras | undefined
-  ): { agentId: string; layer: 1 | 2 | 3 } {
+    extras: RequestExtras | undefined,
+    sessionKey?: string
+  ): { agentId: string; layer: 1 | 2 | 3; parsed: ParsedAgentId } {
     let clientInfoName: string | undefined;
     try {
       const clientVersion = server.getClientVersion();
@@ -1905,9 +2147,11 @@ export class MinskyMCPServer {
       extras,
       clientInfo: clientInfoName ? { name: clientInfoName } : undefined,
       declaredKeys: buildDeclaredIdentityKeys(this.options.protocolConversationIdKey),
+      // mt#5446: see layer1ConnectionKeyFor — per-connection for HTTP, none for stdio.
+      connectionKey: layer1ConnectionKeyFor(sessionKey),
       onFallback: (event) => this.reportIdentityFallback(event),
     });
-    return { agentId: resolved.agentId, layer: resolved.layer };
+    return { agentId: resolved.agentId, layer: resolved.layer, parsed: resolved.parsed };
   }
 
   /**
@@ -1940,11 +2184,8 @@ export class MinskyMCPServer {
       this.reportedIdentityFallbacks.add(event.agentId);
     }
 
-    const detail = {
-      keysTried: event.keysTried,
-      layerThatAnswered: event.layer,
-      agentId: redactAgentId(event.agentId),
-    };
+    const detail = identityFallbackLogDetail(event);
+    this.identityFallbackObserver?.(detail, isFirst);
 
     if (isFirst) {
       log.warn(
@@ -2017,6 +2258,17 @@ export class MinskyMCPServer {
    * mt#2562: Set the presence claim repository. Called from the MCP start command
    * after the persistence provider resolves. When unset, `writeTaskClaim` is a no-op.
    */
+  /**
+   * Receive the exact detail the Layer-1 fallback reporter logs (mt#5326).
+   * Called before the log line, with whether this is the first report of that
+   * id. Diagnostics and tests only; the log line is unaffected.
+   */
+  setIdentityFallbackObserver(
+    observer: ((detail: IdentityFallbackLogDetail, isFirst: boolean) => void) | undefined
+  ): void {
+    this.identityFallbackObserver = observer;
+  }
+
   setPresenceClaimRepository(repo: PresenceClaimRepository): void {
     this.presenceClaimRepo = repo;
   }
@@ -2036,7 +2288,10 @@ export class MinskyMCPServer {
   private async writeTaskClaim(
     args: Record<string, unknown>,
     actorId: string,
-    readsPresence?: boolean
+    readsPresence?: boolean,
+    toolName?: string,
+    preview?: boolean,
+    nowMs: number = Date.now()
   ): Promise<void> {
     // mt#3889: a presence READ must not write presence — an observation that
     // mutates what it observes cannot answer the question it was asked.
@@ -2053,9 +2308,6 @@ export class MinskyMCPServer {
     // costs nothing it did not already cost.
     if (readsPresence) return;
 
-    const repo = await this.getPresenceClaimRepo();
-    if (!repo) return;
-
     const taskId =
       (typeof args.task === "string" ? args.task : undefined) ||
       (typeof args.taskId === "string" ? args.taskId : undefined);
@@ -2068,7 +2320,29 @@ export class MinskyMCPServer {
     const subjectId = normalizeTaskSubjectId(taskId);
     if (!subjectId) return;
 
-    const projectId = await this.resolveProjectIdBestEffort();
+    // mt#5326: a read is not work, and neither is the filer finishing its
+    // filing. A call with no tool name (direct callers) classifies as
+    // `unclassified` and still writes.
+    const decision = decideTaskClaim({
+      toolName: toolName ?? "",
+      readsPresence,
+      preview,
+      actorId,
+      creation: this.taskCreationLedger.get(subjectId),
+      nowMs,
+    });
+    if (!decision.write) {
+      log.debug("presence claim skipped", { taskId, actorId, reason: decision.reason });
+      return;
+    }
+
+    const repo = await this.getPresenceClaimRepo();
+    if (!repo) return;
+
+    // `args` is passed so the stamp honours the tool call's own workspace/repo
+    // over the daemon's cwd (mt#5155) — on the shared daemon the cwd is the
+    // spawner's, not this caller's.
+    const projectId = await this.resolveProjectIdBestEffort(args);
 
     await repo.upsertClaim({
       subjectKind: "task",
@@ -2140,6 +2414,83 @@ export class MinskyMCPServer {
   }
 
   /**
+   * mt#4938 SC1: lazily build (and cache) the tool-path prod-state refresh trigger once the
+   * container exposes a persistence provider.
+   *
+   * Unlike {@link getPresenceClaimRepo} below — rebuilt per call, resilient to a mid-life
+   * container swap — this one MUST memoize: {@link ProdStateTouchRefresher} holds
+   * `lastDecisionAtMs` and an in-flight-refresh guard as closure state, so a fresh instance
+   * per tool call would silently reset the debounce and single-flight guards on every call,
+   * defeating both.
+   *
+   * Guarded with `container.has("persistence")` rather than a bare `.get()` — a boot that
+   * races persistence initialization and throws `Service "persistence" is not available` is
+   * exactly the SC2 defect this task fixes on the boot-time call site
+   * (`start-command.ts`); repeating that race here, on the per-tool-call path, would
+   * reintroduce it under a different name.
+   *
+   * Loads `./prod-state-boot-refresh` via a DYNAMIC import (mt#4938 PR #3615 R2) — see the
+   * comment on the `ProdStateTouchRefresher` type import at the top of this file for why a
+   * static one is a regression. This method itself stays SYNCHRONOUS (the hot dispatch path
+   * cannot await it): a call before the import resolves, or before persistence is available,
+   * returns `null` and is silently a no-op — the same accepted gap this module's doc comment
+   * already names ("a daemon that receives no tool calls... the next tool call refreshes it").
+   *
+   * mt#4938 PR #3615 R3 BLOCKING fix: the import is kicked off UNCONDITIONALLY on the first
+   * call — NOT gated behind `container.has("persistence")` — and only the import PROMISE is
+   * memoized (`prodStateBootRefreshModule`); the "is persistence available" question is
+   * re-asked, fresh, on every single call via `container.has("persistence")`, and a
+   * provider-less or failed construction attempt is never cached as a terminal outcome. R2's
+   * version gated starting the import behind an already-true `has()` check, and only attempted
+   * construction from inside the import's OWN `.then` — a single one-shot callback that ran
+   * once, at whatever moment the import happened to resolve. If persistence became available
+   * only AFTER that callback had already run (and found it unavailable), no later `touch()`
+   * ever got another chance to build the refresher: the memoized promise made
+   * `!this.prodStateBootRefreshModule` false forever, so no second `.then` was ever attached.
+   * Kicking the import off eagerly and re-checking `has()` on every call removes that single
+   * decision point entirely — there is no longer a moment whose outcome gets cached.
+   */
+  private getProdStateTouchRefresher(): ProdStateTouchRefresher | null {
+    if (this.prodStateTouchRefresher) return this.prodStateTouchRefresher;
+
+    if (!this.prodStateBootRefreshModule) {
+      this.prodStateBootRefreshModule = import("./prod-state-boot-refresh");
+      this.prodStateBootRefreshModule.then(
+        (mod) => {
+          this.prodStateBootRefreshModuleResolved = mod;
+        },
+        (err) => {
+          log.debug("mcp: prod-state-boot-refresh module load failed", {
+            error: getLoggableErrorSummary(err),
+          });
+          // Allow a LATER call to retry the import rather than being permanently stuck on
+          // one failed attempt.
+          this.prodStateBootRefreshModule = undefined;
+        }
+      );
+    }
+
+    const mod = this.prodStateBootRefreshModuleResolved;
+    if (!mod) return null; // import kicked off but not resolved yet — try again next call
+
+    if (!this.container?.has("persistence")) {
+      log.debug("mcp: prod-state tool-path refresher skipped — persistence not yet available");
+      return null; // NOT cached — the next call re-checks has(), it does not remember this
+    }
+
+    try {
+      const persistence = this.container.get("persistence");
+      this.prodStateTouchRefresher = mod.createProdStateTouchRefresherForProvider(persistence);
+      return this.prodStateTouchRefresher;
+    } catch (err) {
+      log.debug("mcp: prod-state tool-path refresher unavailable", {
+        error: getLoggableErrorSummary(err),
+      });
+      return null;
+    }
+  }
+
+  /**
    * mt#2284: resolve the presence-claim repository, fast-path or per-call
    * (mirrors the pre-set-vs-container-build pattern buildAskRepository uses).
    * Shared by writeTaskClaim (mt#2562) and writeSessionAttachment (mt#2284).
@@ -2174,34 +2525,41 @@ export class MinskyMCPServer {
    * mt#2284: resolve the caller's project scope, best-effort (shared by
    * writeTaskClaim and writeSessionAttachment). Fails silently — project
    * scope is informational for presence, never a hard requirement.
+   *
+   * mt#5155: the tool call's own `workspace` / `repo` argument outranks the
+   * daemon's cwd — on the shared daemon (ADR-038) that cwd is the spawner's, so
+   * a flotato conversation's claims were stamped with minsky's project. An
+   * explicit argument that names no project stamps NOTHING (undefined), never
+   * the spawner's project and never the read side's nil-uuid sentinel — a
+   * presence row is a write, and an unknown project is the honest value.
    */
-  private async resolveProjectIdBestEffort(): Promise<string | undefined> {
+  private async resolveProjectIdBestEffort(
+    args: Record<string, unknown> = {}
+  ): Promise<string | undefined> {
     try {
-      const { resolveProjectIdentity } = await import("@minsky/domain/project/identity");
-      const { resolveProjectScope } = await import("@minsky/domain/project/scope-resolver");
-      const identity = resolveProjectIdentity({ repoPath: process.cwd() });
-      if (identity.kind === "resolved" && this.container?.has("persistence")) {
-        const persistence = this.container.get("persistence") as {
-          getDatabaseConnection?: () => Promise<unknown>;
-        };
-        if (persistence.getDatabaseConnection) {
-          const rawDb = await persistence.getDatabaseConnection();
-          // No cast, and no shape check HERE (mt#4509; PR #3288 R1). `resolveProjectScope`
-          // takes `unknown` and validates the handle itself, so a bad one is classified and
-          // logged as `invalid-db-handle` in one place. Narrowing at this call site instead
-          // would SUPPRESS that log — the handle would silently fail the `if` and vanish,
-          // which is the failure mode this task exists to end.
-          // A null handle stays silent: persistence not being ready is not a defect.
-          if (rawDb) {
-            const scope = await resolveProjectScope(identity, rawDb, "mcp.presence");
-            const { isAllProjects } = await import("@minsky/domain/project/scope");
-            // ProjectScope = string | AllProjects; narrow to string branch = the project UUID
-            if (!isAllProjects(scope)) {
-              return scope;
-            }
-          }
-        }
-      }
+      if (!this.container?.has("persistence")) return undefined;
+      const { resolveReadScope } = await import("@minsky/domain/project/read-scope");
+      const persistence = this.container.get("persistence") as {
+        getDatabaseConnection?: () => Promise<unknown>;
+      };
+      if (!persistence.getDatabaseConnection) return undefined;
+      const rawDb = await persistence.getDatabaseConnection();
+      // No cast, and no shape check HERE (mt#4509; PR #3288 R1). The resolver takes
+      // `unknown` and validates the handle itself, so a bad one is classified and
+      // logged as `invalid-db-handle` in one place. Narrowing at this call site instead
+      // would SUPPRESS that log — the handle would silently fail the `if` and vanish,
+      // which is the failure mode this task exists to end.
+      // A null handle stays silent: persistence not being ready is not a defect.
+      if (!rawDb) return undefined;
+      const resolution = await resolveReadScope(
+        {
+          workspace: typeof args.workspace === "string" ? args.workspace : undefined,
+          repo: typeof args.repo === "string" ? args.repo : undefined,
+        },
+        rawDb,
+        "mcp.presence"
+      );
+      return resolution.kind === "scoped" ? resolution.scope : undefined;
     } catch {
       // Fail silently — project scope is informational for presence
     }
@@ -2253,7 +2611,10 @@ export class MinskyMCPServer {
     const repo = await this.getPresenceClaimRepo();
     if (!repo) return;
 
-    const projectId = await this.resolveProjectIdBestEffort();
+    // `args` is passed so the stamp honours the tool call's own workspace/repo
+    // over the daemon's cwd (mt#5155) — on the shared daemon the cwd is the
+    // spawner's, not this caller's.
+    const projectId = await this.resolveProjectIdBestEffort(args);
 
     const ccConversationId = this.resolveCcConversationId(actorId);
     // "Where" context — env bag of only-the-keys-present (emulator-agnostic;
@@ -2306,34 +2667,27 @@ export class MinskyMCPServer {
       log.debug("session attachment written", { sessionId, actorId, pid });
     } catch (err) {
       log.debug("session attachment write failed (non-blocking)", {
-        error: getErrorMessage(err),
+        error: getLoggableErrorSummary(err),
         sessionId,
       });
     }
   }
 
   /**
-   * Begin a staleness-driven shutdown (mt#1315 mechanism, mt#2701 drain, mt#2830
-   * idle-gap sequencing): emit a notifications/message at level=alert, tag the
-   * upcoming exit as `staleness_exit`, set `pendingStaleExit` (NOT `draining` —
-   * see the field comment), then wait for the first IDLE GAP — the moment
-   * `inFlightRequests` reaches 0 — before scheduling `process.exit(0)` after a
-   * 200ms flush buffer. A hard cap (`staleDrainCapMs`) force-exits if the server
-   * is never idle for that long.
+   * Look for new code after a tool call, and begin the restart if the server loads any of it: now,
+   * or as soon as the detector has worked that out.
+   */
+  private checkForNewCode(server: Server): void {
+    const restart = () => this.triggerStaleSignal(server);
+    if (this.stalenessDetector.getStaleWarning(undefined, restart) !== null) restart();
+  }
+
+  /**
+   * Begin a staleness-driven shutdown (mt#1315): tell the client, then exit as
+   * soon as no tool call is running. New calls are still served meanwhile, on the
+   * loaded (old) code, because `draining` stays false (mt#2830).
    *
    * Only fires once per process lifetime (guarded by hasTriggeredStaleSignal).
-   *
-   * mt#2830: requests already in flight when staleness is detected are waited
-   * on (mt#2701's original guarantee — the detecting call is itself in flight
-   * until its `finally` runs, so the drain waits for it and every concurrent
-   * sibling to respond first). NEW requests that arrive DURING the drain window
-   * are also served normally — they are NOT rejected — because `draining`
-   * (the flag the `tools/call` handler gates on) is intentionally left false.
-   * This closes the -32603 "Server is shutting down" gap: a caller issuing a
-   * tool call while a staleness exit is pending gets a normal response on the
-   * still-loaded ("old") code, exactly as it would have moments earlier. The
-   * freshness guarantee is unchanged for the POST-exit world — the next call
-   * after the process actually exits and is respawned gets the new HEAD.
    *
    * See scheduleStaleExitAfterDrain.
    */
@@ -2363,91 +2717,65 @@ export class MinskyMCPServer {
       })
       .catch((err) => {
         log.debug("Failed to send staleness notification (non-blocking)", {
-          error: getErrorMessage(err),
+          error: getLoggableErrorSummary(err),
         });
       });
-
-    // mt#1682: tag the upcoming exit as `staleness_exit` BEFORE process.exit
-    // fires. Without this, the SDK's onclose handler (chained via
-    // wireDisconnectHooks) records `stdin_close` during stdio teardown,
-    // conflating the by-design staleness exit with harness-initiated
-    // closures. Append-only persistence (mt#1682) guarantees the event hits
-    // disk before the 200ms timeout completes.
-    this.disconnectTracker.recordDisconnect("staleness_exit", {
-      sessionKey: STDIO_SESSION_KEY,
-      errorMessage: staleMessage || undefined,
-    });
 
     // mt#2830: set pendingStaleExit (NOT draining) so the exit is sequenced
     // into the first idle gap while new tool calls keep being served normally
     // in the meantime. See the field comments and this method's docstring.
     this.pendingStaleExit = true;
-    this.scheduleStaleExitAfterDrain();
+    this.restart.announce();
+    this.scheduleStaleExitAfterDrain(staleMessage);
   }
 
   /**
-   * Poll until no tool call is in flight (or `staleDrainCapMs` elapses), then
-   * schedule the process exit after a short flush buffer so the final response
-   * reaches the transport before the process dies (mt#2701).
+   * Exit once no tool call is running or their time is up ({@link waitForRunningCalls}),
+   * after a short flush buffer so the final response reaches the transport before
+   * the process dies (mt#2701). A call still open then is told that it may have
+   * taken effect.
    *
-   * mt#2830: `inFlightRequests` counts BOTH requests that were already
-   * executing when staleness was detected AND new requests that arrive while
-   * `pendingStaleExit` is true (the `tools/call` handler does not reject them
-   * — see `pendingStaleExit`'s field comment). So a steady trickle of new
-   * calls naturally extends the drain past a single request's lifetime; this
-   * is intentional ("first idle gap", not "first response"). `staleDrainCapMs`
-   * is the backstop: if the server is never idle for that long, the exit
-   * fires anyway so staleness cannot be starved indefinitely by continuous
-   * traffic.
-   *
-   * mt#2830 R1 fix: the exit DECISION (idle gap observed, or hard cap
-   * elapsed) and marking `exitCommitted = true` happen in the same
-   * synchronous section — `poll()` calls `scheduleExit()` as a plain,
-   * unawaited function call, and `scheduleExit()`'s first statement is the
-   * flip. No request-handler code can run between the counter check and the
-   * flip (the event loop cannot interleave within a synchronous call chain),
-   * so a request cannot be admitted "in between" the decision and its
-   * enforcement. From that flip onward the `tools/call` handler's gate
-   * rejects new admissions (mt#2830 field comment on `exitCommitted`) for
-   * the remaining `FLUSH_BUFFER_MS` gap before `process.exit(0)` actually
-   * fires — closing the window where an admitted-then-orphaned request would
-   * be killed mid-execution instead of cleanly rejected.
+   * mt#2830 R1 fix: the exit DECISION and marking `exitCommitted = true` happen
+   * in the same synchronous section, so no request can be admitted "in between"
+   * the decision and its enforcement. From that flip onward the `tools/call`
+   * handler's gate rejects new admissions for the short time until the exit,
+   * instead of starting a call the exit would kill.
    */
-  private scheduleStaleExitAfterDrain(): void {
-    const POLL_INTERVAL_MS = 50;
+  private scheduleStaleExitAfterDrain(staleMessage: string): void {
     const FLUSH_BUFFER_MS = 200;
-    const start = Date.now();
-
-    const scheduleExit = (wedgedRequests: number): void => {
-      // mt#2830 R1 fix: flip BEFORE any logging/async work below — this is
-      // the exit-commitment point. See this method's docstring.
+    waitForRunningCalls(this.inFlightRequests, async (waitedMs) => {
       this.exitCommitted = true;
-      if (wedgedRequests > 0) {
-        log.warn("MCP staleness drain cap reached — exiting with requests still in flight", {
-          wedgedRequests,
-          capMs: this.staleDrainCapMs,
-        });
-      } else {
-        log.debug("MCP staleness drain complete — all in-flight requests finished", {
-          drainMs: Date.now() - start,
-        });
+      try {
+        await this.closeForStaleExit(staleMessage, waitedMs);
+      } finally {
+        // Whatever went wrong above: from here on the server answers nobody.
+        setTimeout(() => this.exit(0), FLUSH_BUFFER_MS);
       }
-      setTimeout(() => this.exit(0), FLUSH_BUFFER_MS);
-    };
+    });
+  }
 
-    const poll = (): void => {
-      const inFlight = this.inFlightRequests.size;
-      if (inFlight === 0) {
-        scheduleExit(0);
-        return;
-      }
-      if (Date.now() - start >= this.staleDrainCapMs) {
-        scheduleExit(inFlight);
-        return;
-      }
-      setTimeout(poll, POLL_INTERVAL_MS);
-    };
-    poll();
+  /** Record why the process ends, and answer the callers whose calls it cuts off. */
+  private async closeForStaleExit(staleMessage: string, waitedMs: number): Promise<void> {
+    // mt#1682: tag the exit as `staleness_exit` BEFORE process.exit fires.
+    // Without this, the SDK's onclose handler (chained via
+    // wireDisconnectHooks) records `stdin_close` during stdio teardown,
+    // conflating the by-design staleness exit with harness-initiated
+    // closures. Append-only persistence (mt#1682) guarantees the event hits
+    // disk before the flush buffer has passed. Not earlier: a recorded exit
+    // makes the tracker ignore the disconnects that follow it.
+    this.disconnectTracker.recordDisconnect("staleness_exit", {
+      sessionKey: STDIO_SESSION_KEY,
+      errorMessage: staleMessage || undefined,
+    });
+    const running = this.getInFlightToolCalls();
+    const { endedWaits } = this.restart;
+    log.info("Restart for new code", { waitedMs, endedWaits, cutOff: running.length });
+    if (running.length > 0) {
+      log.warn("Restart for new code: closing the calls that still run", { waitedMs, running });
+      await Promise.all(
+        Array.from(this.httpSessions, ([id, session]) => this.failOpenCalls(id, session))
+      );
+    }
   }
 
   /**
@@ -2504,7 +2832,7 @@ export class MinskyMCPServer {
         tracker.recordDisconnect(cause, { sessionKey: STDIO_SESSION_KEY });
       } catch (err) {
         log.debug("signal handler: recordDisconnect failed (non-blocking)", {
-          error: getErrorMessage(err),
+          error: getLoggableErrorSummary(err),
         });
       }
       // Remove our own listener so we don't re-enter on the kernel-default
@@ -2559,7 +2887,8 @@ export class MinskyMCPServer {
       // installSignalHandlers / explicit close, suppress the duplicate
       // `stdin_close` event that the SDK fires during stdio teardown.
       if (this.disconnectTracker.isCleanShutdownInitiated()) return;
-      this.disconnectTracker.recordDisconnect(defaultCause, { sessionKey });
+      const cause = this.closeCauses.get(server) ?? defaultCause;
+      this.disconnectTracker.recordDisconnect(cause, { sessionKey });
     };
 
     const prevOnerror = server.onerror;
@@ -2701,7 +3030,7 @@ export class MinskyMCPServer {
 
       log.systemDebug("[MCP] Server start completed successfully");
     } catch (error) {
-      log.error("Failed to start MCP server", { error: getErrorMessage(error) });
+      log.error("Failed to start MCP server", { error: getLoggableErrorSummary(error) });
       log.systemDebug(`[MCP] Server start failed: ${getErrorMessage(error)}`);
       throw error;
     }
@@ -2725,13 +3054,14 @@ export class MinskyMCPServer {
           (entry as typeof entry & { markExternalClose?: () => void }).markExternalClose?.();
           // mt#1457: unregister from capability registry on shutdown.
           this.connectionTracker?.unregisterServer(entry.server);
+          await this.failOpenCalls(sessionId, entry);
           try {
             await entry.transport.close();
             log.debug("Closed HTTP transport", { sessionId });
           } catch (error) {
             log.warn("Error closing HTTP transport", {
               sessionId,
-              error: getErrorMessage(error),
+              error: getLoggableErrorSummary(error),
             });
           }
           try {
@@ -2740,7 +3070,7 @@ export class MinskyMCPServer {
           } catch (error) {
             log.warn("Error closing per-session MCP Server", {
               sessionId,
-              error: getErrorMessage(error),
+              error: getLoggableErrorSummary(error),
             });
           }
         }
@@ -2754,7 +3084,7 @@ export class MinskyMCPServer {
       await this.server.close();
       log.debug("MCP Server closed");
     } catch (error) {
-      log.error("Error closing MCP server", { error: getErrorMessage(error) });
+      log.error("Error closing MCP server", { error: getLoggableErrorSummary(error) });
       throw error;
     }
   }

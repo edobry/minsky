@@ -43,6 +43,7 @@
 import { existsSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const CONFIG_PATH = join(homedir(), ".config", "minsky", "config.yaml");
 if (!existsSync(CONFIG_PATH)) {
@@ -66,6 +67,7 @@ type JsonRpcMessage = Record<string, unknown>;
 console.log(`[probe] Spawning session MCP server (bun run src/cli.ts mcp start)...`);
 
 const child = Bun.spawn({
+  // eslint-disable-next-line custom/require-isolated-service-start -- it waits for a review of a real pull request, so it needs the real configuration
   cmd: ["bun", "run", "src/cli.ts", "mcp", "start"],
   cwd: process.cwd(),
   stdin: "pipe",
@@ -188,7 +190,7 @@ let exitCode: number;
 try {
   exitCode = await main();
 } catch (err) {
-  console.error(`[probe] FAILED: ${err instanceof Error ? err.message : String(err)}`);
+  console.error(`[probe] FAILED: ${getLoggableErrorSummary(err)}`);
   exitCode = 1;
 } finally {
   child.kill();

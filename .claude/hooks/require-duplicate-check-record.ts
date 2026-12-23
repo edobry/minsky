@@ -35,6 +35,7 @@
 // @see .minsky/hooks/parallel-work-guard-standalone.ts — the advisory similarity sibling
 // @see .claude/skills/create-task/SKILL.md — Step 1a, the authoring-side requirement
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput } from "./types";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -102,10 +103,7 @@ export function buildDenialReason(): string {
  */
 export function run(input: ToolHookInput, _ctx: DispatchContext): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {

@@ -5,9 +5,9 @@
 import type { PullRequestInfo } from "../session-db";
 import { createGitService } from "../../git";
 import { sessionPr } from "./pr-command";
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { resolveSessionRecord } from "./resolve-session-record";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
-import { ResourceNotFoundError, ValidationError } from "../../errors/index";
+import { ValidationError } from "../../errors/index";
 import type { SessionProviderInterface } from "../types";
 import type { AskRepository } from "../../ask/repository";
 import { log } from "@minsky/shared/logger";
@@ -19,6 +19,10 @@ export interface SessionPrCreateDependencies {
   askRepository?: AskRepository;
   /** Optional — when provided, task status is advanced to IN-REVIEW on successful PR creation. */
   taskService?: import("../../tasks/taskService").TaskServiceInterface;
+  /** The session PR implementation. Defaults to the real `sessionPr`. */
+  sessionPr?: typeof sessionPr;
+  /** Backend factory for the draft check. Defaults to `createRepositoryBackendFromSession`. */
+  createRepositoryBackend?: typeof createRepositoryBackendFromSession;
 }
 
 /**
@@ -39,6 +43,8 @@ export async function sessionPrCreate(
     autoResolveDeleteConflicts?: boolean;
     skipConflictCheck?: boolean;
     draft?: boolean;
+    /** mt#5793 — why a draft was asked for. The command refuses a draft without it. */
+    draftReason?: string;
     /** mt#3480 — bound for the pre-PR session update's push. */
     pushTimeoutMs?: number;
   },
@@ -46,6 +52,8 @@ export async function sessionPrCreate(
   options?: {
     interface?: "cli" | "mcp";
     workingDirectory?: string;
+    /** Fires when the caller gives up; the update's push is then stopped (mt#3881). */
+    callSignal?: AbortSignal;
   }
 ): Promise<{
   prBranch: string;
@@ -67,20 +75,10 @@ export async function sessionPrCreate(
   // Validate draft mode requirements
   if (params.draft) {
     // Validate backend type for draft mode
-    const resolvedContext = await resolveSessionContextWithFeedback({
-      sessionId: params.sessionId,
-      task: params.task,
-      repo: params.repo,
-      sessionProvider: sessionDB,
-      allowAutoDetection: true,
-    });
+    const { sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
-    const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-    if (!sessionRecord) {
-      throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-    }
-
-    const repositoryBackend = await createRepositoryBackendFromSession(sessionRecord, sessionDB);
+    const createBackend = deps.createRepositoryBackend ?? createRepositoryBackendFromSession;
+    const repositoryBackend = await createBackend(sessionRecord, sessionDB);
     if (repositoryBackend.constructor.name !== "GitHubBackend") {
       throw new ValidationError(
         "Draft mode is only supported for GitHub repositories. Current session uses a different repository backend."
@@ -92,7 +90,8 @@ export async function sessionPrCreate(
   const gitService = createGitService();
 
   // Delegate to existing session pr implementation (handles both draft and regular PRs)
-  const result = await sessionPr(
+  const preparePr = deps.sessionPr ?? sessionPr;
+  const result = await preparePr(
     {
       session: params.sessionId,
       task: params.task,
@@ -104,6 +103,7 @@ export async function sessionPrCreate(
       noStatusUpdate: params.noStatusUpdate || false,
       skipConflictCheck: params.skipConflictCheck || false,
       draft: params.draft || false,
+      draftReason: params.draftReason,
       autoResolveDeleteConflicts: params.autoResolveDeleteConflicts || false,
       // mt#3480: NOT `|| false` like its neighbours — this is a numeric bound
       // whose absence must stay `undefined` so it falls through to

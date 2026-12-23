@@ -39,8 +39,7 @@ export interface ParsedAgentId {
  *
  * Conversation UUIDs are attribution keys — logging them verbatim would link
  * transcripts to infrastructure log sinks (PR #2390 R1). The stdio proxy and
- * the shim each carry their own copy of this for bundle reasons; this one is
- * for domain and server callers.
+ * the shim re-export this function.
  */
 export function redactAgentId(agentId: string): string {
   const lastColon = agentId.lastIndexOf(":");

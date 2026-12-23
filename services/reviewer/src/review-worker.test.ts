@@ -719,7 +719,7 @@ describe("decideToolsActive", () => {
     );
     expect(result.toolsActive).toBe(false);
     expect(result.reason).toContain("provider google");
-    expect(result.reason).toContain("OpenAI-only");
+    expect(result.reason).toContain("does not support reviewer tools");
     // Non-OpenAI short-circuits before the fork check — probe must never fire.
     expect(probe).not.toHaveBeenCalled();
   });

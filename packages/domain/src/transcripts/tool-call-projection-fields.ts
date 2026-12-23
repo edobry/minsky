@@ -18,12 +18,11 @@ export interface ParsedToolName {
   name: string;
 }
 
-// Mirrors `event-adapter.ts`'s local `parseToolNameLocal` / the cockpit's
-// `tool-name.ts` `parseToolName` convention (server/name split on the
-// `mcp__<server>__<name>` prefix). Not imported from either: event-adapter.ts
-// already documents why `packages/domain` can't depend on the cockpit
-// frontend bundle, and duplicating a 5-line regex here (rather than adding a
-// cross-module dependency for it) matches that file's own stated precedent.
+// The single domain-side definition of the `mcp__<server>__<name>` split;
+// `event-adapter.ts` imports it. The cockpit's `tool-name.ts` keeps its own
+// copy because `packages/domain` must not depend on the `src/cockpit/web`
+// frontend bundle and the bundle cannot import from the domain package — that
+// boundary is the only reason for a second copy.
 const MCP_NAME_RE = /^mcp__(.+?)__(.+)$/;
 
 export function parseToolName(raw: string): ParsedToolName {

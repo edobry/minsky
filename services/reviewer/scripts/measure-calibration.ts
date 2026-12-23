@@ -55,12 +55,8 @@ import { callOpenAIWithClient } from "../src/providers";
 import { composeReviewBody } from "../src/compose-review";
 import { sanitizeReviewBody } from "../src/sanitize";
 import { buildCriticConstitution, buildReviewPrompt } from "../src/prompt";
-import {
-  ALLOWED_REVIEWER_BOT_LOGINS,
-  CHINESE_WALL_MARKER,
-  summarizePriorReviews,
-  type PriorReview,
-} from "../src/prior-review-summary";
+import { summarizePriorReviews, type PriorReview } from "../src/prior-review-summary";
+import { fetchBotReviews } from "./replay-github";
 import { buildAttemptResult, parseFindingsFromBody, type FlatFinding } from "../src/replay-summary";
 
 // ---------------------------------------------------------------------------
@@ -239,43 +235,6 @@ function parseArgs(): ParsedArgs {
 // ---------------------------------------------------------------------------
 
 /**
- * Fetch all bot reviews on a PR for replay purposes.
- *
- * Same as replay-severity.ts: includes DISMISSED reviews (historical record),
- * filters PENDING + non-bot + missing-Chinese-wall-marker.
- * Returns reviews oldest-first.
- */
-async function fetchAllBotReviewsForReplay(
-  octokit: Octokit,
-  prNumber: number
-): Promise<PriorReview[]> {
-  const allReviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
-    owner: OWNER,
-    repo: REPO,
-    pull_number: prNumber,
-    per_page: 100,
-  });
-
-  return allReviews
-    .map(
-      (r): PriorReview => ({
-        id: r.id,
-        state: r.state as PriorReview["state"],
-        submittedAt: r.submitted_at ?? new Date(0).toISOString(),
-        commitId: r.commit_id ?? "",
-        userLogin: r.user?.login ?? "",
-        body: r.body ?? "",
-      })
-    )
-    .filter((r) => {
-      if (r.state === "PENDING") return false;
-      if (!ALLOWED_REVIEWER_BOT_LOGINS.has(r.userLogin)) return false;
-      return r.body.includes(CHINESE_WALL_MARKER);
-    })
-    .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
-}
-
-/**
  * Exported (mt#2726 Milestone A wave 3): `paired-eval-runner.ts` reuses this
  * shape rather than redefining it — see that script's reuse-targets note.
  */
@@ -312,7 +271,7 @@ export async function fetchIterationContext(
 ): Promise<IterationContext> {
   const [prResponse, allBotReviews] = await Promise.all([
     octokit.rest.pulls.get({ owner: OWNER, repo: REPO, pull_number: prNumber }),
-    fetchAllBotReviewsForReplay(octokit, prNumber),
+    fetchBotReviews(octokit, OWNER, REPO, prNumber) as Promise<PriorReview[]>,
   ]);
 
   const pr = prResponse.data;

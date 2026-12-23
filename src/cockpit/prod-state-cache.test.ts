@@ -7,9 +7,9 @@ import {
   buildProdStateSnapshot,
   writeProdStateCache,
   refreshProdStateCache,
-  type UnsafeSql,
   type ProdStateCacheRecord,
 } from "./prod-state-cache";
+import type { UnsafeSql } from "@minsky/domain/persistence/schema-drift-detector";
 import { ProdStateSweepTracker } from "./prod-state-sweep-tracker";
 import { createIntervalSweeper, _resetSweepLivenessRegistryForTest } from "./sweepers";
 

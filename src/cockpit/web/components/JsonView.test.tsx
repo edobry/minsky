@@ -146,7 +146,9 @@ describe("JsonView — Tier 2 (entity-enriched leaves)", () => {
       if (url.startsWith("/api/tasks/meta")) {
         return Promise.resolve({
           ok: true,
-          json: async () => ({ tasks: [{ id: TASK_ID, title: "Fix the widget", status: "READY" }] }),
+          json: async () => ({
+            tasks: [{ id: TASK_ID, title: "Fix the widget", status: "READY" }],
+          }),
         } as Response);
       }
       return Promise.resolve({ ok: false, json: async () => ({}) } as Response);

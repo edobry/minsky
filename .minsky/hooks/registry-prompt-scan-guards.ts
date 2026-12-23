@@ -39,7 +39,7 @@
 // See `registry-task-create-guards.ts`'s header for the `max-lines` history
 // this split resolves (mt#4115).
 
-import { advisoryEffect, recorderEffect } from "./registry-effects";
+import { ACTION_REQUEST_PRIORITY, advisoryEffect, recorderEffect } from "./registry-effects";
 import {
   userPromptLine,
   toolUseLine,
@@ -68,6 +68,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./substrate-bypass-detector").then((m) => ({ run: m.run })),
     timeoutMs: 15000,
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#3485: 1600 -> 650 (measured 563 + headroom). The accretion the mt#3479
     // note named is now located and removed: the builder used to emit ALL five
@@ -123,6 +124,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "retrospective-trigger",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     attentionCost: { denialMessageSizeChars: 500, optionCount: 1 },
     canary: {
@@ -155,6 +157,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "pre-narration",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#3485: 1100 -> 650 (measured 581 + headroom). The mt#3479 note here
     // named the inline claim taxonomy as the trim target; measurement falsified
@@ -211,6 +214,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "causal-premise",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#2889: INJECTION_ENABLED=false — this detector is calibration-first
     // (dormant by flag). The canary asserts the calibration outcome, not
@@ -261,6 +265,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "negative-existence-claim",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // MEASURED via `renderProbe`: 1650 saturated (was 1559 / declared 1600
     // before mt#4362 added the scope leg — the worst case now poses a SUBTREE
@@ -303,6 +308,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "secret-request-in-chat",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // MEASURED via `renderProbe`. The match axis is UNCAPPED — one line per
     // matched pattern per surface — so this is a saturated sample, not a proved
@@ -341,6 +347,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "code-mechanism-assertion",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#3002: INJECTION_ENABLED=true — LIVE since 2026-07-21, no longer
     // dormant (the mt#2889 calibration-first gate flipped after the
@@ -373,6 +380,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "ask-routing-deferral",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#4234: was 600, measured against the one-match canary below while the
     // guard can render TWO classes at once. The saturated render is 1121, posed
@@ -482,6 +490,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "constructed-identifier-batch",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // MEASURED via `renderProbe` (mt#4002): 2139 for the larger of its two
     // renderers at 5 matches. Was 600 — a 3.6x understatement, the largest in
@@ -540,6 +549,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "operator-deferral",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // MEASURED, not estimated (mt#3533; re-measured mt#3999). `buildReminder` at
     // its saturated worst case — all FOUR prose/denial/ask-justification surfaces
@@ -593,6 +603,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     module: () => import("./guard-health-escalation-detector").then((m) => ({ run: m.run })),
     timeoutMs: 5000,
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     // 600 was measured (mt#3479) against the one-guard/short-message canary
     // below — the FLOOR of this banner, not its ceiling. Both of its axes were
     // unbounded: the critical-guard list, and the interpolated `lastEvent.message`
@@ -697,6 +708,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "silent-stretch",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#3399: INJECTION_ENABLED=true — graduated from calibration-first to
     // live injection per the ask#6536 disposition. Unlike causal-premise-detector
@@ -767,6 +779,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "wall-of-text",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#3112: INJECTION_ENABLED=true — LIVE since 2026-07-23 (the mt#2483
     // calibration-review sweep, ask 109807e1/ask#5425, disposed 60 lifetime
@@ -830,6 +843,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "build-claim-injection",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // mt#2923: INJECTION_ENABLED=false — calibration-first, same rationale as
     // causal-premise-detector above; canary asserts calibration, not warn.
@@ -884,9 +898,10 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
   // `contextPriority: 10` joins the always-on ground-truth bucket
   // (registry-prompt-injection-guards.ts) for one specific reason: the merged
   // context block drops its LOWEST-priority fragments when over budget, so a
-  // saturation reading at a lower tier would be dropped exactly when it becomes
-  // worth reading. Its steady-state cost is zero — below threshold it emits no
-  // additionalContext at all.
+  // saturation reading below the state notes would be dropped exactly when it
+  // becomes worth reading. It informs and asks for nothing, so it stays below
+  // the notes that ask (mt#6046). Its steady-state cost is zero — below
+  // threshold it emits no additionalContext at all.
   //
   // Ships LIVE rather than calibration-first (PR #3144 R4). The default exists
   // to hold back an unproven PHRASE MATCHER; this is a numeric comparison with
@@ -904,18 +919,26 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     tuningOwnership: "preference",
     event: "UserPromptSubmit",
     module: () => import("./context-fill-gauge").then((m) => ({ run: m.run })),
+    renderProbe: () => import("./context-fill-gauge").then((m) => m.renderWorstCase()),
     timeoutMs: 10000,
     calibrationLog: "context-fill-gauge",
     denyCapable: false,
     needsTranscript: true,
     contextPriority: 10,
-    // MEASURED (2026-08-18), not estimated: 269 chars on a known model, 355 on
-    // the unknown-model path, which appends `assumed (model <id> not in the
-    // window table)` and so grows with the MODEL ID's length. Every other
-    // interpolation is a number, and there is no list or finding enumeration —
-    // so 400 is a ceiling against a realistic id, not a proved bound. See
-    // `docs/architecture/hooks/context-fill-gauge.md` §Graduating it.
-    attentionCost: { denialMessageSizeChars: 400, optionCount: 1 },
+    // MEASURED via `renderProbe` (mt#4002), and now a PROVED bound rather than
+    // a ceiling — 422 chars worst case, 271 on the ordinary known-model path.
+    //
+    // The previous declaration (400) was explicitly "a ceiling against a
+    // realistic id, not a proved bound", because the unknown-model branch
+    // interpolates the MODEL ID and so grew without limit; the guard's own doc
+    // named capping the id as the remedy. mt#4968 did that
+    // (`MAX_RENDERED_MODEL_ID_CHARS`), which removes the only unbounded axis —
+    // every remaining interpolation is a number — so the probe can now measure
+    // a real worst case instead of a plausible one. That same change lengthened
+    // the fallback branch, which is why the number moved at all: the caveat had
+    // to reach the PERCENTAGE, not just the denominator it used to sit on.
+    // See `docs/architecture/hooks/context-fill-gauge.md` §Denominator.
+    attentionCost: { denialMessageSizeChars: 450, optionCount: 1 },
     canary: {
       input: { transcript_path: "mt4291-canary-transcript" },
       transcriptLines: [
@@ -973,6 +996,7 @@ export const PROMPT_SCAN_GUARDS: readonly GuardRegistration[] = [
     timeoutMs: 10000,
     calibrationLog: "cross-turn-hedge",
     denyCapable: false,
+    contextPriority: ACTION_REQUEST_PRIORITY,
     needsTranscript: true,
     // MEASURED via `renderProbe`: 629 chars saturated — both excerpts posed at
     // their 240-char cap. Declared at 700 for headroom on the marker and subject

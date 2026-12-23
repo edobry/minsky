@@ -19,6 +19,9 @@
  * @see mt#2320 — cockpit-daemon transcript watcher
  */
 
+import { basename } from "node:path";
+import { BYTES_PER_MB } from "@minsky/shared/constants";
+
 export interface TranscriptWatcherSummary {
   /** Whether the watcher is currently attached and watching. */
   running: boolean;
@@ -136,6 +139,13 @@ function byMostRecentlyActive(a: ActiveSessionInfo, b: ActiveSessionInfo): numbe
   return (b.lastEventAt ?? "").localeCompare(a.lastEventAt ?? "");
 }
 
+/** The ingests in progress and the queue behind them, with the sizes of their files. */
+export interface IngestLoad {
+  running: Array<{ file: string; megabytes: number; ageMs: number }>;
+  waiting: number;
+  waitingMegabytes: number;
+}
+
 interface ActiveSessionState {
   isSubagent: boolean;
   lastEventAtMs: number | null;
@@ -178,6 +188,9 @@ export class TranscriptWatcherTracker {
    * pinned by `health-contract.test.ts`'s exact-field-set assertion.
    */
   private readonly inFlightIngests = new Map<string, number>();
+
+  /** Paths that wait for one of the watcher's ingest places (mt#5909). */
+  private readonly waitingIngests = new Set<string>();
 
   /** Per-session ingestion-freshness registry (SC2), keyed by agentSessionId. */
   private readonly sessions = new Map<string, ActiveSessionState>();
@@ -251,6 +264,31 @@ export class TranscriptWatcherTracker {
    */
   recordIngestSettled(ingestKey: string): void {
     this.inFlightIngests.delete(ingestKey);
+  }
+
+  recordIngestWaiting(ingestKey: string): void {
+    this.waitingIngests.add(ingestKey);
+  }
+
+  recordIngestNoLongerWaiting(ingestKey: string): void {
+    this.waitingIngests.delete(ingestKey);
+  }
+
+  /**
+   * What the watcher is working on, for the memory capture (mt#5909). Not for
+   * `/api/health`: it names files.
+   */
+  describeIngests(sizeOf: (path: string) => number, nowMs: number = Date.now()): IngestLoad {
+    const megabytes = (path: string) => Math.round(sizeOf(path) / BYTES_PER_MB);
+    return {
+      running: [...this.inFlightIngests].map(([path, startedAtMs]) => ({
+        file: basename(path),
+        megabytes: megabytes(path),
+        ageMs: Math.max(0, nowMs - startedAtMs),
+      })),
+      waiting: this.waitingIngests.size,
+      waitingMegabytes: [...this.waitingIngests].reduce((sum, path) => sum + megabytes(path), 0),
+    };
   }
 
   /** Record an ingest abandoned at its wall-clock bound (mt#4492). */

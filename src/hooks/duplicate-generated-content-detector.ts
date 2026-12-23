@@ -21,6 +21,7 @@
 import { execGitWithTimeout } from "@minsky/domain/utils/git-exec";
 import { log } from "@minsky/shared/logger";
 import { readStagedFileContent } from "./staged-file-reader";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 export const DUPLICATE_GENERATED_CONTENT_CHECK_OVERRIDE_ENV =
   "MINSKY_SKIP_DUPLICATE_GENERATED_CONTENT_CHECK";
@@ -47,9 +48,7 @@ export interface DuplicateContentViolation {
 }
 
 export function isDuplicateGeneratedContentOverrideTruthy(envValue: string | undefined): boolean {
-  if (!envValue) return false;
-  const v = envValue.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(envValue);
 }
 
 /** Dependency-free FNV-1a 32-bit hash — exact-duplicate detection only, not cryptographic. */

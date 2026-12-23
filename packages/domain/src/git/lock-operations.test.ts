@@ -78,6 +78,19 @@ let repoPath: string;
 let gitDir: string;
 let lockPath: string;
 
+/** The shell creates the file by opening it: wait for that, however long it takes (mt#6012). */
+async function createdByShell(shell: ChildProcess, path: string): Promise<void> {
+  while (!existsSync(path)) {
+    if (shell.exitCode !== null || shell.signalCode !== null) {
+      throw new Error(
+        `The shell ended (exit code ${shell.exitCode}, signal ${shell.signalCode}) ` +
+          `without creating ${path}`
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 beforeAll(async () => {
   tmpBase = await mkdtemp(join(tmpdir(), "minsky-mt2820-lock-"));
   repoPath = join(tmpBase, "repo");
@@ -205,9 +218,7 @@ describe("detectIndexLock / repairIndexLock — lock held by a LIVE process", ()
     const holderPid = holder.pid;
     expect(holderPid).toBeDefined();
 
-    // Give the shell a moment to actually open the fd.
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(existsSync(lockPath)).toBe(true);
+    await createdByShell(holder, lockPath);
 
     try {
       const info = await detectIndexLock({ repoPath }, realDeps);
@@ -289,6 +300,34 @@ describe("checkLockLiveness hardening (PR #1986 R1)", () => {
       }
     }
   );
+});
+
+describe("lsof that succeeds and lists no holder", () => {
+  test("reports the lock as not held, as determined by lsof", async () => {
+    await writeFile(lockPath, "");
+
+    try {
+      const deps = {
+        execAsync: async (command: string) => {
+          if (command.startsWith("git -C") && command.includes("rev-parse")) {
+            return realExec(command);
+          }
+          if (command.startsWith("lsof") || command.startsWith("ps -A")) {
+            return { stdout: "", stderr: "" };
+          }
+          throw new Error(`unexpected command in test mock: ${command}`);
+        },
+      };
+
+      const info = await detectIndexLock({ repoPath }, deps);
+
+      expect(info?.liveProcess).toBe(false);
+      expect(info?.livenessDetermined).toBe(true);
+      expect(info?.livenessMethod).toBe("lsof");
+    } finally {
+      await rm(lockPath, { force: true });
+    }
+  });
 });
 
 describe("repairIndexLock TOCTOU guard (PR #1986 R1)", () => {
@@ -477,8 +516,7 @@ describe("runGitCommandWithLockHandling", () => {
         cwd: repoPath,
         stdio: "ignore",
       });
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      expect(existsSync(lockPath)).toBe(true);
+      await createdByShell(holder, lockPath);
 
       try {
         const deps = {

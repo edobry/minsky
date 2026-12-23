@@ -24,9 +24,12 @@
  * exclusion constraint matching the ON CONFLICT specification". Question 1 above
  * is that exact failure mode, one table over.
  *
- * The DDL is read from the SHIPPED migration (`migrations/pg/0002_inflight_reviews.sql`)
- * rather than re-declared here, so the constraint this test proves the arbiter
- * infers is the constraint production actually has.
+ * The DDL is read from the SHIPPED migrations rather than re-declared here, so the
+ * constraint this test proves the arbiter infers is the constraint production actually has.
+ *
+ * The same holds for the takeover of a marker whose process has ended (mt#5912): that it
+ * happens once, and only while the row is unchanged, is decided by Postgres. The processes
+ * in those tests are real ones.
  *
  * ## Two-level gate
  *
@@ -43,18 +46,17 @@
  * With either variable unset this file defines no tests and costs nothing, which
  * is why it can sit beside the unit tests in the reviewer's default run.
  *
- * If the container fails to start with a "Log message ... Started ... not
- * received" error, that is testcontainers' Ryuk reaper sidecar failing to come
- * up — set `TESTCONTAINERS_RYUK_DISABLED=true` (see the mt#3005 file's header
- * for the full note).
+ * The database is a throwaway container from `scripts/lib/throwaway-postgres.ts`.
  *
  * @see mt#4267 — this file's originating task
  * @see mt#1907 — the marker, its TTL, and the AT-4/AT-5 the deny path preserves
  * @see mt#3005 — the precedent: a fake conflict-handler hiding a real arbiter rule
  */
 
-import { afterAll, describe, test, expect } from "bun:test";
-import { GenericContainer, type WaitStrategy } from "testcontainers";
+import { afterAll, beforeEach, describe, test, expect } from "bun:test";
+import { randomUUID } from "node:crypto";
+// eslint-disable-next-line custom/no-real-fs-in-tests -- the throwaway database's helper program keeps its container's name in a real file; a random name keeps two runs apart
+import { tmpdir } from "node:os";
 import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { sql } from "drizzle-orm";
@@ -64,37 +66,31 @@ import { join } from "path";
 // migration journal — not test-state faking.
 // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real committed migration DDL so the arbiter constraint under test is production's own
 import { readFileSync } from "fs";
-import { acquireMarker } from "./inflight-marker";
+import {
+  acquireMarker,
+  claimHere,
+  listActiveMarkersForPRs,
+  markerKey,
+  pruneStaleMarkers,
+  refreshMarker,
+  releaseMarker,
+  RUNNING_HOLDER_GRACE_MS,
+} from "./inflight-marker";
+import { currentHolder, type MarkerHolder } from "./marker-holder";
 import type { ReviewerDb } from "./db/client";
 
-/**
- * No-op wait strategy — every built-in testcontainers wait strategy hangs under
- * Bun; readiness is determined by our own SQL probe below. See
- * `tests/integration/postgres-pool-saturation.testcontainer.integration.test.ts`
- * for the full rationale.
- */
-function makeNoOpWaitStrategy(defaultTimeoutMs: number): WaitStrategy {
-  let storedTimeoutMs: number | undefined;
-  const strategy: WaitStrategy = {
-    async waitUntilReady() {
-      // Intentionally empty — readiness is determined by the SQL probe below.
-    },
-    withStartupTimeout(timeoutMs: number) {
-      storedTimeoutMs = timeoutMs;
-      return strategy;
-    },
-    isStartupTimeoutSet() {
-      return storedTimeoutMs !== undefined;
-    },
-    getStartupTimeout() {
-      return storedTimeoutMs ?? defaultTimeoutMs;
-    },
-  };
-  return strategy;
-}
+/** A separate program, because the reviewer package may not import from outside its folder. */
+const THROWAWAY_POSTGRES = join(import.meta.dir, "../../../scripts/lib/throwaway-postgres.ts");
 
-/** No pgvector needed — this table has no vector column. */
-const POSTGRES_IMAGE = "postgres:16";
+function throwawayPostgres(...args: string[]): string {
+  const run = Bun.spawnSync([process.execPath, THROWAWAY_POSTGRES, ...args], {
+    stdout: "pipe",
+    stderr: "inherit",
+    timeout: 120_000,
+  });
+  if (!run.success) throw new Error(`throwaway-postgres ${args[0]} exited ${run.exitCode}`);
+  return run.stdout.toString().trim();
+}
 
 const OWNER = "edobry";
 const REPO = "minsky";
@@ -103,72 +99,43 @@ const HEAD_SHA = "sha-3107";
 const FIVE_MINUTES_MS = 300_000;
 
 if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
-  process.stdout.write(`[inflight-marker/testcontainer] starting ${POSTGRES_IMAGE}\n`);
+  const handleFile = join(tmpdir(), `inflight-marker-${randomUUID()}.json`);
+  const port = throwawayPostgres("start", handleFile, "inflight-marker", "postgres");
+  const client = postgres(`postgresql://postgres@127.0.0.1:${port}/postgres`, {
+    max: 4,
+    onnotice: () => {},
+  });
 
-  const container = await new GenericContainer(POSTGRES_IMAGE)
-    .withEnvironment({
-      POSTGRES_PASSWORD: "postgres",
-      POSTGRES_USER: "postgres",
-      POSTGRES_DB: "postgres",
-    })
-    .withExposedPorts(5432)
-    .withWaitStrategy(makeNoOpWaitStrategy(120_000))
-    .withStartupTimeout(120_000)
-    .start();
-
-  const host = container.getHost();
-  const port = container.getMappedPort(5432);
-  const connectionString = `postgresql://postgres:postgres@${host}:${port}/postgres`;
-
-  const client = postgres(connectionString, { max: 4, onnotice: () => {} });
-
-  // Readiness probe — poll until the server answers, since the wait strategy above
-  // deliberately does not.
-  const READY_ATTEMPTS = 60;
-  let ready = false;
-  for (let attempt = 0; attempt < READY_ATTEMPTS; attempt++) {
-    try {
-      await client`SELECT 1`;
-      ready = true;
-      break;
-    } catch {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
-  }
-  if (!ready) {
-    throw new Error(`Postgres container did not accept connections after ${READY_ATTEMPTS}s`);
-  }
-
-  // Apply the SHIPPED migration's DDL. drizzle's migrator wants the whole
+  // Apply the SHIPPED migrations' DDL. drizzle's migrator wants the whole
   // reviewer migration tree plus a journal; this table is self-contained, so
   // replaying its own statements is both sufficient and narrower.
-  const migrationPath = join(
-    import.meta.dir,
-    "..",
-    "migrations",
-    "pg",
-    "0002_inflight_reviews.sql"
-  );
-  // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real committed migration DDL so the arbiter constraint under test is production's own; mocking it would defeat the file's entire purpose
-  const migrationSql = readFileSync(migrationPath, "utf-8");
-  for (const statement of migrationSql.split("--> statement-breakpoint")) {
-    const trimmed = statement.trim();
-    if (trimmed.length === 0) continue;
-    await client.unsafe(trimmed);
+  for (const migration of ["0002_inflight_reviews.sql", "0012_slippery_ogun.sql"]) {
+    const migrationPath = join(import.meta.dir, "..", "migrations", "pg", migration);
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real committed migration DDL so the arbiter constraint under test is production's own; mocking it would defeat the file's entire purpose
+    const migrationSql = readFileSync(migrationPath, "utf-8");
+    for (const statement of migrationSql.split("--> statement-breakpoint")) {
+      const trimmed = statement.trim();
+      if (trimmed.length === 0) continue;
+      await client.unsafe(trimmed);
+    }
   }
 
   const db = drizzle(client) as unknown as ReviewerDb;
 
   afterAll(async () => {
     await client.end({ timeout: 5 });
-    await container.stop();
+    throwawayPostgres("stop", handleFile);
+    await Bun.file(handleFile).delete();
   });
 
-  /** Force the row's expires_at into the past, simulating a killed runReview. */
+  /**
+   * Force the row's expires_at into the past, simulating a killed runReview. The holder goes too,
+   * as in a row whose holder cannot be checked, so that the lease alone decides.
+   */
   async function expireMarker(): Promise<void> {
     await db.execute(
       sql`UPDATE reviewer_inflight_reviews
-             SET expires_at = now() - interval '11 minutes'
+             SET expires_at = now() - interval '11 minutes', holder = NULL
            WHERE owner = ${OWNER} AND repo = ${REPO}
              AND pr_number = ${PR_NUMBER} AND head_sha = ${HEAD_SHA}`
     );
@@ -280,6 +247,232 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
       // this is what makes the NEXT caller see a held marker rather than another
       // free-for-all.
       expect(new Date(after.expires_at).getTime()).toBeGreaterThan(Date.now());
+    });
+  });
+
+  describe("refreshMarker against real Postgres (mt#4993)", () => {
+    // Same argument as this file's docblock, one function over. The unit fake's
+    // UPDATE branch decides "matched / did not match" in TypeScript, so it can
+    // only confirm the predicate I wrote into the fake. Two properties here are
+    // Postgres's, not ours:
+    //   1. `now() + $1 * interval '1 millisecond'` — interval arithmetic against
+    //      a BOUND parameter. A bound int multiplied by an interval is not
+    //      obviously well-typed, and getting it wrong is a runtime 42883
+    //      (operator does not exist), invisible to any fake.
+    //   2. `RETURNING id` on an UPDATE whose WHERE matches nothing — empty
+    //      result rather than an error, which is what `refreshMarker` reads as
+    //      "ownership lost".
+
+    test("the refresh extends expiry — bound-parameter interval arithmetic works", async () => {
+      const before = await markerRow();
+      const beforeExpiry = new Date(before.expires_at).getTime();
+
+      const refreshed = await refreshMarker(db, {
+        markerId: before.id,
+        deliveryId: before.delivery_id,
+        ttlMs: FIVE_MINUTES_MS * 2,
+      });
+
+      expect(refreshed).toBe(true);
+
+      const after = await markerRow();
+      // Strictly later than it was: the UPDATE ran AND the interval expression
+      // evaluated. An expiry that merely stayed live would also satisfy a
+      // "> now()" check while the SET did nothing.
+      expect(new Date(after.expires_at).getTime()).toBeGreaterThan(beforeExpiry);
+      // Nothing else moved — a refresh is not a takeover.
+      expect(after.id).toBe(before.id);
+      expect(after.acquired_by).toBe(before.acquired_by);
+      expect(after.delivery_id).toBe(before.delivery_id);
+    });
+
+    test("a STALE delivery_id refreshes nothing — the ownership guard holds in Postgres", async () => {
+      const before = await markerRow();
+      const beforeExpiry = new Date(before.expires_at).getTime();
+
+      // The row id is STABLE across a takeover (proved by the test above), so an
+      // id-only predicate would match here and let a superseded holder extend a
+      // marker it no longer owns.
+      const refreshed = await refreshMarker(db, {
+        markerId: before.id,
+        deliveryId: "del-a-previous-holder",
+        ttlMs: FIVE_MINUTES_MS * 10,
+      });
+
+      expect(refreshed).toBe(false);
+
+      const after = await markerRow();
+      expect(new Date(after.expires_at).getTime()).toBe(beforeExpiry);
+    });
+
+    test("a refreshed marker is NOT taken over — the mt#4993 property, end to end", async () => {
+      // Expire the row, then refresh it as its rightful owner would. A second
+      // acquirer must still be denied: this is precisely the case that produced
+      // 19 duplicate concurrent reviews over 30 days before the heartbeat.
+      await expireMarker();
+      const held = await markerRow();
+
+      expect(
+        await refreshMarker(db, {
+          markerId: held.id,
+          deliveryId: held.delivery_id,
+          ttlMs: FIVE_MINUTES_MS,
+        })
+      ).toBe(true);
+
+      const contender = await acquireMarker(db, {
+        owner: OWNER,
+        repo: REPO,
+        prNumber: PR_NUMBER,
+        headSha: HEAD_SHA,
+        acquiredBy: "webhook",
+        deliveryId: "del-would-have-duplicated",
+        ttlMs: FIVE_MINUTES_MS,
+      });
+
+      expect(contender.acquired).toBe(false);
+      expect(await rowCount()).toBe(1);
+
+      // Negative control for the same expiry: WITHOUT the refresh, the contender
+      // gets in. This is the pre-mt#4993 behaviour, observed rather than assumed.
+      await expireMarker();
+      const duplicate = await acquireMarker(db, {
+        owner: OWNER,
+        repo: REPO,
+        prNumber: PR_NUMBER,
+        headSha: HEAD_SHA,
+        acquiredBy: "webhook",
+        deliveryId: "del-would-have-duplicated",
+        ttlMs: FIVE_MINUTES_MS,
+      });
+      expect(duplicate.acquired).toBe(true);
+    });
+  });
+
+  describe("markers of processes on this machine (mt#5912)", () => {
+    const head = { owner: OWNER, repo: REPO, prNumber: PR_NUMBER, headSha: HEAD_SHA };
+    const acquire = (deliveryId: string) =>
+      acquireMarker(db, { ...head, acquiredBy: "webhook", deliveryId });
+
+    /** A marker of `holder` whose lease runs out `secondsLeft` from now. */
+    async function markerOf(holder: MarkerHolder, secondsLeft: number): Promise<void> {
+      await db.execute(
+        sql`INSERT INTO reviewer_inflight_reviews
+              (owner, repo, pr_number, head_sha, acquired_by, delivery_id, expires_at, holder)
+            VALUES (${OWNER}, ${REPO}, ${PR_NUMBER}, ${HEAD_SHA}, 'webhook', 'del-other',
+                    now() + ${secondsLeft} * interval '1 second',
+                    ${JSON.stringify(holder)}::text::jsonb)`
+      );
+    }
+
+    async function endedProcess(): Promise<MarkerHolder> {
+      const child = Bun.spawn(["true"]);
+      await child.exited;
+      return { ...currentHolder(), pid: child.pid, startedAt: null };
+    }
+
+    async function withRunningProcess(use: (holder: MarkerHolder) => Promise<void>) {
+      const child = Bun.spawn(["sleep", "60"]);
+      try {
+        await use({ ...currentHolder(), pid: child.pid, startedAt: null });
+      } finally {
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+    }
+
+    const listed = async () =>
+      (await listActiveMarkersForPRs(db, [head])).get(markerKey(OWNER, REPO, PR_NUMBER, HEAD_SHA));
+
+    beforeEach(async () => {
+      await db.execute(sql`DELETE FROM reviewer_inflight_reviews`);
+    });
+
+    test("the marker of an ended process is taken over while its lease still runs", async () => {
+      await markerOf(await endedProcess(), 170);
+
+      expect(await listed()).toBeUndefined();
+      expect((await acquire("del-next")).acquired).toBe(true);
+
+      expect((await markerRow()).delivery_id).toBe("del-next");
+      expect(await listed()).toMatchObject({ deliveryId: "del-next" });
+    });
+
+    test("of many callers at once, one takes it over", async () => {
+      await markerOf(await endedProcess(), 170);
+
+      const results = await Promise.all(Array.from({ length: 12 }, (_, i) => acquire(`del-${i}`)));
+
+      expect(results.filter((result) => result.acquired)).toHaveLength(1);
+      expect(await rowCount()).toBe(1);
+    });
+
+    test("a running process keeps its marker when a renewal is late, but not for ever", async () => {
+      await withRunningProcess(async (holder) => {
+        await markerOf(holder, -600);
+
+        expect(await pruneStaleMarkers(db)).toBe(0);
+        expect(await listed()).toMatchObject({ deliveryId: "del-other", heldHere: false });
+        expect((await acquire("del-next")).acquired).toBe(false);
+
+        await db.execute(sql`DELETE FROM reviewer_inflight_reviews`);
+        await markerOf(holder, -RUNNING_HOLDER_GRACE_MS / 1000 - 60);
+        expect((await acquire("del-next")).acquired).toBe(true);
+      });
+    });
+
+    test("a review in this process keeps its marker however late a renewal is", async () => {
+      const giveBack = claimHere(markerKey(OWNER, REPO, PR_NUMBER, HEAD_SHA));
+      const mine = await acquire("del-mine");
+      if (!mine.acquired) throw new Error("expected the marker");
+      const lapse = () =>
+        db.execute(
+          sql`UPDATE reviewer_inflight_reviews SET expires_at = now() - interval '2 hours'`
+        );
+      await lapse();
+
+      expect(await pruneStaleMarkers(db)).toBe(0);
+      expect(await listed()).toMatchObject({ deliveryId: "del-mine", heldHere: true });
+
+      // Only the delivery that holds the marker can remove it.
+      await releaseMarker(db, mine.id, "del-other");
+      expect(await rowCount()).toBe(1);
+
+      // The review ended, and removing its marker had failed.
+      giveBack?.();
+      expect(await listed()).toBeUndefined();
+      expect((await acquire("del-next")).acquired).toBe(true);
+    });
+
+    test("a review that is about to be refused does not make another process's marker ours", async () => {
+      // At a start, recovery asks for every head at once while the sweep reads the markers.
+      await withRunningProcess(async (holder) => {
+        await markerOf(holder, 170);
+        const giveBack = claimHere(markerKey(OWNER, REPO, PR_NUMBER, HEAD_SHA));
+        expect(await listed()).toMatchObject({ deliveryId: "del-other", heldHere: false });
+        giveBack?.();
+      });
+    });
+
+    test("a marker from another place lives by its lease alone", async () => {
+      const elsewhere = { ...(await endedProcess()), place: "another container" };
+      await markerOf(elsewhere, 60);
+      expect(await listed()).toMatchObject({ heldHere: false });
+      expect((await acquire("del-next")).acquired).toBe(false);
+
+      await db.execute(sql`DELETE FROM reviewer_inflight_reviews`);
+      await markerOf(elsewhere, -1);
+      expect(await listed()).toBeUndefined();
+      expect((await acquire("del-next")).acquired).toBe(true);
+    });
+
+    test("a sweep removes the markers of ended processes and of lapsed leases elsewhere", async () => {
+      await markerOf(await endedProcess(), 170);
+      expect(await pruneStaleMarkers(db)).toBe(1);
+
+      await markerOf({ ...currentHolder(), place: "another container" }, -1);
+      expect(await pruneStaleMarkers(db)).toBe(1);
+      expect(await rowCount()).toBe(0);
     });
   });
 }

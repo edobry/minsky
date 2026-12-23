@@ -18,7 +18,7 @@
 //
 // Self-containment (per `.claude/hooks/SPEC.md` + ADR-028 "Context —
 // Adjacent-but-distinct prior art"): this module imports ONLY `node:fs`,
-// `node:os`, `node:path` — no `packages/domain` import, so the guard keeps
+// `node:path`, and `@minsky/shared/paths` (state-dir resolution) — no `packages/domain` import, so the guard keeps
 // working even when the main codebase has type errors. `scripts/` is NOT
 // subject to that invariant, but importing this module keeps the grant
 // schema and matching logic in exactly one place instead of duplicated
@@ -35,8 +35,8 @@
 // @see docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md §D5
 
 import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 
 // ---------------------------------------------------------------------------
 // State-dir + store-path resolution
@@ -45,13 +45,7 @@ import * as path from "path";
 const MERGE_GRANT_STORE_FILENAME = "merge-grants.json";
 
 /** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
-export function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || path.join(process.env["HOME"] || os.homedir(), ".local/state");
-  return path.join(xdgStateHome, "minsky");
-}
+export const getStateDir = getMinskyStateDirWithOverride;
 
 /** Absolute path to the shared merge-grant store file. */
 export function getMergeGrantStorePath(): string {

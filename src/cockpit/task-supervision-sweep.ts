@@ -15,7 +15,8 @@
  * sweeper has no harness, so calling it and assuming an agent appears is exactly
  * the premise mt#4571's planning pass falsified. What this module reuses from
  * that path is the PROMPT (`generateSubagentPrompt`), which is the part that
- * carries the operating envelope, the skills and the scope bounds.
+ * carries the operating envelope and the scope bounds. No skills are preloaded
+ * for the child; its instructions name the ones to load.
  *
  * Kept out of `sweepers.ts` (which is already 2,800+ lines) in the same split
  * every recent sweep uses — `dispatch-watchdog.ts`, `deploy-smoke-sweep.ts`,
@@ -27,6 +28,7 @@
  * @see ./driven-session-host.ts — `startDrivenSession` / `sendDrivenSessionInput`
  */
 import { log } from "@minsky/shared/logger";
+import type { GeneratePromptParams } from "@minsky/domain/session/prompt-generation";
 import { runSupervisionTick } from "@minsky/domain/supervision/supervision-tick";
 import { DrizzleSupervisionStore } from "@minsky/domain/supervision/supervision-store";
 import type {
@@ -37,6 +39,10 @@ import type {
   SupervisionTickResult,
 } from "@minsky/domain/supervision/types";
 import { computeUmbrellaFrontier } from "@minsky/domain/tasks/umbrella-frontier";
+import {
+  classifyTasks,
+  createDbAutonomySignalSource,
+} from "@minsky/domain/tasks/autonomy-class-store";
 import { createCachedSqlDbGetter, getServerTaskDetailDeps } from "./db-providers";
 import { createUmbrellaFrontierDeps } from "../adapters/shared/commands/tasks/orchestrate-command";
 import { resolveTaskWorkspace } from "./driven-session-launch";
@@ -113,18 +119,44 @@ export function buildSupervisedChildInstructions(input: {
     "  independently of this conversation.",
     "- Drive the task through its normal lifecycle to merge. Run `/implement-task` and follow it,",
     "  including driving the PR to convergence.",
+    "- No skill text is preloaded for you. Load `/prepare-pr` before you open the PR, and",
+    "  `/testing-guide` and `/error-handling` before you write tests or error handling.",
     "",
     "The supervisor dispatches only. It will not merge for you, answer asks for you, or change",
     "this task's scope.",
   ].join("\n");
 }
 
+/** The prompt parameters for a supervised child. */
+export function supervisedChildPromptParams(
+  input: DispatchChildInput,
+  workspace: { sessionDir: string; minskySessionId: string }
+): GeneratePromptParams {
+  return {
+    sessionDir: workspace.sessionDir,
+    sessionId: workspace.minskySessionId,
+    // `generateSubagentPrompt` expects the plain id, matching tasks_dispatch.
+    taskId: input.taskId.replace(/^mt#/, "").replace(/^#/, ""),
+    type: "implementation",
+    // The child is always `claude` (mt#5784). Left unset, the generator detects
+    // the harness from the cockpit daemon's environment, which describes the
+    // daemon's spawner and not the child.
+    harness: "claude-code",
+    instructions: buildSupervisedChildInstructions({
+      taskId: input.taskId,
+      umbrellaTaskId: input.umbrellaTaskId,
+    }),
+    ...(input.model ? { model: input.model } : {}),
+  };
+}
+
 /**
  * Spawn a `claude` child on a task and hand it its prompt.
  *
  * The prompt is generated the same way `tasks_dispatch` generates it, so a
- * supervised child gets the same operating envelope, skills and bounds as one an
- * agent dispatches by hand.
+ * supervised child gets the same operating envelope and bounds as one an agent
+ * dispatches by hand. Not the same skills: the child is started without
+ * `--agent`, so none are preloaded and the instructions name them (mt#6055).
  */
 export async function dispatchSupervisedChild(
   input: DispatchChildInput
@@ -132,18 +164,7 @@ export async function dispatchSupervisedChild(
   const workspace = await resolveTaskWorkspace(input.taskId);
 
   const { generateSubagentPrompt } = await import("@minsky/domain/session/prompt-generation");
-  const promptResult = generateSubagentPrompt({
-    sessionDir: workspace.sessionDir,
-    sessionId: workspace.minskySessionId,
-    // `generateSubagentPrompt` expects the plain id, matching tasks_dispatch.
-    taskId: input.taskId.replace(/^mt#/, "").replace(/^#/, ""),
-    type: "implementation",
-    instructions: buildSupervisedChildInstructions({
-      taskId: input.taskId,
-      umbrellaTaskId: input.umbrellaTaskId,
-    }),
-    ...(input.model ? { model: input.model } : {}),
-  });
+  const promptResult = generateSubagentPrompt(supervisedChildPromptParams(input, workspace));
 
   const { record } = startDrivenSession({
     mcpServerNames: drivenSessionMcpServerNames(),
@@ -190,11 +211,19 @@ export async function buildSupervisionTickDeps(): Promise<SupervisionTickDeps | 
   if (!taskDeps) return null;
 
   const frontierDeps = createUmbrellaFrontierDeps(taskDeps.taskGraphService, taskDeps.taskService);
+  // The SAME signal source `tasks_available` classifies with (mt#5130), over the
+  // same DB — so the supervisor and the pull surface cannot disagree about a
+  // child's class (mt#5137).
+  const signalSource = createDbAutonomySignalSource(db);
 
   return {
     store: new DrizzleSupervisionStore(db),
     computeFrontier: (umbrellaTaskId, statusFilter) =>
       computeUmbrellaFrontier(umbrellaTaskId, statusFilter, frontierDeps),
+    classifyCandidates: async (taskIds) => {
+      const tasks = await taskDeps.taskService.getTasks([...taskIds]);
+      return classifyTasks(tasks, signalSource);
+    },
     getTaskStatuses: async (taskIds) => {
       const tasks = await taskDeps.taskService.getTasks(taskIds);
       const out = new Map<string, string>();
@@ -244,11 +273,31 @@ export async function runTaskSupervisionSweepTick(
   const result = await runSupervisionTick(resolved, signal);
 
   for (const advance of result.advances) {
+    // Per-class counts of what the tick WITHHELD (mt#5137), on every line that
+    // reports a tick — so a supervision that spawns nothing says why, and one
+    // that spawned some says what it left. The per-child list with reasons is
+    // on the supervision row (`last_excluded_by_class`) and in `tasks_supervision-status`.
+    const excludedByClass: Record<string, number> = {};
+    for (const excluded of advance.excludedByClass) {
+      excludedByClass[excluded.class] = (excludedByClass[excluded.class] ?? 0) + 1;
+    }
+    // The ids ride on both lines (PR #3762 R1): a tick that dispatched one
+    // child and withheld another must name the withheld one here, not only
+    // on the row.
+    const excluded = advance.excludedByClass.map((e) => `${e.taskId} (${e.class})`);
     if (advance.dispatched.length > 0 || advance.settled.length > 0) {
       log.info(`cockpit: supervision advanced ${advance.umbrellaTaskId}`, {
         dispatched: advance.dispatched,
         settled: advance.settled,
         completed: advance.completed,
+        excludedByClass,
+        excluded,
+      });
+    } else if (advance.excludedByClass.length > 0) {
+      log.info(`cockpit: supervision withheld on autonomy class ${advance.umbrellaTaskId}`, {
+        holdReason: advance.holdReason,
+        excludedByClass,
+        excluded,
       });
     }
   }

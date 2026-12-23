@@ -55,7 +55,7 @@ async function main(): Promise<number> {
 
   // Always exercise the widget. The health half (HTTP GET /health) needs no DB,
   // so it is verified live in ANY environment with network — this confirms the
-  // probe wiring and the resolved REVIEWER_HEALTH_URL. The DB half degrades
+  // probe wiring and the resolved reviewer health URL (resolveReviewerHealthUrl). The DB half degrades
   // gracefully without a Postgres URL (queries return empty), so its assertions
   // are gated on `havePg`. The widget is fail-open by design, so an unreachable
   // reviewer is NOT a smoke failure (it surfaces A1) — only a crash is.

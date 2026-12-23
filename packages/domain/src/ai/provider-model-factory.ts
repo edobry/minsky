@@ -11,6 +11,7 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 
 import { AIProviderConfig, AIProviderError } from "./types";
 import type { DefaultAIConfigurationService } from "./config-service";
+import { normalizeAnthropicBaseURL } from "./normalize-anthropic-base-url";
 
 /**
  * Default model IDs keyed by provider name.
@@ -92,6 +93,21 @@ export function withCallerTemperatureOnly(
 }
 
 /**
+ * Settings handed to `createAnthropic`. Extracted so the base-URL decision is an
+ * observable return value rather than something only reachable by patching the
+ * SDK import (mt#5448).
+ */
+export function buildAnthropicProviderSettings(providerConfig: AIProviderConfig): {
+  apiKey: string | undefined;
+  baseURL: string | undefined;
+} {
+  return {
+    apiKey: providerConfig.apiKey,
+    baseURL: normalizeAnthropicBaseURL(providerConfig.baseURL),
+  };
+}
+
+/**
  * Instantiate a LanguageModel for the given provider and model name.
  * Throws AIProviderError for unknown or unconfigured providers.
  */
@@ -110,10 +126,7 @@ export function createLanguageModel(
     }
 
     case "anthropic": {
-      const anthropicProvider = createAnthropic({
-        apiKey: providerConfig.apiKey,
-        baseURL: providerConfig.baseURL,
-      });
+      const anthropicProvider = createAnthropic(buildAnthropicProviderSettings(providerConfig));
       return anthropicProvider(resolvedModel);
     }
 

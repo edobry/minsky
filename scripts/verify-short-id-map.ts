@@ -30,11 +30,8 @@ import * as path from "path";
 
 import { linkifyDelta } from "../.minsky/hooks/entity-linkify";
 import { parseMinskyUri } from "../src/cockpit/web/lib/entity-codec";
-import {
-  buildShortIdEntries,
-  type ShortIdEntries,
-  type UnsafeSql,
-} from "../src/cockpit/short-id-map-cache";
+import { buildShortIdEntries, type ShortIdEntries } from "../src/cockpit/short-id-map-cache";
+import type { UnsafeSql } from "@minsky/domain/persistence/schema-drift-detector";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

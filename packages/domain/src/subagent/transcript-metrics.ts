@@ -262,8 +262,11 @@ export async function readTranscriptMetrics(
       // guard below turned that into a null indistinguishable from "no
       // transcript". The top-level fallback is retained for a differently-shaped
       // producer (see TranscriptLine's back-compat note).
+      //
+      // Only assistant lines count. Claude Code writes each message it sends to the
+      // API a second time, as an `api-request-blob` line with the same agent id.
       const content = parsed.message?.content ?? parsed.content;
-      if (Array.isArray(content)) {
+      if (parsed.type === "assistant" && Array.isArray(content)) {
         for (const block of content) {
           if (block?.type === "tool_use") {
             toolUseCount++;

@@ -34,13 +34,13 @@ const BUN_TEST_PRELOAD_ARGS = [
 
 describe("shouldExclude", () => {
   it("excludes an exact prefix path and anything nested under it", () => {
-    expect(shouldExclude("src/mcp")).toBe(true);
-    expect(shouldExclude("src/mcp/server.test.ts")).toBe(true);
-    expect(shouldExclude("src/mcp/middleware/memory-bundle.test.ts")).toBe(true);
+    expect(shouldExclude("src/cockpit/web")).toBe(true);
+    expect(shouldExclude("src/cockpit/web/App.test.ts")).toBe(true);
+    expect(shouldExclude("src/cockpit/web/lib/entity-codec.test.ts")).toBe(true);
   });
 
   it("does not exclude a sibling directory that merely shares a prefix string", () => {
-    expect(shouldExclude("src/mcpx/foo.test.ts")).toBe(false);
+    expect(shouldExclude("src/cockpit/web-dist.test.ts")).toBe(false);
   });
 
   it("includes a regular src file", () => {
@@ -67,6 +67,14 @@ describe("toBunTestArgs", () => {
   });
 });
 
+describe("discoverTestFiles", () => {
+  it("lists every src/mcp test file, at any depth (mt#5868)", () => {
+    const expected = [...new Bun.Glob("src/mcp/**/*.test.ts").scanSync(".")].sort();
+    expect(expected.some((f) => f.startsWith("src/mcp/stdio-proxy/"))).toBe(true);
+    expect(discoverTestFiles().filter((f) => f.startsWith("src/mcp/"))).toEqual(expected);
+  });
+});
+
 describe("discoverTestFiles / shouldExclude (mt#3014 substring-collision invariant)", () => {
   it("never returns a file under any EXCLUDE_DIR_PREFIXES directory", () => {
     const files = discoverTestFiles();
@@ -79,17 +87,15 @@ describe("discoverTestFiles / shouldExclude (mt#3014 substring-collision invaria
     "structural invariant: no included file's path is a literal substring of an excluded " +
       "file's path (would leak an excluded file into run-tests-main.ts's bun test invocation " +
       "even WITHOUT the ./-prefix fix -- this test documents that today's file tree has zero " +
-      "such collisions, so a future addition that introduces one fails loudly here instead of " +
-      "silently reintroducing the mt#2665 truncation risk)",
+      "such collisions, so a future addition that introduces one fails loudly here)",
     () => {
       const included = discoverTestFiles();
       const includedSet = new Set(included);
 
       // Walk the whole repo (minus bun's hard-excluded node_modules/.git) the
       // same way scripts/run-tests-main.ts's own `walk` does, but WITHOUT
-      // applying shouldExclude, to get the full candidate pool bun itself
-      // would consider (bunfig.toml's pathIgnorePatterns has NO effect once
-      // any positional arg is supplied -- see this file's header docstring).
+      // applying shouldExclude, to get at least the candidate pool bun itself
+      // would consider (it leaves out bunfig.toml's pathIgnorePatterns).
       const { readdirSync, statSync } = require("node:fs") as typeof import("node:fs");
       const { join, relative } = require("node:path") as typeof import("node:path");
 

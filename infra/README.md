@@ -24,8 +24,8 @@ After that, normal installs work because `sdks/railway` exists.
 ## Applying changes
 
 Always preview with an explicit target; never blanket-`pulumi up` the prod
-stack (2026-07-23 incident: unrelated resource changes, including a duplicate
-service create, showed up in a blanket plan):
+stack (a blanket plan proposes unrelated resource changes, including a duplicate
+service create):
 
 ```bash
 pulumi preview --target '<urn>'

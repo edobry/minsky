@@ -50,6 +50,7 @@
 // @see .claude/skills/create-task/SKILL.md — §2b, the authoring-side requirement
 
 import { readInput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import {
@@ -86,10 +87,7 @@ const MAX_EXCERPT_CHARS = 240;
 
 function isOverridden(): string | undefined {
   const value = process.env[OVERRIDE_ENV_VAR];
-  if (value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes") {
-    return value;
-  }
-  return undefined;
+  return isTruthyEnvValue(value) ? value : undefined;
 }
 
 /**

@@ -43,9 +43,16 @@
 import type { ReviewerConfig } from "./config";
 import { applyArmToConfig, assignArm } from "./config-arm";
 import {
+  detectImplementerFamily,
+  isRoutingEnabled,
+  planRoute,
+  runWithFallback,
+} from "./reviewer-routing";
+import {
   createOctokit,
   fetchIncrementalDiffSince,
   fetchPullRequestContext,
+  fetchCommitMessagesSince,
   fetchReviewThreads,
   getAppIdentity,
   listDirectoryAtRef,
@@ -111,8 +118,16 @@ import {
   matchPathsForFileRef,
 } from "./structural-claim-verifier";
 import type { ReviewToolCall } from "./output-tools";
-import { acquireMarker, releaseMarker } from "./inflight-marker";
+import {
+  acquireMarker,
+  claimHere,
+  markerKey,
+  releaseMarker,
+  startMarkerHeartbeat,
+} from "./inflight-marker";
 import { log } from "./logger";
+import { providerReview } from "./review-drain";
+import { reconcileApprovalCheck } from "./approval-check";
 import { extractPgErrorContext } from "./webhook-events";
 import type { PublishCheckRunOptions } from "./check-run-publisher";
 
@@ -132,6 +147,7 @@ import {
   decidePostSanitizeOutcome,
   decideToolsActive,
   defaultForkAccessProbe,
+  structuredOutputActive,
 } from "./review-decisions";
 import {
   annotateReviewBody,
@@ -151,6 +167,7 @@ import {
   type CommitMessageFetcherFn,
 } from "./commit-ingestion";
 import type { ChangedFilesFetcherFn } from "./resolution-classifier";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 export {
   buildEmptyOutputSkipNotice,
@@ -535,20 +552,32 @@ export async function runReview(
     : deliveryId.startsWith("recovered-")
       ? "recovered"
       : "webhook";
+  let giveBackHead: (() => void) | null = null;
   let markerId: string | null = null;
+  // mt#4993: no-op until a marker is actually held, so the finally below can
+  // call it unconditionally on every path — including the fail-open one, where
+  // no marker exists and nothing should be stopped.
+  let stopMarkerHeartbeat: () => void = () => {};
 
   if (deps.db !== undefined) {
+    // Within this process first (mt#5912). That needs no database, so it also holds while the
+    // marker fails open.
+    giveBackHead = claimHere(markerKey(owner, repo, prNumber, pr.headSha));
     try {
-      const markerResult = await acquireMarker(deps.db, {
-        owner,
-        repo,
-        prNumber,
-        headSha: pr.headSha,
-        acquiredBy,
-        deliveryId,
-      });
+      const markerResult =
+        giveBackHead === null
+          ? { acquired: false as const, heldBy: "this process" }
+          : await acquireMarker(deps.db, {
+              owner,
+              repo,
+              prNumber,
+              headSha: pr.headSha,
+              acquiredBy,
+              deliveryId,
+            });
 
       if (!markerResult.acquired) {
+        giveBackHead?.();
         // Another caller holds the marker — skip to avoid duplicate review.
         log.info("runReview.skipped_concurrent_inflight", {
           event: "runReview.skipped_concurrent_inflight",
@@ -580,6 +609,17 @@ export async function runReview(
       }
 
       markerId = markerResult.id;
+
+      // mt#4993: hold the marker for as long as this review runs. Without the
+      // heartbeat the marker expires on a static TTL while the review is still
+      // going, and acquireMarker's expiry-takeover (mt#4267) then hands the row
+      // to a second caller — 19 duplicate concurrent reviews over 30 days.
+      // Started here rather than inside acquireMarker so the lease's lifetime is
+      // the try/finally below, which is what actually bounds the work.
+      stopMarkerHeartbeat = startMarkerHeartbeat(deps.db, {
+        markerId: markerResult.id,
+        deliveryId,
+      });
     } catch (markerErr: unknown) {
       // DB error — fail open: proceed without marker guarantee.
       // extractPgErrorContext surfaces error_code / error_detail / error_severity
@@ -602,24 +642,61 @@ export async function runReview(
   // (success or error). When markerId is null (DB absent or acquire failed),
   // release is a no-op.
   try {
-    return await runReviewBody(
-      config,
-      owner,
-      repo,
-      prNumber,
-      prAuthorLogin,
-      deliveryId,
-      deps,
-      octokit,
-      pr,
-      tier,
-      prScope,
-      scopeBucket,
-      routing
-    );
+    const runBody = async (bodyConfig: ReviewerConfig) => {
+      const result = await runReviewBody(
+        bodyConfig,
+        owner,
+        repo,
+        prNumber,
+        prAuthorLogin,
+        deliveryId,
+        deps,
+        octokit,
+        pr,
+        tier,
+        prScope,
+        scopeBucket,
+        routing
+      );
+      if (result.status === "reviewed") {
+        // Cover webhook delivery loss, including reviews submitted by this
+        // App itself. The posted GitHub decision is the only positive signal.
+        await reconcileApprovalCheck(async () => octokit, config, {
+          owner,
+          repo,
+          baseBranch: pr.baseBranch,
+          headSha: pr.headSha,
+        });
+      }
+      return result;
+    };
+
+    // Per-PR routing. Every provider attempt runs inside this one lease and against the
+    // pull request context fetched above, so a fallback cannot be overtaken by another
+    // review of the same head and cannot land on a different head than the first attempt.
+    const route = await resolveReviewRoute(baseConfig, config, octokit, pr, deps);
+    if (route === null) return await runBody(config);
+    return await runWithFallback(route, runBody, ({ from, to, error }) => {
+      log.warn("reviewer_route_fallback", {
+        event: "reviewer_route_fallback",
+        owner,
+        repo,
+        pr: prNumber,
+        exhaustedProvider: from.provider,
+        nextProvider: to?.provider ?? null,
+        error: error.message,
+      });
+    });
   } finally {
+    // mt#4993: stop the lease BEFORE releasing, not after. A beat landing in
+    // the window between the DELETE and the stop would find no row, report
+    // ownership lost, and log a heartbeat_ownership_lost warning for what is
+    // actually an ordinary clean finish — turning the signal that measures this
+    // defect into noise generated by its own fix.
+    stopMarkerHeartbeat();
+
     if (markerId !== null && deps.db !== undefined) {
-      await releaseMarker(deps.db, markerId).catch((releaseErr: unknown) => {
+      await releaseMarker(deps.db, markerId, deliveryId).catch((releaseErr: unknown) => {
         const message = releaseErr instanceof Error ? releaseErr.message : String(releaseErr);
         log.warn("runReview.marker_release_failed", {
           event: "runReview.marker_release_failed",
@@ -632,7 +709,63 @@ export async function runReview(
         });
       });
     }
+    // After the marker, so that no moment is left in which neither guards the head.
+    giveBackHead?.();
   }
+}
+
+/**
+ * The providers to try for this pull request, or null when per-PR routing is off.
+ *
+ * The implementer's family is read from the trailers of the pull request's commits. If
+ * the commit read fails the family is unknown and the default provider goes first. The
+ * default provider's entry is `armConfig`, so the model experiment still applies to it
+ * and to no other provider.
+ */
+async function resolveReviewRoute(
+  baseConfig: ReviewerConfig,
+  armConfig: ReviewerConfig,
+  octokit: Awaited<ReturnType<typeof createOctokit>>,
+  pr: Awaited<ReturnType<typeof fetchPullRequestContext>>,
+  deps: RunReviewDeps
+): Promise<ReviewerConfig[] | null> {
+  if (!isRoutingEnabled()) return null;
+
+  let commitMessages: string[] = [];
+  try {
+    const commits = await (deps.commitMessageFetcher ?? fetchCommitMessagesSince)(
+      octokit,
+      pr.owner,
+      pr.repo,
+      pr.number,
+      undefined,
+      baseConfig.githubTimeoutMs
+    );
+    commitMessages = commits.map((commit) => commit.message);
+  } catch (err: unknown) {
+    log.warn("reviewer_route_signals_failed", {
+      event: "reviewer_route_signals_failed",
+      owner: pr.owner,
+      repo: pr.repo,
+      pr: pr.number,
+      error: getLoggableErrorSummary(err),
+    });
+  }
+
+  const family = detectImplementerFamily(commitMessages);
+  const route = planRoute(baseConfig, family).map((entry) =>
+    entry.route?.isDefaultProvider ? { ...armConfig, route: entry.route } : entry
+  );
+  log.info("reviewer_route_selected", {
+    event: "reviewer_route_selected",
+    owner: pr.owner,
+    repo: pr.repo,
+    pr: pr.number,
+    sha: pr.headSha,
+    implementerFamily: family,
+    providers: route.map((entry) => `${entry.provider}:${entry.providerModel}`),
+  });
+  return route;
 }
 
 /**
@@ -659,6 +792,14 @@ async function runReviewBody(
   _routing: TierRoutingDecision
 ): Promise<ReviewResult> {
   const reviewStartTime = Date.now();
+  // The model call and the guarded submit each have one boundary, used by every branch
+  // below (single-pass and chunked; structured and prose).
+  const reviewerCaller = deps.reviewerCaller ?? callReviewer;
+  const callModel: typeof callReviewer = (...args) =>
+    providerReview.run(`${owner}/${repo}#${prNumber} delivery=${deliveryId}`, () =>
+      reviewerCaller(...args)
+    );
+  const submitGuarded = deps.guardedSubmitter ?? submitReviewWithGuards;
   // Confirm the reviewer identity is distinct from the PR author. If they
   // happen to match (misconfiguration, same App used for both roles), we
   // cannot APPROVE and must fall back to COMMENT — GitHub blocks
@@ -916,10 +1057,10 @@ async function runReviewBody(
     defaultForkAccessProbe(octokit, pr)
   );
 
-  // Output tools (submit_finding, conclude_review, etc.) follow the same gate
-  // as reviewer tools: OpenAI-only (mt#1399 wires them only for OpenAI). When
-  // both toolsActive and provider=openai, the model sees and uses output tools.
-  const outputToolsActive = toolsActive && config.provider === "openai";
+  // Whether the review comes back as structured tool calls (submit_finding,
+  // conclude_review, etc.) instead of prose. OpenAI: when its tool loop is active.
+  // Anthropic in subscription mode: always, with or without file tools. See structuredOutputActive.
+  const outputToolsActive = structuredOutputActive(config, toolsActive);
 
   // mt#1656 / mt#1640 Fix 1: when prior reviews exist on this PR (R≥2), swap
   // the standard preamble for a verification-mode preamble that defaults to
@@ -927,10 +1068,12 @@ async function runReviewBody(
   // defects remain. Cancels the asymmetric incentive that produces no-stopping-
   // rule iteration on subsequent rounds.
   const priorReviewsPresent = priorReviewsMarkdown.trim().length > 0;
+  // The "emit your review as submit_* tool calls" output section is OpenAI's. Claude returns
+  // one structured object and gets its own output instructions from the CLI provider.
   const systemPrompt = buildCriticConstitution(
     toolsActive,
     scopeBucket,
-    outputToolsActive,
+    outputToolsActive && config.provider === "openai",
     priorReviewsPresent
   );
 
@@ -992,6 +1135,7 @@ async function runReviewBody(
         repo,
         prNumber,
         totalDiffLines,
+        callReviewerFn: callModel,
       }));
     } else {
       // Single-pass mode (existing behavior for small PRs)
@@ -1000,7 +1144,7 @@ async function runReviewBody(
         systemPrompt,
         userPrompt,
         toolsActive ? toolContext : undefined,
-        deps.reviewerCaller ?? callReviewer,
+        callModel,
         outputToolsActive
       );
       output = result.output;
@@ -1402,17 +1546,19 @@ async function runReviewBody(
       output,
       tier,
       isSelfReview,
-      recoveryResult.toolCalls
+      recoveryResult.toolCalls,
+      config.route?.note
     );
 
     // mt#2350: submit with anchor pre-validation + circuit-breaker recording.
     // A single unresolvable inline-comment anchor 422s the entire createReview
     // payload ("Line could not be resolved"); the guard demotes unanchorable
     // comments to the body and records non-retryable failures for the sweeper.
-    const review = await submitReviewWithGuards({
+    const review = await submitGuarded({
       octokit,
       owner,
       repo,
+      baseBranch: pr.baseBranch,
       prNumber,
       event,
       body: annotatedBody,
@@ -1505,7 +1651,14 @@ async function runReviewBody(
         repo,
         prNumber,
         outcome.event,
-        annotateReviewBody(sanitized.body, output, tier, isSelfReview),
+        annotateReviewBody(
+          sanitized.body,
+          output,
+          tier,
+          isSelfReview,
+          undefined,
+          config.route?.note
+        ),
         config.githubTimeoutMs
       );
     } catch (submitErr) {
@@ -1536,13 +1689,21 @@ async function runReviewBody(
   // covers BOTH paths (a non-retryable 4xx here — closed PR, permission edge —
   // must also stop the sweeper loop). No inline comments on the prose path, so
   // anchor pre-validation is a no-op; the breaker recording is the point.
-  const review = await (deps.guardedSubmitter ?? submitReviewWithGuards)({
+  const review = await submitGuarded({
     octokit,
     owner,
     repo,
+    baseBranch: pr.baseBranch,
     prNumber,
     event: outcome.event,
-    body: annotateReviewBody(sanitized.body, output, tier, isSelfReview),
+    body: annotateReviewBody(
+      sanitized.body,
+      output,
+      tier,
+      isSelfReview,
+      undefined,
+      config.route?.note
+    ),
     composedInlineComments: [],
     diff: pr.diff,
     headSha: pr.headSha,

@@ -20,7 +20,6 @@
 import { describe, test, expect, beforeEach, mock } from "bun:test";
 import { approveSessionPr } from "./session/session-pr-approval-operations";
 
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { FakeGitService } from "./git/fake-git-service";
 import { FakeTaskService } from "./tasks/fake-task-service";
 import { FakeWorkspaceUtils } from "./workspace/fake-workspace-utils";
@@ -28,9 +27,6 @@ import { expectToHaveBeenCalledWith } from "../../../src/utils/test-utils/assert
 import { FakeSessionProvider } from "./session/fake-session-provider";
 
 // Remove global module mocks - use dependency injection instead
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 describe("Session Approve Workflow", () => {
   // Create trackable spies for methods we need to verify

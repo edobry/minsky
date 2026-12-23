@@ -17,6 +17,9 @@ import {
   PROMPT_WATERMARK,
   type GeneratePromptParams,
 } from "./prompt-generation";
+import { SCOPED_RULES_HEADER } from "./scoped-rules";
+import { extractScopeConstraintsFiles } from "../../../../.minsky/hooks/parallel-work-guard";
+import { splitDispatchBrief } from "../../../../src/cockpit/web/lib/dispatch-brief";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 
 const BASE_PARAMS: Omit<GeneratePromptParams, "type" | "intent"> = {
@@ -102,6 +105,18 @@ describe("generateSubagentPrompt — intent 'read-only'", () => {
     expect(result.prompt).not.toContain(IMPLEMENTATION_ENVELOPE_MARKER);
   });
 
+  test("the read-only-bound section covers every changing session tool and allows a review", () => {
+    const { prompt } = generateSubagentPrompt({
+      ...BASE_PARAMS,
+      type: "review",
+      intent: "read-only",
+    });
+    expect(prompt).toContain(
+      "DENIES every session tool that changes files, commits, this session or its pull request"
+    );
+    expect(prompt).toContain("Posting a review with `session_pr_review_submit` stays allowed.");
+  });
+
   test("type refactor + intent read-only: still omits commit/PR instructions and adds the read-only-bound section", () => {
     const result = generateSubagentPrompt({
       ...BASE_PARAMS,
@@ -150,5 +165,117 @@ describe("generateSubagentPrompt — intent 'read-only'", () => {
     expect(result.prompt).toContain(READ_ONLY_BOUND_MARKER);
     expect(result.prompt).not.toContain(ENVELOPE_HEADER);
     expect(result.prompt).not.toContain(COMMIT_SECTION_MARKER);
+  });
+});
+
+describe("generateSubagentPrompt — scoped rules section (mt#5784)", () => {
+  const root = BASE_PARAMS.sessionDir;
+  const HOOK_RULE = "guard-feedback-authoring.md";
+  const MIGRATION_RULE = "migration-authoring.md";
+  const rulePaths: Record<string, string> = {
+    "testing-standards.md": "**/*.test.ts",
+    [HOOK_RULE]: ".minsky/hooks/**",
+    [MIGRATION_RULE]: "packages/domain/src/storage/migrations/**",
+  };
+  const params = {
+    ...BASE_PARAMS,
+    type: "implementation" as const,
+    scopedRuleLoader: {
+      listRuleFiles: () => Object.keys(rulePaths),
+      readRuleFile: (_dir: string, name: string) => `---\npaths: ['${rulePaths[name]}']\n---\n`,
+      fileExists: () => false,
+    },
+  };
+  const testFile = `${root}/packages/domain/src/session/presence-activity.test.ts`;
+
+  test("a scope with a test file names the matching rules", () => {
+    const { prompt } = generateSubagentPrompt({ ...params, scope: [testFile] });
+    expect(prompt).toContain(SCOPED_RULES_HEADER);
+    expect(prompt).toContain("- .claude/rules/testing-standards.md");
+  });
+
+  test("a scope with only a docs file names no rule", () => {
+    const { prompt } = generateSubagentPrompt({ ...params, scope: [`${root}/docs/a.md`] });
+    expect(prompt).toContain(SCOPED_RULES_HEADER);
+    expect(prompt).not.toContain("- .claude/rules/");
+  });
+
+  test("no scope: says rules do not load and names none", () => {
+    const { prompt } = generateSubagentPrompt(params);
+    expect(prompt).toContain(SCOPED_RULES_HEADER);
+    expect(prompt).not.toContain("testing-standards");
+  });
+
+  test("every prompt type gets the section, including read-only ones", () => {
+    for (const type of ["refactor", "review", "cleanup", "audit"] as const) {
+      const { prompt } = generateSubagentPrompt({ ...params, type, scope: [testFile] });
+      expect(prompt).toContain(SCOPED_RULES_HEADER);
+    }
+    const readOnly = generateSubagentPrompt({ ...params, intent: "read-only", scope: [testFile] });
+    expect(readOnly.prompt).toContain("Read these before reviewing");
+  });
+
+  test("other harnesses get no section", () => {
+    for (const harness of ["cursor", "standalone"] as const) {
+      const { prompt } = generateSubagentPrompt({
+        ...params,
+        harness,
+        scope: [testFile],
+        skillLoader: { loadAgentSkillNames: () => null, loadSkillBody: () => null },
+      });
+      expect(prompt).not.toContain(SCOPED_RULES_HEADER);
+      expect(prompt).not.toContain(".claude/rules/");
+    }
+  });
+
+  test("batched prompts list only the rules for their own files", () => {
+    const hooks = Array.from({ length: 30 }, (_, i) => `${root}/.minsky/hooks/h${i}.ts`);
+    const sql = Array.from(
+      { length: 15 },
+      (_, i) => `${root}/packages/domain/src/storage/migrations/pg/${i}.sql`
+    );
+    const { batches } = generateSubagentPrompt({ ...params, scope: [...hooks, ...sql] });
+    expect(batches?.[0]?.prompt).toContain(HOOK_RULE);
+    expect(batches?.[0]?.prompt).not.toContain(MIGRATION_RULE);
+    expect(batches?.[1]?.prompt).toContain(MIGRATION_RULE);
+    expect(batches?.[1]?.prompt).not.toContain(HOOK_RULE);
+  });
+
+  test("the scope-section reader still returns only the scope files", () => {
+    const { prompt } = generateSubagentPrompt({ ...params, scope: [testFile] });
+    expect(extractScopeConstraintsFiles(prompt)).toEqual([testFile]);
+    expect(extractScopeConstraintsFiles(generateSubagentPrompt(params).prompt)).toEqual([]);
+  });
+
+  test("the cockpit keeps the section in the body and still folds the envelope", () => {
+    const parts = splitDispatchBrief(
+      generateSubagentPrompt({ ...params, scope: [testFile] }).prompt
+    );
+    expect(parts.body).toContain(SCOPED_RULES_HEADER);
+    expect(parts.sections.map((s) => s.heading)).toEqual([ENVELOPE_HEADER]);
+    expect(parts.facts).toEqual({
+      sessionId: BASE_PARAMS.sessionId,
+      taskId: "mt#2865",
+      readOnly: false,
+    });
+  });
+});
+
+describe("generateSubagentPrompt — where a read-only worker hands off (mt#5870)", () => {
+  const readOnly: GeneratePromptParams[] = [
+    { ...BASE_PARAMS, type: "implementation", intent: "read-only" },
+    { ...BASE_PARAMS, type: "review" },
+    { ...BASE_PARAMS, type: "audit" },
+  ];
+
+  test.each(readOnly)("$type: in its final message, not in a file", (params) => {
+    const { prompt } = generateSubagentPrompt(params);
+    expect(prompt).toContain("Put a handoff into your final message");
+    expect(prompt).not.toContain("handoff.md");
+  });
+
+  test("a worker that may write keeps the handoff file", () => {
+    const { prompt } = generateSubagentPrompt({ ...BASE_PARAMS, type: "implementation" });
+    expect(prompt).toContain("handoff.md");
   });
 });

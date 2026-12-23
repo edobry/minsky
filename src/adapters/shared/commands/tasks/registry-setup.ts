@@ -9,6 +9,7 @@ import { DrizzleAskRepository } from "@minsky/domain/ask/repository";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { log } from "@minsky/shared/logger";
 import { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 let registry: TaskCommandRegistry | null = null;
 
@@ -78,7 +79,7 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
       return new DrizzleAskRepository(db);
     } catch (err: unknown) {
       log.debug("[tasks] Could not initialize AskRepository for BLOCKED subtype enrichment", {
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
       return null;
     }
@@ -133,7 +134,7 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
       provider = container.get("persistence") as SqlCapablePersistenceProvider;
     } catch (err: unknown) {
       log.debug("[tasks] Could not initialize SubagentDispatchTracker (sync error)", {
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       });
       return null;
     }
@@ -159,7 +160,7 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
           return _cachedTracker;
         } catch (err: unknown) {
           log.debug("[tasks] Could not initialize SubagentDispatchTracker", {
-            error: err instanceof Error ? err.message : String(err),
+            error: getLoggableErrorSummary(err),
           });
           return null;
         } finally {
@@ -225,6 +226,7 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
   const { createTasksAvailableCommand, createTasksRouteCommand } = require("./routing-commands");
   const { createTasksDispatchCommand } = require("./dispatch-command");
   const { createTasksDispatchRecoverCommand } = require("./dispatch-recover-command");
+  const { createPrepareClaudeHandoffCommand } = require("./prepare-claude-handoff-command");
   const { createTasksOrchestrateCommand } = require("./orchestrate-command");
   const {
     createTasksSuperviseCommand,
@@ -241,6 +243,19 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
     createTasksClaimsReleaseCommand,
   } = require("./claims-command");
   const { createTasksClaimCommand, createTasksReleaseCommand } = require("./work-package-commands");
+  const {
+    createTasksPackagesSweepCommand,
+    createTasksReleaseConversationCommand,
+    createTasksPackagesRefreshTransfersCommand,
+  } = require("./work-package-lifecycle-commands");
+  const { createTasksPackageSucceedCommand } = require("./work-package-succession-command");
+  const {
+    createTasksPointingsDeclareCommand,
+    createTasksPointingsListCommand,
+    createTasksPointingsArchiveCommand,
+    createTasksPointingsCandidatesCommand,
+    createTasksExpireRemainderCommand,
+  } = require("./pointing-commands");
 
   return [
     createTasksStatusGetCommand(getPersistenceProvider, getTaskService),
@@ -296,6 +311,8 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
       getTaskService,
       getTracker
     ),
+    // Prepare-only Claude worker handoff for a non-Claude supervisor (mt#5591).
+    createPrepareClaudeHandoffCommand(getSessionProvider, getTaskService, getPersistenceProvider),
     // Dispatch-recover (mt#2831): server-side detect/classify/prepare for a died/stalled dispatch.
     // getPersistenceProvider (mt#3086) — builds the presence-claim liveness signal.
     createTasksDispatchRecoverCommand(
@@ -323,5 +340,16 @@ export function createAllTaskCommands(container?: AppContainerInterface) {
     // Work-package claim/release (ADR-046, mt#2911)
     createTasksClaimCommand(getPersistenceProvider),
     createTasksReleaseCommand(getPersistenceProvider),
+    createTasksPackagesSweepCommand(getPersistenceProvider),
+    createTasksReleaseConversationCommand(getPersistenceProvider),
+    createTasksPackagesRefreshTransfersCommand(getPersistenceProvider),
+    // Succession (mt#5133): the container feeds the create seam's ref resolvers.
+    createTasksPackageSucceedCommand(getPersistenceProvider, container),
+    createTasksPointingsDeclareCommand(getPersistenceProvider),
+    createTasksPointingsListCommand(getPersistenceProvider),
+    createTasksPointingsArchiveCommand(getPersistenceProvider),
+    createTasksPointingsCandidatesCommand(getPersistenceProvider),
+    // Remainder disposition (mt#5131): dry-run by default; the ops loop is its scheduled twin.
+    createTasksExpireRemainderCommand(getPersistenceProvider),
   ];
 }

@@ -1,6 +1,6 @@
-//! Minimal Rust stdio->HTTP MCP shim -- spike for mt#3884.
+//! Minimal Rust stdio->HTTP MCP shim -- spike for the compiled MCP shim.
 //!
-//! Scope, deliberately narrow (matches the mt#3884 task spec's "In scope"
+//! Scope, deliberately narrow (matches the spike spec's "In scope"
 //! bullet exactly): read newline-delimited JSON-RPC from stdin, forward each
 //! message to a Streamable-HTTP MCP daemon over HTTP, stamp
 //! `_meta["io.minsky/agent_id"]` from `CLAUDE_CODE_SESSION_ID` on

@@ -22,10 +22,11 @@ import {
   NARRATIVE_TOLERANCE_CHARS,
   STRUCTURAL_HEADING_RE,
 } from "../src/sanitize.ts";
+import { MINSKY_REVIEWER_BOT_LOGIN } from "../src/prior-review-summary";
 
 const OWNER = "edobry";
 const REPO = "minsky";
-const BOT_LOGIN = "minsky-reviewer[bot]";
+const BOT_LOGIN = MINSKY_REVIEWER_BOT_LOGIN;
 
 // Display-only bucket boundaries (chars). Boundary semantics for the at-risk
 // classification are sourced from `NARRATIVE_TOLERANCE_CHARS` (sanitize.ts) —

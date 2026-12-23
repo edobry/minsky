@@ -23,7 +23,7 @@ import {
 } from "./code-mechanism-assertion-detector";
 import type { IdentityClaimNominator } from "./code-mechanism-assertion-detector";
 // One helper, one definition — see its docblock for why it is not duplicated here.
-import { withEnv } from "./code-mechanism-assertion-symbol-free.test";
+import { withEnv } from "./test-support/with-env";
 
 /** The phantom symbol three of the four mt#4106 fixtures carry. */
 const PHANTOM_SYMBOL = "readResidentBytes";

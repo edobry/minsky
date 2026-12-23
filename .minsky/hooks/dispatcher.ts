@@ -33,8 +33,9 @@
 
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { createHash } from "node:crypto";
 import { getMinskyStateDir } from "@minsky/shared/paths";
+import { projectStateKey } from "@minsky/shared/calibration-review-store-paths";
+import { ACTION_REQUEST_PRIORITY } from "./registry-effects";
 import { readInput, writeOutput, readHostCap, deriveBudgets, findRepoRoot } from "./types";
 import type { ToolHookInput, HookOutput, HostCapInfo } from "./types";
 import {
@@ -324,26 +325,12 @@ export interface CalibrationWriteDeps {
 
 const defaultCalibrationDeps: CalibrationWriteDeps = { existsSync, mkdirSync, appendFileSync };
 
-/**
- * Derive a stable, filesystem-safe key for a repo root so calibration/
- * evaluation streams from DIFFERENT Minsky-managed projects never collide in
- * the shared, machine-local state dir (mt#4748 SC1). Deterministic sha256
- * over the resolved absolute path — the same shape VS Code's
- * `workspaceStorage` keying uses, for the same reason.
- *
- * Duplicated (not imported) in
- * `packages/domain/src/guard-events/ingest-runtime.ts` — the sweep that
- * reads these files back for DB ingest, which must derive the identical key
- * from the identical `repoRoot` to ever find what this file wrote. Each
- * module tree stays free of a dependency on the other by convention (mirrors
- * why `fire-log.ts` and `guard-health.ts` each carry their own
- * `getXStateDir` rather than sharing one); this function's whole contract is
- * "same input -> same output", which a 3-line pure function duplicated
- * twice satisfies exactly as well as a shared import would.
- */
-export function projectStateKey(repoRoot: string): string {
-  return createHash("sha256").update(repoRoot).digest("hex").slice(0, 16);
-}
+// Calibration/evaluation streams from DIFFERENT Minsky-managed projects are kept apart
+// in the shared, machine-local state dir by `projectStateKey` (mt#4748 SC1), defined once
+// in `@minsky/shared`. The ingest sweep (`packages/domain/src/guard-events/ingest-runtime.ts`)
+// imports the same function, so it finds what this file wrote. Re-exported under its
+// historical name for existing importers.
+export { projectStateKey };
 
 /**
  * Resolve the JSONL path for a calibration-log name, preserving the EXACT
@@ -399,11 +386,46 @@ export function calibrationLogPath(
 }
 
 /**
+ * ADR-028 §D4 names the record's date field `timestamp`. Seventeen writers on the
+ * dispatcher's `outcome.calibration` path stamped `ts` instead, and both shared
+ * readers (`readRecordTimestamp` in the sweep, `normalizeEntryTimestamp` in the
+ * coverage receipt — mt#4984) had to learn the second spelling after each had
+ * silently dropped all seventeen logs. This is the writer-side half (mt#5162):
+ * a record that arrives with `ts` and no string `timestamp` is persisted with
+ * `timestamp` as well, so the sink — the ONE site every dispatcher-routed writer
+ * passes through — guarantees the D4 spelling on disk regardless of what the
+ * writer built. A record already carrying a string `timestamp` is returned as
+ * is, in the writer's own key order; when the promotion runs, `timestamp` is
+ * placed first, where the schema lists it. The caller's object is never mutated.
+ *
+ * Strings only, matching the readers' guard (`readRecordTimestamp`,
+ * `normalizeEntryTimestamp`): a non-string `ts` is not promoted, because a
+ * reader would refuse it under either key — and a non-string `timestamp` sitting
+ * beside a string `ts` is REPLACED by the promotion rather than kept, since it
+ * would otherwise win the spread and leave the record undated (PR #3764 R1).
+ *
+ * Exported for its unit test; `logCalibrationRecord` is its only production
+ * caller.
+ */
+export function withCanonicalTimestamp(record: Record<string, unknown>): Record<string, unknown> {
+  if (typeof record["timestamp"] === "string") return record;
+  const ts = record["ts"];
+  if (typeof ts !== "string") return record;
+  // `rest` omits any non-string `timestamp`, so the promoted string cannot be
+  // overwritten by the spread.
+  const { timestamp: _nonStringTimestamp, ...rest } = record;
+  return { timestamp: ts, ...rest };
+}
+
+/**
  * Append one calibration record for `calibrationLogName` — the D4 framework
  * service that replaces the 6+ hand-rolled `appendCalibrationRecord()`
  * implementations. Best-effort: any fs failure is swallowed (calibration
  * logging must never break a guard's actual decision, mirroring every
  * existing calibration-writer's try/catch posture).
+ *
+ * The persisted line always carries D4's `timestamp` when the writer supplied a
+ * string date under either spelling — see {@link withCanonicalTimestamp}.
  */
 export function logCalibrationRecord(
   calibrationLogName: string,
@@ -418,7 +440,7 @@ export function logCalibrationRecord(
     });
     const dir = dirname(logPath);
     if (!deps.existsSync(dir)) deps.mkdirSync(dir, { recursive: true });
-    deps.appendFileSync(logPath, `${JSON.stringify(record)}\n`);
+    deps.appendFileSync(logPath, `${JSON.stringify(withCanonicalTimestamp(record))}\n`);
   } catch {
     // best-effort — calibration logging must never break a guard's decision
   }
@@ -928,7 +950,12 @@ function renderMergedBlock(
   if (dropped.length === 0) return body;
 
   const names = dropped.map((f) => f.guardName).join(", ");
-  return `${body}${FRAGMENT_SEPARATOR}[dispatcher] ${dropped.length} lower-priority reminder(s) omitted to stay within the ${budgetChars}-char context budget: ${names}. Each still wrote its own calibration record.`;
+  const asks = dropped.filter((f) => f.priority >= ACTION_REQUEST_PRIORITY);
+  const askLine =
+    asks.length === 0
+      ? ""
+      : ` ${asks.length} of them asked for an action: ${asks.map((f) => f.guardName).join(", ")}.`;
+  return `${body}${FRAGMENT_SEPARATOR}[dispatcher] ${dropped.length} lower-priority reminder(s) omitted to stay within the ${budgetChars}-char context budget: ${names}. Each still wrote its own calibration record.${askLine}`;
 }
 
 /**
@@ -1374,7 +1401,7 @@ export async function runDispatcher(
     if (outcome.additionalContext) {
       contextFragments.push({
         guardName: reg.name,
-        priority: reg.contextPriority ?? DEFAULT_CONTEXT_PRIORITY,
+        priority: outcome.contextPriority ?? reg.contextPriority ?? DEFAULT_CONTEXT_PRIORITY,
         text: outcome.additionalContext,
       });
     }

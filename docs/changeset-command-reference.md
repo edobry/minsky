@@ -2,7 +2,7 @@
 
 ## Overview
 
-Minsky provides a unified changeset abstraction with consistent terminology and functionality. The abstraction is platform-shaped, but **GitHub PRs are the only implemented backend** (mt#2613 removed the speculative GitLab/Bitbucket adapters, which had zero callers).
+Minsky provides a unified changeset abstraction with consistent terminology and functionality. The abstraction is platform-shaped, but **GitHub PRs are the only implemented backend** (there are no GitLab or Bitbucket adapters).
 
 ## Command Architecture
 
@@ -14,6 +14,9 @@ Use `repo changeset` for cross-session analysis and repository-wide changeset op
 # List all changesets in repository
 minsky repo changeset list [--status open|merged|closed] [--author username] [--limit N]
 
+# Compact rows from the PR list request only (no reviews, comments or commits)
+minsky repo changeset list --status open --summary
+
 # Search changesets by query across titles, descriptions, comments
 minsky repo changeset search "authentication fix" [--status open] [--author username]
 
@@ -24,7 +27,7 @@ minsky repo changeset get 154 [--details]
 minsky repo changeset info [--json]
 
 # Filter by specific session
-minsky repo changeset list --session task-mt#510
+minsky repo changeset list --session task-mt#NNNN
 minsky repo changeset search "bug fix" --session my-session
 ```
 
@@ -42,13 +45,16 @@ minsky session pr merge
 ```
 
 `session pr *` and repo-scoped `repo changeset *` are the canonical command
-families. Earlier `session changeset *` / `session cs *` aliases over the same
-functionality were retired (mt#2611) — migrate any remaining usages to
-`session pr *` above.
+families. The `session changeset *` / `session cs *` aliases over the same
+functionality no longer exist — use `session pr *` above.
+
+### Summary listing
+
+`repo changeset list --summary` (MCP: `changeset_list` with `summary: true`) returns one row per PR with `id`, `title`, `status`, `sourceBranch`, `targetBranch`, `author`, `updatedAt`, and `link` when `mcp.entityLinks` is configured. It asks for up to 100 PRs, which is also the most it can return. When the list fills the limit, the result has `truncated: true` and a notice that it may be cut; further pages are not handled yet.
 
 ## Platform Support
 
-**GitHub is the only implemented changeset backend.** `detectPlatform()` fails fast with a clear error for non-GitHub repositories (mt#2613).
+**GitHub is the only implemented changeset backend.** `detectPlatform()` fails fast with a clear error for non-GitHub repositories.
 
 - ✅ Full PR support with reviews, comments, status checks
 - ✅ Draft PRs, branch protection, auto-merge
@@ -65,7 +71,7 @@ Changeset commands (`repo changeset list|search|get|info`, and the underlying `c
 3. A configured `github.serviceAccount` (GitHub App) — the recommended path. See [GitHub App Bot Identity Setup](./github-app-bot-setup.md) for the full walkthrough; this is the same authenticated channel `session pr *` commands already use.
 4. The `GITHUB_TOKEN` / `GH_TOKEN` environment variables.
 
-**If none of the above resolve a token, changeset commands refuse rather than run unauthenticated.** Before mt#3606, an unresolved token silently fell back to an empty string, which produced unauthenticated GitHub API requests — capped at 60 requests/hour per IP address (vs 5,000/hour authenticated), a limit shared across every unauthenticated caller on that IP, so it could trip with no warning at an unpredictable time. Since mt#3606, an unresolved token raises a clear error at the first API call, naming every credential path that was checked (injected `TokenProvider`, `config.token`, `github.serviceAccount`, `GITHUB_TOKEN`/`GH_TOKEN`).
+**If none of the above resolve a token, changeset commands refuse rather than run unauthenticated.** Running unauthenticated would mean GitHub API requests capped at 60 requests/hour per IP address (vs 5,000/hour authenticated), a limit shared across every unauthenticated caller on that IP, so it could trip with no warning at an unpredictable time. An unresolved token therefore raises a clear error at the first API call, naming every credential path that was checked (injected `TokenProvider`, `config.token`, `github.serviceAccount`, `GITHUB_TOKEN`/`GH_TOKEN`).
 
 **To fix a refusal**, do one of:
 
@@ -92,7 +98,7 @@ minsky repo changeset get 42 --details
 
 ```bash
 # Start working on a task
-minsky session start --task mt#123
+minsky session start --task mt#NNNN
 
 # Create changeset when ready
 minsky session pr create --title "Implement feature" --type feat
@@ -138,5 +144,8 @@ All changeset commands are also available via MCP tools for remote access and in
 
 - `changeset_list`, `changeset_search`, `changeset_get`, `changeset_info` (repo-scoped, backend-agnostic)
 - `session_pr_create`, `session_pr_approve`, `session_pr_merge`, etc. (workspace-scoped)
+
+The `body` that `session_pr_create` returns is the text it sent to the forge, after removing a first
+line that repeated the title. It is not a reading of what the forge stored.
 
 This enables programmatic access to changeset operations for automation and integration scenarios.

@@ -134,9 +134,7 @@ export function SharedConversationPage() {
       </header>
 
       {preparedTurns.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          This conversation has no turns to display.
-        </p>
+        <p className="text-sm text-muted-foreground">This conversation has no turns to display.</p>
       ) : (
         <div className="flex flex-col gap-4">
           {buildTurnNodes({

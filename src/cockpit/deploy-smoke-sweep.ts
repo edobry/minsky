@@ -62,11 +62,16 @@
  * dropping the event for that commit.
  */
 import { log } from "@minsky/shared/logger";
+import type { Octokit } from "@octokit/rest";
 import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import { emitSystemEventFromProvider } from "@minsky/domain/events/emit-best-effort";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /** The check-run name the bundle-boot-smoke workflow reports (its `jobs.<id>.name`). */
 export const BUNDLE_BOOT_SMOKE_CHECK_NAME = "bundle-boot-smoke";
+
+/** The `name:` of `.github/workflows/bundle-boot-smoke.yml`, as its runs report it. */
+export const BUNDLE_BOOT_SMOKE_WORKFLOW_NAME = "Bundle Boot Smoke";
 
 /** Minimal check-run shape this module needs — matches `CheckRunResult` from
  * `packages/domain/src/repository/github-pr-checks.ts` structurally, without
@@ -75,6 +80,19 @@ export interface CheckRunLike {
   name: string;
   status: string;
   conclusion: string | null;
+}
+
+/** What the sweep reads of one commit's checks. */
+export interface SmokeChecks {
+  checks: CheckRunLike[];
+  /** Workflow runs still unfinished. */
+  pendingWorkflowRuns?: { name: string }[];
+  /** Workflow runs that completed without passing. */
+  failedWorkflowRuns?: { name: string }[];
+  /** Set when the workflow runs could not be read. */
+  workflowRunsUnreadable?: string;
+  /** Set when not every check run could be read, so the job may be unread. */
+  checkRunsIncomplete?: string;
 }
 
 /**
@@ -89,11 +107,24 @@ export interface CheckRunLike {
  * "the boot-smoke gate passed" from "it didn't," matching the gate's own
  * pass/fail framing (CLAUDE.md `§Bundle-Boot Smoke Gate` denies merge unless
  * the check "concluded success").
+ *
+ * The job's workflow run is judged too (mt#5852): a listed job can be the
+ * previous attempt of a run that waits to be rerun (`null`), or have passed in
+ * a run that failed (`"failure"`). Success also needs the runs to be readable.
  */
-export function deriveSmokeStatus(checks: CheckRunLike[]): "success" | "failure" | null {
-  const run = checks.find((c) => c.name === BUNDLE_BOOT_SMOKE_CHECK_NAME);
-  if (!run || run.status !== "completed") return null;
-  return run.conclusion === "success" ? "success" : "failure";
+export function deriveSmokeStatus({
+  checks,
+  pendingWorkflowRuns,
+  failedWorkflowRuns,
+  workflowRunsUnreadable,
+}: SmokeChecks): "success" | "failure" | null {
+  const job = checks.find((c) => c.name === BUNDLE_BOOT_SMOKE_CHECK_NAME);
+  if (!job || job.status !== "completed") return null;
+  const isSmokeRun = (run: { name: string }) => run.name === BUNDLE_BOOT_SMOKE_WORKFLOW_NAME;
+  if (pendingWorkflowRuns?.some(isSmokeRun)) return null;
+  const runFailed = failedWorkflowRuns?.some(isSmokeRun);
+  if (job.conclusion !== "success" || runFailed) return "failure";
+  return workflowRunsUnreadable ? null : "success";
 }
 
 // ---------------------------------------------------------------------------
@@ -115,8 +146,18 @@ export function resetDeploySmokeSweepStateForTests(): void {
 export interface DeploySmokeSweepDeps {
   /** The commit SHA to check, or null when there is none to check (see module doc). */
   getCommitSha: () => string | null;
-  /** Fetch check-runs for the given commit SHA. */
-  fetchChecksForSha: (sha: string) => Promise<CheckRunLike[]>;
+  /** Fetch check-runs and workflow runs for the given commit SHA. */
+  fetchChecksForSha: (sha: string) => Promise<SmokeChecks>;
+}
+
+/** Read one commit's checks through the shared reader. */
+export async function fetchSmokeChecks(
+  repo: { owner: string; repo: string },
+  sha: string,
+  octokit: Octokit
+): Promise<SmokeChecks> {
+  const { getCheckRunsForRef } = await import("@minsky/domain/repository/github-pr-checks");
+  return getCheckRunsForRef(repo, sha, octokit);
 }
 
 /**
@@ -146,18 +187,16 @@ async function buildRealDeps(): Promise<DeploySmokeSweepDeps | null> {
       const sha = process.env.RAILWAY_GIT_COMMIT_SHA;
       return typeof sha === "string" && sha.trim().length > 0 ? sha.trim() : null;
     },
-    fetchChecksForSha: async (sha: string): Promise<CheckRunLike[]> => {
+    fetchChecksForSha: async (sha: string): Promise<SmokeChecks> => {
       const { getConfiguration } = await import("@minsky/domain/configuration/index");
       const { createTokenProvider } = await import("@minsky/domain/auth");
       const { createOctokit } = await import("@minsky/domain/repository/github-pr-operations");
-      const { getCheckRunsForRef } = await import("@minsky/domain/repository/github-pr-checks");
 
       const cfg = getConfiguration();
       const tokenProvider = createTokenProvider(cfg.github ?? {}, cfg.github?.token ?? "");
       const token = await tokenProvider.getServiceToken(`${github.owner}/${github.repo}`);
       const octokit = createOctokit(token);
-      const result = await getCheckRunsForRef(github, sha, octokit);
-      return result.checks;
+      return fetchSmokeChecks(github, sha, octokit);
     },
   };
 }
@@ -234,6 +273,12 @@ export async function triggerDeploySmokeSweep(
 
     const checks = await resolvedDeps.fetchChecksForSha(sha);
     const status = deriveSmokeStatus(checks);
+    const unread = checks.workflowRunsUnreadable ?? checks.checkRunsIncomplete;
+    if (status === null && unread) {
+      // Work attempted and not done: what was not read may hold the answer.
+      log.warn("deploy-smoke-sweep: checks not all readable, will retry", { sha, reason: unread });
+      return false;
+    }
     if (status === null) {
       log.debug("deploy-smoke-sweep: bundle-boot-smoke not completed yet, will retry", { sha });
       return true; // not completed (or not present) yet — retry next tick
@@ -258,7 +303,7 @@ export async function triggerDeploySmokeSweep(
     return true;
   } catch (err) {
     log.warn("deploy-smoke-sweep: sweep failed (best-effort, swallowed)", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return false;
   }

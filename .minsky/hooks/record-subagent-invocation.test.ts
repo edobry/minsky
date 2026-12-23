@@ -21,16 +21,21 @@ import {
   HOOK_UNKNOWN_TASK_ID,
   recordFailureBestEffort,
   recoverDispatchStamp,
+  resolveDispatchJoin,
   resolveRecordedClassification,
   __setDeadlineExceededForTest,
 } from "./record-subagent-invocation";
-import { buildDispatchStamp } from "./agent-dispatch-stamp";
+import { DISPATCH_STAMP_VERSION, type DispatchStamp } from "./agent-dispatch-stamp";
 import { UNKNOWN_TASK_ID } from "../../src/mcp/subagent-dispatch-tracker";
 import { readTranscriptMetrics } from "../../packages/domain/src/subagent/transcript-metrics";
 
 // ---------------------------------------------------------------------------
 // Fixture builders
 // ---------------------------------------------------------------------------
+
+/** The marker as launches carried it until mt#5792. Nothing in production writes it now. */
+const stampText = (stamp: DispatchStamp) =>
+  `<!-- ${DISPATCH_STAMP_VERSION} parent=${stamp.parentAgentSessionId} tool_use=${stamp.parentToolUseId} -->`;
 
 const fixtureRoots: string[] = [];
 
@@ -256,9 +261,9 @@ describe("record-subagent-invocation process contract (mt#3019)", () => {
 
     // Two legitimate outcomes, depending on whether this environment can reach
     // a database: it either gets far enough to skip on the missing correlation
-    // key, or it reports a bootstrap failure as a value. CI has no Postgres
-    // configured and takes the second path; a developer machine takes the
-    // first. (An earlier revision asserted only the first and failed in CI.)
+    // key, or it reports a bootstrap failure as a value. No test run has a
+    // database configured, so every run takes the second path. (Developer
+    // machines took the first until mt#5857, with their real database.)
     // Matched on the stable prefix rather than the full sentence: mt#2292 added
     // the dispatch stamp as a third correlation key, which extended this warning
     // ("...and no dispatch stamp"). Pinning the whole string made a test that
@@ -287,14 +292,13 @@ describe("record-subagent-invocation process contract (mt#3019)", () => {
     // branch that does — which is exactly why the defect stayed latent until
     // mt#2292 introduced stamps.
     //
-    // HONEST LIMIT, stated because a reader will otherwise over-trust this: on a
-    // machine that cannot reach Postgres, `recordInvocation` returns early at
-    // `ensureHookDomainBootstrap()` and never reaches the branch at all — the
-    // assertion then passes vacuously. That is the same environment-dependence
-    // the sibling test above documents, and it is why the load-bearing check is
-    // the STATIC one in `record-subagent-invocation-entrypoint.test.ts`, which
-    // holds everywhere. This test adds real coverage on a developer machine and
-    // costs nothing on CI; it is a complement, not the guarantee.
+    // HONEST LIMIT, stated because a reader will otherwise over-trust this: without
+    // a database, `recordInvocation` returns early at `ensureHookDomainBootstrap()`
+    // and never reaches the branch at all — the assertion then passes vacuously.
+    // Since mt#5857 that is every run: before, this test reached the branch on a
+    // developer machine, with its real database. The load-bearing check
+    // is the STATIC one in `record-subagent-invocation-entrypoint.test.ts`, which
+    // holds everywhere.
     const root = mkdtempSync(join(tmpdir(), "record-subagent-invocation-stamp-"));
     fixtureRoots.push(root);
     const childTranscript = join(root, "agent-mt3893.jsonl");
@@ -304,7 +308,7 @@ describe("record-subagent-invocation process contract (mt#3019)", () => {
         type: "user",
         message: {
           role: "user",
-          content: `do the thing\n\n${buildDispatchStamp({
+          content: `do the thing\n\n${stampText({
             parentAgentSessionId: "mt3893-parent-session",
             parentToolUseId: "toolu_01Mt3893ProcessTest",
           })}`,
@@ -506,7 +510,7 @@ describe("recoverDispatchStamp (mt#2292)", () => {
   test("recovers the dispatch key from the child's own transcript", () => {
     const read = () =>
       [
-        JSON.stringify({ type: "user", content: `work\n\n${buildDispatchStamp(STAMP)}` }),
+        JSON.stringify({ type: "user", content: `work\n\n${stampText(STAMP)}` }),
         JSON.stringify({ type: "assistant", content: "done" }),
       ].join("\n");
 
@@ -529,6 +533,28 @@ describe("recoverDispatchStamp (mt#2292)", () => {
   test("returns null for a subagent dispatched before the stamp shipped", () => {
     const read = () => JSON.stringify({ type: "user", content: "plain prompt" });
     expect(recoverDispatchStamp("/tmp/agent-old.jsonl", read)).toBeNull();
+  });
+});
+
+describe("resolveDispatchJoin (mt#5792)", () => {
+  const STORED = { parentAgentSessionId: "parent", parentToolUseId: "toolu_launched" };
+  const STAMPED = { parentAgentSessionId: "parent", parentToolUseId: "toolu_refused" };
+  const stop = { agent_id: "a47368", agent_transcript_path: "/tmp/agent-a47368.jsonl" };
+
+  test("the stored launch wins over a stamp copied from a refused launch", () => {
+    // 186 of 385 stamps measured on 2026-12-22 named another call than the one that launched
+    // the worker, 183 of them a refused one whose stamped prompt was sent again.
+    const join = resolveDispatchJoin(stop, { stored: () => STORED, stamped: () => STAMPED });
+    expect(join).toEqual(STORED);
+  });
+
+  test("falls back to the stamp for a worker launched before the store existed", () => {
+    const join = resolveDispatchJoin(stop, { stored: () => null, stamped: () => STAMPED });
+    expect(join).toEqual(STAMPED);
+  });
+
+  test("returns null when neither knows the worker", () => {
+    expect(resolveDispatchJoin(stop, { stored: () => null, stamped: () => null })).toBeNull();
   });
 });
 

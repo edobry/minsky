@@ -203,6 +203,19 @@ describe("classifyAppGrantRequest (mt#4693)", () => {
     });
   });
 
+  it("leaves an empty decline reason out of the status", () => {
+    const declined = askWith(
+      payload,
+      { response: { responder: "operator", payload: { reason: "" } } } as Partial<Ask>,
+      "closed"
+    );
+    expect(classifyAppGrantRequest(declined)).toStrictEqual({
+      status: "declined",
+      repo: REPO,
+      role: "implementer",
+    });
+  });
+
   it("distinguishes a POLICY close from a decline — nobody refused, and nobody saw it", () => {
     const policy = askWith(payload, { routingTarget: "policy" } as Partial<Ask>, "closed");
     expect(classifyAppGrantRequest(policy)).toEqual({

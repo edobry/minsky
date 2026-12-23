@@ -66,12 +66,6 @@ ${taskInputs.userQuery}`;
       },
     };
   },
-
-  // Legacy method for backwards compatibility
-  async generate(input: ComponentInput): Promise<ComponentOutput> {
-    const gatheredInputs = await this.gatherInputs(input);
-    return this.render(gatheredInputs, input);
-  },
 };
 
 export function createTaskContextComponent(): ContextComponent {

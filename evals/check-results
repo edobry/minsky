@@ -1,0 +1,7 @@
+#!/bin/sh
+# Check a Harbor nop/oracle control job for any task. Fails closed on Docker
+# errors, verifier crashes, empty test runs and wrong rewards.
+set -eu
+job=$(cd "${1:?Pass a Harbor job directory}" && pwd)
+cd "$(dirname "$0")"
+uv run --locked python -c 'import sys,json; from pathlib import Path; from agent.task_preflight import verify_controls; print(json.dumps(verify_controls(Path(sys.argv[1]))))' "$job"

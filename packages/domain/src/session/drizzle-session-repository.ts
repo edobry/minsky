@@ -36,7 +36,7 @@ import { getMinskyStateDir } from "@minsky/shared/paths";
 
 import type { SessionProviderInterface, SessionRecord, SessionListOptions } from "./types";
 import { validateQualifiedTaskId } from "../tasks/task-id-utils";
-import { getErrorMessage } from "../errors/index";
+import { getLoggableErrorSummary } from "../errors/index";
 import {
   postgresSessions,
   toPostgresInsert,
@@ -293,7 +293,9 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
         try {
           return fromPostgresSelect(record);
         } catch (mappingError) {
-          log.error(`Error mapping session record ${index}: ${getErrorMessage(mappingError)}`);
+          log.error(
+            `Error mapping session record ${index}: ${getLoggableErrorSummary(mappingError)}`
+          );
           throw mappingError;
         }
       });
@@ -307,7 +309,7 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
     try {
       validatedTaskId = validateQualifiedTaskId(taskId);
     } catch (error) {
-      log.warn(`Task ID validation failed: ${getErrorMessage(error)}`);
+      log.warn(`Task ID validation failed: ${getLoggableErrorSummary(error)}`);
       return null;
     }
 
@@ -357,7 +359,7 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
       }, "drizzle-session-repository.addSession");
       log.debug(`Session added successfully: ${record.sessionId}`);
     } catch (error) {
-      log.error(`Failed to add session '${record.sessionId}': ${getErrorMessage(error)}`);
+      log.error(`Failed to add session '${record.sessionId}': ${getLoggableErrorSummary(error)}`);
       throw error;
     }
   }
@@ -384,9 +386,20 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
         }
         // Merge contract: { ...existing, ...updates } (shallow). undefined clears.
         const merged = { ...existing, ...updates };
+        // mt#5650: the preservation column is owned by setPreserveWorkspace (an
+        // atomic single-column write). A full-row write built from a possibly
+        // stale read must not clobber it, so it is only written when the caller
+        // explicitly supplied it.
+        const { preserveWorkspace: _stalePreserve, ...rowWithoutPreserve } = toPostgresInsert(
+          merged as SessionRecord
+        );
+        const row =
+          "preserveWorkspace" in updates
+            ? { ...rowWithoutPreserve, preserveWorkspace: updates.preserveWorkspace ?? null }
+            : rowWithoutPreserve;
         await this.db
           .update(postgresSessions)
-          .set(toPostgresInsert(merged as SessionRecord))
+          .set(row)
           .where(eq(postgresSessions.sessionId, resolvedId as WorkspaceId));
         return merged;
       }, "drizzle-session-repository.updateSession");
@@ -395,8 +408,24 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
       }
       log.debug(`Session updated successfully: ${sessionId}`);
     } catch (error) {
-      log.error(`Failed to update session '${sessionId}': ${getErrorMessage(error)}`);
+      log.error(`Failed to update session '${sessionId}': ${getLoggableErrorSummary(error)}`);
       throw error;
+    }
+  }
+
+  /** mt#5650: atomic single-column write of the preservation intent. */
+  async setPreserveWorkspace(sessionId: string, preserve: boolean): Promise<void> {
+    const updated = await withPgPoolRetry(async () => {
+      const resolvedId = await this.resolveToCanonicalSessionId(sessionId);
+      const rows = await this.db
+        .update(postgresSessions)
+        .set({ preserveWorkspace: preserve })
+        .where(eq(postgresSessions.sessionId, resolvedId as WorkspaceId))
+        .returning({ sessionId: postgresSessions.sessionId });
+      return rows.length > 0;
+    }, "drizzle-session-repository.setPreserveWorkspace");
+    if (!updated) {
+      throw new Error(`Session '${sessionId}' not found`);
     }
   }
 
@@ -444,7 +473,7 @@ export class DrizzleSessionRepository implements SessionProviderInterface {
       } catch (err) {
         log.debug("Failed to clear session attachment records on delete (non-blocking)", {
           sessionId: resolvedId,
-          error: getErrorMessage(err),
+          error: getLoggableErrorSummary(err),
         });
       }
     }

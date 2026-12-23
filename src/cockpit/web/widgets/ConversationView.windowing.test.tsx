@@ -17,6 +17,9 @@
  */
 import { describe, test, expect, afterEach, beforeEach } from "bun:test";
 import { resetScrollportGeometry } from "../lib/scrollport-test-state";
+import { createTestQueryClient } from "../test-utils/query-client";
+import { restoreScrollport } from "../test-utils/scrollport";
+import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ConversationView } from "./ConversationView";
@@ -31,10 +34,6 @@ import type {
 // must be in scope. The synthetic snapshots contain no entity refs, so the
 // index stays empty and the queries' (failed) fetches are inert. Mirrors
 // ConversationView.errors.test.tsx's provider wrapper.
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
-
 function renderCV(snapshot: SessionContextSnapshot) {
   const client = createTestQueryClient();
   const utils = render(
@@ -59,7 +58,8 @@ function turnBlock(i: number, role: "user" | "assistant"): SessionContextSnapsho
     type: role === "user" ? "user-prompt" : "assistant-text",
     source: "observed",
     content: { role, content: `turn-${i} body` },
-    timestamp: new Date(Date.UTC(2026, 5, 10, 12, 0, i)).toISOString(),
+    // No time: no case here is about it, and formatting one per turn took a third of the run.
+    timestamp: "",
     turnIndex: i,
     // The domain parser (snapshotBlockToConversationTurn) derives the role by
     // branching on rawJsonlType === "user" | "assistant" — these ARE the
@@ -146,7 +146,8 @@ describe("ConversationView tail-first windowing (mt#2433)", () => {
   });
 
   test("jump to the beginning reveals the entire transcript at once", async () => {
-    renderCV(syntheticSnapshot(300));
+    // 110 hidden: more than one chunk, so revealing a chunk would not be enough.
+    renderCV(syntheticSnapshot(160));
     expect(screen.queryByText("turn-0 body")).toBeNull();
     await clickAndSettle("jump to the beginning", () => !!screen.queryByTestId("thread-start"));
     expect(screen.getByText("turn-0 body")).toBeDefined();
@@ -162,44 +163,48 @@ describe("ConversationView tail-first windowing (mt#2433)", () => {
     await clickAndSettle("show more", () => !!hiddenAboveText()?.includes("150 earlier turns"));
     expect(screen.getByText("turn-150 body")).toBeDefined();
 
-    rerenderCV(syntheticSnapshot(360));
+    rerenderCV(syntheticSnapshot(330));
 
-    // Still 150 — NOT 360 - 200 = 160, which is what a tail-relative count
-    // would have produced, re-hiding turns 150..159.
+    // Still 150 — NOT 330 - 150 = 180, which is what a tail-relative count
+    // would have produced, re-hiding turns 150..179.
     expect(hiddenAboveText()).toContain("150 earlier turns");
     expect(screen.getByText("turn-150 body")).toBeDefined();
-    expect(screen.getByText("turn-359 body")).toBeDefined();
+    expect(screen.getByText("turn-329 body")).toBeDefined();
   });
 
   test("a full reveal survives the same session's transcript growing", async () => {
     // The pre-existing PR #1667 R1 invariant, preserved: "show all" is now just
     // the index 0, so it holds for the same reason the partial case does.
-    const { rerenderCV } = renderCV(syntheticSnapshot(120));
+    const { rerenderCV } = renderCV(syntheticSnapshot(60));
     await clickAndSettle("jump to the beginning", () => !!screen.queryByTestId("thread-start"));
     expect(screen.getByText("turn-0 body")).toBeDefined();
 
-    rerenderCV(syntheticSnapshot(180));
+    rerenderCV(syntheticSnapshot(70));
     expect(screen.getByText("turn-0 body")).toBeDefined();
-    expect(screen.getByText("turn-179 body")).toBeDefined();
+    expect(screen.getByText("turn-69 body")).toBeDefined();
     expect(hiddenAboveText()).toBeNull();
   });
 
   test("window resets to the tail when the session changes", async () => {
-    const { rerenderCV } = renderCV(syntheticSnapshot(120));
+    const { rerenderCV } = renderCV(syntheticSnapshot(60));
     await clickAndSettle("jump to the beginning", () => !!screen.queryByTestId("thread-start"));
     expect(screen.getByText("turn-0 body")).toBeDefined();
 
-    const other = { ...syntheticSnapshot(120), agentSessionId: "agent-test-windowing-2" };
+    const other = { ...syntheticSnapshot(60), agentSessionId: "agent-test-windowing-2" };
     rerenderCV(other);
     // New session → back to the clipped tail window.
     expect(screen.queryByText("turn-0 body")).toBeNull();
-    expect(hiddenAboveText()).toContain("70 earlier turns");
+    expect(hiddenAboveText()).toContain("10 earlier turns");
   });
 });
 
 describe("ConversationView window stability while scrolled up (mt#3736)", () => {
   beforeEach(resetScrollportGeometry);
   afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    restoreScrollport();
+  });
 
   /**
    * Give the resolved scrollport real geometry, then fire a scroll so the
@@ -251,7 +256,7 @@ describe("ConversationView window stability while scrolled up (mt#3736)", () => 
   test("the window holds across many appends, not just one", () => {
     const { rerenderCV } = renderCV(syntheticSnapshot(120));
     scrollTo(800);
-    rerenderCV(syntheticSnapshot(160));
+    rerenderCV(syntheticSnapshot(130));
     expect(screen.getByText("turn-70 body")).toBeDefined();
     expect(hiddenAboveText()).toContain("70 earlier turns");
   });
@@ -259,7 +264,7 @@ describe("ConversationView window stability while scrolled up (mt#3736)", () => 
   test("returning to the bottom releases the window back to the tail", () => {
     const { rerenderCV } = renderCV(syntheticSnapshot(120));
     scrollTo(800);
-    rerenderCV(syntheticSnapshot(160));
+    rerenderCV(syntheticSnapshot(130));
     expect(hiddenAboveText()).toContain("70 earlier turns");
 
     // 1600 of a 1600px range — exactly at the bottom. The extra turns the
@@ -267,7 +272,7 @@ describe("ConversationView window stability while scrolled up (mt#3736)", () => 
     // reader is at the bottom: the scroll range shortens under a clamped
     // `scrollTop` and nothing they can see moves.
     scrollTo(1600);
-    expect(hiddenAboveText()).toContain("110 earlier turns");
+    expect(hiddenAboveText()).toContain("80 earlier turns");
   });
 
   test("a reader who never scrolls still gets the tail-tracking window", () => {
@@ -317,7 +322,7 @@ describe("ConversationView window stability while scrolled up (mt#3736)", () => 
     const { rerenderCV } = renderCV(syntheticSnapshot(300));
     scrollTo(800);
     await clickAndSettle("show more", () => !!hiddenAboveText()?.includes("150 earlier turns"));
-    rerenderCV(syntheticSnapshot(360));
+    rerenderCV(syntheticSnapshot(310));
     // `revealedFrom` is checked first, so the revealed history stays revealed
     // rather than being pinned back to wherever the freeze happened to land.
     expect(hiddenAboveText()).toContain("150 earlier turns");
@@ -345,10 +350,47 @@ describe("ConversationView thread position readout (mt#3688)", () => {
   });
 
   test("the unrendered region disappears once everything is revealed", async () => {
-    renderCV(syntheticSnapshot(200));
+    renderCV(syntheticSnapshot(160));
     await clickAndSettle("jump to the beginning", () => !!screen.queryByTestId("thread-start"));
     expect(screen.queryByTestId("thread-position-unrendered")).toBeNull();
-    expect(screen.getByTestId("thread-position").textContent).toContain("/ 200");
+    expect(screen.getByTestId("thread-position").textContent).toContain("/ 160");
+  });
+
+  /**
+   * A tail-first PAGE (mt#4263): the client holds 50 turns of a 600-turn
+   * conversation, and `window.nextBefore` says the rest are still on the server.
+   */
+  function pagedSnapshot(held: number, total: number): SessionContextSnapshot {
+    return {
+      ...syntheticSnapshot(held),
+      window: {
+        totalTurns: total,
+        returnedTurns: held,
+        oldestTurnIndex: total - held,
+        nextBefore: total - held,
+        hasMore: true,
+      },
+    };
+  }
+
+  test("a windowed first page still shows the readout (mt#5358)", () => {
+    // One page is exactly INITIAL_TURNS long, so a readout gated on "more turns
+    // held than one window" never appeared for any paged conversation.
+    renderCV(pagedSnapshot(50, 600));
+    expect(screen.getByTestId("thread-position")).toBeDefined();
+  });
+
+  test("a windowed page's denominator is the WHOLE conversation, not the fetched pages (mt#5358)", () => {
+    renderCV(pagedSnapshot(50, 600));
+    expect(screen.getByTestId("thread-position").textContent).toContain("/ 600");
+  });
+
+  test("unfetched turns count toward the unrendered region (mt#5358)", () => {
+    renderCV(pagedSnapshot(50, 200));
+    // 150 of 200 turns are on the server → the ghosted segment covers 75%,
+    // the same as 150 held-but-unmounted turns would.
+    const unrendered = screen.getByTestId("thread-position-unrendered");
+    expect((unrendered as HTMLElement).style.width).toBe("75.00%");
   });
 
   test("a transcript short enough to render whole shows no readout", () => {

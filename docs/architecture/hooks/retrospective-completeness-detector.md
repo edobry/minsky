@@ -2,12 +2,12 @@
 
 **Event:** `UserPromptSubmit` · **Mode:** log-only (never injects, never blocks) ·
 **Calibration log:** `.minsky/retrospective-completeness-calibration.jsonl` ·
-**Override:** `MINSKY_SKIP_RETRO_COMPLETENESS` · **Task:** mt#3601
+**Override:** `MINSKY_SKIP_RETRO_COMPLETENESS`
 
 ## What it does
 
 When the just-completed turn produced retrospective-shaped work, it checks two things the
-`/retrospective` skill requires and nothing previously verified:
+`/retrospective` skill requires and nothing else verifies:
 
 1. **Section completeness against the DECLARED triage level.**
    - Every level: `### Triage`.
@@ -22,21 +22,21 @@ When the just-completed turn produced retrospective-shaped work, it checks two t
 
 The skill's output format is prose the agent is trusted to produce. A retrospective missing
 `### Verification`, the family `### Escalation`, and every liveness check is indistinguishable —
-to every mechanism in this repo — from a complete one. The only detector has been a careful human
-reader, which is why both known recurrences were caught by the principal:
+to every mechanism in this repo — from a complete one. The only other detector is a careful human
+reader. Two failure modes it guards against:
 
-| R   | Date                 | Pressure                                      | What was omitted                                                                                                                            |
-| --- | -------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| R1  | 2026-06-28 (mem#598) | batch volume — 7 incidents at once            | every Step 6 Verification, the family Escalation, all Step 5 liveness checks                                                                |
-| R2  | 2026-08-03 (mem#826) | correction pressure — a single incident chain | Triage, agent-error taxonomy, structural-gap category, Recurrence check, Verification; family membership ASSERTED without running the count |
+| Pressure                                      | What gets omitted                                                                                                                           |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| batch volume — many incidents handled at once | every Step 6 Verification, the family Escalation, all Step 5 liveness checks                                                                |
+| correction pressure — a single incident chain | Triage, agent-error taxonomy, structural-gap category, Recurrence check, Verification; family membership ASSERTED without running the count |
 
-R1's fix shipped at **memory tier** and did not contain R2 — which is the argument for a detector
-rather than another prose reminder. R1's framing ("batch volume is not a license to compress") was
-also too narrow: R2 had no batch at all. The generalized root is that **completeness degrades under
-any pressure gradient, and omission carries no signal.**
+A memory-tier reminder does not contain the second failure mode, which is the argument for a
+detector rather than another prose reminder. The generalized root is that **completeness degrades
+under any pressure gradient, and omission carries no signal** — batch volume is only one such
+gradient.
 
-Family: `retrospective-under-run` (mem#598 is the root). Sibling task mt#3602 covers the tooling
-half — `memory_update` being wholesale-replace-only is why the R5 family-root append was deferred.
+Family: `retrospective-under-run`. The tooling half of that family is that `memory_update` is
+wholesale-replace-only, which is why a family-root append can be deferred instead of done.
 
 ## Design decisions
 
@@ -75,7 +75,7 @@ covered by an explicit test and requires only `### Triage`.
   "triage": "minor" | "process" | "repeated" | "unknown",
   "family_count": 5,
   "missing_sections": ["Verification", "Escalation"],
-  "unverified_task_ids": ["mt#2052"]
+  "unverified_task_ids": ["mt#NNNN"]
 }
 ```
 
@@ -83,7 +83,7 @@ A `degraded` record carries `{ "degraded": "<error message>" }` in place of the 
 
 ## Graduation
 
-Log-only per the mt#2263 calibration ladder. Graduating to injection is a separate decision, taken
+Log-only per the calibration ladder. Graduating to injection is a separate decision, taken
 against the measured FP rate via the `/calibration-review` sweep — not on a schedule.
 
 ## Cross-references
@@ -92,6 +92,5 @@ against the measured FP rate via the `/calibration-review` sweep — not on a sc
 `.minsky/hooks/retrospective-trigger-scanner.ts` (sibling: whether a retro FIRES; also the source
 of the reused `hasRetrospectiveSkillInvocation` helper) ·
 `docs/architecture/adr-031-guidance-detector-lifecycle-event.md` ·
-`docs/architecture/adr-024-detection-mechanism-ladder-for-guidance-hooks.md` ·
-mem#598 (family root) · mem#826 (R2 handoff) · mt#3602 (tooling sibling) ·
-mt#3597 (trigger-corpus gap — whether a retro fires on a confabulation admission).
+`docs/architecture/adr-024-detection-mechanism-ladder-for-guidance-hooks.md`. An open gap: whether
+a retro fires on a confabulation admission is not covered by the trigger corpus yet.

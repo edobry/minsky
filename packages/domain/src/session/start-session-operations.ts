@@ -5,12 +5,17 @@ import {
   ResourceNotFoundError,
   ValidationError,
   getErrorMessage,
+  getLoggableErrorSummary,
 } from "../errors/index";
 import { taskIdSchema as TaskIdSchema } from "../schemas/common";
 import type { SessionStartParameters } from "../schemas";
 import { log } from "@minsky/shared/logger";
 import { safeShellQuote } from "@minsky/shared/exec";
-import { installDependencies, installNestedDependencies } from "../utils/package-manager";
+import {
+  installDependencies as defaultInstallDependencies,
+  installNestedDependencies,
+  detectPackageManager,
+} from "../utils/package-manager";
 import { type GitServiceInterface } from "../git";
 import { normalizeRepoName } from "../repo-utils";
 import { TASK_STATUS, type TaskServiceInterface } from "../tasks";
@@ -34,7 +39,46 @@ import type { SessionActorResult } from "./session-actor";
  */
 export type SessionStartParametersWithIntent = SessionStartParameters & {
   launchIntent?: SessionLaunchIntent;
+  /**
+   * The directory the CALLER is in, for the "cannot start a session from inside
+   * another session" refusal (mt#5417). Domain-only, like `launchIntent`.
+   *
+   * Absent means "no caller location is observable" and the refusal is skipped.
+   * That is the MCP case: the daemon serving the call is not where the caller is,
+   * and the location it used to read here — its own inherited `PWD` — was the
+   * shell of whoever last RESTARTED it. Three refusals on 2026-12-18 named a
+   * session directory no caller was in. The CLI adapter supplies this; nothing
+   * running inside the daemon does.
+   */
+  callerDir?: string;
 };
+
+/**
+ * What happened to the dependency-install step of `session start` (mt#5065).
+ *
+ * Until this existed the outcome reached only stderr: a failed `bun install`
+ * logged `Warning: Dependency installation failed…` and the command returned
+ * `success: true` with nothing else, so an agent reading the tool result — the
+ * one party watching — could not tell "deps installed" from "deps failed".
+ * Measured on the mt#4705 cold-agent run against a shell project: the install
+ * failed on `Bun could not find a package.json`, the session reported success,
+ * and the agent's own final report never mentioned it.
+ *
+ * - `installed` — the manager ran to completion.
+ * - `skipped` — nothing was attempted, and `reason` says why: the caller passed
+ *   `skipInstall`, or the workspace has no `package.json` (a shell or Go
+ *   project is not an edge case; it is the normal shape of a non-JS repo).
+ * - `failed` — the manager ran and did not complete; `error` is what it said.
+ *   The session is still returned: its workspace is usable, and the caller now
+ *   knows to install by hand.
+ */
+export type SessionDependencyOutcome =
+  | { status: "installed"; packageManager: "bun" | "npm" | "yarn" | "pnpm" | "unknown" }
+  | { status: "skipped"; reason: "skipInstall" | "no-manifest" }
+  | { status: "failed"; error: string };
+
+/** A started session plus the install outcome the start produced. */
+export type SessionStartResult = Session & { dependencies: SessionDependencyOutcome };
 
 export interface StartSessionDependencies {
   sessionDB: SessionProviderInterface;
@@ -81,6 +125,13 @@ export interface StartSessionDependencies {
     exists: (path: string) => boolean | Promise<boolean>;
     rm: (path: string, options: { recursive: boolean; force: boolean }) => Promise<void>;
   };
+  /**
+   * mt#5065: injectable install step, defaulting to the real one — the same
+   * seam `session-update-operations.ts` already has. Lets a test observe how a
+   * FAILED install is folded into the returned payload without spawning a
+   * package manager, which is otherwise the only way to reach that branch.
+   */
+  installDependencies?: typeof defaultInstallDependencies;
 }
 
 /**
@@ -188,7 +239,7 @@ async function deriveRepoArgSlug(
   } catch (err) {
     log.debug("[session.start] could not read origin for repo argument (mt#4758)", {
       repo,
-      error: getErrorMessage(err),
+      error: getLoggableErrorSummary(err),
     });
     return undefined;
   }
@@ -241,7 +292,7 @@ async function resolveSessionIdentity(args: {
     // Best-effort: with no reachable db the session keeps today's
     // config-derived identity rather than failing to start.
     log.debug("[session.start] project identity unavailable; using config-derived identity", {
-      error: getErrorMessage(err),
+      error: getLoggableErrorSummary(err),
     });
   } finally {
     if (ownedProvider) {
@@ -249,7 +300,7 @@ async function resolveSessionIdentity(args: {
         await ownedProvider.close();
       } catch (closeErr: unknown) {
         log.debug("[session.start] failed to close identity-resolution provider (swallowed)", {
-          error: getErrorMessage(closeErr),
+          error: getLoggableErrorSummary(closeErr),
         });
       }
     }
@@ -316,16 +367,24 @@ async function validatePreconditions(
     quiet,
   } = params;
 
-  const currentDir = process.env.PWD || process.cwd();
-  const isInSession = await deps.workspaceUtils.isSessionWorkspace(currentDir);
-  if (isInSession) {
+  // mt#5417: only a CALLER-supplied location is checked — never this process's
+  // own PWD or cwd, which in a long-lived daemon describe the daemon, not the
+  // caller. See `callerDir` on `SessionStartParametersWithIntent`.
+  const { callerDir } = params;
+  if (callerDir && (await deps.workspaceUtils.isSessionWorkspace(callerDir))) {
     throw new MinskyError(`Cannot start session from within another session.
 
-Current location: ${currentDir}
+Current location: ${callerDir}
 
 Navigate to your main workspace and try again:
   minsky session start --task <id>`);
   }
+
+  // A local checkout to run read-only git probes in (the reference-clone lookup and
+  // the --recover remote-branch probe). The CLI's own location, as before; in the
+  // daemon, its cwd — never its inherited PWD, which mt#5417 found pointing into
+  // another conversation's session workspace.
+  const localRepoDir = callerDir ?? process.cwd();
 
   // Determine repo URL and backend type from project config (written by `minsky init`).
   const configBackend = await deps.getRepositoryBackend();
@@ -370,7 +429,7 @@ Navigate to your main workspace and try again:
     try {
       const { getConfiguration } = await import("../configuration/index");
       const cfg = getConfiguration() as { workspace?: { mainPath?: string } };
-      const candidatePath = cfg.workspace?.mainPath || currentDir;
+      const candidatePath = cfg.workspace?.mainPath || localRepoDir;
 
       const localRemote = (
         await deps.gitService.execInRepository(candidatePath, "git remote get-url origin")
@@ -399,7 +458,10 @@ Navigate to your main workspace and try again:
     const taskSpec = createTaskFromDescription(description);
     const createdTask = await deps.taskService.createTaskFromTitleAndSpec(
       taskSpec.title,
-      taskSpec.description
+      taskSpec.description,
+      // mt#5136: a session that mints its own task from `--description` is an
+      // agent channel — the same actor that starts the session files it.
+      { origin: "agent" }
     );
     taskId = createdTask.id;
     // Auto-created tasks skip planning and go straight to READY
@@ -553,7 +615,7 @@ Navigate to your main workspace and try again:
       );
     }
 
-    const probeDir = referenceRepo ?? currentDir;
+    const probeDir = referenceRepo ?? localRepoDir;
     const branchIsOnRemote = await remoteBranchExists(deps, probeDir, repoUrl, branchName);
 
     if (!branchIsOnRemote && !taskSession) {
@@ -718,7 +780,7 @@ async function executeMutations(
   ctx: ValidatedSessionContext,
   params: SessionStartParametersWithIntent,
   deps: StartSessionDependencies
-): Promise<Session> {
+): Promise<SessionStartResult> {
   const fsAdapter = deps.fs || {
     exists: (p: string) => existsSync(p),
     rm: async (p: string, o: { recursive: boolean; force: boolean }) => {
@@ -837,7 +899,7 @@ async function executeMutations(
     // not behaviorally different (both leave resolvedProjectId undefined).
     const stage = dbForScopeResolution ? "project-scope resolution" : "fallback DB resolution";
     log.debug(`[session.start] ${stage} failed; session.project_id will be NULL`, {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   } finally {
     if (ownedPersistenceProvider) {
@@ -849,7 +911,7 @@ async function executeMutations(
         // and swallow.
         log.debug(
           "[session.start] Failed to close fallback persistence provider (best-effort, swallowed)",
-          { error: closeErr instanceof Error ? closeErr.message : String(closeErr) }
+          { error: getLoggableErrorSummary(closeErr) }
         );
       }
     }
@@ -930,8 +992,8 @@ async function executeMutations(
       } catch (cleanupError) {
         log.error("Failed to cleanup session record after git error", {
           sessionId,
-          gitError: getErrorMessage(gitError),
-          cleanupError: getErrorMessage(cleanupError),
+          gitError: getLoggableErrorSummary(gitError),
+          cleanupError: getLoggableErrorSummary(cleanupError),
         });
       }
     }
@@ -942,8 +1004,8 @@ async function executeMutations(
       } catch (cleanupError) {
         log.error("Failed to cleanup session directory after git error", {
           sessionDir,
-          gitError: getErrorMessage(gitError),
-          cleanupError: getErrorMessage(cleanupError),
+          gitError: getLoggableErrorSummary(gitError),
+          cleanupError: getLoggableErrorSummary(cleanupError),
         });
       }
     }
@@ -951,34 +1013,61 @@ async function executeMutations(
     throw gitError;
   }
 
-  // Install dependencies if not skipped
+  // Install dependencies if not skipped. mt#5065: whatever happens here is
+  // carried on the returned payload as `dependencies` — the log lines below
+  // are for a human at a terminal, and they were the ONLY record of a failed
+  // install until an agent reading the tool result missed one entirely.
+  let dependencies: SessionDependencyOutcome = { status: "skipped", reason: "skipInstall" };
   if (!skipInstall) {
-    // installDependencies captures (rather than streams) the package
-    // manager's output in non-quiet mode (mt#2209), so print a concise
-    // progress line here — otherwise this slow step would be silent.
-    if (!quiet) {
-      log.cli("Installing dependencies...");
-    }
-    try {
-      const { success, error } = await installDependencies(sessionDir, {
-        packageManager: packageManager,
-        quiet: quiet,
-      });
-
-      if (success && !quiet) {
-        // Completion marker — paired with the "Installing dependencies..."
-        // line above so a successful (now-silent) install isn't ambiguous.
-        log.cli("Installed dependencies.");
-      } else if (!success && !quiet) {
-        log.cli(`Warning: Dependency installation failed. You may need to run install manually.
-Error: ${error}`);
-      }
-    } catch (installError) {
+    // A workspace with no manifest has nothing to install. Running the manager
+    // anyway produced `Bun could not find a package.json` on every shell/Go
+    // project and reported it as a failure, when "nothing to do" is the honest
+    // outcome (`detectPackageManager` already returns undefined for this case).
+    const hasManifest = await Promise.resolve(fsAdapter.exists(join(sessionDir, "package.json")));
+    if (!hasManifest) {
+      dependencies = { status: "skipped", reason: "no-manifest" };
       if (!quiet) {
-        log.cli(
-          `Warning: Dependency installation failed. You may need to run install manually.
+        log.cli("No package.json in the workspace — skipping dependency install.");
+      }
+    } else {
+      // installDependencies captures (rather than streams) the package
+      // manager's output in non-quiet mode (mt#2209), so print a concise
+      // progress line here — otherwise this slow step would be silent.
+      if (!quiet) {
+        log.cli("Installing dependencies...");
+      }
+      const install = deps.installDependencies ?? defaultInstallDependencies;
+      try {
+        const { success, error } = await install(sessionDir, {
+          packageManager: packageManager,
+          quiet: quiet,
+        });
+
+        if (success) {
+          dependencies = {
+            status: "installed",
+            packageManager: packageManager ?? detectPackageManager(sessionDir) ?? "unknown",
+          };
+          if (!quiet) {
+            // Completion marker — paired with the "Installing dependencies..."
+            // line above so a successful (now-silent) install isn't ambiguous.
+            log.cli("Installed dependencies.");
+          }
+        } else {
+          dependencies = { status: "failed", error: error ?? "install failed" };
+          if (!quiet) {
+            log.cli(`Warning: Dependency installation failed. You may need to run install manually.
+Error: ${error}`);
+          }
+        }
+      } catch (installError) {
+        dependencies = { status: "failed", error: getErrorMessage(installError) };
+        if (!quiet) {
+          log.cli(
+            `Warning: Dependency installation failed. You may need to run install manually.
 Error: ${getErrorMessage(installError)}`
-        );
+          );
+        }
       }
     }
 
@@ -1078,6 +1167,7 @@ Error: ${getErrorMessage(nestedError)}`
     repoUrl,
     repoName: normalizedRepoName,
     taskId,
+    dependencies,
   };
 }
 
@@ -1093,7 +1183,7 @@ Error: ${getErrorMessage(nestedError)}`
 export async function startSessionImpl(
   params: SessionStartParametersWithIntent,
   deps: StartSessionDependencies
-): Promise<Session> {
+): Promise<SessionStartResult> {
   try {
     log.debug("Starting session with params", {
       sessionId: params.sessionId,

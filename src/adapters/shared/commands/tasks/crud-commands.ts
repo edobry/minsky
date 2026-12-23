@@ -7,7 +7,11 @@
 import { type CommandExecutionContext, type InferParams } from "../../command-registry";
 // Domain task functions are lazy-imported inside execute methods to avoid
 // loading the entire domain layer at command registration time.
-import { ValidationError, ResourceNotFoundError } from "@minsky/domain/errors/index";
+import {
+  ValidationError,
+  ResourceNotFoundError,
+  getLoggableErrorSummary,
+} from "@minsky/domain/errors/index";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import { BaseTaskCommand } from "./base-task-command";
 import {
@@ -29,7 +33,9 @@ import type { AskKind } from "@minsky/domain/ask/types";
 import { log } from "@minsky/shared/logger";
 import { autoIndexTaskEmbedding } from "./auto-index-embedding";
 import { applyListCap } from "@minsky/domain/utils/list-pagination";
+import { summarizeReadScope, type ReadScopeSummary } from "@minsky/domain/project/read-scope";
 import { isTerminal } from "@minsky/domain/tasks/workflows";
+import { loadEntityLinkBases, withEntityLink } from "../../entity-links";
 
 /** Shape of the blockingAsk field returned in tasks_list (JSON) and tasks_get. */
 export interface BlockingAskInfo {
@@ -84,6 +90,10 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
     // happens below, after the since/until filter, so `total` reflects the
     // true count of everything matching the caller's filters (not just a
     // pre-time-filter count) and so the cap is never silent.
+    // The scope this read ran under (mt#5155): reported so a caller whose explicit
+    // `workspace` / `repo` named no project can see WHY the list is empty, instead
+    // of reading an empty list as "no tasks".
+    let projectScope: ReadScopeSummary | undefined;
     let tasks = await listTasksFromParams(
       {
         ...this.createTaskParams(params),
@@ -94,7 +104,13 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
         allProjects: params.allProjects,
         kind: params.kind,
       },
-      { persistenceProvider: this.getPersistenceProvider?.(), taskService: this.getTaskService?.() }
+      {
+        persistenceProvider: this.getPersistenceProvider?.(),
+        taskService: this.getTaskService?.(),
+        onScopeResolved: (resolution) => {
+          projectScope = summarizeReadScope(resolution);
+        },
+      }
     );
 
     // Apply shared filters for backend/time at adapter level (until domain exposes them)
@@ -248,7 +264,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
         // Best-effort — fall back to plain BLOCKED if ask enrichment fails.
         // Common cause: persistence provider lacks SQL capability.
         log.debug("[tasks.list] BLOCKED subtype enrichment skipped", {
-          error: err instanceof Error ? err.message : String(err),
+          error: getLoggableErrorSummary(err),
         });
       }
     }
@@ -271,7 +287,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
               } catch (rollupErr) {
                 log.debug("[tasks.list] attention rollup skipped for task", {
                   taskId: t.id,
-                  error: rollupErr instanceof Error ? rollupErr.message : String(rollupErr),
+                  error: getLoggableErrorSummary(rollupErr),
                 });
               }
             })
@@ -279,16 +295,18 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
         }
       } catch (err) {
         log.debug("[tasks.list] attention rollup enrichment skipped", {
-          error: err instanceof Error ? err.message : String(err),
+          error: getLoggableErrorSummary(err),
         });
       }
     }
 
     const wantJson = params.json || ctx.format === "json";
     if (wantJson) {
+      // mt#5462: each task carries a web `link` when `mcp.entityLinks` is configured.
+      const linkBases = await loadEntityLinkBases();
       // For JSON output, enrich BLOCKED tasks with blockingAsk field and optionally attention rollup
       const enrichedTasks = tasks.map((t) => {
-        let enriched: Record<string, unknown> = { ...t };
+        let enriched: Record<string, unknown> = withEntityLink({ ...t }, "task", t.id, linkBases);
         if (t.status === "BLOCKED") {
           const blockingAsk = blockingAskMap.get(t.id);
           if (blockingAsk) enriched = { ...enriched, blockingAsk };
@@ -306,6 +324,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
       return {
         tasks: enrichedTasks,
         ...truncation,
+        ...(projectScope && { projectScope }),
       };
     }
 
@@ -341,6 +360,7 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
         count: tasks.length,
         output: lines.join("\n"),
         ...truncation,
+        ...(projectScope && { projectScope }),
       };
     }
 
@@ -365,8 +385,11 @@ export class TasksListCommand extends BaseTaskCommand<typeof tasksListParams> {
         tasks: displayTasks,
         message: truncation.truncated
           ? `Found ${truncation.total} tasks; showing ${tasks.length} (truncated — pass a higher limit for more)`
-          : `Found ${tasks.length} tasks`,
+          : projectScope?.kind === "unresolved"
+            ? `Found 0 tasks: ${projectScope.reason}`
+            : `Found ${tasks.length} tasks`,
         ...truncation,
+        ...(projectScope && { projectScope }),
       },
       false
     );
@@ -468,8 +491,15 @@ export class TasksGetCommand extends BaseTaskCommand<typeof tasksGetParams> {
         }
       }
 
-      // Build result with optional subtask info
-      const extras: Record<string, unknown> = { task };
+      // Build result with optional subtask info. mt#5462: the task carries a web
+      // `link` when `mcp.entityLinks` is configured; with nothing configured it is
+      // the same object as before.
+      const extras: Record<string, unknown> = {
+        task:
+          task && typeof task === "object"
+            ? withEntityLink(task, "task", validatedTaskId, await loadEntityLinkBases())
+            : task,
+      };
       if (subtaskSummary) {
         extras.subtasks = subtaskSummary;
       }
@@ -503,7 +533,7 @@ export class TasksGetCommand extends BaseTaskCommand<typeof tasksGetParams> {
           // Common cause: persistence provider lacks SQL capability.
           log.debug("[tasks.get] blockingAsk enrichment skipped", {
             taskId: validatedTaskId,
-            error: err instanceof Error ? err.message : String(err),
+            error: getLoggableErrorSummary(err),
           });
         }
       }
@@ -740,6 +770,13 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
           githubRepo: params.githubRepo,
           tags,
           kind: params.kind,
+          // mt#5136: this command IS the agent channel — MCP and CLI both
+          // land here, and an agent in a Bash tool runs the same CLI path the
+          // principal would, so the CLI cannot be read as human. `origin` is
+          // deliberately absent from `tasksCreateParams`: a caller passing it
+          // is rejected as undeclared (mt#2778). The `human` producer is
+          // mt#5161's question.
+          origin: "agent",
         },
         {
           persistenceProvider: this.getPersistenceProvider?.(),
@@ -806,13 +843,17 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
               } catch (depErr) {
                 const msg = getErrorMessage(depErr);
                 depsWarnings.push(`Failed to add dependency ${dep}: ${msg}`);
-                log.warn(`[tasks.create] Failed to add dependency ${dep}: ${msg}`);
+                log.warn(
+                  `[tasks.create] Failed to add dependency ${dep}: ${getLoggableErrorSummary(depErr)}`
+                );
               }
             }
           } catch (providerErr) {
             const msg = getErrorMessage(providerErr);
             depsWarnings.push(`Could not add dependencies: ${msg}`);
-            log.warn(`[tasks.create] Could not add dependencies: ${msg}`);
+            log.warn(
+              `[tasks.create] Could not add dependencies: ${getLoggableErrorSummary(providerErr)}`
+            );
           }
         } else {
           depsWarnings.push("No graph service available; dependencies were not recorded");
@@ -832,7 +873,9 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
           } catch (parentErr) {
             const msg = getErrorMessage(parentErr);
             parentWarnings.push(`Failed to set parent ${params.parent}: ${msg}`);
-            log.warn(`[tasks.create] Failed to set parent ${params.parent}: ${msg}`);
+            log.warn(
+              `[tasks.create] Failed to set parent ${params.parent}: ${getLoggableErrorSummary(parentErr)}`
+            );
           }
         } else {
           parentWarnings.push("No graph service available; parent was not set");
@@ -889,7 +932,7 @@ export class TasksCreateCommand extends BaseTaskCommand<typeof tasksCreateParams
         params.json
       );
     } catch (error) {
-      this.debug(`Task creation failed: ${getErrorMessage(error)}`);
+      this.debug(`Task creation failed: ${getLoggableErrorSummary(error)}`);
 
       // Ensure non-zero exit code
       process.exitCode = 1;

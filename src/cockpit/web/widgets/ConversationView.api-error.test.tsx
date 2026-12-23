@@ -7,19 +7,16 @@
  * treatment when the turn's TRIMMED text starts with "API Error:" — an anchored
  * prefix match, not a substring match anywhere in the turn.
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, cleanup } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { ConversationView } from "./ConversationView";
 import type {
   SessionContextSnapshot,
   SessionContextSnapshotBlock,
 } from "@minsky/domain/context/types";
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
 
 function renderCV(snapshot: SessionContextSnapshot) {
   return render(

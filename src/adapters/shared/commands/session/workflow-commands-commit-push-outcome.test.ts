@@ -27,23 +27,16 @@ import { execSync } from "child_process";
 import { createSessionCommitCommand } from "./workflow-commands";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import type { SessionCommandDependencies } from "./types";
+import { makeTmpDirtyGitRepo as makeSharedDirtyGitRepo } from "@minsky/domain/session/test-utils/git-repo-fixtures";
+
+const makeTmpDirtyGitRepo = (): Promise<string> =>
+  makeSharedDirtyGitRepo({ prefix: "minsky-mcp-commit-push-outcome-test-" });
 
 function buildGetDeps(sessionDB: FakeSessionProvider): () => Promise<SessionCommandDependencies> {
   return async () =>
     ({
       sessionProvider: sessionDB,
     }) as unknown as SessionCommandDependencies;
-}
-
-async function makeTmpDirtyGitRepo(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "minsky-mcp-commit-push-outcome-test-"));
-  execSync("git init", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.email test@example.com", { cwd: dir, stdio: "ignore" });
-  execSync("git config user.name Test", { cwd: dir, stdio: "ignore" });
-  execSync("git commit --allow-empty -m init", { cwd: dir, stdio: "ignore" });
-  await writeFile(join(dir, "pending.txt"), "pending change"); // eslint-disable-line custom/no-real-fs-in-tests
-  execSync("git add pending.txt", { cwd: dir, stdio: "ignore" });
-  return dir;
 }
 
 /**
@@ -158,15 +151,15 @@ describe("session.commit MCP command surfaces the mt#3049 structured partial out
     ).rejects.toThrow(/commit phase/);
   });
 
-  // mt#3205 Gap 2 (AT2): sessionCommit with an unconfirmed push must not
-  // report success:true — a caller checking only `success` (the common
-  // pattern) must not see a pass. Forces a genuine pushUnconfirmed via a
+  // mt#3205 Gap 2 (AT2): sessionCommit with a push that did not go through must
+  // not report success:true — a caller checking only `success` (the common
+  // pattern) must not see a pass. Forces a genuine push timeout via a
   // pre-receive hook (fires BEFORE the remote ref updates) + a client-side
   // pushTimeoutMs far below the hook's sleep, the same real-hang mechanism
   // session-commit-push-outcome.test.ts's mt#3177 AT1 test uses — proving
   // the adapter's `success` override end-to-end, not just against a canned
   // mock.
-  test("push-timeout unconfirmed after successful commit: success is false, not true (mt#3205 Gap 2)", async () => {
+  test("push timeout after successful commit: success is false, not true (mt#3205 Gap 2)", async () => {
     const repoDir = await makeTmpDirtyGitRepo();
     tmpDirs.push(repoDir);
     const bareDir = await addHangingBareRemote(repoDir, 2);
@@ -202,7 +195,9 @@ describe("session.commit MCP command surfaces the mt#3049 structured partial out
 
     expect(result.commitHash).toBeTruthy();
     expect(result.pushed).toBe(false);
-    expect(result.pushUnconfirmed).toBe(true);
+    // mt#3881: the push was stopped and the remote asked, and the result says both.
+    expect(result.pushState).toBe("failed");
+    expect(result.pushDetail).toContain("The remote does not have commit");
     // The critical assertion: a caller checking ONLY `success` must not
     // read this as a pass.
     expect(result.success).toBe(false);

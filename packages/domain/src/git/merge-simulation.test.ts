@@ -212,3 +212,147 @@ describe("simulateMergeImpl — HEAD restoration (mt#1217)", () => {
     expect(stillDetached).toBe(true);
   });
 });
+
+const TASK_BRANCH = "session";
+const TARGET = "origin/main";
+const SHARED_FILE = "README.md";
+const LOCAL_FILE = "local.txt";
+const UNTRACKED = "untracked.txt";
+const INSPECTION_FAILURE = new Error("conflict inspection timed out");
+
+async function divergeOnReadme({ session, workspace }: TestRepos): Promise<void> {
+  await writeCommit(workspace, SHARED_FILE, "upstream\n", "upstream edit");
+  git(workspace, "push", "origin", "main");
+  git(session, "fetch", "origin");
+  await writeCommit(session, SHARED_FILE, "local\n", "local edit");
+}
+
+async function addCallerChanges(repo: string, stage = true): Promise<void> {
+  if (stage) {
+    await writeFile(join(repo, LOCAL_FILE), "staged\n");
+    git(repo, "add", LOCAL_FILE);
+    await writeFile(join(repo, LOCAL_FILE), "unstaged\n");
+  }
+  await writeFile(join(repo, UNTRACKED), "keep\n");
+}
+
+async function callerState(repo: string) {
+  return {
+    branch: gitOut(repo, "branch", "--show-current"),
+    commit: gitOut(repo, "rev-parse", "HEAD"),
+    index: gitOut(repo, "ls-files", "--stage"),
+    worktree: gitOut(repo, "diff", "--binary"),
+    status: gitOut(repo, "status", "--porcelain"),
+    untracked: await Bun.file(join(repo, UNTRACKED)).text(),
+    merging: await Bun.file(join(repo, ".git", "MERGE_HEAD")).exists(),
+  };
+}
+
+describe("simulateMergeImpl — caller isolation (mt#5740)", () => {
+  it("refuses an inherited index that would redirect the merge into the caller", async () => {
+    const { session } = repos;
+    await divergeOnReadme(repos);
+    const index = gitOut(session, "ls-files", "--stage");
+    const previousIndex = process.env.GIT_INDEX_FILE;
+
+    try {
+      process.env.GIT_INDEX_FILE = join(session, ".git", "index");
+      await expect(simulateMergeImpl(session, TASK_BRANCH, TARGET)).rejects.toThrow(
+        "GIT_INDEX_FILE"
+      );
+    } finally {
+      if (previousIndex === undefined) delete process.env.GIT_INDEX_FILE;
+      else process.env.GIT_INDEX_FILE = previousIndex;
+    }
+
+    expect(gitOut(session, "ls-files", "--stage")).toBe(index);
+  });
+
+  it.each(["attached", "detached", "partially staged"])(
+    "preserves a dirty %s caller when analysis rejects",
+    async (mode) => {
+      const { session } = repos;
+      await divergeOnReadme(repos);
+      if (mode === "detached") git(session, "switch", "--detach");
+      await addCallerChanges(session, mode === "partially staged");
+      const before = await callerState(session);
+      const checkouts = gitOut(session, "worktree", "list", "--porcelain");
+      const source = mode === "detached" ? before.commit : TASK_BRANCH;
+
+      await expect(
+        simulateMergeImpl(session, source, TARGET, {
+          analyzeConflictFiles: async (dir) => {
+            expect(gitOut(dir, "status", "--porcelain")).toContain(`UU ${SHARED_FILE}`);
+            throw INSPECTION_FAILURE;
+          },
+        })
+      ).rejects.toBe(INSPECTION_FAILURE);
+
+      expect(await callerState(session)).toEqual(before);
+      expect(gitOut(session, "worktree", "list", "--porcelain")).toBe(checkouts);
+    }
+  );
+
+  it("keeps both versions of a partially staged file on a clean merge", async () => {
+    const { session } = repos;
+    await addCallerChanges(session);
+    const before = await callerState(session);
+
+    expect(await simulateMergeImpl(session, TASK_BRANCH, TARGET)).toEqual([]);
+
+    expect(await callerState(session)).toEqual(before);
+  });
+
+  it("reports failed removal after inspecting a conflict against the caller's HEAD", async () => {
+    const { session } = repos;
+    await divergeOnReadme(repos);
+
+    await expect(
+      simulateMergeImpl(session, "HEAD", TARGET, {
+        tempRoot: rootDir,
+        analyzeConflictFiles: async (dir) => {
+          expect(gitOut(dir, "status", "--porcelain")).toContain(`UU ${SHARED_FILE}`);
+          git(session, "worktree", "lock", dir);
+          return [];
+        },
+      })
+    ).rejects.toThrow("Failed to remove detached merge worktree");
+
+    expect(gitOut(session, "branch", "--show-current")).toBe(TASK_BRANCH);
+    expect(gitOut(session, "status", "--porcelain")).toBe("");
+  });
+
+  it("reports analysis and removal failures while the next push still updates the task branch", async () => {
+    const { session, origin } = repos;
+    await divergeOnReadme(repos);
+    const originalHead = gitOut(session, "rev-parse", "HEAD");
+    let locked = "";
+
+    // Lock the disposable worktree so Git itself refuses removal. The fixture
+    // root owns this directory even if the test exits before the lock is released.
+    const failure = await simulateMergeImpl(session, TASK_BRANCH, TARGET, {
+      tempRoot: rootDir,
+      analyzeConflictFiles: async (dir) => {
+        git(session, "worktree", "lock", dir);
+        locked = dir;
+        throw INSPECTION_FAILURE;
+      },
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(AggregateError);
+    if (!(failure instanceof AggregateError)) throw failure;
+    expect(failure.errors[0]).toBe(INSPECTION_FAILURE);
+    expect(failure.message).toContain(INSPECTION_FAILURE.message);
+    expect(locked).not.toBe("");
+    expect(failure.message).toContain(locked);
+    expect(failure.message).toContain("remove");
+    expect(gitOut(session, "rev-parse", "HEAD")).toBe(originalHead);
+    expect(gitOut(session, "branch", "--show-current")).toBe(TASK_BRANCH);
+    expect(gitOut(session, "status", "--porcelain")).toBe("");
+
+    const next = await writeCommit(session, LOCAL_FILE, "real work\n", "follow-up");
+    git(session, "push", "origin", "HEAD");
+    expect(gitOut(origin, "rev-parse", TASK_BRANCH)).toBe(next);
+    expect(gitOut(origin, "branch", "--format=%(refname:short)")).toBe(`main\n${TASK_BRANCH}`);
+  });
+});

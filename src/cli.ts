@@ -21,6 +21,22 @@ profileCheckpoint("cli_top");
 import { setProcessRole } from "@minsky/shared/logger";
 setProcessRole("one-shot-command");
 
+// mt#5667: honor a user's private local CLI database selection (or maintenance hold) BEFORE
+// configuration loads, so no database socket can be opened on the wrong route. A no-op when no
+// selection file exists, and for native services (`mcp start`, `ops start`, `cockpit start`).
+import {
+  applyLocalCliSelection,
+  describeLocalCliSelectionFailure,
+} from "@minsky/domain/configuration/local-cli-selection";
+try {
+  applyLocalCliSelection();
+} catch (error) {
+  const message = describeLocalCliSelectionFailure(error);
+  if (message === null) throw error;
+  process.stderr.write(`Error: ${message}\n`);
+  process.exit(1);
+}
+
 // CRITICAL: Import and setup config FIRST before any other imports that might use configuration
 // This ensures the custom configuration system is initialized before any code tries to access it
 import { setupConfiguration } from "@minsky/domain/config-setup";
@@ -74,6 +90,10 @@ import {
 import {
   isMcpStartStdio,
   isCompletionInvocation,
+  isCapacityPlansInvocation,
+  isCapacityPromotionInvocation,
+  isCapacityRecommendInvocation,
+  isCompileInvocation,
   isCockpitInvocation,
   isLongLivedServerInvocation,
 } from "./cli-discriminators";
@@ -166,6 +186,28 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     if (isCompletionInvocation(actionCommand)) {
       profileCheckpoint("preaction_skipped_for_completions_complete");
       log.debug("Container init skipped for completions complete (mt#1892)");
+      return;
+    }
+
+    // This handler reads local snapshots and handles unavailable history itself.
+    // An eager pool connection can fail before that fallback is reachable.
+    if (isCapacityRecommendInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_recommend");
+      return;
+    }
+    if (isCapacityPromotionInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_promotion");
+      return;
+    }
+    if (isCapacityPlansInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_capacity_plans");
+      return;
+    }
+
+    // Compiling reads and writes files only. The commit hook runs it, and a commit must not wait
+    // for the database or be refused because it is unreachable.
+    if (isCompileInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_compile");
       return;
     }
 

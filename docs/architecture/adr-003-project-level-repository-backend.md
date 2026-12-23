@@ -4,6 +4,23 @@
 
 **ACCEPTED** - Documented 2026-04-03
 
+**Amended:** "set once at `minsky init`" holds — the backend
+stays a project property `init` writes — but the value is VALIDATED against
+`git remote get-url origin` at use time and any disagreement is reported, rather
+than silently trusted forever. This closes a failure mode where
+`init` ran before the remote existed, froze `repository.backend: local`, and
+nothing re-derived it. Two parts, with no change to the set-once model: (1) one
+resolver, `resolveRepositoryIdentity` (`packages/domain/src/project/repository-identity.ts`),
+composes the recorded config with `origin` via `compareRepositoryIdentity`
+and returns a drift report; `workspace_info` surfaces it (`repositoryDrift`).
+(2) The BACKEND precedence — project `repository.backend` → user
+`repository.default_repo_backend` → the backend `origin` derives to — is stated
+once in `resolveBackend` (same module, with a test) and both `getRepositoryBackendFromConfig`
+and `workspace_info` resolve through it, so session start and workspace info can
+not read different keys in disagreement. The decision does NOT move to
+read-from-git-at-use-time (that option was rejected); config remains the
+recorded source and `origin` the check.
+
 ## Context
 
 ### Problem: Per-Session URL Pattern Matching Conflates Three Concepts

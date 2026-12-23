@@ -252,6 +252,30 @@ describe("fetchPostedReviews", () => {
     expect(comment?.body).toContain("[TRUNCATED:");
   });
 
+  test("payload trimming: bodies exactly at their cap are returned whole, one char more is marked", async () => {
+    const reviewAtCap = "x".repeat(MAX_REVIEW_BODY_CHARS);
+    const commentAtCap = "y".repeat(MAX_COMMENT_BODY_CHARS);
+    const backend = mkBackend({
+      listReviews: async () => [
+        mkReview({ reviewId: 1, body: reviewAtCap }),
+        mkReview({ reviewId: 2, body: `${reviewAtCap}x` }),
+      ],
+      listReviewComments: async () => [
+        mkComment({ commentId: 1, reviewId: 1, body: commentAtCap }),
+        mkComment({ commentId: 2, reviewId: 2, body: `${commentAtCap}y` }),
+      ],
+    });
+
+    const [atCap, overCap] = await fetchPostedReviews(backend, 1);
+
+    expect(atCap?.bodyTruncated).toBe(false);
+    expect(atCap?.body).toBe(reviewAtCap);
+    expect(atCap?.comments[0]?.bodyTruncated).toBe(false);
+    expect(atCap?.comments[0]?.body).toBe(commentAtCap);
+    expect(overCap?.bodyTruncated).toBe(true);
+    expect(overCap?.comments[0]?.bodyTruncated).toBe(true);
+  });
+
   test("diffs are never part of the payload shape (no diff/patch field on review or comment)", async () => {
     const backend = mkBackend({
       listReviews: async () => [mkReview({ reviewId: 1, body: PLACEHOLDER_BODY })],

@@ -1,0 +1,11 @@
+import { expect, test } from "bun:test";
+import { Db } from "../src/db";
+import { createSchema } from "../src/schema";
+import { listOpenTasks } from "../src/tasks";
+
+test("lists only open tasks", async () => {
+  const stores = { tracker: new Db(), directory: new Db() };
+  await createSchema(stores);
+  await stores.tracker.run("INSERT INTO tasks (title, done) VALUES ('a', 0), ('b', 1)");
+  expect((await listOpenTasks(stores)).map((task) => task.title)).toEqual(["a"]);
+});

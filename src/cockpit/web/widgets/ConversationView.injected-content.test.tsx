@@ -8,9 +8,10 @@
  * covering the spec's four acceptance fixtures plus the mixed-turn split and
  * the expand-all/collapse-all broadcast.
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { INTERRUPTION_NOTICE_TEXT } from "@minsky/shared/minsky-notices";
 import { ConversationView } from "./ConversationView";
@@ -18,10 +19,6 @@ import type {
   SessionContextSnapshot,
   SessionContextSnapshotBlock,
 } from "@minsky/domain/context/types";
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
 
 function renderCV(snapshot: SessionContextSnapshot) {
   return render(
@@ -124,12 +121,13 @@ describe("ConversationView — injected-content collapsing (mt#2791)", () => {
     expect(container.textContent).not.toContain("<command-message>");
     expect(container.textContent).not.toContain("</command-message>");
     // Collapsed by default.
-    const toggle = container.querySelector('button[aria-expanded]');
+    const toggle = container.querySelector("button[aria-expanded]");
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
   });
 
   test("fixture: skill-body injection renders a collapsed 'skill body: plan-task' block; expanding shows the full Markdown", () => {
-    const body = "Drive a task through PLANNING: investigate the spec, surface gaps, run the gate check.";
+    const body =
+      "Drive a task through PLANNING: investigate the spec, surface gaps, run the gate check.";
     const { container } = renderCV(
       snapshotWithBlocks([
         userTextBlock(
@@ -165,7 +163,7 @@ describe("ConversationView — injected-content collapsing (mt#2791)", () => {
 
     // Exactly ONE injected block for the whole invocation, correctly
     // labeled "skill body:" (not split into a separate "command:" block).
-    const toggles = container.querySelectorAll('button[aria-expanded]');
+    const toggles = container.querySelectorAll("button[aria-expanded]");
     expect(toggles).toHaveLength(1);
     expect(screen.getByText("skill body: implement-task")).toBeDefined();
     expect(screen.queryByText(/^command: implement-task$/)).toBeNull();
@@ -182,7 +180,10 @@ describe("ConversationView — injected-content collapsing (mt#2791)", () => {
   test("fixture: <system-reminder> block renders a collapsed muted block", () => {
     renderCV(
       snapshotWithBlocks([
-        userTextBlock(0, "<system-reminder>Background context injected by the harness.</system-reminder>"),
+        userTextBlock(
+          0,
+          "<system-reminder>Background context injected by the harness.</system-reminder>"
+        ),
       ])
     );
 
@@ -196,11 +197,13 @@ describe("ConversationView — injected-content collapsing (mt#2791)", () => {
 
   test("fixture: plain user prose renders unchanged (no injected block, no collapsing)", () => {
     const { container } = renderCV(
-      snapshotWithBlocks([userTextBlock(0, "Why does the reviewer bot keep timing out on large diffs?")])
+      snapshotWithBlocks([
+        userTextBlock(0, "Why does the reviewer bot keep timing out on large diffs?"),
+      ])
     );
 
     expect(screen.getByText(/Why does the reviewer bot keep timing out/)).toBeDefined();
-    expect(container.querySelector('button[aria-expanded]')).toBeNull();
+    expect(container.querySelector("button[aria-expanded]")).toBeNull();
   });
 
   test("a mixed turn (command wrapper + genuine prose) collapses only the injected span", () => {
@@ -237,9 +240,7 @@ describe("ConversationView — injected-content collapsing (mt#2791)", () => {
 
   test("expand all / collapse all broadcasts to injected-content blocks alongside tool-invocation blocks", () => {
     renderCV(
-      snapshotWithBlocks([
-        userTextBlock(0, "<system-reminder>internal context</system-reminder>"),
-      ])
+      snapshotWithBlocks([userTextBlock(0, "<system-reminder>internal context</system-reminder>")])
     );
 
     const toggle = () => screen.getByRole("button", { name: /system reminder/ });
@@ -482,9 +483,7 @@ describe("ConversationView — remaining harness-origin shapes (mt#3396)", () =>
   });
 
   test("neither shape leaks raw markup into the rendered text", () => {
-    const { container } = renderCV(
-      snapshotWithBlocks([userTextBlock(0, TASK_NOTIFICATION_TURN)])
-    );
+    const { container } = renderCV(snapshotWithBlocks([userTextBlock(0, TASK_NOTIFICATION_TURN)]));
     expect(container.textContent).not.toContain("<task-notification>");
   });
 

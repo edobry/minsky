@@ -13,9 +13,7 @@ import {
   ValidationError,
   getErrorMessage,
 } from "@minsky/domain/errors/index";
-import { McpErrorCode } from "@minsky/domain/errors/mcp-error-codes";
-import { mcpStructuredError } from "@minsky/domain/errors/mcp-structured-errors";
-import { classifyOctokitOriginReadError, withOriginalMessage } from "./merge-error-classification";
+import { throwIfOctokitTransportError } from "./merge-error-classification";
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import { sessionPrWaitForReviewCommandParams } from "./session-parameters";
 import { sessionPrWaitForReview } from "@minsky/domain/session/commands/pr-subcommands";
@@ -81,6 +79,18 @@ export function formatMatchMessage(result: SessionPrWaitForReviewMatch): string 
 }
 
 /**
+ * Text for a wait that timed out before its first poll (mt#4021). Shared with
+ * `session.pr.drive`. It must not read as "no review arrived": none was read.
+ */
+export function formatSetupStallMessage(elapsedMs: number, setupStalledAt: string): string {
+  return (
+    `⏳ Timed out after ${Math.round(elapsedMs / 1000)}s before the first poll: ` +
+    `the "${setupStalledAt}" lookup did not answer. No review was read, so this says ` +
+    `nothing about the reviewer. Call again.`
+  );
+}
+
+/**
  * Render the text-mode message for a timeout. Exported for unit testing.
  *
  * Includes the mt#2043 diagnostic payload (sinceUsed + up to MAX_SHOWN
@@ -103,26 +113,61 @@ export function formatTimeoutMessage(result: SessionPrWaitForReviewTimeout): str
     finalCheckPerformed,
     reviewerCheckRunState,
     expectedHeadShaUnreached,
+    setupStalledAt,
+    githubRateLimit,
+    notFinished,
   } = result;
+  if (notFinished) return `⏳ ${notFinished}`;
+  if (setupStalledAt) return formatSetupStallMessage(elapsedMs, setupStalledAt);
   const header =
     `⏳ No matching review after ${Math.round(elapsedMs / 1000)}s ` +
     `(${pollCount} poll(s)). Timeout reached without a match.`;
   const lines: string[] = [header, `  Threshold (since): ${sinceUsed}`];
+  if (githubRateLimit) {
+    lines.push(`  ${githubRateLimit}. This says nothing about the review.`);
+  }
   // mt#3877: a text-mode caller must see this too — it changes the remedy from
   // "wait longer / investigate the reviewer" to "the push never landed", and a
   // diagnostic only present in --json is not present for the reader who hit it.
   if (expectedHeadShaUnreached) {
-    const { expected, lastObservedHeadSha } = expectedHeadShaUnreached;
+    const { expected, lastObservedHeadSha, classification } = expectedHeadShaUnreached;
     lines.push(
       `  EXPECTED HEAD NEVER REACHED: remote head ${lastObservedHeadSha ?? "<unresolved>"} ` +
         `never became expected ${expected}. No review was considered — this is NOT reviewer ` +
-        `silence.`,
-      `  Two causes, opposite remedies. (1) The push has not landed — confirm it and wait; ` +
-        `that one resolves. (2) The head moved after you captured your sha, so yours is ` +
-        `stale — that one never resolves by waiting. Take the expected sha from whichever ` +
-        `call last pushed, and re-wait against ` +
-        `${lastObservedHeadSha ?? "the observed head"} (mt#4046).`
+        `silence.`
     );
+    if (classification === "divergent-prefix") {
+      // mt#4995: the generic two-cause text below is not wrong here, but it
+      // makes the reader weigh a possibility already ruled out — the shared
+      // prefix says the value was DERIVED from a real head rather than being a
+      // different commit, so "wait for the push" cannot apply. Name the one
+      // cause that fits and the exact remedy for it.
+      lines.push(
+        `  CAUSE: your sha shares its opening characters with the remote head and then ` +
+          `diverges. That is what an ABBREVIATED sha extended to full length looks like — ` +
+          `it names no commit, so waiting could never have resolved it. Returned now ` +
+          `instead of spending the rest of the timeout.`,
+        `  REMEDY: pass the commitHash from whichever call last pushed, VERBATIM. It is ` +
+          `matched as a prefix by design, so an abbreviated value is correct and must not ` +
+          `be padded out to 40 characters. Re-wait against ` +
+          `${lastObservedHeadSha ?? "the observed head"} (mt#4039, mt#4046).`
+      );
+    } else {
+      // The generic branch is deliberately the DEFAULT for anything that is
+      // not `divergent-prefix`, including a kind added later (PR #3641 R1). It
+      // is correct-but-general rather than wrong-and-specific: it names both
+      // causes and prescribes the remedy that holds either way. An unrecognized
+      // kind rendering this text is the safe outcome; naming the raw kind to
+      // the operator would leak an internal enum without telling them what to
+      // do about it.
+      lines.push(
+        `  Two causes, opposite remedies. (1) The push has not landed — confirm it and wait; ` +
+          `that one resolves. (2) The head moved after you captured your sha, so yours is ` +
+          `stale — that one never resolves by waiting. Take the expected sha from whichever ` +
+          `call last pushed, and re-wait against ` +
+          `${lastObservedHeadSha ?? "the observed head"} (mt#4046).`
+      );
+    }
   }
   lines.push(
     finalCheckPerformed
@@ -209,7 +254,8 @@ export function createSessionPrWaitForReviewCommand(getDeps: LazySessionDeps): C
           // ResourceNotFoundError/ValidationError whose message happens to
           // mention "rate limit" for its own unrelated reasons can never be
           // reclassified into a transport-error shape. Read-path
-          // classification (classifyOctokitOriginReadError) then runs on
+          // classification (throwIfOctokitTransportError, which wraps
+          // classifyOctokitOriginReadError) then runs on
           // whatever's LEFT, using a TIGHT match on handleOctokitError's
           // exact headline text (not classifyMergeError's broader
           // substring/regex, which is tuned for session.pr.merge's
@@ -222,30 +268,7 @@ export function createSessionPrWaitForReviewCommand(getDeps: LazySessionDeps): C
             throw error;
           }
 
-          const errorClass = classifyOctokitOriginReadError(error);
-          const originalMessage = error instanceof Error ? error.message : String(error);
-
-          if (errorClass.kind === "rate-limit") {
-            throw mcpStructuredError({
-              code: McpErrorCode.RATE_LIMITED,
-              summary: withOriginalMessage(
-                "GitHub API rate limit exceeded while waiting for PR review — wait a few minutes before retrying",
-                originalMessage
-              ),
-              details: { originalMessage },
-            });
-          }
-          if (errorClass.kind === "degraded") {
-            const statusSuffix = errorClass.status ? ` (HTTP ${errorClass.status})` : "";
-            throw mcpStructuredError({
-              code: McpErrorCode.SERVICE_DEGRADED,
-              summary: withOriginalMessage(
-                `GitHub API degraded/unavailable while waiting for PR review${statusSuffix}`,
-                originalMessage
-              ),
-              details: { originalMessage },
-            });
-          }
+          throwIfOctokitTransportError(error, "waiting for PR review");
 
           if (error instanceof MinskyError) {
             throw error;

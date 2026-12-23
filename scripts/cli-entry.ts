@@ -67,7 +67,16 @@
 // import's promise does not resolve until the target module (and its own
 // static imports) has finished evaluating.
 
-import { realpathSync, existsSync, readFileSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { dirname, join, basename } from "path";
 import { fileURLToPath } from "url";
 import { spawnSync } from "child_process";
@@ -76,9 +85,9 @@ import { spawnSync } from "child_process";
 
 /**
  * Single source of truth for the `bun build` invocation shared across the
- * three previously hand-maintained build sites: `package.json`'s `build`
- * script, this file's own self-rebuild (below), and the Dockerfile's
- * Profile-B image-build `RUN` line. Before mt#3091 a flag change in one
+ * three previously hand-maintained build sites: `scripts/build.ts`
+ * (`bun run build`), this file's own self-rebuild (below), and the
+ * Dockerfile's Profile-B image-build `RUN` line. Before mt#3091 a flag change in one
  * place had to be manually copied to the other two — mt#3006 aligned two
  * sites and found the third late via a reviewer sweep; mt#3023 existed
  * solely to align that third site.
@@ -90,8 +99,8 @@ import { spawnSync } from "child_process";
  * that set would fail to resolve at import time for a Profile D install
  * even though the codepath using it never executes there (ESM imports are
  * resolved eagerly, before any `if (isSourceInstall)` guard runs). Every
- * other consumer of this function (the Dockerfile generator, the
- * package.json drift check) runs in a full-repo dev/CI context and can
+ * other consumer of this function (`scripts/build.ts`, the Dockerfile
+ * generator and its check) runs in a full-repo dev/CI context and can
  * freely import this file — it only touches Node/Bun builtins itself, and
  * importing it for these exports does not execute the CLI (guarded by
  * `import.meta.main` below).
@@ -129,6 +138,57 @@ export function bunBuildArgs(opts?: {
     entryName,
     "--sourcemap=external",
     "--minify",
+    // mt#5063. NOT a flag-choice tweak — it is load-bearing for the published
+    // artifact. `bun build` replaces `__dirname` in bundled CJS with a
+    // build-time string literal, and tiktoken resolves `tiktoken_bg.wasm`
+    // through `__dirname` plus an ancestor walk rooted at it. Bundled, every
+    // candidate pointed at the BUILD machine — the published 0.2.0 carried
+    // `/home/runner/work/minsky/minsky/node_modules/tiktoken` — so
+    // `minsky --help` exited 1 with `Missing tiktoken_bg.wasm` for every user.
+    //
+    // Externalising is bun's documented mechanism ("the bundler leaves the
+    // import statement as-is, to be resolved at runtime") and is only safe
+    // because tiktoken is a DECLARED dependency, so it is installed alongside
+    // the package. Do not extend this to a transitive package without
+    // declaring it first — see mt#5067.
+    //
+    // It lives here rather than in package.json because this function is the
+    // canonical invocation for all three build sites, the Dockerfile included;
+    // fixing only the npm script would leave the container build shipping the
+    // defect. `scripts/check-bun-build-sync.ts` is what enforces that, and it
+    // is what caught the package.json-only version of this change.
+    "--external",
+    "tiktoken",
+    // mt#5063 / PR #3706 R2. Same defect, same remedy, caught by the reviewer
+    // correcting a factual error: this was registered as "transitive" and is a
+    // DECLARED dependency (`@pnpm/tabtab: ^0.5.4`), so it is externalisable on
+    // exactly tiktoken's reasoning. It drives shell-completion install and reads
+    // its own lib paths through `__dirname`, so leaving it baked left a real
+    // runtime lookup pinned to the build host.
+    //
+    "--external",
+    "@pnpm/tabtab",
+    // mt#5067. typescript is a DECLARED peer (`peerDependencies.typescript:
+    // 5.8.3`, required, no peerDependenciesMeta) — verified installed in a
+    // fresh `bun add <tarball>` consumer tree by `bun pm why typescript`, and
+    // by the production-shaped install in `scripts/verify-npm-pack-install.ts`
+    // step 4c. Bundled, typescript.js carried a baked `__filename`, and its
+    // `getDefaultLibFilePath` walks from `sys.getExecutingFilePath()` — that
+    // `__filename` — so every `ts.createProgram` in the published CLI looked for
+    // `lib.*.d.ts` on the build host. External, it resolves the consumer's own
+    // typescript, lib files included.
+    "--external",
+    "typescript",
+    // mt#5067. vite is a devDependency reached only through
+    // `cockpit start --dev` (`src/commands/cockpit/start-command.ts`), which
+    // exits with "Dev mode requires a source checkout" before the dynamic
+    // `import("vite")` from any installed layout — measured from a packed
+    // tarball. Bundling it dragged esbuild and rollup in, each with a baked
+    // `__dirname` beside its native-binary lookup. External, the dev server is
+    // resolved at runtime from the source checkout that is the only place the
+    // path can run, and the two transitive bakes leave the bundle entirely.
+    "--external",
+    "vite",
     sourceEntry,
   ];
 }
@@ -137,8 +197,7 @@ export function bunBuildArgs(opts?: {
  * `bunBuildArgs()` rendered as a single shell-ready command string
  * (`"bun build --target=bun ... src/cli.ts"`), prefixed with the `bun`
  * binary itself. Used by consumers that need a literal command string
- * rather than an argv array — the Dockerfile `RUN` line and the
- * package.json build-script drift check.
+ * rather than an argv array — the Dockerfile `RUN` line and its check.
  */
 export function bunBuildCommand(opts?: Parameters<typeof bunBuildArgs>[0]): string {
   return ["bun", ...bunBuildArgs(opts)].join(" ");
@@ -255,6 +314,36 @@ export function computeBundleDecision(
   return { isSourceInstall, bundlePresent, rebuildAttempted, rebuildSucceeded };
 }
 
+/**
+ * Run a bundle build in a folder of its own and move the files into place only when it
+ * has succeeded. Other `minsky` processes load the bundle at the same time, so they must
+ * never find half of it (mt#5975).
+ *
+ * This file is published without the rest of `scripts/`, so it cannot use
+ * `lib/publish-build.ts`.
+ */
+export function buildAside(
+  bundlePath: string,
+  build: (outDir: string, entryName: string) => number
+): number {
+  const target = dirname(bundlePath);
+  // Beside `dist`, because a full build clears unknown files out of it. A full build also
+  // removes a folder with this name when its process is gone.
+  const outDir = `${target}.new-${process.pid}`;
+  rmSync(outDir, { recursive: true, force: true });
+  mkdirSync(outDir, { recursive: true });
+  try {
+    const exitCode = build(outDir, basename(bundlePath));
+    if (exitCode === 0) {
+      mkdirSync(target, { recursive: true });
+      for (const name of readdirSync(outDir)) renameSync(join(outDir, name), join(target, name));
+    }
+    return exitCode;
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+}
+
 // ─── Production implementations ──────────────────────────────────────────────
 
 function makeProductionFsDeps(): FsDeps {
@@ -273,14 +362,12 @@ function makeProductionExecDeps(): ExecDeps {
       return result.stdout?.trim() ?? "";
     },
     bunBuild({ cwd, bundlePath, sourcePath }): number {
-      const outDir = dirname(bundlePath);
-      const entryName = basename(bundlePath);
-      const result = spawnSync(
-        "bun",
-        bunBuildArgs({ outDir, entryName, sourceEntry: sourcePath }),
-        { cwd, stdio: "inherit" }
-      );
-      return result.status ?? 1;
+      return buildAside(bundlePath, (outDir, entryName) => {
+        const args = bunBuildArgs({ outDir, entryName, sourceEntry: sourcePath });
+        // Stdout belongs to the command that runs next (`--json`, MCP stdio), so whatever the
+        // build prints goes to stderr.
+        return spawnSync("bun", args, { cwd, stdio: ["inherit", 2, "inherit"] }).status ?? 1;
+      });
     },
   };
 }
@@ -306,7 +393,7 @@ if (import.meta.main) {
   // so this path touches nothing the normal CLI path touches.
   //
   // `dist/mcp-shim.js` is this package's OWN separate build artifact (see
-  // package.json's `build:mcp-shim` script and its `files` entry) — never
+  // `scripts/build.ts` and package.json's `files` entry) — never
   // dist/minsky.js. The source fallback mirrors the existing
   // bundle-present/bundle-absent pattern below for a fresh source-install
   // clone with no dist/ built yet.

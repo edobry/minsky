@@ -6,14 +6,23 @@ import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import {
   PostgresPersistenceProvider,
   PostgresVectorPersistenceProvider,
+  buildListenPostgresClient,
   buildPostgresClient,
   CLOSE_TIMEOUT_SECONDS,
   createBoundedSocket,
+  TLS_RECEIVE_ONLY_BOUND_FACTOR,
   resolveMigrationsFolder,
   resolveSocketTimeoutMs,
   shouldAutoMigrate,
 } from "./postgres-provider";
 import { logPostgresNotice } from "../postgres-notice-handler";
+import {
+  POSTGRES_TLS_DIR_ENV,
+  PostgresTlsConfigError,
+  type PostgresTlsDeps,
+} from "../postgres-tls";
+import { POSTGRES_REQUIRE_SYNC_COMMIT_ENV } from "../postgres-sync-commit";
+import postgres from "postgres";
 import net from "node:net";
 import { once } from "node:events";
 // The unix-socket test below binds a REAL listener, and a socket can only be
@@ -713,57 +722,107 @@ describe("resolveMigrationsFolder (mt#1767)", () => {
 // ---------------------------------------------------------------------------
 
 describe("PostgresPersistenceProvider.initialize() auto-migrate (mt#1767)", () => {
+  const keys = [POSTGRES_TLS_DIR_ENV, POSTGRES_REQUIRE_SYNC_COMMIT_ENV, "MINSKY_AUTO_MIGRATE"];
+  let saved: [string, string | undefined][];
+  beforeEach(() => {
+    saved = keys.map((key) => [key, process.env[key]]);
+    delete process.env[POSTGRES_TLS_DIR_ENV];
+    delete process.env[POSTGRES_REQUIRE_SYNC_COMMIT_ENV];
+    // Exercise suppression even when migration would otherwise be enabled.
+    process.env.MINSKY_AUTO_MIGRATE = "true";
+  });
+
+  afterEach(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  class ControlledProvider extends PostgresPersistenceProvider {
+    migrationCalls = 0;
+    migrate = (): Promise<void> => Promise.resolve();
+
+    constructor() {
+      super({
+        backend: "postgres",
+        postgres: { connectionString: TEST_CONNECTION_STRING, connectTimeout: 10, idleTimeout: 30 },
+      });
+    }
+
+    get initialized() {
+      return this.isInitialized;
+    }
+
+    useProbedClient() {
+      this.preValidatedSql = mockSql as unknown as ReturnType<typeof postgres>;
+    }
+
+    injectedDeps() {
+      const { factory } = makeMockPostgresFactory();
+      return {
+        postgresFactory: factory as unknown as typeof postgres,
+        runAutoMigrations: async () => {
+          this.migrationCalls++;
+          await this.migrate();
+        },
+      };
+    }
+  }
+
   test("isInitialized is true after initialize() succeeds (deferred-flag invariant from R1 BLOCKING #1)", async () => {
-    // Inject postgresFactory + skip auto-migrate (default behavior with deps
-    // injected). Asserts the order-of-operations invariant: isInitialized
-    // becomes true only at the END of the initialize() flow, never partway.
-    const sqlFn: any = mock(() => Promise.resolve([{ "?column?": 1 }]));
-    sqlFn.options = { parsers: {}, serializers: {} };
-    sqlFn.query = mock(() => Promise.resolve([]));
-    sqlFn.end = mock(() => Promise.resolve());
-    const factory = mock(() => sqlFn);
-
-    const config: PersistenceConfig = {
-      backend: "postgres",
-      postgres: {
-        connectionString: "postgresql://test:test@localhost/test",
-        connectTimeout: 10,
-        idleTimeout: 30,
-      },
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<void>();
+    const provider = new ControlledProvider();
+    provider.migrate = () => {
+      started.resolve();
+      return pending.promise;
     };
-    const provider = new PostgresPersistenceProvider(config);
-    await provider.initialize({ postgresFactory: factory as any });
 
-    // shouldAutoMigrate returned false (postgresFactory injected) → migrations
-    // skipped → isInitialized still becomes true at the end.
-    expect((provider as unknown as { isInitialized: boolean }).isInitialized).toBe(true);
+    const initialization = provider.initialize({
+      ...provider.injectedDeps(),
+      _overrideAutoMigrate: true,
+    });
+    await Promise.race([started.promise, initialization]);
+    const duringMigration = provider.initialized;
+    pending.resolve();
+    await initialization;
+
+    expect(provider.migrationCalls).toBe(1);
+    expect(duringMigration).toBe(false);
+    expect(provider.initialized).toBe(true);
+  });
+
+  test("a migration callback alone cannot replace migrations on a probed client", async () => {
+    const provider = new ControlledProvider();
+    provider.useProbedClient();
+    const { runAutoMigrations } = provider.injectedDeps();
+
+    await expect(provider.initialize({ runAutoMigrations })).rejects.toThrow(
+      "runAutoMigrations requires an injected client or factory"
+    );
+    expect(provider.migrationCalls).toBe(0);
+    expect(provider.initialized).toBe(false);
+  });
+
+  test("failed migration leaves the provider uninitialized", async () => {
+    const provider = new ControlledProvider();
+    provider.migrate = async () => {
+      throw new Error("controlled migration failure");
+    };
+
+    await expect(
+      provider.initialize({ ...provider.injectedDeps(), _overrideAutoMigrate: true })
+    ).rejects.toThrow("controlled migration failure");
+    expect(provider.initialized).toBe(false);
   });
 
   test("auto-migrate is skipped when caller injects deps (test-seam suppression)", async () => {
-    // No env set, factory injected → shouldAutoMigrate returns false →
-    // runMigrations is NOT called. We verify the negative by asserting
-    // initialize succeeds without the migrations folder being touched.
-    const sqlFn: any = mock(() => Promise.resolve([{ "?column?": 1 }]));
-    sqlFn.options = { parsers: {}, serializers: {} };
-    sqlFn.query = mock(() => Promise.resolve([]));
-    sqlFn.end = mock(() => Promise.resolve());
-    const factory = mock(() => sqlFn);
+    const provider = new ControlledProvider();
+    await provider.initialize(provider.injectedDeps());
 
-    const config: PersistenceConfig = {
-      backend: "postgres",
-      postgres: {
-        connectionString: "postgresql://test:test@localhost/test",
-        connectTimeout: 10,
-        idleTimeout: 30,
-      },
-    };
-    const provider = new PostgresPersistenceProvider(config);
-
-    // _overrideAutoMigrate omitted → deps-based suppression applies.
-    // initialize() must complete without invoking runMigrations (would crash
-    // against this stub factory's non-real DB).
-    await provider.initialize({ postgresFactory: factory as any });
-    expect((provider as unknown as { isInitialized: boolean }).isInitialized).toBe(true);
+    expect(provider.migrationCalls).toBe(0);
+    expect(provider.initialized).toBe(true);
   });
 });
 
@@ -841,6 +900,88 @@ describe("resolveSocketTimeoutMs (mt#3592)", () => {
 });
 
 describe("createBoundedSocket (mt#3592)", () => {
+  test("delivers immediate failures to the driver and releases the only pool slot", async () => {
+    const denied = new Error("synthetic denial");
+    let attempts = 0;
+    const options = {
+      max: 1,
+      backoff: () => 0,
+      socket: () => {
+        if (++attempts > 2) throw new Error("unexpected reconnect");
+        return createBoundedSocket(60_000, { host: ["127.0.0.1"], port: [1] }, (socket) => {
+          socket.destroy(denied);
+        });
+      },
+    };
+    const client = postgres(options);
+    try {
+      await expect(client.unsafe("select 1")).rejects.toThrow(denied.message);
+      expect(attempts).toBe(1);
+      await expect(client.unsafe("select 2")).rejects.toThrow(denied.message);
+      expect(attempts).toBe(2);
+    } finally {
+      await client.end({ timeout: 0 });
+    }
+  });
+
+  test("buffers a large startup packet through delayed startup and reuses the connection", async () => {
+    const server = await startSilentServer();
+    // postgres-js writes large startup packets synchronously. Reply only after
+    // the peer receives the entire packet, then acknowledge two simple queries.
+    const options = {
+      max: 1,
+      fetch_types: false,
+      connection: { application_name: "x".repeat(1200) },
+      socket: () => createBoundedSocket(60_000, { host: ["127.0.0.1"], port: [server.port] }),
+    };
+    const client = postgres(options);
+    const ready = Buffer.from("5a0000000549", "hex"); // ReadyForQuery (idle)
+    try {
+      const first = client.unsafe("select 1").execute();
+      const peer = await server.accepted;
+      let startup = Buffer.alloc(0);
+      while (startup.length < 4 || startup.length < startup.readUInt32BE(0)) {
+        const [bytes] = await once(peer, "data");
+        startup = Buffer.concat([startup, bytes]);
+      }
+      expect(startup.readUInt32BE(4)).toBe(196608); // protocol 3.0
+      const acknowledge = async () => {
+        const [bytes] = await once(peer, "data");
+        expect(bytes[0]).toBe("Q".charCodeAt(0));
+        peer.write(ready);
+      };
+      peer.write(ready);
+      await acknowledge();
+      await first;
+      const second = client.unsafe("select 2").execute();
+      await acknowledge();
+      await second;
+    } finally {
+      await client.end({ timeout: 0 });
+      await server.close();
+    }
+  });
+
+  test("the driver deadline closes a connection stalled during startup", async () => {
+    const server = await startSilentServer();
+    const options = {
+      connect_timeout: 0.2,
+      socket: () => createBoundedSocket(60_000, { host: ["127.0.0.1"], port: [server.port] }),
+    };
+    const client = postgres(options);
+    try {
+      const result = client.unsafe("select 1").execute();
+      const peer = await server.accepted;
+      const closed = once(peer, "close");
+      peer.resume();
+      await expect(result).rejects.toMatchObject({ code: "CONNECT_TIMEOUT" });
+      await closed;
+    } finally {
+      await client.end({ timeout: 0 });
+      await server.close();
+    }
+  });
+
   test("returns a CONNECTED socket, reading host/port as the arrays postgres-js passes", async () => {
     const server = await startSilentServer();
     try {
@@ -1054,32 +1195,230 @@ describe("buildPostgresClient socket wiring (mt#3592)", () => {
     }
   });
 
-  test("wiring: TLS-bound warning routes through the injected logSink, not spyOn(log) (mt#3603, mt#3628)", () => {
-    // Skipped rather than installed-but-inert: under TLS postgres-js wraps this
-    // socket, and whether the wrapped socket's byte counters keep moving is
-    // unverified — a check that read a busy connection as idle would sever it.
-    const warnCalls: string[] = [];
-    const logSink = { warn: (message: string) => warnCalls.push(message) };
+  test("the bound is installed whatever sslmode says (mt#3603)", () => {
+    // Until mt#3603 the factory was left out under TLS, with a warning: it was
+    // unmeasured whether the wrapped socket's byte counters keep moving. They
+    // do in one direction, and createBoundedSocket now reads only that one.
+    for (const sslmode of ["require", "verify-full", "disable"]) {
+      const { factory, getCapturedArgs } = makeMockPostgresFactory();
+      buildPostgresClient(
+        { connectionString: `postgresql://user:pass@host/db?sslmode=${sslmode}` },
+        factory as any
+      );
+      expect(typeof getCapturedArgs()?.[1].socket).toBe("function");
+    }
+  });
 
-    // sslmode enabled -> bound not installed, warns.
-    const { factory: sslFactory, getCapturedArgs: sslArgs } = makeMockPostgresFactory();
-    buildPostgresClient(
-      { connectionString: "postgresql://user:pass@host/db?sslmode=require" },
-      sslFactory as any,
-      logSink
-    );
-    expect(sslArgs()?.[1].socket).toBeUndefined();
-    expect(warnCalls.some((msg) => msg.includes("mt#3603"))).toBe(true);
+  test("records the endpoint on the socket, as postgres-js's own connect does (mt#3603)", async () => {
+    // postgres-js's secure() takes the TLS server name from `socket.host`. A
+    // socket without it would have a `sslmode=verify-full` connection check a
+    // different name than it checks today.
+    const server = await startSilentServer();
+    try {
+      const socket = createBoundedSocket(60_000, { host: ["127.0.0.1"], port: [server.port] });
+      socket.on("error", ignoreSocketError);
+      await once(socket, "connect");
+      expect(socket as unknown as Record<string, unknown>).toMatchObject({
+        host: "127.0.0.1",
+        port: server.port,
+      });
+      socket.destroy();
+    } finally {
+      await server.close();
+    }
+  });
 
-    // sslmode=disable -> bound installed, no warn.
-    warnCalls.length = 0;
-    const { factory: disableFactory, getCapturedArgs: disableArgs } = makeMockPostgresFactory();
-    buildPostgresClient(
-      { connectionString: "postgresql://user:pass@host/db?sslmode=disable" },
-      disableFactory as any,
-      logSink
+  test("under TLS, bytes WRITTEN do not count and the bound is twice as long (mt#3603)", async () => {
+    // Measured on Bun 1.5.0: once postgres-js wraps this socket in TLS, its
+    // bytesWritten never moves. So the rule must not depend on it either way.
+    // Here the counter does move (no TLS in this test) and must be ignored.
+    const server = await startSilentServer();
+    try {
+      const boundMs = 200;
+      const socket = createBoundedSocket(boundMs, {
+        host: ["127.0.0.1"],
+        port: [server.port],
+        ssl: "verify-full",
+      });
+      socket.on("error", ignoreSocketError);
+      await once(socket, "connect");
+      const startedAt = performance.now();
+      const writer = setInterval(() => !socket.destroyed && socket.write("."), 40);
+      try {
+        await once(socket, "close");
+      } finally {
+        clearInterval(writer);
+      }
+      const elapsed = performance.now() - startedAt;
+      expect(elapsed).toBeGreaterThanOrEqual(boundMs * TLS_RECEIVE_ONLY_BOUND_FACTOR * 0.9);
+      expect(elapsed).toBeLessThan(boundMs * TLS_RECEIVE_ONLY_BOUND_FACTOR * 2);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("without TLS, bytes written still count: a writing socket is not destroyed", async () => {
+    const server = await startSilentServer();
+    try {
+      const socket = createBoundedSocket(200, { host: ["127.0.0.1"], port: [server.port] });
+      socket.on("error", ignoreSocketError);
+      await once(socket, "connect");
+      const writer = setInterval(() => !socket.destroyed && socket.write("."), 40);
+      await new Promise<void>((resolve) => setTimeout(resolve, 900));
+      clearInterval(writer);
+      expect(socket.destroyed).toBe(false);
+      socket.destroy();
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+// mt#5605 — opt-in verified client-certificate TLS on the pooled and LISTEN clients.
+describe("verified TLS opt-in (mt#5605)", () => {
+  const TLS_DIR = "/run/db-tls";
+  const PEM = "-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----\n";
+  const KEY = "-----BEGIN PRIVATE KEY-----\nQQ==\n-----END PRIVATE KEY-----\n";
+  const POOL_DSN = "postgresql://pool_role:pool-pw@localhost:51282/minsky?sslmode=verify-full";
+  const LISTEN_DSN =
+    "postgresql://listen_role:listen-pw@localhost:51283/minsky?sslmode=verify-full";
+  const tlsDeps: PostgresTlsDeps = {
+    env: { [POSTGRES_TLS_DIR_ENV]: TLS_DIR },
+    isDirectory: (path) => path === TLS_DIR,
+    readFile: (path) => (path.endsWith("tls.key") ? KEY : PEM),
+  };
+
+  function recordingFactory() {
+    const calls: unknown[][] = [];
+    const factory = ((...args: unknown[]) => {
+      calls.push(args);
+      return { end: async () => {} };
+    }) as never;
+    return { calls, factory };
+  }
+
+  test("the pooled client gets one explicit options object with a verified ssl block and no socket factory", () => {
+    const { calls, factory } = recordingFactory();
+    buildPostgresClient({ connectionString: POOL_DSN, maxConnections: 6 }, factory, tlsDeps);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toHaveLength(1);
+    const options = calls[0]?.[0] as Record<string, unknown>;
+    expect(options).toMatchObject({
+      host: "localhost",
+      port: 51282,
+      database: "minsky",
+      username: "pool_role",
+      password: "pool-pw",
+      max: 6,
+      prepare: false,
+    });
+    expect(options.ssl).toMatchObject({ rejectUnauthorized: true, servername: "localhost" });
+    // The inactivity bound rides along on the verified-TLS path too (mt#3603).
+    expect(typeof options.socket).toBe("function");
+  });
+
+  test("the pooled client carries the inactivity bound on the verified-TLS path (mt#3603)", () => {
+    const { calls, factory } = recordingFactory();
+    buildPostgresClient({ connectionString: POOL_DSN }, factory, tlsDeps);
+    expect(typeof (calls[0]?.[0] as Record<string, unknown>).socket).toBe("function");
+  });
+
+  test("an invalid opt-in fails before the factory is called and never echoes the DSN", () => {
+    const { calls, factory } = recordingFactory();
+    let caught: unknown;
+    try {
+      buildPostgresClient(
+        { connectionString: "postgresql://pool_role:pool-pw@localhost/minsky" },
+        factory,
+        tlsDeps
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PostgresTlsConfigError);
+    expect(String((caught as Error).message)).not.toContain("pool-pw");
+    expect(calls).toHaveLength(0);
+  });
+
+  test("without the opt-in the client is built exactly as before", () => {
+    const { calls, factory } = recordingFactory();
+    const plainDsn = "postgresql://pool_role:pool-pw@localhost:51282/minsky";
+    buildPostgresClient({ connectionString: plainDsn }, factory, { env: {} });
+    expect(calls[0]?.[0]).toBe(plainDsn);
+    expect(typeof (calls[0]?.[1] as Record<string, unknown>).socket).toBe("function");
+  });
+
+  test("the LISTEN client uses its OWN session DSN endpoint under the same database role", () => {
+    const { calls, factory } = recordingFactory();
+    const sessionDsn =
+      "postgresql://pool_role:listen-pw@localhost:51283/minsky?sslmode=verify-full";
+    const config = { connectionString: POOL_DSN, sessionConnectionString: sessionDsn };
+    buildPostgresClient(config, factory, tlsDeps);
+    buildListenPostgresClient(config, factory, tlsDeps);
+    const [pool, listen] = calls.map((c) => c[0] as Record<string, unknown>);
+    expect(pool?.username).toBe("pool_role");
+    expect(listen).toMatchObject({
+      username: "pool_role",
+      password: "listen-pw",
+      port: 51283,
+      max: 1,
+      idle_timeout: 0,
+      prepare: false,
+    });
+    expect((listen?.ssl as Record<string, unknown>).rejectUnauthorized).toBe(true);
+  });
+
+  test("the LISTEN client with the opt-in rejects a different database user before building a client", () => {
+    // One client certificate identifies one login, so a second role cannot authenticate with it.
+    const { calls, factory } = recordingFactory();
+    let caught: unknown;
+    try {
+      buildListenPostgresClient(
+        { connectionString: POOL_DSN, sessionConnectionString: LISTEN_DSN },
+        factory,
+        tlsDeps
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PostgresTlsConfigError);
+    const message = String((caught as Error).message);
+    for (const secret of ["pool-pw", "listen-pw", "pool_role", "listen_role"]) {
+      expect(message).not.toContain(secret);
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  test("without the opt-in the LISTEN client may use a different database user", () => {
+    const { calls, factory } = recordingFactory();
+    buildListenPostgresClient(
+      { connectionString: POOL_DSN, sessionConnectionString: LISTEN_DSN },
+      factory,
+      { env: {} }
     );
-    expect(typeof disableArgs()?.[1].socket).toBe("function");
-    expect(warnCalls.some((msg) => msg.includes("mt#3603"))).toBe(false);
+    expect(calls[0]?.[0]).toBe(LISTEN_DSN);
+  });
+
+  test("the LISTEN client without the opt-in keeps the URL and the Supavisor port swap", () => {
+    const { calls, factory } = recordingFactory();
+    buildListenPostgresClient(
+      { connectionString: "postgresql://u:p@pooler.example:6543/db" },
+      factory,
+      { env: {} }
+    );
+    expect(calls[0]?.[0]).toBe("postgresql://u:p@pooler.example:5432/db");
+    expect(calls[0]?.[1]).toMatchObject({ max: 1, idle_timeout: 0, prepare: false });
+  });
+
+  test("the LISTEN client with the opt-in rejects a DSN that is not the strict verify-full form", () => {
+    const { calls, factory } = recordingFactory();
+    expect(() =>
+      buildListenPostgresClient(
+        { connectionString: "postgresql://u:p@pooler.example:6543/db?sslmode=require" },
+        factory,
+        tlsDeps
+      )
+    ).toThrow(PostgresTlsConfigError);
+    expect(calls).toHaveLength(0);
   });
 });

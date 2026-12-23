@@ -143,7 +143,9 @@ describe("Prose — authored entity links open the peek (mt#4351)", () => {
     // The gestures come from `classifyRefClick`, which authored links now reach
     // for the first time — so "inherited" is asserted, not assumed.
     render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
         <MemoryRouter initialEntries={[ORIGIN]}>
           <Routes>
             <Route

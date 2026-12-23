@@ -51,13 +51,14 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { MinskyError } from "../errors/index";
+import { MinskyError, getLoggableErrorSummary } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 import { handleOctokitError, classifyOctokitError } from "./github-error-handler";
 import { type GitHubContext, createOctokit } from "./github-pr-operations";
 import { inflateRawSync } from "node:zlib";
+import { utf8ByteLength } from "../guard-events/parsing";
 
 // ── Public types ──────────────────────────────────────────────────────────
 
@@ -185,6 +186,68 @@ function asWorkflowStatus(s: string | undefined): WorkflowStatus | undefined {
 }
 
 // ── Implementation ────────────────────────────────────────────────────────
+
+/** A workflow run of one commit, with the fields the checks reader needs (mt#5791). */
+export interface CommitWorkflowRun {
+  id: number;
+  name: string | null;
+  workflowId: number;
+  /** Ties the run to its jobs' check runs (`check_run.check_suite.id`). */
+  checkSuiteId: number | null;
+  /** Triggering event, e.g. "push" or "pull_request". */
+  event: string;
+  status: string | null;
+  conclusion: string | null;
+  /** Start of the latest attempt, so a rerun counts as newer than it was. */
+  startedAt: string;
+  html_url: string;
+}
+
+const COMMIT_RUNS_PAGE_SIZE = 100;
+const COMMIT_RUNS_MAX_PAGES = 10;
+
+/**
+ * List every workflow run for one commit (mt#5791).
+ *
+ * Throws rather than returning a partial list: the caller uses it to decide
+ * that nothing is still waiting to run, which a partial list cannot show.
+ */
+export async function listWorkflowRunsForCommit(
+  gh: Pick<GitHubContext, "owner" | "repo">,
+  headSha: string,
+  octokit: ReturnType<typeof createOctokit>
+): Promise<CommitWorkflowRun[]> {
+  const runs: CommitWorkflowRun[] = [];
+
+  for (let page = 1; page <= COMMIT_RUNS_MAX_PAGES; page++) {
+    const { data } = await octokit.rest.actions.listWorkflowRunsForRepo({
+      owner: gh.owner,
+      repo: gh.repo,
+      head_sha: headSha,
+      per_page: COMMIT_RUNS_PAGE_SIZE,
+      page,
+    });
+
+    for (const run of data.workflow_runs) {
+      runs.push({
+        id: run.id,
+        name: run.name ?? null,
+        workflowId: run.workflow_id,
+        checkSuiteId: run.check_suite_id ?? null,
+        event: run.event,
+        status: run.status,
+        conclusion: run.conclusion,
+        startedAt: run.run_started_at ?? run.created_at,
+        html_url: run.html_url,
+      });
+    }
+
+    if (runs.length >= data.total_count) return runs;
+    if (data.workflow_runs.length === 0) break;
+  }
+
+  throw new MinskyError(`Only ${runs.length} of the workflow runs for ${headSha} could be listed`);
+}
 
 /**
  * List workflow runs for the repository, with optional workflow/branch/status
@@ -344,11 +407,6 @@ function applyTailLines(text: string, tailLines: number | undefined): string {
   return `[... ${omitted} earlier line(s) omitted (tailLines=${tailLines}) ...]\n${kept}`;
 }
 
-/** UTF-8 byte length of a string — the project's `Buffer` shim omits `Buffer.byteLength`. */
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).length;
-}
-
 /**
  * Maximum size, in UTF-8 bytes, of a log payload this module will return
  * inline from an MCP tool call (mt#4749).
@@ -470,7 +528,7 @@ export async function viewWorkflowRunLogs(
     } catch (unzipErr) {
       log.debug("ZIP extraction failed — returning base64 fallback", {
         runId,
-        error: unzipErr instanceof Error ? unzipErr.message : String(unzipErr),
+        error: getLoggableErrorSummary(unzipErr),
       });
       // Consumer-side decode: return as base64 so the content isn't lost.
       // Use Buffer.from(uint8Array).toString("base64") rather than
@@ -719,7 +777,7 @@ export async function rerunWorkflowRun(
   } catch (refetchError) {
     log.debug("rerunWorkflowRun: post-rerun refetch failed (non-fatal)", {
       runId,
-      error: refetchError instanceof Error ? refetchError.message : String(refetchError),
+      error: getLoggableErrorSummary(refetchError),
     });
   }
 

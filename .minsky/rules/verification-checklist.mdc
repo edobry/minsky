@@ -14,17 +14,17 @@ tags:
 Before claiming ANY resource doesn't exist, complete this checklist:
 
 ### 1. File/Resource Search
-- [ ] Used `file_search` tool with resource name
+- [ ] Searched the tree by file name for the resource
 - [ ] Checked multiple search terms if initial search fails
 - [ ] Verified search covered appropriate directories
 
 ### 2. Content-Based Search
-- [ ] Used `grep_search` for content-based verification if needed
+- [ ] Searched file contents for content-based verification if needed
 - [ ] Searched with different patterns/keywords
 - [ ] Checked relevant file extensions
 
 ### 3. Rule-Specific Verification
-- [ ] Used `fetch_rules` tool for rule-related queries
+- [ ] Read the rule by name with `rules_get` for rule-related queries
 - [ ] Tried alternative rule names if initial fetch fails
 - [ ] Verified rule system is accessible
 

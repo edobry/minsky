@@ -39,14 +39,12 @@
  * Superseded rows are excluded: a record already superseded is a resolved
  * duplicate, not an outstanding one.
  */
-import { eq, inArray, or, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { WidgetModule, WidgetContext, WidgetData } from "../types";
 import { createCachedSqlDbGetter, describeWidgetDegradedReason } from "../db-providers";
-import {
-  memoriesTable,
-  PROJECT_AGNOSTIC_MEMORY_SCOPES,
-} from "@minsky/domain/storage/schemas/memory-embeddings";
+import { memoriesTable } from "@minsky/domain/storage/schemas/memory-embeddings";
+import { scopedToProject } from "@minsky/domain/memory/project-scope-condition";
 import { isAllProjects, type ProjectScope } from "@minsky/domain/project/scope";
 import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 
@@ -102,13 +100,6 @@ const PREVIEW_CHARS = 120;
 
 interface DuplicatesFilter {
   projectScope?: ProjectScope;
-}
-
-function scopedToProject(projectScope: string) {
-  return or(
-    eq(memoriesTable.projectId, projectScope),
-    inArray(memoriesTable.scope, PROJECT_AGNOSTIC_MEMORY_SCOPES)
-  );
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

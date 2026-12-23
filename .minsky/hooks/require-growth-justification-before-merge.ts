@@ -4,7 +4,7 @@
 // threshold, without a `Size-budget justification:` marker in the PR body.
 //
 // Why: the mt#2802 aggregate size-budget check (rules compile --check) makes
-// CLAUDE.md's total regrowth visible, but it puts the COST of a 140K
+// CLAUDE.md's total regrowth visible, but it puts the COST of the aggregate
 // warn/fail on whichever agent happens to merge at that threshold — not on
 // the author whose PR actually caused the growth. Pricing growth at the
 // SOURCE (the PR that adds it) fixes the incentive mismatch: a PR that grows
@@ -45,7 +45,11 @@ import { readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import type { MergeGateFireLogContext } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import {
+  checkedOutFolder,
+  resolveMergeGateTaskId,
+  unresolvedMergeOutcome,
+} from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 import { computeFenceInternalLines } from "./markdown-sections";
 import {
@@ -122,8 +126,8 @@ export interface PerRuleViolation {
  * Map `.minsky/rules/<id>.mdc` to `<id>`; null for anything else.
  *
  * The id segment is `[^/]+`, NOT `.+` (PR #2652 R1). The rules directory is
- * read by a NON-RECURSIVE `readdir` filtered on `.endsWith(".mdc")`
- * (`packages/domain/src/rules/operations/file-operations.ts`), so a nested
+ * read by a NON-RECURSIVE `readdir` (the compiler reader `compile --check` uses:
+ * `packages/domain/src/compile/rule-sources.ts`, `discoverRuleSourcesUnfiltered`), so a nested
  * `.minsky/rules/sub/foo.mdc` is never loaded as a rule and can never appear in
  * `perRuleViolations`. A greedy capture would mint an id (`sub/foo`) that
  * matches no violation, so the PR would silently escape being billed for a real
@@ -445,31 +449,9 @@ if (import.meta.main) {
     fireLogContext
   );
 
-  // Operator override: skip with an audit line on stdout. This is the
-  // ESTABLISHED convention across this hook family, verified by direct
-  // inspection (not assumed) — `grep -rn "override active" .minsky/hooks/*.ts`
-  // shows 14+ hooks writing their override-audit line to `process.stdout`,
-  // including the DIRECTLY comparable sibling
-  // `require-deploy-verification-before-merge.ts` (same event, same
-  // `session_pr_merge` matcher, same "operator override on a merge gate"
-  // shape), which writes via `process.stdout.write` and says so explicitly
-  // ("matching the sibling override-audit convention"). The one exception in
-  // the family is `block-subagent-bypass-merge.ts` (`console.error`/stderr),
-  // which is a DIFFERENT shape — a hard, no-fail-open, main-agent-only
-  // bypass audit trail, not a "gate skipped, audit and move on" line. stdout
-  // is correct here; Claude Code's hook-output parser tolerates a non-JSON
-  // stdout line by logging "Ignoring non-JSON line" and proceeding (verified
-  // empirically by every sibling hook using this exact pattern in
-  // production). This line does NOT echo the env value — MINSKY_SKIP_SIZE_
-  // JUSTIFICATION is a boolean flag, not a secret, but omitting the value
-  // keeps the audit line stable regardless of which truthy spelling
-  // ("1"/"true"/"yes") was used. (mt#3084 R1: several sibling merge-gate
-  // hooks — `require-deploy-verification-before-merge.ts`,
-  // `require-checks-on-bypass-merge.ts`, `require-review-before-merge.ts` —
-  // previously DID echo the raw value; reviewer BLOCKING #2 flagged this as
-  // a secret-handling-posture violation and all were brought in line with
-  // this file's presence-only convention. This was the correct pattern all
-  // along, not merely "unlike most siblings.")
+  // Operator override: skip with an audit line on stdout. It is alone there: the gate exits
+  // right after, so no answer can follow it. Where one could, stdout must hold only that
+  // JSON object (mt#3625, mt#6007). The line does not echo the env value.
   if (isOverrideSet()) {
     process.stdout.write(
       `[growth-justification] override active: ${OVERRIDE_ENV_VAR} set at ` +
@@ -487,21 +469,17 @@ if (import.meta.main) {
   // which source produced the id, and WARN rather than allow when neither does.
   const resolution = resolveMergeGateTaskId(input);
   fireLogContext.taskResolutionSource = resolution.source;
-  const task = resolution.taskId;
-  if (!task) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME)}`,
-      },
-    });
-    // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
+  if (resolution.taskId === null) {
+    const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, resolution);
+    writeOutput(output);
+    // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
     // check. Neither a clean decision nor a crash: nothing broke, there was simply
     // nothing to check against.
-    recordAndExit("warn");
+    recordAndExit(decision);
   }
+  const { taskId: task, headBranch, repoDir } = resolution;
 
-  const repo = deriveRepoFromGit(input.cwd);
+  const repo = deriveRepoFromGit(repoDir);
   if (!repo) {
     writeOutput({
       hookSpecificOutput: {
@@ -515,7 +493,12 @@ if (import.meta.main) {
     recordAndExit("warn", undefined, "crashed");
   }
 
-  const context = fetchPrContext(repo, { task, cwd: input.cwd, include: { files: true } });
+  const context = fetchPrContext(repo, {
+    task,
+    headBranch,
+    cwd: repoDir,
+    include: { files: true },
+  });
 
   if (!context.ok) {
     writeOutput({
@@ -558,17 +541,24 @@ if (import.meta.main) {
   // told about the specific rule rather than about total CLAUDE.md growth.
   // Skipped entirely when the PR body already carries the justification marker,
   // which covers both checks (see the section header above for why parity).
+  // A skipped check becomes one of `warnings` rather than an answer of its own: stdout
+  // may hold one JSON object, and a refusal can still follow.
+  const warnings = [...topLevelWarnings];
   if (!hasSizeBudgetJustification(prBody)) {
-    const violations = readPerRuleViolations(input.cwd);
-    if (violations === null) {
-      writeOutput({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          additionalContext:
-            `⚠️ [growth-justification] Could not read per-rule ceiling state from the compiler ` +
-            `— per-rule check skipped (the aggregate check below still ran).`,
-        },
-      });
+    const folder = checkedOutFolder(resolution);
+    const violations = folder ? readPerRuleViolations(folder) : null;
+    if (!folder) {
+      warnings.push(
+        `[growth-justification] Per-rule ceiling NOT checked: this pull request is on ` +
+          `${headBranch}, and the shell's folder is not. Its rules would be another task's. ` +
+          `Name the workspace with \`sessionId\` to have them measured. ` +
+          `The aggregate check still ran.`
+      );
+    } else if (violations === null) {
+      warnings.push(
+        `[growth-justification] Could not read per-rule ceiling state from the compiler ` +
+          `— per-rule check skipped (the aggregate check still ran).`
+      );
     } else {
       const breaches = findTouchedCeilingBreaches(violations, prFiles);
       if (breaches.length > 0) {
@@ -585,30 +575,38 @@ if (import.meta.main) {
     }
   }
 
-  const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, { cwd: input.cwd });
+  const mergeBaseSha = fetchMergeBaseSha(repo, baseBranch, headSha, { cwd: repoDir });
   if (!mergeBaseSha) {
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        additionalContext:
-          `⚠️ [growth-justification] Could not resolve merge-base commit for ${baseBranch}...` +
-          `${headSha} — size-justification check skipped.`,
+        additionalContext: [
+          ...warnings,
+          `[growth-justification] Could not resolve merge-base commit for ${baseBranch}...` +
+            `${headSha} — size-justification check skipped.`,
+        ]
+          .map((w) => `⚠️ ${w}`)
+          .join("\n"),
       },
     });
     // mt#3920: `crashed` — the merge-base fetch failed, so the size comparison never ran.
     recordAndExit("warn", undefined, "crashed");
   }
 
-  const headSizeBytes = fetchFileSizeAtRef(repo, TARGET_FILE, headSha, { cwd: input.cwd });
-  const baseSizeBytes = fetchFileSizeAtRef(repo, TARGET_FILE, mergeBaseSha, { cwd: input.cwd });
+  const headSizeBytes = fetchFileSizeAtRef(repo, TARGET_FILE, headSha, { cwd: repoDir });
+  const baseSizeBytes = fetchFileSizeAtRef(repo, TARGET_FILE, mergeBaseSha, { cwd: repoDir });
 
   if (headSizeBytes === null || baseSizeBytes === null) {
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        additionalContext:
-          `⚠️ [growth-justification] Could not fetch ${TARGET_FILE} size at head or merge-base ` +
-          `— size-justification check skipped.`,
+        additionalContext: [
+          ...warnings,
+          `[growth-justification] Could not fetch ${TARGET_FILE} size at head or merge-base ` +
+            `— size-justification check skipped.`,
+        ]
+          .map((w) => `⚠️ ${w}`)
+          .join("\n"),
       },
     });
     // mt#3920: `crashed` — the size fetch failed, so the comparison never ran.
@@ -616,7 +614,7 @@ if (import.meta.main) {
   }
 
   const result = checkGrowthJustification(prFiles, prBody, headSizeBytes, baseSizeBytes);
-  const allWarnings = [...topLevelWarnings, ...result.warnings];
+  const allWarnings = [...warnings, ...result.warnings];
 
   if (result.blocked) {
     const warningContext =

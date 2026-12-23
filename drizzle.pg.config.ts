@@ -64,6 +64,20 @@ function getPostgresConnectionString(): string {
   return "postgresql://localhost:5432/minsky";
 }
 
+/**
+ * Schema files that the fresh-database snapshot needs and `drizzle-kit generate`
+ * must not see yet (mt#3509). Their tables came from hand-written migrations
+ * (0038, 0039) that drizzle's own record in `meta/` does not hold, so listing
+ * them in `schema` makes `generate` propose to CREATE them again, which fails on
+ * every database that has them. A column change to one of them needs a
+ * hand-written migration; `scripts/verify-bootstrap-schema.ts` fails if the
+ * schema file and the migrations disagree.
+ */
+export const snapshotOnlySchema = [
+  "./packages/domain/src/storage/schemas/agent-transcript-attachments-schema.ts",
+  "./packages/domain/src/storage/schemas/principal-corpus-embeddings.ts",
+];
+
 export default {
   schema: [
     "./packages/domain/src/storage/schemas/projects-schema.ts",
@@ -72,6 +86,7 @@ export default {
     "./packages/domain/src/storage/schemas/rule-embeddings.ts",
     "./packages/domain/src/storage/schemas/task-relationships.ts",
     "./packages/domain/src/storage/schemas/work-package-schema.ts",
+    "./packages/domain/src/storage/schemas/pointings-schema.ts",
     "./packages/domain/src/storage/schemas/provenance-schema.ts",
     "./packages/domain/src/storage/schemas/agent-transcripts-schema.ts",
     "./packages/domain/src/storage/schemas/agent-transcript-turns-schema.ts",
@@ -102,6 +117,7 @@ export default {
     "./packages/domain/src/storage/schemas/cockpit-auth-schema.ts",
     "./packages/domain/src/storage/schemas/guard-events-schema.ts",
     "./packages/domain/src/storage/schemas/conversation-shares-schema.ts",
+    "./packages/domain/src/storage/schemas/capacity-history-schema.ts",
   ],
   out: "./packages/domain/src/storage/migrations/pg",
   dialect: "postgresql",

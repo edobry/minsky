@@ -29,7 +29,7 @@
 //     roman-numeral premise labels, `SC#N` refs) inside the report's OPENING
 //     window — the contract allows them in a trailing audit block, so only
 //     the lead is scanned;
-//   - `minsky://` deeplink count vs named-artifact refs (`mt#N`, `PR #N`) —
+//   - entity deeplink count (`minsky://` or web form) vs named-artifact refs (`mt#N`, `PR #N`) —
 //     the pointer-presence signal (detail should live behind pointers).
 //
 // **Thresholds.** The contract's Tier-1 budget is verbatim "hard budget:
@@ -176,6 +176,7 @@
 // @see .minsky/hooks/registry.ts — ADR-028 GUARD_REGISTRY entry for this guard; D6 `DispatchContext` doc comment sanctions the per-candidate re-parse pattern used here
 
 import { readInput, readHostCap, deriveBudgets, readTunedThreshold } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readTunedValue } from "./guard-tuning-store";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
@@ -189,7 +190,6 @@ import {
   DEFAULT_MAX_DEDUPE_READ_BYTES,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
-import { createHash } from "node:crypto";
 import { calibrationLogPath, logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
@@ -232,10 +232,12 @@ export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_WALL_OF_TEXT";
 // others while the judged-text capture never changed. Whether this writer
 // should join the scheme for its judged text is mt#4001's census question,
 // not this task's.
-import { captureArtifact } from "./judged-input-capture";
+import { captureArtifact, hashJudgedText } from "./judged-input-capture";
 // The same elision every turn-text capture uses. Imported rather than
 // re-implemented, as `negative-existence-claim-detector.ts` already does.
 import { elideBlocksAndQuotes } from "./code-mechanism-assertion-detector";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { findEntityWebLinks } from "../../src/adapters/shared/entity-links";
 
 const CALIBRATION_LOG_NAME = "wall-of-text";
 
@@ -460,7 +462,7 @@ export interface WallOfTextMeasurement {
   blockCount: number;
   /** Names of SKILL_LABEL_PATTERNS that hit inside the lead window. */
   leadLabelHits: string[];
-  /** Count of minsky:// deeplinks anywhere in the report. */
+  /** Count of entity deeplinks (minsky:// or web form) anywhere in the report. */
   deeplinkCount: number;
   /** Count of named-artifact refs (mt#N / PR #N) anywhere in the report. */
   namedRefCount: number;
@@ -694,7 +696,9 @@ export function measureWallOfText(input: string | TurnProse): WallOfTextMeasurem
   const lead = words.slice(0, LEAD_WINDOW_WORDS).join(" ");
   const leadLabelHits = SKILL_LABEL_PATTERNS.filter((p) => p.re.test(lead)).map((p) => p.name);
 
-  const deeplinkCount = (finalText.match(DEEPLINK_RE) ?? []).length;
+  // mt#5919: a Claude app chat writes entity web links where a terminal writes minsky://.
+  const deeplinkCount =
+    (finalText.match(DEEPLINK_RE) ?? []).length + findEntityWebLinks(finalText).length;
   const namedRefCount = (finalText.match(NAMED_REF_RE) ?? []).length;
 
   // mt#4531: the over-budget leg keys on the LARGEST block, not the final one.
@@ -872,6 +876,62 @@ export const DEPTH_REQUEST_PATTERNS: ReadonlyArray<{ name: string; re: RegExp }>
   // the records name is how this list would become the arms race ADR-024
   // §Context describes.
   { name: "help-me-understand", re: /\bhelp me understand\b/i },
+  // mt#4969 — evidence-based widening from the 2026-09-04 calibration window
+  // (`head -120` of the mt#4748 state-dir log: 75 injected / 45 suppressed),
+  // via the same signal the narrowness note above reserves for it. Three
+  // injected over-budget records carry `suppressedByDepthRequest: false`
+  // beside a captured, UNTRUNCATED prompt that asks in so many words for more
+  // than the Tier-1 default:
+  //   - 2026-08-31T22:03:42.843Z (367w) and 2026-08-31T22:41:16.646Z (368w):
+  //     "... lets dive deeper into the community discourse around this ..."
+  //   - 2026-09-02T20:59:40.022Z (489w):
+  //     "tell me more about their concept of an \"exit handoff\" ..."
+  // The existing `deep-dive` entry misses the first two on BOTH alternatives:
+  // "lets dive deeper into" is neither "a deep dive" nor "deep-?dive into".
+  //
+  // **`lets-dive-deeper` requires the hortative lead, and that requirement is
+  // the entry's whole design — not an accident of wording.** The obvious
+  // pattern, a bare /\bdive deeper into\b/, matches a FOURTH injected record
+  // in the same window (2026-09-02T20:07:35.858Z, 407w) whose 960-character
+  // prompt reaches "... or if we want to dive deeper into the claude code
+  // binary itself, disassembling it ..." only around offset 830. There the
+  // phrase names one of two candidate research TARGETS inside a hypothetical
+  // ("if we want to"), not a request for a longer ANSWER — the same class as
+  // the "Go ahead and review everything Opus did" fires that mt#4969's
+  // re-measurement classifies as TRUE positives. Measured per-record over the
+  // window: bare form -> 4 newly-suppressed, hortative form -> 3. mt#4969's
+  // AT1 pins the count at EXACTLY 3, so the bare form FAILS the acceptance
+  // test rather than passing it.
+  //
+  // Both entries stay imperative-shaped and reach no further than the records
+  // name — no bare "deeper", no bare "tell me" — preserving the over- vs
+  // under-suppression asymmetry the v1 narrowness note documents: a phrase we
+  // should have matched but did not still fires the reminder, and logs the
+  // `suppressedByDepthRequest: false` record a later pass would widen on.
+  // The apostrophe alternation covers "let's" as well as the measured bare
+  // "lets"; ’ is the curly form macOS substitutes. Same phrase, same act
+  // — punctuation, not an adjacent phrasing.
+  { name: "lets-dive-deeper", re: /\blet(?:'|’)?s\s+dive\s+deeper\b/i },
+  // PR #3699 R1 BLOCKING — anchored to an imperative position rather than
+  // matched anywhere in the prompt. A bare /\btell me more\b/i also matches
+  // "don't tell me more" and "please do not tell me more", which are requests
+  // for LESS: it would suppress the reminder exactly when the principal asked
+  // for brevity, inverting the entry's intent and violating this task's SC5.
+  //
+  // Anchoring is used in preference to the negative-lookbehind form the review
+  // suggested, because enumerating negators is its own arms race — "never",
+  // "no need to", "rather than", "instead of" would each need adding, and the
+  // list would be wrong until the next one showed up. Requiring the phrase to
+  // BEGIN a line or a sentence is immune to all of them by construction: any
+  // negation of "tell me more" necessarily precedes it in the same sentence,
+  // which is what breaks the anchor. `m` is set so a request opening a later
+  // paragraph of a multi-line prompt still counts.
+  //
+  // Cost, accepted knowingly: a mid-sentence request ("ok, tell me more about
+  // X") no longer matches. That is the under-suppression direction the v1
+  // narrowness note calls the SAFER failure — the reminder still fires, and
+  // the record it logs is the evidence a later pass would widen on.
+  { name: "tell-me-more", re: /(?:^|[.!?]\s+)(?:please\s+)?tell me more\b/im },
 ];
 
 /** Text content of a single user-role transcript line (string or text-block-array content). */
@@ -973,11 +1033,100 @@ export interface DepthRequestResult {
   matchedPattern?: string;
 }
 
-/** Scan recent user-prompt texts for an explicit depth request. */
+/**
+ * Negators that turn a depth-request phrase into a request for LESS when they
+ * sit immediately before it (mt#5052): "dont walk me through everything",
+ * "please do not go into more detail", "no need to explain it in full detail".
+ *
+ * ONE guard at the {@link detectDepthRequest} seam rather than eight edited
+ * regexes, for the drift reason mt#4070 tracks — and rather than anchoring each
+ * entry to an imperative position the way `tell-me-more` is, because the corpus
+ * says anchoring would break the gate: 9 of the 13 live `help-me-understand`
+ * suppressions in the 2026-08-30 → 09-11 window are mid-sentence ("…and also,
+ * help me understand…", "proceed, but first help me understand…"), and the
+ * anchored form misses 4 of 6 live prompt shapes. That is the over-firing
+ * direction the v1 narrowness note above calls the operator-friction incident.
+ *
+ * The window is deliberately TIGHT — the negator must end within three tokens
+ * of the phrase, inside the same clause — so a negation elsewhere in the
+ * sentence does not defeat a genuine request: "I'm not sure I follow — help me
+ * understand …" still matches (the dash is a clause boundary; "not" governs
+ * "sure", not the request). A wider window would re-open the suppression
+ * defect from the other side, and at 0 corpus occurrences of the negated form
+ * (measured at planning) neither error direction has evidence behind it, so
+ * the guard stays narrow and grows only on a calibration record that names the
+ * negator it missed — the same evidence-before-expansion discipline the list
+ * itself is held to.
+ *
+ * Bounded by construction: `{0,3}` tokens between the negator and the phrase.
+ * Three rather than a filler whitelist because the spec's own table needs it —
+ * "no need to explain it in full detail" has a verb phrase, not filler, between
+ * the negator and the entry. `’` is the curly apostrophe macOS substitutes
+ * into "don’t".
+ *
+ * **A negator followed by `only` / `just` / `merely` / `simply` is not a
+ * negation of the request** (PR #3727 R1): "not only walk me through
+ * everything …" and "don't just give me the full breakdown …" ask for the
+ * phrase AND MORE — the scope of "not" is the limiter, not the request. The
+ * negative lookahead excludes exactly that construction; nothing else about
+ * the window changes.
+ */
+export const DEPTH_REQUEST_NEGATOR_RE =
+  /\b(?:don['’]?t|do not|no need to|never|not|rather than|instead of|without)(?!\s+(?:only|just|merely|simply)\b)(?:\s+\S+){0,3}\s*$/i;
+
+/**
+ * Clause boundaries the negation guard does not look across. Punctuation that
+ * ends a clause — including a SPACED ASCII hyphen or double hyphen used as a
+ * dash ("I'm not sure - help me understand", "… -- help me understand"; PR
+ * #3727 R1), but not the hyphen inside "deep-dive" or "re-run", which has no
+ * whitespace around it — and the contrastive "but": "don't summarize, but walk
+ * me through the failure" asks for depth in its second clause. "and" is NOT a
+ * boundary: "don't skim and walk me through everything" negates both verbs.
+ */
+const DEPTH_REQUEST_CLAUSE_BOUNDARY_RE = /[,;:.!?()—–\n]|\s-{1,3}(?=\s)|\bbut\b/gi;
+
+/**
+ * True iff the depth-request phrase starting at `index` in `text` is negated —
+ * a {@link DEPTH_REQUEST_NEGATOR_RE} negator ends within three tokens before it
+ * in the same clause. Exported so the guard is testable on its own.
+ */
+export function isNegatedDepthRequest(text: string, index: number): boolean {
+  // `index` is where a matched phrase's first ASCII letter sits (the caller
+  // finds it with `/[a-z]/i`), so the cut can never fall inside a surrogate
+  // pair — the code unit at `index` is a BMP letter by construction.
+  // eslint-disable-next-line custom/no-unsafe-string-truncation
+  const before = text.slice(0, index);
+  let clauseStart = 0;
+  for (const m of before.matchAll(DEPTH_REQUEST_CLAUSE_BOUNDARY_RE)) {
+    clauseStart = m.index + m[0].length;
+  }
+  return DEPTH_REQUEST_NEGATOR_RE.test(before.slice(clauseStart));
+}
+
+/**
+ * Scan recent user-prompt texts for an explicit depth request.
+ *
+ * Every occurrence of every entry is checked, not just the first (mt#5052): a
+ * prompt that negates the phrase once and then asks for it — "don't walk me
+ * through everything, but walk me through the whole process of X" — is a
+ * request for depth, and only the un-negated occurrence should count.
+ */
 export function detectDepthRequest(userTexts: string[]): DepthRequestResult {
   for (const text of userTexts) {
     for (const p of DEPTH_REQUEST_PATTERNS) {
-      if (p.re.test(text)) return { matched: true, matchedPattern: p.name };
+      const re = new RegExp(p.re.source, p.re.flags.includes("g") ? p.re.flags : `${p.re.flags}g`);
+      for (const m of text.matchAll(re)) {
+        // An anchored entry (`tell-me-more`) matches the leading boundary too;
+        // the phrase itself starts where the first letter does. Every entry
+        // today matches an ASCII-lettered phrase; the `-1` fallback keeps a
+        // future entry that does not from producing a negative index (PR
+        // #3727 R1).
+        const letterOffset = m[0].search(/[a-z]/i);
+        const phraseIndex = m.index + (letterOffset === -1 ? 0 : letterOffset);
+        if (!isNegatedDepthRequest(text, phraseIndex)) {
+          return { matched: true, matchedPattern: p.name };
+        }
+      }
     }
   }
   return { matched: false };
@@ -1310,9 +1459,7 @@ export function resolveQuestionAnswerCheck(lines: TranscriptLine[]): QuestionAns
  * would require two DIFFERENT reports for the same session, within the same
  * bounded window, sharing a hash purely by chance (PR #2165 R1 non-blocking).
  */
-export function hashText(text: string): string {
-  return createHash("sha256").update(text).digest("hex").slice(0, 16);
-}
+export const hashText = hashJudgedText;
 
 /**
  * Bounds how much of the calibration log the dedupe check reads, regardless
@@ -1630,10 +1777,7 @@ export function run(
   deps: RunDeps = {}
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [
@@ -1789,10 +1933,7 @@ export async function main(): Promise<void> {
   const overallDeadline = Date.now() + budgets.overallBudgetMs;
 
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -1854,9 +1995,7 @@ export async function main(): Promise<void> {
     // asymmetry PR #2175 R1 flagged on the transcript-resolution half.
     measurement = measureWallOfText(collectTurnProse(turnLines, finalText));
   } catch (err) {
-    console.error(
-      `[wall-of-text-detector] Measurement error: ${err instanceof Error ? err.message : String(err)}`
-    );
+    console.error(`[wall-of-text-detector] Measurement error: ${getLoggableErrorSummary(err)}`);
     process.exit(0);
   }
 

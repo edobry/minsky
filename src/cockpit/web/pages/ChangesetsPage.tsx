@@ -21,11 +21,7 @@ import { ErrorState } from "../components/ErrorState";
 import { useListControls, type SortDir } from "../lib/useListControls";
 import { changesetRecencyTime } from "../lib/format";
 import { useProject, shouldShowProjectIndicator } from "../lib/project-context";
-import {
-  Changesets,
-  type ChangesetItem,
-  type ChangesetsListResponse,
-} from "../widgets/Changesets";
+import { Changesets, type ChangesetItem, type ChangesetsListResponse } from "../widgets/Changesets";
 import {
   Select,
   SelectContent,
@@ -93,7 +89,9 @@ export function ChangesetsPage() {
 
   const uniqueReviewStates = [
     ...new Set(
-      changesets.map((c) => (c.pr.approved == null ? "unknown" : c.pr.approved ? "approved" : "pending"))
+      changesets.map((c) =>
+        c.pr.approved == null ? "unknown" : c.pr.approved ? "approved" : "pending"
+      )
     ),
   ].sort();
 
@@ -107,11 +105,7 @@ export function ChangesetsPage() {
     filterFn: (item, filters) => {
       if (filters.reviewState !== "all") {
         const state =
-          item.pr.approved == null
-            ? "unknown"
-            : item.pr.approved
-              ? "approved"
-              : "pending";
+          item.pr.approved == null ? "unknown" : item.pr.approved ? "approved" : "pending";
         if (state !== filters.reviewState) return false;
       }
       // Age filter: narrows to changesets active within the bucket's window,
@@ -199,10 +193,7 @@ export function ChangesetsPage() {
             </SelectContent>
           </Select>
 
-          <Select
-            value={controls.filters.age}
-            onValueChange={(v) => controls.setFilter("age", v)}
-          >
+          <Select value={controls.filters.age} onValueChange={(v) => controls.setFilter("age", v)}>
             <SelectTrigger aria-label="Filter by age">
               <SelectValue />
             </SelectTrigger>
@@ -219,11 +210,7 @@ export function ChangesetsPage() {
               const [newKey, newDir] = v.split("_") as [SortKey, SortDir];
               if (newKey === controls.sortKey && newDir === controls.sortDir) return;
               const afterFirstCall: SortDir =
-                newKey !== controls.sortKey
-                  ? "desc"
-                  : controls.sortDir === "asc"
-                    ? "desc"
-                    : "asc";
+                newKey !== controls.sortKey ? "desc" : controls.sortDir === "asc" ? "desc" : "asc";
               controls.setSort(newKey);
               if (afterFirstCall !== newDir) {
                 controls.setSort(newKey);

@@ -90,11 +90,20 @@ export async function ensureHookDomainBootstrap(): Promise<
   { ok: true } | { ok: false; error: string }
 > {
   try {
+    // mt#5667: a private local CLI selection (or maintenance hold) must take effect before
+    // configuration is read, so a hold fails here as `{ ok: false }` — the hook's existing
+    // fail-open contract — without any database socket. No-op when no selection exists.
     // Layer 2. Dynamic so the domain config module tree is loaded only when a
     // hook actually reaches its DB path, not at hook-registration time.
     const { isConfigurationInitialized } = await import(
       "../../packages/domain/src/configuration/index"
     );
+    const { applyLocalCliSelectionForHook } = await import(
+      "../../packages/domain/src/configuration/local-cli-selection"
+    );
+    // A hook never takes a service bypass from its own argv, and an already-initialized
+    // configuration with a selection present fails closed (see applyLocalCliSelectionForHook).
+    applyLocalCliSelectionForHook(isConfigurationInitialized());
     if (!isConfigurationInitialized()) {
       const { setupConfiguration } = await import("../../packages/domain/src/config-setup");
       await setupConfiguration();
@@ -143,4 +152,13 @@ export function describeProviderResolutionFailure(failure: {
   errorClass: string;
 }): string {
   return `persistence provider unavailable: ${failure.errorClass}: ${failure.error}`;
+}
+
+/**
+ * Escape SQL `LIKE` metacharacters (`\`, `%`, `_`) so a token containing `_`
+ * (snake_case identifiers, output labels) does not over-match as a wildcard.
+ * Shared by the hooks that probe the task-spec corpus with `LIKE`.
+ */
+export function escapeLike(token: string): string {
+  return token.replace(/([\\%_])/g, "\\$1");
 }

@@ -60,6 +60,7 @@ import {
   useNodesInitialized,
   useReactFlow,
   ReactFlowProvider,
+  type FitViewOptions,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useReadyCount } from "../hooks/useReadyCount";
@@ -92,14 +93,31 @@ import { INITIAL_EDGES, EDGE_LABEL_BG_STYLE } from "./plant-flow/edges";
 import { nodeTypes, edgeTypes } from "./plant-flow/nodeTypes";
 import { PlantLegend } from "./plant-flow/PlantLegend";
 
+/**
+ * How both fits (on mount, and after data arrives) place the board.
+ *
+ * The replay bar is a `Panel` drawn over the canvas, which `fitView` does not
+ * know about, so the bottom padding reserves room for it: the panel's 15px
+ * margin, the bar at two lines (47px, how it wraps at a 1024px window), and a
+ * small gap. A `px` string is used because React Flow 12.11 reads a bare number
+ * as a ratio of the canvas, not as pixels (mt#5926).
+ */
+export const FIT_VIEW_OPTIONS = {
+  padding: { x: 0.1, top: 0.1, bottom: "70px" },
+  maxZoom: 1.0,
+} satisfies FitViewOptions;
+
 // ---------------------------------------------------------------------------
 // Main: PlantFlowCanvas (inner — needs ReactFlowProvider)
 // ---------------------------------------------------------------------------
 
 function PlantFlowCanvas() {
   const { data: readyCount, isLoading: readyLoading } = useReadyCount();
-  const { data: openAskCount, isLoading: openAskLoading, isError: openAskError } =
-    useOpenAskCount();
+  const {
+    data: openAskCount,
+    isLoading: openAskLoading,
+    isError: openAskError,
+  } = useOpenAskCount();
   const {
     data: backlogCounts,
     isLoading: backlogLoading,
@@ -121,7 +139,10 @@ function PlantFlowCanvas() {
   // replay-only vocabulary (honest-motion law).
   // -------------------------------------------------------------------------
   const [mode, setMode] = useState<PlantMode>("live");
-  const { data: eventRows, refetch: refetchLiveEvents } = useSystemEvents(undefined, mode === "live");
+  const { data: eventRows, refetch: refetchLiveEvents } = useSystemEvents(
+    undefined,
+    mode === "live"
+  );
   const engineRef = useRef(createGestureEngineState());
   const [activeGestures, setActiveGestures] = useState<{
     edgeDots: Record<string, { until: number; colorVar: string }>;
@@ -168,7 +189,9 @@ function PlantFlowCanvas() {
       gestureExpiryTimersRef.current.delete(timer);
       const now = Date.now();
       setActiveGestures((prev) => ({
-        edgeDots: Object.fromEntries(Object.entries(prev.edgeDots).filter(([, v]) => v.until > now)),
+        edgeDots: Object.fromEntries(
+          Object.entries(prev.edgeDots).filter(([, v]) => v.until > now)
+        ),
         edgeFlashes: Object.fromEntries(
           Object.entries(prev.edgeFlashes).filter(([, v]) => v.until > now)
         ),
@@ -195,7 +218,11 @@ function PlantFlowCanvas() {
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replaySchedule, setReplaySchedule] = useState<ReplayStep[]>([]);
   const [replayPlayheadIso, setReplayPlayheadIso] = useState<string | null>(null);
-  const replayEngineRef = useRef({ elapsedMs: 0, firedCount: 0, tickAnchor: null as number | null });
+  const replayEngineRef = useRef({
+    elapsedMs: 0,
+    firedCount: 0,
+    tickAnchor: null as number | null,
+  });
 
   const { data: replayEventRows } = useReplayEvents(mode === "replay" ? replayWindow : null);
 
@@ -277,7 +304,7 @@ function PlantFlowCanvas() {
   // arrives a beat after first paint.
   useEffect(() => {
     if (nodesInitialized) {
-      void fitView({ padding: 0.1, maxZoom: 1.0 });
+      void fitView(FIT_VIEW_OPTIONS);
     }
   }, [
     nodesInitialized,
@@ -345,6 +372,8 @@ function PlantFlowCanvas() {
             credentialsHealth: systemHealth?.infra.credentials,
             embeddingsHealth: systemHealth?.infra.embeddings,
             reviewerBotHealth: systemHealth?.infra.reviewerBot,
+            opsDaemonHealth: systemHealth?.infra.opsDaemon,
+            opsDaemonLabel: systemHealth?.opsDaemonLabel,
           },
         };
       }
@@ -432,7 +461,7 @@ function PlantFlowCanvas() {
         onNodesChange={onNodesChangeCallback}
         onEdgesChange={onEdgesChangeCallback}
         fitView
-        fitViewOptions={{ padding: 0.1, maxZoom: 1.0 }}
+        fitViewOptions={FIT_VIEW_OPTIONS}
         minZoom={0.25}
         maxZoom={2}
         defaultEdgeOptions={{
@@ -528,9 +557,7 @@ export function PlantFlowPage() {
     >
       {/* Header */}
       <header className="flex items-baseline gap-4 px-[18px] py-[10px] border-b border-border flex-none">
-        <h1 className="text-sm font-mono font-semibold tracking-[0.04em] m-0">
-          MINSKY · PLANT
-        </h1>
+        <h1 className="text-sm font-mono font-semibold tracking-[0.04em] m-0">MINSKY · PLANT</h1>
         <span className="text-[11px] font-mono text-muted-foreground">
           v2 · node-link canvas · READY tank live · event-driven motion · idle-honest
         </span>

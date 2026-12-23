@@ -33,6 +33,20 @@ function userMsg(content: unknown, timestamp: string, uuid?: string): Transcript
   return { type: "user", role: "user", content, timestamp, uuid };
 }
 
+test("an empty file_path falls through to the path supplied by the tool", () => {
+  const call = {
+    type: "tool_use",
+    id: "read",
+    name: READ_FILE_TOOL,
+    input: { file_path: "", path: "src/index.ts" },
+  };
+  const line = assistantMsg([call], "2026-07-28T10:00:00.000Z");
+  const events = adaptTranscriptToEvents([line], PRINCIPAL_CONTEXT);
+  expect(events.find((event) => event.verb === "read")?.target?.id).toBe(
+    "file:workspace:src/index.ts"
+  );
+});
+
 describe("adaptTranscriptToEvents — mt#3262 AT1: sourceRef.turnIndex round-trips with the snapshot's turnIndex", () => {
   test("every event's sourceRef.turnIndex indexes the SAME transcript line assembleSessionContextSnapshot resolves via turnLineToBlock", () => {
     const transcript: TranscriptMessage[] = [

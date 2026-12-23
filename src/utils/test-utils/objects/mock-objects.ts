@@ -46,6 +46,13 @@ export function createPartialMock<T extends object>(implementations: Partial<T> 
         return (target as Record<string | symbol, unknown>)[prop];
       }
 
+      // A missing `then` stays missing. JavaScript treats any object with a `then`
+      // function as a promise, so `await` on the mock, or returning it from an async
+      // function, would call a mock `then` that never settles.
+      if (prop === "then") {
+        return undefined;
+      }
+
       // For methods that don't exist, create a mock function
       if (typeof prop === "string") {
         const mockFn = createMock();

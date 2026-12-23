@@ -81,7 +81,8 @@
 //      `./dispatch-userpromptsubmit.ts`; `main()` / the CLI entrypoint below
 //      is unchanged.
 
-import { readInput, readHostCap, deriveBudgets } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { COMMAND_TOOL_NAMES, readInput, readHostCap, deriveBudgets } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   resolveParentTranscriptLinesForPath,
@@ -91,6 +92,7 @@ import {
   findToolUseInputs,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
+import { elideMarkdownContexts } from "./elision";
 import { logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import {
@@ -102,6 +104,7 @@ import {
   readStore,
   type MergeDeploySurfaceStore,
 } from "../../packages/domain/src/deployment/merge-deploy-surface-record";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Calibration gate — v1 is log-only, no injection
@@ -166,9 +169,6 @@ const REBUILD_TOOL_NAME_RE = /deployment_(?:wait-for-latest|status|logs)/i;
 const REBUILD_COMMAND_RE =
   /(install-local\.sh|tauri\s+(?:build|dev)|cargo\s+build|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|bun\s+run\s+dev|railway\s+up)/i;
 
-/** Tool names whose Bash-shaped command input is scanned against {@link REBUILD_COMMAND_RE}. */
-const COMMAND_TOOL_NAMES: readonly string[] = ["Bash", "mcp__minsky__session_exec"];
-
 // ---------------------------------------------------------------------------
 // Deploy-surface edit detection (condition a)
 // ---------------------------------------------------------------------------
@@ -181,7 +181,7 @@ const COMMAND_TOOL_NAMES: readonly string[] = ["Bash", "mcp__minsky__session_exe
  * through the whole input object rather than guessing one field name per
  * tool.
  */
-const FILE_EDIT_TOOL_NAMES: readonly string[] = [
+export const FILE_EDIT_TOOL_NAMES: readonly string[] = [
   "Edit",
   "Write",
   "mcp__minsky__session_edit_file",
@@ -336,23 +336,13 @@ function hasRebuildEvidence(lines: TranscriptLine[]): boolean {
  * deliberately KEEPS inline code because a backticked symbol IS the claim it
  * detects — this detector's usability/delivery phrases are natural language,
  * not code symbols: a phrase quoted inline (citing a prior message, a log
- * line, a string literal) or inside a blockquote is not a fresh claim.
- * Mirrors `causal-premise-detector.ts`'s `elideMarkdownContexts`, which elides
- * inline code for the same reason (mt#2923 R1 non-blocking #2 — guards the
- * overfire boundary on a quoted/backticked usability claim).
+ * line, a string literal) or inside a blockquote is not a fresh claim
+ * (mt#2923 R1 non-blocking #2 — guards the overfire boundary on a
+ * quoted/backticked usability claim). The shared implementation lives in
+ * `./elision` as `elideMarkdownContexts`; this alias keeps the name callers
+ * and tests already import.
  */
-export function elideBlocksAndQuotes(text: string): string {
-  let result = text;
-  // Fenced code blocks (``` or ~~~ fences, 3+ markers)
-  result = result.replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]{0,3}\1[ \t]*$/gm, (m) =>
-    " ".repeat(m.length)
-  );
-  // Inline code spans (variable backtick run length)
-  result = result.replace(/(`+)([^`]|(?!`)[^`]*?)\1(?!`)/g, (m) => " ".repeat(m.length));
-  // Blockquote lines (up to 3 leading spaces + one or more > markers)
-  result = result.replace(/^[ \t]{0,3}>+.*$/gm, (m) => " ".repeat(m.length));
-  return result;
-}
+export const elideBlocksAndQuotes = elideMarkdownContexts;
 
 /** Return the first matched usability/delivery claim phrase in `assistantText`, or undefined. */
 function detectUsabilityClaim(assistantText: string): string | undefined {
@@ -512,10 +502,7 @@ export function renderWorstCase(): string {
  */
 export function run(input: ClaudeHookInput, ctx: DispatchContext): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -581,10 +568,7 @@ export async function main(): Promise<void> {
   const overallDeadline = Date.now() + budgets.overallBudgetMs;
 
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -626,7 +610,7 @@ export async function main(): Promise<void> {
     result = detectBuildClaimInjection(assistantText, lines);
   } catch (err) {
     console.error(
-      `[build-claim-injection-detector] detection error: ${err instanceof Error ? err.message : String(err)}`
+      `[build-claim-injection-detector] detection error: ${getLoggableErrorSummary(err)}`
     );
     process.exit(0);
   }

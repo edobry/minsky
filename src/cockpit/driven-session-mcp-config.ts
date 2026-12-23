@@ -6,7 +6,8 @@
  * A driven session is a genuine `claude` binary spawned with `cwd` set to a
  * Minsky WORKSPACE (a session clone), not to the operator's main checkout.
  * Claude Code resolves MCP servers per-project: local scope (`~/.claude.json`
- * under the project's path) and project scope (`.mcp.json` in the project
+ * — or `$CLAUDE_CONFIG_DIR/.claude.json`, mt#5066 — under the project's path)
+ * and project scope (`.mcp.json` in the project
  * root) both load "current project only"
  * (https://code.claude.com/docs/en/mcp). This repo declares its servers in a
  * gitignored, untracked `.mcp.json` at the main checkout, so a session clone
@@ -39,16 +40,20 @@
  *
  * ## Invariant
  *
- * Like `driven-session-host.ts`, this module imports no domain code — only
- * `node:fs`. It builds a config from process-level and filesystem facts, so the
- * host can build spawn argv without reaching into the domain layer.
+ * This module imports `node:fs` and one domain leaf,
+ * `configuration/parse-config-text` (which needs only `yaml`): the operator's
+ * `.mcp.json` carries tokens, and `JSON.parse` errors can quote the file
+ * (mt#6055). Nothing else from the domain layer belongs here. It builds a config
+ * from process-level and filesystem facts, so the host can build spawn argv
+ * without the domain layer's services.
  *
  * That is why the mt#4239 additions below RETURN their rejections instead of
- * logging them: a logger would be the first import to erode the invariant, and
+ * logging them: a logger is not among the imports named above, and
  * returning the list keeps the selection logic testable without a logger or a
  * spawned process. The caller owns reporting.
  */
 import { readFileSync } from "node:fs";
+import { parseJsonText } from "@minsky/domain/configuration/parse-config-text";
 
 /**
  * The server name that is always present and always SYNTHESIZED.
@@ -202,7 +207,7 @@ export function readOperatorMcpServers(sourcePath: string): OperatorMcpServers {
   }
 
   try {
-    const parsed = JSON.parse(raw) as { mcpServers?: Record<string, unknown> };
+    const parsed = parseJsonText(raw) as { mcpServers?: Record<string, unknown> };
     return { servers: parsed.mcpServers ?? {}, error: null };
   } catch (err: unknown) {
     return {
@@ -291,10 +296,9 @@ export interface DrivenSessionMcpResolution {
 /**
  * Resolve the whole `--mcp-config` payload for one driven session (mt#4239).
  *
- * Returns the rejections rather than logging them, keeping this module free of
- * every import but `node:fs` — the same no-domain-imports invariant the module
- * docblock states, and what lets the selection logic be tested without a logger
- * or a spawned process.
+ * Returns the rejections rather than logging them, keeping this module's imports
+ * to what the module docblock names, which is what lets the selection logic be
+ * tested without a logger or a spawned process.
  */
 export function resolveDrivenSessionMcpConfig(
   repoPath: string,

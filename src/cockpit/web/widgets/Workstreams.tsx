@@ -19,17 +19,21 @@ import { useState, useCallback, useMemo, useId } from "react";
 import { Link } from "react-router-dom";
 import { Card, CardHeader, CardTitle, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
+import { PaginationBar, formatCountLabel } from "../components/PaginationBar";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useListControls, type SortDir } from "../lib/useListControls";
 import { SortIndicator } from "../components/SortIndicator";
-import { statusStyle, type TaskStatus } from "../lib/status-colors";
+import { type TaskStatus } from "../lib/status-colors";
+import { TaskStatusBadge } from "../components/TaskStatusBadge";
 import {
   streamHealth,
   STREAM_HEALTH_RANK,
   type StreamHealth,
   type StreamHealthState,
 } from "../lib/workstream-health";
-import { fetchAsks, formatRelative, type AsksListResponse } from "./AskDetail";
+import { fetchAsks, type AsksListResponse } from "./AskDetail";
+import { formatRelative } from "../lib/format";
+import type { WidgetData } from "../lib/widget-client";
 import {
   useOptionalProject,
   projectLabelById,
@@ -97,8 +101,6 @@ interface WorkstreamsPayload {
   altitude?: WorkstreamAltitude;
 }
 
-type WidgetData = { state: "ok"; payload: unknown } | { state: "degraded"; reason: string };
-
 interface Props {
   data: WidgetData;
   /** Render-context variant; defaults to the home-grid card frame. */
@@ -122,22 +124,6 @@ const DEFAULT_FILTERS: WorkstreamFilters = {
   status: "all",
   minActiveChildren: "0",
 };
-
-// ---------------------------------------------------------------------------
-// Status badge
-// ---------------------------------------------------------------------------
-
-function StatusBadge({ status }: { status: TaskStatus }) {
-  const s = statusStyle(status);
-  return (
-    <span
-      className="text-xs px-1.5 py-0.5 rounded-full font-medium flex-shrink-0"
-      style={{ background: s.background, color: s.color, border: `1px solid ${s.border}` }}
-    >
-      {status}
-    </span>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Chevron icon component
@@ -319,58 +305,6 @@ function WorkstreamsControlBar({
 }
 
 // ---------------------------------------------------------------------------
-// Pagination bar
-// ---------------------------------------------------------------------------
-
-interface PaginationBarProps {
-  page: number;
-  pageCount: number;
-  filteredCount: number;
-  totalCount: number;
-  onPage: (p: number) => void;
-}
-
-function PaginationBar({ page, pageCount, filteredCount, totalCount, onPage }: PaginationBarProps) {
-  if (pageCount <= 1 && filteredCount === totalCount) return null;
-  return (
-    <div className="flex items-center justify-between pt-3 mt-2 border-t border-border">
-      <span className="text-xs text-muted-foreground">
-        {filteredCount === totalCount
-          ? `${totalCount} workstream${totalCount === 1 ? "" : "s"}`
-          : `${filteredCount} of ${totalCount} shown`}
-      </span>
-      {pageCount > 1 && (
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page - 1)}
-            disabled={page <= 1}
-            className="h-6 px-2 text-xs"
-            aria-label="Previous page"
-          >
-            ←
-          </Button>
-          <span className="text-xs text-muted-foreground px-1 tabular-nums">
-            {page} / {pageCount}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page + 1)}
-            disabled={page >= pageCount}
-            className="h-6 px-2 text-xs"
-            aria-label="Next page"
-          >
-            →
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Workstream card component
 // ---------------------------------------------------------------------------
 
@@ -398,8 +332,8 @@ function WorkstreamCardItem({ card, defaultOpen, health }: WorkstreamCardProps) 
   return (
     <Card className="mb-3 last:mb-0">
       <CardHeader className="pb-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex-1 min-w-0">
+        <div className="flex flex-col gap-2 [@container_(min-width:56rem)]:flex-row [@container_(min-width:56rem)]:items-center [@container_(min-width:56rem)]:justify-between">
+          <div className="min-w-0 [overflow-wrap:anywhere] [@container_(min-width:56rem)]:flex-1">
             <CardTitle className="text-sm">
               <Link
                 to={`/tasks/${encodeURIComponent(card.parentId)}`}
@@ -411,7 +345,7 @@ function WorkstreamCardItem({ card, defaultOpen, health }: WorkstreamCardProps) 
               <span className="font-medium">{card.parentTitle}</span>
             </CardTitle>
           </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="flex flex-wrap items-center gap-2 [@container_(min-width:56rem)]:flex-shrink-0 [@container_(min-width:56rem)]:flex-nowrap">
             {/* Project identity (mt#4773) — all-projects view only. */}
             {projectLabel && <ProjectBadge label={projectLabel} />}
             {/* Supervision signals (mt#2885): health chip + needs-me rollups +
@@ -438,7 +372,7 @@ function WorkstreamCardItem({ card, defaultOpen, health }: WorkstreamCardProps) 
             {hasChildren && (
               <button
                 onClick={() => setIsOpen((prev) => !prev)}
-                className="text-muted-foreground hover:text-foreground p-1 rounded"
+                className="ml-auto text-muted-foreground hover:text-foreground p-1 rounded [@container_(min-width:56rem)]:ml-0"
                 aria-label={isOpen ? "Collapse workstream" : "Expand workstream"}
               >
                 <Chevron open={isOpen} />
@@ -454,13 +388,15 @@ function WorkstreamCardItem({ card, defaultOpen, health }: WorkstreamCardProps) 
             <Link
               key={child.id}
               to={`/tasks/${encodeURIComponent(child.id)}`}
-              className="flex items-center gap-2 py-1.5 border-b border-border last:border-0 hover:bg-muted/30 transition-colors rounded-sm"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1.5 [@container_(min-width:56rem)]:flex-nowrap border-b border-border last:border-0 hover:bg-muted/30 transition-colors rounded-sm"
             >
-              <StatusBadge status={child.status} />
+              <TaskStatusBadge status={child.status} className="text-xs flex-shrink-0" />
               <span className="text-xs font-mono text-muted-foreground flex-shrink-0">
                 {child.id}
               </span>
-              <span className="text-sm truncate">{child.title}</span>
+              <span className="order-first min-w-0 basis-full text-sm [overflow-wrap:anywhere] [@container_(min-width:56rem)]:order-none [@container_(min-width:56rem)]:basis-auto [@container_(min-width:56rem)]:truncate">
+                {child.title}
+              </span>
             </Link>
           ))}
         </CardContent>
@@ -709,7 +645,7 @@ function WorkstreamsInner({ workstreams }: { workstreams: WorkstreamCard[] }) {
           </Button>
         </div>
       ) : (
-        <div>
+        <div className="[container-type:inline-size]">
           {pageItems.map((card) => (
             <WorkstreamCardItem
               key={card.parentId}
@@ -721,9 +657,11 @@ function WorkstreamsInner({ workstreams }: { workstreams: WorkstreamCard[] }) {
           <PaginationBar
             page={page}
             pageCount={pageCount}
-            filteredCount={filteredCount}
-            totalCount={totalCount}
             onPage={setPage}
+            label={formatCountLabel("workstream", filteredCount, totalCount)}
+            spacingClassName="pt-3 mt-2"
+            textClassName="text-xs"
+            hidden={pageCount <= 1 && filteredCount === totalCount}
           />
         </div>
       )}

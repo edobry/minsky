@@ -29,6 +29,8 @@ import type {
   SqlCapablePersistenceProvider,
 } from "@minsky/domain/persistence/types";
 import { log } from "@minsky/shared/logger";
+import { assertTestEnvironment } from "@minsky/domain/utils/test-only-seam";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Default deadline for the one-time PersistenceService init sequence
@@ -193,6 +195,13 @@ let _lastProbeFinishedAtMs: number | null = null;
  * ever outstanding, no matter how often the health endpoint is polled.
  */
 let _outstandingProbe: Promise<unknown> | null = null;
+
+/**
+ * Raised by the test reset only (mt#5746). A probe or an init started before a
+ * reset belongs to the earlier lifetime, and publishes nothing when it settles
+ * afterwards.
+ */
+let _resetGeneration = 0;
 
 /**
  * Last-known reachability detail. Read-only; pairs with {@link getDbStatus}.
@@ -453,6 +462,7 @@ export async function refreshDbReachability(
   }
 
   const startedAt = Date.now();
+  const generation = _resetGeneration;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let issued: Promise<unknown>;
   try {
@@ -467,7 +477,7 @@ export async function refreshDbReachability(
     noteFailure(err);
     noteDegradedObservation();
     log.warn("[shared-persistence] DB reachability probe failed to start", {
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
       failureKind: _lastFailure?.kind,
     });
     return _dbStatus;
@@ -490,7 +500,7 @@ export async function refreshDbReachability(
     // about WHY the pool stopped answering, which is the open question mt#3092
     // carries. Logged only in the post-deadline case; a pre-deadline rejection
     // is already reported by the catch block, and logging both would double up.
-    if (!raceSettled) return;
+    if (!raceSettled || generation !== _resetGeneration) return;
     // mt#3826: this late error is the ONLY place the driver's real code is
     // visible on a blocked port — our 5s probe deadline fires before
     // postgres-js's 10s connect_timeout, so the race below only ever sees our
@@ -499,7 +509,7 @@ export async function refreshDbReachability(
     // `unknown` overwrite it.
     noteFailure(err);
     log.warn("[shared-persistence] DB reachability probe rejected after its deadline", {
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
       cause: err instanceof Error && err.cause !== undefined ? String(err.cause) : undefined,
       failureKind: _lastFailure?.kind,
     });
@@ -515,16 +525,18 @@ export async function refreshDbReachability(
         );
       }),
     ]);
+    if (generation !== _resetGeneration) return _dbStatus;
     _dbStatus = "ok";
     _dbCheck = { checkedAt: new Date().toISOString(), latencyMs: Date.now() - startedAt };
     noteProbeSuccess();
   } catch (err) {
+    if (generation !== _resetGeneration) return _dbStatus;
     _dbStatus = _instance ? "degraded" : "unreachable";
     _dbCheck = { ..._dbCheck, checkedAt: new Date().toISOString() };
     noteFailure(err);
     noteDegradedObservation();
     log.warn("[shared-persistence] DB unreachable from this daemon", {
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
       status: _dbStatus,
       failureKind: _lastFailure?.kind,
     });
@@ -533,7 +545,7 @@ export async function refreshDbReachability(
     // This poll DID finish a probe (resolved, rejected, or hit the deadline), so
     // it is the reference point for both `checkedAt` and the healthy-state floor.
     raceSettled = true;
-    _lastProbeFinishedAtMs = Date.now();
+    if (generation === _resetGeneration) _lastProbeFinishedAtMs = Date.now();
   }
   return _dbStatus;
 }
@@ -808,20 +820,6 @@ let _recycleAfterDegradedMs = RECYCLE_AFTER_DEGRADED_MS;
 let _recycleMinIntervalMs = RECYCLE_MIN_INTERVAL_MS;
 
 /**
- * Guard for the test-only surfaces below (PR #2586 R1): `bun test` sets
- * NODE_ENV to "test", so any other environment reaching one of these is
- * production misuse — throw instead of silently mutating live recycle state.
- * Mirrors `assertTestEnvironment` in db-providers.ts.
- */
-function assertTestEnvironment(api: string): void {
-  if (process.env.NODE_ENV !== "test") {
-    throw new Error(
-      `${api} is test-only (NODE_ENV must be "test"; got ${JSON.stringify(process.env.NODE_ENV)})`
-    );
-  }
-}
-
-/**
  * @internal Test-only: shrink the recycle thresholds so the trigger path can be
  * exercised in milliseconds. Restored by __resetSharedPersistenceForTests.
  */
@@ -1008,7 +1006,7 @@ function closeAbandonedService(svc: PersistenceService): void {
     })
     .catch((err: unknown) => {
       const elapsedMs = Date.now() - startedAt;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = getLoggableErrorSummary(err);
       // Two very different events reach here (PR #3319 R1), and only the first is
       // the alarm. Discriminated on the deadline's own marker rather than on its
       // message, which is prose a later edit would silently break.
@@ -1075,6 +1073,7 @@ export async function getSharedPersistenceService(
 
   _initPromise = (async () => {
     const startedAt = Date.now();
+    const generation = _resetGeneration;
     // ADR-035 rule 4: stamp the ATTEMPT, not the outcome. An operator seeing
     // `unavailable` needs to know whether anything has been tried since boot —
     // a stuck process and a real outage otherwise render identically.
@@ -1096,6 +1095,13 @@ export async function getSharedPersistenceService(
     })();
     try {
       const svc = await Promise.race([init, timeout]);
+      if (generation !== _resetGeneration) {
+        // Reset since this init started: nothing holds the service, so close it.
+        void Promise.resolve(svc.close?.()).catch((closeErr) =>
+          log.debug(`[shared-persistence] close() of a pre-reset init failed: ${String(closeErr)}`)
+        );
+        return svc;
+      }
       _instance = svc;
       _dbStatus = "ok"; // gh#1761: mark DB healthy on successful init
       // mt#3826: a successful init is as much a recovery signal as a
@@ -1108,13 +1114,16 @@ export async function getSharedPersistenceService(
       // Clear the cached promise so the NEXT caller retries with fresh state,
       // whether init rejected OR timed out. Without the timeout+reset a hang
       // would wedge every subsequent caller forever (mt#2244).
-      _initPromise = null;
-      _dbStatus = "degraded"; // gh#1761: mark DB degraded on any init failure
-      // mt#3826: init is where the driver's connect error surfaces FIRST and
-      // most directly — before any probe deadline can mask it behind a
-      // code-less Error. Classifying here is what makes a blocked port legible
-      // on the very first attempt rather than only via the late-rejection path.
-      noteFailure(err);
+      // Not after a reset: the promise and the status are a later lifetime's by then.
+      if (generation === _resetGeneration) {
+        _initPromise = null;
+        _dbStatus = "degraded"; // gh#1761: mark DB degraded on any init failure
+        // mt#3826: init is where the driver's connect error surfaces FIRST and
+        // most directly — before any probe deadline can mask it behind a
+        // code-less Error. Classifying here is what makes a blocked port legible
+        // on the very first attempt rather than only via the late-rejection path.
+        noteFailure(err);
+      }
       if (err instanceof PersistenceInitTimeoutError) {
         log.warn(
           `[shared-persistence] PersistenceService init timed out after ` +
@@ -1194,7 +1203,7 @@ export function startDbRetryBackoff(
       stopped = true;
     } catch (err) {
       // Still down — schedule next attempt.
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = getLoggableErrorSummary(err);
       log.warn(`[shared-persistence] DB retry failed (${msg}); next attempt in ${intervalMs}ms`);
       if (!stopped) {
         retryHandle = setTimeout(() => void attempt(), intervalMs);
@@ -1230,6 +1239,7 @@ export function __resetSharedPersistenceForTests(): void {
   // left a probe outstanding would otherwise make the next test report degraded.
   _dbCheck = { checkedAt: null, latencyMs: null };
   _outstandingProbe = null;
+  _resetGeneration++;
   _lastProbeFinishedAtMs = null;
   // mt#3638: recycle state is module-level too — a test that triggered a
   // recycle would otherwise leave the next test rate-limited or a bumped epoch.

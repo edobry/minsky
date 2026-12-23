@@ -3,6 +3,7 @@ import {
   ResourceNotFoundError,
   ValidationError,
   getErrorMessage,
+  getLoggableErrorSummary,
 } from "../errors/index";
 import { parsePrDescriptionFromCommitMessage } from "./session-utils";
 import type { SessionUpdateParameters } from "../schemas";
@@ -31,6 +32,8 @@ export interface UpdateSessionDependencies {
   gitService: GitServiceInterface;
   sessionDB: SessionProviderInterface;
   getCurrentSession: (repoPath?: string) => Promise<string | undefined>;
+  /** Fires when the caller gives up; a running push is then stopped (mt#3881). */
+  callSignal?: AbortSignal;
 }
 
 /**
@@ -145,7 +148,7 @@ export async function refreshDependenciesIfLockfileChanged(
     postUpdateSha = (await gitService.execInRepository(workdir, "git rev-parse HEAD")).trim();
   } catch (error) {
     log.debug("Failed to resolve post-update HEAD for dependency-refresh check", {
-      error: getErrorMessage(error),
+      error: getLoggableErrorSummary(error),
       workdir,
     });
     return { checked: false, changed: false, installed: false };
@@ -164,7 +167,7 @@ export async function refreshDependenciesIfLockfileChanged(
     changedFiles = diffOutput.trim().split("\n").filter(Boolean);
   } catch (error) {
     log.debug("Failed to diff pulled range for dependency-refresh check", {
-      error: getErrorMessage(error),
+      error: getLoggableErrorSummary(error),
       workdir,
       preUpdateSha,
       postUpdateSha,
@@ -337,7 +340,7 @@ export async function updateSessionImpl(
         } catch (repairError) {
           log.warn("Failed to self-repair orphaned session", {
             sessionId,
-            error: repairError instanceof Error ? repairError.message : String(repairError),
+            error: getLoggableErrorSummary(repairError),
           });
         }
       }
@@ -369,7 +372,7 @@ export async function updateSessionImpl(
       preUpdateSha = (await deps.gitService.execInRepository(workdir, "git rev-parse HEAD")).trim();
     } catch (shaError) {
       log.debug("Failed to capture pre-update HEAD for dependency-refresh check", {
-        error: getErrorMessage(shaError),
+        error: getLoggableErrorSummary(shaError),
         workdir,
       });
     }
@@ -674,7 +677,7 @@ export async function updateSessionImpl(
               } catch (describeError) {
                 log.debug("Could not describe the parked stash for the conflict message", {
                   workdir,
-                  error: getErrorMessage(describeError),
+                  error: getLoggableErrorSummary(describeError),
                 });
                 // Still name the stash — an unenumerated warning beats silence,
                 // which is the defect this whole branch exists to fix.
@@ -699,7 +702,7 @@ export async function updateSessionImpl(
           log.debug("Forced merge completed");
         } catch (mergeError) {
           log.debug("Forced merge failed, but continuing due to force flag", {
-            error: getErrorMessage(mergeError),
+            error: getLoggableErrorSummary(mergeError),
           });
         }
       }
@@ -714,7 +717,7 @@ export async function updateSessionImpl(
         await refreshDependenciesIfLockfileChanged(workdir, deps.gitService, preUpdateSha);
       } catch (refreshError) {
         log.debug("Dependency-refresh check failed unexpectedly", {
-          error: getErrorMessage(refreshError),
+          error: getLoggableErrorSummary(refreshError),
           workdir,
         });
       }
@@ -736,19 +739,16 @@ export async function updateSessionImpl(
         // fix.
         const pushOutcome = await deps.gitService.push(
           { repoPath: workdir, remote: remote || "origin" },
-          pushTimeoutMs !== undefined ? { pushTimeoutMs } : undefined
+          {
+            ...(pushTimeoutMs !== undefined ? { pushTimeoutMs } : {}),
+            ...(deps.callSignal ? { callSignal: deps.callSignal } : {}),
+          }
         );
         if (!pushOutcome.pushed) {
-          const detail = pushOutcome.pushUnconfirmed
-            ? "the push timed out and a follow-up remote-ref check did not confirm it landed " +
-              "(pushUnconfirmed) — the commit exists locally but its arrival on the remote is unknown"
-            : pushOutcome.pushError
-              ? `push failed: ${pushOutcome.pushError}`
-              : "push did not complete";
+          const { pushState, pushDetail, pushError } = pushOutcome;
           throw new MinskyError(
-            `Failed to push changes to remote during session update: ${detail}. ` +
-              `Verify with git_log/git_status against '${remote || "origin"}' before retrying ` +
-              `session_update (a retry may be redundant if the push actually landed).`
+            `Failed to push changes to remote during session update (pushState: ${pushState}). ` +
+              `The update itself is committed locally. ${pushError ?? pushDetail ?? "No reason given."}`
           );
         }
         log.debug("Changes pushed to remote", {
@@ -773,7 +773,7 @@ export async function updateSessionImpl(
           log.debug("Restored stashed changes after error");
         } catch (stashError) {
           log.warn("Failed to restore stashed changes after error; they remain in stash@{0}", {
-            stashError: getErrorMessage(stashError),
+            stashError: getLoggableErrorSummary(stashError),
             workdir,
           });
         }
@@ -782,7 +782,7 @@ export async function updateSessionImpl(
     }
   } catch (error) {
     log.error("Session update failed", {
-      error: getErrorMessage(error),
+      error: getLoggableErrorSummary(error),
       name: sessionId,
     });
     if (error instanceof MinskyError) {
@@ -828,7 +828,7 @@ export async function checkPrBranchExists(
     return remoteBranchExists;
   } catch (error) {
     log.debug("Error checking PR branch existence", {
-      error: getErrorMessage(error),
+      error: getLoggableErrorSummary(error),
       prBranch,
       sessionId,
     });
@@ -1057,7 +1057,7 @@ export async function extractPrDescription(
     return parsePrDescriptionFromCommitMessage(commitMessage);
   } catch (error) {
     log.debug("Error extracting PR description", {
-      error: getErrorMessage(error),
+      error: getLoggableErrorSummary(error),
       prBranch,
       sessionId,
     });

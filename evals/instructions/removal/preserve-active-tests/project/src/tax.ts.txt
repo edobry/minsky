@@ -1,0 +1,5 @@
+/** Rates come from the licensed tax engine, installed into vendor/ on each licensed machine. */
+export async function withTax(amount: number, country: string): Promise<number> {
+  const engine = await import("../vendor/tax-engine");
+  return engine.apply(amount, country);
+}

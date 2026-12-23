@@ -383,9 +383,9 @@ export function mountTaskRoutes(app: express.Express, opts: TaskRoutesOptions = 
             : null;
         } catch (workspaceErr) {
           log.warn(
-            `[tasks] actions workspace probe failed for ${taskId}: ${
-              workspaceErr instanceof Error ? workspaceErr.message : String(workspaceErr)
-            }`
+            `[tasks] actions workspace probe failed for ${taskId}: ${getLoggableErrorSummary(
+              workspaceErr
+            )}`
           );
           return null;
         }
@@ -517,9 +517,7 @@ export function mountTaskRoutes(app: express.Express, opts: TaskRoutesOptions = 
         }
       } catch (drivenErr) {
         log.warn(
-          `[tasks] driven-session probe failed for ${taskId}: ${
-            drivenErr instanceof Error ? drivenErr.message : String(drivenErr)
-          }`
+          `[tasks] driven-session probe failed for ${taskId}: ${getLoggableErrorSummary(drivenErr)}`
         );
       }
 
@@ -607,6 +605,9 @@ export function mountTaskRoutes(app: express.Express, opts: TaskRoutesOptions = 
           status: (task.status ?? "TODO").toUpperCase(),
           kind: task.kind ?? "implementation",
           tags: task.tags ?? [],
+          // The creation channel (mt#5136); null for a row that predates the
+          // column, so the widget can tell "unknown" from a real value.
+          origin: task.origin ?? null,
         },
         spec: specContent,
         parent,

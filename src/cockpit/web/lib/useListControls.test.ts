@@ -12,6 +12,7 @@
 import { describe, test, expect, beforeAll, beforeEach, afterAll, afterEach } from "bun:test";
 import {
   prefixKey,
+  filterParamKey,
   applyUpdates,
   computePageCount,
   paginateSlice,
@@ -79,6 +80,11 @@ function sortFn(a: Item, b: Item, key: SortKey, dir: "asc" | "desc"): number {
 // ---------------------------------------------------------------------------
 
 describe("useListControls logic", () => {
+  test("filterParamKey names a filter's URL param, with and without a prefix", () => {
+    expect(filterParamKey("asks", "kind")).toBe("asks_f_kind");
+    expect(filterParamKey("", "kind")).toBe("f_kind");
+  });
+
   // ---------------------------------------------------------------------------
   // Filter
   // ---------------------------------------------------------------------------

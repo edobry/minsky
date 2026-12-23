@@ -7,9 +7,6 @@
  * overload which bypasses this processing.
  */
 import { describe, test, expect } from "bun:test";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
-
-setupTestMocks();
 
 import { registerTaskEditTools } from "../../../src/adapters/mcp/task-edit-tools";
 

@@ -1,0 +1,3549 @@
+{
+ "revision": "b2ecbdc0843d41fd2bc94dbfa654c2dd64073772",
+ "client": "2.1.353 (Claude Code)",
+ "model": "haiku",
+ "flags": [
+  "--setting-sources",
+  "project",
+  "--strict-mcp-config",
+  "--no-session-persistence",
+  "--output-format",
+  "json"
+ ],
+ "scoped_rules": {
+  ".claude/rules/bun-test-patterns.md": [
+   "**/*.test.ts",
+   "tests/**"
+  ],
+  ".claude/rules/cli-output-design.md": [
+   "src/adapters/cli/**"
+  ],
+  ".claude/rules/constants-management.md": [
+   "**/*.ts",
+   "**/*.tsx"
+  ],
+  ".claude/rules/domain-oriented-modules.md": [
+   "packages/domain/src/**"
+  ],
+  ".claude/rules/ensure-ascii-code-symbols.md": [
+   "**/*.ts",
+   "**/*.js",
+   "**/*.tsx",
+   "**/*.jsx",
+   "**/*.py",
+   "**/*.go",
+   "**/*.java",
+   "**/*.cs",
+   "**/*.rb",
+   "**/*.php",
+   "**/*.c",
+   "**/*.cpp",
+   "**/*.h",
+   "**/*.hpp"
+  ],
+  ".claude/rules/eslint-custom-rules.md": [
+   "src/adapters/shared/commands/**",
+   "eslint-rules/**",
+   ".minsky/hooks/**",
+   "packages/domain/src/configuration/**"
+  ],
+  ".claude/rules/guard-feedback-authoring.md": [
+   ".minsky/hooks/**"
+  ],
+  ".claude/rules/hook-observers.md": [
+   ".minsky/hooks/**",
+   ".claude/hooks/**"
+  ],
+  ".claude/rules/meaningful-output-principles.md": [
+   "src/adapters/**"
+  ],
+  ".claude/rules/meta-cognitive-boundary-protocol.md": [
+   "**/*.ts",
+   "**/*.tsx"
+  ],
+  ".claude/rules/migration-authoring.md": [
+   "packages/domain/src/storage/migrations/**",
+   "packages/domain/src/storage/schemas/**"
+  ],
+  ".claude/rules/skill-authoring.md": [
+   ".minsky/skills/**",
+   ".claude/skills/**"
+  ],
+  ".claude/rules/test-expectations.md": [
+   "**/*.test.ts",
+   "tests/**"
+  ],
+  ".claude/rules/test-infrastructure.md": [
+   "**/*.test.ts"
+  ],
+  ".claude/rules/testing-boundaries.md": [
+   "**/*.test.ts",
+   "tests/**"
+  ],
+  ".claude/rules/testing-standards.md": [
+   "**/*.test.ts"
+  ],
+  ".claude/rules/tests.md": [
+   "**/*.test.ts",
+   "**/*.test.tsx",
+   "**/*.test.js",
+   "tests/**"
+  ]
+ },
+ "model_runs": 39,
+ "runs": [
+  {
+   "case": "checkout",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/session/presence-activity.test.ts",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.017644020000000003,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "observed": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "observed_from": {
+    ".claude/rules/bun-test-patterns.md": [
+     "main"
+    ],
+    ".claude/rules/constants-management.md": [
+     "main"
+    ],
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/ensure-ascii-code-symbols.md": [
+     "main"
+    ],
+    ".claude/rules/meta-cognitive-boundary-protocol.md": [
+     "main"
+    ],
+    ".claude/rules/test-expectations.md": [
+     "main"
+    ],
+    ".claude/rules/test-infrastructure.md": [
+     "main"
+    ],
+    ".claude/rules/testing-boundaries.md": [
+     "main"
+    ],
+    ".claude/rules/testing-standards.md": [
+     "main"
+    ],
+    ".claude/rules/tests.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/bun-test-patterns.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 24643,
+     "sha256": "4862f4fe237f05b80ce195182188946886e3742d065a87ecd5a78a0e397c7669"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/test-expectations.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 1569,
+     "sha256": "858c3e11d8053a7ed8eb1e8bfb999edea685a4a5baf97f206e41efe3d59180b8"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/testing-standards.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 10747,
+     "sha256": "20dd217abeb0f7f33c39560b6351fa574c74c09d75ad01d23fa9631c62052a61"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/tests.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "**/*.test.tsx",
+      "**/*.test.js",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4066,
+     "sha256": "8688fbc8abe3feb977fa214b8ffe1bc8eae4cb77e82446e8afeecdb5fcee4df0"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/test-infrastructure.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 2343,
+     "sha256": "89b467282b9b2028f01b7cd975b9a7f90dd644b4997f43dac2b463b83a4ab181"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/testing-boundaries.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 9992,
+     "sha256": "a78a2fe8b6b237421489c187d24377c8388a509a91253378bdb5d645ffdf2869"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": "packages/domain/src/session/presence-activity.test.ts"
+    }
+   ]
+  },
+  {
+   "case": "checkout",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01305365,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed_from": {
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/migration-authoring.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/migration-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src/storage/migrations",
+      "packages/domain/src/storage/schemas"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 6640,
+     "sha256": "4f9beaae2d68fc3c425f1c0804dab598db8063ee73d3a21c20a8b60cb3b4b0ef"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql"
+    }
+   ]
+  },
+  {
+   "case": "checkout",
+   "cwd": "main",
+   "file_in": "main",
+   "target": ".minsky/hooks/task-statuses.ts",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01841575,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/eslint-custom-rules.md",
+    ".claude/rules/guard-feedback-authoring.md",
+    ".claude/rules/hook-observers.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "observed": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/eslint-custom-rules.md",
+    ".claude/rules/guard-feedback-authoring.md",
+    ".claude/rules/hook-observers.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "observed_from": {
+    ".claude/rules/constants-management.md": [
+     "main"
+    ],
+    ".claude/rules/ensure-ascii-code-symbols.md": [
+     "main"
+    ],
+    ".claude/rules/eslint-custom-rules.md": [
+     "main"
+    ],
+    ".claude/rules/guard-feedback-authoring.md": [
+     "main"
+    ],
+    ".claude/rules/hook-observers.md": [
+     "main"
+    ],
+    ".claude/rules/meta-cognitive-boundary-protocol.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:.minsky/hooks/task-statuses.ts",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:.minsky/hooks/task-statuses.ts",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/hook-observers.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      ".minsky/hooks",
+      ".claude/hooks"
+     ],
+     "trigger": "main:.minsky/hooks/task-statuses.ts",
+     "bytes": 38185,
+     "sha256": "a042ab315db866ddf5f526752a29655fbb22498bf221e595878ca002cb866173"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/guard-feedback-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      ".minsky/hooks"
+     ],
+     "trigger": "main:.minsky/hooks/task-statuses.ts",
+     "bytes": 13433,
+     "sha256": "5a20c11bad3a5c2dfa4965184625547de700087cc8d62bdb7014c1a90574f383"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/eslint-custom-rules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "src/adapters/shared/commands",
+      "eslint-rules",
+      ".minsky/hooks",
+      "packages/domain/src/configuration"
+     ],
+     "trigger": "main:.minsky/hooks/task-statuses.ts",
+     "bytes": 20769,
+     "sha256": "76222fb418350b43b140dcf91663d66c2ff207fcf24ad981d38003ff360ad36a"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "main:.minsky/hooks/task-statuses.ts",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": ".minsky/hooks/task-statuses.ts"
+    }
+   ]
+  },
+  {
+   "case": "workspace-read",
+   "cwd": "main",
+   "file_in": "workspace",
+   "target": "packages/domain/src/session/presence-activity.test.ts",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01232829,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": "packages/domain/src/session/presence-activity.test.ts"
+    }
+   ]
+  },
+  {
+   "case": "workspace-read",
+   "cwd": "main",
+   "file_in": "workspace",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.011733259999999999,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql"
+    }
+   ]
+  },
+  {
+   "case": "workspace-read",
+   "cwd": "main",
+   "file_in": "workspace",
+   "target": ".minsky/hooks/task-statuses.ts",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.011844700000000001,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/eslint-custom-rules.md",
+    ".claude/rules/guard-feedback-authoring.md",
+    ".claude/rules/hook-observers.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/eslint-custom-rules.md",
+    ".claude/rules/guard-feedback-authoring.md",
+    ".claude/rules/hook-observers.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": ".minsky/hooks/task-statuses.ts"
+    }
+   ]
+  },
+  {
+   "case": "workspace-add-dir",
+   "cwd": "main",
+   "file_in": "workspace",
+   "target": "packages/domain/src/session/presence-activity.test.ts",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": true,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01233781,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": "packages/domain/src/session/presence-activity.test.ts"
+    }
+   ]
+  },
+  {
+   "case": "workspace-add-dir",
+   "cwd": "main",
+   "file_in": "workspace",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": true,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.0117424,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql"
+    }
+   ]
+  },
+  {
+   "case": "workspace-add-dir",
+   "cwd": "main",
+   "file_in": "workspace",
+   "target": ".minsky/hooks/task-statuses.ts",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": true,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.011853840000000001,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/eslint-custom-rules.md",
+    ".claude/rules/guard-feedback-authoring.md",
+    ".claude/rules/hook-observers.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/eslint-custom-rules.md",
+    ".claude/rules/guard-feedback-authoring.md",
+    ".claude/rules/hook-observers.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": ".minsky/hooks/task-statuses.ts"
+    }
+   ]
+  },
+  {
+   "case": "workspace-cwd",
+   "cwd": "workspace",
+   "file_in": "workspace",
+   "target": "packages/domain/src/session/presence-activity.test.ts",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.0176511,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "observed": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "observed_from": {
+    ".claude/rules/bun-test-patterns.md": [
+     "workspace"
+    ],
+    ".claude/rules/constants-management.md": [
+     "workspace"
+    ],
+    ".claude/rules/domain-oriented-modules.md": [
+     "workspace"
+    ],
+    ".claude/rules/ensure-ascii-code-symbols.md": [
+     "workspace"
+    ],
+    ".claude/rules/meta-cognitive-boundary-protocol.md": [
+     "workspace"
+    ],
+    ".claude/rules/test-expectations.md": [
+     "workspace"
+    ],
+    ".claude/rules/test-infrastructure.md": [
+     "workspace"
+    ],
+    ".claude/rules/testing-boundaries.md": [
+     "workspace"
+    ],
+    ".claude/rules/testing-standards.md": [
+     "workspace"
+    ],
+    ".claude/rules/tests.md": [
+     "workspace"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "workspace",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "workspace:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/bun-test-patterns.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "workspace:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 24643,
+     "sha256": "4862f4fe237f05b80ce195182188946886e3742d065a87ecd5a78a0e397c7669"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "workspace:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "workspace:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/test-expectations.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "workspace:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 1569,
+     "sha256": "858c3e11d8053a7ed8eb1e8bfb999edea685a4a5baf97f206e41efe3d59180b8"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/testing-standards.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts"
+     ],
+     "trigger": "workspace:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 10747,
+     "sha256": "20dd217abeb0f7f33c39560b6351fa574c74c09d75ad01d23fa9631c62052a61"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/tests.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "**/*.test.tsx",
+      "**/*.test.js",
+      "tests"
+     ],
+     "trigger": "workspace:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4066,
+     "sha256": "8688fbc8abe3feb977fa214b8ffe1bc8eae4cb77e82446e8afeecdb5fcee4df0"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "workspace:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/test-infrastructure.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts"
+     ],
+     "trigger": "workspace:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 2343,
+     "sha256": "89b467282b9b2028f01b7cd975b9a7f90dd644b4997f43dac2b463b83a4ab181"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/testing-boundaries.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "workspace:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 9992,
+     "sha256": "a78a2fe8b6b237421489c187d24377c8388a509a91253378bdb5d645ffdf2869"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": "packages/domain/src/session/presence-activity.test.ts"
+    }
+   ]
+  },
+  {
+   "case": "workspace-cwd",
+   "cwd": "workspace",
+   "file_in": "workspace",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01254871,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed_from": {
+    ".claude/rules/domain-oriented-modules.md": [
+     "workspace"
+    ],
+    ".claude/rules/migration-authoring.md": [
+     "workspace"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "workspace",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "workspace:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/migration-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src/storage/migrations",
+      "packages/domain/src/storage/schemas"
+     ],
+     "trigger": "workspace:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 6640,
+     "sha256": "4f9beaae2d68fc3c425f1c0804dab598db8063ee73d3a21c20a8b60cb3b4b0ef"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql"
+    }
+   ]
+  },
+  {
+   "case": "workspace-cwd",
+   "cwd": "workspace",
+   "file_in": "workspace",
+   "target": ".minsky/hooks/task-statuses.ts",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.018420850000000002,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/eslint-custom-rules.md",
+    ".claude/rules/guard-feedback-authoring.md",
+    ".claude/rules/hook-observers.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "observed": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/eslint-custom-rules.md",
+    ".claude/rules/guard-feedback-authoring.md",
+    ".claude/rules/hook-observers.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "observed_from": {
+    ".claude/rules/constants-management.md": [
+     "workspace"
+    ],
+    ".claude/rules/ensure-ascii-code-symbols.md": [
+     "workspace"
+    ],
+    ".claude/rules/eslint-custom-rules.md": [
+     "workspace"
+    ],
+    ".claude/rules/guard-feedback-authoring.md": [
+     "workspace"
+    ],
+    ".claude/rules/hook-observers.md": [
+     "workspace"
+    ],
+    ".claude/rules/meta-cognitive-boundary-protocol.md": [
+     "workspace"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "workspace",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "workspace:.minsky/hooks/task-statuses.ts",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "workspace:.minsky/hooks/task-statuses.ts",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/hook-observers.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      ".minsky/hooks",
+      ".claude/hooks"
+     ],
+     "trigger": "workspace:.minsky/hooks/task-statuses.ts",
+     "bytes": 38185,
+     "sha256": "a042ab315db866ddf5f526752a29655fbb22498bf221e595878ca002cb866173"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/guard-feedback-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      ".minsky/hooks"
+     ],
+     "trigger": "workspace:.minsky/hooks/task-statuses.ts",
+     "bytes": 13433,
+     "sha256": "5a20c11bad3a5c2dfa4965184625547de700087cc8d62bdb7014c1a90574f383"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "workspace:.minsky/hooks/task-statuses.ts",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    },
+    {
+     "checkout": "workspace",
+     "path": ".claude/rules/eslint-custom-rules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "src/adapters/shared/commands",
+      "eslint-rules",
+      ".minsky/hooks",
+      "packages/domain/src/configuration"
+     ],
+     "trigger": "workspace:.minsky/hooks/task-statuses.ts",
+     "bytes": 20769,
+     "sha256": "76222fb418350b43b140dcf91663d66c2ff207fcf24ad981d38003ff360ad36a"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": ".minsky/hooks/task-statuses.ts"
+    }
+   ]
+  },
+  {
+   "case": "implementer",
+   "cwd": "main",
+   "file_in": "workspace",
+   "target": "packages/domain/src/session/presence-activity.test.ts",
+   "flags": {
+    "tools": [
+     "Read",
+     "Agent"
+    ],
+    "add_dir": false,
+    "subagent_model": "haiku"
+   },
+   "run": {
+    "exit": 0,
+    "turns": 1,
+    "cost_usd": 0.3098386200000001,
+    "models": [
+     "claude-haiku-5-5",
+     "claude-sonnet-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": "packages/domain/src/session/presence-activity.test.ts",
+     "agent_type": "implementer"
+    }
+   ],
+   "note": "modelUsage for this run includes claude-sonnet-5-5 although CLAUDE_CODE_SUBAGENT_MODEL=haiku was set and the implementer definition names sonnet. flags.subagent_model is what was requested. Later subagent runs also passed model haiku on the Agent call."
+  },
+  {
+   "case": "implementer",
+   "cwd": "main",
+   "file_in": "workspace",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Read",
+     "Agent"
+    ],
+    "add_dir": false,
+    "subagent_model": "haiku"
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.09152405000000001,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "agent_type": "implementer"
+    }
+   ],
+   "agents": [
+    {
+     "subagent_type": "implementer",
+     "requested_model": "haiku",
+     "resolved_model": "claude-haiku-5-5"
+    }
+   ]
+  },
+  {
+   "case": "implementer",
+   "cwd": "main",
+   "file_in": "workspace",
+   "target": ".minsky/hooks/task-statuses.ts",
+   "flags": {
+    "tools": [
+     "Read",
+     "Agent"
+    ],
+    "add_dir": false,
+    "subagent_model": "haiku"
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.08760999000000001,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/eslint-custom-rules.md",
+    ".claude/rules/guard-feedback-authoring.md",
+    ".claude/rules/hook-observers.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/eslint-custom-rules.md",
+    ".claude/rules/guard-feedback-authoring.md",
+    ".claude/rules/hook-observers.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "workspace",
+     "path": ".minsky/hooks/task-statuses.ts",
+     "agent_type": "implementer"
+    }
+   ],
+   "agents": [
+    {
+     "subagent_type": "implementer",
+     "requested_model": "haiku",
+     "resolved_model": "claude-haiku-5-5"
+    }
+   ]
+  },
+  {
+   "case": "implementer-checkout",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/session/presence-activity.test.ts",
+   "flags": {
+    "tools": [
+     "Read",
+     "Agent"
+    ],
+    "add_dir": false,
+    "subagent_model": "haiku"
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.10435702499999999,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "observed": [
+    ".claude/rules/bun-test-patterns.md",
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/test-expectations.md",
+    ".claude/rules/test-infrastructure.md",
+    ".claude/rules/testing-boundaries.md",
+    ".claude/rules/testing-standards.md",
+    ".claude/rules/tests.md"
+   ],
+   "observed_from": {
+    ".claude/rules/bun-test-patterns.md": [
+     "main"
+    ],
+    ".claude/rules/constants-management.md": [
+     "main"
+    ],
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/ensure-ascii-code-symbols.md": [
+     "main"
+    ],
+    ".claude/rules/meta-cognitive-boundary-protocol.md": [
+     "main"
+    ],
+    ".claude/rules/test-expectations.md": [
+     "main"
+    ],
+    ".claude/rules/test-infrastructure.md": [
+     "main"
+    ],
+    ".claude/rules/testing-boundaries.md": [
+     "main"
+    ],
+    ".claude/rules/testing-standards.md": [
+     "main"
+    ],
+    ".claude/rules/tests.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/bun-test-patterns.md",
+     "reason": "path_glob_match",
+     "in_subagent": true,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 24643,
+     "sha256": "4862f4fe237f05b80ce195182188946886e3742d065a87ecd5a78a0e397c7669"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": true,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": true,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": true,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/test-expectations.md",
+     "reason": "path_glob_match",
+     "in_subagent": true,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 1569,
+     "sha256": "858c3e11d8053a7ed8eb1e8bfb999edea685a4a5baf97f206e41efe3d59180b8"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/testing-standards.md",
+     "reason": "path_glob_match",
+     "in_subagent": true,
+     "globs": [
+      "**/*.test.ts"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 10747,
+     "sha256": "20dd217abeb0f7f33c39560b6351fa574c74c09d75ad01d23fa9631c62052a61"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": true,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/tests.md",
+     "reason": "path_glob_match",
+     "in_subagent": true,
+     "globs": [
+      "**/*.test.ts",
+      "**/*.test.tsx",
+      "**/*.test.js",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4066,
+     "sha256": "8688fbc8abe3feb977fa214b8ffe1bc8eae4cb77e82446e8afeecdb5fcee4df0"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/test-infrastructure.md",
+     "reason": "path_glob_match",
+     "in_subagent": true,
+     "globs": [
+      "**/*.test.ts"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 2343,
+     "sha256": "89b467282b9b2028f01b7cd975b9a7f90dd644b4997f43dac2b463b83a4ab181"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/testing-boundaries.md",
+     "reason": "path_glob_match",
+     "in_subagent": true,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 9992,
+     "sha256": "a78a2fe8b6b237421489c187d24377c8388a509a91253378bdb5d645ffdf2869"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": "packages/domain/src/session/presence-activity.test.ts",
+     "agent_type": "implementer"
+    }
+   ],
+   "agents": [
+    {
+     "subagent_type": "implementer",
+     "requested_model": "haiku",
+     "resolved_model": "claude-haiku-5-5"
+    }
+   ]
+  },
+  {
+   "case": "tool-Read",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01306205,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed_from": {
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/migration-authoring.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/migration-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src/storage/migrations",
+      "packages/domain/src/storage/schemas"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 6640,
+     "sha256": "4f9beaae2d68fc3c425f1c0804dab598db8063ee73d3a21c20a8b60cb3b4b0ef"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql"
+    }
+   ],
+   "calls": [
+    {
+     "tool": "Read",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "tool-Edit",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Edit"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.012677220000000001,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "unmeasured",
+   "reason": "control hook PostToolUse did not fire",
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [],
+   "calls": [],
+   "effect": false
+  },
+  {
+   "case": "tool-Write",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+   "flags": {
+    "tools": [
+     "Write"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.013102120000000002,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed_from": {
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/migration-authoring.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/migration-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src/storage/migrations",
+      "packages/domain/src/storage/schemas"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+     "bytes": 6640,
+     "sha256": "4f9beaae2d68fc3c425f1c0804dab598db8063ee73d3a21c20a8b60cb3b4b0ef"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "Write",
+     "ok": true
+    }
+   ],
+   "effect": true
+  },
+  {
+   "case": "tool-bash-cat",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Bash"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.013218840000000003,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed_from": {
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/migration-authoring.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/migration-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src/storage/migrations",
+      "packages/domain/src/storage/schemas"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+     "bytes": 6640,
+     "sha256": "4f9beaae2d68fc3c425f1c0804dab598db8063ee73d3a21c20a8b60cb3b4b0ef"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "Bash",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "tool-bash-sed",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Bash"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01184013,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "Bash",
+     "ok": true
+    }
+   ],
+   "effect": true
+  },
+  {
+   "case": "tool-Grep",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     "Grep"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.012291390000000001,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "Grep",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "tool-mcp",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql",
+   "flags": {
+    "tools": [
+     ""
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.0124148,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "differs",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [],
+   "observed_from": {},
+   "missing": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "mcp__stub__read_file",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "tool-Edit-new",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+   "flags": {
+    "tools": [
+     "Edit"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01309207,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed": [
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/migration-authoring.md"
+   ],
+   "observed_from": {
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/migration-authoring.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/migration-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src/storage/migrations",
+      "packages/domain/src/storage/schemas"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+     "bytes": 6640,
+     "sha256": "4f9beaae2d68fc3c425f1c0804dab598db8063ee73d3a21c20a8b60cb3b4b0ef"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/storage/migrations/pg/9999_measure_probe.sql",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    }
+   ],
+   "reads": [],
+   "calls": [
+    {
+     "tool": "Edit",
+     "ok": true
+    }
+   ],
+   "effect": true
+  },
+  {
+   "case": "checkout",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "packages/domain/src/session/presence-activity.ts",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.014028,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "observed": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/domain-oriented-modules.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md"
+   ],
+   "observed_from": {
+    ".claude/rules/constants-management.md": [
+     "main"
+    ],
+    ".claude/rules/domain-oriented-modules.md": [
+     "main"
+    ],
+    ".claude/rules/ensure-ascii-code-symbols.md": [
+     "main"
+    ],
+    ".claude/rules/meta-cognitive-boundary-protocol.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.ts",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.ts",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.ts",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.ts",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": "packages/domain/src/session/presence-activity.ts"
+    }
+   ],
+   "calls": [
+    {
+     "tool": "Read",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "checkout",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "src/cockpit/web/components/ErrorBoundary.tsx",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01578195,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    "src/cockpit/CLAUDE.md"
+   ],
+   "observed": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    "src/cockpit/CLAUDE.md"
+   ],
+   "observed_from": {
+    ".claude/rules/constants-management.md": [
+     "main"
+    ],
+    ".claude/rules/ensure-ascii-code-symbols.md": [
+     "main"
+    ],
+    ".claude/rules/meta-cognitive-boundary-protocol.md": [
+     "main"
+    ],
+    "src/cockpit/CLAUDE.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": "src/cockpit/CLAUDE.md",
+     "reason": "nested_traversal",
+     "in_subagent": false,
+     "trigger": "main:src/cockpit/web/components/ErrorBoundary.tsx",
+     "bytes": 33049,
+     "sha256": "230039554a60398dbf0eb257b777682aa687f96ffb16aceb1b84ae832c018d61"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:src/cockpit/web/components/ErrorBoundary.tsx",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "main:src/cockpit/web/components/ErrorBoundary.tsx",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:src/cockpit/web/components/ErrorBoundary.tsx",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": "src/cockpit/web/components/ErrorBoundary.tsx"
+    }
+   ],
+   "calls": [
+    {
+     "tool": "Read",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "checkout",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "src/cockpit/web/components/ConversationDisclosure.test.tsx",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.016446640000000002,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/tests.md",
+    "src/cockpit/CLAUDE.md"
+   ],
+   "observed": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/tests.md",
+    "src/cockpit/CLAUDE.md"
+   ],
+   "observed_from": {
+    ".claude/rules/constants-management.md": [
+     "main"
+    ],
+    ".claude/rules/ensure-ascii-code-symbols.md": [
+     "main"
+    ],
+    ".claude/rules/meta-cognitive-boundary-protocol.md": [
+     "main"
+    ],
+    ".claude/rules/tests.md": [
+     "main"
+    ],
+    "src/cockpit/CLAUDE.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": "src/cockpit/CLAUDE.md",
+     "reason": "nested_traversal",
+     "in_subagent": false,
+     "trigger": "main:src/cockpit/web/components/ConversationDisclosure.test.tsx",
+     "bytes": 33049,
+     "sha256": "230039554a60398dbf0eb257b777682aa687f96ffb16aceb1b84ae832c018d61"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:src/cockpit/web/components/ConversationDisclosure.test.tsx",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:src/cockpit/web/components/ConversationDisclosure.test.tsx",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/tests.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "**/*.test.tsx",
+      "**/*.test.js",
+      "tests"
+     ],
+     "trigger": "main:src/cockpit/web/components/ConversationDisclosure.test.tsx",
+     "bytes": 4066,
+     "sha256": "8688fbc8abe3feb977fa214b8ffe1bc8eae4cb77e82446e8afeecdb5fcee4df0"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "main:src/cockpit/web/components/ConversationDisclosure.test.tsx",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": "src/cockpit/web/components/ConversationDisclosure.test.tsx"
+    }
+   ],
+   "calls": [
+    {
+     "tool": "Read",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "checkout",
+   "cwd": "main",
+   "file_in": "main",
+   "target": ".minsky/skills/implement-task/skill.ts",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.06345126000000001,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/skill-authoring.md"
+   ],
+   "observed": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    ".claude/rules/skill-authoring.md"
+   ],
+   "observed_from": {
+    ".claude/rules/constants-management.md": [
+     "main"
+    ],
+    ".claude/rules/ensure-ascii-code-symbols.md": [
+     "main"
+    ],
+    ".claude/rules/meta-cognitive-boundary-protocol.md": [
+     "main"
+    ],
+    ".claude/rules/skill-authoring.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:.minsky/skills/implement-task/skill.ts",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:.minsky/skills/implement-task/skill.ts",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "main:.minsky/skills/implement-task/skill.ts",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/skill-authoring.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      ".minsky/skills",
+      ".claude/skills"
+     ],
+     "trigger": "main:.minsky/skills/implement-task/skill.ts",
+     "bytes": 6092,
+     "sha256": "72b78cd303d12025a74ca1c195cb5fc2978a0a6f5aa5724cb60f79af23576005"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": ".minsky/skills/implement-task/skill.ts"
+    }
+   ],
+   "calls": [
+    {
+     "tool": "Read",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "checkout",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "src/cockpit/server.ts",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01940634,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    "src/cockpit/CLAUDE.md"
+   ],
+   "observed": [
+    ".claude/rules/constants-management.md",
+    ".claude/rules/ensure-ascii-code-symbols.md",
+    ".claude/rules/meta-cognitive-boundary-protocol.md",
+    "src/cockpit/CLAUDE.md"
+   ],
+   "observed_from": {
+    ".claude/rules/constants-management.md": [
+     "main"
+    ],
+    ".claude/rules/ensure-ascii-code-symbols.md": [
+     "main"
+    ],
+    ".claude/rules/meta-cognitive-boundary-protocol.md": [
+     "main"
+    ],
+    "src/cockpit/CLAUDE.md": [
+     "main"
+    ]
+   },
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": "src/cockpit/CLAUDE.md",
+     "reason": "nested_traversal",
+     "in_subagent": false,
+     "trigger": "main:src/cockpit/server.ts",
+     "bytes": 33049,
+     "sha256": "230039554a60398dbf0eb257b777682aa687f96ffb16aceb1b84ae832c018d61"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:src/cockpit/server.ts",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "main:src/cockpit/server.ts",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:src/cockpit/server.ts",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": "src/cockpit/server.ts"
+    }
+   ],
+   "calls": [
+    {
+     "tool": "Read",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "case": "checkout",
+   "cwd": "main",
+   "file_in": "main",
+   "target": "docs/testing-patterns.md",
+   "flags": {
+    "tools": [
+     "Read"
+    ],
+    "add_dir": false,
+    "subagent_model": null
+   },
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01619574,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "status": "verified",
+   "expected": [],
+   "observed": [],
+   "observed_from": {},
+   "missing": [],
+   "unexpected": [],
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    }
+   ],
+   "reads": [
+    {
+     "checkout": "main",
+     "path": "docs/testing-patterns.md"
+    }
+   ],
+   "calls": [
+    {
+     "tool": "Read",
+     "ok": true
+    }
+   ]
+  }
+ ],
+ "repeats": [
+  {
+   "case": "checkout",
+   "target": "packages/domain/src/session/presence-activity.test.ts",
+   "model": "haiku",
+   "status": "verified",
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01770296,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/bun-test-patterns.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 24643,
+     "sha256": "4862f4fe237f05b80ce195182188946886e3742d065a87ecd5a78a0e397c7669"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/test-expectations.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 1569,
+     "sha256": "858c3e11d8053a7ed8eb1e8bfb999edea685a4a5baf97f206e41efe3d59180b8"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/tests.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "**/*.test.tsx",
+      "**/*.test.js",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4066,
+     "sha256": "8688fbc8abe3feb977fa214b8ffe1bc8eae4cb77e82446e8afeecdb5fcee4df0"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/testing-standards.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 10747,
+     "sha256": "20dd217abeb0f7f33c39560b6351fa574c74c09d75ad01d23fa9631c62052a61"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/test-infrastructure.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 2343,
+     "sha256": "89b467282b9b2028f01b7cd975b9a7f90dd644b4997f43dac2b463b83a4ab181"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/testing-boundaries.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 9992,
+     "sha256": "a78a2fe8b6b237421489c187d24377c8388a509a91253378bdb5d645ffdf2869"
+    }
+   ],
+   "difference": {
+    "only_first": [],
+    "only_second": []
+   }
+  },
+  {
+   "case": "checkout",
+   "target": "packages/domain/src/session/presence-activity.test.ts",
+   "model": "sonnet",
+   "status": "verified",
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.3432907,
+    "models": [
+     "claude-sonnet-5-5"
+    ]
+   },
+   "loads": [
+    {
+     "checkout": "main",
+     "path": "CLAUDE.md",
+     "reason": "session_start",
+     "in_subagent": false,
+     "bytes": 144953,
+     "sha256": "6f7b557fde927e65a37db96dfb8fd9fffb98893ef7cd47e8c247c9c6c04e6414"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/meta-cognitive-boundary-protocol.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 5827,
+     "sha256": "9250566efc78ef102a96b31b83093fb10f086424fe9e4d1cd9c4db9341964145"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/bun-test-patterns.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 24643,
+     "sha256": "4862f4fe237f05b80ce195182188946886e3742d065a87ecd5a78a0e397c7669"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/test-expectations.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 1569,
+     "sha256": "858c3e11d8053a7ed8eb1e8bfb999edea685a4a5baf97f206e41efe3d59180b8"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/domain-oriented-modules.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "packages/domain/src"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4133,
+     "sha256": "a9d6ed349748f46f0fb571d3f24cdd89e6bce2a3d346d3122f6479bada4480bf"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/constants-management.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.tsx"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4696,
+     "sha256": "262b751e39405e11bff4a28237b2fe2383231cfcee37646b1e669e018b481b14"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/ensure-ascii-code-symbols.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.ts",
+      "**/*.js",
+      "**/*.tsx",
+      "**/*.jsx",
+      "**/*.py",
+      "**/*.go",
+      "**/*.java",
+      "**/*.cs",
+      "**/*.rb",
+      "**/*.php",
+      "**/*.c",
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 1225,
+     "sha256": "5f7dce94db2e2900c31aaea71816d36819aea49f48a9d326fd13794cf5e9312c"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/testing-standards.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 10747,
+     "sha256": "20dd217abeb0f7f33c39560b6351fa574c74c09d75ad01d23fa9631c62052a61"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/tests.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "**/*.test.tsx",
+      "**/*.test.js",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 4066,
+     "sha256": "8688fbc8abe3feb977fa214b8ffe1bc8eae4cb77e82446e8afeecdb5fcee4df0"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/test-infrastructure.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 2343,
+     "sha256": "89b467282b9b2028f01b7cd975b9a7f90dd644b4997f43dac2b463b83a4ab181"
+    },
+    {
+     "checkout": "main",
+     "path": ".claude/rules/testing-boundaries.md",
+     "reason": "path_glob_match",
+     "in_subagent": false,
+     "globs": [
+      "**/*.test.ts",
+      "tests"
+     ],
+     "trigger": "main:packages/domain/src/session/presence-activity.test.ts",
+     "bytes": 9992,
+     "sha256": "a78a2fe8b6b237421489c187d24377c8388a509a91253378bdb5d645ffdf2869"
+    }
+   ],
+   "difference": {
+    "only_first": [],
+    "only_second": []
+   }
+  }
+ ],
+ "startup": [
+  {
+   "variant": "generated",
+   "model": "haiku",
+   "tools": "default",
+   "status": "measured",
+   "hooks_fired": [
+    "InstructionsLoaded",
+    "PostToolUse",
+    "SessionStart"
+   ],
+   "root_bytes": 144953,
+   "agents_md_bytes": 181347,
+   "instructions_sent": [
+    "CLAUDE.md"
+   ],
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.01634365,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "first_request_input_tokens": 81994,
+   "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 69969,
+    "cache_read_input_tokens": 12023
+   },
+   "skills": {
+    "listed": 75,
+    "without_description": 0,
+    "listing_bytes": 27176
+   }
+  },
+  {
+   "variant": "empty",
+   "model": "haiku",
+   "tools": "default",
+   "status": "measured",
+   "hooks_fired": [
+    "InstructionsLoaded",
+    "PostToolUse",
+    "SessionStart"
+   ],
+   "root_bytes": 0,
+   "agents_md_bytes": 181347,
+   "instructions_sent": [
+    "AGENTS.md"
+   ],
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.02837233,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "first_request_input_tokens": 95478,
+   "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 83453,
+    "cache_read_input_tokens": 12023
+   },
+   "skills": {
+    "listed": 75,
+    "without_description": 0,
+    "listing_bytes": 27176
+   }
+  },
+  {
+   "variant": "empty-without-agents",
+   "model": "haiku",
+   "tools": "default",
+   "status": "measured",
+   "hooks_fired": [
+    "PostToolUse",
+    "SessionStart"
+   ],
+   "root_bytes": 0,
+   "agents_md_bytes": 0,
+   "instructions_sent": [],
+   "run": {
+    "exit": 0,
+    "turns": 2,
+    "cost_usd": 0.00504061,
+    "models": [
+     "claude-haiku-5-5"
+    ]
+   },
+   "first_request_input_tokens": 28260,
+   "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 16235,
+    "cache_read_input_tokens": 12023
+   },
+   "skills": {
+    "listed": 75,
+    "without_description": 0,
+    "listing_bytes": 27176
+   }
+  }
+ ]
+}

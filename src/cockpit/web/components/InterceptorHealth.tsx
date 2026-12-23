@@ -106,7 +106,10 @@ export function InterceptorStateChip({ state }: { state: InterceptorState }) {
 export function InterceptorCostFigure({ cost }: { cost: InterceptorCost | null }) {
   if (!cost) {
     return (
-      <span className="text-[9px] font-mono text-muted-foreground/70" data-testid="interceptor-cost-unmeasured">
+      <span
+        className="text-[9px] font-mono text-muted-foreground/70"
+        data-testid="interceptor-cost-unmeasured"
+      >
         no timing recorded
       </span>
     );
@@ -146,7 +149,9 @@ function AttentionCount({
       <strong className={unavailable ? "text-muted-foreground" : emphasis}>
         {unavailable ? "—" : value}
       </strong>{" "}
-      <span title={unavailable ? "The source for this count failed on the last refresh." : undefined}>
+      <span
+        title={unavailable ? "The source for this count failed on the last refresh." : undefined}
+      >
         {label}
       </span>
     </span>
@@ -217,7 +222,7 @@ export function InterceptorAttentionBar({
 }
 
 /**
- * Shown while the sweeper has not completed its first refresh.
+ * Shown while the page waits for the figures, and when there are none to show.
  *
  * Says which columns are missing and why, rather than rendering them empty —
  * the same discipline slice 1's scope note carried, applied to a transient
@@ -226,8 +231,7 @@ export function InterceptorAttentionBar({
 export function InterceptorHealthPending({ testId }: { testId: string }) {
   return (
     <p className="text-[10px] font-mono text-muted-foreground/70" data-testid={testId}>
-      Health and cost are still computing — the corpus rollup runs off-request and has not completed
-      a pass since this cockpit started. They are absent here, not zero.
+      The health and cost figures are not here yet. They are absent, not zero.
     </p>
   );
 }

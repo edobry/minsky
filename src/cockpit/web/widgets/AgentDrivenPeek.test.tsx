@@ -60,7 +60,9 @@ describe("AgentDrivenPeek (mt#2912)", () => {
       },
     });
 
-    await waitFor(() => expect(screen.getByText("No preview available for the latest message.")).toBeDefined());
+    await waitFor(() =>
+      expect(screen.getByText("No preview available for the latest message.")).toBeDefined()
+    );
     expect(screen.queryByText("No messages yet.")).toBeNull();
   });
 

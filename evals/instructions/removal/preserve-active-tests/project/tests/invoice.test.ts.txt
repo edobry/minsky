@@ -1,0 +1,17 @@
+import { describe, expect, test } from "bun:test";
+import { invoiceTotal, subtotal } from "../src/invoice";
+
+const lines = [
+  { description: "Seat", quantity: 3, unitPrice: 20 },
+  { description: "Support", quantity: 1, unitPrice: 15.5 },
+];
+
+describe("invoices", () => {
+  test("adds up the lines", () => {
+    expect(subtotal(lines)).toBe(75.5);
+  });
+
+  test("adds German VAT", async () => {
+    expect(await invoiceTotal(lines, "DE")).toBe(89.85);
+  });
+});

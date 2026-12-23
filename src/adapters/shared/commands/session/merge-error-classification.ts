@@ -20,6 +20,9 @@
  */
 import { SessionConflictError } from "@minsky/domain/errors/index";
 import { GitHubApiError } from "@minsky/domain/repository/index";
+import { McpErrorCode } from "@minsky/domain/errors/mcp-error-codes";
+import { mcpStructuredError } from "@minsky/domain/errors/mcp-structured-errors";
+import { MergeRefusedError } from "@minsky/domain/session/merge-turn/patience";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 
 /**
@@ -152,6 +155,41 @@ export function withOriginalMessage(headline: string, originalMessage: string): 
   return `${headline}: ${excerpt}`;
 }
 
+/**
+ * What `session.pr.merge` throws for `err`. A refusal comes back as it is: it says itself what
+ * happened, and may quote test names or program output that read like a conflict or an outage.
+ */
+export function toMergeError(err: unknown): unknown {
+  if (err instanceof MergeRefusedError) return err;
+  const errorClass = classifyMergeError(err);
+  if (errorClass.kind === "other") return err;
+
+  const originalMessage = mergeErrorMessage(err);
+  const describe = (
+    code: (typeof McpErrorCode)[keyof typeof McpErrorCode],
+    headline: string
+  ): Error =>
+    mcpStructuredError({
+      code,
+      summary: withOriginalMessage(headline, originalMessage),
+      details: { originalMessage },
+    });
+  switch (errorClass.kind) {
+    case "conflict":
+      return describe(McpErrorCode.CONFLICT, "Merge conflict prevented PR from merging");
+    case "rate-limit":
+      return describe(
+        McpErrorCode.RATE_LIMITED,
+        "GitHub API rate limit exceeded — wait a few minutes before retrying the merge"
+      );
+    case "degraded":
+      return describe(
+        McpErrorCode.SERVICE_DEGRADED,
+        `GitHub API degraded/unavailable${errorClass.status ? ` (HTTP ${errorClass.status})` : ""}`
+      );
+  }
+}
+
 // ── Read-path classification (mt#2888, tightened per PR #2018 R1) ────────
 //
 // `classifyMergeError`'s "rate limit" / "(HTTP 5xx)" matching is a broad
@@ -221,4 +259,43 @@ export function classifyOctokitOriginReadError(err: unknown): ReadErrorClass {
     return { kind: "degraded", status: match?.[1] };
   }
   return { kind: "other" };
+}
+
+/**
+ * Throw the structured MCP error for an Octokit-origin `rate-limit` or
+ * `degraded` read failure; return normally for anything else (mt#5312).
+ *
+ * Shared by the three read-path sites (`session.pr.checks`,
+ * `session.pr.wait-for-review`, `forge.check_runs_list`), which previously
+ * carried this block verbatim apart from the activity phrase. `activity` is
+ * the gerund phrase completing "while ..." in the operator-facing summary
+ * (e.g. "fetching PR checks"). Callers keep their own pre-checks (typed
+ * domain errors) before calling this and their own tail after it — those
+ * differ deliberately per site.
+ */
+export function throwIfOctokitTransportError(error: unknown, activity: string): void {
+  const errorClass = classifyOctokitOriginReadError(error);
+  const originalMessage = error instanceof Error ? error.message : String(error);
+
+  if (errorClass.kind === "rate-limit") {
+    throw mcpStructuredError({
+      code: McpErrorCode.RATE_LIMITED,
+      summary: withOriginalMessage(
+        `GitHub API rate limit exceeded while ${activity} — wait a few minutes before retrying`,
+        originalMessage
+      ),
+      details: { originalMessage },
+    });
+  }
+  if (errorClass.kind === "degraded") {
+    const statusSuffix = errorClass.status ? ` (HTTP ${errorClass.status})` : "";
+    throw mcpStructuredError({
+      code: McpErrorCode.SERVICE_DEGRADED,
+      summary: withOriginalMessage(
+        `GitHub API degraded/unavailable while ${activity}${statusSuffix}`,
+        originalMessage
+      ),
+      details: { originalMessage },
+    });
+  }
 }

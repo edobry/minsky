@@ -264,6 +264,22 @@ describe("criterion extraction (mt#4153)", () => {
     expect(result.criteriaExamined).toBe(2);
   });
 
+  test("a finding quotes a criterion of 160 characters whole, and cuts one of 161", () => {
+    // The quoted text is the whole list item, marker included.
+    const itemOf = (length: number) => {
+      const head = "- [ ] The override remains documented in `CLAUDE.md` ";
+      return `${head}${"x".repeat(length - head.length - 1)}.`;
+    };
+    const quoted = (item: string) =>
+      detectSpecCriterionClaims(specWith(SC_HEADING, item), null, passthrough).findings[0]
+        ?.criterion;
+
+    const atCap = itemOf(160);
+    expect(quoted(atCap)).toBe(atCap);
+    const overCap = itemOf(161);
+    expect(quoted(overCap)).toBe(`${overCap.slice(0, 160)}…`);
+  });
+
   test("criteriaExamined counts what was scanned — the evaluation stream's denominator", () => {
     const spec = [SC_HEADING, "", "- [ ] One.", "- [ ] Two.", "", AT_HEADING, "", "1. Three."].join(
       "\n"

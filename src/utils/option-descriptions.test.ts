@@ -9,9 +9,6 @@ import { describe, expect, it } from "bun:test";
 import * as descriptions from "./option-descriptions";
 import { RULE_FORMAT_VALUES, type RuleFormat } from "@minsky/domain/rules/types";
 import completionManifest from "../generated/completion-manifest.json";
-import { setupTestMocks } from "./test-utils/mocking";
-// Set up automatic mock cleanup
-setupTestMocks();
 
 describe("Option Descriptions", () => {
   it("all exported descriptions should be non-empty strings", () => {

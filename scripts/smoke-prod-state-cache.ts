@@ -19,7 +19,8 @@ import "reflect-metadata";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { refreshProdStateCache, type UnsafeSql } from "../src/cockpit/prod-state-cache";
+import { refreshProdStateCache } from "../src/cockpit/prod-state-cache";
+import type { UnsafeSql } from "@minsky/domain/persistence/schema-drift-detector";
 
 const connectionString = process.env.DATABASE_URL ?? process.env.MINSKY_POSTGRES_CONNECTION_STRING;
 

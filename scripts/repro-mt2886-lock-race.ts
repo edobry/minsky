@@ -59,15 +59,12 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { exec, spawn, type ChildProcess } from "child_process";
 import { promisify } from "util";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 const execAsync = promisify(exec);
 
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
-
 async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execAsync(`git -C ${shellQuote(cwd)} ${args.join(" ")}`);
+  const { stdout } = await execAsync(`git -C ${safeShellQuote(cwd)} ${args.join(" ")}`);
   return stdout.trim();
 }
 
@@ -75,12 +72,12 @@ async function setupRepo(): Promise<{ tmpBase: string; repoPath: string; lockPat
   const tmpBase = await mkdtemp(join(tmpdir(), "minsky-mt2886-lock-race-"));
   const repoPath = join(tmpBase, "repo");
   await mkdir(repoPath, { recursive: true });
-  await execAsync(`git init ${shellQuote(repoPath)}`);
-  await execAsync(`git -C ${shellQuote(repoPath)} config user.email "test@example.com"`);
-  await execAsync(`git -C ${shellQuote(repoPath)} config user.name "Test User"`);
+  await execAsync(`git init ${safeShellQuote(repoPath)}`);
+  await execAsync(`git -C ${safeShellQuote(repoPath)} config user.email "test@example.com"`);
+  await execAsync(`git -C ${safeShellQuote(repoPath)} config user.name "Test User"`);
   await writeFile(join(repoPath, "readme.md"), "# scratch\n");
-  await execAsync(`git -C ${shellQuote(repoPath)} add .`);
-  await execAsync(`git -C ${shellQuote(repoPath)} commit -m "initial"`);
+  await execAsync(`git -C ${safeShellQuote(repoPath)} add .`);
+  await execAsync(`git -C ${safeShellQuote(repoPath)} commit -m "initial"`);
   const gitDir = await git(repoPath, "rev-parse", "--absolute-git-dir");
   const lockPath = join(gitDir, "index.lock");
   return { tmpBase, repoPath, lockPath };
@@ -136,7 +133,7 @@ function spawnExclusiveLockHolder(
 /** Spawn a child process that loops N real `git commit --allow-empty` calls as fast as possible. */
 function spawnCommitLoop(repoPath: string, iterations: number): Promise<{ collisions: number }> {
   const script = `
-    cd ${shellQuote(repoPath)}
+    cd ${safeShellQuote(repoPath)}
     collisions=0
     for i in $(seq 1 ${iterations}); do
       out=$(git commit -q --allow-empty -m "race-$i" 2>&1)
@@ -208,7 +205,9 @@ async function phase2ControlledRaceRaw(
   let raced = false;
   let errorMessage = "";
   try {
-    await execAsync(`git -C ${shellQuote(repoPath)} commit -q --allow-empty -m "fresh-process"`);
+    await execAsync(
+      `git -C ${safeShellQuote(repoPath)} commit -q --allow-empty -m "fresh-process"`
+    );
   } catch (err) {
     raced = true;
     errorMessage = err instanceof Error ? err.message : String(err);
@@ -252,7 +251,7 @@ async function phase3ControlledRaceFixed(
   let errorMessage = "";
   try {
     await runGitCommandWithLockHandling(
-      `git -C ${shellQuote(repoPath)} commit -q --allow-empty -m "fresh-process-fixed"`,
+      `git -C ${safeShellQuote(repoPath)} commit -q --allow-empty -m "fresh-process-fixed"`,
       { execAsync: execAsyncDep },
       { repoPath }
     );
@@ -300,7 +299,7 @@ async function phase4NonRegressionBusyErrorNoRepair(
   let message = "";
   try {
     await runGitCommandWithLockHandling(
-      `git -C ${shellQuote(repoPath)} commit -q --allow-empty -m "should-not-succeed"`,
+      `git -C ${safeShellQuote(repoPath)} commit -q --allow-empty -m "should-not-succeed"`,
       { execAsync: execAsyncDep },
       { repoPath, repairLock: false }
     );
@@ -353,7 +352,7 @@ async function phase5NonRegressionBusyErrorWithRepairLock(
   let message = "";
   try {
     await runGitCommandWithLockHandling(
-      `git -C ${shellQuote(repoPath)} commit -q --allow-empty -m "should-not-succeed-repairlock"`,
+      `git -C ${safeShellQuote(repoPath)} commit -q --allow-empty -m "should-not-succeed-repairlock"`,
       { execAsync: execAsyncDep },
       { repoPath, repairLock: true }
     );

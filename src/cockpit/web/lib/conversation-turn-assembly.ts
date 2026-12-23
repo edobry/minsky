@@ -187,7 +187,7 @@ export function pairToolInvocations(
       blockId: turn.blockId,
       role: turn.role,
       timestamp: turn.timestamp,
-      elements: asDispatchBrief(turn.userOrigin, elements),
+      elements: asDispatchBrief(turn, elements),
       isSpawnBoundary: turn.isSpawnBoundary,
       spawnAgentKind: turn.spawnAgentKind,
       spawnChildAgentSessionId: turn.spawnChildAgentSessionId,
@@ -211,10 +211,10 @@ export function pairToolInvocations(
  * and eating a sibling element would lose content.
  */
 function asDispatchBrief(
-  userOrigin: string | undefined,
+  turn: Pick<ConversationTurn, "userOrigin" | "workerLaunch">,
   elements: PreparedElement[]
 ): PreparedElement[] {
-  if (userOrigin !== DISPATCH_BRIEF_ORIGIN) return elements;
+  if (turn.userOrigin !== DISPATCH_BRIEF_ORIGIN) return elements;
 
   const prose = elements
     .filter((el): el is Extract<PreparedElement, { kind: "text" }> => el.kind === "text")
@@ -222,7 +222,7 @@ function asDispatchBrief(
     .join("\n\n");
   if (prose.trim().length === 0) return elements;
 
-  const parts = splitDispatchBrief(prose);
+  const parts = splitDispatchBrief(prose, turn.workerLaunch);
   const brief: PreparedElement = {
     kind: "dispatch-brief",
     body: parts.body,

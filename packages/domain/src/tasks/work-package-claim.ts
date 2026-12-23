@@ -1,7 +1,12 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { tasksTable } from "../storage/schemas/task-embeddings";
-import { workPackageTransfersTable } from "../storage/schemas/work-package-schema";
+import {
+  WORK_PACKAGE_KIND,
+  workPackageTransfersTable,
+} from "../storage/schemas/work-package-schema";
+import { refreshTransfersSectionAfterWrite } from "./work-package-transfers-projection";
+import { getLoggableErrorSummary } from "../errors/index";
 
 /**
  * Work-package claim/release (ADR-046, mt#2911).
@@ -21,7 +26,9 @@ import { workPackageTransfersTable } from "../storage/schemas/work-package-schem
  * while the task row records who currently holds it.
  */
 
-export const WORK_PACKAGE_KIND = "work-package";
+// The kind constant lives on the schema (mt#5143) so the transfers projection
+// can read it without importing this module, which imports the projection.
+export { WORK_PACKAGE_KIND };
 
 /** The subset of a task row the refusal diagnosis reads. */
 export interface ClaimDiagnosticRow {
@@ -138,9 +145,10 @@ export function explainReleaseRefusal(
  * `tasks.status.set` by design, so if emission lived in any one adapter the
  * other callers (the cockpit routes, a future sweep) would silently blind the
  * event-ledger peer probes. Never throws — the ledger is informational and
- * must not affect the claim outcome.
+ * must not affect the claim outcome. Exported for the lifecycle siblings in
+ * `work-package-lifecycle.ts` (mt#5132), which write the same CAS shape.
  */
-async function emitStatusChanged(
+export async function emitStatusChanged(
   db: PostgresJsDatabase,
   payload: { taskId: string; previousStatus: string; newStatus: string; via: string }
 ): Promise<void> {
@@ -155,7 +163,7 @@ async function emitStatusChanged(
     const { log } = await import("@minsky/shared/logger");
     log.warn("task.status_changed: event emission failed (best-effort, swallowed)", {
       taskId: payload.taskId,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   }
 }
@@ -283,13 +291,16 @@ export async function releaseWorkPackage(
   });
 
   if (outcome.ok) {
-    // After the transaction, so a rolled-back release never emits.
+    // After the transaction, so a rolled-back release never emits — and the
+    // spec's `## Transfers` projection is refreshed best-effort (mt#5143): a
+    // failed re-render is logged, never allowed to undo the release.
     await emitStatusChanged(db, {
       taskId,
       previousStatus: "IN-PROGRESS",
       newStatus: "READY",
       via: "work-package.release",
     });
+    await refreshTransfersSectionAfterWrite(db, taskId, "work-package.release", now);
   }
   return outcome;
 }

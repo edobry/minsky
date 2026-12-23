@@ -58,26 +58,11 @@ import {
 } from "../.minsky/hooks/ask-grant-store";
 import type { AskGrant } from "../.minsky/hooks/ask-grant-store";
 import { verifyApprovedAsk } from "../.minsky/hooks/ask-verification";
+import { parseArgs } from "./lib/long-flag-args";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 
 const DEFAULT_TTL_MINUTES = 15;
 const DEFAULT_TOOL = "Bash";
-
-function parseArgs(argv: string[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] as string;
-    if (!arg.startsWith("--")) continue;
-    const key = arg.slice(2);
-    const next = argv[i + 1];
-    if (next !== undefined && !next.startsWith("--")) {
-      out[key] = next;
-      i++;
-    } else {
-      out[key] = "true";
-    }
-  }
-  return out;
-}
 
 function printUsage(): void {
   console.error(
@@ -89,7 +74,7 @@ function printUsage(): void {
 
 /** Regex-escape + anchor an exact command string. Exported for testing. */
 export function exactCommandPattern(command: string): string {
-  return `^${command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+  return `^${escapeRegExp(command)}$`;
 }
 
 /**

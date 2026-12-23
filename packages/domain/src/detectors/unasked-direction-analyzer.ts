@@ -12,7 +12,7 @@
  * too late for that. The value is in the corpus, which Surface 2 (deferred
  * to v0.2) will consume.
  *
- * Reference: docs/research/mt1035-system3-detector.md §Surface 4
+ * Reference: https://app.notion.com/p/439937f03cb4811f899ae1cee79e9265 §Surface 4
  * Reference: src/domain/provenance/authorship-judge.ts (sibling pattern)
  * Reference: src/domain/detectors/index.ts (mt#1574 shared infra)
  */

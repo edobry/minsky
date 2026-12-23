@@ -5,6 +5,7 @@
 import { ValidationError } from "@minsky/domain/errors/index";
 import { CONVENTIONAL_COMMIT_TYPES_DISPLAY } from "@minsky/domain/git/conventional-commit-types";
 import { assertValidPrTitle } from "@minsky/domain/session/validation/title-validation";
+import { KNOWN_TASK_ID_PREFIXES } from "@minsky/domain/session/task-correspondence";
 
 // Allow leading whitespace so titles like `"  mt#1265: foo"` are detected and
 // stripped — without `\s*` the strip + mismatch checks silently fail.
@@ -14,16 +15,14 @@ import { assertValidPrTitle } from "@minsky/domain/session/validation/title-vali
 //      used by mismatch errors to echo the form the user actually supplied.
 //   2. The numeric digits — used to compare against the supplied taskId.
 //
-// The letter-prefix branch accepts ANY 2+-letter project code followed by `#`
-// or `-` (e.g. mt#, md#, gh#, mt-) so the helper isn't hardcoded to a single
-// project namespace. Bare `#N:` is also accepted (project-less task ID form).
+// The letter-prefix branch matches ANY 2+-letter code followed by `#` or `-`;
+// `extractTaskIdPrefix` then drops hyphenated matches that are not task prefixes.
+// Bare `#N:` is also accepted (project-less task ID form).
 const TASK_ID_PREFIX_RE = /^\s*((?:[a-z]{2,}[#-]|#)(\d+):)\s*/i;
 
 /**
- * Strip a leading task-ID prefix from a title string.
- * Handles any 2+-letter project prefix followed by `#` or `-` (mt#, md#, gh#,
- * mt-, etc.) plus the bare `#N:` form, with optional whitespace before the
- * prefix and after the colon.
+ * Strip a leading task-ID prefix from a title string. What counts as one is
+ * decided by `extractTaskIdPrefix`; other text is returned unchanged.
  *
  * Note: this helper always strips. Callers that should preserve user-intended
  * prefix context (e.g. when no taskId is supplied) must guard the call site —
@@ -36,8 +35,8 @@ const TASK_ID_PREFIX_RE = /^\s*((?:[a-z]{2,}[#-]|#)(\d+):)\s*/i;
  * stripTaskIdPrefix("mt-1265: foo")     // => "foo"
  * stripTaskIdPrefix("foo")              // => "foo"
  */
-export function stripTaskIdPrefix(title: string): string {
-  return title.replace(TASK_ID_PREFIX_RE, "");
+export function stripTaskIdPrefix(title: string, taskId?: string): string {
+  return extractTaskIdPrefix(title, taskId) ? title.replace(TASK_ID_PREFIX_RE, "") : title;
 }
 
 /**
@@ -51,16 +50,30 @@ export interface TaskIdPrefixMatch {
   original: string;
 }
 
+/** The letters of a task id or prefix (`mt#1`, `md-409:`), lowercased; "" if none. */
+function projectCode(value: string): string {
+  return value.match(/^([a-z]+)/i)?.[1]?.toLowerCase() ?? "";
+}
+
 /**
  * Return the digits + original-form of a leading task-ID prefix in `title`,
  * or null if there is no such prefix.
+ *
+ * `#N:` and `<letters>#N:` always count. `<letters>-N:` counts only for a known
+ * backend's prefix or the project code of `taskId`: otherwise `UTF-8:` or
+ * `ADR-029:` would read as a task (mt#5897).
  */
-export function extractTaskIdPrefix(title: string): TaskIdPrefixMatch | null {
+export function extractTaskIdPrefix(title: string, taskId?: string): TaskIdPrefixMatch | null {
   const match = title.match(TASK_ID_PREFIX_RE);
   if (!match) return null;
   const original = match[1];
   const digits = match[2];
   if (!original || !digits) return null;
+  const code = projectCode(original);
+  const hyphenated = code !== "" && original[code.length] === "-";
+  if (hyphenated && !KNOWN_TASK_ID_PREFIXES.includes(code) && code !== projectCode(taskId ?? "")) {
+    return null;
+  }
   return { digits, original };
 }
 
@@ -98,7 +111,7 @@ export function composeConventionalTitle(input: {
   // leading `#1266:` prefix erases potentially intentional context. The
   // conventional-prefix rejection below still fires for `feat: ...`-style
   // titles, just not for `#N: ...` ones.
-  const titlePrefix = extractTaskIdPrefix(title);
+  const titlePrefix = extractTaskIdPrefix(title, taskId);
   let strippedTitle: string;
   if (taskId) {
     if (titlePrefix) {
@@ -109,8 +122,8 @@ export function composeConventionalTitle(input: {
       // certainly hides a user error. Bare "#N:" (no project code) is
       // permissive: it matches any taskId since the user supplied no project
       // hint of their own.
-      const titleProject = titlePrefix.original.match(/^([a-z]{2,})/i)?.[1]?.toLowerCase() ?? "";
-      const taskIdProject = taskId.match(/^([a-z]+)/i)?.[1]?.toLowerCase() ?? "";
+      const titleProject = projectCode(titlePrefix.original);
+      const taskIdProject = projectCode(taskId);
       const projectMismatch =
         titleProject !== "" && taskIdProject !== "" && titleProject !== taskIdProject;
       const digitsMismatch = titlePrefix.digits !== taskIdDigits;
@@ -123,7 +136,7 @@ export function composeConventionalTitle(input: {
         );
       }
     }
-    strippedTitle = stripTaskIdPrefix(title).trim();
+    strippedTitle = stripTaskIdPrefix(title, taskId).trim();
   } else {
     strippedTitle = title.trim();
   }

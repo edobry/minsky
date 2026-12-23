@@ -29,7 +29,7 @@ Implemented a CLI bridge that automatically generates Commander.js commands from
 - Framework-specific requirements need early consideration
 - Incremental migration with validation gates essential
 
-**📋 Full Documentation**: [Task #125 Memorialization](./task-125-cli-bridge-memorialization.md)
+**📋 Full Documentation**: [Task #125 Memorialization](https://app.notion.com/p/439937f03cb481ce98d1fa7acde3b097)
 
 ---
 

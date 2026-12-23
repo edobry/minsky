@@ -14,6 +14,8 @@
  * wrong reason" is the specific failure this whole task exists to prevent.
  */
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { readTextFileSync } from "@minsky/shared/fs";
 import {
   REACHABILITY_ALLOWLIST,
   classifyCondition,
@@ -24,12 +26,13 @@ import {
   parseBunTestCommand,
   pathCovers,
   scopeReaches,
+  trackedTestFiles,
   validateAllowlist,
   type AllowlistEntry,
   type SuiteScope,
 } from "../../scripts/test-reachability";
 
-/** The real guard on `integration-tests.yml`'s `github-api` job (PR #3556 R1). */
+/** The guard `integration-tests.yml` had on its GitHub API suite (PR #3556 R1). */
 const SECRET_GUARD = "needs.check-secrets.outputs.has_github_token == 'true'";
 
 const scope = (roots: string[], excludePrefixes: string[] = []): SuiteScope => ({
@@ -289,6 +292,18 @@ describe("classifyCondition", () => {
     expect(classifyCondition("success()")).toBe("runs-on-pr");
   });
 
+  test("`!cancelled()` runs on a PR; other negated status functions do not get the pass (mt#5285)", () => {
+    // ci.yml's step conditions since mt#5285. Treating it as "conditional"
+    // would un-credit every suite behind such a step and fail the invariant.
+    expect(classifyCondition("${{ !cancelled() }}")).toBe("runs-on-pr");
+    expect(classifyCondition("!cancelled()")).toBe("runs-on-pr");
+
+    // The acceptance is exact, not a `!…()` pattern: `!failure()` is false
+    // exactly when an earlier step failed, so it does not guarantee a run.
+    expect(classifyCondition("${{ !failure() }}")).toBe("conditional");
+    expect(classifyCondition("!cancelled() && needs.x.outputs.y == 'true'")).toBe("conditional");
+  });
+
   test("`event_name != 'schedule'` is TRUE on a pull_request", () => {
     expect(classifyCondition("github.event_name != 'schedule'")).toBe("runs-on-pr");
   });
@@ -304,7 +319,7 @@ describe("classifyCondition", () => {
 
   test("an undecidable condition fails closed to conditional", () => {
     expect(classifyCondition(SECRET_GUARD)).toBe("conditional");
-    expect(classifyCondition("needs.check-secrets.outputs.has_supabase_url == 'true'")).toBe(
+    expect(classifyCondition("needs.integration.outputs.has_supabase_url == 'true'")).toBe(
       "conditional"
     );
   });
@@ -368,6 +383,39 @@ describe("extractPullRequestRunSteps", () => {
     expect(steps.map((s) => s.verdict)).toEqual(["conditional", "runs-on-pr"]);
   });
 
+  test("a step for one value of the matrix runs only when the matrix has that value (mt#5882)", () => {
+    const step =
+      "      - name: x\n        if: ${{ matrix.part == '1/2' }}\n        run: bun test a\n";
+    const opsStepWith = (matrix: string) =>
+      extractPullRequestRunSteps(
+        prWorkflow(
+          `  parts:\n    strategy:\n      matrix:\n        ${matrix}\n    steps:\n${step}` +
+            `  plain:\n    steps:\n${step}`
+        )
+      ).map((s) => s.verdict);
+
+    // The second job has no matrix, so the first one's must not decide for it.
+    expect(opsStepWith('part: ["1/2", "2/2"]')).toEqual(["runs-on-pr", "conditional"]);
+    expect(opsStepWith('part: ["1/3", "2/3", "3/3"]')).toEqual(["never-on-pr", "conditional"]);
+    expect(opsStepWith("part: ${{ fromJSON(inputs.parts) }}")).toEqual([
+      "conditional",
+      "conditional",
+    ]);
+  });
+
+  test("a step for the first job of the matrix runs for any matrix, a later one is undecided (mt#5936)", () => {
+    const verdictOf = (index: number) =>
+      extractPullRequestRunSteps(
+        prWorkflow(
+          "  parts:\n    strategy:\n      matrix: *suite-parts\n    steps:\n" +
+            `      - name: x\n        if: \${{ strategy.job-index == ${index} }}\n        run: bun test a\n`
+        )
+      ).map((s) => s.verdict);
+
+    expect(verdictOf(0)).toEqual(["runs-on-pr"]);
+    expect(verdictOf(1)).toEqual(["conditional"]);
+  });
+
   test("a workflow with no pull_request trigger contributes nothing", () => {
     // clock-shifted-tests.yml is schedule-only: it gates no PR, so counting it
     // would credit coverage no merge is actually protected by.
@@ -404,8 +452,46 @@ describe("the shipped allowlist", () => {
     // to that guard is visibly a change to this entry's premise.
     for (const entry of REACHABILITY_ALLOWLIST) {
       if (entry.tracking === undefined) {
-        expect(entry.reason).toMatch(/github\.event_name|needs\.check-secrets/);
+        expect(entry.reason).toMatch(/github\.event_name|needs\.integration/);
       }
     }
+  });
+});
+
+/** The test files that `source` imports, as written. */
+function testFileImports(source: string): string[] {
+  const specifier =
+    /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)["']([^"'\n]+\.(?:test|spec)(?:\.[jt]sx?)?)["']/g;
+  // Only comments that start a line: a `/*` inside a glob string would otherwise swallow code.
+  const code = source.replace(/^\s*\/\*[\s\S]*?\*\//gm, "").replace(/^\s*\/\/.*$/gm, "");
+  return [...code.matchAll(specifier)].map(([, path = ""]) => path);
+}
+
+// Importing a test file registers its tests, so a shard that runs only the importer runs them a
+// second time (mt#5834). Shared helpers go in a module that is not a test file.
+describe("imports between test files", () => {
+  const repo = join(import.meta.dir, "..", "..");
+  test("no tracked test file imports another one", () => {
+    const files = trackedTestFiles();
+    expect(files.length).toBeGreaterThan(500);
+    const found = files.flatMap((file) =>
+      testFileImports(String(readTextFileSync(join(repo, file)))).map((path) => `${file}: ${path}`)
+    );
+    expect(found).toEqual([]);
+  });
+
+  test.each(["from", "import", "require("])("sees a test file imported with %s", (keyword) => {
+    const path = `./a.${"test"}`;
+    const close = keyword.endsWith("(") ? ")" : "";
+
+    expect(testFileImports(`x ${keyword} "${path}"${close};`)).toEqual([path]);
+    expect(testFileImports(`x ${keyword} "./a.test-helpers"${close};`)).toEqual([]);
+  });
+
+  test("skips an import written in a comment, but not one after a glob string", () => {
+    const line = `from "./a.${"test"}";`;
+
+    expect(testFileImports(`/*\n${line}\n*/\n// ${line}`)).toEqual([]);
+    expect(testFileImports(`const glob = "src/**";\n${line}\n/* end */`)).toHaveLength(1);
   });
 });

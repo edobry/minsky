@@ -46,7 +46,7 @@
  * leak.
  */
 
-const BYTES_PER_MB = 1024 * 1024;
+import { BYTES_PER_MB } from "@minsky/shared/constants";
 
 /**
  * Watermark as a fraction of the kill ceiling, when not set explicitly.

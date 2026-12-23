@@ -8,7 +8,7 @@
  */
 
 import { z } from "zod";
-import { select, confirm, isCancel, cancel } from "@clack/prompts";
+import { confirm, isCancel, cancel } from "@clack/prompts";
 import { getErrorMessage } from "@minsky/domain/errors/index";
 import {
   sharedCommandRegistry,
@@ -17,8 +17,14 @@ import {
   type CommandParameterMap,
 } from "../command-registry";
 import { performSetup } from "@minsky/domain/setup";
+import { ensureLocalDaemonForSetup } from "../../../mcp/setup/ensure-local-daemon-for-setup";
 import { applyHarnessSettings } from "@minsky/domain/setup/harness-settings";
-import { detectInstalledClients } from "@minsky/domain/runtime/harness-detection";
+import {
+  CALLER_ACTOR_ID_PARAM,
+  CLIENT_PARAM,
+  CLIENT_PROMPT_CANCELLED,
+  resolveClientForCommand,
+} from "./client-resolution";
 import { ValidationError } from "@minsky/domain/errors/index";
 import { CommonParameters, composeParams } from "../common-parameters";
 import { isInteractive } from "../../../utils/interactive";
@@ -32,9 +38,9 @@ import { GitHubAppTokenProvider } from "@minsky/domain/auth/github-app-token-pro
 import { extractOwnerRepo } from "@minsky/domain/project/slug";
 import {
   checkAppRoleCoverage,
+  describeConfiguredAppRoles,
   formatAppCoverage,
   type AppRoleCoverage,
-  type AppRoleDescriptor,
 } from "@minsky/domain/setup/app-coverage";
 import {
   buildAppGrantRequestAsk,
@@ -104,6 +110,11 @@ async function checkGitHubAppCoverageMessage(repoPath: string): Promise<string |
   }
 }
 
+/** What `setup` says when it left an agent's settings file as it was. */
+function agentSettingsRefusal(result: { settingsPath: string; problem?: string }): string {
+  return `Agent settings NOT applied: ${result.settingsPath} was not changed (${result.problem}).`;
+}
+
 /**
  * The operator-facing lines for one coverage pass.
  *
@@ -144,39 +155,6 @@ export function renderCoverageLines(
   }
 
   return lines;
-}
-
-/**
- * The App roles this installation actually has configured, with the display
- * slug and installation id each operator-facing surface needs.
- *
- * The installation id comes from CONFIG rather than from the token provider,
- * which holds it on a private field — the same source mt#4695 uses for the
- * deep link in the CLI message.
- */
-function describeConfiguredAppRoles(cfg: {
-  github?: {
-    serviceAccount?: { installationId?: number };
-    reviewer?: { serviceAccount?: { installationId?: number } };
-  };
-}): AppRoleDescriptor[] {
-  const roles: AppRoleDescriptor[] = [];
-  const implementerId = cfg.github?.serviceAccount?.installationId;
-  roles.push({
-    role: "implementer",
-    slug: "minsky-ai",
-    ...(implementerId === undefined ? {} : { installationId: implementerId }),
-  });
-
-  const reviewerId = cfg.github?.reviewer?.serviceAccount?.installationId;
-  if (cfg.github?.reviewer?.serviceAccount) {
-    roles.push({
-      role: "reviewer",
-      slug: "minsky-reviewer",
-      ...(reviewerId === undefined ? {} : { installationId: reviewerId }),
-    });
-  }
-  return roles;
 }
 
 /**
@@ -272,14 +250,25 @@ const setupParams = composeParams(
       required: false,
     },
     workspacePath: CommonParameters.workspace,
-    overwrite: CommonParameters.overwrite,
+    // mt#5017 SC4: a setup-specific description rather than
+    // `CommonParameters.overwrite`'s generic "Overwrite existing resources",
+    // which is shared with `init`, `mcp register` and `rules` and would be
+    // mis-stated for them if edited globally. A user reading this before running
+    // should be able to predict what happens to their file — the originating
+    // failure was that `--overwrite` silently discarded a hand-written
+    // `persistence` block, and nothing in the help text hinted it might.
+    overwrite: {
+      ...CommonParameters.overwrite,
+      description:
+        "Re-register the MCP client and refresh the workspace and mcp sections of " +
+        ".minsky/config.local.yaml. Other sections you have added there, such as persistence, " +
+        "are preserved, and any it keeps are named in the output.",
+    },
   },
   {
-    client: {
-      schema: z.string().optional(),
-      description: "MCP client to register with (e.g. cursor)",
-      required: false,
-    },
+    // mt#5153: shared with `init` — one enum, one refusal, one prompt.
+    client: CLIENT_PARAM,
+    callerActorId: CALLER_ACTOR_ID_PARAM,
     skipAgentSettings: {
       schema: z.boolean().optional(),
       description: "Skip applying recommended agent performance settings",
@@ -333,42 +322,37 @@ export function registerSetupCommands(deps: SetupCommandDeps = {}) {
           const repoPath = params.repo || params.workspacePath || process.cwd();
           const overwrite = params.overwrite ?? false;
 
-          // Determine which client to register with
-          let client = params.client;
-          if (!client) {
-            const installedClients = detectInstalledClients();
-
-            if (installedClients.length === 0) {
-              // No known clients detected — default to cursor
-              client = "cursor";
-            } else if (installedClients.length === 1) {
-              // Only one client detected — use it automatically
-              client = installedClients[0];
-            } else {
-              // Multiple clients detected — prompt if interactive
-              if (!isInteractive()) {
-                // eslint-disable-next-line custom/no-validation-error-in-execute
-                throw new ValidationError(
-                  `Multiple MCP clients detected (${installedClients.join(", ")}). Use --client to specify one.`
-                );
-              }
-
-              const selectedClient = await select({
-                message: "Select an MCP client to register Minsky with:",
-                options: installedClients.map((c) => ({ value: c, label: c })),
-                initialValue: installedClients[0],
-              });
-
-              if (isCancel(selectedClient)) {
-                cancel("Setup cancelled.");
-                return { success: false, message: "Setup cancelled by user." };
-              }
-
-              client = selectedClient as string;
-            }
+          // Determine which client to register with (mt#5153): the same
+          // resolution `init` uses. Until now this branch never consulted the
+          // environment or the MCP caller — an agent's `minsky setup` under
+          // CLAUDECODE=1 on a multi-client machine failed where it could have
+          // resolved — and with NO client installed it defaulted to `cursor`,
+          // the one silent default `setup` still carried.
+          const resolvedClient = await resolveClientForCommand({
+            explicit: params.client,
+            callerActorId: params.callerActorId,
+            flag: "--client",
+            promptMessage: "Select an MCP client to register Minsky with:",
+          });
+          if (resolvedClient === CLIENT_PROMPT_CANCELLED) {
+            cancel("Setup cancelled.");
+            return { success: false, message: "Setup cancelled by user." };
           }
+          const client = resolvedClient.client;
 
-          const result = await performSetupFn({ repoPath, client, overwrite });
+          // mt#4707: inject the daemon-ensuring step. `performSetup` declares
+          // the seam but cannot fill it — `ensureLocalDaemonForSetup` lives
+          // under `src/`, which `packages/domain` may not import. It applies
+          // only to `claude-code`, which `performSetup` decides; passing it
+          // unconditionally here keeps that decision in one place.
+          // Guarded by the parity test in `setup-daemon-injection.test.ts`.
+          const result = await performSetupFn(
+            { repoPath, client, harnessSource: resolvedClient.source, overwrite },
+            undefined,
+            {},
+            {},
+            { ensureLocalDaemon: ensureLocalDaemonForSetup }
+          );
 
           // Apply recommended agent performance settings unless skipped
           const agentSettingsMessages: string[] = [];
@@ -397,6 +381,8 @@ export function registerSetupCommands(deps: SetupCommandDeps = {}) {
                     agentSettingsMessages.push(
                       `Agent settings applied for ${r.harness} (${r.settingsPath})`
                     );
+                  } else if (r.status === "unreadable") {
+                    agentSettingsMessages.push(agentSettingsRefusal(r));
                   }
                 }
               } else {
@@ -407,6 +393,8 @@ export function registerSetupCommands(deps: SetupCommandDeps = {}) {
               for (const r of preview) {
                 if (r.status === "already-configured") {
                   agentSettingsMessages.push(`Agent settings already configured for ${r.harness}.`);
+                } else if (r.status === "unreadable") {
+                  agentSettingsMessages.push(agentSettingsRefusal(r));
                 } else if (r.status === "not-detected") {
                   // Silently skip undetected harnesses
                 }

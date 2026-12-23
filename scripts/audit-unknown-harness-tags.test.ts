@@ -14,6 +14,7 @@ import {
   scanTurnStartTags,
   TagScanAccumulator,
   turnStartTags,
+  userTurnText,
 } from "./audit-unknown-harness-tags";
 
 /** A tag no harness emits, so it is unknown by construction and stays that way. */
@@ -204,6 +205,22 @@ describe("scanTurns — the report a reader acts on", () => {
     const report = scanTurns([turn("<system-reminder>injected</system-reminder>")]);
     expect(report.findings).toEqual([]);
     expect(report.turnsExamined).toBe(1);
+  });
+});
+
+describe("userTurnText", () => {
+  const line = (type: string) =>
+    JSON.stringify({
+      type,
+      message: { role: "user", content: [{ type: "text", text: "made up" }] },
+    });
+
+  test("a user line yields its text", () => {
+    expect(userTurnText(line("user"))).toBe("made up");
+  });
+
+  test("a copy of an API request is not a user turn, although its role is user", () => {
+    expect(userTurnText(line("api-request-blob"))).toBeNull();
   });
 });
 

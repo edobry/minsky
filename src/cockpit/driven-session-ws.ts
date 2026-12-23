@@ -61,6 +61,8 @@ export interface AttachDrivenSessionWebSocketOptions {
   token: string;
   /** The Host-header allowlist (mt#2538 — same set `buildAllowedHosts(host)` returns). */
   allowedHosts: Set<string>;
+  /** Operator-trusted HTTPS origins (mt#5617) — same resolved set the HTTP mutation guard uses. */
+  trustedHttpsOrigins?: ReadonlySet<string>;
   /** Override the registry (tests use a hermetic instance; production uses the shared singleton). */
   registry?: DrivenSessionRegistry;
   /** Override the restart-recovery orchestration (tests avoid a real Postgres round-trip). */
@@ -106,7 +108,7 @@ export function attachDrivenSessionWebSocket(
     // path uses (shared `isRequestOriginAllowed`); browsers send `Origin` on WS
     // upgrades, so it is enforceable here. Runs BEFORE the token check so a
     // cross-origin attempt is refused regardless of the cookie it carries.
-    if (!isRequestOriginAllowed(req)) {
+    if (!isRequestOriginAllowed(req, opts.trustedHttpsOrigins)) {
       socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       socket.destroy();
       return;

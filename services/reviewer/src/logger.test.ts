@@ -232,6 +232,10 @@ describe("redactString", () => {
 // ---------------------------------------------------------------------------
 
 describe("redactContext", () => {
+  test("redacts retriggerToken field", () => {
+    expect(redactContext({ retriggerToken: "real-token" })["retriggerToken"]).toBe("***");
+  });
+
   test("redacts mcpToken field", () => {
     const ctx = { mcpToken: "real-bearer-token", artifactId: "42" };
     const result = redactContext(ctx);

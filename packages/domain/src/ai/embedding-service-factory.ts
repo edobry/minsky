@@ -5,6 +5,7 @@ import { LocalEmbeddingService } from "./embedding-service-local";
 import { GeminiEmbeddingService } from "./embedding-service-gemini";
 import { EmbeddingsHealthTracker } from "./embeddings-health-tracker";
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "../errors/index";
 
 function isQuotaExhausted(error: unknown): boolean {
   const msg = String((error as Error)?.message || "");
@@ -60,9 +61,45 @@ async function createProvider(name: string): Promise<EmbeddingService> {
   }
 }
 
+/** The provider name the configuration makes primary. */
+function primaryProviderName(config: EmbeddingsConfigView): string {
+  return config.embeddings?.provider || config.ai?.defaultProvider || "openai";
+}
+
+/** Injectable IO for {@link createPrimaryEmbeddingServiceFromConfig}; production callers pass nothing. */
+export interface PrimaryEmbeddingServiceIo {
+  readConfig?: () => EmbeddingsConfigView | Promise<EmbeddingsConfigView>;
+  createProvider?: (name: string) => Promise<EmbeddingService>;
+}
+
+/** The parts of the configuration that decide which embedding provider is used. */
+export interface EmbeddingsConfigView {
+  embeddings?: { provider?: string; fallbackProvider?: string };
+  ai?: { defaultProvider?: string };
+}
+
+/**
+ * The configured primary embedding provider ALONE: no fallback behind it.
+ *
+ * `createEmbeddingServiceFromConfig` silently moves to `embeddings.fallbackProvider`
+ * when the primary's quota runs out. That is right for indexing, where a vector
+ * from either provider is better than none. It is wrong for a caller that
+ * compares vectors with each other (two providers' vectors are not in the same
+ * space, so a similarity across them is noise), and for a caller whose leave to
+ * send text names one provider. Such a caller takes this and lets a quota
+ * error surface as an error.
+ */
+export async function createPrimaryEmbeddingServiceFromConfig(
+  io: PrimaryEmbeddingServiceIo = {}
+): Promise<EmbeddingService> {
+  const readConfig = io.readConfig ?? getConfiguration;
+  const create = io.createProvider ?? createProvider;
+  return create(primaryProviderName(await readConfig()));
+}
+
 export async function createEmbeddingServiceFromConfig(): Promise<EmbeddingService> {
   const config = await getConfiguration();
-  const primaryName = config.embeddings?.provider || config.ai?.defaultProvider || "openai";
+  const primaryName = primaryProviderName(config);
   const fallbackName = config.embeddings?.fallbackProvider;
 
   const primary = await createProvider(primaryName);
@@ -77,7 +114,7 @@ export async function createEmbeddingServiceFromConfig(): Promise<EmbeddingServi
     return new FallbackEmbeddingService(primary, fallback, primaryName, fallbackName);
   } catch (err) {
     log.warn(
-      `Failed to initialize fallback embedding provider ${fallbackName}: ${err instanceof Error ? err.message : String(err)}. Continuing with ${primaryName} only.`
+      `Failed to initialize fallback embedding provider ${fallbackName}: ${getLoggableErrorSummary(err)}. Continuing with ${primaryName} only.`
     );
     return primary;
   }

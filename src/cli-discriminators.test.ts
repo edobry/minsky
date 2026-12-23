@@ -15,12 +15,195 @@
 
 import { describe, test, expect } from "bun:test";
 
+import { spawnSync } from "child_process";
+import { Command } from "commander";
+import { leaked } from "@minsky/domain/capacity/sign-in-fixtures";
 import {
+  isCapacityPlansInvocation,
+  isCapacityPromotionInvocation,
+  isCapacityRecommendInvocation,
+  isCompileInvocation,
   isHostedMcpServer,
   isMcpStartStdio,
   resolveMcpTransport,
   type McpStartCommandLike,
 } from "./cli-discriminators";
+
+const command = (...segments: string[]) =>
+  segments.reduce((parent, name) => parent.command(name), new Command("minsky"));
+
+test("only the top-level compile command starts without persistence (mt#5934)", () => {
+  expect(isCompileInvocation(command("compile"))).toBe(true);
+  expect(isCompileInvocation(command("rules", "compile"))).toBe(false);
+  expect(isCompileInvocation(command("rules"))).toBe(false);
+});
+
+describe("capacity recommendation startup", () => {
+  const category = "observability";
+  const group = "capacity";
+  const leaf = "recommend";
+
+  test("returns an assignment with unknown pace after a denied history read", () => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--no-env-file",
+        "tests/fixtures/capacity-cli.ts",
+        category,
+        group,
+        leaf,
+        "--demand",
+        JSON.stringify({ "all/300": 5, "all/10080": 3 }),
+        "--detail",
+      ],
+      {
+        env: { HOME: "/nonexistent", MINSKY_SKIP_CLI_AUTORUN: "1" },
+        encoding: "utf8",
+        timeout: 15000,
+        killSignal: "SIGKILL",
+        maxBuffer: 64 * 1024,
+      }
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain("uncaughtException");
+    const recommendation = JSON.parse(result.stdout);
+    expect(recommendation.decision.kind).toBe("assign");
+    expect(recommendation.options[0].windows).toContainEqual(
+      expect.objectContaining({
+        pace: expect.objectContaining({
+          recentPerHour: null,
+          recentVsSustainable: "unknown",
+        }),
+      })
+    );
+  }, 20000);
+
+  test("allows local recommendations without initializing persistence", () => {
+    expect(isCapacityRecommendInvocation(command(category, group, leaf))).toBe(true);
+  });
+
+  test("keeps normal initialization for siblings and same-named commands elsewhere", () => {
+    expect(isCapacityRecommendInvocation(command(category, group, "status"))).toBe(false);
+    expect(isCapacityRecommendInvocation(command(category, leaf))).toBe(false);
+    expect(isCapacityRecommendInvocation(command(group, leaf))).toBe(false);
+  });
+
+  test("allows the local promotion commands without initializing persistence (mt#5692)", () => {
+    expect(isCapacityPromotionInvocation(command(category, group, "promotion"))).toBe(true);
+    expect(isCapacityPromotionInvocation(command(category, group, "promotions"))).toBe(true);
+    expect(isCapacityPromotionInvocation(command(category, group, leaf))).toBe(false);
+    expect(isCapacityPromotionInvocation(command(group, "promotion"))).toBe(false);
+    expect(isCapacityPromotionInvocation(command(category, "promotions"))).toBe(false);
+  });
+
+  describe("promotion commands through the real CLI tree with failing persistence (mt#5692)", () => {
+    const BINDING = "0123456789abcdef";
+    const runPromotionCli = (...args: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        ["--no-env-file", "tests/fixtures/capacity-promotion-cli.ts", category, group, ...args],
+        {
+          env: { HOME: "/nonexistent", MINSKY_SKIP_CLI_AUTORUN: "1" },
+          encoding: "utf8",
+          timeout: 15000,
+          killSignal: "SIGKILL",
+          maxBuffer: 64 * 1024,
+        }
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.stderr).not.toContain("uncaughtException");
+      expect(result.status).toBe(0);
+      const stored = /\{"stored":(\d+)\}/.exec(result.stderr);
+      return { body: JSON.parse(result.stdout), stored: Number(stored?.[1]) };
+    };
+
+    test("a change previews without writing", () => {
+      const { body, stored } = runPromotionCli(
+        "promotion",
+        "withdraw",
+        "--account-binding",
+        BINDING,
+        "--id",
+        "ultra-reset-2026-12"
+      );
+      expect(body).toMatchObject({
+        kind: "preview",
+        plan: { kind: "apply", effect: "withdraw" },
+        after: { grants: [expect.objectContaining({ status: "withdrawn" })] },
+      });
+      expect(stored).toBe(1);
+    }, 20000);
+
+    test("the readback returns the structured promotions view", () => {
+      const { body } = runPromotionCli("promotions", BINDING);
+      expect(body.promotions).toMatchObject({
+        providerSignal: "none-verified",
+        headroomAdjustment: "none",
+        grants: [expect.objectContaining({ id: "ultra-reset-2026-12" })],
+      });
+    }, 20000);
+  });
+
+  test("allows the plans command without initializing persistence (mt#5961)", () => {
+    expect(isCapacityPlansInvocation(command(category, group, "plans"))).toBe(true);
+    expect(isCapacityPlansInvocation(command(category, group, leaf))).toBe(false);
+    expect(isCapacityPlansInvocation(command(category, "plans"))).toBe(false);
+  });
+
+  describe("plans through the real CLI tree, with debug logging on (mt#5961)", () => {
+    const runPlansCli = (state: "healthy" | "damaged", ...args: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--no-env-file",
+          "tests/fixtures/capacity-plans-cli.ts",
+          category,
+          group,
+          "plans",
+          ...args,
+        ],
+        {
+          env: {
+            HOME: "/nonexistent",
+            MINSKY_SKIP_CLI_AUTORUN: "1",
+            LOGLEVEL: "debug",
+            MINSKY_LOG_MODE: "STRUCTURED",
+            PLANS_FIXTURE: state,
+          },
+          encoding: "utf8",
+          timeout: 15000,
+          killSignal: "SIGKILL",
+          maxBuffer: 1024 * 1024,
+        }
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(0);
+      const output = `${result.stdout}\n${result.stderr}`;
+      // The log level really is on, so a private value in a debug line would be seen here.
+      expect(output).toContain("Creating parameter mappings");
+      expect(output).toContain('{"requests":0}');
+      expect(leaked(output)).toEqual([]);
+      return result.stdout;
+    };
+
+    test("takes the program as a plain word and prints text", () => {
+      const stdout = runPlansCli("healthy", "reviewer");
+      expect(stdout).toContain("PR reviewer, ChatGPT reviews: ChatGPT Pro plan\n  Its sign-in");
+      expect(stdout).toContain("PR reviewer, Claude reviews: Claude Ultra plan\n");
+      expect(stdout).not.toContain("Embeddings");
+      // Text only: the structured rows are for MCP.
+      expect(stdout).not.toContain('"programs"');
+    }, 20000);
+
+    test("damaged sign-ins are named by their role, without their content", () => {
+      const stdout = runPlansCli("damaged");
+      expect(stdout).toContain("Codex, app and command line: unknown (unreadable)\n");
+      expect(stdout).toContain("The reviewer's ChatGPT sign-in could not be read.");
+      expect(stdout).toContain("Embeddings for memory, task and rule search: metered OpenAI key");
+    }, 20000);
+  });
+});
 
 /**
  * A minimal stand-in for the `Command` the preAction hook receives (mt#4322).

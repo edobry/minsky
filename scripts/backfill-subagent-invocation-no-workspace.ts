@@ -38,14 +38,23 @@
  * @see mt#3173 / ask#6801 — the sibling sweep this mirrors
  */
 
-// tsyringe (used by createCliContainer's DI container below) requires this polyfill — without it
+// tsyringe (used by bootstrapDb's DI container) requires this polyfill — without it
 // the documented `bun scripts/...` invocation throws "tsyringe requires a reflect polyfill"
 // (mt#2768).
 import "reflect-metadata";
+import {
+  bootstrapDb,
+  checkScopeMatch as checkScopeMatchShared,
+  parseIntFlag,
+  type ScopeMatchVerdict,
+} from "./lib/backfill-common";
 import { and, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { subagentInvocationsTable } from "@minsky/domain/storage/schemas/subagent-invocations-schema";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+
+// Re-exported: this script's tests import it from here.
+export { parseIntFlag };
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -125,10 +134,7 @@ export function targetRowsWhere() {
   );
 }
 
-export interface ScopeMatchVerdict {
-  ok: boolean;
-  message: string;
-}
+export type { ScopeMatchVerdict };
 
 /**
  * Compare the matched row count against the recorded baseline. Approval of an operation at one
@@ -141,74 +147,12 @@ export function checkScopeMatch(
   baseline: number = MEASURED_BASELINE,
   factor: number = SCOPE_DIVERGENCE_FACTOR
 ): ScopeMatchVerdict {
-  if (matched === 0) {
-    return { ok: true, message: "0 rows matched — already applied, or nothing to do." };
-  }
-  const upper = baseline * factor;
-  const lower = baseline / factor;
-  if (matched > upper || matched < lower) {
-    return {
-      ok: false,
-      message:
-        `STOP: matched ${matched} rows, but the recorded baseline is ${baseline} ` +
-        `(allowed ${Math.ceil(lower)}..${Math.floor(upper)} at ${factor}x). ` +
-        `Re-measure and re-confirm the scope before running --execute.`,
-    };
-  }
-  return {
-    ok: true,
-    message: `matched ${matched} rows, within ${factor}x of baseline ${baseline}.`,
-  };
-}
-
-/**
- * Parse an integer-valued flag. Throws rather than silently ignoring a malformed value: a typo'd
- * `--limit` that quietly became "no limit" would turn a bounded run into a full-population one.
- */
-export function parseIntFlag(argv: string[], flag: string, minimum: number): number | null {
-  const index = argv.indexOf(flag);
-  if (index === -1) return null;
-  const raw = argv[index + 1];
-  const parsed = Number.parseInt(raw ?? "", 10);
-  if (!Number.isFinite(parsed) || parsed < minimum) {
-    throw new Error(`${flag} expects an integer >= ${minimum}, got: ${raw ?? "(missing)"}`);
-  }
-  return parsed;
+  return checkScopeMatchShared(matched, baseline, factor);
 }
 
 // ---------------------------------------------------------------------------
 // DB access
 // ---------------------------------------------------------------------------
-
-async function getDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-  const sqlProvider = persistence as SqlCapablePersistenceProvider;
-  const connection = await sqlProvider.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Backfill requires an initialized Postgres database connection.");
-  }
-
-  return connection as PostgresJsDatabase;
-}
 
 // ---------------------------------------------------------------------------
 // Main
@@ -222,12 +166,12 @@ async function main(): Promise<void> {
 
   let db: PostgresJsDatabase;
   try {
-    db = await getDb();
+    db = await bootstrapDb();
   } catch (err) {
     console.error(
       "SKIP: failed to initialize DB connection — Postgres not available in this environment."
     );
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(getLoggableErrorSummary(err));
     process.exit(0);
   }
 
@@ -324,9 +268,7 @@ async function main(): Promise<void> {
 if (import.meta.main) {
   main().catch((err) => {
     console.error(
-      `backfill-subagent-invocation-no-workspace failed: ${
-        err instanceof Error ? err.message : String(err)
-      }`
+      `backfill-subagent-invocation-no-workspace failed: ${getLoggableErrorSummary(err)}`
     );
     process.exit(1);
   });

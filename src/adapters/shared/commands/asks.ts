@@ -36,16 +36,16 @@ import {
   defineCommand,
   type CommandExecutionContext,
 } from "../command-registry";
-import { ValidationError } from "@minsky/domain/errors/index";
+import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import { APPROVAL_TOKEN_EXAMPLES, isApproveShapedToken } from "@minsky/shared/ask-approval";
 import { emitAnsweredAskWakeBestEffort } from "./asks-answered-wake";
+import { loadEntityLinkBases, withEntityLink } from "../entity-links";
 import {
   DrizzleAskRepository,
   type AskRepository,
   type CreateAskInput,
 } from "@minsky/domain/ask/repository";
-import { respondAndCloseAsk } from "@minsky/domain/ask/repository";
 import {
   isAutomatedClosureResponder,
   closeAskAsResolved,
@@ -59,13 +59,6 @@ import {
 import type { Ask, AskKind, AskState, AskOption, ContextRef } from "@minsky/domain/ask/types";
 import { reconcile, type ReconcileResult } from "@minsky/domain/ask/reconciler";
 import { getOpenIncidentAsks } from "@minsky/domain/ask/queries";
-import {
-  CompositeWakeSignalSink,
-  LoggingWakeSignalSink,
-  PersistentWakeSignalSink,
-  type WakeSignalSink,
-} from "@minsky/domain/ask/wake-on-respond";
-import { DrizzleWakePendingRepository } from "@minsky/domain/ask/wake-pending-repository";
 import {
   policyFirstRoute,
   buildPolicyClosedEvent,
@@ -81,10 +74,16 @@ import {
 import { routeResultToOutcomeWrite } from "@minsky/domain/ask/advancement";
 import { repairAskGraph } from "@minsky/domain/ask/repair";
 import { asksRepairParams, buildRepairDeps } from "./asks-repair";
+import { ASKS_WAIT_DESCRIPTION, asksWaitParams, runAsksWait, validateAsksWait } from "./asks-wait";
+import type { AskWaitForResponseResult } from "@minsky/domain/ask/wait-for-response";
 import {
-  askWaitForResponse,
-  type AskWaitForResponseResult,
-} from "@minsky/domain/ask/wait-for-response";
+  backgroundWaitCommand,
+  blockingWaitDigest,
+  recoverBlockingAsk,
+  waitForBlockingAsk,
+  type BlockingWait,
+  type BlockingWaitDependencies,
+} from "@minsky/domain/ask/blocking-wait";
 import { SystemOperatorNotify } from "@minsky/domain/notify/operator-notify";
 // Severity transport binding (mt#3595). The production delivery seam moved to
 // the domain in mt#2719 so the reviewer service can reach it too — see that
@@ -93,6 +92,7 @@ import { dispatchPrincipalPage } from "@minsky/domain/ask/principal-page-dispatc
 import type { PrincipalPageDeps } from "@minsky/domain/ask/principal-page";
 import type { AskSeverity } from "@minsky/domain/ask/types";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { buildCompositeWakeSink } from "./watch-wiring";
 import { describeContainerPersistenceUnavailability } from "./persistence-unavailability";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 // ADR-021 project resolution for Asks — extracted by mt#4772 (see that module's
@@ -101,9 +101,19 @@ import { resolveCurrentProjectScope, resolveNewAskProjectId } from "./asks-proje
 import type { ClientCapabilityRegistry } from "../../../mcp/client-capabilities";
 import { makeProductionGithubReviewClient } from "./asks-github-client";
 import { emitSystemEventBestEffort } from "./system-event-emit";
+import {
+  describeAgentAnswer,
+  resolveAnswerSource,
+  respondToAsk,
+  type RespondToAskResult,
+} from "./asks-respond";
 import { getServiceWindowDefault } from "@minsky/domain/ask/service-window-defaults";
 import { createEventEmitter } from "@minsky/domain/events/emitter";
-import { asksTable } from "@minsky/domain/storage/schemas/ask-schema";
+import {
+  asksTable,
+  ASK_KIND_VALUES,
+  ASK_STATE_VALUES,
+} from "@minsky/domain/storage/schemas/ask-schema";
 import {
   resolveEntityIdPrefixOrThrow,
   classifyIdInput,
@@ -116,68 +126,11 @@ import {
 } from "@minsky/domain/ask/form-lint";
 import { linkifyExternalRefs } from "@minsky/domain/ask/external-refs";
 import { appendAskFormLintCalibrationRecord } from "./ask-form-lint-calibration";
-
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-const ALL_STATES: AskState[] = [
-  "detected",
-  "classified",
-  "routed",
-  "suspended",
-  "responded",
-  "closed",
-  "cancelled",
-  "expired",
-];
-
-const ALL_KINDS: AskKind[] = [
-  "capability.escalate",
-  "information.retrieve",
-  "authorization.approve",
-  "direction.decide",
-  "coordination.notify",
-  "quality.review",
-  "stuck.unblock",
-];
+import { trySqlDatabase } from "./resolve-sql-database";
 
 // ---------------------------------------------------------------------------
 // Repository factory
 // ---------------------------------------------------------------------------
-
-/**
- * Build a `CompositeWakeSignalSink` for `reconcile()` that fans out wake events
- * to both the logging sink (operator stdout — mt#1481) and the persistent sink
- * (wake_pending table — mt#1661 v0). When the persistence provider is
- * unavailable, falls back to logging-only so reconcile keeps working.
- *
- * mt#1519 §5 / mt#1661 v0 — pull-on-tool-call delivery via wake-enrichment
- * middleware drains the persistent sink at subsequent MCP tool calls.
- */
-async function buildCompositeWakeSink(
-  container: AppContainerInterface | undefined
-): Promise<WakeSignalSink> {
-  const sinks: WakeSignalSink[] = [new LoggingWakeSignalSink()];
-
-  if (container?.has("persistence")) {
-    try {
-      const persistenceProvider = container.get("persistence") as SqlCapablePersistenceProvider;
-      if (persistenceProvider.getDatabaseConnection) {
-        const db = await persistenceProvider.getDatabaseConnection();
-        if (db) {
-          sinks.push(new PersistentWakeSignalSink(new DrizzleWakePendingRepository(db)));
-        }
-      }
-    } catch (err: unknown) {
-      log.warn("asks.reconcile: could not initialize PersistentWakeSignalSink", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  return new CompositeWakeSignalSink(sinks);
-}
 
 /**
  * Resolve the raw Postgres connection from the DI container's persistence
@@ -191,18 +144,7 @@ async function buildCompositeWakeSink(
 async function getAskDb(
   container: AppContainerInterface | undefined
 ): Promise<PostgresJsDatabase | null> {
-  if (!container?.has("persistence")) return null;
-  try {
-    const persistenceProvider = container.get("persistence") as SqlCapablePersistenceProvider;
-    if (!persistenceProvider.getDatabaseConnection) return null;
-    const db = await persistenceProvider.getDatabaseConnection();
-    return db ?? null;
-  } catch (err: unknown) {
-    log.warn("asks: could not resolve database connection", {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return null;
-  }
+  return trySqlDatabase(container, "asks: could not resolve database connection");
 }
 
 /**
@@ -318,7 +260,35 @@ export async function getAskByResolvedId(
 // asks.list
 // ---------------------------------------------------------------------------
 
+const askCallerActor = {
+  schema: z.string(),
+  description:
+    "mt#4476: the caller's resolved conversation-grain agentId (ADR-006), persisted as " +
+    "`Ask.filedByAgentId` so an answer to this ask can be delivered back to the " +
+    "conversation that filed it on its next tool call. Server-injected from the resolved " +
+    "MCP identity (src/mcp/server.ts) — never supplied by hand, and any hand-supplied " +
+    "value is overwritten there. That overwrite is the point: `requestor` above is the " +
+    "same nominal thing accepted from the caller, and is why it cannot be used as a " +
+    "delivery key. Absent on the CLI path and whenever identity falls back to ADR-006 " +
+    "Layer 1 (a process hash, which is not conversation-scoped); an ask filed without it " +
+    "still works, it just cannot be woken on the tool-call seam.",
+  required: false,
+  // Server-injected only — hide from the CLI surface so it is not advertised as a
+  // hand-passable flag (mirrors observability.calibration-review and
+  // tasks.dispatch-recover).
+  cliHidden: true,
+  // Server-injected on the MCP path too (mt#4579).
+  mcpHidden: true,
+} as const;
+
 const asksListParams = {
+  callerActorId: askCallerActor,
+  waiterId: {
+    schema: z.string().uuid(),
+    required: false,
+    description:
+      "Recover an interrupted create by retained receipt and caller across projects. Use once. Retries are bounded internally. Stop on unarmed and never repeat creation.",
+  },
   id: {
     schema: z.string().trim().min(1).optional(),
     description:
@@ -329,12 +299,12 @@ const asksListParams = {
     required: false,
   },
   state: {
-    schema: z.enum(ALL_STATES as [AskState, ...AskState[]]).optional(),
+    schema: z.enum(ASK_STATE_VALUES).optional(),
     description: "Filter by Ask state (detected | classified | routed | ...)",
     required: false,
   },
   kind: {
-    schema: z.enum(ALL_KINDS as [AskKind, ...AskKind[]]).optional(),
+    schema: z.enum(ASK_KIND_VALUES).optional(),
     description: "Filter by Ask kind (quality.review | direction.decide | ...)",
     required: false,
   },
@@ -348,6 +318,12 @@ const asksListParams = {
     schema: z.boolean().optional(),
     description:
       "Return asks from all projects (disable project-scope filtering; ADR-021, mt#2416)",
+    required: false,
+  },
+  workspace: {
+    schema: z.string().optional(),
+    description:
+      "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
     required: false,
   },
   summary: {
@@ -374,6 +350,8 @@ export interface AskSummaryRow {
   parentTaskId?: string;
   createdAt: string;
   routedAt?: string;
+  /** http(s) URL that opens this ask, when `mcp.entityLinks` is configured (mt#5462). */
+  link?: string;
 }
 
 /**
@@ -438,7 +416,7 @@ async function gatherAsks(
   }
   // No state filter — gather across all states.
   const all: Ask[] = [];
-  for (const s of ALL_STATES) {
+  for (const s of ASK_STATE_VALUES) {
     const subset = await repo.listByState(s, projectScope);
     all.push(...subset);
   }
@@ -530,23 +508,23 @@ const asksRespondParams = {
   },
   responder: {
     schema: z.string().trim().min(1),
-    description: "AgentId or 'operator' identifier; defaults to 'operator'",
+    description:
+      "Name for an answer given in an ordinary terminal, 'operator' if left out. " +
+      "Ignored when an agent answers: Minsky records the agent's own id.",
     required: false,
-    defaultValue: "operator",
   },
+  callerActorId: askCallerActor,
 };
 
 /**
  * Default responder for `asks.cancel` when the caller names none.
  *
- * Deliberately NOT `"operator"`, unlike `asksRespondParams.responder` above
- * (mt#3353). `respondAndCloseAsk` falls back to `"operator"` on an omitted
- * responder (`repository.ts`), so with no cancel verb the live practice became
- * retiring an ask by ANSWERING it as its own author — which records the
- * PRINCIPAL as having decided something they never saw. Withholding the verb did
+ * Deliberately NOT `"operator"` (mt#3353). With no cancel verb the live practice
+ * became retiring an ask by ANSWERING it as its own author, and an omitted
+ * responder was recorded as `"operator"` until mt#2898 — so the PRINCIPAL was
+ * recorded as having decided something they never saw. Withholding the verb did
  * not protect the audit trail; it laundered agent withdrawals into the
- * principal's answered record (mem#1122, mem#1007). A cancel path that inherited
- * that default would reproduce the defect it exists to remove.
+ * principal's answered record (mem#1122, mem#1007).
  */
 const DEFAULT_CANCEL_RESPONDER = "system:agent-cancelled";
 
@@ -619,111 +597,6 @@ export async function cancelAsk(
   return { askId: params.id, outcome: outcome.kind, responder, reason };
 }
 
-/**
- * Typed input for `respondToAsk` — the internal helper exposed for testing.
- *
- * NOT a handler annotation type (mt#2779): the `asks.respond` execute handler
- * derives its params from the map by inference; this type only covers direct
- * programmatic callers of the helper.
- */
-// eslint-disable-next-line custom/no-hand-rolled-command-params -- internal-helper input type for direct programmatic callers, not a handler annotation (mt#2779)
-export interface RespondToAskParams {
-  id: string;
-  message: string;
-  responder?: string;
-}
-
-/**
- * Result shape returned by `respondToAsk`. Always reflects the closed Ask
- * (post `responded → closed` walk) so callers see the final state, not the
- * intermediate `responded`.
- */
-export type RespondToAskResult = {
-  ask: Ask;
-};
-
-/**
- * Validate inputs to `respondToAsk`. Mirrors the zod schema on the
- * `asks.respond` shared command. The schema applies trim() at the surface;
- * this helper applies the same enforcement so direct programmatic callers
- * see the same validation behavior.
- */
-function validateRespondParams(params: RespondToAskParams): void {
-  if (!params.id || params.id.trim() === "") {
-    throw new Error("asks.respond: id is required and must not be empty");
-  }
-  if (!params.message || params.message.trim() === "") {
-    throw new Error("asks.respond: message is required and must not be empty");
-  }
-  if (params.responder !== undefined && params.responder.trim() === "") {
-    throw new Error("asks.respond: responder, if provided, must not be empty");
-  }
-}
-
-/**
- * Respond to a suspended Ask via the operator surface.
- *
- * Walks the persisted Ask atomically from `"suspended"` to `"closed"` via
- * `repo.respondAndClose`, recording the operator's message as the response
- * payload and `attentionCost` on the closed row (per the `Ask.response`
- * contract in `types.ts` — "`attentionCost` is filled on close").
- *
- * Atomicity (concurrency safety): the underlying `respondAndClose` uses
- * optimistic-concurrency in the Drizzle backend (`WHERE state = 'suspended'`),
- * so a concurrent cancel/expire/close between read and write surfaces a
- * `ConcurrentTransitionError` rather than leaving the Ask stuck in a
- * partially-updated state. The Fake backend mirrors the same precondition.
- *
- * Pre-conditions (validated up front; throw clear errors on violation):
- *   - `params.id` is a non-empty string.
- *   - `params.message` is a non-empty (post-trim) string.
- *   - Ask exists (`repo.getById` returns non-null).
- *   - Ask is in `"suspended"` state. Earlier states (detected/classified/routed)
- *     mean no transport has dispatched yet; terminal states
- *     (closed/cancelled/expired) cannot be responded to.
- *
- * Note: at v1, `routingTarget === "operator"` is NOT enforced. The router
- * (`policyFirstRoute`) does not persist `routingTarget`, so the persisted
- * row keeps `routingTarget = undefined`. By elimination at v1, every Ask
- * that legitimately reaches `"suspended"` is operator-bound. When a non-
- * operator transport starts using `"suspended"`, re-introduce a gate here.
- *
- * Per mt#454 slim research output (Q3): v1 verb set is `list` + `respond`
- * only. `claim` / `release` / `close` / `reopen` are deferred to mt#454-impl.
- */
-export async function respondToAsk(
-  repo: AskRepository,
-  params: RespondToAskParams
-): Promise<RespondToAskResult> {
-  validateRespondParams(params);
-
-  // Trim before constructing the payload so direct programmatic callers
-  // see the same normalized message that CLI/MCP callers do (the schema
-  // applies trim() at the surface).
-  const message = params.message.trim();
-
-  // Delegates the suspended-state precondition check, responder trimming,
-  // and ConcurrentTransitionError handling to the shared domain function
-  // (mt#2615) — this surface's only job is to shape the plain-message
-  // payload and the fixed inbox/CLI attentionCost.
-  const { ask } = await respondAndCloseAsk(repo, {
-    id: params.id,
-    responder: params.responder,
-    payload: { message },
-    attentionCost: {
-      // The operator responded via the inbox/CLI surface. The original
-      // transport is preserved on the Ask record; the attentionCost.transport
-      // here records the surface that *resolved* it.
-      transport: "inbox",
-      resolvedIn: "inbox",
-      // operatorCost is intentionally absent at v1 — deferred to mt#454-impl
-      // along with claim/release semantics.
-    },
-  });
-
-  return { ask };
-}
-
 // ---------------------------------------------------------------------------
 // asks.create — schemas
 // ---------------------------------------------------------------------------
@@ -776,8 +649,21 @@ const contextRefSchema = z.object({
 // review R1) — rather than a hand-rolled duplicate parameter map that could
 // drift from the real one.
 export const asksCreateParams = {
+  waiterId: {
+    schema: z.string().uuid(),
+    description:
+      "When an answer gates your work, generate a fresh UUID first and retain it to recover after a transport timeout. Required when blocking.",
+    required: false,
+  },
+  blocking: {
+    schema: z.boolean(),
+    description:
+      "Set true when this operator decision gates all remaining work. Starts waiting in this call. Leave false for notifications or independent work, and in a Claude chat, which waits with waitCommand.",
+    required: false,
+    defaultValue: false,
+  },
   kind: {
-    schema: z.enum(ALL_KINDS as [AskKind, ...AskKind[]]),
+    schema: z.enum(ASK_KIND_VALUES),
     description: "Ask kind (one of the 7 ADR-008 taxonomy values)",
     required: true,
   },
@@ -788,7 +674,8 @@ export const asksCreateParams = {
   },
   question: {
     schema: z.string().min(1),
-    description: "Full ask body — what the requestor needs resolved",
+    description:
+      "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
     required: true,
   },
   options: {
@@ -832,45 +719,31 @@ export const asksCreateParams = {
     description: "AgentId of the requestor; defaults to a session-unknown marker",
     required: false,
   },
-  callerActorId: {
-    schema: z.string(),
-    description:
-      "mt#4476: the caller's resolved conversation-grain agentId (ADR-006), persisted as " +
-      "`Ask.filedByAgentId` so an answer to this ask can be delivered back to the " +
-      "conversation that filed it on its next tool call. Server-injected from the resolved " +
-      "MCP identity (src/mcp/server.ts) — never supplied by hand, and any hand-supplied " +
-      "value is overwritten there. That overwrite is the point: `requestor` above is the " +
-      "same nominal thing accepted from the caller, and is why it cannot be used as a " +
-      "delivery key. Absent on the CLI path and whenever identity falls back to ADR-006 " +
-      "Layer 1 (a process hash, which is not conversation-scoped); an ask filed without it " +
-      "still works, it just cannot be woken on the tool-call seam.",
-    required: false,
-    // Server-injected only — hide from the CLI surface so it is not advertised as a
-    // hand-passable flag (mirrors observability.calibration-review and
-    // tasks.dispatch-recover).
-    cliHidden: true,
-    // Server-injected on the MCP path too (mt#4579).
-    mcpHidden: true,
-  },
-  // Service-window fields (mt#1411 spine — mt#1488)
+  callerActorId: askCallerActor,
+  // Service-window fields (mt#1411 spine — mt#1488). Stored, not routed on,
+  // since mt#4427 retired the router's suspend branches; the params stay
+  // accepted so existing callers keep validating.
   serviceStrategy: {
     schema: z.enum(["asap", "scheduled", "deadline-bound"] as const).optional(),
     description:
-      "Routing strategy: 'asap' (default) | 'scheduled' | 'deadline-bound'. " +
-      "When absent, per-kind defaults apply.",
+      "Recorded on the ask; does not affect routing (mt#4427 — every value dispatches " +
+      "immediately). Accepted values: 'asap' (the default for every kind) | 'scheduled' | " +
+      "'deadline-bound'.",
     required: false,
   },
   windowKey: {
     schema: z.string().optional(),
     description:
-      "Named service window (e.g. 'ask-hours'). Only used when serviceStrategy='scheduled'.",
+      "Recorded on the ask; does not affect routing (mt#4427). Only ever meaningful with " +
+      "serviceStrategy='scheduled'; rejected when serviceStrategy is explicitly set to " +
+      "another value, accepted (and ignored) when serviceStrategy is omitted.",
     required: false,
   },
   forceImmediate: {
     schema: z.boolean().optional(),
     description:
-      "When true, bypass the window check and route immediately. " +
-      "Use only for critical-path unblocking.",
+      "No-op since mt#4427: every ask already routes immediately, so there is nothing to " +
+      "bypass. Recorded on the ask. To page the principal, use severity='incident'.",
     required: false,
   },
   severity: {
@@ -907,15 +780,18 @@ export const asksCreateParams = {
 /**
  * Cross-field coherence validation for `asks.create` MCP params.
  *
- * `windowKey` is only meaningful when `serviceStrategy='scheduled'`. Passing it
- * alongside an *explicitly* non-scheduled strategy is a caller error that should
- * be caught at the parameter boundary — not silently ignored later.
+ * `windowKey` only ever meant anything alongside `serviceStrategy='scheduled'`.
+ * Passing it with an *explicitly* non-scheduled strategy is a caller error caught
+ * at the parameter boundary — not silently ignored later.
  *
- * When `serviceStrategy` is *absent*, the validation passes. Per-kind defaults in
- * `createAsk` resolve the strategy (e.g., `direction.decide` → `scheduled`), so a
- * caller may legitimately omit `serviceStrategy` and supply a custom `windowKey` —
- * the kind's default resolves to `scheduled`, and the caller's `windowKey` overrides
- * the default window name.
+ * When `serviceStrategy` is *absent*, the validation passes. This used to be
+ * justified by the per-kind defaults: `direction.decide` resolved to `scheduled`,
+ * so a caller could omit the strategy and still name a window. **No default
+ * resolves to `scheduled` any more** (mt#4421), and since mt#4427 the router
+ * reads neither field — both are stored on the row and ignored. The absent-
+ * strategy acceptance is kept as-is rather than tightened: it is a legacy
+ * acceptance of a value that now does nothing, and turning it into a rejection
+ * would break callers for no behavioral gain.
  *
  * Only when `serviceStrategy` is *explicitly* set to a non-scheduled value does a
  * `windowKey` become incoherent: the caller has explicitly chosen a strategy that
@@ -937,7 +813,8 @@ export function validateAsksCreateParams(params: {
   ) {
     throw new ValidationError(
       `windowKey is only valid when serviceStrategy='scheduled'. You explicitly set serviceStrategy='${params.serviceStrategy}' but also provided windowKey. ` +
-        "Either drop windowKey, set serviceStrategy='scheduled', or omit serviceStrategy to use the kind's default."
+        "Either drop windowKey or set serviceStrategy='scheduled'. Note that neither field affects " +
+        "routing any more (mt#4427) — both are stored on the ask and ignored."
     );
   }
 }
@@ -1319,6 +1196,9 @@ export function validateFormLintNotViolated(params: {
  */
 // eslint-disable-next-line custom/no-hand-rolled-command-params -- domain-mirroring producer input type (supersets the map: metadata/classifierVersion/projectId), not a handler annotation (mt#2779)
 export interface CreateAskParams {
+  blocking?: boolean;
+  waiterId?: string;
+  blockingWaitDigest?: string;
   kind: AskKind;
   title: string;
   question: string;
@@ -1366,7 +1246,8 @@ export interface CreateAskParams {
  * Return shape (`RoutedAsk | SuspendedAsk | ElicitationClosedAsk`):
  *   - Policy coverage  → `state: "closed"` (RoutedAsk shape, transport=policy)
  *   - Async transport  → `state: "routed"` (RoutedAsk shape, transport=inbox/mesh/subagent/retriever)
- *   - Window-deferred  → `state: "suspended"` (SuspendedAsk, pending window open via reaper)
+ *   - Operator-bound   → `state: "suspended"` (SuspendedAsk shape, reconciled from the persisted
+ *                        row — the inbox state; the router itself no longer suspends, mt#4427)
  *   - Elicitation accept → `state: "closed"` (ElicitationClosedAsk, response populated)
  *   - Elicitation decline/cancel → `state: "cancelled"` (ElicitationClosedAsk, no response)
  *   - Elicitation dispatch error → `state: "suspended"` (ElicitationClosedAsk, no response)
@@ -1377,9 +1258,9 @@ export interface CreateAskParams {
  *   - For async transports: row stays at "detected"; downstream transport
  *     adapter (mt#1070 subagent, mt#454 inbox, etc.) walks the state
  *     machine. This matches Tree A's existing semantics in mt#1069/mt#1070.
- *   - For window-deferred asks: row is immediately walked to "suspended" via
- *     `advanceRoutedAskToSuspended`. The reaper (mt#1490) wakes it when the
- *     window opens by transitioning to "routed" and dispatching.
+ *   - For operator-bound asks (inbox / elicitation fallback): the row is
+ *     persisted as "suspended" — waiting on the operator, visible on the
+ *     cockpit /asks surface. Nothing wakes it but a response (mt#4427).
  *   - For elicitation: walks the state machine end-to-end. The repo state
  *     after this call always matches the returned object's state.
  *   - Per `Ask.response`'s contract in `types.ts`, `response` is only
@@ -1442,6 +1323,7 @@ export async function createAsk(
     resolvedStrategy === "scheduled" ? (params.windowKey ?? kindDefaults.windowKey) : undefined;
 
   const input: CreateAskInput = {
+    blockingWaitDigest: params.blockingWaitDigest,
     kind: params.kind,
     classifierVersion: params.classifierVersion ?? "v1.0.0",
     requestor: params.requestor ?? "minsky.agent:unknown",
@@ -1599,6 +1481,10 @@ export async function createAsk(
 
 /** Result of `createAskWithFormLint`: the created Ask plus its form-lint outcome. */
 export interface CreateAskWithFormLintResult {
+  wait?: BlockingWait;
+  waiterId?: string;
+  /** What a Claude chat runs in the background so that it can end its turn (mt#5980). */
+  waitCommand?: string;
   ask: RoutedAsk | SuspendedAsk | ElicitationClosedAsk;
   /** Advisory (warn-only) warning messages — NEVER blocks or alters creation. */
   formWarnings: string[];
@@ -1624,7 +1510,11 @@ export interface CreateAskWithFormLintResult {
 export async function createAskWithFormLint(
   repo: AskRepository,
   params: CreateAskParams,
-  routerOptions: PolicyFirstRouteOptions = {}
+  routerOptions: PolicyFirstRouteOptions = {},
+  workflow: Omit<BlockingWaitDependencies, "repo" | "callerActorId"> & {
+    onCreated?: (created: CreateAskWithFormLintResult) => Promise<void>;
+    newWaiterId?: () => string;
+  } = {}
 ): Promise<CreateAskWithFormLintResult> {
   // mt#2918: make external artifact citations reachable BEFORE the body is
   // persisted, so every downstream reader — the cockpit inbox, the CLI, a
@@ -1639,7 +1529,20 @@ export async function createAskWithFormLint(
   const openIncidentAsks =
     params.severity === "incident" ? await getOpenIncidentAsks(repo) : undefined;
 
-  const ask = await createAsk(repo, persistedParams, routerOptions);
+  if (params.blocking && !params.waiterId)
+    throw new ValidationError("Generate and retain a waiterId UUID before a blocking create");
+  const waiterId =
+    params.kind === "coordination.notify"
+      ? undefined
+      : (params.waiterId ?? (workflow.newWaiterId ?? (() => crypto.randomUUID()))());
+  const ask = await createAsk(
+    repo,
+    {
+      ...persistedParams,
+      blockingWaitDigest: waiterId ? blockingWaitDigest(waiterId, persistedParams) : undefined,
+    },
+    routerOptions
+  );
   const formLintMatches = computeFormLintMatches({
     kind: params.kind,
     // Lint the PERSISTED text, not the caller's input: a reference the
@@ -1658,64 +1561,25 @@ export async function createAskWithFormLint(
     severity: params.severity,
     openIncidentAsks,
   });
-  return {
-    ask,
-    formWarnings: formLintMatches.map((m) => m.message),
-    formLintMatches,
-  };
+  const created = { ask, formWarnings: formLintMatches.map((m) => m.message), formLintMatches };
+  await workflow.onCreated?.(created);
+  if (!waiterId) return created;
+  if (!params.blocking) {
+    if (ask.routingTarget !== "operator") return created;
+    const waitCommand = backgroundWaitCommand(ask.id, waiterId, params.callerActorId);
+    return { ...created, waiterId, ...(waitCommand ? { waitCommand } : {}) };
+  }
+  const wait = await waitForBlockingAsk(ask.id, waiterId, {
+    ...workflow,
+    repo,
+    callerActorId: params.callerActorId,
+  });
+  return { ...created, wait };
 }
 
 // ---------------------------------------------------------------------------
-// asks.wait-for-response — schemas + render helper (mt#2266)
+// asks.wait-for-response — render helper (mt#2266). The command itself: ./asks-wait
 // ---------------------------------------------------------------------------
-
-/**
- * Parameters for `asks.wait-for-response`.
- *
- * ## `timeoutSeconds` over MCP — fixed by mt#1576, and why it was broken
- *
- * The transport underneath the MCP shim applies an IDLE timeout, so a command
- * holding a request open while emitting nothing is closed before the requested
- * budget elapses (~225 s measured 2026-08-22 on the sibling
- * `deployment.wait-for-latest`). `context.onProgress?.()` (mt#2677) is the
- * mechanism that defeats it: a progress notification is transport activity.
- *
- * Until mt#1576 the emitters were only the PR-polling commands
- * (`session.pr.checks`, `session.pr.wait-for-review`, and `session.pr.drive`
- * through its delegation to the latter), and this command was not among them —
- * its execute handler did not even take a `ctx`. **It now emits once per poll**,
- * so the `[1, 1800]` clamp below is reachable over MCP as well as on the CLI.
- *
- * Mechanism: **mt#1576** Occurrence 8, and Occurrence 9 FINAL's controlled A/B.
- * Transport-side decision: **mt#4455** (the shim's ABSOLUTE bound, sized above
- * 1800 s — a different bound from the idle one this addresses).
- *
- * Unchanged advice: for an ask that may take minutes, prefer filing and
- * continuing over blocking here — the shape mt#3564's answered-ask injection
- * exists to support. Blocking now works; it is still rarely the best move.
- */
-const asksWaitForResponseParams = {
-  id: {
-    schema: z.string().trim().min(1),
-    description: "Ask ID (UUID) to wait on until it reaches responded/closed",
-    required: true,
-  },
-  timeoutSeconds: {
-    schema: z.number().int().positive(),
-    description:
-      "Max seconds to wait (default 600; clamped to [1, 1800]). " +
-      "NOTE (mt#4455): over MCP this command emits no progress, so the transport's " +
-      "idle timeout can end the call before this budget elapses.",
-    required: false,
-    defaultValue: 600,
-  },
-  intervalSeconds: {
-    schema: z.number().int().positive(),
-    description: "Polling interval in seconds (default 15; clamped to [5, 60])",
-    required: false,
-    defaultValue: 15,
-  },
-};
 
 /**
  * Render the text-mode message for an `asks.wait-for-response` result.
@@ -1771,7 +1635,7 @@ export const asksEditParams = {
   },
   question: {
     schema: z.string().min(1).optional(),
-    description: "Replacement question body",
+    description: "Replacement question body. Must be decidable from this text alone.",
     required: false,
   },
   options: {
@@ -1921,7 +1785,7 @@ export async function validateEditOptionsAgainstExistingAsk(
       "asks.edit: could not fetch existing Ask to check authorization.approve options guard (fail-open)",
       {
         askId: resolvedId,
-        error: err instanceof Error ? err.message : String(err),
+        error: getLoggableErrorSummary(err),
       }
     );
     return;
@@ -2049,7 +1913,7 @@ export async function validateEditFormLintAgainstExistingAsk(
   } catch (err: unknown) {
     log.warn("asks.edit: could not fetch existing Ask to run form-lint (fail-open)", {
       askId: resolvedId,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return;
   }
@@ -2088,7 +1952,20 @@ export async function validateEditFormLintAgainstExistingAsk(
  */
 export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk) & {
   formWarnings: string[];
+  packagingReminder: string;
+  wait?: BlockingWait;
+  waiterId?: string;
+  waitCommand?: string;
 };
+
+/**
+ * Returned with every filed or edited ask (mt#5923). It stands where a standing
+ * order to run `/escalation-packaging` before each question used to: said at the
+ * moment it applies, and it never blocks.
+ */
+export const PACKAGING_REMINDER =
+  "Can this ask be decided from its own text: what is asked, each option and what it costs?\n" +
+  "If not, fix it with asks_edit. For a hard case, use /escalation-packaging.";
 
 // ---------------------------------------------------------------------------
 // Registration
@@ -2100,7 +1977,10 @@ export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk)
  * @param container Optional DI container — when provided, commands resolve
  *   the persistence provider from it to build the AskRepository.
  */
-export function registerAsksCommands(container?: AppContainerInterface): void {
+export function registerAsksCommands(
+  container?: AppContainerInterface,
+  workflow?: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep">
+): void {
   sharedCommandRegistry.registerCommand(
     defineCommand({
       id: "asks.list",
@@ -2116,9 +1996,21 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         "full record with a bare (non-list-wrapped) shape.",
       requiresSetup: true,
       parameters: asksListParams,
-      execute: async (params): Promise<AsksListResult> => {
-        const repo = await requireAskRepository(container, "asks.list");
+      validate: async (params) => {
+        if (
+          params.waiterId &&
+          (params.id || params.state || params.kind || params.summary || params.workspace)
+        )
+          throw new ValidationError("Use waiterId alone for recovery");
+      },
+      execute: async (
+        params
+      ): Promise<AsksListResult | Awaited<ReturnType<typeof recoverBlockingAsk>>> => {
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.list"));
 
+        if (params.waiterId) {
+          return recoverBlockingAsk(repo, params.waiterId, params.callerActorId, workflow?.sleep);
+        }
         const allProjects = params.allProjects as boolean | undefined;
         const summary = params.summary as boolean | undefined;
 
@@ -2128,7 +2020,9 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         // read filter and the write stamp agree on the same project_id.
         const projectScope = allProjects
           ? undefined
-          : await resolveCurrentProjectScope(container, "asks.list");
+          : await resolveCurrentProjectScope(container, "asks.list", {
+              workspace: params.workspace as string | undefined,
+            });
 
         // mt#2965: id resolution (uuid / 8-char hex prefix / ask#N short id)
         // is delegated to resolveAskIdInput — the SAME generalized resolver
@@ -2149,11 +2043,22 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         // `response.responder`/`response.payload` off unfiltered asks.list rows
         // with no explicit mode flag; a summary-by-default would silently strip
         // those fields and fail that check closed for every grant.
-        if (!summary) return result;
+        // mt#5462: each row carries a web `link` when `mcp.entityLinks` is
+        // configured. An ask's `id` is its UUID, which ADR-029 makes the sole
+        // link target; with nothing configured the rows are returned as they are.
+        const linkBases = await loadEntityLinkBases();
+        if (!summary) {
+          return {
+            ...result,
+            asks: result.asks.map((ask) => withEntityLink(ask, "ask", ask.id, linkBases)),
+          };
+        }
         return {
           ...result,
           summary: true,
-          asks: result.asks.map(toAskSummary),
+          asks: result.asks
+            .map(toAskSummary)
+            .map((row) => withEntityLink(row, "ask", row.id, linkBases)),
         };
       },
     })
@@ -2180,7 +2085,9 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         // Postgres `uuid` column comparison.
         const resolvedId = await resolveAskIdInput(rawId, container);
 
-        return getAskByResolvedId(repo, rawId, resolvedId);
+        const ask = await getAskByResolvedId(repo, rawId, resolvedId);
+        // mt#5462: web `link` targeting the UUID, when `mcp.entityLinks` is configured.
+        return withEntityLink(ask, "ask", ask.id, await loadEntityLinkBases());
       },
     })
   );
@@ -2222,7 +2129,7 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         // writes to the wake_pending table; the MCP wake-enrichment middleware
         // drains it on subsequent allowlisted tool calls (pull-on-tool-call
         // delivery — Class B in mt#1519's catalog).
-        const wakeSink = await buildCompositeWakeSink(container);
+        const wakeSink = await buildCompositeWakeSink(container, "asks.reconcile");
         return reconcile(repo, githubClient, operatorNotify, wakeSink);
       },
     })
@@ -2235,19 +2142,27 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
       name: "respond",
       description:
         "Respond to any suspended Ask (mt#1458, ADR-008). " +
+        "An answer closes the Ask, so nobody can answer it again. " +
         "v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. " +
         "Pre-suspended (detected/classified/routed) and terminal " +
         "(closed/cancelled/expired) states are rejected with a clear error. " +
         "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-        "or an `ask#N` short id (mt#2965).",
+        "or an `ask#N` short id (mt#2965). " +
+        "An agent's answer is recorded under the agent's own id, never as the operator's, " +
+        "also when it passes on what the operator said. It opens no guard.",
       // requiresSetup: false — asks.respond depends only on the persistence
       // provider, not on global Minsky configuration. The execute() closure
       // surfaces a clear "AskRepository unavailable" error if persistence
       // is missing (graceful failure mode).
       requiresSetup: false,
       parameters: asksRespondParams,
-      execute: async (params): Promise<RespondToAskResult> => {
-        const repo = await requireAskRepository(container, "asks.respond");
+      execute: async (params, context): Promise<RespondToAskResult> => {
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.respond"));
+        const source = resolveAnswerSource({
+          interface: context?.interface,
+          callerActorId: params.callerActorId,
+          requested: params.responder,
+        });
 
         // mt#2696: resolve a short-prefix citation to the full uuid before it
         // ever reaches a Postgres `uuid` column comparison.
@@ -2256,7 +2171,7 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         return respondToAsk(repo, {
           id,
           message: params.message as string,
-          responder: params.responder as string | undefined,
+          ...source,
         }).then(async (result) => {
           // Best-effort system event for the plant-board activity stream (mt#2489).
           // mt#2696 R1 (reviewer finding 3): `askId` is the RESOLVED full uuid
@@ -2282,15 +2197,19 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
             eventType: "ask.answered",
             payload: {
               askId: id,
-              responder: (params.responder as string | undefined) ?? null,
+              ...source,
             },
           });
           // mt#4476: the same event, addressed to the conversation that filed the ask
           // rather than to the activity stream. Until this existed, `asks.respond`
           // emitted the line above and nothing else — an agent mid-turn learned of its
           // own answer only when its turn ended and a new prompt fired mt#3564's hook.
-          await emitAnsweredAskWakeBestEffort(() => buildCompositeWakeSink(container), result.ask);
-          return result;
+          await emitAnsweredAskWakeBestEffort(
+            () => buildCompositeWakeSink(container, "asks.reconcile"),
+            result.ask
+          );
+          const notice = describeAgentAnswer(result.ask, source);
+          return notice ? { ...result, notice } : result;
         });
       },
     })
@@ -2338,7 +2257,8 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
       id: "asks.create",
       category: CommandCategory.TOOLS,
       name: "create",
-      description: "Create an Ask and route it via the policy-first router (ADR-008)",
+      description:
+        "Create and route an Ask. When an operator answer gates all remaining work, a Claude chat runs the returned waitCommand in the background and ends its turn. Other clients generate a UUID waiterId, call with blocking=true and renew pending waits without ending the turn. Claim on ready.",
       requiresSetup: true,
       parameters: asksCreateParams,
       validate: async (params) => {
@@ -2364,7 +2284,7 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         validateFormLintNotViolated(normalizeQuestionForLint(params));
       },
       execute: async (params, ctx: CommandExecutionContext): Promise<AsksCreateResult> => {
-        const repo = await requireAskRepository(container, "asks.create");
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.create"));
 
         // ADR-021 / mt#2563: resolve the project and stamp it on the new Ask so
         // it is visible to the default project-scoped asks.list — completes the
@@ -2396,10 +2316,14 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
         const {
           ask: result,
           formWarnings,
-          formLintMatches,
+          waiterId,
+          waitCommand,
+          wait,
         } = await createAskWithFormLint(
           repo,
           {
+            blocking: params.blocking,
+            waiterId: params.waiterId,
             kind: params.kind as AskKind,
             title: params.title as string,
             question: params.question as string,
@@ -2428,77 +2352,91 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
             // ADR-021 / mt#2563: stamp the resolved project on the new Ask.
             projectId: resolvedProjectId,
           },
-          routerOptions
-        );
-
-        // Emit ask.created event (best-effort via EventEmitter — never throws).
-        // Resolve DB connection from the same container the repo used.
-        if (container?.has("persistence")) {
-          try {
-            const persistenceProvider = container.get(
-              "persistence"
-            ) as SqlCapablePersistenceProvider;
-            if (persistenceProvider.getDatabaseConnection) {
-              const db = await persistenceProvider.getDatabaseConnection();
-              if (db) {
-                const eventEmitter = createEventEmitter(
-                  db as import("drizzle-orm/postgres-js").PostgresJsDatabase
-                );
-                await eventEmitter.emit({
-                  eventType: "ask.created",
-                  payload: {
-                    askId: result.id,
-                    kind: result.kind,
-                    title: result.title,
-                    question: result.question,
-                  },
-                  actor: (params.requestor as string) ?? undefined,
-                  relatedTaskId: (params.parentTaskId as string) ?? undefined,
-                  relatedSessionId: (params.parentSessionId as string) ?? undefined,
-                });
-                // Audit surfacing for phase-1 policy closures (mt#2666 SC4):
-                // reviewable via events_list — see buildPolicyClosedEvent.
-                const policyClosedEvent = buildPolicyClosedEvent(result);
-                if (policyClosedEvent) {
-                  await eventEmitter.emit(policyClosedEvent);
+          routerOptions,
+          {
+            ...workflow,
+            onProgress: ctx?.onProgress,
+            onCreated: async ({ ask: result, formLintMatches }) => {
+              // Emit ask.created event (best-effort via EventEmitter — never throws).
+              // Resolve DB connection from the same container the repo used.
+              if (container?.has("persistence")) {
+                try {
+                  const persistenceProvider = container.get(
+                    "persistence"
+                  ) as SqlCapablePersistenceProvider;
+                  if (persistenceProvider.getDatabaseConnection) {
+                    const db = await persistenceProvider.getDatabaseConnection();
+                    if (db) {
+                      const eventEmitter = createEventEmitter(
+                        db as import("drizzle-orm/postgres-js").PostgresJsDatabase
+                      );
+                      await eventEmitter.emit({
+                        eventType: "ask.created",
+                        payload: {
+                          askId: result.id,
+                          kind: result.kind,
+                          title: result.title,
+                          question: result.question,
+                        },
+                        actor: (params.requestor as string) ?? undefined,
+                        relatedTaskId: (params.parentTaskId as string) ?? undefined,
+                        relatedSessionId: (params.parentSessionId as string) ?? undefined,
+                      });
+                      // Audit surfacing for phase-1 policy closures (mt#2666 SC4):
+                      // reviewable via events_list — see buildPolicyClosedEvent.
+                      const policyClosedEvent = buildPolicyClosedEvent(result);
+                      if (policyClosedEvent) {
+                        await eventEmitter.emit(policyClosedEvent);
+                      }
+                    }
+                  }
+                } catch (err: unknown) {
+                  // Best-effort: swallow any errors resolving the DB or building the emitter.
+                  log.warn(
+                    "asks.create: failed to emit ask.created event (best-effort, swallowed)",
+                    {
+                      error: getLoggableErrorSummary(err),
+                    }
+                  );
                 }
               }
-            }
-          } catch (err: unknown) {
-            // Best-effort: swallow any errors resolving the DB or building the emitter.
-            log.warn("asks.create: failed to emit ask.created event (best-effort, swallowed)", {
-              error: err instanceof Error ? err.message : String(err),
-            });
+
+              // Form-lint (mt#2798; consequential at this boundary since mt#3326)
+              // — humility.mdc §Escalation packaging's "Form" sub-checklist,
+              // structurally checked via createAskWithFormLint above. By the time
+              // execute() runs, a non-empty formLintMatches means EITHER
+              // acknowledgeFormWarnings was true (the validate hook above already
+              // rejected the create otherwise) OR the only match present is the
+              // calibration-first missing-force-immediate check (mt#3436), which
+              // never blocks. Record either case on the calibration JSONL so
+              // /calibration-review can see override/fire frequency for both.
+              if (formLintMatches.length > 0) {
+                // mt#3436 R1: `acknowledged` must reflect a genuine hard-reject
+                // bypass, not the raw acknowledgeFormWarnings flag — a caller can
+                // pass that flag for an unrelated reason (or defensively) on a
+                // create whose ONLY match is the advisory missing-force-immediate
+                // check, which has nothing to acknowledge. Gate on whether a
+                // BLOCKING match was actually present.
+                const hasBlockingMatch = filterBlockingFormLintMatches(formLintMatches).length > 0;
+                await appendAskFormLintCalibrationRecord(ctx?.workspacePath ?? process.cwd(), {
+                  timestamp: new Date().toISOString(),
+                  askId: result.id,
+                  kind: result.kind,
+                  matches: formLintMatches.map((m) => ({ class: m.check, phrase: m.message })),
+                  acknowledged: hasBlockingMatch && Boolean(params.acknowledgeFormWarnings),
+                });
+              }
+            },
           }
-        }
-
-        // Form-lint (mt#2798; consequential at this boundary since mt#3326)
-        // — humility.mdc §Escalation packaging's "Form" sub-checklist,
-        // structurally checked via createAskWithFormLint above. By the time
-        // execute() runs, a non-empty formLintMatches means EITHER
-        // acknowledgeFormWarnings was true (the validate hook above already
-        // rejected the create otherwise) OR the only match present is the
-        // calibration-first missing-force-immediate check (mt#3436), which
-        // never blocks. Record either case on the calibration JSONL so
-        // /calibration-review can see override/fire frequency for both.
-        if (formLintMatches.length > 0) {
-          // mt#3436 R1: `acknowledged` must reflect a genuine hard-reject
-          // bypass, not the raw acknowledgeFormWarnings flag — a caller can
-          // pass that flag for an unrelated reason (or defensively) on a
-          // create whose ONLY match is the advisory missing-force-immediate
-          // check, which has nothing to acknowledge. Gate on whether a
-          // BLOCKING match was actually present.
-          const hasBlockingMatch = filterBlockingFormLintMatches(formLintMatches).length > 0;
-          await appendAskFormLintCalibrationRecord(ctx?.workspacePath ?? process.cwd(), {
-            timestamp: new Date().toISOString(),
-            askId: result.id,
-            kind: result.kind,
-            matches: formLintMatches.map((m) => ({ class: m.check, phrase: m.message })),
-            acknowledged: hasBlockingMatch && Boolean(params.acknowledgeFormWarnings),
-          });
-        }
-
-        return { ...result, formWarnings };
+        );
+        return {
+          ...result,
+          formWarnings,
+          packagingReminder: PACKAGING_REMINDER,
+          ...(waiterId ? { waiterId } : {}),
+          ...(waitCommand ? { waitCommand } : {}),
+          ...(wait ? { wait } : {}),
+        };
       },
     })
   );
@@ -2508,35 +2446,20 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
       id: "asks.wait-for-response",
       category: CommandCategory.TOOLS,
       name: "wait-for-response",
-      description:
-        "Block until an Ask reaches responded/closed (returns the response payload), " +
-        "or a cancelled/expired terminal state, or the timeout elapses. " +
-        "Agent-side analogue of session_pr_wait-for-review for the Ask system (mt#2266). " +
-        "Caller-managed gating: does NOT mutate task status. " +
-        "`id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), " +
-        "or an `ask#N` short id (mt#2965).",
+      description: ASKS_WAIT_DESCRIPTION,
       // requiresSetup: false — depends only on the persistence provider
       // (like asks.respond), not on global Minsky configuration.
       requiresSetup: false,
-      parameters: asksWaitForResponseParams,
-      execute: async (params, ctx): Promise<AskWaitForResponseResult> => {
-        const repo = await requireAskRepository(container, "asks.wait-for-response");
+      parameters: { callerActorId: askCallerActor, ...asksWaitParams },
+      validate: async (params, ctx) => validateAsksWait(params, ctx),
+      execute: async (params, ctx) => {
+        const repo =
+          workflow?.repo ?? (await requireAskRepository(container, "asks.wait-for-response"));
 
         // mt#2696: resolve a short-prefix citation before it ever reaches a
         // Postgres `uuid` column comparison.
-        const id = await resolveAskIdInput(params.id as string, container);
-
-        return askWaitForResponse(
-          {
-            id,
-            timeoutSeconds: params.timeoutSeconds as number | undefined,
-            intervalSeconds: params.intervalSeconds as number | undefined,
-          },
-          // mt#1576: `ctx` was previously unused here, which is why this
-          // command emitted nothing and was capped by the transport's idle
-          // timeout well below its own 1800s ceiling.
-          { repo, onProgress: ctx?.onProgress }
-        );
+        const id = await resolveAskIdInput(params.id, container);
+        return runAsksWait({ ...params, id }, ctx, { ...workflow, repo });
       },
     })
   );
@@ -2601,8 +2524,8 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
           });
         }
       },
-      execute: async (params): Promise<{ ask: Ask }> => {
-        const repo = await requireAskRepository(container, "asks.edit");
+      execute: async (params): Promise<{ ask: Ask; packagingReminder: string }> => {
+        const repo = workflow?.repo ?? (await requireAskRepository(container, "asks.edit"));
 
         // mt#2696: resolve a short-prefix citation before it ever reaches a
         // Postgres `uuid` column comparison.
@@ -2640,7 +2563,7 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
           );
         }
 
-        return editAskContent(repo, {
+        const edited = await editAskContent(repo, {
           id,
           title: params.title as string | undefined,
           question: params.question as string | undefined,
@@ -2649,6 +2572,7 @@ export function registerAsksCommands(container?: AppContainerInterface): void {
           metadata: params.metadata as Record<string, unknown> | undefined,
           editor: params.editor as string | undefined,
         });
+        return { ...edited, packagingReminder: PACKAGING_REMINDER };
       },
     })
   );

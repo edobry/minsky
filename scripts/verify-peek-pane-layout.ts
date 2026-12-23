@@ -71,7 +71,9 @@
  * Cost: opens one tab, clicks one link, measures at two viewports, closes.
  * Sibling whose CDP shape this follows: `scripts/verify-cockpit-shell-scroll.ts`.
  */
+import { cdp, evaluate, openTab, pollUntil, sleep } from "./lib/cdp-tab";
 import { preflightCockpit } from "./lib/verify-preflight";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
 const CDP = process.env["MINSKY_CDP_URL"] ?? "http://127.0.0.1:9222";
@@ -105,46 +107,6 @@ const MIN_PAGE_COLUMN_PX = 300;
 await preflightCockpit({ cockpitUrl: COCKPIT, cdpUrl: CDP });
 
 // --- CDP plumbing (shape follows verify-cockpit-shell-scroll.ts) ---------
-
-type CdpResult = { result?: { value?: string }; exceptionDetails?: unknown };
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(ws: WebSocket, expression: string): Promise<string> {
-  const r = await cdp(ws, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result?.value ?? "";
-}
 
 // --- In-page expressions -------------------------------------------------
 
@@ -255,41 +217,6 @@ const READ_PANE = `(() => {
   });
 })()`;
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/**
- * Poll an in-page condition from OUTSIDE, one `Runtime.evaluate` per attempt.
- *
- * This is not a style preference. A `Runtime.evaluate` executes against ONE
- * execution context, and a context belongs to ONE document — so an async
- * expression that loops internally stays pinned to whichever document existed
- * when it started. A tab opened via `PUT /json/new` is typically still on the
- * pre-navigation document at that moment, and an in-page loop then polls a
- * document the SPA will never mount into: it waits out its full deadline and
- * reports "the page rendered no entity ref", which reads exactly like a broken
- * fixture. (Cost this task ~15 minutes and two identical failures before the
- * cause was found; the sibling `verify-cockpit-shell-scroll.ts` polls from the
- * outside for the same reason, which is why its `waitForShellMounted` is shaped
- * this way.) Each fresh evaluate binds to the CURRENT context, so this observes
- * the real page.
- */
-async function pollUntil(
-  ws: WebSocket,
-  expression: string,
-  satisfied: (value: string) => boolean,
-  deadlineMs: number
-): Promise<boolean> {
-  const started = Date.now();
-  while (Date.now() - started < deadlineMs) {
-    // A navigation can destroy the context between attempts; that is a reason to
-    // try again, not to fail the run.
-    const value = await evaluate(ws, expression).catch(() => "");
-    if (satisfied(value)) return true;
-    await sleep(200);
-  }
-  return false;
-}
-
 /**
  * Open a peek by clicking a page entity ref, the way an operator does.
  *
@@ -349,25 +276,12 @@ const startUrl = `${COCKPIT}/tasks/${encodeURIComponent(TASK_ID)}`;
 
 let ws: WebSocket;
 try {
-  const newRes = await fetch(`${CDP}/json/new?${encodeURIComponent(startUrl)}`, { method: "PUT" });
-  const target = (await newRes.json()) as { id: string; webSocketDebuggerUrl: string };
-  teardown.push(() => fetch(`${CDP}/json/close/${target.id}`));
-  ws = new WebSocket(target.webSocketDebuggerUrl);
-  teardown.push(async () => ws.close());
-  await new Promise<void>((res, rej) => {
-    const timer = setTimeout(() => rej(new Error("CDP socket did not open within 15s")), 15_000);
-    ws.addEventListener("open", () => {
-      clearTimeout(timer);
-      res();
-    });
-    ws.addEventListener("error", () => {
-      clearTimeout(timer);
-      rej(new Error("CDP socket failed"));
-    });
-  });
+  const tab = await openTab({ cdpUrl: CDP, url: startUrl });
+  teardown.push(tab.close);
+  ws = tab.ws;
 } catch (err) {
   await teardownAll();
-  console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
+  console.error(`FAIL: ${getLoggableErrorSummary(err)}`);
   process.exit(1);
 }
 
@@ -475,7 +389,7 @@ async function checkViewport(
 }
 
 try {
-  await cdp(ws, "Runtime.enable");
+  // openTab has already enabled Runtime and focus emulation (mt#4349).
   // Measure the DEFAULT layout, which is what every threshold below encodes.
   //
   // Since mt#4261 the pane width is an operator PREFERENCE in `localStorage`, and

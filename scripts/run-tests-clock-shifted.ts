@@ -30,12 +30,11 @@
  *
  * Covers `ROOTS` plus `./.minsky/hooks`. The hooks tree is deliberately outside the pre-push
  * runner's `ROOTS` for latency, but it is where mt#4721's bomb actually lived, so a nightly that
- * skipped it would miss this task's own originating instance. `src/mcp/**` stays excluded, via
- * `discoverTestFiles`' own exclusion list — see CLAUDE.md on the Bun truncated-run defect.
+ * skipped it would miss this task's own originating instance.
  */
 
 import { appendFileSync, statSync } from "node:fs";
-import { evaluateBunTestSummary } from "./run-tests-gated";
+import { evaluateReportedRun, runWithBunReport } from "./run-tests-gated";
 import { discoverTestFiles, GRAPH_ONLY_ROOTS, ROOTS, toBunTestArgs } from "./run-tests-main";
 import {
   FULL_SUITE_PER_TEST_TIMEOUT_MS,
@@ -240,16 +239,19 @@ async function runPhase(
 ): Promise<PhaseResult> {
   process.stdout.write(`\n── ${name}: ${files.length} file(s) at +${shiftDays}d ──\n`);
 
-  const result = await spawnWithWatchdog(
-    [
-      "bun",
-      "test",
-      "--preload",
-      PRELOAD,
-      `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
-      ...toBunTestArgs(files),
-    ],
-    { budgetMs, env: { [CLOCK_SHIFT_ENV_VAR]: String(shiftDays) } }
+  const { result, report } = await runWithBunReport((reportArgs) =>
+    spawnWithWatchdog(
+      [
+        "bun",
+        "test",
+        "--preload",
+        PRELOAD,
+        `--timeout=${FULL_SUITE_PER_TEST_TIMEOUT_MS}`,
+        ...reportArgs,
+        ...toBunTestArgs(files),
+      ],
+      { budgetMs, env: { [CLOCK_SHIFT_ENV_VAR]: String(shiftDays) } }
+    )
   );
 
   if (result.timedOut) {
@@ -259,9 +261,14 @@ async function runPhase(
     return { name, ok: false, reason: "watchdog timeout", fileCount: files.length };
   }
 
-  // Same fail-closed summary gate the pre-push runner uses: a truncated run exits 0 with no
-  // summary at all, which would otherwise read as a clean corpus.
-  const verdict = evaluateBunTestSummary(`${result.stdout}\n${result.stderr}`, result.exitCode);
+  // Same fail-closed gate the pre-push runner uses, over the run's own JUnit report: a truncated
+  // run exits 0 and leaves none, which would otherwise read as a clean corpus.
+  const verdict = evaluateReportedRun({
+    output: `${result.stdout}\n${result.stderr}`,
+    exitCode: result.exitCode,
+    report,
+    files,
+  });
   return { name, ok: verdict.ok, reason: verdict.reason, fileCount: files.length };
 }
 

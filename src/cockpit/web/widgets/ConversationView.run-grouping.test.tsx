@@ -33,11 +33,7 @@ function ts(index: number): string {
   return new Date(Date.UTC(2026, 7, 17, 12, 0, index)).toISOString();
 }
 
-function assistantBlock(
-  index: number,
-  text: string,
-  model?: string
-): SessionContextSnapshotBlock {
+function assistantBlock(index: number, text: string, model?: string): SessionContextSnapshotBlock {
   return {
     id: `block-${index}`,
     type: "assistant-text",

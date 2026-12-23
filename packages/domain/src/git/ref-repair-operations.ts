@@ -1,9 +1,5 @@
 import { validateProcess } from "../schemas/runtime";
-
-// POSIX shell single-quote escape
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
+import { safeShellQuote } from "@minsky/shared/exec";
 
 export interface RefRepairDependencies {
   execAsync: (
@@ -44,8 +40,8 @@ export async function checkRef(
   deps: RefRepairDependencies
 ): Promise<BadRefCheckResult> {
   const repoPath = options.repoPath ?? validateProcess(process).cwd();
-  const qRepo = shellQuote(repoPath);
-  const qRef = shellQuote(options.ref);
+  const qRepo = safeShellQuote(repoPath);
+  const qRef = safeShellQuote(options.ref);
   try {
     await deps.execAsync(`git -C ${qRepo} log -1 ${qRef}`);
     return { ref: options.ref, bad: false };
@@ -71,12 +67,12 @@ export async function scanForBadRefs(
 ): Promise<BadRefCheckResult[]> {
   const repoPath = options.repoPath ?? validateProcess(process).cwd();
   const refPrefix = options.refPrefix ?? "refs/remotes/origin";
-  const qRepo = shellQuote(repoPath);
-  const qPrefix = shellQuote(refPrefix);
+  const qRepo = safeShellQuote(repoPath);
+  const qPrefix = safeShellQuote(refPrefix);
   // `%(refname)`'s parens are shell metacharacters — must be quoted, or the
   // shell parses them as a subshell and the command fails with a syntax
   // error before git ever runs.
-  const qFormat = shellQuote("--format=%(refname)");
+  const qFormat = safeShellQuote("--format=%(refname)");
 
   let refs: string[];
   try {
@@ -134,9 +130,9 @@ export async function repairBadRef(
 
   const repoPath = options.repoPath ?? validateProcess(process).cwd();
   const remote = options.remote ?? "origin";
-  const qRepo = shellQuote(repoPath);
-  const qRef = shellQuote(options.ref);
-  const qRemote = shellQuote(remote);
+  const qRepo = safeShellQuote(repoPath);
+  const qRef = safeShellQuote(options.ref);
+  const qRemote = safeShellQuote(remote);
 
   const check = await checkRef({ repoPath, ref: options.ref }, deps);
   if (!check.bad) {

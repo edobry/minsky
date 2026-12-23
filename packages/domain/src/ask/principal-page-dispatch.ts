@@ -54,6 +54,7 @@ import {
 } from "./principal-page";
 import type { AskRepository } from "./repository";
 import type { Ask } from "./types";
+import { getLoggableErrorSummary } from "../errors/index";
 
 /**
  * Build the production delivery seam for the severity page.
@@ -123,7 +124,7 @@ export function makeProductionPageDeps(): PrincipalPageDeps {
         });
       } catch (err: unknown) {
         log.warn("ask.page_failed: event emission also failed (already logged above)", {
-          error: err instanceof Error ? err.message : String(err),
+          error: getLoggableErrorSummary(err),
         });
       }
     },
@@ -167,7 +168,7 @@ export async function dispatchPrincipalPage(
   } catch (err: unknown) {
     log.error("ask page dispatch threw; ask creation is unaffected", {
       askId: ask.id,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   }
 }

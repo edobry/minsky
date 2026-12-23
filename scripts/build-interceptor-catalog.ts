@@ -56,6 +56,10 @@ import { dirname, join } from "node:path";
 import { format as prettierFormat, resolveConfig } from "prettier";
 import { GUARD_REGISTRY } from "../.minsky/hooks/registry";
 import {
+  CANARY_DISPOSITIONS,
+  STRATUM_CANARY_DISPOSITIONS,
+} from "../.minsky/hooks/canary-dispositions";
+import {
   FAILURE_CLASSES,
   INTERCEPTOR_DESCRIPTIONS,
   resolveCatalogEntry,
@@ -86,6 +90,9 @@ import {
   readSettingsHookNames,
 } from "./interceptor-coordinate-input";
 import { resolvePrecommitStepNames } from "./precommit-step-names";
+// mt#5072: the SECOND canary declaration surface. Standalone guards have no
+// `GuardRegistration`, so this is the only place their canaries are declared.
+import { STANDALONE_GUARD_CANARIES } from "./lib/standalone-guard-canaries";
 
 const GENERATED_BANNER = "by scripts/build-interceptor-catalog.ts — do not edit directly";
 
@@ -335,7 +342,12 @@ export function buildCatalog(sources: CatalogSources): InterceptorCatalog {
 }
 
 /** Registry metadata keyed by guard name, for the coverage-gap enumeration. */
-function buildResolveInput(): ResolveCatalogInput {
+/**
+ * Exported for the mt#5072 census test, which asserts the real corpus rather
+ * than the committed artifact — a test that read the generated JSON would pass
+ * on a stale file and would be asserting the last regeneration, not the code.
+ */
+export function buildResolveInput(): ResolveCatalogInput {
   const registryFacts = new Map<string, RegistryFacts>();
   for (const r of GUARD_REGISTRY) {
     registryFacts.set(r.name, {
@@ -344,7 +356,28 @@ function buildResolveInput(): ResolveCatalogInput {
       hasCanary: r.canary !== undefined,
     });
   }
-  return { registryFacts };
+
+  // mt#5072: canaries have TWO declaration surfaces, and this function used to
+  // read only one. A standalone guard has no `GuardRegistration`, so it never
+  // appears in `registryFacts` and `hasCanary` was false for all of them by
+  // construction — the catalog reported a `canary` coverage gap for 12 guards
+  // whose canaries were declared and passing.
+  //
+  // Read here rather than in the resolver because this file already lives in
+  // `scripts/` and can import the module directly, whereas the resolver sits in
+  // `.minsky/hooks/**`, which must not import `scripts/**` (mt#4010
+  // §Data-access decision). The names cross that boundary as data.
+  const standaloneCanaryNames = new Set(STANDALONE_GUARD_CANARIES.map((c) => c.guardName));
+
+  // mt#5079: the authored rulings for entities that have NO canary. Read here
+  // for the same boundary reason as `standaloneCanaryNames` — the resolver is a
+  // dependency-free leaf, so the records cross as data rather than as an import.
+  const canaryDispositions = {
+    byGuard: CANARY_DISPOSITIONS,
+    byStratum: STRATUM_CANARY_DISPOSITIONS,
+  };
+
+  return { registryFacts, standaloneCanaryNames, canaryDispositions };
 }
 
 /**

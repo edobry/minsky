@@ -58,6 +58,22 @@ describe("validateEvidenceArgument", () => {
     );
   });
 
+  test("accepts a falsifier of exactly the substance floor, and rejects one character less", () => {
+    const atFloor = "x".repeat(MIN_EVIDENCE_FIELD_LENGTH);
+    const accepted = validateEvidenceArgument(
+      { ...valid, falsifier: atFloor },
+      { action: "tasks_dispatch" }
+    );
+    expect(accepted.falsifier).toBe(atFloor);
+
+    expect(() =>
+      validateEvidenceArgument(
+        { ...valid, falsifier: atFloor.slice(1) },
+        { action: "tasks_dispatch" }
+      )
+    ).toThrow(/falsifier is empty or too short/);
+  });
+
   test("a whitespace-only field is treated as empty (trim-then-measure)", () => {
     const arg = { ...valid, falsifier: "          " };
     expect(() => validateEvidenceArgument(arg, { action: "tasks_dispatch" })).toThrow(/falsifier/);

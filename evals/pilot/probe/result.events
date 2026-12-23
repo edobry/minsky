@@ -1,0 +1,5 @@
+{"server": {"name": "Minsky MCP Server", "version": "0.2.1-dev.0"}}
+{"tools": 259, "rules": true}
+{"event": "SessionStart", "file": "session-start.ts", "exit": 0}
+{"event": "Stop", "file": "typecheck-on-stop.ts", "exit": 0}
+{"event": "SessionEnd", "file": "transcript-ingest-on-session-end.ts", "exit": 0}

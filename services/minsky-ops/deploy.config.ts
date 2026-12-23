@@ -6,6 +6,30 @@
  * boots the ops background-loop / health-endpoint process instead of the
  * MCP server.
  *
+ * ## Where it runs now: on the operator's machine
+ *
+ * The Railway app answers 404. The loops run in the ops daemon,
+ * `minsky ops start --local-daemon` (`src/commands/ops/local-daemon.ts`), which
+ * the cockpit tray app supervises and which serves its own `/health` on
+ * 127.0.0.1:48767. That is the health URL below. No other process on the
+ * machine runs the loops: stopping the ops daemon from the tray stops them,
+ * and a tray installed before the Ops entry existed runs none.
+ *
+ * Since 2026-12-22 one loop, the package lifecycle, runs in the Minikube
+ * cluster instead. This declaration is about the Mac's ops daemon only: the Ops
+ * in the cluster gets a new version like the Reviewer, through
+ * `deploy/minikube/deploy.ts --service ops`, run by the Local production chat
+ * (until mt#6013), and `deployment_wait-for-latest` does not see it.
+ *
+ * Locally the adoption sweeper and the package-lifecycle sweep are on by
+ * default, as they were on Railway, and so is the daily check of table writes.
+ * No `_EXECUTE` flag is set anywhere, so they log their plan and write nothing.
+ * `docs/deployment-platforms.md` ("The ops loops on a developer machine") has
+ * the details.
+ *
+ * Everything below describes the Railway service and applies again only if
+ * `PLATFORM` is set back to "railway".
+ *
  * ## Relationship to minsky-mcp
  *
  * Same image, different start command. Both forms below were read back from the
@@ -108,6 +132,21 @@
  *   ADOPTION_SWEEPER_EXECUTE       — NOT set (dry-run default, mt#3328)
  *   ADOPTION_SWEEPER_INTERVAL_MS   — interval in ms (default: 86400000 = 24h)
  *   ADOPTION_SWEEPER_LOOKBACK_DAYS — days to look back (default: 14)
+ *   REMAINDER_EXPIRY_ENABLED       — NOT set (loop registered, disabled — mt#5131;
+ *                                    enablement is mt#5138's operator step)
+ *   REMAINDER_EXPIRY_EXECUTE       — NOT set (shadow default: the tick logs the plan
+ *                                    and writes nothing; the first execute is
+ *                                    the CLI's under mt#5138)
+ *   REMAINDER_EXPIRY_INTERVAL_MS   — cadence in ms (default: 86400000 = 24h)
+ *   REMAINDER_EXPIRY_TICK_CAP      — parks per tick (default: 50)
+ *   PACKAGE_LIFECYCLE_ENABLED      — "true" (declared in infra/index.ts — mt#5132; the
+ *                                    work-package sweep: close when every member is
+ *                                    terminal, release a claim stale 24h)
+ *   PACKAGE_LIFECYCLE_EXECUTE      — NOT set (shadow default: the tick logs the plan
+ *                                    and writes nothing; flipping it is mt#5139's
+ *                                    operator step after the first CLI execute)
+ *   PACKAGE_LIFECYCLE_INTERVAL_MS  — cadence in ms (default: 900000 = 15 min)
+ *   PACKAGE_LIFECYCLE_STALE_HOURS  — claim staleness window (default: 24)
  *
  * @see mt#2101 — implementation task (ops service code)
  * @see mt#2097 — operational topology epic
@@ -117,9 +156,38 @@
 
 import { defineDeployment } from "@minsky/shared/deployment-config";
 
+// Where this service runs. To go back to Railway, set this to "railway"; the
+// Railway block below is kept for that and is not read while this is "local".
+const PLATFORM = "local" as const;
+
+// The ops daemon's loopback port: `OPS_LOCAL_DAEMON_PORT` in
+// `src/commands/ops/local-daemon.ts`, whose test pins this file to it.
+const OPS_DAEMON_PORT = 48767;
+const LOCAL_ORIGIN = `http://127.0.0.1:${OPS_DAEMON_PORT}`;
+
+const HEALTH_URLS = {
+  local: `${LOCAL_ORIGIN}/health`,
+  railway: "https://minsky-ops-production.up.railway.app/health",
+} as const;
+
 export default defineDeployment({
-  platform: "railway",
-  healthUrl: "https://minsky-ops-production.up.railway.app/health",
+  platform: PLATFORM,
+  healthUrl: HEALTH_URLS[PLATFORM],
+  local: {
+    // The manual fallback; `selfRestart` below is the routine way a change goes live.
+    startCommand: "the tray menu's Ops daemon → Restart",
+    workingDirectory: ".",
+    port: OPS_DAEMON_PORT,
+    publicUrl: LOCAL_ORIGIN,
+    trayDaemon: "ops",
+    selfRestart: {
+      how:
+        "the ops daemon checks the checkout once a minute and, when the new commits touch code " +
+        "it loads, exits as soon as no loop is mid-run; the tray respawns it",
+      // One check interval, plus the wait for a running loop and the respawn.
+      expectWithinSeconds: 120,
+    },
+  },
   railway: {
     projectId: "0e054318-7e19-4489-8e1e-de787965161d", // same project as minsky-mcp
     environmentId: "0289b171-1514-4540-ac93-19b30da3e2c0", // same environment (production)

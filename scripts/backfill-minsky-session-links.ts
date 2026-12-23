@@ -36,52 +36,24 @@
  * @see scripts/backfill-memory-associations.ts — sibling script using the same DB-bootstrap pattern
  */
 
-// tsyringe (used by createCliContainer's DI container below) requires this
+// tsyringe (used by bootstrapDb's DI container) requires this
 // polyfill — without it, `bun scripts/backfill-minsky-session-links.ts` (the
 // exact invocation this script's own docstring documents) throws "tsyringe
 // requires a reflect polyfill" (mt#2768 finding, 2026-07-14).
 import "reflect-metadata";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-
-async function getDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
-
-  await initializeConfiguration(new CustomConfigFactory(), {
-    workingDirectory: process.cwd(),
-  });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Backfill requires an initialized Postgres database connection.");
-  }
-
-  return connection as PostgresJsDatabase;
-}
+import { bootstrapDb } from "./lib/backfill-common";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 async function main(): Promise<void> {
   let db: PostgresJsDatabase;
   try {
-    db = await getDb();
+    db = await bootstrapDb();
   } catch (err) {
     console.error(
       "SKIP: failed to initialize DB connection — Postgres not available in this environment."
     );
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(getLoggableErrorSummary(err));
     process.exit(0);
   }
 
@@ -100,7 +72,7 @@ async function main(): Promise<void> {
 
 if (import.meta.main) {
   main().catch((err) => {
-    console.error("Backfill crashed:", err instanceof Error ? err.message : String(err));
+    console.error("Backfill crashed:", getLoggableErrorSummary(err));
     process.exit(1);
   });
 }

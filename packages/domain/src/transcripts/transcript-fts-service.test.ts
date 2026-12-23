@@ -13,7 +13,10 @@
  * @see mt#1355 — this file
  */
 
+import { Database } from "bun:sqlite";
 import { describe, test, expect } from "bun:test";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { ConversationId } from "../ids";
 import { TranscriptFtsService } from "./transcript-fts-service";
@@ -86,11 +89,8 @@ function isExistenceSelectCols(cols: unknown): boolean {
 /**
  * WHERE conditions the fake was handed, most recent first (mt#4289).
  *
- * The fake deliberately IGNORES conditions when deciding what to return — that
- * is what keeps it simple. But a filter that is never applied and a filter
- * applied correctly produce identical canned rows here, so a result-only
- * assertion cannot tell them apart. Recording the argument lets a test assert
- * the condition was BUILT, which is the half of the filter this fake can see.
+ * Tests with canned rows can inspect the conditions here. Range tests also
+ * evaluate the predicate to check which rows the query actually selects.
  */
 let capturedWhereConditions: unknown[] = [];
 
@@ -127,18 +127,38 @@ function whereTreeFiltersOn(trees: unknown[], columnName: string): boolean {
   return trees.some((tree) => walk(tree, 0));
 }
 
+// The range query uses only equality and integer comparisons. Evaluate its actual
+// predicate on each fixture row so the fake doesn't have to reimplement the bounds.
+function filterTurnsByRange(rows: FakeRow[], condition: SQL): FakeRow[] {
+  using db = new Database(":memory:");
+  const { sql, params } = new PgDialect().sqlToQuery(condition);
+  const match = db.query(
+    `SELECT 1 FROM (SELECT ? AS agent_session_id, ? AS turn_index) AS agent_transcript_turns
+     WHERE ${sql}`
+  );
+  return rows.filter((row) => {
+    const bindings = [row.agentSessionId, row.turnIndex, ...params];
+    if (!bindings.every((value) => typeof value === "string" || typeof value === "number")) {
+      throw new TypeError("Expected text and integer bindings for the turn range");
+    }
+    return match.get(...bindings) !== null;
+  });
+}
+
 function makeFakeDb(
   turnRows: FakeRow[],
   countRows: FakeRow[] = [],
-  existenceRows: FakeRow[] = []
+  existenceRows: FakeRow[] = [],
+  filterTurns?: (rows: FakeRow[], condition: SQL) => FakeRow[]
 ): DrizzlePgDb {
+  let selectedTurns = turnRows;
   let selectedCols: unknown = null;
   capturedWhereConditions = [];
 
   // We store cols at select() time and read them at limit()/resolve time.
   const resolveFn = (n?: number): Promise<FakeRow[]> => {
     if (isTurnSelectCols(selectedCols)) {
-      const result = n !== undefined ? turnRows.slice(0, n) : turnRows;
+      const result = n !== undefined ? selectedTurns.slice(0, n) : selectedTurns;
       return Promise.resolve(result);
     }
     if (isExistenceSelectCols(selectedCols)) {
@@ -159,8 +179,11 @@ function makeFakeDb(
   const groupByFn = (_col: unknown) => ({
     then: (resolve: (v: FakeRow[]) => unknown) => resolveFn().then(resolve),
   });
-  const whereFn = (cond: unknown) => {
+  const whereFn = (cond: SQL) => {
     capturedWhereConditions.unshift(cond);
+    if (filterTurns && isTurnSelectCols(selectedCols)) {
+      selectedTurns = filterTurns(turnRows, cond);
+    }
     return {
       orderBy: orderByFn,
       limit: limitFn,
@@ -350,20 +373,26 @@ describe("TranscriptFtsService", () => {
       );
     });
 
-    test("turnRange slicing: turnRange option does not crash when provided", async () => {
-      const existenceRows = [makeExistenceRow("session-y")];
-      const turnRows = [
-        makeTurnRow({ agentSessionId: "session-y", turnIndex: 10 }),
-        makeTurnRow({ agentSessionId: "session-y", turnIndex: 15 }),
-      ];
-      const countRows = [makeCountRow("session-y", 20)];
-      const db = makeFakeDb(turnRows, countRows, existenceRows);
+    test.each([
+      { start: 10, end: 20, expected: [10, 15, 20] },
+      { start: 15, end: 15, expected: [15] },
+      { start: 11, end: 14, expected: [] },
+    ])("returns turns in the inclusive range [$start, $end]", async ({ start, end, expected }) => {
+      const id = conv("session-y");
+      const turns = [9, 10, 15, 20, 21].map((turnIndex) =>
+        makeTurnRow({ agentSessionId: id, turnIndex })
+      );
+      const db = makeFakeDb(
+        turns,
+        [makeCountRow(id, turns.length)],
+        [makeExistenceRow(id)],
+        filterTurnsByRange
+      );
       const svc = new TranscriptFtsService(db);
 
-      const results = await svc.getSession(conv("session-y"), {
-        turnRange: { start: 10, end: 20 },
-      });
-      expect(results.length).toBeGreaterThanOrEqual(0);
+      const results = await svc.getSession(id, { turnRange: { start, end } });
+
+      expect(results.map((turn) => turn.turnIndex)).toEqual(expected);
     });
 
     test("session metadata is attached to each turn", async () => {

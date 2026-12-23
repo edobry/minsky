@@ -36,9 +36,9 @@ import {
   flagKey,
   overlapTurnKey,
   readFlagged,
+  sha1Short,
   writeFlagged,
 } from "./turn-end-scan-store";
-import { createHash } from "node:crypto";
 import { cappedEvidenceLines } from "./guard-feedback-format";
 import { elideQuotedAndCodeContexts } from "./elision";
 import { detectDeferralPhrases } from "./ask-routing-deferral-detector";
@@ -49,6 +49,7 @@ import {
   findToolCallsWithResults,
   findToolUseInputs,
 } from "./transcript";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_ACK_UNTAKEN_ACTION";
 
@@ -88,8 +89,7 @@ export function appendEvaluationRecord(cwd: string, record: Record<string, unkno
 }
 
 function isEvaluationSkipped(): boolean {
-  const value = process.env[EVALUATION_SKIP_ENV_VAR];
-  return value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes";
+  return isTruthyEnvValue(process.env[EVALUATION_SKIP_ENV_VAR]);
 }
 
 /**
@@ -1092,12 +1092,7 @@ function buildReminder(matches: UntakenActionMatch[], deferralShaped: boolean): 
  * Residual, accepted: two DIFFERENT turns ending with byte-identical text
  * dedup to one warning. That is the right call — identical sign-off, identical
  * advice — and is bounded to a single suppressed beat rather than a session.
- */
-function sha1Short(input: string): string {
-  return createHash("sha1").update(input).digest("hex").slice(0, 16);
-}
-
-/**
+ *
  * Exported as a test seam (PR #2994 R1), alongside `storeDir` below: seeding a PARTIALLY-flagged
  * dedup state is the only way to pin that a suppression DECISION does not read the dedup filter.
  */
@@ -1121,10 +1116,44 @@ export const STRANDED_TASK_FAMILY = "stranded-task-state";
  * A family is added here by a DELIBERATE edit, so promoting an arm to injecting
  * is a one-line removal that shows up in review rather than an emergent effect.
  */
-const LOG_ONLY_FAMILIES: ReadonlySet<string> = new Set([
+export const LOG_ONLY_FAMILIES: ReadonlySet<string> = new Set([
   STRANDED_TASK_FAMILY,
   PRESENT_PROGRESSIVE_FAMILY,
 ]);
+
+/**
+ * Project matches into the calibration record, DECLARING which of them could
+ * never have injected (mt#4970).
+ *
+ * The sweep's `injectedFiresSinceLastReview` excludes what the operator never
+ * saw, and it derived that from `suppressionReasons` alone. A log-only family
+ * is the other way a fire fails to reach the operator, and it leaves no
+ * suppression reason — nothing suppressed it; it was never eligible. So the
+ * sweep counted 120 injected fires in a window where 23 reached the agent.
+ *
+ * The fact is declared HERE, by the writer, rather than inferred there. A
+ * per-detector family table in the sweep is the drift hazard mt#4465 recorded
+ * for `judgedText`: two places would have to agree about
+ * {@link LOG_ONLY_FAMILIES} forever, and only one of them is edited when an arm
+ * flips. Marking the match means promoting an arm to injecting stays the
+ * one-line removal from that set which this module already documents.
+ *
+ * `logOnly` is written ONLY when true — never `false`. Absent means "this
+ * writer does not declare the fact", which the sweep must treat as the status
+ * quo (counted as injected), exactly as `deferralOverlap`'s docblock in
+ * `calibration-sweep.ts` requires for the same reason: a projection that
+ * defaulted the field would manufacture a measurement for every record written
+ * before this change.
+ */
+function toCalibrationMatches(
+  matches: readonly { family: string; matchedPhrase: string }[]
+): Array<{ family: string; phrase: string; logOnly?: true }> {
+  return matches.map((m) => ({
+    family: m.family,
+    phrase: m.matchedPhrase,
+    ...(LOG_ONLY_FAMILIES.has(m.family) ? { logOnly: true as const } : {}),
+  }));
+}
 
 /**
  * Calls whose RESULT carries a task's current status.
@@ -1358,10 +1387,7 @@ export function run(
   storeDir?: string
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [
@@ -1508,7 +1534,7 @@ export function run(
         timestamp: new Date().toISOString(),
         session_id: input.session_id,
         stop_hook_active: input.stop_hook_active === true,
-        matches: newMatches.map((m) => ({ family: m.family, phrase: m.matchedPhrase })),
+        matches: toCalibrationMatches(newMatches),
         final_message_tail: finalMessage.slice(-TAIL_WINDOW_CHARS),
         deferralOverlap: detectDeferralPhrases(finalMessage).length > 0,
         suppressionReasons: [reason],
@@ -1641,7 +1667,7 @@ export function run(
       timestamp: new Date().toISOString(),
       session_id: input.session_id,
       stop_hook_active: input.stop_hook_active === true,
-      matches: newMatches.map((m) => ({ family: m.family, phrase: m.matchedPhrase })),
+      matches: toCalibrationMatches(newMatches),
       final_message_tail: finalMessage.slice(-TAIL_WINDOW_CHARS),
       // Retained (mt#3620) so the overlap rate stays measurable across the
       // direction change — but it no longer suppresses, so it is reported

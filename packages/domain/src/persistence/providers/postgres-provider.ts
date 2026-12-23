@@ -4,6 +4,7 @@
  * Full-featured persistence provider with SQL, transactions, JSONB, and vector support.
  */
 
+import { withPostgresStartupDeadline } from "../postgres-startup";
 import { existsSync, statSync } from "node:fs";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,7 @@ import {
 } from "../types";
 import type { VectorStorage } from "../../storage/vector/types";
 import { log } from "@minsky/shared/logger";
+import { resolveNativeAssetDir } from "@minsky/shared/native-distribution";
 import { logPostgresNotice } from "../postgres-notice-handler";
 import { guardRawSqlAgainstPoolerWedge, type GuardedRawSql } from "../raw-sql-pooler-guard";
 import { PostgresVectorStorage } from "../../storage/vector/postgres-vector-storage";
@@ -29,6 +31,13 @@ import {
   EMBEDDINGS_CONFIGS,
   type VectorDomain,
 } from "../../storage/schemas/embeddings-schema-factory";
+import { getLoggableErrorSummary } from "../../errors/index";
+import {
+  createPostgresClientWithOptionalTls,
+  assertSameDatabaseUser,
+  resolvePostgresTlsConnection,
+  type PostgresTlsDeps,
+} from "../postgres-tls";
 
 // Per-process pool size, DERIVED from a measured budget rather than picked
 // (mt#4308). Minsky shares a single Supabase/Supavisor transaction-mode pooler
@@ -189,10 +198,15 @@ export const CLOSE_TIMEOUT_SECONDS = 3;
  *
  * Rationale: auto-migrate-on-boot is a shared-prod hazard — every binary
  * (hosted MCP, reviewer, cockpit daemon, stdio MCP servers, CLI) points at the
- * one shared Postgres. Prod migrations are applied by the deploy-keyed single
- * runner (mt#2505, .github/workflows/deploy-minsky-mcp.yml), so no binary needs
- * to migrate on boot. The opt-in is the "I solely own this non-shared/local DB"
- * assertion (runtime owner-detection is mt#2430).
+ * one shared Postgres. Prod migrations were applied by a deploy-keyed single
+ * runner (mt#2505, .github/workflows/deploy-minsky-mcp.yml). That workflow is
+ * disabled while minsky-mcp runs as the local daemon, so nothing applies them
+ * automatically: the daemon reports pending migrations on `/health`
+ * (persistence/schema-status.ts, mt#5388) and an operator applies them with
+ * `minsky persistence migrate --execute`. The opt-in here is still the "I
+ * solely own this non-shared/local DB" assertion (runtime owner-detection is
+ * mt#2430). It is not taken on trust for unmerged migrations: `runMigrations`
+ * refuses those on a live database (mt#5911).
  *
  * The `env` parameter is injectable so tests can override the env-var lookup
  * without mutating `process.env` (which leaks across tests).
@@ -219,10 +233,11 @@ export function shouldAutoMigrate(
  *
  * Resolution order (first existing wins):
  *   1. `MINSKY_MIGRATIONS_FOLDER` env override (errors loud if set + missing).
- *   2. `./storage/migrations/pg` relative to this module — production bundle
+ *   2. Native executable embedded assets (when running the native entry).
+ *   3. `./storage/migrations/pg` relative to this module — production bundle
  *      path: bundle is at `/app/dist/minsky.js`, Dockerfile copies migrations
  *      to `/app/dist/storage/migrations/pg/`.
- *   3. `../../storage/migrations/pg` relative to this module — dev path:
+ *   4. `../../storage/migrations/pg` relative to this module — dev path:
  *      this file is at `src/domain/persistence/providers/postgres-provider.ts`,
  *      migrations are at `packages/domain/src/storage/migrations/pg/`.
  *
@@ -247,6 +262,8 @@ export function resolveMigrationsFolder(): string {
     }
     return override;
   }
+  const nativeMigrations = resolveNativeAssetDir("storage/migrations/pg", "meta/_journal.json");
+  if (nativeMigrations) return nativeMigrations;
   const candidates = [
     fileURLToPath(new URL("./storage/migrations/pg", import.meta.url)),
     fileURLToPath(new URL("../../storage/migrations/pg", import.meta.url)),
@@ -289,11 +306,12 @@ const DEFAULT_SOCKET_TIMEOUT_SECONDS = 60;
 const MIN_ACTIVITY_CHECK_MS = 250;
 
 /**
- * A connection string that turns TLS on. postgres-js maps a `sslmode` query
- * parameter onto its `ssl` option (`index.js:443`), treating the literal
- * `disable` as off — this mirrors that reading, and only that one.
+ * How much longer the bound is under TLS, where only RECEIVED bytes can be seen
+ * (see `createBoundedSocket`, "UNDER TLS"). Two, because a connection the
+ * plaintext rule would keep has seen a byte within the last bound, and a query
+ * written then is allowed one more bound of silence.
  */
-const SSLMODE_ENABLED_PATTERN = /[?&]sslmode=(?!disable(?:&|$))/i;
+export const TLS_RECEIVE_ONLY_BOUND_FACTOR = 2;
 
 /**
  * How long a connection's socket may sit with NO traffic before it is destroyed.
@@ -323,11 +341,12 @@ export interface SocketConnectOptions {
   host?: unknown;
   port?: unknown;
   path?: unknown;
+  /** postgres-js's parsed `ssl` option: `false`, an sslmode string or a TLS options object. */
+  ssl?: unknown;
 }
 
 /**
- * Build a CONNECTED socket that cannot sit half-open forever (mt#3592, after the
- * mt#3092 attempt that returned an unconnected one and took production down).
+ * Return a corked socket with a scheduled connection and an inactivity bound.
  *
  * THE PROBLEM. A connection dropped at the network level without the client
  * being notified — a half-open connection — leaves postgres-js's query promise
@@ -337,32 +356,11 @@ export interface SocketConnectOptions {
  * https://github.com/porsager/postgres/issues/1089. `keep_alive` does NOT detect
  * it — #1089 says so explicitly, and it is the obvious-looking fix.
  *
- * THE CONTRACT THIS MUST HONOUR. postgres-js `connection.js`, in `connect()`:
- *
- *     if (options.socket)
- *       return ssl ? secure() : connected()
- *
- * Supplying a `socket` factory makes postgres-js SKIP its own `socket.connect()`
- * entirely — it assumes what it gets back is already connecting/connected. The
- * first mt#3092 attempt returned `new net.Socket()` and every write hit a closed
- * socket (`Socket is closed`), across every Minsky process that talks to
- * Postgres. **This factory therefore connects the socket itself.** That matches
- * upstream #1089's own snippet, which calls `s.connect(...)` inline.
- *
- * IT MUST NOT AWAIT THE CONNECTION, and that is load-bearing rather than
- * stylistic. `connection.js`:
- *
- *     socket || (socket = await createSocket())   // the factory is awaited HERE
- *     if (!socket) return
- *     connectTimer.start()                        // the connect timer starts AFTER
- *
- * A factory that awaited its own `socket.connect()` would perform the whole TCP
- * connect before postgres-js arms `connect_timeout` — leaving a hanging connect
- * bounded by nothing, which is the same unbounded-wait class this exists to
- * remove. Returning mid-connect is also what upstream #1089 does, and both Node
- * and Bun buffer writes issued on a connecting socket, so the `StartupMessage`
- * postgres-js writes immediately after this returns is safe. It attaches its own
- * `error`/`close` handlers at the same point.
+ * postgres-js skips its own connect for custom sockets. It awaits the factory,
+ * installs error and close handlers, starts connect_timeout and may immediately
+ * write a startup packet. Cork before returning so that write stays buffered.
+ * Start connect on the next turn so even an immediate error reaches the driver
+ * and the deadline covers the entire attempt. Then release the queued writes.
  *
  * WHY DESTROYING THE SOCKET REPAIRS THE POOL. postgres-js already errors an
  * in-flight query when its socket closes (the `closed()` handler:
@@ -395,20 +393,47 @@ export interface SocketConnectOptions {
  * the pooled client; a long DDL migration is the case to watch, since migrations
  * run on this same client.
  *
- * KNOWN LIMITATION 2 — there is no bound under TLS (mt#3603). When `sslmode` is
- * enabled, `buildPostgresClient` does not install this factory at all, and warns
- * that it did not. Two reasons. First, postgres-js's `secure()` calls
- * `socket.removeAllListeners()` before wrapping the socket in `tls.connect()`
- * (`connection.js:290`). Second — and this is why the path is skipped rather
- * than merely documented — it is UNVERIFIED whether the byte counters sampled
- * below still move once traffic runs through the wrapping TLS socket; if they do
- * not, the check would read a busy connection as idle and sever it, which is
- * worse than having no bound. Minsky does not take this path: no `ssl` option is
- * passed and no `sslmode` appears in the connection string, so `ssl` is
- * postgres-js's `false` default (`index.js:450`). mt#3603 owns bounding TLS.
+ * UNDER TLS (mt#3603) the bound is twice as long and counts RECEIVED bytes only.
+ * postgres-js keeps doing the TLS part itself: `secure()` takes this socket,
+ * sends the SSLRequest on it and wraps it with `tls.connect({ socket, ...ssl })`
+ * (`connection.js:266-294`), so the certificate checks are the driver's own and
+ * unchanged. What this function still holds is the INNER socket, and measured on
+ * Bun 1.5.0 (2026-12-22) only half of it is readable once wrapped: `bytesRead`
+ * moves with the ciphertext that arrives, `bytesWritten` stays 0 for the whole
+ * life of the connection, the handshake included, and nothing else on the inner
+ * socket records a write. A silent connection moves neither, and destroying the
+ * inner socket closes the TLS socket within a millisecond, which is what settles
+ * the pending query.
+ *
+ * So under TLS a query's own bytes cannot restart the clock. With a clock of one
+ * `idle_timeout` on received bytes, a query sent after 50 s of idling would be
+ * cut 10 s later. The doubled bound removes that: the plaintext rule keeps a
+ * connection only if a byte moved within the last `idle_timeout`, so the first
+ * unanswered query on it was written at most one `idle_timeout` after the last
+ * byte received, and it still gets a full `idle_timeout` of silence. A frozen
+ * TLS connection is therefore given up after two `idle_timeout`s, not one.
+ * Two differences remain, both because bytes sent are invisible under TLS:
+ * 1. Without TLS every further query written to the same connection restarts
+ *    the clock (postgres-js pipelines onto busy connections when the pool is
+ *    full); under TLS only an answer does.
+ * 2. A single statement that keeps SENDING for longer than the bound while the
+ *    server sends nothing back (a large COPY or bulk insert) is cut under TLS.
+ *    Without TLS the bytes it sends keep the connection alive.
+ *
+ * `removeAllListeners()` in `secure()` also drops the listeners installed here.
+ * Both are spent or replaceable by then: 'connect' has fired, and the interval
+ * stops itself once it finds the socket destroyed.
  */
-export function createBoundedSocket(timeoutMs: number, options: SocketConnectOptions): net.Socket {
+export function createBoundedSocket(
+  timeoutMs: number,
+  options: SocketConnectOptions,
+  connect = connectSocket
+): net.Socket {
   const socket = new net.Socket();
+  // Any truthy `ssl` means postgres-js will try TLS on this socket. With
+  // `prefer` it may stay plaintext; the longer, receive-only rule is still safe.
+  const receiveOnly = Boolean(options.ssl);
+  const boundMs = receiveOnly ? timeoutMs * TLS_RECEIVE_ONLY_BOUND_FACTOR : timeoutMs;
 
   let lastBytesRead = 0;
   let lastBytesWritten = 0;
@@ -419,22 +444,27 @@ export function createBoundedSocket(timeoutMs: number, options: SocketConnectOpt
     lastActivityAt = performance.now();
   });
 
-  // Detection lands in [timeoutMs, timeoutMs + checkMs]. A quarter of the bound
-  // keeps that overshoot proportional without polling hot on a small bound.
-  const checkMs = Math.max(MIN_ACTIVITY_CHECK_MS, Math.floor(timeoutMs / 4));
+  // Counted from the last byte, detection lands in [boundMs, boundMs + 2 * checkMs):
+  // up to one interval until a check notices that byte and starts the clock, and
+  // one more when the check a full bound later fires a moment early. A quarter of
+  // the bound keeps that overshoot proportional without polling hot on a small bound.
+  const checkMs = Math.max(MIN_ACTIVITY_CHECK_MS, Math.floor(boundMs / 4));
   const activityCheck = setInterval(() => {
     if (socket.destroyed) {
       clearInterval(activityCheck);
       return;
     }
-    const { bytesRead, bytesWritten } = socket;
+    const bytesRead = socket.bytesRead;
+    // Under TLS this counter never moves; reading it as activity or as silence
+    // would both be wrong, so it is left out.
+    const bytesWritten = receiveOnly ? 0 : socket.bytesWritten;
     if (bytesRead !== lastBytesRead || bytesWritten !== lastBytesWritten) {
       lastBytesRead = bytesRead;
       lastBytesWritten = bytesWritten;
       lastActivityAt = performance.now();
       return;
     }
-    if (performance.now() - lastActivityAt < timeoutMs) return;
+    if (performance.now() - lastActivityAt < boundMs) return;
 
     clearInterval(activityCheck);
     // resetAndDestroy sends a TCP RST, which is what #1089 recommends — it tells
@@ -453,13 +483,30 @@ export function createBoundedSocket(timeoutMs: number, options: SocketConnectOpt
   activityCheck.unref();
   socket.on("close", () => clearInterval(activityCheck));
 
+  // postgres-js awaits the factory before subscribing to error and close. Bun
+  // can report a denied connect before that continuation. Start on the next
+  // turn, buffering even a synchronous startup write until connect has begun.
+  socket.cork();
+  setImmediate(() => {
+    if (socket.destroyed) return;
+    try {
+      connect(socket, options);
+      socket.uncork();
+    } catch (error) {
+      socket.destroy(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+  return socket;
+}
+
+function connectSocket(socket: net.Socket, options: SocketConnectOptions): void {
   // postgres-js skips its own connect for a custom socket — see the contract
   // above. It also skips its own `options.path` branch, so the unix-socket case
   // has to be handled here too.
   const path = options.path;
   if (typeof path === "string" && path.length > 0) {
     socket.connect(path);
-    return socket;
+    return;
   }
 
   // `host` and `port` are ARRAYS on the options object postgres-js builds
@@ -467,8 +514,13 @@ export function createBoundedSocket(timeoutMs: number, options: SocketConnectOpt
   // multi-host support — reading them as scalars yields undefined.
   const host = Array.isArray(options.host) ? options.host[0] : options.host;
   const port = Array.isArray(options.port) ? options.port[0] : options.port;
+  // postgres-js's own connect branch records the endpoint on the socket, and its
+  // `secure()` takes the TLS server name from `socket.host` unless the `ssl`
+  // object names one (`connection.js:277`). Record it the same way, so a
+  // `sslmode=verify-full` connection checks the same name with this socket as
+  // without it.
+  Object.assign(socket, { host, port });
   socket.connect(Number(port), String(host));
-  return socket;
 }
 
 /**
@@ -480,22 +532,11 @@ export function createBoundedSocket(timeoutMs: number, options: SocketConnectOpt
  * SELECT-1-validated client to the provider for reuse instead of each opening a
  * separate remote TLS handshake to the pooler.
  */
-/** Injectable warn sink for buildPostgresClient (mt#3628). */
-export interface BuildPostgresClientLogSink {
-  warn: (message: string) => void;
-}
-
-const defaultBuildPostgresClientLogSink: BuildPostgresClientLogSink = { warn: log.warn };
-
 export function buildPostgresClient(
   pgConfig: NonNullable<PersistenceConfig["postgres"]>,
   factory: typeof postgres = postgres,
-  /**
-   * Injectable warn sink (mt#3628); defaults to the real shared logger.
-   * Lets the mt#3603 TLS-bound-limitation wiring test observe the emission
-   * via a plain injected function instead of `spyOn(log, "warn")`.
-   */
-  logSink: BuildPostgresClientLogSink = defaultBuildPostgresClientLogSink
+  /** Injectable env/filesystem reads for the verified-TLS opt-in (mt#5605). */
+  tlsDeps?: PostgresTlsDeps
 ): ReturnType<typeof postgres> {
   const options = {
     max: resolveMaxConnections(pgConfig.maxConnections),
@@ -504,23 +545,59 @@ export function buildPostgresClient(
     prepare: pgConfig.prepareStatements ?? false,
     onnotice: logPostgresNotice,
   };
-  if (SSLMODE_ENABLED_PATTERN.test(pgConfig.connectionString)) {
-    // The bound is not installed on the TLS path — KNOWN LIMITATION 2 on
-    // createBoundedSocket has the reasoning. Warn rather than fail: an
-    // unbounded connection is how this worked before mt#3592, so TLS is not a
-    // regression, but it must not look protected when it is not (mt#3603).
-    logSink.warn(
-      "postgres connection string enables sslmode; the socket inactivity bound is NOT installed on the TLS path (mt#3603) — half-open connections can still wedge the pool"
-    );
-  } else {
-    const socketTimeoutMs = resolveSocketTimeoutMs(pgConfig.idleTimeout);
-    // Assigned rather than declared inline: `socket` is honoured at runtime and
-    // documented in the README, but is absent from postgres@3.4.8's shipped types.
-    // Scoping the cast to this one key keeps full checking on every option above.
-    (options as Record<string, unknown>).socket = (opts: SocketConnectOptions) =>
-      createBoundedSocket(socketTimeoutMs, opts);
-  }
-  return factory(pgConfig.connectionString, options);
+  // Fails closed here, before anything is built.
+  const verifiedTls = resolvePostgresTlsConnection(pgConfig.connectionString, tlsDeps);
+  const socketTimeoutMs = resolveSocketTimeoutMs(pgConfig.idleTimeout);
+  // Installed on every path, TLS included (mt#3603). postgres-js hands the
+  // factory its parsed options, so `opts.ssl` tells the socket whether it will
+  // be wrapped; under TLS the bound is longer and counts received bytes only.
+  // Assigned rather than declared inline: `socket` is honoured at runtime and
+  // documented in the README, but is absent from postgres@3.4.8's shipped types.
+  // Scoping the cast to this one key keeps full checking on every option above.
+  (options as Record<string, unknown>).socket = (opts: SocketConnectOptions) =>
+    createBoundedSocket(socketTimeoutMs, opts);
+  return verifiedTls
+    ? factory({ ...options, ...verifiedTls })
+    : factory(pgConfig.connectionString, options);
+}
+
+/**
+ * Build the dedicated LISTEN/NOTIFY client (mt#1852). Extracted from the
+ * provider so the verified-TLS opt-in (mt#5605) is observable without a live
+ * server. The session DSN is validated and resolved independently of the pooled
+ * one. The database login must match the configured client certificate.
+ */
+export function buildListenPostgresClient(
+  pgConfig: NonNullable<PersistenceConfig["postgres"]>,
+  factory: typeof postgres = postgres,
+  tlsDeps?: PostgresTlsDeps
+): ReturnType<typeof postgres> {
+  const sessionConnectionString = resolveSessionConnectionString(pgConfig);
+  assertSameDatabaseUser(pgConfig.connectionString, sessionConnectionString, tlsDeps);
+  return createPostgresClientWithOptionalTls(
+    factory,
+    sessionConnectionString,
+    {
+      max: 1, // listener needs one connection; LISTEN state is per-connection
+      connect_timeout: pgConfig.connectTimeout ?? 10,
+      idle_timeout: 0, // never idle out — LISTEN must persist
+      prepare: false,
+      onnotice: logPostgresNotice,
+    },
+    tlsDeps
+  );
+}
+
+/**
+ * Resolve the session-mode connection string for LISTEN/NOTIFY.
+ * Uses the explicit sessionConnectionString config when set; otherwise
+ * auto-derives by swapping :6543 → :5432 (Supavisor port-swap), which leaves a
+ * non-Supavisor URL unchanged (assumed already session-mode-capable).
+ */
+function resolveSessionConnectionString(
+  pgConfig: NonNullable<PersistenceConfig["postgres"]>
+): string {
+  return pgConfig.sessionConnectionString || swapSupavisorPort(pgConfig.connectionString);
 }
 
 /**
@@ -578,6 +655,20 @@ export class PostgresPersistenceProvider
   /**
    * mt#2973: whether the factory already verified pgvector on the pre-validated
    * client. When true, the vector provider skips its redundant re-probe.
+   *
+   * **This is a cold-boot optimization signal, NOT a capability verdict (mt#5037).**
+   * The distinction used to be invisible because the two coincided: the factory
+   * branched on the probe and passed the same boolean here. It no longer branches —
+   * an absent extension throws `VectorExtensionAbsentError` — so every provider
+   * reaching this class FROM THE FACTORY carries `true`, and the field's only job is
+   * to say "a probe already ran on this client, do not pay for a second round trip."
+   *
+   * The `false` default is still load-bearing and must not be removed: it covers the
+   * STANDALONE path, where a provider is constructed directly (tests, and any caller
+   * not going through `PostgresProviderFactory`). There, no probe has run, and
+   * `initialize()` below must perform its own — that branch is now the only place the
+   * extension is checked outside the factory, so defaulting this to `true` would
+   * silently remove the last check on that path.
    */
   protected pgvectorVerified = false;
 
@@ -632,6 +723,8 @@ export class PostgresPersistenceProvider
      * `undefined` and let `shouldAutoMigrate` decide.
      */
     _overrideAutoMigrate?: boolean;
+    /** Test operation for caller-supplied clients. Only the explicit override enables it. */
+    runAutoMigrations?: () => Promise<void>;
   }): Promise<void> {
     if (this.isInitialized) {
       return;
@@ -660,6 +753,13 @@ export class PostgresPersistenceProvider
       // `onnotice` (inside buildPostgresClient) routes NOTICEs through log.debug
       // (postgres-notice-handler.ts) to keep stdout clean (mt#1827/mt#1828).
       const reusingProbedClient = !deps?.sqlClient && this.preValidatedSql !== null;
+      // A supplied factory is unused when a probed client takes precedence.
+      if (
+        deps?.runAutoMigrations &&
+        (reusingProbedClient || (!deps.sqlClient && !deps.postgresFactory))
+      ) {
+        throw new Error("runAutoMigrations requires an injected client or factory");
+      }
       const sql =
         deps?.sqlClient ?? this.preValidatedSql ?? buildPostgresClient(pgConfig, pgFactory);
 
@@ -697,7 +797,11 @@ export class PostgresPersistenceProvider
       // redundant remote latency (the second handshake mt#2973 eliminates).
       if (!reusingProbedClient) {
         profileCheckpoint("pg_init_select1_start");
-        await withPgPoolRetry(() => sql`SELECT 1`, "postgres-provider.initialize");
+        await withPostgresStartupDeadline(
+          sql,
+          () => withPgPoolRetry(() => sql`SELECT 1`, "postgres-provider.initialize"),
+          pgConfig.connectTimeout || 10
+        );
         profileCheckpoint("pg_init_select1_done");
       } else {
         profileCheckpoint("pg_init_reused_probed_client");
@@ -722,8 +826,8 @@ export class PostgresPersistenceProvider
 
       // mt#2560: auto-migrate-on-boot is OFF by default. It runs ONLY when the
       // MINSKY_AUTO_MIGRATE opt-in is set ("true"/"1") AND no deps were injected
-      // (see `shouldAutoMigrate`). Prod is migrated by the deploy-keyed single
-      // runner (mt#2505); no binary migrates a shared DB on boot. The
+      // (see `shouldAutoMigrate`, which says how prod is migrated instead); no
+      // binary migrates a shared DB on boot. The
       // `_overrideAutoMigrate` test seam can force the branch (see initialize
       // signature for rationale).
       const autoMigrate = deps?._overrideAutoMigrate ?? shouldAutoMigrate(deps);
@@ -734,9 +838,11 @@ export class PostgresPersistenceProvider
         log.warn(
           "Auto-migrating on boot: MINSKY_AUTO_MIGRATE opt-in enabled. " +
             "Only safe for a local/dev/throwaway DB you solely own; " +
-            "prod is migrated by the deploy-keyed runner (mt#2505)."
+            "prod is migrated out-of-band (`minsky persistence migrate --execute`)."
         );
-        await this.runMigrations(resolveMigrationsFolder());
+        const migrate =
+          deps?.runAutoMigrations ?? (() => this.runMigrations(resolveMigrationsFolder()));
+        await migrate();
       } else if (deps?.sqlClient !== undefined || deps?.postgresFactory !== undefined) {
         log.debug("Skipping auto-migration: caller-injected deps (test seam)");
       } else {
@@ -745,7 +851,7 @@ export class PostgresPersistenceProvider
         // above. Verified (mt#2560): no CI gate / smoke / runbook greps this line.
         log.debug(
           "Skipping auto-migration (default OFF, mt#2560): MINSKY_AUTO_MIGRATE not opted in. " +
-            "Migrations are applied out-of-band by the deploy-keyed runner (mt#2505)."
+            "Migrations are applied out-of-band (`minsky persistence migrate --execute`)."
         );
       }
 
@@ -879,31 +985,9 @@ export class PostgresPersistenceProvider
       return this.listenSql;
     }
 
-    const sessionUrl = this.resolveSessionConnectionString();
-    this.listenSql = postgres(sessionUrl, {
-      max: 1, // listener needs one connection; LISTEN state is per-connection
-      connect_timeout: this.pgConfig.connectTimeout ?? 10,
-      idle_timeout: 0, // never idle out — LISTEN must persist
-      prepare: false,
-      onnotice: logPostgresNotice,
-    });
+    this.listenSql = buildListenPostgresClient(this.pgConfig);
 
     return this.listenSql;
-  }
-
-  /**
-   * Resolve the session-mode connection string for LISTEN/NOTIFY.
-   * Uses the explicit sessionConnectionString config when set;
-   * otherwise auto-derives by swapping :6543 → :5432 (Supavisor port-swap).
-   */
-  private resolveSessionConnectionString(): string {
-    if (this.pgConfig.sessionConnectionString) {
-      return this.pgConfig.sessionConnectionString;
-    }
-    // Supavisor port-swap auto-derive: transaction pooler is on :6543, session
-    // pooler is on :5432, same host. For non-Supavisor hosts the URL is returned
-    // unchanged (assumed already session-mode-capable).
-    return swapSupavisorPort(this.pgConfig.connectionString);
   }
 
   /**
@@ -924,6 +1008,19 @@ export class PostgresPersistenceProvider
       // first; migrate() below then applies only entries newer than the
       // snapshot. Non-empty databases never enter this branch.
       if (this.sql) {
+        // pgvector preflight (mt#5016): the schema's `vector` columns make the
+        // extension a hard prerequisite for BOTH branches below — the fresh-DB
+        // bootstrap and the plain `migrate()` replay. Fails with a named remedy
+        // instead of a raw `CREATE EXTENSION` / `type "vector" does not exist`.
+        const { assertPgvectorAvailableForMigration } = await import("../pgvector-preflight");
+        await assertPgvectorAvailableForMigration(this.sql);
+
+        // Before the bootstrap, which already changes the database (mt#5911).
+        const { MINSKY_MIGRATIONS, refuseUnmergedMigrationsAtStart } = await import(
+          "../unmerged-migration-guard"
+        );
+        await refuseUnmergedMigrationsAtStart(this.sql, migrationsFolder, MINSKY_MIGRATIONS);
+
         const { bootstrapFreshPostgres, isMigrationLedgerEmpty } = await import(
           "../postgres-bootstrap"
         );
@@ -971,9 +1068,7 @@ export class PostgresPersistenceProvider
         try {
           await this.listenSql.end({ timeout: CLOSE_TIMEOUT_SECONDS });
         } catch (listenErr) {
-          log.warn(
-            `Error closing listen SQL connection: ${listenErr instanceof Error ? listenErr.message : String(listenErr)}`
-          );
+          log.warn(`Error closing listen SQL connection: ${getLoggableErrorSummary(listenErr)}`);
         }
         this.listenSql = null;
       }
@@ -1044,16 +1139,7 @@ export class PostgresVectorPersistenceProvider
     migrations: true,
   };
 
-  async initialize(deps?: {
-    sqlClient?: ReturnType<typeof postgres>;
-    postgresFactory?: typeof postgres;
-    /**
-     * Test-only override (mt#1763 PR #1065 R2 / mt#1767): forwarded to
-     * `super.initialize()` so the auto-migrate branch is exercisable in
-     * tests that inject a `postgresFactory` to avoid a real DB socket.
-     */
-    _overrideAutoMigrate?: boolean;
-  }): Promise<void> {
+  async initialize(deps?: Parameters<PostgresPersistenceProvider["initialize"]>[0]): Promise<void> {
     // Initialize base PostgreSQL functionality first
     await super.initialize(deps);
 

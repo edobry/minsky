@@ -35,8 +35,11 @@ import {
   findMissingProvenance,
   findUndocumentedFailureClasses,
   interceptorsByFailureClass,
+  resolveCanaryDisposition,
   resolveCatalog,
   resolveCatalogEntry,
+  type CanaryDispositionInput,
+  type CanaryDispositionRecord,
   type FailureClass,
   type RegistryFacts,
   type ResolveCatalogInput,
@@ -302,11 +305,62 @@ describe("SC2 — the failure-class taxonomy", () => {
 describe("SC3 — coverage gaps are content, not omissions", () => {
   test("an unregistered entity surfaces all three registry fields as gaps", () => {
     // A standalone hook: real enforcement point, no GuardRegistration.
+    // No `standaloneCanaryNames` supplied, which is also the back-compat case:
+    // absent means "no standalone canaries known", i.e. pre-mt#5072 behaviour.
     const entry = resolveCatalogEntry(SAMPLE_STANDALONE_HOOK, buildInput());
 
     expect(entry.undescribed).toBe(false);
     expect(entry.registered).toBe(false);
     expect(entry.coverageGaps).toEqual(["tuningOwnership", "attentionCost", "canary"]);
+  });
+
+  describe("standaloneCanaryNames — the second canary declaration surface (mt#5072)", () => {
+    test("an unregistered entity with a standalone canary loses ONLY the canary gap", () => {
+      const entry = resolveCatalogEntry(SAMPLE_STANDALONE_HOOK, {
+        ...buildInput(),
+        standaloneCanaryNames: new Set([SAMPLE_STANDALONE_HOOK]),
+      });
+
+      expect(entry.coverageGaps).toEqual(["tuningOwnership", "attentionCost"]);
+    });
+
+    test("...and is still NOT reported as registered", () => {
+      // The whole reason this is a separate input rather than a synthetic
+      // `registryFacts` entry: `registered` is derived from that map's
+      // presence, so injecting there would silently assert a
+      // `GuardRegistration` that does not exist.
+      const entry = resolveCatalogEntry(SAMPLE_STANDALONE_HOOK, {
+        ...buildInput(),
+        standaloneCanaryNames: new Set([SAMPLE_STANDALONE_HOOK]),
+      });
+
+      expect(entry.registered).toBe(false);
+    });
+
+    test("a name absent from the set keeps its canary gap", () => {
+      // The discriminating case: the set must be consulted per-name, not
+      // treated as a global "standalone canaries exist" flag.
+      const entry = resolveCatalogEntry(SAMPLE_STANDALONE_HOOK, {
+        ...buildInput(),
+        standaloneCanaryNames: new Set(["some-other-guard-entirely"]),
+      });
+
+      expect(entry.coverageGaps).toContain("canary");
+    });
+
+    test("an unknown name with a standalone canary still reports the other two gaps", () => {
+      // `resolveCatalogEntry` never returns undefined; a name that exists
+      // nowhere else must not become gap-free just because a canary is declared.
+      const unknownName = "a-name-that-exists-nowhere";
+      const entry = resolveCatalogEntry(unknownName, {
+        ...buildInput(),
+        standaloneCanaryNames: new Set([unknownName]),
+      });
+
+      expect(entry.undescribed).toBe(true);
+      expect(entry.registered).toBe(false);
+      expect(entry.coverageGaps).toEqual(["tuningOwnership", "attentionCost"]);
+    });
   });
 
   test("a registered entity missing attentionCost/canary surfaces only those", () => {
@@ -374,5 +428,95 @@ describe("unverified content is marked, not invented", () => {
       expect(desc?.stratum).toBe("fixture");
       expect(desc?.description).toContain("Not an interceptor");
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#5079 — canary disposition precedence (mt#4606 SC2 / SC4)
+// ---------------------------------------------------------------------------
+//
+// `resolveCanaryDisposition` is exported and pure precisely so this precedence
+// can be exercised on synthetic inputs. Asserting it only through the real
+// corpus would test today's DATA and leave the ORDER — which is the mechanism —
+// unverified in every direction the current data does not happen to exercise.
+
+describe("resolveCanaryDisposition (mt#5079)", () => {
+  const INFEASIBLE_KIND = "canary-infeasible" as const;
+  const INFEASIBLE: CanaryDispositionRecord = {
+    disposition: INFEASIBLE_KIND,
+    reason: "synthetic",
+  };
+  const PENDING: CanaryDispositionRecord = { disposition: "canary-pending", owner: "mt#5080" };
+
+  const dispositions: CanaryDispositionInput = {
+    byGuard: new Map([["ruled-guard", INFEASIBLE]]),
+    byStratum: new Map([["precommit", PENDING]]),
+  };
+
+  test("a real canary outranks every authored ruling", () => {
+    // Even with an explicit infeasible ruling on the same name: the declaration
+    // is a fact and the ruling is an opinion about its absence, so a stale
+    // ruling can never contradict a canary that exists.
+    const result = resolveCanaryDisposition("ruled-guard", "standalone", true, dispositions);
+    expect(result).toEqual({ disposition: "canary-declared", source: "derived" });
+  });
+
+  test("an entity's own ruling outranks its stratum's", () => {
+    const result = resolveCanaryDisposition("ruled-guard", "precommit", false, dispositions);
+    expect(result?.disposition).toBe(INFEASIBLE_KIND);
+    expect(result?.source).toBe("entity");
+  });
+
+  test("an unruled entity inherits its stratum's ruling", () => {
+    const result = resolveCanaryDisposition("unruled-guard", "precommit", false, dispositions);
+    expect(result?.disposition).toBe("canary-pending");
+    expect(result?.source).toBe("stratum");
+    expect(result?.owner).toBe("mt#5080");
+  });
+
+  // THE negative control for the census gate. If this returned anything but
+  // null the gate in `build-interceptor-catalog.test.ts` could never fail, and
+  // a newly added interceptor would be silently absorbed — the exact drift
+  // mt#4606 AT2 exists to stop.
+  test("an entity with no ruling and no stratum ruling resolves to null", () => {
+    const result = resolveCanaryDisposition("unruled-guard", "standalone", false, dispositions);
+    expect(result).toBeNull();
+  });
+
+  test("a null stratum cannot inherit, and does not throw", () => {
+    expect(resolveCanaryDisposition("unruled-guard", null, false, dispositions)).toBeNull();
+  });
+
+  test("absent disposition data resolves every gapped entity to null", () => {
+    // The pre-mt#5079 behaviour, preserved so every existing caller and test
+    // that omits the field keeps its previous result rather than silently
+    // acquiring a verdict.
+    expect(resolveCanaryDisposition("ruled-guard", "precommit", false, undefined)).toBeNull();
+    // ...but a canary in hand still resolves without any authored data at all.
+    expect(resolveCanaryDisposition("ruled-guard", "precommit", true, undefined)).toEqual({
+      disposition: "canary-declared",
+      source: "derived",
+    });
+  });
+
+  test("an absent reason or owner stays absent rather than becoming an explicit undefined", () => {
+    // `withSource` spreads conditionally for this: an explicit `undefined`
+    // property serializes inconsistently into the generated catalog JSON.
+    const result = resolveCanaryDisposition("unruled-guard", "precommit", false, dispositions);
+    expect(Object.hasOwn(result as object, "reason")).toBe(false);
+    expect(Object.hasOwn(result as object, "owner")).toBe(true);
+  });
+
+  test("resolveCatalogEntry surfaces the ruling on the entry", () => {
+    // The wiring, not just the helper: an entry with no registry facts and no
+    // canary carries the ruling its stratum supplies.
+    const input: ResolveCatalogInput = {
+      registryFacts: new Map<string, RegistryFacts>(),
+      canaryDispositions: dispositions,
+    };
+    const entry = resolveCatalogEntry("ruled-guard", input);
+    expect(entry.coverageGaps).toContain("canary");
+    expect(entry.canaryDisposition?.disposition).toBe(INFEASIBLE_KIND);
+    expect(entry.canaryDisposition?.source).toBe("entity");
   });
 });

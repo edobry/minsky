@@ -27,6 +27,7 @@
 // @see .minsky/hooks/causal-premise-detector.ts — sibling calibration-first shape
 // @see .minsky/hooks/constructed-identifier-batch-detector.ts — the bounded-lookup precedent
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput, readHostCap, deriveBudgets } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
@@ -367,10 +368,7 @@ export function renderWorstCase(): string {
 
 function isOverridden(): string | undefined {
   const value = process.env[OVERRIDE_ENV_VAR];
-  if (value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes") {
-    return value;
-  }
-  return undefined;
+  return isTruthyEnvValue(value) ? value : undefined;
 }
 
 /**

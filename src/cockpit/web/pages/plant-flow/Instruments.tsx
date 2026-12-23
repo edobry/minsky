@@ -122,11 +122,7 @@ export function VesselTank({
   accentVar: string;
   placeholder?: boolean;
 }) {
-  const fill = placeholder
-    ? 0.25
-    : count !== undefined
-      ? Math.min(1, Math.max(0, count / max))
-      : 0;
+  const fill = placeholder ? 0.25 : count !== undefined ? Math.min(1, Math.max(0, count / max)) : 0;
   const displayCount = isLoading ? "…" : (count ?? "—");
   const tankW = 26;
   const tankH = 44;

@@ -36,18 +36,7 @@ import {
 import { isoBase64URL } from "@simplewebauthn/server/helpers";
 import { log } from "@minsky/shared/logger";
 import { respondIfDatabaseUnavailable } from "./db-unavailable-response";
-
-/**
- * Hex-encode bytes without `Buffer#toString(encoding)`.
- *
- * Same workaround ./auth.ts documents: this project's root `@types/node` and
- * bun-types' bundled copy disagree about Buffer's `toString` overload set, so
- * the encoding argument fails to typecheck. Base64url conversions go through
- * SimpleWebAuthn's own `isoBase64URL` helpers for the same reason.
- */
-function toHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
+import { toHex } from "./hex";
 
 // ---------------------------------------------------------------------------
 // Store contract

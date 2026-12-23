@@ -50,9 +50,11 @@
  */
 
 import { spawnSync } from "child_process";
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from "fs";
-import { join } from "path";
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from "fs";
+import { join, dirname } from "path";
 import { tmpdir } from "os";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { installResult } from "./lib/pack-install";
 
 /** Dependency-spec prefixes that resolve locally and cannot resolve from a registry. */
 const LOCAL_ONLY_PROTOCOLS = ["workspace:", "file:", "link:"];
@@ -76,17 +78,19 @@ function record(step: string, ok: boolean, detail: string): boolean {
   return ok;
 }
 
-function run(
-  command: string,
-  args: string[],
-  opts: { cwd: string; env?: Record<string, string> }
-): { ok: boolean; stdout: string; stderr: string } {
-  const result = spawnSync(command, args, {
+type StepOptions = { cwd: string; env?: Record<string, string> };
+
+function spawnStep(command: string, args: string[], opts: StepOptions) {
+  return spawnSync(command, args, {
     cwd: opts.cwd,
     encoding: "utf8",
     timeout: STEP_TIMEOUT_MS,
     env: { ...process.env, ...(opts.env ?? {}) },
   });
+}
+
+function run(command: string, args: string[], opts: StepOptions) {
+  const result = spawnStep(command, args, opts);
   return {
     ok: result.status === 0,
     stdout: result.stdout ?? "",
@@ -110,6 +114,56 @@ if (process.env.MINSKY_SKIP_PACK_INSTALL_SMOKE === "1") {
 const workDir = mkdtempSync(join(tmpdir(), "minsky-pack-smoke-"));
 
 try {
+  // The direct Bun pack path runs without a clean build. Exercise it with
+  // the real publish manifest and stand-in assets, including the native binary.
+  const directPackDir = join(workDir, "direct-pack");
+  const nativePath = "dist/minsky-aot";
+  const requiredPaths = [
+    "dist/minsky.js",
+    "dist/mcp-shim.js",
+    "dist/storage/migrations/pg/meta/_journal.json",
+    "dist/rules/corpus/base.mdc",
+    "dist/hooks/types.ts",
+    "dist/cockpit-web/index.html",
+    "scripts/cli-entry.ts",
+    "assets/icon/icon.png",
+  ];
+  mkdirSync(directPackDir, { recursive: true });
+  writeFileSync(join(directPackDir, "package.json"), readFileSync(join(repoRoot, "package.json")));
+  for (const path of [...requiredPaths, nativePath]) {
+    const target = join(directPackDir, path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, "pack fixture");
+  }
+  const directTarball = join(workDir, "direct.tgz");
+  const directPack = run("bun", ["pm", "pack", "--ignore-scripts", "--filename", directTarball], {
+    cwd: directPackDir,
+  });
+  if (
+    !record(
+      "bun pm pack with native stand-in",
+      directPack.ok,
+      directPack.ok ? "packed" : directPack.stderr.trim()
+    )
+  ) {
+    throw new Error("direct pack failed");
+  }
+  const directList = run("tar", ["-tzf", directTarball], { cwd: workDir });
+  const directMembers = directList.stdout.split("\n");
+  const included = directMembers.includes(`package/${nativePath}`);
+  const missing = requiredPaths.filter((path) => !directMembers.includes(`package/${path}`));
+  if (
+    !record(
+      "direct Bun package excludes native and retains required files",
+      directList.ok && !included && missing.length === 0,
+      directList.ok
+        ? `native present=${included}, required files missing=${missing.length}`
+        : directList.stderr.trim()
+    )
+  ) {
+    throw new Error("direct pack membership failed");
+  }
+
   // ── 1. Pack ────────────────────────────────────────────────────────────────
   // `bun run build` is NOT invoked here: the bundle is a separate concern with its own gate
   // (bundle-boot-smoke), and a stale-bundle failure should read as a stale bundle, not as an
@@ -131,6 +185,19 @@ try {
     throw new Error("tarball missing");
   }
   record("npm pack", true, tarballName);
+
+  // Check the tarball itself: a developer may pack after building the optional native CLI.
+  const members = run("tar", ["-tzf", tarballPath], { cwd: workDir });
+  const nativeExecutable = "package/dist/minsky-aot";
+  if (
+    !record(
+      "portable package excludes the native executable",
+      members.ok && !members.stdout.split("\n").includes(nativeExecutable),
+      members.ok ? nativeExecutable : members.stderr.trim()
+    )
+  ) {
+    throw new Error("could not verify exclusion of the native executable from the tarball");
+  }
 
   // ── 2. The packed manifest is registry-resolvable ──────────────────────────
   // The static test in tests/scripts/publish-manifest.test.ts asserts this over the SOURCE
@@ -183,6 +250,104 @@ try {
     )
   ) {
     throw new Error("installed bin did not print a version");
+  }
+
+  // ── 4a. The bin runs the command a new user runs FIRST (mt#5063) ────────────
+  //
+  // `--version` is not a sufficient smoke: it returns before the command tree is
+  // built, so it never touches the tokenizer. The published 0.2.0 passed this
+  // whole job while `minsky --help` exited 1 with `Missing tiktoken_bg.wasm` for
+  // every user — the bundler had baked the CI runner's `__dirname` into
+  // tiktoken's wasm lookup.
+  //
+  // `--help` costs one more spawn and traverses the full command tree, which is
+  // what makes it able to fail. This is the assertion whose absence let a broken
+  // first command ship past a green pack-install check.
+  const localHelp = run(localBin, ["--help"], { cwd: localDir });
+  if (
+    !record(
+      "installed bin runs --help (the first command a new user runs)",
+      localHelp.ok && localHelp.stdout.includes("Usage:"),
+      localHelp.ok ? lastLine(localHelp.stdout) || "(no output)" : lastLine(localHelp.stderr)
+    )
+  ) {
+    throw new Error("installed bin could not run --help");
+  }
+
+  // ── 4b. The TOKENIZER resolves and works from the installed package (mt#5063 SC3) ─
+  //
+  // `--help` proves the tokenizer no longer breaks BOOT; it does not prove the
+  // tokenizer WORKS, because mt#5063 externalised it and `--help` never reaches
+  // it. Those are opposite failure modes and one check cannot cover both: an
+  // `--external` package that is not installed fails at the point of USE, which
+  // is silent until something tokenizes.
+  //
+  // So exercise the dependency the way a real consumer does — resolve it from
+  // the installed tree and actually encode. Written to a file and run with
+  // `bun`, so it exercises MODULE RESOLUTION from `localDir` rather than this
+  // script's own.
+  const tokenizerProbe = join(localDir, "verify-tokenizer.ts");
+  writeFileSync(
+    tokenizerProbe,
+    [
+      "const { get_encoding } = await import('tiktoken');",
+      "const enc = get_encoding('cl100k_base');",
+      "const n = enc.encode('hello world').length;",
+      "enc.free();",
+      "if (n < 1) throw new Error('tokenizer returned no tokens');",
+      "console.log('tokens=' + n);",
+    ].join("\n"),
+    "utf8"
+  );
+  const tokenizerRun = run("bun", [tokenizerProbe], { cwd: localDir });
+  if (
+    !record(
+      "tokenizer resolves and encodes from the installed package",
+      tokenizerRun.ok && /tokens=\d+/.test(tokenizerRun.stdout),
+      tokenizerRun.ok
+        ? lastLine(tokenizerRun.stdout) || "(no output)"
+        : lastLine(tokenizerRun.stderr)
+    )
+  ) {
+    throw new Error("tokenizer did not resolve from the installed package");
+  }
+
+  // ── 4c. typescript resolves from the installed package (mt#5067) ────────────
+  //
+  // Same shape as 4b, for the second externalised package. typescript is a
+  // DECLARED peer (`peerDependencies.typescript: 5.8.3`), which bun and npm≥7
+  // auto-install — but "declared" is a manifest claim, and this is the run that
+  // checks it against the tree a consumer actually gets. If typescript ever
+  // stops arriving alongside the package, `--external typescript` turns into a
+  // point-of-use failure inside `context generate --components error-context`
+  // instead of a build-time one, and this is the only check that would see it.
+  //
+  // `getDefaultLibFilePath` is asserted too: it walks from typescript's OWN
+  // `__filename`, which is the lookup the bundled copy pinned to the build host.
+  // Resolved from the consumer's tree it must point at a lib file that exists.
+  const typescriptProbe = join(localDir, "verify-typescript.ts");
+  writeFileSync(
+    typescriptProbe,
+    [
+      "const ts = await import('typescript');",
+      "const { existsSync } = await import('fs');",
+      "const lib = ts.getDefaultLibFilePath({ target: ts.ScriptTarget.ES2020 });",
+      "if (!existsSync(lib)) throw new Error('default lib not found at ' + lib);",
+      "console.log('typescript=' + ts.version + ' lib=' + lib);",
+    ].join("\n"),
+    "utf8"
+  );
+  const typescriptRun = run("bun", [typescriptProbe], { cwd: localDir });
+  if (
+    !record(
+      "typescript resolves from the installed package, with its lib files",
+      typescriptRun.ok && /typescript=\d+\.\d+\.\d+ lib=/.test(typescriptRun.stdout),
+      typescriptRun.ok
+        ? lastLine(typescriptRun.stdout) || "(no output)"
+        : lastLine(typescriptRun.stderr)
+    )
+  ) {
+    throw new Error("typescript did not resolve from the installed package");
   }
 
   // ── 4b. Apply migrations against a real Postgres, from the INSTALLED layout ─
@@ -246,17 +411,14 @@ try {
   const globalPrefix = join(workDir, "globalprefix");
   run("mkdir", ["-p", globalPrefix], { cwd: workDir });
 
-  const globalAdd = run("bun", ["add", "-g", tarballPath], {
-    cwd: workDir,
-    env: { BUN_INSTALL: globalPrefix },
-  });
-  if (
-    !record(
-      "bun add -g <tarball>",
-      globalAdd.ok,
-      globalAdd.ok ? "installed" : lastLine(globalAdd.stderr)
-    )
-  ) {
+  const globalAdd = installResult(
+    spawnStep("bun", ["add", "-g", tarballPath], {
+      cwd: workDir,
+      env: { BUN_INSTALL: globalPrefix },
+    }),
+    STEP_TIMEOUT_MS
+  );
+  if (!record("bun add -g <tarball>", globalAdd.ok, globalAdd.detail)) {
     throw new Error("global install failed");
   }
 
@@ -274,11 +436,7 @@ try {
   }
 } catch (error) {
   console.log(
-    JSON.stringify(
-      { ok: false, error: error instanceof Error ? error.message : String(error), results },
-      null,
-      2
-    )
+    JSON.stringify({ ok: false, error: getLoggableErrorSummary(error), results }, null, 2)
   );
   rmSync(workDir, { recursive: true, force: true });
   process.exit(1);

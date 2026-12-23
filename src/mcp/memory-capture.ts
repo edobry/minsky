@@ -46,8 +46,10 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 
+import { BYTES_PER_MB } from "@minsky/shared/constants";
 import { log } from "@minsky/shared/logger";
 import { parsePositiveIntEnv, type StoppableWatcher } from "./orphan-exit";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 export type { StoppableWatcher };
 
@@ -56,8 +58,6 @@ export const DEFAULT_MEMORY_CAPTURE_WATERMARK_MB = 1024;
 
 /** Default poll interval (ms). Mirrors the ceiling watcher's cadence. */
 export const DEFAULT_MEMORY_CAPTURE_POLL_INTERVAL_MS = 30_000;
-
-const BYTES_PER_MB = 1024 * 1024;
 
 /**
  * Transient RSS multiplier while `Bun.generateHeapSnapshot("v8")` runs.
@@ -171,6 +171,16 @@ export function buildCaptureRecord(input: BuildCaptureRecordInput): MemoryCaptur
     record.diagnostics = input.diagnostics;
   }
   return record;
+}
+
+/** The line that reaches the log. It says what the process held, not only how much (mt#5909). */
+export function formatCaptureLogLine(record: MemoryCaptureRecord, jsonPath: string): string {
+  const megabytes = (bytes: number) => Math.round(bytes / BYTES_PER_MB);
+  const held = record.diagnostics ? `; ${JSON.stringify(record.diagnostics)}` : "";
+  return (
+    `[mt#3973] Resident memory ${megabytes(record.residentBytes)}MB crossed the ` +
+    `${megabytes(record.watermarkBytes)}MB capture watermark${held}; wrote ${jsonPath}`
+  );
 }
 
 /**
@@ -327,6 +337,8 @@ export interface WireMemoryCaptureWatcherOptions {
    * every cockpit start or sit uselessly far above the MCP band.
    */
   defaultWatermarkMb?: number;
+  /** Poll interval for this process class, when the env var is unset. */
+  defaultPollIntervalMs?: number;
   getResidentBytes: () => number | null;
   getUptimeSeconds: () => number;
   /** In-flight MCP tool calls at capture time. Absent for classes that serve no tools. */
@@ -391,7 +403,9 @@ export function wireMemoryCaptureWatcher(
   return startResidentMemoryCaptureWatcher({
     watermarkBytes,
     getResidentBytes: options.getResidentBytes,
-    pollIntervalMs: parsePositiveIntEnv(env["MINSKY_MCP_MEMORY_CAPTURE_POLL_MS"]),
+    pollIntervalMs:
+      parsePositiveIntEnv(env["MINSKY_MCP_MEMORY_CAPTURE_POLL_MS"]) ??
+      options.defaultPollIntervalMs,
     setIntervalFn: options.setIntervalFn,
     clearIntervalFn: options.clearIntervalFn,
     onWatermarkCrossed: (residentBytes) => {
@@ -449,17 +463,14 @@ export function wireMemoryCaptureWatcher(
 
         const jsonPath = writeArtifact({ captureDir, record, fileStem, heapSnapshotBytes });
 
-        log.cli(
-          `[mt#3973] Resident memory ${Math.round(residentBytes / BYTES_PER_MB)}MB crossed the ` +
-            `${watermarkMb}MB capture watermark; wrote ${jsonPath}`
-        );
+        log.cli(formatCaptureLogLine(record, jsonPath));
       } catch (error) {
         // Deliberate swallow: the ceiling's self-terminate is the machine's
         // protection against a kernel panic, and it must not be affected by a
         // diagnostic that failed. Logged, never rethrown.
         log.error("[mt#3973] Resident-memory capture failed; the kill ceiling is unaffected", {
           processRole: options.processRole,
-          error: error instanceof Error ? error.message : String(error),
+          error: getLoggableErrorSummary(error),
         });
       }
     },

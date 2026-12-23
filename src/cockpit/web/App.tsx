@@ -19,6 +19,7 @@ import { HomePage } from "./pages/HomePage";
 // flashing the Suspense fallback while a chunk loads for a URL that is
 // already known to be wrong. It is a handful of elements.
 import { NotFoundPage } from "./pages/NotFoundPage";
+import { OpenLinkPage } from "./pages/OpenLinkPage";
 
 // Lazy-loaded page routes — each becomes its own chunk on first visit.
 const AgentsPage = lazy(() =>
@@ -42,13 +43,18 @@ const MessagesPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
+const ServicesPage = lazy(() =>
+  import("./pages/ServicesPage").then((m) => ({ default: m.ServicesPage }))
+);
 const WorkstreamsPage = lazy(() =>
   import("./pages/WorkstreamsPage").then((m) => ({ default: m.WorkstreamsPage }))
 );
 const WorkPackagesPage = lazy(() =>
   import("./pages/WorkPackagesPage").then((m) => ({ default: m.WorkPackagesPage }))
 );
-const DigestPage = lazy(() => import("./pages/DigestPage").then((m) => ({ default: m.DigestPage })));
+const DigestPage = lazy(() =>
+  import("./pages/DigestPage").then((m) => ({ default: m.DigestPage }))
+);
 const ProposalsPage = lazy(() =>
   import("./pages/ProposalsPage").then((m) => ({ default: m.ProposalsPage }))
 );
@@ -87,6 +93,9 @@ const MemoryPage = lazy(() =>
 const PlantFlowPage = lazy(() =>
   import("./pages/PlantFlowPage").then((m) => ({ default: m.PlantFlowPage }))
 );
+const ConductorPage = lazy(() =>
+  import("./pages/ConductorPage").then((m) => ({ default: m.ConductorPage }))
+);
 const VitalsPage = lazy(() =>
   import("./pages/VitalsPage").then((m) => ({ default: m.VitalsPage }))
 );
@@ -108,7 +117,6 @@ const SharedLinksPage = lazy(() =>
 );
 // Session film (mt#3184, watchable-world Phase 1) — route name is a working
 // label; naming is principal-reserved per the RFC.
-
 
 /**
  * Legacy `/session/:id` deep-link redirect (mt#2769).
@@ -200,7 +208,12 @@ const PAGE_ROUTE_WIDGET_IDS = new Set([
 // NEVER appear in APP_LEVEL_PAGE_PROP_WIDGET_IDS. Workstreams in particular
 // is param-aware (altitude-keyed query cache, mt#2385); app-level param-less
 // polling would duplicate its fetches and bypass the keyed cache.
-const SELF_FETCHING_PAGE_WIDGET_IDS = ["agents", "context-inspector", "task-list", "workstreams"] as const;
+const SELF_FETCHING_PAGE_WIDGET_IDS = [
+  "agents",
+  "context-inspector",
+  "task-list",
+  "workstreams",
+] as const;
 
 // Drift guards (mt#2294, mt#2385) — fail fast in dev rather than silently
 // regress load or caching:
@@ -520,6 +533,10 @@ export function App() {
           {/* Legacy redirect (mt#2769): /session/:id was the pre-mt#2686 path for
               the route above. Old deep links / persisted tabs still reference it. */}
           <Route path="/session/:id" element={<SessionIdRedirect />} />
+          {/* minsky:// resolver for native shells that can only pass a URL
+              (mt#5429: the Android Trusted Web Activity). Eager, not lazy: it
+              is a redirect hop and must not wait on a chunk. */}
+          <Route path="/open" element={<OpenLinkPage />} />
           <Route
             path="/workstreams"
             element={
@@ -622,6 +639,14 @@ export function App() {
             }
           />
           <Route
+            path="/services"
+            element={
+              <ErrorBoundary id="services-page">
+                <ServicesPage />
+              </ErrorBoundary>
+            }
+          />
+          <Route
             path="/embeddings"
             element={
               <ErrorBoundary id="embeddings-page">
@@ -653,6 +678,14 @@ export function App() {
             element={
               <ErrorBoundary id="shared-links-page">
                 <SharedLinksPage />
+              </ErrorBoundary>
+            }
+          />
+          <Route
+            path="/conductor"
+            element={
+              <ErrorBoundary id="conductor-page">
+                <ConductorPage />
               </ErrorBoundary>
             }
           />

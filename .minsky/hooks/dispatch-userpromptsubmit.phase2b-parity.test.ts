@@ -53,6 +53,8 @@ describe("Phase 2b parity: UserPromptSubmit registry order", () => {
       // other injectors carries no meaning beyond keeping the family contiguous
       // (the merged block is ordered by contextPriority, not array position).
       "inject-ask-responses",
+      // mt#5930 — a new injector, kept with its family.
+      "inject-turn-starter",
       "memory-search",
       "skill-staleness-detector",
       "mcp-daemon-staleness-detector",
@@ -243,6 +245,9 @@ describe("Phase 2b parity: auto-session-title", () => {
     const cliSessionId = "parity-auto-title-cli";
     const runSessionId = "parity-auto-title-run";
     const label = { taskId: "mt#9999", title: "Parity fixture" };
+    // The guard titles a conversation at most once (mt#5289); these ids are fixed.
+    rmSync(`/tmp/claude-session-title-applied-${cliSessionId}`, { force: true });
+    rmSync(`/tmp/claude-session-title-applied-${runSessionId}`, { force: true });
     writeFileSync(`/tmp/claude-session-label-${cliSessionId}.json`, JSON.stringify(label));
     writeFileSync(`/tmp/claude-session-label-${runSessionId}.json`, JSON.stringify(label));
 

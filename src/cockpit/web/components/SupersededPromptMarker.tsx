@@ -101,7 +101,10 @@ export function SupersededPromptMarker({ prompts }: { prompts: SupersededPrompt[
             superseded — the agent never received this
           </p>
           {prompts.map((p) => (
-            <p key={p.blockId} className="whitespace-pre-wrap text-xs italic text-muted-foreground/80">
+            <p
+              key={p.blockId}
+              className="whitespace-pre-wrap text-xs italic text-muted-foreground/80"
+            >
               {p.text.length > 0 ? p.text : "(no text recorded for this prompt)"}
             </p>
           ))}

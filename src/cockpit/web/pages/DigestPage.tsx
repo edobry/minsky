@@ -166,12 +166,16 @@ function DigestBody({ dayOffset }: { dayOffset: number }) {
         {/* "with activity today", not "active" (mt#4775): this count is derived
             from the day's events, while /workstreams counts parents with open
             work. Two real definitions, one word — see Workstreams.tsx. */}
-        {workstreams.length} workstream{workstreams.length === 1 ? "" : "s"} with activity today ·
-        {" "}
+        {workstreams.length} workstream{workstreams.length === 1 ? "" : "s"} with activity today ·{" "}
         {prsMerged} PR{prsMerged === 1 ? "" : "s"} merged ·{" "}
-        {totalExceptions === 0 ? "no exceptions" : `${totalExceptions} exception${totalExceptions === 1 ? "" : "s"}`}
+        {totalExceptions === 0
+          ? "no exceptions"
+          : `${totalExceptions} exception${totalExceptions === 1 ? "" : "s"}`}
         {truncated && (
-          <span className="text-warn-amber"> · showing the first {DAY_EVENT_LIMIT} events only</span>
+          <span className="text-warn-amber">
+            {" "}
+            · showing the first {DAY_EVENT_LIMIT} events only
+          </span>
         )}
       </p>
       {groups.map((g) => (

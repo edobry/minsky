@@ -116,12 +116,8 @@ function buildBaselinePrompt(toolsAvailable: boolean): string {
 
   return `${BASELINE_PREAMBLE_PRE_MT1465}\n\n${restPreMt1465}`;
 }
-import {
-  ALLOWED_REVIEWER_BOT_LOGINS,
-  CHINESE_WALL_MARKER,
-  summarizePriorReviews,
-  type PriorReview,
-} from "../src/prior-review-summary";
+import { summarizePriorReviews, type PriorReview } from "../src/prior-review-summary";
+import { fetchBotReviews } from "./replay-github";
 import {
   buildAttemptResult,
   detectSeverityInflation,
@@ -339,55 +335,13 @@ interface FetchedIterationContext {
   priorReviewsMarkdown: string;
 }
 
-/**
- * Fetch all bot reviews on a PR for replay purposes.
- *
- * Differs from production's fetchPriorReviews:
- *   - Includes DISMISSED reviews. In production these are correctly filtered
- *     (operator dismissed them). For replay we need the historical record;
- *     calibration-data references iterations by submission order regardless
- *     of later operator action.
- *   - Still drops PENDING (drafts) and non-bot reviews.
- *
- * Returns reviews oldest-first.
- */
-async function fetchAllBotReviewsForReplay(
-  octokit: Octokit,
-  prNumber: number
-): Promise<PriorReview[]> {
-  const allReviews = await octokit.paginate(octokit.rest.pulls.listReviews, {
-    owner: OWNER,
-    repo: REPO,
-    pull_number: prNumber,
-    per_page: 100,
-  });
-
-  return allReviews
-    .map(
-      (r): PriorReview => ({
-        id: r.id,
-        state: r.state as PriorReview["state"],
-        submittedAt: r.submitted_at ?? new Date(0).toISOString(),
-        commitId: r.commit_id ?? "",
-        userLogin: r.user?.login ?? "",
-        body: r.body ?? "",
-      })
-    )
-    .filter((r) => {
-      if (r.state === "PENDING") return false;
-      if (!ALLOWED_REVIEWER_BOT_LOGINS.has(r.userLogin)) return false;
-      return r.body.includes(CHINESE_WALL_MARKER);
-    })
-    .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
-}
-
 async function fetchIterationContext(
   octokit: Octokit,
   entry: CorpusEntry
 ): Promise<FetchedIterationContext> {
   const [prResponse, allBotReviews] = await Promise.all([
     octokit.rest.pulls.get({ owner: OWNER, repo: REPO, pull_number: entry.prNumber }),
-    fetchAllBotReviewsForReplay(octokit, entry.prNumber),
+    fetchBotReviews(octokit, OWNER, REPO, entry.prNumber) as Promise<PriorReview[]>,
   ]);
 
   const pr = prResponse.data;

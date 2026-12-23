@@ -19,9 +19,13 @@ import { Prose } from "../components/Prose";
 import { EntityRef } from "../components/EntityRef";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { useStartDrivenSession } from "../hooks/useStartDrivenSession";
-import { statusStyle } from "../lib/status-colors";
+import { TaskStatusBadge } from "../components/TaskStatusBadge";
 import { cn } from "../lib/utils";
-import { DISPATCH_MODELS, DEFAULT_DISPATCH_MODEL_ID } from "@minsky/domain/ai/dispatch-models";
+import {
+  DISPATCH_MODELS,
+  DEFAULT_DISPATCH_MODEL_ID,
+  modelVersionLabel,
+} from "@minsky/domain/ai/dispatch-models";
 import {
   Select,
   SelectContent,
@@ -47,6 +51,13 @@ export interface TaskDetailPayload {
     status: string;
     kind: string;
     tags: string[];
+    /**
+     * The channel that created the task (mt#5136): `human` | `agent` |
+     * `automated`, or `null` for a row that predates the column. Optional so a
+     * server still serving the pre-mt#5136 shape validates; rendered only
+     * when it carries a value.
+     */
+    origin?: string | null;
   };
   spec: string | null;
   parent: TaskRef | null;
@@ -115,28 +126,12 @@ async function fetchTaskDetail(taskId: string): Promise<TaskDetailPayload> {
 }
 
 // ---------------------------------------------------------------------------
-// Status badge — colors come from the shared ../lib/status-colors module
-// ---------------------------------------------------------------------------
-
-function StatusBadge({ status }: { status: string }) {
-  const s = statusStyle(status);
-  return (
-    <span
-      className="text-xs px-1.5 py-0.5 rounded-full font-medium whitespace-nowrap"
-      style={{ background: s.background, color: s.color, border: `1px solid ${s.border}` }}
-    >
-      {status}
-    </span>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Task ID chip — monospace, links to detail page.
 //
 // Routed through the shared <EntityRef> (mt#3187) rather than a hand-rolled
 // <Link> so this chip gains the hover-card treatment. Children mode (id
 // verbatim, no derived "id · label" text): every call site already renders
-// the referenced task's title and <StatusBadge> immediately adjacent
+// the referenced task's title and <TaskStatusBadge> immediately adjacent
 // (TaskRefRow's title span; the Parent section's inline title span) — default
 // mode would duplicate that info inline, the same "no duplicated title"
 // discipline mt#3175 established for TaskGraph's node chip.
@@ -161,7 +156,7 @@ function TaskIdChip({ id }: { id: string }) {
 export function TaskRefRow({ task }: { task: TaskRef }) {
   return (
     <div className="flex items-center gap-2 py-1.5 border-b border-border last:border-0">
-      <StatusBadge status={task.status} />
+      <TaskStatusBadge status={task.status} className="text-xs whitespace-nowrap" />
       <TaskIdChip id={task.id} />
       <span className="text-sm truncate flex-1">{task.title}</span>
     </div>
@@ -378,7 +373,7 @@ function LaunchActionButton({
         <SelectContent>
           {DISPATCH_MODELS.map((m) => (
             <SelectItem key={m.id} value={m.id}>
-              {m.label}
+              {modelVersionLabel(m.modelId) ?? m.label}
             </SelectItem>
           ))}
         </SelectContent>
@@ -398,13 +393,7 @@ function LaunchActionButton({
   );
 }
 
-function TaskDetailInner({
-  data,
-  inPeek = false,
-}: {
-  data: TaskDetailPayload;
-  inPeek?: boolean;
-}) {
+function TaskDetailInner({ data, inPeek = false }: { data: TaskDetailPayload; inPeek?: boolean }) {
   const { task, spec, parent, children, deps, actions } = data;
 
   return (
@@ -419,10 +408,19 @@ function TaskDetailInner({
         <span className="font-mono text-xs px-1.5 py-0.5 rounded bg-muted text-foreground">
           {task.id}
         </span>
-        <StatusBadge status={task.status} />
+        <TaskStatusBadge status={task.status} className="text-xs whitespace-nowrap" />
         <span className="text-xs px-1.5 py-0.5 rounded border border-border text-muted-foreground">
           {task.kind}
         </span>
+        {task.origin != null && (
+          <span
+            className="text-xs px-1.5 py-0.5 rounded border border-border text-muted-foreground"
+            title="Creation channel: who filed this task"
+            data-testid="task-origin"
+          >
+            {task.origin}-filed
+          </span>
+        )}
         {task.tags.map((tag) => (
           <span
             key={tag}
@@ -438,7 +436,7 @@ function TaskDetailInner({
       {parent && (
         <Section title="Parent" inPeek={inPeek}>
           <div className="flex items-center gap-2">
-            <StatusBadge status={parent.status} />
+            <TaskStatusBadge status={parent.status} className="text-xs whitespace-nowrap" />
             <TaskIdChip id={parent.id} />
             <span className="text-sm text-muted-foreground truncate">{parent.title}</span>
           </div>

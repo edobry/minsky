@@ -297,8 +297,13 @@ export class DefaultCommandResultFormatter implements CommandResultFormatter {
             description?: string;
             format?: string;
           }>;
+          if (result.degraded === true) {
+            log.cli(`Search was degraded: ${String(result.degradedReason)}`);
+          }
           if (results.length === 0) {
-            log.cli("No rules found.");
+            log.cli(
+              `No rules found. Searched the text of ${String(result.rulesSearched)} rule file(s).`
+            );
           } else {
             // Visual separator after any header emitted by the command implementation
             log.cli("");
@@ -410,6 +415,11 @@ export class DefaultCommandResultFormatter implements CommandResultFormatter {
               }
             });
           }
+        }
+        if (result.pushState !== undefined && result.pushState !== "landed") {
+          log.cli(
+            `Not pushed (${String(result.pushState)}): ${String(result.pushError ?? result.pushDetail)}`
+          );
         }
         break;
       }
@@ -527,7 +537,7 @@ export class DefaultCommandResultFormatter implements CommandResultFormatter {
         log.cli(`Error: ${result.error}`);
       }
 
-      // Handle error array (e.g., from rules generate command)
+      // Handle error array (e.g., from a command returning per-item errors)
       if (result.errors && Array.isArray(result.errors) && result.errors.length > 0) {
         log.cli("Errors:");
         (result.errors as unknown[]).forEach((error: unknown, index: number) => {

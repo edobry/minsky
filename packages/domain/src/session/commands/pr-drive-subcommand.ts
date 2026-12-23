@@ -39,6 +39,7 @@ import {
   sessionPrWaitForReview,
   type AnnotatedReview,
   type ReviewerCheckRunState,
+  type SetupPhase,
   type SessionPrWaitForReviewDependencies,
   type TrimmedReview,
 } from "./pr-wait-for-review-subcommand";
@@ -49,6 +50,7 @@ import {
   type TrimmedChecksResult,
 } from "./pr-checks-subcommand";
 import type { ReviewListEntry } from "../../repository/index";
+import type { EndedForRestart } from "../../utils/server-restart";
 
 // ── Params / dependencies ───────────────────────────────────────────────────
 
@@ -64,7 +66,7 @@ export interface SessionPrDriveParams {
   requireCurrentHead?: boolean;
   /** Max seconds to wait for a matching review (default 600, max 1800). */
   reviewTimeoutSeconds?: number;
-  /** Review polling interval in seconds (default 15, [5,60]). */
+  /** Review polling interval in seconds (default 30, [5,60]). */
   reviewIntervalSeconds?: number;
   /** Max seconds to wait for checks to complete (default 600). */
   checksTimeoutSeconds?: number;
@@ -98,6 +100,7 @@ export type SessionPrDriveState =
   | "CHECKS_FAILED"
   | "CHECKS_TIMEOUT"
   | "REVIEW_TIMEOUT"
+  | "NOT_FINISHED"
   | "UNRECOGNIZED_REVIEW_STATE";
 
 interface SessionPrDriveResultBase {
@@ -160,9 +163,26 @@ export interface SessionPrDriveReviewTimeout extends SessionPrDriveResultBase {
   lastSeenReviews: AnnotatedReview[];
   finalCheckPerformed: boolean;
   reviewerCheckRunState: ReviewerCheckRunState | null;
+  /** See `SessionPrWaitForReviewTimeout.setupStalledAt` (mt#4021). */
+  setupStalledAt?: SetupPhase;
+  /** See `SessionPrWaitForReviewTimeout.githubRateLimit` (mt#4021). */
+  githubRateLimit?: string;
+}
+
+/**
+ * The server that runs this call restarts, so a wait in it ended early (mt#6021). Not an outcome:
+ * the caller makes the same call again. The rest is the last known state: the reviews seen so far,
+ * or the approved review and the checks that were still open.
+ */
+export interface SessionPrDriveNotFinished extends SessionPrDriveResultBase, EndedForRestart {
+  state: "NOT_FINISHED";
+  lastSeenReviews?: AnnotatedReview[];
+  review?: SessionPrDriveReviewPayload;
+  checks?: SessionPrDriveChecksPayload;
 }
 
 export type SessionPrDriveResult =
+  | SessionPrDriveNotFinished
   | SessionPrDriveReadyToMerge
   | SessionPrDriveReviewBlocked
   | SessionPrDriveChecksBlocked
@@ -199,6 +219,10 @@ export async function sessionPrDrive(
     );
 
     if (!waitResult.matched) {
+      const { notFinished, lastSeenReviews } = waitResult;
+      if (notFinished) {
+        return { state: "NOT_FINISHED", notFinished, lastSeenReviews, elapsedMs: now() - start };
+      }
       return {
         state: "REVIEW_TIMEOUT",
         elapsedMs: now() - start,
@@ -207,6 +231,8 @@ export async function sessionPrDrive(
         lastSeenReviews: waitResult.lastSeenReviews,
         finalCheckPerformed: waitResult.finalCheckPerformed,
         reviewerCheckRunState: waitResult.reviewerCheckRunState,
+        ...(waitResult.setupStalledAt ? { setupStalledAt: waitResult.setupStalledAt } : {}),
+        ...(waitResult.githubRateLimit ? { githubRateLimit: waitResult.githubRateLimit } : {}),
       };
     }
 
@@ -249,6 +275,10 @@ export async function sessionPrDrive(
       ? rawChecks
       : trimChecksResult(rawChecks);
 
+    const { notFinished } = rawChecks;
+    if (notFinished) {
+      return { state: "NOT_FINISHED", notFinished, review, checks, elapsedMs: now() - start };
+    }
     if (rawChecks.timedOut) {
       return { state: "CHECKS_TIMEOUT", review, checks, elapsedMs: now() - start };
     }

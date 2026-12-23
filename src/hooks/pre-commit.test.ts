@@ -14,7 +14,7 @@
  * on the specific branch where the step itself consulted its var and took
  * the skip path — mirroring how each real step (`runNulByteCheck`,
  * `runMigrationJournalCheck`, `runImmutableMigrationCheck`,
- * `runDeployDomainCheck`, `runRulesCompileCheck`'s size-budget branch) now
+ * `runDeployDomainCheck`, `runCompileCheck`'s size-budget branch) now
  * sets it.
  *
  * @see src/hooks/pre-commit.ts — `runInstrumentedStep`, `HookResult.overridden`
@@ -29,6 +29,7 @@ import {
   ESLINT_TIMEOUT_MS,
   FORMATTER_TIMEOUT_MS,
   TYPECHECK_TIMEOUT_MS,
+  type SubprocessFailureContext,
 } from "./pre-commit-subprocess-failure";
 
 /** The default command `ProjectConfigReader.getLintJsonCommand` returns. */
@@ -36,6 +37,7 @@ const DEFAULT_LINT_COMMAND = "eslint . --format json";
 
 /** The flag that keeps an ignored-but-staged file from tripping the zero-warning gate. */
 const NO_WARN_IGNORED = "--no-warn-ignored";
+import type { PriorityReading } from "@minsky/shared/process-priority";
 import type { RecordPreCommitFireLogInput } from "./pre-commit-fire-log";
 import { NUL_BYTE_CHECK_OVERRIDE_ENV } from "./nul-byte-detector";
 import { MIGRATION_JOURNAL_CHECK_OVERRIDE_ENV } from "./migration-journal-check";
@@ -301,10 +303,56 @@ function timedOutRejection(command: string): Error & { killed: boolean; signal: 
   return err;
 }
 
+describe("describeSubprocessFailure at low priority (mt#5965)", () => {
+  const priorityOf = (commandPriority: number): PriorityReading => ({
+    state: commandPriority < 31 ? "low" : "normal",
+    ownPriority: commandPriority,
+    commandPriority,
+    normalPriority: 31,
+    checkedAt: "2026-12-22T19:20:39.000Z",
+  });
+  const typeCheckTimedOut = (readPriority: () => PriorityReading | undefined) =>
+    describeSubprocessFailure(timedOutRejection("tsgo --noEmit"), {
+      step: "Type check",
+      timeoutMs: 60_000,
+      readPriority,
+    });
+
+  test("a time-out names the low priority instead of only advising to repeat the commit", () => {
+    const message = typeCheckTimedOut(() => priorityOf(20));
+    expect(message).toContain("Type check timed out after 60s");
+    expect(message).toContain("priority 20");
+    expect(message).toContain("normal programs have 31");
+    expect(message).not.toContain("Re-run the commit;");
+  });
+
+  test("at normal or unknown priority the message is what it was", () => {
+    const normal = typeCheckTimedOut(() => priorityOf(31));
+    expect(normal).toContain("Re-run the commit;");
+    expect(normal).not.toContain("priority");
+    expect(typeCheckTimedOut(() => undefined)).toBe(normal);
+  });
+
+  test("a real failure does not ask for the priority", () => {
+    const message = describeSubprocessFailure(new Error("boom"), {
+      step: "Type check",
+      timeoutMs: 60_000,
+      readPriority: () => {
+        throw new Error("must not run");
+      },
+    });
+    expect(message).toBe("Type check failed: boom");
+  });
+});
+
 describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
+  // The real reader measures this process, so a run at low priority would get the other advice.
+  const describeFailure = (error: unknown, context: SubprocessFailureContext) =>
+    describeSubprocessFailure(error, { readPriority: () => undefined, ...context });
+
   // AT1
   test("the formatter timeout says it timed out and names the budget", () => {
-    const message = describeSubprocessFailure(timedOutRejection("bunx lint-staged"), {
+    const message = describeFailure(timedOutRejection("bunx lint-staged"), {
       step: "Code formatting",
       timeoutMs: FORMATTER_TIMEOUT_MS,
     });
@@ -316,7 +364,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
 
   // AT2
   test("the ESLint timeout says it timed out and names its own budget", () => {
-    const message = describeSubprocessFailure(timedOutRejection("bunx eslint --format json"), {
+    const message = describeFailure(timedOutRejection("bunx eslint --format json"), {
       step: "ESLint validation",
       timeoutMs: ESLINT_TIMEOUT_MS,
     });
@@ -332,7 +380,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
     real.killed = false;
     real.code = 1;
 
-    const message = describeSubprocessFailure(real, {
+    const message = describeFailure(real, {
       step: "ESLint validation",
       timeoutMs: ESLINT_TIMEOUT_MS,
     });
@@ -344,7 +392,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
   test("an ETIMEDOUT errno is treated as a timeout even without `killed`", () => {
     const err = new Error("Command failed: bunx lint-staged") as Error & { code: string };
     err.code = "ETIMEDOUT";
-    const message = describeSubprocessFailure(err, {
+    const message = describeFailure(err, {
       step: "Code formatting",
       timeoutMs: FORMATTER_TIMEOUT_MS,
     });
@@ -353,7 +401,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
 
   // The timeout message has to tell the author what to do, not just what broke.
   test("the timeout message names the remedy and where the budget lives", () => {
-    const message = describeSubprocessFailure(timedOutRejection("bunx lint-staged"), {
+    const message = describeFailure(timedOutRejection("bunx lint-staged"), {
       step: "Code formatting",
       timeoutMs: FORMATTER_TIMEOUT_MS,
     });
@@ -376,7 +424,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
     oom.stdout = "";
     oom.stderr = "";
 
-    const message = describeSubprocessFailure(oom, {
+    const message = describeFailure(oom, {
       step: "TypeScript type check (root)",
       timeoutMs: TYPECHECK_TIMEOUT_MS,
     });
@@ -396,7 +444,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
     withOutput.signal = "SIGKILL";
     withOutput.stdout = "src/a.ts(3,1): error TS2304: Cannot find name 'foo'.";
 
-    const message = describeSubprocessFailure(withOutput, {
+    const message = describeFailure(withOutput, {
       step: "TypeScript type check (root)",
       timeoutMs: TYPECHECK_TIMEOUT_MS,
     });
@@ -406,7 +454,7 @@ describe("describeSubprocessFailure (mt#3406 — timeout vs failure)", () => {
   });
 
   test("a non-Error rejection still produces a usable sentence", () => {
-    expect(describeSubprocessFailure("boom", { step: "Code formatting", timeoutMs: 1000 })).toBe(
+    expect(describeFailure("boom", { step: "Code formatting", timeoutMs: 1000 })).toBe(
       "Code formatting failed: boom"
     );
   });

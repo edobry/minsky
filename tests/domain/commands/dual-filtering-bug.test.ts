@@ -1,138 +1,85 @@
-/**
- * Test-driven bugfix for dual filtering issue
- *
- * BUG: We're doing both server-side AND client-side filtering, which is:
- * 1. Inefficient (filters twice)
- * 2. Inconsistent (different logic paths)
- * 3. Wrong results (client-side filter removes server-side filtered results)
- */
+import { describe, expect, test } from "bun:test";
+import type { EmbeddingService } from "@minsky/domain/ai/embeddings/types";
+import { FakePersistenceProvider } from "@minsky/domain/persistence/fake-persistence-provider";
+import type { VectorStorage } from "@minsky/domain/storage/vector/types";
+import { FakeTaskService } from "@minsky/domain/tasks/fake-task-service";
+import { TaskSimilarityService } from "@minsky/domain/tasks/task-similarity-service";
+import { TasksSearchCommand } from "../../../src/adapters/shared/commands/tasks/similarity-commands";
+import { createPartialMock } from "../../../src/utils/test-utils/mocking";
 
-import { describe, test, expect, beforeEach, mock } from "bun:test";
+const backend = "minsky";
+const open = { id: "mt#2", title: "Open", status: "TODO", backend };
+const done = { id: "mt#1", title: "Done", status: "DONE", backend };
+const shipped = { ...done, id: "mt#3", title: "Shipped" };
+const other = { ...open, id: "gh#4", title: "Elsewhere", backend: "github-issues" };
+const candidates = [done, open, shipped, other];
+type SearchParams = Parameters<TasksSearchCommand["execute"]>[0];
+type SearchArgs = Parameters<TaskSimilarityService["searchByText"]>;
 
-describe("Dual Filtering Bug Fix", () => {
-  let mockSearchByText: any;
-  let mockFilterTasksByStatus: any;
-  let capturedServerFilters: any;
-  let capturedClientFilters: any;
+async function search(options: Partial<SearchParams>) {
+  const tasks = new FakeTaskService({ initialTasks: candidates });
+  const calls: SearchArgs[] = [];
 
-  beforeEach(() => {
-    capturedServerFilters = null;
-    capturedClientFilters = null;
+  class SearchService extends TaskSimilarityService {
+    override async searchByText(...args: SearchArgs) {
+      calls.push(args);
+      return super.searchByText(...args);
+    }
+  }
 
-    // Mock server-side search that captures filters
-    mockSearchByText = mock(
-      (query: string, limit: number, threshold?: number, filters?: Record<string, any>) => {
-        capturedServerFilters = filters;
+  // The vector store returns the same ranking for every request. Only Minsky
+  // knows which candidates match the backend and status in the live task rows.
+  const service = new SearchService(
+    createPartialMock<EmbeddingService>({ generateEmbedding: async () => [1] }),
+    createPartialMock<VectorStorage>({
+      search: async () => candidates.map(({ id }, rank) => ({ id, score: rank / 10 })),
+    }),
+    (id) => tasks.getTask(id),
+    () => tasks.listTasks(),
+    (id) => tasks.getTaskSpecContent(id)
+  );
+  class SearchCommand extends TasksSearchCommand {
+    override createService = async () => service;
+  }
+  const command = new SearchCommand(
+    () => new FakePersistenceProvider({ sql: false }),
+    () => tasks
+  );
+  const result = await command.execute({ query: "session", ...options } as SearchParams, {
+    format: "json",
+  });
+  return { result, filters: calls.map((call) => call[3]) };
+}
 
-        // Return mock results that would come from server-side filtering
-        if (filters?.status === "TODO") {
-          return Promise.resolve([
-            { id: "mt#001", score: 0.1, metadata: { status: "TODO" } },
-            { id: "mt#002", score: 0.2, metadata: { status: "TODO" } },
-          ]);
-        } else if (filters?.backend === "minsky") {
-          return Promise.resolve([
-            { id: "mt#001", score: 0.1, metadata: { status: "DONE", backend: "minsky" } },
-            { id: "mt#002", score: 0.2, metadata: { status: "TODO", backend: "minsky" } },
-            { id: "mt#003", score: 0.3, metadata: { status: "DONE", backend: "minsky" } },
-          ]);
-        } else {
-          // No filters - return mixed results
-          return Promise.resolve([
-            { id: "mt#001", score: 0.1, metadata: { status: "DONE" } },
-            { id: "mt#002", score: 0.2, metadata: { status: "TODO" } },
-            { id: "mt#003", score: 0.3, metadata: { status: "DONE" } },
-          ]);
-        }
-      }
-    );
+describe("Task search applies filters once", () => {
+  test("combines the backend with default exclusions before ranking is limited", async () => {
+    const { result, filters } = await search({ backend, limit: 1 });
 
-    // Mock client-side filtering that captures its use
-    mockFilterTasksByStatus = mock((results: any[], options: any) => {
-      capturedClientFilters = options;
+    expect(filters).toEqual([{ backend, statusExclude: ["DONE", "CLOSED"] }]);
+    expect(result).toMatchObject({ count: 1, results: [{ id: open.id, status: open.status }] });
+  });
 
-      // Simulate client-side filtering removing DONE tasks
-      if (options.all === false) {
-        return results.filter((r) => r.status !== "DONE");
-      }
-      return results;
+  test("keeps all three ranked backend matches when all statuses are requested", async () => {
+    const { result, filters } = await search({ backend, all: true });
+
+    expect(filters).toEqual([{ backend }]);
+    expect(result).toMatchObject({
+      count: 3,
+      results: [done, open, shipped].map(({ id, status }) => ({ id, status })),
     });
   });
 
-  test("DEMONSTRATES BUG: backend filter + client filter = wrong results", async () => {
-    // Simulate the current broken behavior
+  test("performs one search with an explicit status across backends", async () => {
+    const { result, filters } = await search({ status: open.status });
 
-    // 1. Server-side filtering for backend
-    const serverResults = await mockSearchByText("session", 10, undefined, { backend: "minsky" });
-
-    // 2. Client-side filtering for default status (current buggy behavior)
-    const clientResults = mockFilterTasksByStatus(
-      serverResults.map((r) => ({ ...r, status: r.metadata.status })),
-      { status: undefined, all: false }
-    );
-
-    // BUG DEMONSTRATION: We applied both filters!
-    expect(capturedServerFilters).toEqual({ backend: "minsky" });
-    expect(capturedClientFilters).toEqual({ status: undefined, all: false });
-
-    // WRONG RESULT: Server found 3 minsky tasks, client removed 2 DONE tasks = 1 result
-    expect(serverResults).toHaveLength(3); // Server found 3 minsky tasks
-    expect(clientResults).toHaveLength(1); // Client removed DONE tasks, left 1
-
-    // This is WRONG - we should either:
-    // A) Do ALL filtering server-side, OR
-    // B) Do ALL filtering client-side
-    // NOT BOTH!
+    expect(filters).toEqual([{ status: open.status }]);
+    expect(result).toMatchObject({ count: 2, results: [{ id: open.id }, { id: other.id }] });
   });
 
-  test("CORRECT BEHAVIOR: server-side filtering only", async () => {
-    // How it SHOULD work - server does ALL filtering
+  test("keeps completed tasks when explicitly narrowing a backend to DONE", async () => {
+    const { result, filters } = await search({ backend, status: done.status });
 
-    // Build complete filters on server side
-    const filters = {
-      backend: "minsky",
-      // TODO: Add NOT IN logic for default status filtering
-    };
-
-    const results = await mockSearchByText("session", 10, undefined, filters);
-
-    // No client-side filtering needed!
-    expect(capturedServerFilters).toEqual(filters);
-    expect(mockFilterTasksByStatus).not.toHaveBeenCalled();
-
-    // Server returns exactly what user requested
-    expect(results).toHaveLength(3); // All minsky backend tasks
-    expect(results.every((r) => r.metadata.backend === "minsky")).toBe(true);
-  });
-
-  test("PERFORMANCE PROOF: single filtering operation", async () => {
-    // Proof that we should only filter once
-
-    const filters = { status: "TODO" };
-    const results = await mockSearchByText("session", 10, undefined, filters);
-
-    // PROOF: Only one filtering operation
-    expect(mockSearchByText).toHaveBeenCalledTimes(1);
-    expect(mockFilterTasksByStatus).not.toHaveBeenCalled();
-
-    // PROOF: Correct results from single operation
-    expect(results).toHaveLength(2);
-    expect(results.every((r) => r.metadata.status === "TODO")).toBe(true);
-  });
-
-  test("REQUIREMENT: backend filters must work correctly", async () => {
-    // This test will FAIL until we fix the CLI command
-
-    const filters = { backend: "minsky" };
-    const results = await mockSearchByText("session", 10, undefined, filters);
-
-    // Should return ALL minsky tasks, not filter them out
-    expect(results).toHaveLength(3);
-    expect(results.every((r) => r.metadata.backend === "minsky")).toBe(true);
-
-    // Should include both TODO and DONE tasks when only backend filtered
-    const statuses = results.map((r) => r.metadata.status);
-    expect(statuses).toContain("TODO");
-    expect(statuses).toContain("DONE");
+    expect(filters).toEqual([{ backend, status: done.status }]);
+    expect(result).toMatchObject({ count: 2, results: [{ id: done.id }, { id: shipped.id }] });
   });
 });

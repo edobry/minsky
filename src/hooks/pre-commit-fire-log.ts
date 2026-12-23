@@ -32,9 +32,13 @@ import { appendFileSync, existsSync, mkdirSync } from "fs";
 import { dirname, join } from "path";
 import { homedir } from "os";
 import { OPERATOR_OVERRIDE_ENV_VARS } from "@minsky/domain/configuration/sources/environment";
+import type {
+  FireDecision,
+  OverrideClassification,
+} from "@minsky/domain/guard-events/fire-log-vocabulary";
 
-export type FireLogDecision = "allow" | "warn" | "deny";
-export type OverrideClassification = "authorized_exception" | "unclassified" | "contested";
+export type FireLogDecision = FireDecision;
+export type { OverrideClassification };
 
 export interface PreCommitFireLogEntry {
   timestamp: string;

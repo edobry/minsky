@@ -82,13 +82,9 @@ export const SYSTEM_EVENT_TYPE_VALUES = [
   "deploy.live",
   "deploy.fail",
   "ask.policy_closed",
-  // mt#2935 (commit-auth emission inversion) — a policy-covered authorization
-  // action recorded as an audit EVENT instead of a per-action Ask. Emitted by
-  // detection-time policy consults at authorization emit sites (v1:
-  // `sessionCommit` in packages/domain/src/session/session-commands.ts) when
-  // ADR-008 §Router policy coverage answers the action at the emit site — the
-  // attention-cost ledger record (cost = 0, recorded) without occupying the
-  // decision substrate.
+  // HISTORICAL — nothing emits this since mt#4926. `sessionCommit` recorded a
+  // policy-covered commit here instead of filing an Ask (mt#2935); a commit
+  // now files neither. The value stays because the stored rows still carry it.
   "authorization.policy_covered",
   // mt#2819 (bulk-mutation primitives) — the dry-run event doubles as the
   // durable token record the execute path validates against; the executed
@@ -136,6 +132,15 @@ export const SYSTEM_EVENT_TYPE_VALUES = [
   // outage (mt#4154) could not be reconstructed from this table: a quiet window
   // meant "no agent was working", not "nothing happened to the daemon".
   "cockpit.port_displaced",
+  // mt#5131 (remainder disposition) — one row per EXECUTED remainder sweep,
+  // from the CLI (`tasks expire-remainder --execute`) or the minsky-ops loop
+  // with REMAINDER_EXPIRY_EXECUTE set. Informational: the per-task
+  // `task.status_changed` rows already carry each park and resurrection; this
+  // is the run-level record that puts the whole sweep — its counts, its id
+  // lists, the pointings it checked against — on the ledger as one entry, so
+  // a bulk park is attributable to a run rather than reconstructed from N rows.
+  // A dry-run emits nothing: it writes nothing, and the ledger records writes.
+  "remainder.expiry.run",
 ] as const;
 
 /**
@@ -145,7 +150,7 @@ export const SYSTEM_EVENT_TYPE_VALUES = [
  *
  *   - `memory.created` → `{ memoryId: string; memoryType: string; scope: string }`
  *       emitted by the `memory.create` command after the record is persisted.
- *   - `ask.answered`   → `{ askId: string; responder: string | null }`
+ *   - `ask.answered`   → `{ askId: string; responder: string; answeredVia: AnswerPath }`
  *       emitted by the `asks.respond` command after the Ask is answered + closed.
  *
  * Payload shapes for the mt#2537 plant-board v2.1 "hard bridge" event types
@@ -201,12 +206,8 @@ export const SYSTEM_EVENT_TYPE_VALUES = [
  *       irrelevant citation) was indistinguishable from a missing record.
  *   - `authorization.policy_covered` → `{ action: string; citationSource: string;
  *       citationLines?: [number, number]; commitMessage?: string }`
- *       (mt#2935) emitted by detection-time policy consults at authorization
- *       emit sites (v1: `sessionCommit`) when standing policy covers the
- *       action — no Ask is created for the covered path. The suppressed-ask
- *       fallback contract: emit sites suppress the Ask ONLY when this event
- *       row actually persisted (tryEmit → true); otherwise they fall back to
- *       Ask creation so the action is never silently unrecorded.
+ *       (mt#2935) HISTORICAL, not emitted since mt#4926. Recorded a commit
+ *       that a standing policy covered, instead of an Ask.
  *
  * Payload shapes for the mt#2819 bulk-mutation event types (emitted by the
  * `tasks.bulk-edit` command; the dry-run row IS the token store the execute
@@ -269,6 +270,21 @@ export const SYSTEM_EVENT_TYPE_VALUES = [
  *       justification (never empty — see `isValidDestructiveOverride`);
  *       additional guard-specific fields (e.g. `deletionCount`, `reasonCode`,
  *       `sessionId`) are merged in verbatim by the calling guard.
+ *
+ * Payload shape for the mt#5131 remainder-sweep run record:
+ *
+ *   - `remainder.expiry.run` → `{ via: "cli" | "ops-loop"; parked: string[];
+ *       resurrected: string[]; parkedCount: number; resurrectedCount: number;
+ *       pointingIds: string[]; parkingSuspended?: string; capped: boolean }`
+ *       emitted by `runRemainderSweep`
+ *       (`packages/domain/src/tasks/remainder-expiry-store.ts`) after an
+ *       EXECUTED sweep's transaction commits — never on a dry-run. `parked` and
+ *       `resurrected` are the ids actually written (a row whose status moved
+ *       between plan and apply is skipped and absent here); `pointingIds` are
+ *       the live pointings the park was evaluated against, and
+ *       `parkingSuspended` carries the reason when the park half did not run
+ *       (zero live pointings). Emitted with no `relatedTaskId`: the run is the
+ *       subject, and each task's own row is its `task.status_changed`.
  */
 
 export type SystemEventType = (typeof SYSTEM_EVENT_TYPE_VALUES)[number];
@@ -326,6 +342,7 @@ export const eventCategory = {
   "principal.message_received": "informational",
   "principal.poll_advanced": "informational",
   "cockpit.port_displaced": "actionable",
+  "remainder.expiry.run": "informational",
 } satisfies Record<SystemEventType, EventCategory>;
 
 /** Return all event types belonging to a given category (for `WHERE IN` filters). */

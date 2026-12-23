@@ -19,7 +19,7 @@
 //
 // Posture is PER FINDING CLASS, and `run()`'s return paths below are the
 // authority on it:
-//   - `bare-short-id` / `malformed-target` / `raw-uuid-label` are LIVE. A fire
+//   - `bare-short-id` / `malformed-target` / `raw-uuid-label` / `refused-link` are LIVE. A fire
 //     returns `additionalContext`, which the dispatcher MERGES into the Stop
 //     event's `hookSpecificOutput` — subject to that merge's char budget, so a
 //     lower-priority fragment can be dropped (named in a trailing notice,
@@ -77,18 +77,23 @@
 
 import { readFileSync } from "node:fs";
 
-import type { ClaudeHookInput } from "./types";
+import type { StopHookInput } from "./types";
 import { GUARD_REGISTRY, type DispatchContext, type GuardOutcome } from "./registry";
 import { calibrationLogPath } from "./dispatcher";
 import { CAPTURE_SCHEMA_VERSION, captureArtifact } from "./judged-input-capture";
 import { collectShortIdBindings, extractAssistantText, extractFinalTurn } from "./transcript";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { ensureHookDomainBootstrap } from "./domain-bootstrap";
 import {
+  isClaudeAppChat,
   partitionAuthorLinkedShortIds,
   scanMessage,
   shortIdsNeedingResolution,
   type ScanFinding,
 } from "./bare-entity-ref-scan";
+import type { ShortIdMap } from "./entity-linkify";
 import { readShortIdMap } from "./linkify-message-display";
+import { loadEntityLinkBases, type EntityLinkBases } from "../../src/adapters/shared/entity-links";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_ACK_BARE_ENTITY_REF";
 
@@ -117,11 +122,6 @@ export const GUARD_NAME = "turn-end-bare-ref-scan";
 const ADVISORY_BUDGET_CHARS =
   GUARD_REGISTRY.find((r) => r.name === GUARD_NAME)?.attentionCost?.denialMessageSizeChars ?? 700;
 
-export interface StopHookInput extends ClaudeHookInput {
-  stop_hook_active?: boolean;
-  last_assistant_message?: string;
-}
-
 /**
  * Render the advisory, greedily fitting findings within the byte budget and
  * summarizing the remainder as one "…and K more" line so a truncated list is
@@ -129,7 +129,7 @@ export interface StopHookInput extends ClaudeHookInput {
  */
 export function formatBareRefAdvisory(
   findings: ScanFinding[],
-  options: { warnNextIsCapped?: boolean } = {}
+  options: { warnNextIsCapped?: boolean; claudeApp?: boolean } = {}
 ): string {
   const header =
     "[turn-end-bare-ref-scan] The closing message carries entity refs the reader cannot click (mt#3286).";
@@ -141,13 +141,19 @@ export function formatBareRefAdvisory(
   // to show `[mt#N](…)` / `[PR #N](…)` — now record-only, since the display
   // linkifier repairs those — which would hand the agent a remedy for a defect
   // it was not being told about.
-  const action =
+  const terminalAction =
     "Link them — and any ref you name while doing so — before ending the turn: " +
     "[ask#N](minsky://ask/<uuid>), [mem#N](minsky://memory/<uuid>). " +
     "The target is the full UUID, not the short id (ADR-029); one refs_status " +
     "call resolves it. If it genuinely cannot be resolved, leave the ref bare " +
     "and say so. The obligation is per MESSAGE; the closing message is where " +
     "the operator acts.";
+  // mt#5919: the Claude app refuses minsky://, so there the remedy is the web link.
+  const appAction =
+    "Link them — and any ref you name while doing so — before ending the turn, to the " +
+    "web `link` a Minsky tool returned: [ask#N](<link>). One refs_status call covers " +
+    "the whole message. Without a link, leave the ref bare and say so.";
+  const action = options.claudeApp ? appAction : terminalAction;
 
   const line = (f: ScanFinding): string => `  - ${f.ref}: ${f.reason}`;
 
@@ -281,16 +287,37 @@ function readPriorFires(): PriorFireRecord[] {
   }
 }
 
+/** What `run` reads from outside the hook payload, injectable for tests. */
+export interface BareRefDeps {
+  env: Record<string, string | undefined>;
+  loadLinkBases: () => Promise<EntityLinkBases>;
+  readShortIdMap: () => ShortIdMap | undefined;
+}
+
+/**
+ * The configured web origins. A hook process has to initialize configuration
+ * itself; when that fails, no origin is known and web links are matched on their
+ * path shape.
+ */
+async function loadHookLinkBases(): Promise<EntityLinkBases> {
+  const boot = await ensureHookDomainBootstrap();
+  return boot.ok ? loadEntityLinkBases() : {};
+}
+
+const DEFAULT_DEPS: BareRefDeps = {
+  env: process.env,
+  loadLinkBases: loadHookLinkBases,
+  readShortIdMap,
+};
+
 /** Guard-dispatcher entry point (GuardModule contract). */
 export async function run(
   input: StopHookInput,
-  ctx: DispatchContext
+  ctx: DispatchContext,
+  deps: BareRefDeps = DEFAULT_DEPS
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [
@@ -313,7 +340,16 @@ export async function run(
   // pure; an unreadable or absent cache yields undefined, which flags every
   // short id — the pre-mt#3914 behavior, and the direction ADR-024's
   // "fail to Rung-1, never silent-skip" invariant requires.
-  const scan = scanMessage(text, { shortIdMap: readShortIdMap() });
+  //
+  // mt#5919: not in a Claude app chat. The display path writes web links there
+  // (mt#5964) but does not reach every message, so this check still asks.
+  const claudeApp = isClaudeAppChat(deps.env);
+  const scan = scanMessage(text, {
+    claudeApp,
+    shortIdMap: claudeApp ? undefined : deps.readShortIdMap(),
+    // Configuration is only needed to judge a web link, so most turns skip it.
+    linkBases: /\]\(https?:\/\//i.test(text) ? await deps.loadLinkBases() : undefined,
+  });
   const logged = scan.logged;
 
   // mt#4160: the author may have deeplinked this entity by UUID in the same
@@ -438,6 +474,6 @@ export async function run(
 
   return {
     calibration,
-    additionalContext: formatBareRefAdvisory(flagged, { warnNextIsCapped }),
+    additionalContext: formatBareRefAdvisory(flagged, { warnNextIsCapped, claudeApp }),
   };
 }

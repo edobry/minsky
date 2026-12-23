@@ -23,11 +23,116 @@ use std::path::{Path, PathBuf};
 
 use super::daemon_core::{daemon_labels, DaemonLabels};
 
+/// Immutable for the entire tray lifetime, including every child respawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Native,
+    External,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ownership {
+    Selected { reviewer: Owner, package: Owner },
+    Invalid,
+}
+
+impl Ownership {
+    pub(crate) const NATIVE: Self = Self::Selected {
+        reviewer: Owner::Native,
+        package: Owner::Native,
+    };
+
+    pub(crate) fn load() -> Self {
+        let dir = state_dir();
+        if !dir.is_absolute() {
+            return Self::Invalid;
+        }
+        Self::read(&dir)
+    }
+
+    pub(super) fn read(dir: &Path) -> Self {
+        // A broken link or a non-regular file is not an absent selection.
+        let file = dir.join("local-service-ownership.json");
+        match file.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::NATIVE,
+            Ok(meta) if meta.is_file() => std::fs::read(file)
+                .map(|bytes| Self::parse(&bytes))
+                .unwrap_or(Self::Invalid),
+            _ => Self::Invalid,
+        }
+    }
+
+    pub(super) fn parse(bytes: &[u8]) -> Self {
+        // Serde also accepts positional arrays for structs and objects for
+        // unit enum variants. Neither is a valid ownership record.
+        if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return Self::Invalid;
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct Record {
+            version: u8,
+            reviewer: String,
+            package_lifecycle: String,
+        }
+        fn owner(value: &str) -> Option<Owner> {
+            match value {
+                "native" => Some(Owner::Native),
+                "external" => Some(Owner::External),
+                _ => None,
+            }
+        }
+        let Ok(record) = serde_json::from_slice::<Record>(bytes) else {
+            return Self::Invalid;
+        };
+        match (
+            record.version,
+            owner(&record.reviewer),
+            owner(&record.package_lifecycle),
+        ) {
+            (1, Some(reviewer), Some(package)) => Self::Selected { reviewer, package },
+            _ => Self::Invalid,
+        }
+    }
+
+    pub(crate) fn daemons(self) -> impl Iterator<Item = DaemonId> {
+        DaemonId::ALL.into_iter().filter(move |id| {
+            *id != DaemonId::Reviewer
+                || matches!(
+                    self,
+                    Self::Selected {
+                        reviewer: Owner::Native,
+                        ..
+                    }
+                )
+        })
+    }
+
+    pub(super) fn package(self) -> Owner {
+        match self {
+            Self::Selected { package, .. } => package,
+            Self::Invalid => Owner::External,
+        }
+    }
+
+    pub(crate) fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Invalid => Some("Fix local-service-ownership.json and restart - Reviewer off, package disabled on spawn"),
+            Self::NATIVE => None,
+            Self::Selected { reviewer: Owner::Native, .. } => Some("Package external requested - check Ops health"),
+            Self::Selected { package: Owner::Native, .. } => Some("Reviewer external - tray controls off"),
+            _ => Some("Reviewer external - package external requested, check Ops health"),
+        }
+    }
+}
+
 /// Which supervised daemon an entry, a menu item, or a command refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum DaemonId {
     Cockpit,
     Mcp,
+    Reviewer,
+    Ops,
 }
 
 impl DaemonId {
@@ -35,7 +140,12 @@ impl DaemonId {
     /// cockpit leads because it is the tray's namesake and the one an operator
     /// interacts with; the array — not a hand-maintained list at each call site
     /// — is what makes "the supervisor iterates the registry" true.
-    pub(crate) const ALL: [DaemonId; 2] = [DaemonId::Cockpit, DaemonId::Mcp];
+    pub(crate) const ALL: [DaemonId; 4] = [
+        DaemonId::Cockpit,
+        DaemonId::Mcp,
+        DaemonId::Reviewer,
+        DaemonId::Ops,
+    ];
 
     /// Stable token used in menu-item ids (`start:cockpit`) and log lines.
     /// Deliberately not the display name: this one is parsed.
@@ -43,6 +153,8 @@ impl DaemonId {
         match self {
             DaemonId::Cockpit => "cockpit",
             DaemonId::Mcp => "mcp",
+            DaemonId::Reviewer => "reviewer",
+            DaemonId::Ops => "ops",
         }
     }
 
@@ -120,7 +232,7 @@ pub(crate) fn mcp_spawn_args() -> Vec<String> {
 ///
 /// A supervised daemon is the opposite of abandoned, and leaving the watcher
 /// armed produces a 30-minute cycle: the daemon exits, the tray's
-/// sustained-outage takeover respawns it ~2 minutes later, and the next idle
+/// sustained-outage takeover respawns it under a minute later, and the next idle
 /// window starts over — with an operator returning from lunch finding no daemon
 /// for that gap, which is precisely what registering it with the tray is meant
 /// to prevent. So the tray disables it, using the escape hatch mt#3764 already
@@ -132,6 +244,102 @@ pub(crate) fn mcp_spawn_args() -> Vec<String> {
 /// orphan). Disabling both would trade one leak for another.
 pub(crate) const MCP_SPAWN_ENV: [(&str, &str); 1] =
     [("MINSKY_MCP_DISABLE_NEVER_CONNECTED_EXIT", "1")];
+
+// ---------------------------------------------------------------------------
+// The reviewer entry (mt#5352): the minsky-reviewer[bot] webhook service.
+// ---------------------------------------------------------------------------
+
+pub(crate) const REVIEWER_LABELS: DaemonLabels = daemon_labels!(
+    "Reviewer daemon",
+    "~/.local/state/minsky/logs/reviewer-stderr.log"
+);
+
+pub(crate) const REVIEWER_HEALTH_PATH: &str = "/health";
+
+/// The identity the reviewer's health body carries (`services/reviewer/src/server.ts`).
+pub(crate) const REVIEWER_SERVICE: &str = "minsky-reviewer";
+
+/// The port `scripts/local-start.ts` serves on when `PORT` is unset, and the one
+/// Tailscale Funnel proxies to. The GitHub App's webhook reaches the reviewer
+/// only through that proxy, so this is not a value to vary per install.
+pub(crate) const REVIEWER_PORT: u16 = 3000;
+
+/// Pins the reviewer's port to [`REVIEWER_PORT`]. `local-start.ts` honors an
+/// inherited or `.env.local` `PORT`, and a reviewer listening anywhere else is
+/// one the tray never sees as healthy and Funnel never reaches. A variable set
+/// in the process environment takes precedence over Bun's dotenv load.
+pub(crate) const REVIEWER_SPAWN_ENV: [(&str, &str); 1] = [("PORT", "3000")];
+
+pub(crate) const REVIEWER_STDOUT_LOG: &str = "reviewer-stdout.log";
+pub(crate) const REVIEWER_STDERR_LOG: &str = "reviewer-stderr.log";
+
+/// The reviewer runs from its own package directory, not the repo root: Bun
+/// loads `.env.local` (which carries `REVIEWER_PROVIDER` and friends) from the
+/// working directory, and `local-start.ts` documents that it must be run there.
+pub(crate) const REVIEWER_SUBDIR: &str = "services/reviewer";
+
+/// `bun scripts/local-start.ts`, which resolves the database URL, App
+/// credentials and webhook secret, then spawns `src/server.ts` and forwards
+/// SIGINT/SIGTERM to it.
+///
+/// No `--funnel`: that flag runs `tailscale funnel --bg`, whose configuration
+/// lives in tailscaled and outlives any one reviewer process. Re-issuing it on
+/// every respawn would make the tray an owner of the tunnel it does not need to
+/// be.
+pub(crate) fn reviewer_spawn_args() -> Vec<String> {
+    vec!["scripts/local-start.ts".to_string()]
+}
+
+/// The launchd job the reviewer ran under before this entry existed
+/// (`launchctl submit`, mt#5345). Removed at the reviewer's bring-up so the two
+/// supervisors never contend for port 3000.
+pub(crate) const REVIEWER_LAUNCHD_LABEL: &str = "local.minsky.reviewer";
+
+// ---------------------------------------------------------------------------
+// The ops entry: the minsky-ops background loops (adoption sweeper, toil
+// miner, remainder expiry, package lifecycle) as a daemon of their own.
+// ---------------------------------------------------------------------------
+
+pub(crate) const OPS_LABELS: DaemonLabels = daemon_labels!(
+    "Ops daemon",
+    "~/.local/state/minsky/logs/ops-daemon-stderr.log"
+);
+
+pub(crate) const OPS_HEALTH_PATH: &str = "/health";
+
+/// The identity the ops daemon's health body carries (`SERVICE_IDENTITIES.ops`).
+pub(crate) const OPS_SERVICE: &str = "minsky-ops";
+
+/// Mirrors `OPS_LOCAL_DAEMON_PORT` in `src/commands/ops/local-daemon.ts`.
+///
+/// Not configurable here, for the reason [`MCP_PORT`] is not: `--local-daemon`
+/// supplies this port itself, and the service's deploy config
+/// (`services/minsky-ops/deploy.config.ts`) reads health from the same number.
+pub(crate) const OPS_PORT: u16 = 48767;
+
+pub(crate) const OPS_STDOUT_LOG: &str = "ops-daemon-stdout.log";
+pub(crate) const OPS_STDERR_LOG: &str = "ops-daemon-stderr.log";
+
+/// The ops daemon's argv, minus the program: the SOURCE entry, like the
+/// cockpit and MCP daemons, run from the repo root.
+///
+/// `--local-daemon` is what makes `ops start` a supervised daemon: loops run
+/// when they are due by the state file instead of at every start, the health
+/// body carries the commit and pid, and the process exits 0 to be respawned
+/// once the checkout has moved and no loop is mid-run. Without the flag the
+/// command is the hosted service's entry, which listens on every interface on
+/// another port and restarts every loop's timer at boot.
+///
+/// Spawn policy may disable package lifecycle. No execute flag is set here.
+pub(crate) fn ops_spawn_args() -> Vec<String> {
+    vec![
+        "run".to_string(),
+        "src/cli.ts".to_string(),
+        "ops".to_string(),
+        "start".to_string(),
+        "--local-daemon".to_string(),
+    ]
+}
 
 // ---------------------------------------------------------------------------
 // Discovery record (mt#3814's output, read here).
@@ -156,10 +364,10 @@ pub(crate) struct DiscoveryRecord {
 /// `$MINSKY_STATE_DIR` or `~/.local/state/minsky` — the same resolution
 /// `resolveStateDir` performs on the TS side, including the override, so the
 /// tray reads the file the daemon actually wrote.
-fn state_dir() -> PathBuf {
-    match std::env::var("MINSKY_STATE_DIR") {
-        Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => Path::new(&std::env::var("HOME").unwrap_or_default()).join(".local/state/minsky"),
+pub(super) fn state_dir() -> PathBuf {
+    match std::env::var_os("MINSKY_STATE_DIR") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => Path::new(&std::env::var_os("HOME").unwrap_or_default()).join(".local/state/minsky"),
     }
 }
 
@@ -205,7 +413,9 @@ mod tests {
                  dispatch depends on it"
             );
         }
-        assert_eq!(DaemonId::from_slug("reviewer"), None);
+        assert_eq!(DaemonId::from_slug("reviewer"), Some(DaemonId::Reviewer));
+        assert_eq!(DaemonId::from_slug("ops"), Some(DaemonId::Ops));
+        assert_eq!(DaemonId::from_slug("webhook"), None);
         assert_eq!(DaemonId::from_slug(""), None);
     }
 
@@ -219,6 +429,76 @@ mod tests {
         assert_ne!(MCP_SERVICE, crate::supervisor::COCKPIT_SERVICE);
         assert_ne!(MCP_HEALTH_PATH, crate::supervisor::COCKPIT_HEALTH_PATH);
         assert_ne!(MCP_STDERR_LOG, "cockpit-stderr.log");
+        for (port, service, log) in [
+            (MCP_PORT, MCP_SERVICE, MCP_STDERR_LOG),
+            (
+                crate::port::DEFAULT_COCKPIT_PORT,
+                crate::supervisor::COCKPIT_SERVICE,
+                "cockpit-stderr.log",
+            ),
+        ] {
+            assert_ne!(REVIEWER_PORT, port);
+            assert_ne!(REVIEWER_SERVICE, service);
+            assert_ne!(REVIEWER_STDERR_LOG, log);
+        }
+    }
+
+    /// The daemon binds the same number: `OPS_LOCAL_DAEMON_PORT` in
+    /// `src/commands/ops/local-daemon.ts`, pinned by a test there. Change
+    /// both together.
+    #[test]
+    fn the_ops_port_is_the_one_the_daemon_binds() {
+        assert_eq!(OPS_PORT, 48767);
+    }
+
+    #[test]
+    fn the_ops_entry_is_distinct_where_it_matters() {
+        for (port, service, log) in [
+            (MCP_PORT, MCP_SERVICE, MCP_STDERR_LOG),
+            (REVIEWER_PORT, REVIEWER_SERVICE, REVIEWER_STDERR_LOG),
+            (
+                crate::port::DEFAULT_COCKPIT_PORT,
+                crate::supervisor::COCKPIT_SERVICE,
+                "cockpit-stderr.log",
+            ),
+        ] {
+            assert_ne!(OPS_PORT, port);
+            assert_ne!(OPS_SERVICE, service);
+            assert_ne!(OPS_STDERR_LOG, log);
+        }
+        assert_ne!(OPS_STDOUT_LOG, OPS_STDERR_LOG);
+    }
+
+    /// Without `--local-daemon` the command is the hosted entry: every
+    /// interface, another port, and timers that restart at every boot.
+    #[test]
+    fn the_ops_entry_launches_the_local_daemon_mode() {
+        let args = ops_spawn_args();
+        assert_eq!(
+            args,
+            ["run", "src/cli.ts", "ops", "start", "--local-daemon"]
+        );
+        assert!(
+            !args.iter().any(|a| a == "--port" || a == "--host"),
+            "the mode supplies the loopback port the tray probes"
+        );
+    }
+
+    #[test]
+    fn the_reviewer_spawn_pins_port_to_the_supervised_port() {
+        let port = REVIEWER_SPAWN_ENV
+            .iter()
+            .find(|(k, _)| *k == "PORT")
+            .map(|(_, v)| *v)
+            .expect("the spawn env pins PORT");
+        assert_eq!(port, REVIEWER_PORT.to_string());
+    }
+
+    #[test]
+    fn the_reviewer_entry_launches_local_start_without_the_funnel_flag() {
+        let args = reviewer_spawn_args();
+        assert_eq!(args, ["scripts/local-start.ts"]);
+        assert!(!args.iter().any(|a| a == "--funnel"));
     }
 
     /// The launch line is the one thing mt#3814 changed out from under this

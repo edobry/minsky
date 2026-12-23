@@ -76,16 +76,17 @@
 //      points the agent at when a log is review-due
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { createHash } from "node:crypto";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { getMinskyStateDir } from "@minsky/shared/paths";
+import { getMinskyStateDir, getMinskyStateDirWithOverride } from "@minsky/shared/paths";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { isClaudeAppChat } from "./bare-entity-ref-scan";
 import {
   calibrationReviewStorePath,
+  projectStateKey,
   WATERMARK_STORE_FILENAME,
   LAST_WARNED_STORE_FILENAME,
 } from "@minsky/shared/calibration-review-store-paths";
-import { readInput, writeOutput, findRepoRoot } from "./types";
+import { readInput, writeOutput, findRepoRoot, formatAge } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 // mt#3744 deliberately removed the `./domain-bootstrap` import: this hook no longer resolves
 // a persistence provider on the per-turn path. `resolveAskStates` reads a cached snapshot the
@@ -141,16 +142,10 @@ export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_CALIBRATION_CADENCE";
 // (now-empty) location makes it report nothing, silently, forever — the
 // exact can't-fail-probe class mt#4748's R1 fix exists to prevent.
 //
-// `projectStateKey` is duplicated (not imported) from the guard-events
-// ingest module (its `ingest-runtime.ts`) / `dispatcher.ts` — same
-// no-cross-dependency convention: importing that ingest module here
-// would pull its `drizzle-orm` / DB-schema imports into every UserPromptSubmit
-// hook invocation's cold start, for one leaf pure function. MUST compute the
-// IDENTICAL value from the IDENTICAL `repoRoot` input as the write side, or
-// this reader looks in the wrong project's subdirectory.
-function projectStateKey(repoRoot: string): string {
-  return createHash("sha256").update(repoRoot).digest("hex").slice(0, 16);
-}
+// `projectStateKey` is imported from `@minsky/shared` — the same function the write
+// side (`dispatcher.ts`) uses, so this reader looks in the same project subdirectory.
+// (It deliberately does NOT come from the guard-events ingest module, whose
+// `drizzle-orm` / DB-schema imports would land in every UserPromptSubmit cold start.)
 
 /**
  * Resolve a `CALIBRATION_LOG_REGISTRY` / derived-entry `path` (still
@@ -340,6 +335,37 @@ export function formatCadenceWarning(due: ReviewDueLog[]): string {
         `Re-reviewing resets the watermark to the current count.`
       );
     }
+    // mt#4049: handled BEFORE the shared line, for the same reason the stranded
+    // leg is — the shared line quotes `injectedFiresSinceLastReview`, which this
+    // leg requires to be ZERO, so it would read "0 new fire(s)" about a log
+    // being reported as needing review. That fabricated zero is what mt#3197's
+    // deferral note predicted, and it is why this leg needed its own text
+    // rather than another label on the ternary.
+    //
+    // The question is also different in kind. Every other leg asks the reviewer
+    // to RATE fires; there are none here to rate. This asks whether the gate is
+    // too broad — which is what the suppressed count actually evidences.
+    if (d.reason === "all-suppressed") {
+      return (
+        `  - ${d.name}: suppressed ${d.suppressedSinceLastReview} of ` +
+        `${d.firesSinceLastReview} detection(s) and injected NONE — the detector is ` +
+        `running and the operator has seen nothing. Is this gate too broad? ` +
+        `Judge the suppressions, not a false-positive rate: there are no fires to rate.`
+      );
+    }
+    // mt#4970: the same shape one column over, and it needs its own sentence for
+    // the same reason the leg above does. Saying "suppressed N" here would be
+    // false — nothing was suppressed; these matches were never eligible to
+    // inject — and the number to judge is the log-only volume, not a
+    // suppression count that is 0 on this leg by construction.
+    if (d.reason === "all-withheld") {
+      return (
+        `  - ${d.name}: matched ${d.logOnlyFamilySinceLastReview} of ` +
+        `${d.firesSinceLastReview} detection(s) in LOG-ONLY families and injected NONE — the ` +
+        `detector is running and the operator has seen nothing. Is this arm too broad? ` +
+        `Judge the matches, not a false-positive rate: there are no fires to rate.`
+      );
+    }
     const reasonLabel =
       d.reason === "past-threshold"
         ? "past review threshold (fires + diversity)"
@@ -414,27 +440,15 @@ export type AskLookup =
  */
 export const ASK_STATE_STALENESS_MS = 30 * 60 * 1000;
 
-// Cache location — MUST match `src/cockpit/ask-state-cache.ts`
-// (ASK_STATE_CACHE_FILENAME + getStateDir). That module lives in a separate module graph and
-// cannot be imported here, so the path resolution is duplicated; keep the two in sync. This
-// mirrors `inject-prod-state.ts`, which carries the same duplication for the same reason.
+// Cache location — MUST match `src/cockpit/ask-state-cache.ts` (ASK_STATE_CACHE_FILENAME +
+// state-dir resolution). The state dir comes from the shared `getMinskyStateDirWithOverride`
+// (MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky), the same resolution
+// the producer uses. The filename is duplicated because that module lives in a separate module
+// graph and cannot be imported here; keep the two in sync. This mirrors `inject-prod-state.ts`.
 const ASK_STATE_CACHE_FILENAME = "ask-state-cache.json";
 
-/** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
-function getStateDir(): string {
-  // MUST match the producer's path EXACTLY. cockpit getStateDir() (src/cockpit/lifecycle.ts)
-  // = MINSKY_STATE_DIR override, else getMinskyStateDir() from packages/shared/src/paths.ts =
-  //   join(XDG_STATE_HOME || join(process.env.HOME || homedir(), ".local/state"), "minsky").
-  // Note the `process.env.HOME || homedir()` precedence (paths.ts uses HOME first).
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || join(process.env["HOME"] || homedir(), ".local/state");
-  return join(xdgStateHome, "minsky");
-}
-
 export function getAskStateCachePath(): string {
-  return join(getStateDir(), ASK_STATE_CACHE_FILENAME);
+  return join(getMinskyStateDirWithOverride(), ASK_STATE_CACHE_FILENAME);
 }
 
 /** One resolved ask in the on-disk snapshot (mirrors `src/cockpit/ask-state-cache.ts`). */
@@ -573,23 +587,14 @@ export function resolveAskStates(
   return out;
 }
 
-/** `[label](minsky://ask/<uuid>)` per cockpit-deeplinks.mdc, so the id is openable from the line. */
-function askDeeplink(askId: string, shortId?: string): string {
-  return `[${shortId ?? askId.slice(0, 8)}](minsky://ask/${askId})`;
-}
-
 /**
- * Humanize a duration in ms to a compact "Nm" / "Nh" / "Nd" string. Mirrors
- * `inject-prod-state.ts`'s helper of the same name — a snapshot's age is what makes a
- * staleness line actionable, and "1h" reads faster than a raw timestamp difference.
+ * `[label](minsky://ask/<uuid>)` per cockpit-deeplinks.mdc, so the id is openable from the
+ * line. A Claude app chat refuses that scheme (mt#5919), so there the full id is given
+ * bare, for the agent to look up the web link.
  */
-export function formatAge(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "unknown";
-  const mins = Math.floor(ms / 60000);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
+function askDeeplink(askId: string, shortId: string | undefined, claudeApp: boolean): string {
+  const label = shortId ?? askId.slice(0, 8);
+  return claudeApp ? `${label} (ask id ${askId})` : `[${label}](minsky://ask/${askId})`;
 }
 
 /**
@@ -607,8 +612,11 @@ export function formatAge(ms: number): string {
  */
 export function formatPendingAskLines(
   pending: ReviewDueLog[],
-  lookups: Map<string, AskLookup>
+  lookups: Map<string, AskLookup>,
+  claudeApp = false
 ): string {
+  const askRef = (askId: string, shortId?: string): string =>
+    askDeeplink(askId, shortId, claudeApp);
   const lookupFor = (d: ReviewDueLog): AskLookup =>
     lookups.get(d.openAskId as string) ?? { kind: "unavailable", reason: "no lookup performed" };
 
@@ -628,45 +636,45 @@ export function formatPendingAskLines(
     switch (lookup.kind) {
       case "open":
         lines.push(
-          `  - ${d.name}: disposition pending on ask ${askDeeplink(askId, lookup.shortId)} ` +
+          `  - ${d.name}: disposition pending on ask ${askRef(askId, lookup.shortId)} ` +
             `${fires} — awaiting operator response.`
         );
         break;
       case "settled":
         lines.push(
-          `  - ${d.name}: prior ask ${askDeeplink(askId, lookup.shortId)} is ${lookup.state} ` +
+          `  - ${d.name}: prior ask ${askRef(askId, lookup.shortId)} is ${lookup.state} ` +
             `${fires} — this log still needs a disposition; the ask is spent.`
         );
         break;
       case "not-found":
         lines.push(
-          `  - ${d.name}: referenced ask ${askDeeplink(askId)} could not be found ` +
+          `  - ${d.name}: referenced ask ${askRef(askId)} could not be found ` +
             `${fires} — disposition state unknown.`
         );
         break;
       case "stale":
         lines.push(
-          `  - ${d.name}: ask ${askDeeplink(askId)} ${fires} — the ask-state snapshot is ` +
+          `  - ${d.name}: ask ${askRef(askId)} ${fires} — the ask-state snapshot is ` +
             `${formatAge(lookup.ageMs)} old (last refreshed ${lookup.checkedAt}); the cockpit ` +
             "refresh may be stopped, so no disposition state is asserted."
         );
         break;
       case "not-in-snapshot":
         lines.push(
-          `  - ${d.name}: ask ${askDeeplink(askId)} ${fires} — not covered by the current ` +
+          `  - ${d.name}: ask ${askRef(askId)} ${fires} — not covered by the current ` +
             `ask-state snapshot (${formatAge(lookup.ageMs)} old); the refresh did not ask ` +
             "about this id, so its disposition state is unknown."
         );
         break;
       case "absent":
         lines.push(
-          `  - ${d.name}: ask ${askDeeplink(askId)} ${fires} — no ask-state snapshot exists ` +
+          `  - ${d.name}: ask ${askRef(askId)} ${fires} — no ask-state snapshot exists ` +
             "yet (the cockpit refresh has not run here); disposition state unknown."
         );
         break;
       case "unavailable":
         lines.push(
-          `  - ${d.name}: ask ${askDeeplink(askId)} ${fires} — the ask-state snapshot could ` +
+          `  - ${d.name}: ask ${askRef(askId)} ${fires} — the ask-state snapshot could ` +
             `not be read (${lookup.reason}); disposition state unknown.`
         );
         break;
@@ -703,9 +711,7 @@ function writeLastWarnedStore(path: string, store: LastWarnedStore): void {
 }
 
 function isOverrideTruthy(value: string | undefined): boolean {
-  if (!value) return false;
-  const v = value.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(value);
 }
 
 // ---------------------------------------------------------------------------
@@ -796,7 +802,7 @@ export async function run(
         [...new Set(pendingToShow.map((d) => d.openAskId as string))],
         now
       );
-      parts.push(formatPendingAskLines(pendingToShow, askStates));
+      parts.push(formatPendingAskLines(pendingToShow, askStates, isClaudeAppChat(process.env)));
     }
 
     return { additionalContext: parts.join("\n\n") };
@@ -897,7 +903,7 @@ export async function main(): Promise<void> {
         [...new Set(pendingToShow.map((d) => d.openAskId as string))],
         now
       );
-      parts.push(formatPendingAskLines(pendingToShow, askStates));
+      parts.push(formatPendingAskLines(pendingToShow, askStates, isClaudeAppChat(process.env)));
     }
 
     const output: HookOutput = {

@@ -34,7 +34,9 @@ import type {
 // ConversationView.tool-invocation.test.tsx's wrapper.
 function renderCV(snapshot: SessionContextSnapshot, turnTarget?: TurnAddress) {
   return render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+    >
       <MemoryRouter>
         <ConversationView snapshot={snapshot} turnTarget={turnTarget} />
       </MemoryRouter>
@@ -122,9 +124,7 @@ describe("ConversationView — turn anchors (mt#3791)", () => {
 
   test("a tool call carries its tool_use id as an anchor", () => {
     renderCV(snapshotOf([toolCallBlock(0, "toolu_01ABC")]));
-    expect(
-      document.querySelector(`[${TOOL_USE_ANCHOR_ATTR}="toolu_01ABC"]`)
-    ).not.toBeNull();
+    expect(document.querySelector(`[${TOOL_USE_ANCHOR_ATTR}="toolu_01ABC"]`)).not.toBeNull();
   });
 });
 
@@ -175,8 +175,18 @@ describe("ConversationView — tool-grain address (mt#3791)", () => {
         content: {
           role: "assistant",
           content: [
-            { type: "tool_use", id: "toolu_FIRST", name: "session_read_file", input: { path: "a" } },
-            { type: "tool_use", id: "toolu_SECOND", name: "session_read_file", input: { path: "b" } },
+            {
+              type: "tool_use",
+              id: "toolu_FIRST",
+              name: "session_read_file",
+              input: { path: "a" },
+            },
+            {
+              type: "tool_use",
+              id: "toolu_SECOND",
+              name: "session_read_file",
+              input: { path: "b" },
+            },
           ],
         },
         timestamp: ts(1),

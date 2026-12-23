@@ -137,6 +137,7 @@ import {
 } from "../../lib/session-film-virtualization";
 import { formatDurationShort } from "../../lib/format-duration";
 import { cn } from "../../lib/utils";
+import { isRowActivationClick, isRowActivationKey } from "../../lib/row-events";
 import {
   actorIconFor,
   BATCH_ROW_ICON,
@@ -358,8 +359,8 @@ function EventContentView({
           className="text-[11px] italic text-muted-foreground/60"
           data-testid="session-film-row-content-thinking-not-requested"
         >
-          Thinking happened here, but its text was never requested — the API returns thinking
-          blocks empty unless a summary is asked for.
+          Thinking happened here, but its text was never requested — the API returns thinking blocks
+          empty unless a summary is asked for.
         </div>
       ) : resolved ? (
         <div className="text-[11px] text-foreground" data-testid="session-film-row-content-body">
@@ -841,12 +842,13 @@ export function SessionFilmRibbon({
                   tabIndex={0}
                   aria-current={isPlayhead ? "true" : undefined}
                   aria-expanded={isExpanded}
-                  onClick={activate}
+                  onClick={(e) => {
+                    if (isRowActivationClick(e)) activate();
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      activate();
-                    }
+                    if (!isRowActivationKey(e)) return;
+                    e.preventDefault();
+                    activate();
                   }}
                   style={{ minHeight: ROW_HEIGHT_PX }}
                   className={cn(

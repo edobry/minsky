@@ -41,6 +41,7 @@ import { existsSync, readdirSync, statSync } from "fs";
 import { join } from "path";
 
 import { readTextFileSync } from "@minsky/shared/fs";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 
 /**
  * The Dockerfile line that marks the boundary "everything above must
@@ -105,10 +106,6 @@ export interface ApplyBlockError {
   error: string;
 }
 
-function escapeRegExpLiteral(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 /**
  * Matches every `WORKSPACE_COPY_BLOCK_START ... WORKSPACE_COPY_BLOCK_END`
  * span (non-greedy, so adjacent blocks aren't swallowed into one match).
@@ -118,7 +115,7 @@ function escapeRegExpLiteral(s: string): string {
  * pattern replaces EVERY occurrence, not just the first.
  */
 const BLOCK_SPAN_RE = new RegExp(
-  `${escapeRegExpLiteral(WORKSPACE_COPY_BLOCK_START)}[\\s\\S]*?${escapeRegExpLiteral(WORKSPACE_COPY_BLOCK_END)}`,
+  `${escapeRegExp(WORKSPACE_COPY_BLOCK_START)}[\\s\\S]*?${escapeRegExp(WORKSPACE_COPY_BLOCK_END)}`,
   "g"
 );
 

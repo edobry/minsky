@@ -31,7 +31,7 @@ import { registerReviewerRetriggerCommands } from "./reviewer-retrigger";
 import { registerChangesetCommands } from "./changeset";
 import { registerValidateCommands } from "./validate";
 import { registerMcpCommands } from "./mcp";
-import { registerKnowledgeCommands } from "./knowledge";
+import { registerKnowledgeCommands, createRealKnowledgeCommandsDeps } from "./knowledge";
 import { registerMemoryCommands } from "./memory";
 import { registerProvenanceCommands } from "./provenance";
 import { registerAuthorshipCommands } from "./authorship";
@@ -47,11 +47,16 @@ import { registerUnaskedDirectionCommands } from "./unasked-direction";
 import { registerEpicDecompositionCommands } from "./epic-decomposition";
 import { registerDeploymentCommands } from "./deployment";
 import { registerObservabilityCommands } from "./observability";
+import { registerCapacityCommands } from "./capacity";
+import { registerCapacityRecommendCommand } from "./capacity-recommend";
+import { registerCapacityPromotionCommands } from "./capacity-promotions";
+import { registerCapacityPlansCommand } from "./capacity-plans";
 import { registerPrincipalCorpusCommands } from "./principal-corpus";
 import { registerForgeCommands } from "./forge";
 import { registerEventsCommands } from "./events";
 import { registerRefsCommands } from "./refs";
 import { registerPrincipalCommands } from "./principal";
+import { createRealComposeDeps } from "@minsky/domain/principal/compose-message";
 import { createRealPrincipalChannelDeps } from "@minsky/domain/notify/principal-channel";
 import { registerCalibrationCommands } from "./calibration";
 import { registerSecurityCommands } from "./security";
@@ -131,8 +136,15 @@ export async function registerAllSharedCommands(container?: AppContainerInterfac
   // Register MCP commands
   registerMcpCommands();
 
-  // Register knowledge commands
-  registerKnowledgeCommands();
+  // Register knowledge commands. The real embedding + vector-storage resolver
+  // is supplied HERE, in the composition root, rather than defaulted inside the
+  // command module (ADR-026, mt#3609 — the same shape as
+  // `registerPrincipalCommands(createRealPrincipalChannelDeps())` below).
+  // Before mt#4946 this line read `registerKnowledgeCommands()` with no
+  // arguments, which left `knowledge.search`'s optional `vectorSearch`
+  // permanently undefined: the command returned a degraded empty result for
+  // every query it ever served, indistinguishable from an empty corpus.
+  registerKnowledgeCommands(sharedCommandRegistry, createRealKnowledgeCommandsDeps());
 
   // Register memory commands
   registerMemoryCommands();
@@ -143,8 +155,10 @@ export async function registerAllSharedCommands(container?: AppContainerInterfac
   // Register authorship commands
   registerAuthorshipCommands(container);
 
-  // Register compile commands
-  registerCompileCommands(sharedCommandRegistry);
+  // Register compile commands — the container gives `task` / `sessionId` their
+  // session-workspace resolution, the same routing the validate commands carry
+  // (mt#4394; mt#2336 for the contract).
+  registerCompileCommands(sharedCommandRegistry, container);
 
   // Register workspace commands (workspace.info — always available, no setup required)
   registerWorkspaceCommands();
@@ -178,6 +192,15 @@ export async function registerAllSharedCommands(container?: AppContainerInterfac
   // Register observability commands (Braintrust smoke-test etc. — mt#1795)
   registerObservabilityCommands();
 
+  // Register capacity commands (capacity.assess — mt#5511)
+  registerCapacityCommands();
+  // capacity.recommend — advisory worker recommendation (mt#5587)
+  registerCapacityRecommendCommand();
+  // capacity.promotion / capacity.promotions — temporary boosts and reset grants (mt#5692)
+  registerCapacityPromotionCommands();
+  // capacity.plans — which AI plan each program on this Mac uses (mt#5961)
+  registerCapacityPlansCommand();
+
   // Register principal-corpus commands (principal-scoped semantic search — mt#1930).
   // No container arg — commands read persistence from ctx at execute time.
   registerPrincipalCorpusCommands();
@@ -198,7 +221,9 @@ export async function registerAllSharedCommands(container?: AppContainerInterfac
   // composition root, rather than fallen back to inside the domain module
   // (ADR-026, mt#3609) — this call site is what a grep for the production
   // wiring now finds.
-  registerPrincipalCommands(createRealPrincipalChannelDeps());
+  // The same holds for the writer behind `principal.compose`: the run that starts the `claude`
+  // CLI is named here and nowhere else.
+  registerPrincipalCommands(createRealPrincipalChannelDeps(), createRealComposeDeps());
 
   // Register security commands (callable credential-shape check, mt#4022)
   registerSecurityCommands();

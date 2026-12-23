@@ -162,7 +162,7 @@ describe("detectBuildClaimInjection", () => {
   // Every command is assembled at runtime via array.join (never a literal
   // string OR test-title label containing the raw text) so the SOURCE TEXT
   // of this file never contains the contiguous substring the bun-over-node
-  // pre-commit guard (src/hooks/pre-commit.ts runNodeShimCheck) flags — this
+  // pre-commit guard (src/hooks/node-shim-detector.ts) flags — this
   // is test-fixture DATA describing hypothetical shell-command evidence a
   // transcript might contain, not an actual package-manager invocation by
   // this repo, but the guard's grep can't tell fixture data from real usage.

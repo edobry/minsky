@@ -96,6 +96,7 @@ import {
   findEvents,
   type HarnessMode,
 } from "./inflight-skip-harness";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const NEGATIVE_CONTROL = process.argv.includes("--negative-control");
 
@@ -340,7 +341,7 @@ async function readSkipCheckRunConclusion(headSha: string): Promise<string | nul
   } catch (err: unknown) {
     console.warn(
       `inflight-skip: could not read check-runs for ${headSha}: ` +
-        `${err instanceof Error ? err.message : String(err)}`
+        `${getLoggableErrorSummary(err)}`
     );
     return null;
   }

@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "types": [
+      "bun"
+    ],
+    "typeRoots": [
+      "../../../node_modules/@types",
+      "./node_modules/@types"
+    ],
+    "paths": {
+      "@ai-sdk/harness": [
+        "./node_modules/@ai-sdk/harness/dist/index.d.ts"
+      ]
+    }
+  },
+  "include": [
+    "*.ts"
+  ]
+}

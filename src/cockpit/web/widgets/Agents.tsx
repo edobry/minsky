@@ -25,8 +25,9 @@ import {
   Anchor,
   X,
 } from "lucide-react";
-import { dispatchModelLabelForCanonicalId } from "@minsky/domain/ai/dispatch-models";
+import { modelVersionLabel } from "@minsky/domain/ai/dispatch-models";
 import { Button } from "../components/ui/button";
+import { PaginationBar, formatCountLabel } from "../components/PaginationBar";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { useListControls, type SortDir } from "../lib/useListControls";
@@ -55,6 +56,7 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import { Checkbox } from "../components/ui/checkbox";
+import { formatRelative } from "../lib/format";
 
 /**
  * Kind badge (mt#2767 Row model; "driven-session" added by mt#2752;
@@ -237,11 +239,10 @@ function KindBadge({ kind }: { kind: RunKind }) {
  * Compact model badge (mt#3070) — per-node/per-row model visibility, the
  * "Agents" entity field the cockpit-design skill already names ("Model:
  * sonnet/opus/haiku (badge)"). Maps a full model id (e.g. "claude-sonnet-5",
- * the shape stored in `agent_transcripts.model`) to the dispatch-model
- * registry's short label ("Sonnet") where the mapping is clean; falls back
- * to the raw id when the id isn't in the registry (an older dated id, or a
- * future tier not yet added there) — never hides the value, never guesses
- * at one it doesn't recognize.
+ * the shape stored in `agent_transcripts.model`) to its tier and version
+ * ("Sonnet 5"), read from the id itself so an older run keeps its own version
+ * (mt#5990); falls back to the raw id when it cannot be read — never hides the
+ * value, never guesses at one it doesn't recognize.
  *
  * Neutral (bg-muted) styling deliberately mirrors the PR-number badge
  * rather than the kind/needs-me badges — this is supplementary metadata,
@@ -264,7 +265,7 @@ function ModelBadge({ model }: { model: string | null }) {
       </span>
     );
   }
-  const label = dispatchModelLabelForCanonicalId(model) ?? model;
+  const label = modelVersionLabel(model) ?? model;
   return (
     <span
       className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground flex-shrink-0"
@@ -324,27 +325,6 @@ const LIVENESS_ORDER: Record<string, number> = {
   orphaned: 3,
 };
 const LIVENESS_ORDER_NULL = 4;
-
-// ---------------------------------------------------------------------------
-// Relative-time helper — no external dep
-// ---------------------------------------------------------------------------
-
-function formatRelative(isoTimestamp: string): string {
-  const now = Date.now();
-  const then = new Date(isoTimestamp).getTime();
-  if (isNaN(then)) return "unknown";
-
-  const diffMs = now - then;
-  const diffSec = Math.floor(diffMs / 1000);
-
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
-}
 
 // ---------------------------------------------------------------------------
 // Control bar
@@ -553,58 +533,6 @@ function AgentsControlBar({
         >
           Clear filters
         </Button>
-      )}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Pagination bar
-// ---------------------------------------------------------------------------
-
-interface PaginationBarProps {
-  page: number;
-  pageCount: number;
-  filteredCount: number;
-  totalCount: number;
-  onPage: (p: number) => void;
-}
-
-function PaginationBar({ page, pageCount, filteredCount, totalCount, onPage }: PaginationBarProps) {
-  if (pageCount <= 1 && filteredCount === totalCount) return null;
-  return (
-    <div className="flex items-center justify-between pt-2 mt-1 border-t border-border">
-      <span className="text-xs text-muted-foreground">
-        {filteredCount === totalCount
-          ? `${totalCount} session${totalCount === 1 ? "" : "s"}`
-          : `${filteredCount} of ${totalCount} shown`}
-      </span>
-      {pageCount > 1 && (
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page - 1)}
-            disabled={page <= 1}
-            className="h-6 px-2 text-xs"
-            aria-label="Previous page"
-          >
-            ←
-          </Button>
-          <span className="text-xs text-muted-foreground px-1 tabular-nums">
-            {page} / {pageCount}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page + 1)}
-            disabled={page >= pageCount}
-            className="h-6 px-2 text-xs"
-            aria-label="Next page"
-          >
-            →
-          </Button>
-        </div>
       )}
     </div>
   );
@@ -953,11 +881,11 @@ function SubagentRowItem({ entry, isLive }: { entry: SubagentEntry; isLive: bool
   return (
     <Link
       to={`/conversation/${encodeURIComponent(entry.conversationId)}`}
-      className="flex items-center gap-2 py-1 pl-8 border-b border-border/60 last:border-0 hover:bg-accent/40 transition-colors rounded-sm"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 py-1 pl-8 [@container_(min-width:56rem)]:flex-nowrap border-b border-border/60 last:border-0 hover:bg-accent/40 transition-colors rounded-sm"
       aria-label={`Open subagent conversation ${entry.label}`}
     >
       <KindBadge kind="subagent-group" />
-      <span className="flex-1 min-w-0 flex items-center gap-1.5 text-sm truncate">
+      <span className="order-first flex min-w-0 basis-full items-center gap-1.5 text-sm [overflow-wrap:anywhere] [@container_(min-width:56rem)]:order-none [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:basis-0 [@container_(min-width:56rem)]:truncate">
         {entry.label}
         {isLive && <LiveDot />}
       </span>
@@ -1057,8 +985,8 @@ function AgentRowItem({
 
       {/* Primary label: task title when available, branch/sessionId as fallback.
           The taskId secondary line gives the operator the canonical reference. */}
-      <div className="flex-1 min-w-0">
-        <span className="text-sm font-medium truncate flex items-center gap-1.5">
+      <div className="order-first min-w-0 basis-full [@container_(min-width:56rem)]:order-none [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:basis-0">
+        <span className="flex items-center gap-1.5 text-sm font-medium [overflow-wrap:anywhere] [@container_(min-width:56rem)]:truncate">
           {agent.taskTitle ?? agent.title}
           {isLive && <LiveDot />}
         </span>
@@ -1124,7 +1052,7 @@ function AgentRowItem({
           <Link
             to={path}
             className={cn(
-              "flex flex-1 min-w-0 items-center gap-3 py-1.5 hover:bg-accent/50 transition-colors rounded-sm"
+              "flex flex-1 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-1.5 [@container_(min-width:56rem)]:flex-nowrap hover:bg-accent/50 transition-colors rounded-sm"
             )}
             aria-label={`Open ${
               agent.kind === "dispatched-agent"
@@ -1140,7 +1068,7 @@ function AgentRowItem({
           <button
             type="button"
             onClick={() => setExpanded((prev) => !prev)}
-            className="flex flex-1 min-w-0 items-center gap-3 py-1.5 text-left hover:bg-accent/30 transition-colors rounded-sm"
+            className="flex flex-1 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-left [@container_(min-width:56rem)]:flex-nowrap hover:bg-accent/30 transition-colors rounded-sm"
           >
             {body}
           </button>
@@ -1181,7 +1109,7 @@ function AgentRowItem({
 
 function AgentsTableHeader() {
   return (
-    <div className="flex items-center gap-3 py-1 mb-0.5 border-b border-border">
+    <div className="hidden items-center gap-3 py-1 mb-0.5 border-b border-border [@container_(min-width:56rem)]:flex">
       <span className="text-eyebrow font-mono uppercase text-muted-foreground flex-shrink-0 w-20">
         Status
       </span>
@@ -1397,7 +1325,7 @@ function AgentsInner({
           </Button>
         </div>
       ) : (
-        <div>
+        <div className="[container-type:inline-size]">
           <AgentsTableHeader />
           {pageItems.map((agent) => (
             <AgentRowItem
@@ -1410,9 +1338,11 @@ function AgentsInner({
           <PaginationBar
             page={page}
             pageCount={pageCount}
-            filteredCount={filteredCount}
-            totalCount={totalCount}
             onPage={setPage}
+            label={formatCountLabel("session", filteredCount, totalCount)}
+            spacingClassName="pt-2 mt-1"
+            textClassName="text-xs"
+            hidden={pageCount <= 1 && filteredCount === totalCount}
           />
         </div>
       )}

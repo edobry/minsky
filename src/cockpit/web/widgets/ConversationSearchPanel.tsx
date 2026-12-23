@@ -23,6 +23,7 @@ import { Search, Copy, Check, ChevronDown, ChevronRight, RotateCcw } from "lucid
 import { Button } from "../components/ui/button";
 import { EntityRef } from "../components/EntityRef";
 import { Checkbox } from "../components/ui/checkbox";
+import { formatRelative } from "../lib/format";
 import { useProject } from "../lib/project-context";
 
 // ---------------------------------------------------------------------------
@@ -108,22 +109,13 @@ async function runConversationSearch(params: SearchParams): Promise<Conversation
 }
 
 // ---------------------------------------------------------------------------
-// Small helpers (mirrors formatting helpers already used by Agents.tsx —
-// duplicated locally rather than exported/shared, since both are tiny and
-// this keeps the panel a self-contained, easily-relocatable widget)
+// Small helpers
 // ---------------------------------------------------------------------------
 
-function formatRelative(iso: string | null): string {
-  if (!iso) return "";
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "";
-  const diffSec = Math.floor((Date.now() - then) / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
+/** Relative time for a result row; renders nothing (empty string) for a null or unparseable date. */
+export function formatTurnTime(iso: string | null): string {
+  if (!iso || Number.isNaN(new Date(iso).getTime())) return "";
+  return formatRelative(iso);
 }
 
 function snippetFor(turn: ConversationSearchTurn): string {
@@ -247,7 +239,7 @@ function ConversationSearchResultRow({ turn }: { turn: ConversationSearchTurn })
           </span>
         )}
         <span className="text-xs text-muted-foreground flex-shrink-0 tabular-nums ml-auto">
-          {formatRelative(turn.startedAt ?? turn.sessionMetadata.startedAt)}
+          {formatTurnTime(turn.startedAt ?? turn.sessionMetadata.startedAt)}
         </span>
       </div>
       <p className="text-sm text-foreground/90 truncate">{snippetFor(turn)}</p>

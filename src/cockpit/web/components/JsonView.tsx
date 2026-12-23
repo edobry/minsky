@@ -65,20 +65,18 @@ function relativeTime(iso: string): string {
  * bounded so one giant output can't dominate the turn (mirrors ToolPayload's
  * max-h bounds). Entity refs inside the block still linkify.
  */
-function MultilineStringLeaf({
-  value,
-  entityIndex,
-}: {
-  value: string;
-  entityIndex?: EntityIndex;
-}) {
+function MultilineStringLeaf({ value, entityIndex }: { value: string; entityIndex?: EntityIndex }) {
   const tokens = entityIndex && entityIndex.size > 0 ? tokenizeEntities(value, entityIndex) : null;
   const hasLinks = tokens !== null && tokens.some((t) => t.kind === "link");
   return (
     <pre className="mt-0.5 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-border/30 bg-muted/20 px-2 py-1 text-emerald-300/90">
       {hasLinks && tokens
         ? tokens.map((t, i) =>
-            t.kind === "text" ? <span key={i}>{t.value}</span> : <EntityTokenLink key={i} token={t} />
+            t.kind === "text" ? (
+              <span key={i}>{t.value}</span>
+            ) : (
+              <EntityTokenLink key={i} token={t} />
+            )
           )
         : value}
     </pre>
@@ -124,7 +122,11 @@ function StringLeaf({ value, entityIndex }: { value: string; entityIndex?: Entit
         <span className="text-emerald-300">
           &quot;
           {tokens.map((t, i) =>
-            t.kind === "text" ? <span key={i}>{t.value}</span> : <EntityTokenLink key={i} token={t} />
+            t.kind === "text" ? (
+              <span key={i}>{t.value}</span>
+            ) : (
+              <EntityTokenLink key={i} token={t} />
+            )
           )}
           &quot;
         </span>

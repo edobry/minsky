@@ -29,15 +29,13 @@
  * join for no behavioral change at the one-project reality this corpus is
  * measured against today.
  */
-import { eq, inArray, or, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { WidgetModule, WidgetContext, WidgetData } from "../types";
 import { createCachedSqlDbGetter } from "../db-providers";
 import { describeWidgetDegradedReason } from "../db-providers";
-import {
-  memoriesTable,
-  PROJECT_AGNOSTIC_MEMORY_SCOPES,
-} from "@minsky/domain/storage/schemas/memory-embeddings";
+import { memoriesTable } from "@minsky/domain/storage/schemas/memory-embeddings";
+import { scopedToProject } from "@minsky/domain/memory/project-scope-condition";
 import { tasksTable } from "@minsky/domain/storage/schemas/task-embeddings";
 import { formatTaskIdForDisplay } from "@minsky/domain/tasks/task-id-utils";
 import { isAllProjects, type ProjectScope } from "@minsky/domain/project/scope";
@@ -122,14 +120,6 @@ export function buildFamiliesPayload(
 // ---------------------------------------------------------------------------
 // SQL — two independent reads (see module docblock for why not one).
 // ---------------------------------------------------------------------------
-
-/** Mirrors `memories-facets.ts`'s identically-named helper — see that module for rationale. */
-function scopedToProject(projectScope: string) {
-  return or(
-    eq(memoriesTable.projectId, projectScope),
-    inArray(memoriesTable.scope, PROJECT_AGNOSTIC_MEMORY_SCOPES)
-  );
-}
 
 async function queryFamilyMemoryStats(
   db: PostgresJsDatabase,

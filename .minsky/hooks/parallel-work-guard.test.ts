@@ -7,7 +7,6 @@ import {
   formatBlockMessage,
   formatRecentlyMergedAdvisory,
   runParallelWorkChecks,
-  parseGitHubRemoteUrl,
   isOwnBranch,
   detectDefaultBranch,
   isAppendOnlyToJsonArrays,
@@ -18,6 +17,7 @@ import {
   type ParallelWorkCheckDeps,
   type ParallelWorkCollision,
 } from "./parallel-work-guard";
+import { parseGitHubRemoteUrl } from "./pr-context";
 import type { ToolHookInput } from "./types";
 
 // mt#2811 (PR #1953 review 4708851338 R1 — max-lines): the extractor
@@ -160,13 +160,9 @@ This section has no bold In scope header.
 
 **Out of scope:**
 `;
-    const { files } = extractInScopeFiles(spec);
-    // Directory paths should be included
-    expect(files.length).toBeGreaterThanOrEqual(0);
-    // If extracted, should include the directory
-    if (files.length > 0) {
-      expect(files.some((f) => f.includes("src/domain/ask"))).toBe(true);
-    }
+    const { files, warnings } = extractInScopeFiles(spec);
+    expect(files).toEqual(["src/domain/ask/"]);
+    expect(warnings).toEqual([]);
   });
 
   // Round-10 NON-BLOCKING: bare-path regex accepts leading @ for scoped paths

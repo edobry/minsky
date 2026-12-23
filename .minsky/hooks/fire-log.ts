@@ -33,6 +33,10 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import type {
+  FireDecision,
+  OverrideClassification,
+} from "../../packages/domain/src/guard-events/fire-log-vocabulary";
 import { KNOWN_OVERRIDE_ENV_VARS } from "./known-override-env-vars";
 
 // ---------------------------------------------------------------------------
@@ -40,7 +44,7 @@ import { KNOWN_OVERRIDE_ENV_VARS } from "./known-override-env-vars";
 // ---------------------------------------------------------------------------
 
 /** The guarded operation's outcome as seen by the calling code — the tri-state RFC schema. */
-export type FireLogDecision = "allow" | "warn" | "deny";
+export type FireLogDecision = FireDecision;
 
 /**
  * RFC Part 1 override classification, computed against
@@ -68,7 +72,7 @@ export type FireLogDecision = "allow" | "warn" | "deny";
  *   var nor a grant — the RFC's "bypassed at another layer" framing, now
  *   scoped to that residual case rather than the grant channel.
  */
-export type OverrideClassification = "authorized_exception" | "unclassified" | "contested";
+export type { OverrideClassification };
 
 /**
  * mt#3355 — which channel produced the task id a `session_pr_merge` merge gate evaluated
@@ -76,9 +80,10 @@ export type OverrideClassification = "authorized_exception" | "unclassified" | "
  * one that evaluated it and passed: before this field, both wrote `decision: "allow"` and
  * differed only in `durationMs`, and 11.5% of recorded merges took the silent path.
  *
- * `unresolved` means the gate could not identify the PR at all — always paired with
- * `decision: "warn"`, never `allow`. See `merge-gate-task-resolution.ts`, which is the
- * only producer of these values.
+ * `unresolved` means the gate could not identify the PR at all — paired with `decision:
+ * "warn"`, or with `"deny"` when the call names two things not known to match: a `task` and the
+ * workspace in `sessionId`, or a `repo` and the repository that is judged. Never with `allow`. See
+ * `merge-gate-task-resolution.ts`, the only producer of these values.
  */
 export type TaskResolutionSource =
   | "tool_input"

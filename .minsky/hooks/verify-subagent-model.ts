@@ -58,9 +58,14 @@
 
 import { readInput } from "./types";
 import type { ToolHookInput, HookOutput } from "./types";
+import { recordFireLogEntry } from "./fire-log";
+
+/** This guard's fire-log identifier (mt#5081). */
+export const GUARD_NAME = "verify-subagent-model";
 import { appendFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /** Override env var: set to "1"/"true"/"yes" to suppress the check and its log entirely. */
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_SUBAGENT_MODEL_CHECK";
@@ -98,10 +103,7 @@ export const ALIAS_PREFIXES: Readonly<Record<string, string>> = {
 
 /** True when the override env var is set to a recognized truthy value. */
 export function isOverrideActive(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = env[OVERRIDE_ENV_VAR];
-  if (typeof value !== "string") return false;
-  const normalized = value.toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes";
+  return isTruthyEnvValue(env[OVERRIDE_ENV_VAR]);
 }
 
 /**
@@ -289,11 +291,20 @@ export function appendMismatchRecord(
 }
 
 async function main(): Promise<void> {
+  const startMs = Date.now();
   let input: ToolHookInput;
   try {
     input = await readInput<ToolHookInput>();
   } catch {
-    // Malformed stdin — exit silently. Never block.
+    // Malformed stdin — never block. Recorded as a crash with no attribution
+    // (PR #3715 R1), consistent with every other guard this task touched.
+    recordFireLogEntry({
+      guardName: GUARD_NAME,
+      event: "PostToolUse",
+      decision: "allow",
+      guardOutcome: "crashed",
+      durationMs: Date.now() - startMs,
+    });
     process.exit(0);
   }
 
@@ -305,6 +316,16 @@ async function main(): Promise<void> {
     process.stderr.write(
       `[verify-subagent-model] Decision error: ${err instanceof Error ? err.message : String(err)}\n`
     );
+    // mt#5081: the fail-open path is the row most worth having.
+    recordFireLogEntry({
+      guardName: GUARD_NAME,
+      event: "PostToolUse",
+      decision: "allow",
+      guardOutcome: "crashed",
+      durationMs: Date.now() - startMs,
+      toolName: input.tool_name,
+      sessionId: input.session_id,
+    });
     process.exit(0);
   }
 
@@ -322,6 +343,18 @@ async function main(): Promise<void> {
     process.stdout.write(JSON.stringify(output));
   }
 
+  // mt#5081: fire-log every evaluation, exactly once — `warn` when guidance
+  // was injected, `allow` otherwise (the dispatcher's mapping). A log-only
+  // mismatch is an `allow` that also wrote its own flat-file record.
+  recordFireLogEntry({
+    guardName: GUARD_NAME,
+    event: "PostToolUse",
+    decision: decision.kind === "warn" ? "warn" : "allow",
+    guardOutcome: "decided",
+    durationMs: Date.now() - startMs,
+    toolName: input.tool_name,
+    sessionId: input.session_id,
+  });
   process.exit(0);
 }
 

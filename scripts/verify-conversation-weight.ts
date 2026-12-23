@@ -57,6 +57,7 @@
  */
 import { writeFileSync } from "node:fs";
 
+import { cdp, evaluate, openTab, sleep } from "./lib/cdp-tab";
 import { preflightCockpit, skip } from "./lib/verify-preflight";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
@@ -73,53 +74,6 @@ if (!CONVERSATION_ID) {
 await preflightCockpit({ cockpitUrl: COCKPIT, cdpUrl: CDP });
 
 // --- CDP plumbing (shape follows verify-cockpit-shell-scroll.ts) ----------
-
-type CdpResult = {
-  result?: { value?: string };
-  exceptionDetails?: unknown;
-  /** `Page.captureScreenshot` only (mt#4250) — base64 PNG bytes. */
-  data?: string;
-};
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(ws: WebSocket, expression: string): Promise<string> {
-  const r = await cdp(ws, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result?.value ?? "";
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Write a PNG of the current page to `MINSKY_SCREENSHOT_PATH`, if set (mt#4250).
@@ -422,27 +376,9 @@ const fail = (msg: string) => {
 let ws: WebSocket | undefined;
 try {
   const url = `${COCKPIT}/conversation/${CONVERSATION_ID}`;
-  // PUT, not GET — and this is the direction that WORKS, not a typo for GET
-  // (flagged as a defect in PR #3078 R1; refuted here so the next reader has the
-  // evidence at the call site). Chrome added a DNS-rebinding mitigation that
-  // refuses the unsafe verb outright: `GET /json/new?…` answers
-  // `405 Using unsafe HTTP verb GET to invoke /json/new. This action supports
-  // only PUT verb.` Measured independently by two sibling scripts —
-  // `verify-session-film-camera.ts` and `verify-terminal-ask-render.ts` (the
-  // latter records `GET -> 405, PUT -> 200` on 2026-08-13) — and all 13 CDP
-  // scripts in this directory use PUT.
-  const newRes = await fetch(`${CDP}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
-  const target = (await newRes.json()) as { id: string; webSocketDebuggerUrl: string };
-  teardown.push(() => fetch(`${CDP}/json/close/${target.id}`));
-
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  ws = socket;
-  await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve(), { once: true });
-    socket.addEventListener("error", () => reject(new Error("CDP websocket failed")), {
-      once: true,
-    });
-  });
+  const tab = await openTab({ cdpUrl: CDP, url });
+  teardown.push(tab.close);
+  ws = tab.ws;
 
   await cdp(ws, "Emulation.setDeviceMetricsOverride", {
     width: VIEWPORT.width,

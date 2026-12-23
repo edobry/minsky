@@ -255,19 +255,70 @@ export function hostAllowlistMiddleware(allowedHosts: Set<string>) {
  * port the daemon bound. `req.headers.host` was already validated against the
  * Host allowlist by `hostAllowlistMiddleware`, so it is trustworthy here.
  */
-function isSameOrigin(origin: string, requestHost: string | undefined): boolean {
+function isSameOrigin(
+  origin: string,
+  requestHost: string | undefined,
+  trustedHttpsOrigins: ReadonlySet<string> = new Set()
+): boolean {
   if (!requestHost) return false;
   try {
     const originUrl = new URL(origin);
-    // Loopback daemon serves plain HTTP; a cross-scheme Origin (e.g. https)
-    // is not same-origin.
-    if (originUrl.protocol !== "http:") return false;
-    // `URL#host` includes the port; lowercase the whole authority so a
-    // mixed-case hostname still matches (hostnames are case-insensitive).
-    return originUrl.host.toLowerCase() === requestHost.toLowerCase();
+    // Browser Origins are serialized origins, never full URLs with other components.
+    if (origin.toLowerCase() !== originUrl.origin) return false;
+    const host = requestHost.toLowerCase();
+    if (originUrl.protocol === "https:") {
+      // A browser omits :443 in its serialized Origin. Host can include it.
+      const matches =
+        host === originUrl.host || (!originUrl.port && host === `${originUrl.hostname}:443`);
+      return matches && trustedHttpsOrigins.has(originUrl.origin);
+    }
+    if (originUrl.protocol !== "http:" || host !== originUrl.host) return false;
+
+    // Compare using HTTPS serialization, which drops :443. Preserve HTTP's
+    // implicit :80 when checking whether that port is reserved for TLS.
+    const httpsAuthority = new URL(`https://${originUrl.hostname}:${originUrl.port || "80"}`);
+    return (
+      !trustedHttpsOrigins.has(httpsAuthority.origin) && !trustedHttpsOrigins.has(`https://${host}`)
+    );
   } catch {
     return false;
   }
+}
+
+/**
+ * Validate + normalize the operator-configured trusted HTTPS origins
+ * (`cockpit.trustedHttpsOrigins`, mt#5617). Each entry must be a bare origin:
+ * `https://<hostname>:<port>` with an EXPLICIT port, no path/query/fragment,
+ * no credentials, no wildcard. Anything else throws — a malformed trust
+ * declaration must fail loudly rather than silently widening or dropping trust.
+ * Returns canonical lowercase `https://host:port` strings.
+ */
+export function buildTrustedHttpsOriginSet(origins: readonly string[] = []): Set<string> {
+  const out = new Set<string>();
+  for (const raw of origins) {
+    const fail = (why: string): never => {
+      throw new Error(`Invalid cockpit.trustedHttpsOrigins entry: ${why}`);
+    };
+    if (typeof raw !== "string" || raw.trim() === "" || raw !== raw.trim()) fail("empty or padded");
+    if (raw.includes("*")) fail("wildcards are not allowed");
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      return fail("not a URL (expected https://<host>:<port>)");
+    }
+    if (url.protocol !== "https:") fail("scheme must be https");
+    if (url.username || url.password) fail("credentials are not allowed");
+    if (url.search || url.hash) fail("query/fragment are not allowed");
+    if (url.pathname !== "/" || /^https:\/\/[^/]*\/.+/i.test(raw) || raw.endsWith("/")) {
+      fail("path is not allowed (origin only)");
+    }
+    if (!url.hostname) fail("missing hostname");
+    // An explicit port is required (URL drops :443 as default, so check raw text).
+    if (!/^https:\/\/(\[[^\]]+\]|[^/:?#@]+):\d{1,5}$/i.test(raw)) fail("explicit :port required");
+    out.add(`https://${url.host.toLowerCase()}`);
+  }
+  return out;
 }
 
 /**
@@ -287,17 +338,57 @@ function isSameOrigin(origin: string, requestHost: string | undefined): boolean 
  * command-execution channel (a CSRF on the driven-session host). Browsers do
  * send `Origin` on WS upgrades, so the check is enforceable there (mt#2750 R1).
  */
-export function isRequestOriginAllowed(req: {
-  headers: { origin?: string; host?: string };
-}): boolean {
+export function isRequestOriginAllowed(
+  req: { headers: { origin?: string; host?: string } },
+  trustedHttpsOrigins: ReadonlySet<string> = new Set()
+): boolean {
   const origin = req.headers.origin;
   if (!origin) return true;
-  return isSameOrigin(origin, req.headers.host);
+  return isSameOrigin(origin, req.headers.host, trustedHttpsOrigins);
 }
 
 // ---------------------------------------------------------------------------
 // Cookie bootstrap
 // ---------------------------------------------------------------------------
+
+/**
+ * Headers a reverse proxy adds when forwarding. Tailscale Serve sets
+ * `X-Forwarded-For`/`-Host`/`-Proto` on every proxied request (tagged devices
+ * included) and strips then sets its own `Tailscale-*` identity headers. A
+ * client behind the proxy cannot remove what the proxy adds, so presence is a
+ * fail-closed signal; a direct local browser sends none of them.
+ */
+const PROXY_MARKER_HEADERS = [
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-forwarded-port",
+  "x-real-ip",
+  "forwarded",
+  "via",
+] as const;
+
+/** True when the request carries any reverse-proxy provenance marker (mt#5621). */
+export function hasProxyMarkers(headers: Record<string, unknown>): boolean {
+  for (const name of Object.keys(headers)) {
+    const lower = name.toLowerCase();
+    if (lower.startsWith("tailscale-")) return true;
+    if ((PROXY_MARKER_HEADERS as readonly string[]).includes(lower)) return true;
+  }
+  return false;
+}
+
+/**
+ * Positive local-provenance check on the TCP peer. An absent address (an
+ * in-process test double with no socket) is treated as local; a real
+ * connection always has one. This is necessary but NOT sufficient: Tailscale
+ * Serve also connects from loopback, which is why `hasProxyMarkers` exists.
+ */
+export function isLoopbackPeer(remoteAddress: string | undefined): boolean {
+  if (remoteAddress === undefined) return true;
+  const addr = remoteAddress.startsWith("::ffff:") ? remoteAddress.slice(7) : remoteAddress;
+  return addr === "::1" || addr === "127.0.0.1" || addr.startsWith("127.");
+}
 
 /**
  * On any GET/HEAD:
@@ -332,6 +423,29 @@ export function isRequestOriginAllowed(req: {
  * cookie must be withheld for it regardless of what `isLoopbackBind` says.
  * The loopback-bind branch's own requests (Host: localhost/127.0.0.1/::1)
  * are unaffected and keep minting the cookie exactly as before.
+ *
+ * Proxy-forwarded requests (mt#5621): `Host` is client-controlled and Tailscale
+ * Serve passes it through while connecting from loopback, so a tailnet peer can
+ * claim `Host: localhost`. The bootstrap — the cookie mint AND the `?token=`
+ * redirect — is therefore skipped, whatever Host is claimed, when the request
+ * carries any reverse-proxy marker (`X-Forwarded-*`, `Forwarded`, `Via`,
+ * `X-Real-IP`, `Tailscale-*`) or its TCP peer is not loopback. Presence alone
+ * decides; the header VALUE is never read, so a client-controlled value cannot
+ * influence the outcome.
+ *
+ * Why a marker is guaranteed on the supported topology: Tailscale Serve
+ * (tailscale v1.92.3, `ipn/ipnlocal/serve.go`, lines 883-885 and 956-963)
+ * unconditionally calls `addProxyForwardedHeaders`, which sets `X-Forwarded-Host`
+ * (and the other `X-Forwarded-*` headers) on every proxied request, tagged
+ * devices without a login included. That source was verified by the parent
+ * agent, not re-fetched by the implementing agent.
+ *
+ * UNSUPPORTED topology: a reverse proxy that connects from loopback and adds NO
+ * marker header (any proxy other than Tailscale Serve, or a Serve version that
+ * stops adding them) is indistinguishable from a local browser here and would
+ * still receive the cookie. Do not front this port with one. The structural
+ * alternative — a dedicated non-bootstrapping backend port, as the mt#5618
+ * identity listener uses — is tracked as mt#5622.
  */
 export function cookieBootstrapMiddleware(
   token: string,
@@ -340,6 +454,15 @@ export function cookieBootstrapMiddleware(
 ) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (!isLoopbackBind) {
+      next();
+      return;
+    }
+    // mt#5621: `Host` is client-controlled, and Tailscale Serve passes it
+    // through while connecting from loopback, so a tailnet peer can claim
+    // `Host: localhost`. A request that carries proxy provenance markers was
+    // forwarded by a proxy, not typed into a local browser: withhold the
+    // cookie AND the `?token=` bootstrap, whatever Host it claims.
+    if (hasProxyMarkers(req.headers) || !isLoopbackPeer(req.socket?.remoteAddress)) {
       next();
       return;
     }
@@ -433,19 +556,34 @@ export function isValidCockpitAuth(
  * check is defense in depth for non-browser HTTP clients that set `Origin`
  * manually.
  */
-export function mutationAuthMiddleware(token: string) {
+export function mutationAuthMiddleware(
+  token: string,
+  trustedHttpsOrigins: ReadonlySet<string> = new Set(),
+  /**
+   * Optional narrower credential consulted ONLY after the token/cookie check
+   * fails and the Origin check has passed (mt#5618: Tailscale Serve identity
+   * for answering asks — see ./tailscale-identity-approval.ts). Absent by
+   * default; it can admit a request, never widen the Origin rule.
+   */
+  alternateAuth?: (req: Request) => boolean
+) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (SAFE_METHODS.has(req.method)) {
       next();
       return;
     }
 
-    if (!isRequestOriginAllowed(req)) {
+    if (!isRequestOriginAllowed(req, trustedHttpsOrigins)) {
       res.status(403).json({ error: "Cross-origin mutation rejected" });
       return;
     }
 
     if (isValidCockpitAuth(req, token)) {
+      next();
+      return;
+    }
+
+    if (alternateAuth?.(req)) {
       next();
       return;
     }

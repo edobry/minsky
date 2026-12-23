@@ -56,12 +56,13 @@ import {
   type CorpusLabelValue,
   type CorpusRow,
 } from "../src/eval-corpus";
+import { MINSKY_REVIEWER_BOT_LOGIN } from "../src/prior-review-summary";
 import { BUG_CATALOG, type BugPattern } from "./seeded-bug-harness";
 import { resolveGitHubToken } from "./harness-auth";
 
 const OWNER = "edobry";
 const REPO = "minsky";
-const BOT_LOGIN = "minsky-reviewer[bot]";
+const BOT_LOGIN = MINSKY_REVIEWER_BOT_LOGIN;
 
 /** Target context-window radius in lines, per the mt#2726 spec's Design sketch. */
 const CONTEXT_WINDOW_LINES = 80;

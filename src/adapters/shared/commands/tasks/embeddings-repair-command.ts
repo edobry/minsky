@@ -24,34 +24,12 @@ export class TasksEmbeddingsRepairCommand extends BaseTaskCommand<typeof embeddi
   readonly parameters = embeddingsRepairParams;
 
   async execute(params: InferParams<typeof embeddingsRepairParams>, ctx: CommandExecutionContext) {
-    if (!ctx.container?.has("persistence")) {
-      return this.formatResult(
-        { success: false, message: "Persistence not initialized (no container)" },
-        params.json || ctx.format === "json"
-      );
-    }
-
-    const provider = ctx.container.get(
-      "persistence"
-    ) as import("@minsky/domain/persistence/types").PersistenceProvider;
-    if (!provider.capabilities.sql) {
-      return this.formatResult(
-        { success: false, message: "SQL not supported by current provider" },
-        params.json || ctx.format === "json"
-      );
-    }
-
-    const sql = await provider.getRawSqlConnection?.();
-    if (!sql) {
-      return this.formatResult(
-        { success: false, message: "Could not obtain SQL connection" },
-        params.json || ctx.format === "json"
-      );
-    }
-
-    const pgSql = sql as import("postgres").Sql;
     const dryRun = params.dryRun ?? false;
     const isJson = params.json || ctx.format === "json";
+
+    const resolved = await this.resolveRawSql(ctx, isJson);
+    if ("earlyReturn" in resolved) return resolved.earlyReturn;
+    const pgSql = resolved.sql;
 
     // Count orphaned embeddings
     const orphanRows = await pgSql.unsafe(

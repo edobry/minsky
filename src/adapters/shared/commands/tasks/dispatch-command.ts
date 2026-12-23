@@ -21,9 +21,15 @@
  * and would otherwise never see the internal status-set/session-start calls this command makes
  * in-process. See that hook's `resolveTargetTaskId` for the DISPATCH_TOOL branch.
  *
- * Crash-safety (mt#2695): a dispatch that fails mid-pipeline — after the status walk +
+ * Title mode (mt#6105): the call creates its own task, so it walks it to READY like an
+ * existing one, and if anything after the creation throws it CLOSES that task and names it in
+ * the error (`dispatch-minted-task.ts`). It does not leave it for a resume: the caller never
+ * had its id. A session already started is named too and left in place.
+ *
+ * Crash-safety (mt#2695): a `taskId` dispatch that fails mid-pipeline — after the status walk +
  * session_start but before prompt generation completes — is made re-dispatchable by RESUME,
- * not rollback. A repeat `tasks_dispatch taskId:...` call detects the stranded state (task
+ * not rollback. (A title-mode call whose process dies runs no cleanup; a `taskId` call for the
+ * task it left takes this path.) A repeat `tasks_dispatch taskId:...` call detects the stranded state (task
  * IN-PROGRESS + a session with `SessionStatus.CREATED`, i.e. no commits yet) and completes the
  * remaining step (prompt generation) against the existing session instead of refusing or
  * rolling back the status/session. Resume was chosen deliberately over rollback: it is
@@ -39,11 +45,16 @@ import type { PersistenceProvider } from "@minsky/domain/persistence/types";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
 import { type CommandParameterMap, type InferParams } from "../../command-registry";
 import {
-  detectAgentHarness,
   hasNativeSubagentSupport,
+  resolveAgentHarness,
 } from "@minsky/domain/runtime/harness-detection";
+import { CALLER_ACTOR_ID_PARAM } from "../client-resolution";
 import { log } from "@minsky/shared/logger";
-import { ValidationError } from "@minsky/domain/errors";
+import {
+  conversationIdFromAgentId,
+  resolveCallerActorId,
+} from "@minsky/domain/agent-identity/index";
+import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors";
 import { isDispatchModelId, DISPATCH_MODELS } from "@minsky/domain/ai/dispatch-models";
 import type { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
 import {
@@ -55,12 +66,19 @@ import {
   buildBareProhibitionMessage,
   ENFORCEMENT_ENABLED as BARE_PROHIBITION_ENFORCEMENT_ENABLED,
 } from "@minsky/domain/validation/negative-constraint";
+import { sessionStartCallerDir } from "../session/session-start-caller-dir";
+import { closingMintedTask, walkTaskToReady } from "./dispatch-minted-task";
+import type { MintedTask } from "./dispatch-minted-task";
+import { startDispatchSession } from "./dispatch-session-start";
+import type { DispatchSessionStarter } from "./dispatch-session-start";
 
 const tasksDispatchParams = {
   title: {
     schema: z.string().optional(),
     description:
-      "Title for a new subtask. Required unless `taskId` is provided (existing-task mode).",
+      "Title for a new subtask. Required unless `taskId` is provided (existing-task mode). " +
+      "The new task is walked to READY and dispatched; if anything fails after it is created, " +
+      "it is closed and the error names it.",
     required: false,
   },
   taskId: {
@@ -183,6 +201,9 @@ const tasksDispatchParams = {
       "assertion that you would, the actual outcome.",
     required: true,
   },
+  // mt#5153 (mt#4510): the harness check below reads the CALLER's identity
+  // over MCP, not the daemon's environment. Server-injected for this tool.
+  callerActorId: CALLER_ACTOR_ID_PARAM,
 } satisfies CommandParameterMap;
 
 type DispatchParams = InferParams<typeof tasksDispatchParams>;
@@ -305,7 +326,7 @@ export async function getTrackerForDispatch(
     return result === TIMEOUT_SENTINEL ? null : result;
   } catch (err: unknown) {
     log.debug("[tasks.dispatch] getTracker threw while resolving for Step 5", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return null;
   }
@@ -339,15 +360,26 @@ export function createTasksDispatchCommand(
    * or warming-up tracker degrades to "skip the write" — same as the
    * pre-mt#3017 behavior — well before it could stall Step 5.
    */
-  getTracker?: () => Promise<SubagentDispatchTracker | null>
+  getTracker?: () => Promise<SubagentDispatchTracker | null>,
+  startSession: DispatchSessionStarter = startDispatchSession
 ) {
-  return {
+  const taskDeps = () => ({
+    persistenceProvider: getPersistenceProvider(),
+    taskService: getTaskService(),
+  });
+
+  const command = {
     id: "tasks.dispatch",
     name: "dispatch",
     description:
       "Create a subtask, start a session, and generate a subagent prompt — all in one call",
     parameters: tasksDispatchParams,
-    execute: async (params: InferParams<typeof tasksDispatchParams>) => {
+    execute: async (
+      params: InferParams<typeof tasksDispatchParams>,
+      context?: { interface?: string },
+      // Filled as title mode creates things, so the wrapper below knows what to close.
+      minted: MintedTask = {}
+    ) => {
       const p = params;
 
       // Defensive default (mt#2695): `defaultValue: "implementation"` on the `type` param def
@@ -389,15 +421,27 @@ export function createTasksDispatchCommand(
       validateDispatchMode(p);
       const isExistingTaskMode = Boolean(p.taskId);
 
-      const harness = detectAgentHarness();
+      // mt#5153 (closes mt#4510 SC1-2): over MCP the caller's identity is the
+      // witness — this tool runs inside the shared daemon, whose environment is
+      // its spawner's, which is how a Claude Code caller read as `standalone`
+      // on 2026-08-24 and 2026-09-03. On the CLI path there is no caller id and
+      // the environment is the process's own.
+      const harness = resolveAgentHarness({
+        callerAgentId: typeof p.callerActorId === "string" ? p.callerActorId : null,
+      });
 
-      if (!hasNativeSubagentSupport()) {
+      if (!hasNativeSubagentSupport(harness)) {
+        const witness =
+          typeof p.callerActorId === "string"
+            ? `the MCP client identity ${p.callerActorId}`
+            : "this process's environment";
         return {
           success: false,
           error:
             `Standalone agent loop not yet available. ` +
-            `Detected harness: "${harness}". ` +
-            `This tool currently requires Claude Code for subagent dispatch.`,
+            `Detected harness: "${harness}" (from ${witness}). ` +
+            `Subagent dispatch needs Claude Code today; from another harness, ` +
+            `use session_start → session_generate_prompt and dispatch the prompt yourself.`,
           harness,
         };
       }
@@ -425,37 +469,10 @@ export function createTasksDispatchCommand(
         taskId = normalizeTaskIdInput(p.taskId);
         log.debug("[tasks.dispatch] Existing-task mode", { taskId });
 
-        const { getTaskStatusFromParams, setTaskStatusFromParams } = await import(
-          "@minsky/domain/tasks"
-        );
         const { TASK_STATUS } = await import("@minsky/domain/tasks/taskConstants");
-        // mt#3010: the walk's shape (TODO -> PLANNING -> READY) is now derived
-        // from the "implementation" workflow's transition graph in the
-        // registry instead of hand-chained `if (status === TODO) ...` /
-        // `if (status === PLANNING) ...` branches — same registry
-        // BIND_ADVANCE_SEAM_STATUS the spec-read guard keys on.
-        const { computeStatusWalkPath, BIND_ADVANCE_SEAM_STATUS } = await import(
-          "@minsky/domain/tasks/workflows"
-        );
-        const persistenceProvider = getPersistenceProvider();
-        const taskService = getTaskService();
 
-        let status = await getTaskStatusFromParams(
-          { taskId },
-          { persistenceProvider, taskService }
-        );
-
-        const walkPath = status
-          ? (computeStatusWalkPath(status, BIND_ADVANCE_SEAM_STATUS) ?? [])
-          : [];
-        for (const nextStatus of walkPath) {
-          await setTaskStatusFromParams(
-            { taskId, status: nextStatus },
-            { persistenceProvider, taskService }
-          );
-          statusWalk.push(nextStatus);
-          status = nextStatus;
-        }
+        const { status, walked } = await walkTaskToReady(taskId, taskDeps());
+        statusWalk.push(...walked);
 
         if (status !== TASK_STATUS.READY) {
           // Crash-safety (mt#2695): RESUME, not rollback. Chosen deliberately — see module
@@ -526,17 +543,25 @@ export function createTasksDispatchCommand(
       } else {
         // New-task mode: create the task, optionally wire a parent edge.
         log.debug("[tasks.dispatch] Creating task", { title: p.title, parent: p.parentTaskId });
+        // A prose scope is refused here: past this point the call has created a task.
+        const { parseScopeFileList } = await import("@minsky/domain/session/prompt-generation");
+        parseScopeFileList(p.scope, "/");
+
         const { createTaskFromTitleAndSpec } = await import("@minsky/domain/tasks");
         const taskResult = await createTaskFromTitleAndSpec(
           {
             title: p.title as string,
             spec: p.description || p.instructions,
             workspace: process.cwd(),
+            // mt#5136: a dispatch that mints its own task is an agent channel.
+            origin: "agent",
           },
           { persistenceProvider: getPersistenceProvider(), taskService: getTaskService() }
         );
 
         taskId = taskResult.id;
+        minted.taskId = taskId;
+        minted.spec = p.description || p.instructions;
         log.debug("[tasks.dispatch] Task created", { taskId });
 
         if (p.parentTaskId) {
@@ -548,6 +573,9 @@ export function createTasksDispatchCommand(
             log.warn(`[tasks.dispatch] Failed to set parent: ${err}`);
           }
         }
+
+        // mt#6105: a new task is TODO, where no session may start.
+        statusWalk.push(...(await walkTaskToReady(taskId, taskDeps())).walked);
       }
 
       // Step 3: Start a session for the task — SKIPPED when resuming a stranded dispatch
@@ -566,46 +594,26 @@ export function createTasksDispatchCommand(
         });
       } else {
         log.debug("[tasks.dispatch] Starting session", { taskId });
-        const { SessionService } = await import("@minsky/domain/session/session-service");
-        const { createGitService } = await import("@minsky/domain/git");
-        const { createWorkspaceUtils } = await import("@minsky/domain/workspace");
-        const { getRepositoryBackendFromConfig } = await import(
-          "@minsky/domain/session/repository-backend-detection"
-        );
-        const { getCurrentSession } = await import("@minsky/domain/workspace");
-        const { execAsync } = await import("@minsky/shared/exec");
-        const gitService = createGitService();
-        const taskService = getTaskService();
-
-        const service = new SessionService({
+        const sessionResult = await startSession({
+          taskId,
+          // mt#5417: CLI-only caller location; see sessionStartCallerDir.
+          callerDir: sessionStartCallerDir(context),
           sessionProvider: dispatchSessionProvider,
-          gitService,
-          taskService,
-          workspaceUtils: createWorkspaceUtils(dispatchSessionProvider),
-          getCurrentSession: async (repoPath: string) =>
-            (await getCurrentSession(repoPath, execAsync, dispatchSessionProvider)) ?? null,
-          getRepositoryBackend: getRepositoryBackendFromConfig,
-        });
-
-        const sessionResult = await service.start({
-          task: taskId,
-          quiet: true,
-          skipInstall: false,
-          noStatusUpdate: false,
+          taskService: getTaskService(),
         });
 
         if (!sessionResult?.sessionId) {
+          if (!isExistingTaskMode) throw new Error("session start returned no session");
           return {
             success: false,
-            error: isExistingTaskMode
-              ? `Session start failed for task ${taskId}`
-              : `Task ${taskId} created but session start failed`,
+            error: `Session start failed for task ${taskId}`,
             taskId,
             harness,
           };
         }
 
         sessionId = sessionResult.sessionId;
+        minted.sessionId = sessionId;
         log.debug("[tasks.dispatch] Session started", { sessionId });
       }
 
@@ -636,6 +644,10 @@ export function createTasksDispatchCommand(
         scopeNotes: p.scopeNotes,
         intent: p.intent,
         model: p.model,
+        // mt#5413: the caller-resolved harness, not the daemon's environment —
+        // without it the generator re-detects from `process.env`, reads
+        // `standalone`, and embeds every skill body inline (~150 KB).
+        harness,
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE returning the
@@ -647,8 +659,12 @@ export function createTasksDispatchCommand(
           const { declareReadOnlyIntent } = await import(
             "@minsky/domain/session/dispatch-intent-writer"
           );
+          // mt#5870: a failed lookup costs the short id only, never the declaration.
+          const record = await dispatchSessionProvider.getSession(sessionId).catch(() => null);
           const declared = declareReadOnlyIntent(sessionId, {
             issuedBy: `tasks.dispatch:${taskId}`,
+            taskId,
+            shortId: record?.shortId,
             // Not pre-truncated here — the writer itself sanitizes (strips
             // newlines, caps length) at declaration time (mt#2865 PR #2033
             // R1 BLOCKING #2), so every caller gets the same guaranteed-clean
@@ -705,6 +721,9 @@ export function createTasksDispatchCommand(
           const invocationId = await tracker.recordSubagentInvocation({
             taskId,
             subagentSessionId: sessionId, // Minsky session id of the subagent's workspace
+            // mt#5610: the owner from the start, so a dispatch whose Agent call never
+            // happens is still reported to the conversation that prepared it.
+            parentAgentSessionId: conversationIdFromAgentId(resolveCallerActorId(p.callerActorId)),
             agentType: promptResult.agentType ?? p.type,
             suggestedModel: promptResult.suggestedModel ?? null,
             startedAt: new Date(),
@@ -742,7 +761,7 @@ export function createTasksDispatchCommand(
               log.warn("[tasks.dispatch] current-invocation marker write threw unexpectedly", {
                 taskId,
                 sessionDir,
-                error: err instanceof Error ? err.message : String(err),
+                error: getLoggableErrorSummary(err),
               });
             }
           }
@@ -757,7 +776,7 @@ export function createTasksDispatchCommand(
         mode: isExistingTaskMode ? "existing" : "created",
         taskId,
         parentTaskId: isExistingTaskMode ? undefined : p.parentTaskId,
-        statusWalk: isExistingTaskMode ? statusWalk : undefined,
+        statusWalk,
         // mt#2695: true when this dispatch resumed a stranded session left by a prior dispatch
         // that crashed after session creation but before prompt generation, rather than
         // creating a new session.
@@ -775,4 +794,6 @@ export function createTasksDispatchCommand(
       };
     },
   };
+
+  return { ...command, execute: closingMintedTask(taskDeps, command.execute) };
 }

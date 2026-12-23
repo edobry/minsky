@@ -21,6 +21,8 @@ import type {
   RegisterOptions,
   AppContainerInterface,
 } from "./types";
+import { log } from "@minsky/shared/logger";
+import { RETRY_MAX_INTERVAL_MS, RETRY_MIN_INTERVAL_MS } from "../persistence/retry-backoff";
 
 interface Registration<T> {
   factory: ServiceFactory<T>;
@@ -73,23 +75,12 @@ function asDegradedSubstitute(value: unknown): DegradedSubstituteLike | null {
 }
 
 /**
- * Floor between re-initialization attempts for one key (mt#3635).
- *
- * `get()` fires a retry opportunistically, so on a busy process the only thing
- * bounding attempt RATE would otherwise be call rate. Grounded in observed
- * cadence per `decision-defaults.mdc §Thresholds`: the originating outage was a
- * ~20 s DNS blip, so a 10 s floor recovers within about one blip-length of the
- * condition clearing while capping attempts at 6/min under any call volume.
+ * Backoff schedule for re-initializing a degraded key (mt#3635). Shared with
+ * `PersistenceService.getProviderWithRetry` (mt#5324): the persistence key passes
+ * through both gates in series, so one pair of constants sets the recovery bound
+ * for both. Re-exported because callers (including scripts) import them from here.
  */
-export const RETRY_MIN_INTERVAL_MS = 10_000;
-
-/**
- * Ceiling for the exponential backoff. Bounds a LONG outage: the 2026-07-19
- * five-hour outage (mem#636) would see ~60 attempts at this cap rather than
- * ~1,800 at the floor, while still recovering within 5 minutes of the database
- * coming back.
- */
-export const RETRY_MAX_INTERVAL_MS = 5 * 60_000;
+export { RETRY_MIN_INTERVAL_MS, RETRY_MAX_INTERVAL_MS };
 
 /** Per-key backoff bookkeeping for {@link TsyringeContainer.retryDeferred}. */
 interface RetryState {
@@ -245,6 +236,22 @@ export class TsyringeContainer implements AppContainerInterface {
    * override the instant it settles.
    */
   private readonly manuallyOverridden = new Set<string>();
+  /**
+   * Listeners for {@link onRecovered} (mt#5325), by key. Code OUTSIDE the
+   * container that captured a degraded value at boot (the MCP daemon's
+   * memory enrichment, wake bridge, OAuth provider) has no other way to learn
+   * that the dependency came back; `reresolveDependents` only reaches keys
+   * this container itself registered.
+   */
+  private readonly recoveryListeners = new Map<string, Set<() => void | Promise<void>>>();
+
+  /**
+   * Keys whose real instance is registered but whose dependents are still
+   * being rebuilt (mt#5325). A caller that reads such a key gets a live
+   * instance while other keys still hold values built against the degraded
+   * one, so {@link isRecovering} lets it wait for the recovery notification.
+   */
+  private readonly recoveringKeys = new Set<string>();
 
   constructor() {
     // Use a child container so each TsyringeContainer instance is isolated
@@ -380,6 +387,7 @@ export class TsyringeContainer implements AppContainerInterface {
           this.widenBackoff(key);
           return;
         }
+        this.recoveringKeys.add(key);
         this.deferredKeys.delete(key);
         this.retryState.delete(key);
         // The dependency recovered. Keys registered AFTER this one may have
@@ -387,7 +395,13 @@ export class TsyringeContainer implements AppContainerInterface {
         // memoized as `useValue`, so they would keep serving it forever — the
         // reason a healed `persistence` key alone does not restore
         // `taskService`. Rebuild them.
-        await this.reresolveDependents(key);
+        try {
+          await this.reresolveDependents(key);
+        } finally {
+          this.recoveringKeys.delete(key);
+        }
+        if (this.lifecycleEpoch !== epoch) return;
+        await this.notifyRecovered(key);
       } catch (err) {
         // Still unavailable — leave the substitute in place and try again
         // later, on a widened delay. Record the attempt against the currently
@@ -402,6 +416,52 @@ export class TsyringeContainer implements AppContainerInterface {
         this.retryInFlight.delete(key);
       }
     })();
+  }
+
+  /**
+   * Run `listener` each time `key` recovers from a degraded boot (mt#5325):
+   * after a background retry replaces its substitute with a real instance and
+   * the keys registered after it have been rebuilt. Not called while the key
+   * stays degraded, and never for a key that was healthy at boot. Returns an
+   * unsubscribe function.
+   */
+  onRecovered(key: ServiceKey, listener: () => void | Promise<void>): () => void {
+    const listeners = this.recoveryListeners.get(key) ?? new Set();
+    listeners.add(listener);
+    this.recoveryListeners.set(key, listeners);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  /**
+   * True while `key` has its real instance registered but the keys registered
+   * after it are still being rebuilt (mt#5325). {@link onRecovered} listeners
+   * run only after this turns false.
+   */
+  isRecovering(key: ServiceKey): boolean {
+    return this.recoveringKeys.has(String(key));
+  }
+
+  /**
+   * Run every recovery listener for `key`. Listeners are independent, so all
+   * are started at once: one that stalls or rejects must not keep the others
+   * from recovering. Rejections are logged per listener.
+   */
+  private async notifyRecovered(key: string): Promise<void> {
+    const listeners = this.recoveryListeners.get(key);
+    if (!listeners) return;
+    const results = await Promise.allSettled(
+      [...listeners].map((listener) => Promise.resolve().then(listener))
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        log.warn("Container recovery listener failed", {
+          key,
+          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+        });
+      }
+    }
   }
 
   /**
@@ -583,5 +643,6 @@ export class TsyringeContainer implements AppContainerInterface {
     this.retryInFlight.clear();
     this.retryState.clear();
     this.manuallyOverridden.clear();
+    this.recoveringKeys.clear();
   }
 }

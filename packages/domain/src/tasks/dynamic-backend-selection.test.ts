@@ -1,79 +1,44 @@
-/**
- * Dynamic Backend Selection Tests
- *
- * Tests that verify the system properly delegates backend selection
- * to the service layer when no explicit backend is specified, enabling
- * automatic backend detection and multi-backend routing.
- */
+import { describe, expect, test } from "bun:test";
+import { getTaskFromParams, listTasksFromParams } from "./commands/query-commands";
+import type { InjectedTaskServiceFactory } from "./commands/shared-helpers";
+import { FakeTaskService } from "./fake-task-service";
 
-import { describe, test, expect, mock } from "bun:test";
+const workspacePath = "/fake/project";
+const task = { id: "mt#42", title: "Routed task", status: "TODO" } as const;
 
-describe("Dynamic Backend Selection", () => {
-  test("should delegate backend selection to service when none specified", async () => {
-    // Mock factory that captures backend selection behavior
-    let capturedBackend: string | undefined = undefined;
+function captureServiceRequests() {
+  const requests: Parameters<InjectedTaskServiceFactory>[0][] = [];
+  const createConfiguredTaskService: InjectedTaskServiceFactory = async (options) => {
+    requests.push(options);
+    return new FakeTaskService({ initialTasks: [task] });
+  };
+  return {
+    requests,
+    deps: { createConfiguredTaskService, resolveMainWorkspacePath: async () => workspacePath },
+  };
+}
 
-    const mockCreateTaskService = mock(
-      async (options: { workspacePath: string; backend?: string }) => {
-        capturedBackend = options.backend;
-        return {};
-      }
-    );
+describe("Dynamic backend selection", () => {
+  for (const backend of [undefined, "minsky", "github-issues"] as const) {
+    const params = backend ? { backend } : {};
+    const selection = backend ?? "automatic selection";
 
-    // System behavior: Pass undefined to let service choose backend
-    const delegateBackendSelection = async (params: { backend?: string }) => {
-      await mockCreateTaskService({
-        workspacePath: "/tmp",
-        backend: params.backend, // Delegate to service when undefined
-      });
-    };
+    test(`list delegates ${selection} to the task service factory`, async () => {
+      const { requests, deps } = captureServiceRequests();
 
-    await delegateBackendSelection({}); // No backend specified
-    expect(capturedBackend).toBe(undefined); // Service chooses backend
-  });
+      const tasks = await listTasksFromParams({ all: false, ...params }, deps);
 
-  test("should support both explicit and automatic backend selection", async () => {
-    const capturedBackends: (string | undefined)[] = [];
-
-    const mockCreateTaskService = mock(
-      async (options: { workspacePath: string; backend?: string }) => {
-        capturedBackends.push(options.backend);
-        return {};
-      }
-    );
-
-    // Scenario 1: User explicitly requests minsky backend
-    await mockCreateTaskService({
-      workspacePath: "/tmp",
-      backend: "minsky", // Explicit user choice
+      expect(requests).toEqual([{ workspacePath, backend }]);
+      expect(tasks).toEqual([task]);
     });
 
-    // Scenario 2: User lets system choose backend automatically
-    await mockCreateTaskService({
-      workspacePath: "/tmp",
-      backend: undefined, // Automatic selection
-    });
+    test(`get delegates ${selection} to the task service factory`, async () => {
+      const { requests, deps } = captureServiceRequests();
 
-    // Scenario 3: User explicitly requests different backend
-    await mockCreateTaskService({
-      workspacePath: "/tmp",
-      backend: "github-issues", // Explicit user choice
-    });
+      const result = await getTaskFromParams({ taskId: task.id, ...params }, deps);
 
-    // Verify backend selection behavior
-    expect(capturedBackends[0]).toBe("minsky"); // Explicit choice honored
-    expect(capturedBackends[1]).toBe(undefined as any); // Automatic selection enabled
-    expect(capturedBackends[2]).toBe("github-issues"); // Explicit choice honored
-  });
+      expect(requests).toEqual([{ workspacePath, backend }]);
+      expect(result).toEqual(task);
+    });
+  }
 });
-
-/**
- * Test Coverage:
- *
- * These tests verify the system provides:
- * 1. Automatic backend detection when no backend specified
- * 2. Explicit backend selection when user provides preference
- * 3. Service-layer delegation for intelligent backend routing
- * 4. Support for multi-backend task management
- * 5. Flexible backend configuration options
- */

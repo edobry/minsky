@@ -47,7 +47,9 @@
  * Exit codes: 0 = the measurement ran (read the rate — 0 is not "no defect"),
  * 2 = could not measure, 1 = hard failure.
  */
+import { type CdpTab, cdp, evaluate, openTab, pollUntil, setViewport, sleep } from "./lib/cdp-tab";
 import { preflightCockpit } from "./lib/verify-preflight";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const COCKPIT = process.env["MINSKY_COCKPIT_URL"] ?? "http://127.0.0.1:3737";
 const CDP = process.env["MINSKY_CDP_URL"] ?? "http://127.0.0.1:9222";
@@ -98,62 +100,8 @@ class IncompleteMeasurement extends Error {}
 
 await preflightCockpit({ cockpitUrl: COCKPIT, cdpUrl: CDP });
 
-type CdpResult = { result?: { value?: string }; exceptionDetails?: unknown };
-
-let msgId = 0;
-function cdp(
-  ws: WebSocket,
-  method: string,
-  params: Record<string, unknown> = {}
-): Promise<CdpResult> {
-  const id = ++msgId;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      ws.removeEventListener("message", onMsg);
-      reject(new Error(`CDP ${method} timed out`));
-    }, 30_000);
-    function onMsg(ev: MessageEvent) {
-      const m = JSON.parse(String(ev.data));
-      if (m.id !== id || settled) return;
-      settled = true;
-      clearTimeout(timer);
-      ws.removeEventListener("message", onMsg);
-      m.error ? reject(new Error(JSON.stringify(m.error))) : resolve(m.result);
-    }
-    ws.addEventListener("message", onMsg);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-}
-
-async function evaluate(ws: WebSocket, expression: string): Promise<string> {
-  const r = await cdp(ws, "Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  });
-  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
-  return r.result?.value ?? "";
-}
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function pollUntil(
-  ws: WebSocket,
-  expression: string,
-  predicate: (value: string) => boolean,
-  timeoutMs: number
-): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const value = await evaluate(ws, expression).catch(() => "");
-    if (predicate(value)) return true;
-    await sleep(250);
-  }
-  return false;
-}
+// This script has always polled every 250ms; the shared default is 200ms.
+const POLL_OPTIONS = { intervalMs: 250 };
 
 const PAGE_REF_COUNT = `(() => {
   const host = document.querySelector('[data-testid="peek-host"]');
@@ -347,42 +295,20 @@ function report(mode: string, outcomes: Outcome[]): void {
   );
 }
 
-let targetId = "";
+let tab: CdpTab | undefined;
 try {
   const url = `${COCKPIT}/tasks/${encodeURIComponent(TASK_ID)}`;
-  const res = await fetch(`${CDP}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
-  const target = (await res.json()) as { id: string; webSocketDebuggerUrl: string };
-  targetId = target.id;
-  const ws = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise<void>((resolve, reject) => {
-    ws.addEventListener("open", () => resolve(), { once: true });
-    ws.addEventListener("error", () => reject(new Error("CDP websocket failed")), { once: true });
-  });
+  tab = await openTab({ cdpUrl: CDP, url });
+  const ws = tab.ws;
 
-  await cdp(ws, "Runtime.enable");
-  // Tell the page it is focused (mt#4349).
-  //
-  // A tab opened via `PUT /json/new` is not the foreground tab, and Chrome
-  // throttles a backgrounded page. Measured on verify-peek-resize.ts: ~40%
-  // of runs failed with the shell painted and the data query never resolving,
-  // and enabling this took that to 0/20. A throttled tab also renders at a
-  // reduced rAF cadence, which is exactly the quantity this script measures —
-  // so without this, the idle-cadence figure describes the throttle, not the page.
-  await cdp(ws, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {
-    // Older protocol builds may not carry it; the run is still valid, just
-    // subject to the throttling this works around.
-  });
+  // openTab has already enabled Runtime and focus emulation (mt#4349). A
+  // throttled background tab would also render at a reduced rAF cadence and
+  // distort the drag timing measured here.
+  await setViewport(ws, VIEWPORT);
 
-  await cdp(ws, "Emulation.setDeviceMetricsOverride", {
-    width: VIEWPORT.width,
-    height: VIEWPORT.height,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
-
-  if (!(await pollUntil(ws, PAGE_REF_COUNT, (v) => Number(v) > 0, 25_000))) {
+  if (!(await pollUntil(ws, PAGE_REF_COUNT, (v) => Number(v) > 0, 25_000, POLL_OPTIONS))) {
     console.error(`SKIP: ${url} never mounted an entity ref — nothing to open a peek from.`);
-    await fetch(`${CDP}/json/close/${targetId}`);
+    await tab.close();
     process.exit(EXIT_INCOMPLETE);
   }
   await evaluate(
@@ -390,21 +316,21 @@ try {
     `(() => { try { localStorage.removeItem("cockpit.peek.width.v1"); } catch (e) {} return "ok"; })()`
   );
   await cdp(ws, "Page.reload").catch(() => {});
-  if (!(await pollUntil(ws, PAGE_REF_COUNT, (v) => Number(v) > 0, 25_000))) {
+  if (!(await pollUntil(ws, PAGE_REF_COUNT, (v) => Number(v) > 0, 25_000, POLL_OPTIONS))) {
     console.error("SKIP: the app did not re-mount after clearing the width preference.");
-    await fetch(`${CDP}/json/close/${targetId}`);
+    await tab.close();
     process.exit(EXIT_INCOMPLETE);
   }
   if ((await evaluate(ws, PEEK_IS_OPEN)) !== "open") {
     if ((await evaluate(ws, CLICK_PAGE_REF)) === "no-entity-ref") {
       console.error("SKIP: no clickable entity ref outside the peek host.");
-      await fetch(`${CDP}/json/close/${targetId}`);
+      await tab.close();
       process.exit(EXIT_INCOMPLETE);
     }
   }
-  if (!(await pollUntil(ws, PEEK_IS_OPEN, (v) => v === "open", 20_000))) {
+  if (!(await pollUntil(ws, PEEK_IS_OPEN, (v) => v === "open", 20_000, POLL_OPTIONS))) {
     console.error("SKIP: a peek pane never filled with content.");
-    await fetch(`${CDP}/json/close/${targetId}`);
+    await tab.close();
     process.exit(EXIT_INCOMPLETE);
   }
 
@@ -439,16 +365,14 @@ try {
     }`
   );
 
-  await fetch(`${CDP}/json/close/${targetId}`);
+  await tab.close();
   process.exit(0);
 } catch (err) {
   // Split "could not measure" from "failed", so the exit code tells the caller
   // whether a rerun is the remedy. Both used to exit 1, which made every
   // environment hiccup look like a broken script.
   const incomplete = err instanceof IncompleteMeasurement;
-  console.error(
-    `${incomplete ? "INCOMPLETE" : "FAIL"}: ${err instanceof Error ? err.message : String(err)}`
-  );
-  if (targetId) await fetch(`${CDP}/json/close/${targetId}`).catch(() => undefined);
+  console.error(`${incomplete ? "INCOMPLETE" : "FAIL"}: ${getLoggableErrorSummary(err)}`);
+  if (tab) await tab.close();
   process.exit(incomplete ? EXIT_INCOMPLETE : 1);
 }

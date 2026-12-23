@@ -1,0 +1,81 @@
+---
+name: cockpit-deeplinks
+description: Emit clickable markdown deeplinks [label](minsky://type/id) when referencing Minsky entities (tasks/asks/sessions/memories/changesets) in terminal output, so the principal can click through to the cockpit.
+alwaysApply: true
+tags:
+  - cockpit
+  - preferences
+  - output
+plane: product
+tier: opinionated
+minimumRung: T3
+---
+# Cockpit Deeplinks in Terminal Output
+
+When you reference a Minsky entity — a **task**, **ask**, **session**, **memory**, or **changeset
+(PR)** — in your live terminal output, wrap the reference as a clickable markdown deeplink so a
+click opens that entity in the cockpit (**in a Claude app chat use a web link instead**, §Claude app chats):
+
+```
+[<clean label>](minsky://<type>/<id>)
+```
+
+Always emit the link, even when the cockpit isn't running (the tray's scheme handler, mt#2528,
+launches it) and even on terminals without OSC-8 (it degrades to the plain label — why the label
+must always be a readable ref on its own). Full mechanism: `docs/rules-rationale/cockpit-deeplinks.md`.
+
+## The five entity types
+
+| Entity    | URI form                       | Example                              | Note |
+| --------- | ------------------------------ | ------------------------------------ | ---- |
+| task      | `minsky://task/<id>`           | `minsky://task/mt%232370`            | the `#` in a task id MUST be percent-encoded as `%23` |
+| ask       | `minsky://ask/<uuid>`          | `minsky://ask/38b1c0de-…`            | uuid is URL-safe; no encoding |
+| session   | `minsky://session/<uuid>`      | `minsky://session/2154425b-…`        | URI type is `session` (NOT `agent` or `workspace`), even though the cockpit page is `/agents/<id>` (the workspace detail page — see ADR-022 stage 2, mt#2527, for the deferred `session_*` → `workspace_*` boundary this URI type stays on the near side of) |
+| memory    | `minsky://memory/<uuid>`       | `minsky://memory/bd38be2c-…`         | uuid is URL-safe; no encoding |
+| changeset | `minsky://changeset/<pr-num>`  | `minsky://changeset/1234`            | id == PR number (positive integer); cockpit route is `/changeset/<id>` (mt#2535) |
+
+Only the task `#` needs encoding (`mt#2370` → `mt%232370`). UUID ids are already URL-safe. PR numbers contain only digits and need no encoding.
+
+**Emit only these five.** The codec also accepts `conversation` and `interceptor`, for internal use.
+
+## Short ids (`mem#N` / `ask#N` / `ws#N`) are a LABEL form, not a link target
+
+Memories, asks, and workspaces also have numeric short ids (ADR-029). They are **not** a
+`minsky://` id form: ADR-029 fixes the UUID as "the **sole** `minsky://<type>/<uuid>` deeplink
+target," so that every already-emitted link keeps resolving forever. Do not write
+`minsky://memory/mem%23728`.
+
+Use the short id as the **label** and the UUID as the **target** — the same label/target split
+the table above already prescribes (clean readable ref in the label, full id in the URL):
+
+```
+[mem#728](minsky://memory/d8891fad-b156-46e1-8940-98067eb097a9)
+```
+
+**When you don't have the UUID, write the bare short id and leave it unlinked.** The cockpit
+links it by itself; the terminal only if its hook has it cached, so prefer the linked form when the UUID is at hand.
+
+## Format rules
+
+- **Label = the clean human-readable ref, kept verbatim.** For a task that is the bare `mt#2370` (with the `#`, unencoded — only the URI gets `%23`). For a UUID entity use a short readable label (a name, or a short id prefix) so the principal is not reading a raw UUID; the target still carries the **full** id.
+- **Keep the label free of markdown-link metacharacters.** No `]`, `(`, or `)` in the label — those break the `[label](url)` syntax. A clean entity ref (`mt#2370`, a short id, a short name) never contains them. The id in the target is percent-encoded by the codec, so the URL side is always safe to close at the first `)`.
+- **No host or port in the link.** Never `http://localhost:<port>/…`. The custom `minsky://` scheme is port-independent and keeps the stored transcript clean across cockpit restarts. This governs terminals and the cockpit; the one host-carrying form is the `link` a tool returns (below), for Claude app chats and surfaces that reject the scheme.
+- **Always emit; degrade gracefully.** Terminals without OSC-8 support show the plain label text — which is why the label must be a readable ref, not the URL.
+- **In a Claude Code terminal, task and PR refs linkify themselves (mt#2565) — write the clean bare ref.** A hook turns every bare `mt#NNNN` and `PR #N` into a deeplink as the message is displayed; a ref you linked by hand is left alone, and refs inside code or blockquotes are never touched. The hook is **Claude Code only**: hand-link when the output is bound elsewhere. **For `ask#N` / `mem#N` / `ws#N` write the linked form when you hold the UUID**: the hook links these from a cached list, and an id missing from it stays bare. Detail: `docs/rules-rationale/cockpit-deeplinks.md §The one-link-per-entity ration is provisional`.
+
+- **Where no hook links it for you, link the first mention of an entity in EVERY message where it appears (mt#3286)**, not once per conversation; one link per entity per message is plenty. A turn's **closing or action message additionally links every pending-decision entity**, even when an earlier message in the same turn already linked it: the closing message is where the operator acts.
+- **PR / changeset references use the `changeset` type.** Hand-linked, that is `[PR #<n>](minsky://changeset/<n>)`. The label should be the human-readable form (`PR #1234`); the id in the URI is the plain PR number (`1234`). Bare `#1234` without the `PR` prefix stays plain text.
+
+## Claude app chats: web links only (mt#5901)
+
+The Claude app refuses `minsky://`: a tap in the Android app shows "Unsupported link" and opens nothing. Your surface is the Claude app when your system prompt says you run inside the Claude desktop app or its Code tab, or `CLAUDE_CODE_ENTRYPOINT` is `claude-desktop`; the principal may read the same chat on a phone. There, link every entity to the `link` a Minsky tool returned (one `refs_status` call covers a whole message), under the same clean label, and never write `minsky://`. Hand-link task and PR refs too: the display hook's links miss some messages. Terminal sessions keep `minsky://`.
+
+## The https bridge form for https-only surfaces (mt#4604)
+
+Surfaces such as Notion, GitHub-rendered bodies, Slack, and email accept only http(s) targets and strip a `minsky://` link. On such a surface use the ready `link` that `refs_status`, `tasks_get` / `tasks_list`, `asks_get` / `asks_list` and the changeset reads return (set when `mcp.entityLinks` is configured), under the same clean label. Do not compose a host by hand. Without a `link`, leave the ref bare: a row with none means no origin is configured. A returned link is the cockpit page or the bridge form `/r/<type>/<id>`. Outside these and Claude app chats, `minsky://` stays canonical.
+
+## Terminal caveats
+
+tmux needs `set -g allow-passthrough on` for OSC-8. Terminals without OSC-8 show the plain label. **Ghostty ≤ 1.3.1 shows a `minsky://` deeplink and does nothing on click (mt#4333). Emit deeplinks normally regardless.** Cause and re-check: `docs/rules-rationale/cockpit-deeplinks.md §Ghostty ≤ 1.3.1 does not dispatch custom schemes`.
+
+Full detail: `docs/rules-rationale/cockpit-deeplinks.md`.

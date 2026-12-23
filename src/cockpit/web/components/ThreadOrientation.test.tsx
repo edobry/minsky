@@ -136,7 +136,12 @@ describe("ThreadStartBoundary — the fetch boundary (mt#4263)", () => {
   test("an in-flight FETCH is worded differently from an in-flight reveal", () => {
     // One is a round trip and the other is a render; a reader who sees the same
     // copy for both cannot tell a slow network from a slow mount.
-    renderBoundary({ hiddenBefore: 0, unfetchedBefore: 50, isLoadingOlder: true, onLoadOlder: noop });
+    renderBoundary({
+      hiddenBefore: 0,
+      unfetchedBefore: 50,
+      isLoadingOlder: true,
+      onLoadOlder: noop,
+    });
     expect(screen.getByTestId("thread-loading-older").textContent).toContain(
       "Loading earlier turns"
     );

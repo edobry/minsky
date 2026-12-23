@@ -31,6 +31,7 @@ import type {
   ElicitInputParams,
   ElicitInputResult,
 } from "../../client-capabilities";
+import { getLoggableErrorSummary } from "../../errors/index";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -172,7 +173,7 @@ export async function dispatchToElicitation(
     // return object intentionally has no `response` field).
     log.warn("elicitation transport: dispatch failed; leaving Ask suspended", {
       askId: routedAsk.id,
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return buildSuspendedClose(routedAsk, err);
   }
@@ -195,6 +196,7 @@ export async function dispatchToElicitation(
   // Accept — write response, transition to "responded", then "closed".
   const responsePayload = {
     responder: "operator" as const,
+    answeredVia: "client-dialog" as const,
     payload: (result.content ?? {}) as Record<string, unknown>,
     attentionCost: buildAttentionCost(),
   };
@@ -402,6 +404,7 @@ function buildAcceptedClose(
     closedAt: now,
     response: {
       responder: "operator",
+      answeredVia: "client-dialog",
       payload: content ?? {},
       attentionCost,
     },

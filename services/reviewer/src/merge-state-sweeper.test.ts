@@ -25,6 +25,7 @@ import {
   type MergeStateSweeperConfig,
   type MergeStateSweeperDeps,
 } from "./merge-state-sweeper";
+import { REVIEWER_CALLTIME_ENV_VAR_NAMES } from "./config";
 import type { ReviewerConfig } from "./config";
 import type { Octokit } from "@octokit/rest";
 import type { SessionProviderInterface, SessionRecord } from "@minsky/domain/session";
@@ -633,6 +634,29 @@ describe("runMergeStateSweep — error handling", () => {
     // Should surface the error gracefully
     expect(result.errors.length).toBeGreaterThan(0);
     expect(result.sessionsScanned).toBe(0);
+  });
+
+  it("leaves the workspace alone where its folder is out of reach", async () => {
+    const seen: unknown[] = [];
+    const deps = makeDeps(
+      [makePrOpenSession({ sessionId: "kept", prNumber: 1 })],
+      async (params) => {
+        seen.push(params);
+      }
+    );
+    const octokit = makeFakeOctokit({
+      prResponses: { 1: { merged: true, merged_at: "2026-05-06T10:00:00Z" } },
+    });
+
+    const inPod = {
+      ...deps,
+      env: { [REVIEWER_CALLTIME_ENV_VAR_NAMES.WORKSPACE_CLEANUP]: "false" },
+    };
+    await runMergeStateSweep(octokit, OWNER, REPO, inPod, GITHUB_TIMEOUT_MS);
+    await runMergeStateSweep(octokit, OWNER, REPO, { ...deps, env: {} }, GITHUB_TIMEOUT_MS);
+
+    expect(seen[0]).toMatchObject({ sessionId: "kept", cleanupSession: false });
+    expect(seen[1]).not.toHaveProperty("cleanupSession");
   });
 
   it("continues sweep even when a single session's Octokit lookup fails", async () => {

@@ -28,7 +28,7 @@
  * only path (b) — a full project restart — or a pause→resume cycle will
  * reset it. Attempting a fast reboot first wastes a ~30-minute window.
  *
- * Incident reference: docs/incidents/2026-06-28-supabase-connectivity-breaker.md
+ * Incident reference: https://app.notion.com/p/439937f03cb4810d80f9ddcf2fef7537
  * Memory: a436cdba (Supabase incident diagnostics)
  *
  * Token resolution (in priority order):
@@ -63,19 +63,14 @@ import { readFile } from "fs/promises";
 import { homedir } from "os";
 import { join } from "path";
 import { parse as parseYaml } from "yaml";
+import { DEFAULT_PROJECT_REF, MANAGEMENT_API_BASE } from "../lib/supavisor-metrics";
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-/**
- * Default Supabase project ref for Minsky (dev 2).
- * This is a non-secret project identifier — also declared in justfile:
- *   PROJECT_REF := "yvkkrpyjhoiilmizlnac"  # minsky (dev 2)
- */
-const DEFAULT_PROJECT_REF = "yvkkrpyjhoiilmizlnac";
-
-const MANAGEMENT_API_BASE = "https://api.supabase.com";
+// DEFAULT_PROJECT_REF (non-secret Minsky project identifier, also declared in the
+// justfile) and MANAGEMENT_API_BASE are defined once in the lib and imported above.
 
 // ---------------------------------------------------------------------------
 // Argument parsing
@@ -114,7 +109,7 @@ Environment variables:
 
 IMPORTANT: A full project restart is required to reset the Supavisor
 auth-failure circuit breaker. A fast DB reboot is NOT sufficient.
-See docs/incidents/2026-06-28-supabase-connectivity-breaker.md for details.
+See https://app.notion.com/p/439937f03cb4810d80f9ddcf2fef7537 for details.
 `);
   process.exit(0);
 }

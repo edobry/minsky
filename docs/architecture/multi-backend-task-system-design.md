@@ -27,7 +27,7 @@ interface Task {
 }
 
 // Session names
-// Format: "task#123", "task123"
+// Format: "task#NNN", "task123"
 
 // File paths
 // Format: "process/tasks/123-title.md"
@@ -129,11 +129,11 @@ interface TaskBackend {
 #### Session Naming Strategy
 
 ```typescript
-// Current: "task#123"
-// Proposed: "task#md:123"
+// Current: "task#NNN"
+// Proposed: "task#md:NNN"
 
 interface SessionRecord {
-  sessionId: string; // "task#md:123"
+  sessionId: string; // "task#md:NNN"
   taskId: BackendQualifiedId; // "md:123"
   backend: string; // "md"
   // ... other fields
@@ -173,12 +173,12 @@ function detectSessionFromPath(cwd: string): SessionInfo | null {
 
 ```typescript
 // Current branch names
-const current = ["task#123", "pr/task#123"];
+const current = ["task#NNN", "pr/task#NNN"];
 
 // Updated branch names
 const updated = [
-  "task#md:123", // Session branch
-  "pr/task#md:123", // PR branch
+  "task#md:NNN", // Session branch
+  "pr/task#md:NNN", // PR branch
 ];
 
 // Branch name generation

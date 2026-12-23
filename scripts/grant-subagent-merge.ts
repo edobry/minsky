@@ -51,25 +51,9 @@ import {
   normalizeTaskId,
 } from "../.minsky/hooks/merge-grant-store";
 import type { MergeGrant } from "../.minsky/hooks/merge-grant-store";
+import { parseArgs } from "./lib/long-flag-args";
 
 const DEFAULT_TTL_MINUTES = 30;
-
-function parseArgs(argv: string[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] as string;
-    if (!arg.startsWith("--")) continue;
-    const key = arg.slice(2);
-    const next = argv[i + 1];
-    if (next !== undefined && !next.startsWith("--")) {
-      out[key] = next;
-      i++;
-    } else {
-      out[key] = "true";
-    }
-  }
-  return out;
-}
 
 function printUsage(): void {
   console.error(

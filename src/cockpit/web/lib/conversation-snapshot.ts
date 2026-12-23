@@ -200,6 +200,31 @@ export function mergeSnapshotPages(
 }
 
 /**
+ * Whether an addressed turn sits in history the client has not fetched yet
+ * (mt#5358).
+ *
+ * `nextBefore` is the merged snapshot's exclusive paging cursor — every original
+ * turn index BELOW it is unfetched — so a turn index under it can only be served
+ * by fetching further back. That makes this a statement about FETCHING, which is
+ * why it lives beside the pager rather than in the landing hook: before mt#4263
+ * the client always held the whole transcript, so an address the hook could not
+ * resolve genuinely named nothing, and the hook was right to say "Couldn't find
+ * that turn". With the window applied the same lookup also fails for every turn
+ * older than the newest page, and the reader was told a turn that exists does
+ * not.
+ *
+ * `false` for a null/absent cursor (everything is fetched, or the response was
+ * not windowed) and for an index at or above it (fetched — or not a turn at all,
+ * which is the landing hook's question, not this one's).
+ */
+export function addressAwaitsOlderPage(
+  turnIndex: number,
+  nextBefore: number | null | undefined
+): boolean {
+  return typeof nextBefore === "number" && turnIndex < nextBefore;
+}
+
+/**
  * Do NOT retry a client error (4xx) — a wrong/unresolvable id will never
  * succeed on retry, and the default TanStack retry policy (3 attempts,
  * exponential backoff) left loading spinners visible for 15+s on a genuinely

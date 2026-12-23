@@ -74,8 +74,9 @@ export function unrefSweeperTimer(id: ReturnType<typeof setInterval>): void {
 export const DEFAULT_TICK_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 
 /**
- * How much longer than `tickTimeoutMs` an ABANDONED tick may hold the guard
- * before the watchdog force-releases it anyway (mt#4335).
+ * How much longer than `tickTimeoutMs` a tick may hold the guard before the
+ * watchdog force-releases it anyway (mt#4335). Applies whether or not the
+ * tick has been marked abandoned yet (mt#4906).
  *
  * The two deadlines answer different questions and both are needed:
  *
@@ -176,13 +177,18 @@ export interface SweepLivenessSnapshot {
    */
   abandonedTicksOutstanding: number;
   /**
-   * Count of abandoned ticks that outlived even the hard-release ceiling and
-   * had their guard force-released by the watchdog anyway (mt#4335).
+   * Count of ticks whose guard the watchdog force-released at the hard-release
+   * ceiling, `tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER`
+   * (mt#4335, widened mt#4906).
    *
-   * Distinct from {@link abandonedTicks}: those settled late, these never
-   * settled at all. A non-zero value here means the mt#2625 escape hatch fired
-   * and a resource may still be held with nothing left to release it — the
-   * residual leak this design accepts in exchange for not starving the sweep.
+   * Despite the field name, the tick need not have been marked abandoned: the
+   * ceiling is checked against how long the guard has been held, so a tick
+   * whose timeout callback had not yet dispatched (an event-loop stall) is
+   * counted here too. Either way the tick outlived the ceiling without
+   * settling. Distinct from {@link abandonedTicks}, which counts timeouts. A
+   * non-zero value here means the mt#2625 escape hatch fired and a resource may
+   * still be held with nothing left to release it — the residual leak this
+   * design accepts in exchange for not starving the sweep.
    */
   abandonedTickHardReleases: number;
   /** False when this sweep has never reported a domain outcome — the three fields above are then meaningless rather than healthy. */
@@ -365,8 +371,38 @@ export interface SweepTickResult {
   ok: boolean;
 }
 
+/**
+ * Timer primitives {@link createIntervalSweeper} schedules its cadence and
+ * per-tick timeout with. Injectable so a test can dispatch the interval and
+ * timeout callbacks in an explicit order instead of depending on how the
+ * event loop happens to order two real timers under load (mt#4906).
+ */
+export interface SweeperTimers {
+  setInterval: (fn: () => void, ms: number) => ReturnType<typeof setInterval>;
+  clearInterval: (id: ReturnType<typeof setInterval>) => void;
+  setTimeout: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimeout: (id: ReturnType<typeof setTimeout>) => void;
+}
+
+const SYSTEM_SWEEPER_TIMERS: SweeperTimers = {
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (id) => clearInterval(id),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (id) => clearTimeout(id),
+};
+
 /** Options accepted by {@link createIntervalSweeper}. */
 export interface IntervalSweeperOptions {
+  /** Clock for measuring how long the current tick has held the overlap guard. */
+  guardNowMs?: () => number;
+  /**
+   * Clock for the `registeredAt` and `lastAttemptAt` stamps, the two that
+   * {@link startSweepMetaWatchdog} compares with its own clock. Defaults to the
+   * system clock (mt#5763).
+   */
+  watchdogNowMs?: () => number;
+  /** Timer primitives for the cadence and per-tick timeout. Defaults to the global timers. */
+  timers?: SweeperTimers;
   /** Human-readable name used in log messages (e.g. "ask advancement"). */
   name: string;
   /** Cadence in milliseconds between ticks. */
@@ -429,11 +465,16 @@ export interface IntervalSweeperOptions {
    * by this deadline — see {@link ABANDONED_TICK_HARD_RELEASE_MULTIPLIER}.
    * Defaults to {@link DEFAULT_TICK_TIMEOUT_MS}.
    *
-   * The SAME value also serves as the watchdog invariant threshold: if a
-   * scheduled tick attempt finds the guard already held for longer than
-   * this value, it force-releases and logs loudly even if (for whatever
-   * reason) the primary `Promise.race` path above did not already do so.
-   * This is deliberately NOT derived from `intervalMs` — sweepers may be
+   * The watchdog invariant threshold is derived from this value but is NOT
+   * this value (changed in mt#4906): a scheduled tick attempt force-releases
+   * the guard only once it has been held for longer than
+   * `tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER`, logging loudly.
+   * The same ceiling applies whether or not this timeout's callback has
+   * dispatched yet — after an event-loop stall an overdue interval can run
+   * before the timeout callback, and releasing at `tickTimeoutMs` in that
+   * window let a second tick body start beside a predecessor that had not
+   * been abandoned yet.
+   * Neither deadline is derived from `intervalMs` — sweepers may be
    * scheduled at intervals far shorter than any sane hang-detection window
    * (e.g. tests), and tying the timeout to the interval would make the
    * overlap-skip guard indistinguishable from a hang.
@@ -474,24 +515,21 @@ export interface IntervalSweeperOptions {
  * @returns stop function (clears the interval).
  */
 export function createIntervalSweeper(options: IntervalSweeperOptions): () => void {
-  const { name, intervalMs, tick } = options;
+  const { name, intervalMs, tick, guardNowMs = Date.now, timers = SYSTEM_SWEEPER_TIMERS } = options;
+  const watchdogNowMs = options.watchdogNowMs ?? Date.now;
   const tickTimeoutMs = options.tickTimeoutMs ?? DEFAULT_TICK_TIMEOUT_MS;
   const domainFailureBackoff = options.domainFailureBackoff ?? null;
 
-  let running = false;
-  let runningSinceMs: number | null = null;
+  // Object identity keeps a late timeout or settlement from releasing a
+  // successor's guard, even when two callbacks observe the same clock value.
+  let guard: { startedAtMs: number; abandoned: boolean } | null = null;
+  const releaseAfterMs = tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER;
   /**
    * Ticks still to be skipped by the domain-failure backoff (mt#4294). Zero
    * whenever the backoff is disengaged, which is also its state for every
    * sweeper that did not opt in.
    */
   let backoffTicksRemaining = 0;
-  /**
-   * When the in-flight tick was ABANDONED (exceeded `tickTimeoutMs`) but is
-   * still holding the guard, mt#4335. Null whenever the current tick is still
-   * within its budget. Read by the watchdog to pick which deadline applies.
-   */
-  let abandonedSinceMs: number | null = null;
   let id: ReturnType<typeof setInterval> | null = null;
   // Authoritative "this sweep has been stopped" flag (PR #2019 R1 BLOCKING
   // #1). Mirrored onto `entry.stopped` below, but also held here in the
@@ -544,11 +582,11 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     // `Promise<SweepTickResult>`, so every interval sweep states an outcome.
     declaresDomainOutcome: true,
     selfScheduled: false,
-    registeredAtMs: Date.now(),
+    registeredAtMs: watchdogNowMs(),
     stopped: false,
     restart: () => {},
     clearUnderlyingTimer: () => {
-      if (id !== null) clearInterval(id);
+      if (id !== null) timers.clearInterval(id);
     },
   };
   sweepLivenessRegistry.set(name, entry);
@@ -565,51 +603,21 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     // the meta-watchdog distinguish "timer still alive, tick logic stuck" (an
     // existing case per-tick isolation already handles) from "timer itself
     // stopped firing" (the class this task's meta-watchdog adds recovery for).
-    entry.lastAttemptAtMs = Date.now();
+    entry.lastAttemptAtMs = watchdogNowMs();
 
-    // Watchdog (mt#2625): if a PRIOR tick has been "running" longer than
-    // tickTimeoutMs, the per-tick timeout below should already have released
-    // it. This is the fail-safe for the (unexpected) case where it somehow
-    // didn't — force-release so this and future ticks can proceed, and log
-    // loudly so the stall is observable instead of silent.
-    if (running && runningSinceMs !== null) {
-      const heldForMs = Date.now() - runningSinceMs;
-      // mt#4335: two deadlines, and which one applies depends on whether the
-      // in-flight tick has already been abandoned.
-      //
-      // NOT abandoned -> `tickTimeoutMs`, the pre-existing fail-safe for the
-      // case where the primary `Promise.race` somehow did not fire at all.
-      //
-      // Abandoned -> the hard-release ceiling. The tick is deliberately still
-      // holding the guard so its successor cannot open a second connection
-      // beside it; force-releasing at `tickTimeoutMs` here would undo exactly
-      // the fix and is the bug a naive implementation reintroduces.
-      const releaseAfterMs =
-        abandonedSinceMs !== null
-          ? tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER
-          : tickTimeoutMs;
-      if (heldForMs > releaseAfterMs) {
-        log.warn(
-          `cockpit: ${name} sweep watchdog — guard held ${heldForMs}ms (> ${releaseAfterMs}ms); force-releasing`,
-          {
-            heldForMs,
-            tickTimeoutMs,
-            releaseAfterMs,
-            abandoned: abandonedSinceMs !== null,
-          }
-        );
-        // An abandoned tick force-released here is the case mt#2625 exists for
-        // (a tick that never settles at all). Count it separately from the
-        // ordinary abandonment: it means the tick outlived even the ceiling,
-        // so its resources are still held with nothing left to release them.
-        if (abandonedSinceMs !== null) entry.abandonedTickHardReleases++;
-        running = false;
-        runningSinceMs = null;
-        abandonedSinceMs = null;
-      }
+    // An overdue interval can run before the timeout callback after an
+    // event-loop stall. Only the hard ceiling permits overlapping bodies,
+    // regardless of which timer ran first.
+    if (guard) {
+      const heldForMs = guardNowMs() - guard.startedAtMs;
+      if (heldForMs <= releaseAfterMs) return;
+      log.warn(
+        `cockpit: ${name} sweep watchdog — guard held ${heldForMs}ms (> ${releaseAfterMs}ms); force-releasing`,
+        { heldForMs, tickTimeoutMs, releaseAfterMs, abandoned: guard.abandoned }
+      );
+      entry.abandonedTickHardReleases++;
+      guard = null;
     }
-
-    if (running) return; // Overlapping tick — skip (pre-existing behavior).
 
     // Domain-failure backoff (mt#4294). Checked AFTER the overlap guard and
     // the watchdog above, so a wedged tick is still force-released on
@@ -623,15 +631,15 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
       return;
     }
 
-    running = true;
-    runningSinceMs = Date.now();
+    const owner = { startedAtMs: guardNowMs(), abandoned: false };
+    guard = owner;
 
     // Per-tick timeout (mt#2625): race the real tick against a timer so a
     // hung dependency (DB call, subprocess, etc.) can never wedge the guard
     // forever.
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<"timed-out">((resolve) => {
-      timeoutHandle = setTimeout(() => resolve("timed-out"), tickTimeoutMs);
+      timeoutHandle = timers.setTimeout(() => resolve("timed-out"), tickTimeoutMs);
     });
 
     // mt#4335: fires at `tickTimeoutMs` so a tick holding a cancellable
@@ -642,9 +650,6 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     const abortController = new AbortController();
 
     let failed = false;
-    // mt#4335: true once this tick has been abandoned, so the `finally` below
-    // knows not to release a guard that is now owned by the settle handler.
-    let abandoned = false;
     // null = this tick reported no domain outcome (the pre-mt#3684 behavior of
     // every sweep, and still the behavior of any tick returning nothing).
     let domainOk: boolean | null = null;
@@ -660,21 +665,17 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     try {
       const outcome = await Promise.race([tickPromise, timedOut]);
       if (outcome === "timed-out") {
-        abandoned = true;
+        owner.abandoned = true;
         failed = true;
-        abandonedSinceMs = Date.now();
+        const abandonedAtMs = Date.now();
         entry.abandonedTicks++;
         entry.abandonedTicksOutstanding++;
         abortController.abort(new Error(`${name} sweep tick exceeded ${tickTimeoutMs}ms`));
-        log.warn(
-          `cockpit: ${name} sweep tick timed out after ${tickTimeoutMs}ms — abandoned; HOLDING guard until it settles`,
-          {
-            tickTimeoutMs,
-            hardReleaseAfterMs: tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER,
-          }
-        );
+        log.warn(`cockpit: ${name} sweep tick timed out after ${tickTimeoutMs}ms — abandoned`, {
+          tickTimeoutMs,
+          hardReleaseAfterMs: releaseAfterMs,
+        });
 
-        const abandonedAtMs = abandonedSinceMs;
         // The abandoned tick is no longer awaited by anyone, so its rejection
         // must be absorbed here or it surfaces as an unhandled rejection —
         // which in the cockpit's supervisor is a process-level crash, i.e.
@@ -693,12 +694,8 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
             // The watchdog's hard-release may have already handed the guard to
             // a successor, and releasing again here would free that
             // successor's guard from under it.
-            if (abandonedSinceMs === abandonedAtMs) {
-              running = false;
-              runningSinceMs = null;
-              abandonedSinceMs = null;
-            }
-            log.warn(`cockpit: ${name} abandoned sweep tick settled; guard released`, {
+            if (guard === owner) guard = null;
+            log.warn(`cockpit: ${name} abandoned sweep tick settled`, {
               heldAfterAbandonmentMs: Date.now() - abandonedAtMs,
             });
           });
@@ -711,15 +708,12 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
       log.warn(`cockpit: ${name} sweep tick threw unexpectedly`, { message });
       failed = true;
     } finally {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
+      if (timeoutHandle !== undefined) timers.clearTimeout(timeoutHandle);
       // mt#4335: an ABANDONED tick keeps the guard — its settle handler above
       // (or the watchdog's ceiling) owns the release. Releasing here is the
       // pre-mt#4335 behaviour and is precisely what let the next tick open a
       // second connection beside a predecessor that still held one.
-      if (!abandoned) {
-        running = false;
-        runningSinceMs = null;
-      }
+      if (!owner.abandoned && guard === owner) guard = null;
     }
 
     // mt#2894 R1 BLOCKING #1: re-check after the await — stop() may have
@@ -799,7 +793,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
   };
 
   const startInterval = (): void => {
-    id = setInterval(() => void runTick(), intervalMs);
+    id = timers.setInterval(() => void runTick(), intervalMs);
     unrefSweeperTimer(id);
   };
 
@@ -839,7 +833,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
   const restartInterval = (reason: SweepRestartReason): void => {
     if (stopped) return;
     if (id !== null) {
-      clearInterval(id);
+      timers.clearInterval(id);
       id = null;
     }
     if (reason === "meta-watchdog") {
@@ -869,7 +863,7 @@ export function createIntervalSweeper(options: IntervalSweeperOptions): () => vo
     stopped = true;
     entry.stopped = true;
     if (id !== null) {
-      clearInterval(id);
+      timers.clearInterval(id);
       id = null;
     }
   };
@@ -906,6 +900,12 @@ export interface SelfSchedulingSweepOptions {
    * abandoning or interrupting the stuck work — rather than awaiting it.
    */
   restart: () => void;
+  /**
+   * Clock for every stamp this registration records, which
+   * {@link startSweepMetaWatchdog} compares with its own clock. Defaults to the
+   * system clock (mt#5826).
+   */
+  watchdogNowMs?: () => number;
 }
 
 /** Returned by {@link registerSelfSchedulingSweep}. */
@@ -958,7 +958,7 @@ export interface SelfSchedulingSweepHandle {
 export function registerSelfSchedulingSweep(
   options: SelfSchedulingSweepOptions
 ): SelfSchedulingSweepHandle {
-  const { name, progressBudgetMs, restart } = options;
+  const { name, progressBudgetMs, restart, watchdogNowMs = Date.now } = options;
 
   // Same duplicate-registration guard as createIntervalSweeper, and for the
   // same reason: a second ACTIVE entry under one name would overwrite the
@@ -997,7 +997,7 @@ export function registerSelfSchedulingSweep(
     // scheduling-only and deliberately does not satisfy the obligation.
     declaresDomainOutcome: true,
     selfScheduled: true,
-    registeredAtMs: Date.now(),
+    registeredAtMs: watchdogNowMs(),
     stopped: false,
     restart: (reason: SweepRestartReason): void => {
       if (stopped) return;
@@ -1010,7 +1010,7 @@ export function registerSelfSchedulingSweep(
       // a watchdog scanning faster than the budget — the participant would be
       // restarted again on the very next scan, and every scan after it, before
       // its first post-restart progress call had a chance to land.
-      entry.lastAttemptAtMs = Date.now();
+      entry.lastAttemptAtMs = watchdogNowMs();
       restart();
     },
     // Nothing to clear: the participant owns its own scheduling primitive, so
@@ -1023,14 +1023,14 @@ export function registerSelfSchedulingSweep(
 
   const noteProgress = (): void => {
     if (stopped) return;
-    entry.lastAttemptAtMs = Date.now();
+    entry.lastAttemptAtMs = watchdogNowMs();
   };
 
   return {
     noteProgress,
     noteSuccess(): void {
       if (stopped) return;
-      const now = Date.now();
+      const now = watchdogNowMs();
       entry.lastAttemptAtMs = now;
       entry.lastSuccessAtMs = now;
       entry.consecutiveFailures = 0;
@@ -1044,7 +1044,7 @@ export function registerSelfSchedulingSweep(
     },
     noteFailure(error?: unknown): void {
       if (stopped) return;
-      const now = Date.now();
+      const now = watchdogNowMs();
       // A failure is still PROGRESS: the loop ran, failed, and will cycle
       // again. Conflating the two would make an erroring-but-alive loop
       // indistinguishable from a wedged one, which is the distinction the
@@ -1074,6 +1074,18 @@ export function registerSelfSchedulingSweep(
 // ---------------------------------------------------------------------------
 
 /**
+ * Optional clock and timers for {@link startSweepMetaWatchdog}, so a test can
+ * place each scan relative to a sweep's ticks instead of depending on how the
+ * event loop orders real timers under load (mt#5763). Production passes neither.
+ */
+export interface SweepMetaWatchdogOptions {
+  /** Clock compared with each sweep's `lastAttemptAt`. Defaults to the system clock. */
+  nowMs?: () => number;
+  /** Timer primitives for the scan chain. Defaults to the global timers. */
+  timers?: Pick<SweeperTimers, "setTimeout" | "clearTimeout">;
+}
+
+/**
  * Start the meta-watchdog: a periodic scan of the sweep-liveness registry
  * that force-restarts any registered sweep whose interval has stopped
  * ATTEMPTING ticks (`lastAttemptAt` stale by more than
@@ -1100,20 +1112,22 @@ export function registerSelfSchedulingSweep(
  * @returns stop function (clears the pending timeout, if any).
  */
 export function startSweepMetaWatchdog(
-  intervalMs: number = DEFAULT_META_WATCHDOG_INTERVAL_MS
+  intervalMs: number = DEFAULT_META_WATCHDOG_INTERVAL_MS,
+  options: SweepMetaWatchdogOptions = {}
 ): () => void {
+  const { nowMs = Date.now, timers = SYSTEM_SWEEPER_TIMERS } = options;
   let stopped = false;
   let handle: ReturnType<typeof setTimeout> | undefined;
 
   const scheduleNext = (): void => {
     if (stopped) return;
-    handle = setTimeout(runCheck, intervalMs);
+    handle = timers.setTimeout(runCheck, intervalMs);
     unrefSweeperTimer(handle);
   };
 
   const runCheck = (): void => {
     if (stopped) return;
-    const now = Date.now();
+    const now = nowMs();
     for (const entry of sweepLivenessRegistry.values()) {
       // mt#2894 R1 BLOCKING #1: never restart a sweep that was cleanly
       // stopped — its entry stays in the registry (see SweepLivenessEntry's
@@ -1161,7 +1175,7 @@ export function startSweepMetaWatchdog(
 
   return () => {
     stopped = true;
-    if (handle) clearTimeout(handle);
+    if (handle !== undefined) timers.clearTimeout(handle);
   };
 }
 
@@ -1216,8 +1230,8 @@ export function startAskAdvancementSweeper(intervalMs?: number): () => void {
 
 /**
  * Default cadence for the stale-ask close sweep. Staleness is a day-scale
- * signal (parent tasks finish, TTLs are 7 days), so a 15-minute pass keeps
- * the operator inbox clean without re-listing tasks every advancement tick.
+ * signal (parent tasks finish), so a 15-minute pass keeps the operator inbox
+ * clean without re-listing tasks every advancement tick.
  */
 const STALE_ASK_CLOSE_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
 
@@ -1226,16 +1240,15 @@ const STALE_ASK_CLOSE_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
  * (mt#3001).
  *
  * The recurring reconciliation layer over `suspended` asks: closes
- * `authorization.approve` / `quality.review` asks whose parent task has since
- * reached a terminal status, closes failed-commit orphans superseded by a
- * later landed commit from the same session, and expires commit-auth asks
- * older than the TTL. Sweeper-not-event per decision-defaults §Reliability —
- * this pass catches everything the mt#2593 same-call closes structurally
- * cannot (crashed processes, gh# parents, debris between one-time sweeps).
+ * `quality.review` asks whose parent task has since reached a terminal status.
+ * Sweeper-not-event per decision-defaults §Reliability — this pass catches
+ * what the mt#2593 same-call close at PR merge structurally cannot (PRs that
+ * never merge, crashed processes, gh# parents). The same tick also resolves
+ * credential requests and App-grant requests, see below.
  *
  * Fail-open: a missing task service or a failed task listing degrades to an
- * empty status map (parent-terminal closes nothing; supersession and TTL
- * still apply); a failed pass logs and waits for the next tick.
+ * empty status map (this pass closes nothing); a failed pass logs and waits
+ * for the next tick.
  *
  * ## Deliberately NOT project-scoped (mt#4727)
  *
@@ -1265,8 +1278,8 @@ export function startStaleAskCloseSweeper(intervalMs?: number): () => void {
           "@minsky/domain/ask/stale-suspended-close"
         );
         // NOTE: a failed task-status map is deliberately NOT a domain failure
-        // below — the sweep degrades to skipping only its parent-terminal
-        // pass, and its supersession and TTL passes still run. That partial
+        // below — the tick degrades to skipping only the parent-terminal pass,
+        // and its credential and App-grant passes still run. That partial
         // degradation is logged where it happens.
         let taskStatusById: ReadonlyMap<string, string> = new Map();
         try {
@@ -1878,7 +1891,10 @@ export function startProdStateRefreshSweeper(intervalMs?: number): () => void {
         refresh: async (sql, nowIso) => {
           const { refreshProdStateCache } = await import("./prod-state-cache");
           return refreshProdStateCache(
-            sql as import("./prod-state-cache").UnsafeSql | null | undefined,
+            sql as
+              | import("@minsky/domain/persistence/schema-drift-detector").UnsafeSql
+              | null
+              | undefined,
             nowIso
           );
         },
@@ -1942,7 +1958,10 @@ export function startShortIdMapSweeper(intervalMs?: number): () => void {
       // here — an existing one is stopped from being thrown away.
       return {
         ok: await refreshShortIdMapCache(
-          sql as import("./short-id-map-cache").UnsafeSql | null | undefined,
+          sql as
+            | import("@minsky/domain/persistence/schema-drift-detector").UnsafeSql
+            | null
+            | undefined,
           Date.now()
         ),
       };
@@ -2515,6 +2534,8 @@ export interface ConversationTitleSweepDeps {
   runTitling: () => Promise<{
     candidates: number;
     titled: number;
+    /** Rows that already had a title and had it REPLACED this run (mt#4961) — a growth-crossing refresh. */
+    refreshed?: number;
     skipped: number;
     /** mt#4179 — why the skips happened; `skipped` alone cannot say. */
     skippedNoTurns?: number;
@@ -2562,7 +2583,14 @@ async function buildRealTitleSweepDeps(): Promise<ConversationTitleSweepDeps | n
         new DefaultAICompletionService(configService)
       );
 
-      return new TitlePipeline(db, cognitionProvider).run();
+      const { relayConversationTitle } = await import("./harness-session-label");
+
+      // mt#5415: also relay each written title to the Claude Code sidebar.
+      return new TitlePipeline(db, cognitionProvider, {
+        onTitled: (conversation) => {
+          relayConversationTitle(conversation);
+        },
+      }).run();
     },
   };
 }
@@ -2609,6 +2637,11 @@ export function startConversationTitleSweeper(options?: ConversationTitleSweepOp
           log.info("cockpit: conversation title sweep complete", {
             candidates: result.candidates,
             titled: result.titled,
+            // mt#4961 — regenerated titles (the growth-crossing refresh), as
+            // distinct from `titled` (a first titling). Optional because the
+            // real TitlePipeline always sets it, but an injected test double
+            // (or an older deps shape) may not.
+            refreshed: result.refreshed ?? 0,
             skipped: result.skipped,
             // mt#4179 — a full batch of skips is the head-of-line signature, and
             // `skipped` alone reads identically to a healthy quiet tick. The
@@ -2849,8 +2882,9 @@ async function buildRealGuardEventsSweepDeps(): Promise<GuardEventsSweepDeps | n
  *
  * THE CORRECTNESS LAYER for this ingest — per ADR-017/mt#2313, the SessionEnd
  * hook (`.minsky/hooks/guard-events-ingest-on-session-end.ts`) is a latency
- * optimization only, since SessionEnd does not fire (or complete) on
- * `/exit`, `/clear`, or an async kill. This sweep runs on a fixed cadence
+ * optimization only, since SessionEnd never fires on a crash or SIGKILL, can
+ * be killed mid-run by a tab-close SIGHUP, and is unmeasured for `/exit` (it
+ * does fire on `/clear`; mt#2313). This sweep runs on a fixed cadence
  * regardless of any SessionEnd event, so completeness does not depend on how
  * a conversation happened to end. Every stream's dedupe key makes a full
  * re-scan (a dropped/invalid HWM cursor) SAFE — the same property that makes
@@ -2899,81 +2933,6 @@ export function startGuardEventsSweepBackstop(options?: GuardEventsSweepOptions)
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         log.warn("cockpit: guard-events sweep: unexpected error in tick", { message });
-        return { ok: false };
-      }
-    },
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Interceptor-aggregates refresh (mt#4009)
-// ---------------------------------------------------------------------------
-
-/**
- * Cadence matched to the guard-events ingest sweep above: the aggregation
- * snapshot only moves when ingest lands new rows, so refreshing faster than
- * ingest would re-run the 2.7s-class catalog rollup for identical results.
- */
-const INTERCEPTOR_AGGREGATES_INTERVAL_MS = 5 * 60 * 1000;
-/** The rollup measured 2.73s cold; a wedged DB should not pin a tick forever. */
-const INTERCEPTOR_AGGREGATES_TICK_TIMEOUT_MS = 2 * 60 * 1000;
-
-/**
- * Start the periodic interceptor-aggregates refresh (mt#4009). Recomputes the
- * catalog-wide `guard_events` rollup + canary/health/calibration joins once at
- * boot, then every tick; the `interceptor-aggregates` widget's catalog path
- * only ever reads the resulting in-process snapshot (`interceptor-aggregates-cache.ts`)
- * — this sweeper is the sole place the full-corpus queries run.
- *
- * Fail-open: a failed pass logs inside the refresh and leaves the last-good
- * snapshot in place — never crashes the cockpit.
- *
- * @returns stop function (clears the interval).
- */
-export function startInterceptorAggregatesSweeper(intervalMs?: number): () => void {
-  return createIntervalSweeper({
-    name: "interceptor-aggregates",
-    intervalMs: intervalMs ?? INTERCEPTOR_AGGREGATES_INTERVAL_MS,
-    tickTimeoutMs: INTERCEPTOR_AGGREGATES_TICK_TIMEOUT_MS,
-    // Both numbers are sized against THIS sweep's 5-minute cadence, not picked
-    // round (`decision-defaults §Thresholds`).
-    //
-    // OBSERVATION SET these derive from, named so the next re-derivation has a
-    // baseline (mt#4598): two outages of 15-25 min, and one PARTIAL degradation
-    // of ~95 min on 2026-08-25 (2 abandoned ticks, 2 backoff engagements,
-    // 84 reachability-probe failures in its worst hour).
-    //
-    // afterFailures: 2 -> ~10 minutes of continuous failure before any tick is
-    // skipped, which is past a transient pooler blip (seconds).
-    //
-    // maxSkippedTicks: 6 -> a 30-minute floor cadence, so a database that
-    // recovered is re-probed within one cadence of recovering, never abandoned.
-    //
-    // The 95-minute window is ~4x the longest outage these were first sized
-    // against, and the VALUES still hold — but the original RATIONALE did not,
-    // and is corrected here rather than re-confirmed. It read "deliberately
-    // just past the longest observed outage (25 min)", which derives the number
-    // from a quantity it has nothing to do with: the floor cadence bounds
-    // WORST-CASE RE-PROBE LATENCY AFTER RECOVERY, and that bound is 30 minutes
-    // whether the outage ran 25 minutes or 95. An outage longer than the floor
-    // does not degrade the property; it just means more skipped ticks while the
-    // DB is down, which is what the backoff is for. So a future observation of
-    // a longer outage is NOT by itself a reason to revisit these — the reason
-    // to revisit is a change in what re-probe latency is acceptable.
-    domainFailureBackoff: { afterFailures: 2, maxSkippedTicks: 6 },
-    tick: async () => {
-      try {
-        const { refreshInterceptorAggregates } = await import("./interceptor-aggregates-cache");
-        // Report the refresh's OWN outcome, not merely "the tick did not
-        // throw" (mt#4294). The fail-open try/catch below and the refresh's
-        // internal source guards both convert a failure into a normal return,
-        // so without this the scheduler counted a permanently-failing refresh
-        // as a run of successful ticks — and `consecutiveDomainFailures`, the
-        // counter a backoff would read, never moved off zero.
-        return await refreshInterceptorAggregates();
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        log.warn("cockpit: interceptor-aggregates sweep failed", { message });
         return { ok: false };
       }
     },

@@ -52,6 +52,7 @@ import {
   outsideEventTarget,
 } from "../lib/peek-dismiss";
 import { usePeekWidth } from "../lib/peek-width";
+import { shortenId } from "../lib/format";
 import { entityToPath, type RoutableEntityType } from "../lib/entity-codec";
 import { useResolvedEntityLabel } from "../lib/use-entity-index";
 import {
@@ -130,7 +131,7 @@ function PaneTitle({ type, id }: { type: RoutableEntityType; id: string }) {
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(id);
   // A raw uuid is never the best available title: prefer the label, and fall
   // back to a truncated prefix rather than 36 characters of hex.
-  const fallback = isUuid ? `${id.slice(0, 8)}…` : id;
+  const fallback = isUuid ? shortenId(id) : id;
   return (
     <SheetTitle title={id}>
       {info?.label ? (

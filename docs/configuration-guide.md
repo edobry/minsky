@@ -2,7 +2,7 @@
 
 ## Overview
 
-Minsky's configuration system resolves storage backends, session databases, AI providers, and credentials through a strict precedence chain — CLI args → env vars → user config → repo config → defaults. Every value is validated at load; type errors fail loud at boot. Unknown top-level keys are stripped and warned at ERROR level but do not crash the process (mt#2161) — this makes the config file resilient to multi-version writers (cockpit, CLI, MCP servers at different code versions). This guide walks the precedence order, the validation layer, the migration paths, and the operational defaults.
+Minsky's configuration system resolves storage backends, session databases, AI providers, and credentials through a strict precedence chain — CLI args → env vars → user config → repo config → defaults. Every value is validated at load; type errors fail loud at boot. Unknown top-level keys are stripped and warned at ERROR level but do not crash the process — this makes the config file resilient to multi-version writers (cockpit, CLI, MCP servers at different code versions). This guide walks the precedence order, the validation layer, the migration paths, and the operational defaults.
 
 ## Configuration Precedence Order
 
@@ -20,7 +20,7 @@ minsky session start --sessiondb-backend=sqlite
 ```bash
 export MINSKY_PERSISTENCE_BACKEND=postgres
 export MINSKY_PERSISTENCE_POSTGRES_URL="postgresql://user:pass@localhost/minsky"
-export MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT=2  # postgres-js connect_timeout, SECONDS (1-300; default 10). Hook-shelled minsky CLI calls inject 2 for fail-fast during slow-DB windows (mt#2982)
+export MINSKY_PERSISTENCE_POSTGRES_CONNECT_TIMEOUT=2  # postgres-js connect_timeout, SECONDS (1-300; default 10). Hook-shelled minsky CLI calls inject 2 for fail-fast during slow-DB windows
 export MINSKY_AI_DEFAULT_PROVIDER=openai
 export MINSKY_WORKSPACE_MAIN_PATH="/absolute/path/to/main/workspace"  # NEW
 export MINSKY_SUPABASE_ACCESS_TOKEN="sbp_..."  # Supabase Management API PAT (see docs/supabase-alerts.md)
@@ -68,6 +68,43 @@ workspace:
 ## Notes
 
 - This setting prevents accidental use of remote URLs or session workspace paths for task file operations.
+
+## Rule Selection (`rules`)
+
+Which of Minsky's shipped rules this project uses. `minsky init` installs the base rules (not
+declinable) plus the optional ones, and lists the optional set so you can turn any of them off.
+
+```yaml
+rules:
+  presets: [] # named bundles, derived from rule tiers
+  enabled: [] # rules turned on beyond the defaults
+  disabled: # rules you have declined
+    - json-parsing
+  rung: T2 # optional: the project's adoption rung
+```
+
+Minsky does not own this block — `minsky init --overwrite` preserves your entries rather than
+rewriting them. Manage it with the commands rather than by hand:
+
+```bash
+minsky rules config              # what is currently selected
+minsky rules disable --id <id>   # decline a rule
+minsky rules enable --id <id>    # re-enable one you declined
+minsky compile                   # regenerate the harness outputs
+```
+
+`compile` is what actually adds or removes the rule from `.claude/rules/`, `.cursor/rules/` and
+`AGENTS.md`; those are generated outputs and hand-edits to them are overwritten. A `disabled`
+entry naming a base rule is refused, with the reason stated — base rules are the ones Minsky's own
+workflows depend on.
+
+For CI or scripted onboarding, decide at init time instead — it writes the same config:
+
+```bash
+minsky init --backend minsky --disable json-parsing,git-safety
+```
+
+Optional rules stay installed until you remove them, so a project nobody reviews keeps the full set.
 
 ## Task Backend Configuration
 
@@ -181,13 +218,13 @@ minsky credentials request-status --request-id <id>
 
 Returns one of:
 
-| Status          | Meaning                                                           | What the agent should do                     |
-| --------------- | ----------------------------------------------------------------- | -------------------------------------------- |
-| `pending`       | Still waiting on the principal                                    | Keep waiting                                 |
-| `satisfied`     | The credential is present; carries the provider's validation line | Proceed                                      |
-| `declined`      | The principal refused                                             | **Do not re-ask**                            |
-| `unanswered`    | Cancelled or expired without an answer                            | Re-file if still needed                      |
-| `policy-closed` | Auto-resolved by ask policy; the principal never saw it           | Escalate — no credential is coming (mt#3233) |
+| Status          | Meaning                                                           | What the agent should do           |
+| --------------- | ----------------------------------------------------------------- | ---------------------------------- |
+| `pending`       | Still waiting on the principal                                    | Keep waiting                       |
+| `satisfied`     | The credential is present; carries the provider's validation line | Proceed                            |
+| `declined`      | The principal refused                                             | **Do not re-ask**                  |
+| `unanswered`    | Cancelled or expired without an answer                            | Re-file if still needed            |
+| `policy-closed` | Auto-resolved by ask policy; the principal never saw it           | Escalate — no credential is coming |
 
 `declined` and `policy-closed` are deliberately distinct: one is a decision, the other is a request
 that never reached a human. Treating the second as a refusal reports a choice the principal never made.
@@ -205,7 +242,7 @@ see [Postgres Persistence Configuration](./persistence-configuration.md).
 ## Reviewer Configuration
 
 The `reviewer.retrigger` command re-triggers a review on a PR's current HEAD by calling the
-minsky-reviewer webhook service's `POST /retrigger` endpoint (mt#2269). As of mt#2346 it
+minsky-reviewer webhook service's `POST /retrigger` endpoint. It
 authenticates with the **Minsky MCP auth token** (`mcp.auth.token` ← `MINSKY_MCP_AUTH_TOKEN`)
 — the operator->service credential you already hold for the hosted Minsky MCP endpoint, which
 the reviewer service also has — **not** the webhook HMAC secret. Operators therefore never
@@ -225,7 +262,7 @@ reviewer:
   url: "https://minsky-reviewer-webhook-production.up.railway.app"
 ```
 
-> **The `mcp` section is split across two files by scope (mt#4699).** The block above shows only
+> **The `mcp` section is split across two files by scope.** The block above shows only
 > the project-scoped half. `mcp.auth.token` is a credential for the hosted endpoint and is the same
 > for everyone working on the project, so it belongs in `.minsky/config.yaml` (or user config).
 > **`mcp.transport`, `mcp.port` and `mcp.host` are machine scope and live in the gitignored
@@ -237,30 +274,39 @@ reviewer:
 > `minsky init` writes the local half for you via `minsky setup`; hand-editing is not expected.
 > Two caveats if you do: the config loader layers `config.local.yaml` over `config.yaml`, so a
 > value set there IS what `getConfiguration()` resolves — but a later `minsky setup` run rewrites
-> the file, so a hand-set transport does not survive one. A project initialized before mt#4699
+> the file, so a hand-set transport does not survive one. A project initialized before the split
 > still has these keys in its committed `config.yaml`, and `setup` continues to honour them from
 > there, so nothing needs migrating.
+>
+> **`workspace.harness` and `workspace.harnessSource` live in the same local file.** > `harness` is the MCP client the project was set up for (`claude-code`, `cursor`, …); it gates
+> which compiled rule outputs a bare `minsky compile` writes. `harnessSource` says how
+> that value was chosen: `flag` (an explicit `--client`, or an answer at the prompt), `env` (the
+> CLI process's own harness environment, e.g. `CLAUDECODE=1`), `mcp-client` (the identity of the
+> MCP client that ran `init`/`setup` — over the shared daemon the process environment is the
+> daemon's, so it is not consulted), or `installed` (the only MCP client found on this machine).
+> A file with no `harnessSource` predates the field. `init` and `setup` never guess: with no
+> signal and several clients installed they ask on a TTY and otherwise refuse, naming the
+> accepted `--client` values — pass `--client <name>` to answer non-interactively.
 
 - `mcp.auth.token` — required for `reviewer.retrigger`'s direct endpoint path. Environment
   override: `MINSKY_MCP_AUTH_TOKEN` → `mcp.auth.token`.
 - `reviewer.url` — optional; when unset, falls back to the hosted reviewer URL. Environment
   override: `MINSKY_REVIEWER_URL` → `reviewer.url`.
 - **`minsky config doctor` surfaces a warning when `mcp.auth.token` is absent, and
-  `minsky config doctor --fix` provisions it automatically** (mt#2660 detection; mt#2679
+  `minsky config doctor --fix` provisions it automatically** (detection plus a
   turnkey fix). The fix reads `MINSKY_MCP_AUTH_TOKEN` from
   `~/.config/minsky/railway-secrets.json` (the deploy synthesizer's secret store, which
   already holds it on any machine set up for deploys) and writes `mcp.auth.token` through the
   standard config writer — no hand-editing, and the secret value is never printed. Long-lived
-  processes cache config at boot (mt#1427), so reconnect the MCP server (`/mcp`) after fixing.
-- **GitHub-auth fallback (mt#2679):** when `mcp.auth.token` is absent but `github.token` is
+  processes cache config at boot, so reconnect the MCP server (`/mcp`) after fixing.
+- **GitHub-auth fallback:** when `mcp.auth.token` is absent but `github.token` is
   configured, `reviewer.retrigger` does not error — it posts a `/review` comment on the PR via
   the GitHub credential (the reviewer service treats a first-line `/review` comment from an
-  OWNER/MEMBER/COLLABORATOR author as a retrigger command, mt#2127). The result names the path
+  OWNER/MEMBER/COLLABORATOR author as a retrigger command). The result names the path
   used (`direct` vs `review-comment`); the fallback is asynchronous and applies to open PRs
   only. Only when BOTH credentials are absent does the command error, naming both remediation
   paths.
-- `reviewer.webhookSecret` (`MINSKY_REVIEWER_WEBHOOK_SECRET`) — **deprecated for retrigger
-  (mt#2346)**; no longer read by the command. The config key + env mapping are retained only
+- `reviewer.webhookSecret` (`MINSKY_REVIEWER_WEBHOOK_SECRET`) — **deprecated for retrigger**; no longer read by the command. The config key + env mapping are retained only
   so a lingering value still parses safely at boot. The reviewer service reads its webhook
   secret from its own loader, not this config path.
 - Per the precedence order above, environment variables override the config-file values.
@@ -273,18 +319,73 @@ reviewer:
 Everything above is **operator→service** configuration: what you set locally to talk to the
 reviewer. The reviewer service's own environment — `REVIEWER_PROVIDER`, `REVIEWER_MODEL`, the
 network-call timeouts, the behavioural feature flags, and `REVIEWER_EXPERIMENT_MODEL` (the
-per-PR model A/B, mt#4569) — is documented in **`services/reviewer/README.md`**, and is set on
+per-PR model A/B) — is documented in **`services/reviewer/README.md`**, and is set on
 the deployed service rather than in `~/.config/minsky/config.yaml`.
 
 Deliberately a pointer and not a copy: none of those variables are listed here today, so
 adding one would create a second, partial home for the set and leave a reader unable to tell
 whether an absent variable is undocumented or nonexistent.
 
+### Rules without their check (`config doctor`)
+
+Some rules Minsky installs have an automatic check behind them, and that check is not always set
+up in your project. The "Rule Checks" line of `minsky config doctor` names the installed rules
+whose Claude Code hook is not registered, so for those the rule is written guidance only. It also
+names rules a hook covers only in part, and counts the rules with lint, git or CI checks, which it
+does not inspect.
+
+The check passes even when a hook is missing, so plain `minsky config doctor` does not print it.
+Run with `--verbose` or `--json` to see it. A settings file it cannot read, or whose hooks have
+the wrong shape, makes it a warning.
+
+"Registered" means the hook is listed for the right event in the project's `.claude/settings.json`
+or `.claude/settings.local.json`. It does not mean the hook has run, and the tools it matches are
+not compared. Settings in your home folder are not read.
+
+## Entity Links in Tool Results
+
+The tools that name a task, ask, memory, workspace or changeset (`refs.status`, `tasks.get` /
+`tasks.list`, `asks.get` / `asks.list`, and the `changeset` reads) can return a `link` per row: an
+http(s) URL that opens the entity. It exists for chat surfaces that reach Minsky through an MCP
+connector. Such a surface has no display hook to turn a bare task id into a link, accepts only http(s)
+link targets, and its agent may only pass on a link a tool returned.
+
+```yaml
+mcp:
+  entityLinks:
+    # Origin where your devices reach the cockpit, e.g. a `tailscale serve` address.
+    # link = <cockpitUrl> + the cockpit's own path for the entity.
+    cockpitUrl: "http://my-node.tail1234.ts.net:3737"
+
+    # Origin that serves the `/r/<type>/<id>` bridge route, e.g. a hosted MCP server.
+    # link = <bridgeUrl>/r/<type>/<id>, which hands off to `minsky://<type>/<id>`.
+    bridgeUrl: "https://mcp.example.com"
+```
+
+- Both keys are optional. With neither set, results carry no `link` and are unchanged.
+- `cockpitUrl` wins when both are set. The cockpit page opens on any device that can reach that
+  origin, including one with no `minsky://` handler (a phone); the bridge page can only hand off
+  to that handler.
+- The value is machine scope: it is an address of this machine's services. Set it in user config
+  (`minsky config set mcp.entityLinks.cockpitUrl <origin>`) or `.minsky/config.local.yaml`, not in
+  the committed project file.
+- If the origin is a `tailscale serve` name, it must also be listed in `cockpit.allowedHosts`
+  (below), or the cockpit answers 403 for it. Through such a name the cockpit is read-only: it
+  withholds its mutation cookie from off-box hosts.
+- A base must be an absolute `http:` or `https:` URL with no username, password, query or
+  fragment. Anything else, an empty value included, yields no link and does not fail
+  configuration load. A link therefore never carries a credential.
+- A changeset read with an explicit `repo` links by the qualified `owner/repo#N` id, because a
+  bare PR number in a link means the default project's PR. When the named repository cannot be
+  expressed that way, those rows carry no link.
+- A running process reads configuration at start. The local MCP daemon picks a new value up the
+  next time it restarts.
+
 ## Cockpit Configuration
 
 The cockpit daemon binds to loopback (`127.0.0.1`) and enforces a Host-header allowlist as a
-DNS-rebinding defense (mt#2538): only the standard loopback aliases and the `--host` bind value
-(if you opted into one) are accepted by default. `cockpit.allowedHosts` (mt#3641) adds
+DNS-rebinding defense: only the standard loopback aliases and the `--host` bind value
+(if you opted into one) are accepted by default. `cockpit.allowedHosts` adds
 operator-configured extra Host names ON TOP of that default — an allowlist ADDITION, never a
 bypass — so the daemon can accept requests forwarded through `tailscale serve` under the node's
 Tailscale MagicDNS name while staying bound to loopback (Tailscale's own recommended posture).
@@ -300,7 +401,7 @@ cockpit:
     - "my-node.tail1234.ts.net"
 ```
 
-- `cockpit.port` (mt#3988) — optional, defaults to `3737`. Environment override:
+- `cockpit.port` — optional, defaults to `3737`. Environment override:
   `MINSKY_COCKPIT_PORT`. An explicit `--port` on `cockpit start` / `status` / `install` outranks
   both.
 
@@ -320,24 +421,184 @@ cockpit:
   an EXPLICIT port match, and a URL at a scheme's default port carries no explicit port — so at 80
   or 443 the check matches nothing and cockpit links open in the OS browser instead of in the app.
   Matching the implicit default instead would widen a security check to admit any portless
-  `http://localhost/…`, so the tray deliberately fails closed here (PR #2882 R1). This is not a
+  `http://localhost/…`, so the tray deliberately fails closed here. This is not a
   practical restriction: the daemon serves plain HTTP on loopback, and binding 80 needs root.
 
-- `cockpit.allowedHosts` — optional, defaults to `[]` (no extra hosts; the pre-mt#3641
-  loopback-only behavior). Environment override: `MINSKY_COCKPIT_ALLOWED_HOSTS` → comma-separated
+- `cockpit.allowedHosts` — optional, defaults to `[]` (no extra hosts; loopback-only behavior). Environment override: `MINSKY_COCKPIT_ALLOWED_HOSTS` → comma-separated
   list, e.g. `MINSKY_COCKPIT_ALLOWED_HOSTS=my-node.tail1234.ts.net`.
 - A request whose `Host` matches an entry here is also, by construction, treated as arriving
   off-box: the plain-HTTP cookie bootstrap is withheld for it regardless of the daemon's own bind
   address (see `src/cockpit/auth.ts`'s `cookieBootstrapMiddleware`/`buildOffBoxHostSet`) — a
   request via the standard loopback aliases is unaffected and keeps minting the cookie as before.
+- The bootstrap (cookie and `?token=` redirect) is also withheld from any request carrying a
+  reverse-proxy marker header (`X-Forwarded-*`, `Forwarded`, `Via`, `X-Real-IP`, `Tailscale-*`) or
+  arriving from a non-loopback TCP peer, whatever `Host` it claims. Tailscale Serve passes the
+  client's `Host` through, so `Host: localhost` alone does not prove a local browser. Tailscale Serve always
+  adds `X-Forwarded-*` (v1.92.3, `ipn/ipnlocal/serve.go`), so one marker suffices whatever its
+  value. **Unsupported:** a reverse proxy other than Tailscale Serve that connects from loopback and
+  adds none of those headers is not detected and would receive the cookie; do not front the main
+  port with one. A dedicated non-bootstrapping backend port for Serve is the planned structural fix.
+
+### Trusted HTTPS origin (Tailscale Serve over TLS)
+
+`tailscale serve` can terminate TLS and forward plain HTTP to the loopback daemon. The browser's
+`Origin` is then `https://<node>.<tailnet>.ts.net:<port>`, which the daemon's same-origin check
+(http only) refuses, so authenticated mutations and the driven-session WebSocket fail with 403.
+
+- `cockpit.trustedHttpsOrigins` — optional, defaults to `[]`. Environment override:
+  `MINSKY_COCKPIT_TRUSTED_HTTPS_ORIGINS` (comma-separated).
+- Each entry is exactly `https://<hostname>:<port>`: explicit port, no path, query, credentials or
+  wildcard. A malformed entry makes the daemon trust nothing (logged as an error) rather than a
+  partial set.
+- A listed origin is accepted only when the request's `Host` equals the same authority. `http://` to
+  that authority, any other port (`:8443`, `:443`), and every unlisted origin stay rejected.
+  Authentication (bearer token) is still required, and the plain-HTTP cookie stays withheld for
+  off-box Hosts. The one opt-in exception is resolving an ask with Tailscale identity, described in
+  the next section; it changes neither the WebSocket nor the cookie.
+- The hostname must also be in `cockpit.allowedHosts`.
+
+Example for this layout (HTTP `:3737` locally, HTTPS `:9443` on the tailnet name; `:8443` and public
+`:443` are unrelated services and are not trusted):
+
+```yaml
+cockpit:
+  allowedHosts: [my-node.tail1234.ts.net]
+  trustedHttpsOrigins: [https://my-node.tail1234.ts.net:9443]
+```
+
+Restart the daemon after updating the config. On the configured HTTPS endpoint, an unauthenticated
+POST to a nonexistent path should return 401 with the matching Origin and 403 with an unrelated
+Origin. Keep both requests on the same destination and omit credentials. This setting does not
+sign a phone browser in. Remove the entry and restart to revoke trust in that origin.
+
 - Per the precedence order above, environment variables override the config-file value.
+
+### Answering asks from a phone with Tailscale identity (optional, off by default)
+
+`cockpit.tailscaleIdentityApproval` lets one Tailscale user answer asks from a browser on another
+device, with no pairing and without the daemon token ever leaving the machine. It works only behind
+`tailscale serve --https=<port>`, which adds the verified `Tailscale-User-Login` header. Without
+Tailscale, leave it unset; nothing else changes.
+
+```yaml
+cockpit:
+  allowedHosts: [my-node.tail1234.ts.net]
+  trustedHttpsOrigins: [https://my-node.tail1234.ts.net:9443]
+  tailscaleIdentityApproval:
+    ownerLogin: you@example.com # exactly as Tailscale shows your login
+    origin: https://my-node.tail1234.ts.net:9443 # must also be in trustedHttpsOrigins
+    backendPort: 3738 # dedicated loopback port; must differ from cockpit.port
+```
+
+When enabled, the daemon opens a second listener on `127.0.0.1:<backendPort>`, always on loopback.
+Identity is honored **only** on that listener. Point **only** the approved HTTPS Serve listener at
+it, and leave every other Serve path (for example a plain-HTTP one) on the main port:
+
+```sh
+tailscale serve --bg --https=9443 http://127.0.0.1:3738
+```
+
+The backend cannot tell from headers which Serve listener delivered a request: `Host` is passed
+through and `X-Forwarded-Proto` is not stripped on plain-HTTP listeners. The dedicated port is what
+proves the request came through the HTTPS listener.
+
+The verified owner can use exactly three POST routes.
+
+- `POST /api/asks/<id>/resolve` answers an ask.
+- `POST /api/conductor/claude-reading` is read-only and returns the host's current Claude limits
+  (percent used and left, reset times) for the Conductor page. It lets the verified owner see the
+  host's Claude quota from another device. It returns no credentials, account identifiers or
+  paths, and it never changes anything. Remove the `tailscaleIdentityApproval` block to withdraw
+  it along with ask answering; there is no separate switch for it. From the machine itself the
+  same route also works through the loopback cookie, with no Tailscale involved. A successful
+  reading also carries `automaticChecks`: `stopped` (the owner's background Claude checks are
+  disabled or halted), `enabled` (configured and not halted; not a statement about health or
+  freshness) or `unknown` (the owner, the local refresh state or its Ops enrollment could not be
+  verified). An unavailable reading carries no state, which means unknown. The route never returns
+  another account's state or any diagnostic detail, starts no check and offers no way to rearm one.
+  It may also carry `notice` while Claude Code announces a usage boost that this account has not
+  decided on: the boost's end and advertised factor, or one line of the announcement's own
+  wording (at most 200 characters).
+- `POST /api/conductor/codex-reading` returns the latest Codex limits recorded by the
+  local sampler for the host's file-backed ChatGPT sign-in. The server checks the private
+  Codex account file before and after a read-only query to local Postgres. It returns
+  percentages, window durations and times. The same listener and owner checks apply as for
+  Claude. Disabling owner access withdraws both remote reads. Direct loopback access still
+  requires the local Cockpit credential. The page makes no requests to OpenAI.
+
+A request is accepted only when ALL of these hold:
+
+- It arrived on the dedicated listener from a loopback peer.
+- `Tailscale-User-Login` equals `ownerLogin` exactly (one value, case-sensitive).
+- `Origin` is present and equals `origin` exactly, and `Host` equals the same `host:port`.
+- `X-Forwarded-Proto` is `https`, the body is JSON, `Sec-Fetch-Site` (if sent) is `same-origin`,
+  and there is no `Tailscale-Funnel-Request` marker.
+
+Every other route (defer, escalate, driven sessions, credentials), every other origin, port and
+identity still requires the daemon token. The dedicated listener serves the same token-authenticated
+driven-session WebSocket as the main port, so a client holding the token keeps working on the
+retargeted HTTPS origin; the identity never opens a WebSocket. If `backendPort` equals the main
+port, or cannot be bound, the listener does not start and the feature stays off. The dedicated
+listener never runs cookie bootstrap, whatever `Host` a request claims (Serve passes the client's
+`Host` through). Off-box
+page loads still get no cookie. Config-file only. A malformed value disables the feature at start
+(logged) without stopping the CLI or daemon. The daemon must stay bound to loopback: with a routable
+`--host` the feature refuses to enable.
+
+What it relies on, verified in Tailscale's Serve source (`addTailscaleIdentityHeaders`):
+
+- Serve deletes client-supplied `Tailscale-User-*` headers, then sets the login from the
+  connection's WireGuard identity. Tagged devices, Funnel (public) traffic and requests from the
+  serving machine itself get no login.
+- `ownerLogin` must be plain ASCII. Serve encodes non-ASCII logins, so an encoded value never
+  matches.
+- **Nothing but the approved HTTPS Serve listener may target `backendPort`.** Local processes can
+  reach it too, but they can already get full access through the loopback cookie, so this adds
+  nothing for them.
+- Anyone signed in as `ownerLogin` on any device in the tailnet can answer asks and read the
+  host's Claude limits. Keep that account and its devices protected.
+
+Revoke by removing the `tailscaleIdentityApproval` block and restarting the daemon. This also closes
+the dedicated listener. To cut off one device, remove it from the tailnet or log it out. `tailscale
+serve --https=<port> off` removes the path completely. Each accepted resolution logs `ask
+resolution admitted via Tailscale Serve identity`.
+
+### Pairing the Android app
+
+`cockpit.androidApp` pairs this Cockpit with the Android app in `cockpit-android/`, which opens
+`minsky://` links on a phone. When both fields are set, the daemon serves
+`GET /.well-known/assetlinks.json` naming that app and its signing certificate. Chrome on the
+phone reads that file to decide whether the app may show the Cockpit full-screen; without a
+match it opens the page in a browser tab with its address bar showing.
+
+```yaml
+cockpit:
+  androidApp:
+    packageName: "dev.minsky.cockpit"
+    sha256CertFingerprints:
+      - "14:6D:E9:83:C5:73:06:50:D8:EE:B9:95:2F:34:FC:64:16:A0:83:42:E6:1D:BE:A8:8A:04:96:B2:3F:CF:44:E5"
+```
+
+- `cockpit.androidApp.packageName` — the app's application id. Environment override:
+  `MINSKY_COCKPIT_ANDROID_PACKAGE`.
+- `cockpit.androidApp.sha256CertFingerprints` — SHA-256 fingerprints of the signing
+  certificate(s), colon-separated or bare hex. List more than one to pair a debug and a release
+  key at once. Environment override: `MINSKY_COCKPIT_ANDROID_CERT_SHA256` (comma-separated).
+- Unset, or only half set, the route answers 404. A half-set or malformed value also logs a
+  warning at startup naming what is wrong.
+- The route is served without authentication, including on the passkey-gated public
+  deployment: Chrome fetches it with no credentials. It reveals only the package name and
+  certificate fingerprint, both of which anyone holding the APK can already read.
+- Read once at startup, like the rest of this section. Restart the daemon after changing it.
+
+Building, signing and installing the app: `cockpit-android/README.md`.
 
 ## Deployment Configuration
 
 `deployment_status` / `deployment_wait-for-latest` / `deployment_logs` accept an optional
 `service` argument (matching `services/<name>/deploy.config.ts`). When a project declares
 more than one service and `service` is omitted, set a default so the tools don't need it on
-every call (mt#2821):
+every call:
 
 ```yaml
 deployment:
@@ -352,10 +613,11 @@ deployment:
   `RAILWAY_SERVICE_ID` variable is matched against each candidate's declared `railway.serviceId`.
 - If neither resolves, the error lists every candidate service name — see
   [Deployment Platforms](./deployment-platforms.md#service-resolution).
+  `deployment_status` does not error in that case (several services, none picked): it
+  returns every declared service's status, which is also what `all: true` asks for. A
+  project that declares no service is a different case and is still an error.
 
 ## Observability (Braintrust)
-
-Relocated from the top-level README (mt#3828).
 
 To use Braintrust for LLM observability, both an API key and a project name are required.
 The project name has **no default** — it must be set explicitly so traces do not silently

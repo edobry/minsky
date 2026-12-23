@@ -154,7 +154,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "guard-events-ingest-on-session-end",
     {
       description:
-        "Runs one guard-events ingest tick at SessionEnd so the guard and calibration exhaust becomes queryable promptly. Latency only — SessionEnd does not fire on `/exit`, `/clear` or a kill, so the cockpit's periodic sweep is the layer that makes ingest complete.",
+        "Runs one guard-events ingest tick at SessionEnd so the guard and calibration exhaust becomes queryable promptly. Latency only — SessionEnd never fires on a crash or kill and is unmeasured for `/exit` (it does fire on `/clear`; mt#2313), so the cockpit's periodic sweep is the layer that makes ingest complete.",
       failureClasses: ["lost-signal"],
       provenance: [hook("guard-events-ingest-on-session-end")],
       stratum: "standalone",
@@ -204,7 +204,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "post-merge-pull",
     {
       description:
-        "Fast-forwards the main checkout after a merge, stashing and popping around local modifications, and warns when MCP server code changed. The only interceptor here whose effect lands on the repo working tree rather than on the conversation.",
+        "Fast-forwards the main checkout after a merge, and warns when MCP server code changed. Local edits stay in the files: it updates around them, merges them if the same file changed, and leaves everything as it was if they conflict. It waits for a git lock held by another process. If the checkout could not be updated, it tells the agent and the user. The only interceptor here whose effect lands on the repo working tree rather than on the conversation.",
       failureClasses: ["stale-context"],
       provenance: [hook("post-merge-pull")],
       stratum: "standalone",
@@ -225,7 +225,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "post-session-start",
     {
       description:
-        "Labels and colors the iTerm tab for the task a new session is bound to, and writes the session-label state file. Its audience is the operator looking at a row of terminal tabs; it decides nothing about the trajectory.",
+        "Labels and colors the iTerm tab for the task a new session is bound to, and appends to the session-label state file; a subagent's session_start writes neither. Its audience is the operator looking at a row of terminal tabs; it decides nothing about the trajectory.",
       failureClasses: ["lost-signal"],
       provenance: [hook("post-session-start")],
       stratum: "standalone",
@@ -253,12 +253,42 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     },
   ],
   [
+    "release-work-package-claims-on-session-end",
+    {
+      description:
+        "Releases the work-package claims a conversation holds when it ends, by spawning one `tasks release-conversation` call with the SessionEnd payload's session_id and reason. Matches only claims recorded under that conversation's own `conv:` identity — a daemon-scoped `proc:` id is shared across conversations and is left to the lifecycle sweep's staleness backstop. Skips `clear` and `resume`, under which the conversation's claim survives.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("release-work-package-claims-on-session-end")],
+      stratum: "standalone",
+    },
+  ],
+  [
     "session-start",
     {
       description:
         "Records this conversation's identity as a `<harness pid> -> conversation id` mapping the MCP proxy reads, and bootstraps the remote environment in web sessions. The proxy reads its conversation id once at spawn, so without this every `/clear`, resume and fork leaves it stamping the previous conversation onto tool calls — including presence claims, which then attribute an agent's work to a stranger.",
       failureClasses: ["corrupt-record"],
       provenance: [hook("session-start"), HOOK_OBSERVERS_RULE],
+      stratum: "standalone",
+    },
+  ],
+  [
+    "record-agent-launch",
+    {
+      description:
+        "After an `Agent` launch, stores which call launched which worker: the one event that names both, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Closes the dispatch row itself for a foreground launch, which reports only once its worker has stopped.",
+      failureClasses: ["blind-enforcement"],
+      provenance: [hook("record-agent-launch")],
+      stratum: "standalone",
+    },
+  ],
+  [
+    "record-connector-call",
+    {
+      description:
+        "Before a worker-starting call through a claude.ai connector, writes a short-lived record the local server uses once. Only a Claude Code chat runs it, which is how the server tells one from a web or phone chat that reports the same client name.",
+      failureClasses: ["blind-enforcement"],
+      provenance: [hook("record-connector-call")],
       stratum: "standalone",
     },
   ],
@@ -326,7 +356,7 @@ export const SETTINGS_REGISTERED_DESCRIPTIONS: readonly (readonly [
     "typecheck-on-stop",
     {
       description:
-        "Blocks the end of a turn — main agent or subagent — while any project root edited during it still has type errors. The correctness gate the informational edit-time sibling deliberately is not.",
+        "Blocks the end of a turn — main agent or subagent — while any project root edited during it still has type errors. The correctness gate the informational edit-time sibling deliberately is not. When the same error set survives 3 consecutive checks it ends the turn as UNRESOLVED rather than blocking indefinitely.",
       failureClasses: ["broken-main"],
       provenance: [hook("typecheck-on-stop")],
       stratum: "standalone",

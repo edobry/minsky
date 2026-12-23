@@ -11,8 +11,10 @@ import { describe, expect, test } from "bun:test";
 import {
   assembleInterceptorAggregates,
   SNAPSHOT_SOURCES,
+  summarizeFireLogWindow,
   toIsoOrNull,
   type AssembleInput,
+  type FireLogWindowBin,
 } from "./aggregates";
 
 /** Narrow an indexed access without a non-null assertion; throws on a genuinely missing value. */
@@ -51,6 +53,53 @@ describe("toIsoOrNull", () => {
     expect(toIsoOrNull(42)).toBeNull();
     expect(toIsoOrNull(null)).toBeNull();
     expect(toIsoOrNull(undefined)).toBeNull();
+  });
+});
+
+describe("summarizeFireLogWindow", () => {
+  const bin = (overrides: Partial<FireLogWindowBin>): FireLogWindowBin => ({
+    guardName: "g",
+    decision: "allow",
+    durationMs: null,
+    overrideEnvVar: null,
+    fires: 1,
+    ...overrides,
+  });
+
+  test("adds up decisions and overrides per guard, a null decision included", () => {
+    const { decisionCounts, overrides } = summarizeFireLogWindow([
+      bin({ durationMs: 1, fires: 4 }),
+      bin({ durationMs: 2, fires: 3 }),
+      bin({ decision: "deny", overrideEnvVar: "SKIP_A", fires: 2 }),
+      bin({ decision: null, overrideEnvVar: "SKIP_A" }),
+      bin({ guardName: "h", fires: 5 }),
+    ]);
+    expect(decisionCounts).toEqual([
+      { guardName: "g", decision: "allow", fires: 7 },
+      { guardName: "g", decision: "deny", fires: 2 },
+      { guardName: "g", decision: null, fires: 1 },
+      { guardName: "h", decision: "allow", fires: 5 },
+    ]);
+    expect(overrides).toEqual([{ guardName: "g", overrideEnvVar: "SKIP_A", fires: 3 }]);
+  });
+
+  test("cost figures cover the measured events only; a guard without any has none", () => {
+    const { durations } = summarizeFireLogWindow([
+      bin({ durationMs: 30, decision: "deny" }),
+      bin({ durationMs: 0, fires: 2 }),
+      bin({ fires: 100 }),
+      bin({ guardName: "unmeasured", fires: 9 }),
+    ]);
+    expect(durations).toEqual([
+      // The three measured events are 0, 0, 30. The 95th percentile lies at
+      // position 1.9 of 0..2, so nine tenths of the way from 0 to 30.
+      { guardName: "g", avgMs: 10, p95Ms: 27, maxMs: 30, totalMs: 30, measuredFires: 3 },
+    ]);
+  });
+
+  test("a single measured event is its own percentile", () => {
+    const { durations } = summarizeFireLogWindow([bin({ durationMs: 12 })]);
+    expect(durations[0]).toMatchObject({ avgMs: 12, p95Ms: 12, maxMs: 12 });
   });
 });
 

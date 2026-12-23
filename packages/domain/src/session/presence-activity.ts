@@ -8,9 +8,11 @@
  * recently did an MCP tool call touch this Minsky session" — the same
  * question, against the same `presence_claims` table, keyed the same way
  * (`subject_kind = "session"`). Before this extraction each site carried its
- * own independently-written copy of the query; this module is the single
- * source of truth both consult, so a future fix to the freshness lookup (or
- * its fail-open/logging posture) lands once, not twice.
+ * own independently-written copy of the query; this module now holds both
+ * lookups. The one-session form (`resolveLastPresenceActivityAtMs`) reads
+ * through the presence repository and the many-session form
+ * (`buildPresenceQuery`) is SQL of its own, so a change to what counts as
+ * activity has to reach both.
  *
  * See `computeDispatchStaleness`'s docstring
  * (`@minsky/domain/session/dispatch-recovery-classifier`) for the full
@@ -30,6 +32,20 @@
  * @see docs/architecture/presence-claims.md — the presence-claim subsystem this borrows
  */
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "../errors/index";
+
+/**
+ * The same lookup for many sessions in one raw-SQL query, for a caller that may
+ * not query once per session (the dispatch-watchdog sweep). Parameters are the
+ * session ids; each row is `subject_id` and `latest_at` in epoch milliseconds.
+ */
+export function buildPresenceQuery(sessionCount: number): string {
+  const placeholders = Array.from({ length: sessionCount }, (_, i) => `$${i + 1}`).join(", ");
+  return `SELECT subject_id, floor(extract(epoch from max(last_refreshed_at)) * 1000)::bigint AS latest_at
+         FROM presence_claims
+         WHERE subject_kind = 'session' AND subject_id IN (${placeholders})
+         GROUP BY subject_id`;
+}
 
 /**
  * The minimal provider shape this lookup needs — a `getDatabaseConnection`
@@ -61,6 +77,34 @@ export interface PresenceActivityLogContext {
  * ordering desc by `lastRefreshedAt` (the first row is already the
  * freshest).
  */
+/**
+ * Strict variant: distinguishes "signal unavailable" from "available, no claim recorded".
+ * Returns null ONLY when the signal was queried successfully and no claim exists; every
+ * unavailable state (no provider, no connection, no repository, query failure, empty
+ * subject) THROWS. Safety gates that must fail closed use this; best-effort callers use
+ * `resolveLastPresenceActivityAtMs`.
+ */
+export async function resolveLastPresenceActivityAtMsStrict(
+  subjectId: string | null,
+  provider: PresenceActivityProvider | null | undefined
+): Promise<number | null> {
+  if (!subjectId) throw new Error("presence liveness unavailable: no session id");
+  if (!provider?.getDatabaseConnection) {
+    throw new Error("presence liveness unavailable: no persistence provider");
+  }
+  const db = await provider.getDatabaseConnection();
+  if (!db) throw new Error("presence liveness unavailable: no database connection");
+  const { buildPresenceClaimRepository } = await import("../presence/index");
+  const repo = buildPresenceClaimRepository(db);
+  if (!repo) throw new Error("presence liveness unavailable: no presence repository");
+  const claims = await repo.listClaims("session", subjectId, Number.MAX_SAFE_INTEGER);
+  const freshest = claims[0]?.lastRefreshedAt;
+  if (!freshest) return null;
+  const ms = Date.parse(freshest);
+  if (!Number.isFinite(ms)) throw new Error("presence liveness unavailable: unparseable timestamp");
+  return ms;
+}
+
 export async function resolveLastPresenceActivityAtMs(
   subjectId: string | null,
   provider: PresenceActivityProvider | null | undefined,
@@ -111,7 +155,7 @@ export async function resolveLastPresenceActivityAtMs(
     log.warn(
       `[${logContext.source}] resolveLastPresenceActivityAtMs resolution failed unexpectedly ` +
         "(degrading to no presence signal)",
-      { subjectId, error: err instanceof Error ? err.message : String(err) }
+      { subjectId, error: getLoggableErrorSummary(err) }
     );
     return null;
   }

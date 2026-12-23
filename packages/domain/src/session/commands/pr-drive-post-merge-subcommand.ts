@@ -6,18 +6,18 @@
  * doc-comment for why), this mode is invoked AFTER the orchestrator's own
  * `session.pr.merge` call succeeds, to compose the existing
  * `deployment.wait-for-latest` waiter across every deploy service the merged
- * PR affected — reusing `findAffectedServices` (mt#2647,
- * `@minsky/domain/deployment`) for detection instead of reimplementing a
- * deploy-surface classifier.
+ * PR affected — reusing `servicesToVerify` (`../../deployment/restart-rule`)
+ * for detection instead of reimplementing a classifier.
  *
  * Affected-service resolution:
  *  - `params.services` (explicit) wins when provided — no PR-diff lookup.
  *  - Otherwise, the session's merged PR's changed files are listed via
  *    `RepositoryBackend.review.listChangedFiles` and matched through
- *    `findAffectedServices` against the services that declare a
- *    `deploy.config.ts` (`listServicesWithDeployConfig`).
- *  - Zero affected services (not a deploy-surface PR, or the explicit list
- *    was empty) resolves with `skipped: true` — nothing to watch.
+ *    `servicesToVerify` against the services that declare a
+ *    `deploy.config.ts` and are not declared not-deployed (`listDeployableServices`).
+ *    A service run on this machine is watched only when the merge restarts it.
+ *  - Zero affected services (not a deploy-surface PR, no local service that
+ *    restarts for it, or an empty explicit list) resolves with `skipped: true`.
  */
 
 import { MinskyError, ResourceNotFoundError, getErrorMessage } from "../../errors/index";
@@ -26,12 +26,19 @@ import type { SessionProviderInterface } from "../types";
 import type { RepositoryBackend } from "../../repository/index";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
 import {
-  findAffectedServices,
-  listServicesWithDeployConfig,
+  servicesThatRestartInSlices,
+  servicesToVerify,
+  type ServiceRestarts,
+} from "../../deployment/restart-rule";
+import {
+  listDeployableServices,
   resolveAdapter,
   resolveDeploymentConfig,
   assessBuildIdentity,
+  assessBuildIdentityContaining,
+  gitCommitContains,
   type BuildIdentity,
+  type BuildIdentityAssessment,
   type DeploymentRecord,
 } from "../../deployment/index";
 
@@ -86,6 +93,13 @@ export interface SessionPrDrivePostMergeDependencies {
   /** Test seam: list services that declare a deploy.config.ts. Defaults to filesystem scan. */
   listAvailableServices?: () => string[];
   /**
+   * Test seam: which of the available services run on this machine. Defaults to
+   * those whose `deploy.config.ts` declares `platform: "local"`.
+   */
+  listLocalServices?: (available: readonly string[]) => Promise<string[]>;
+  /** Test seam: which of them restart for these files. Defaults to following their imports. */
+  servicesThatRestart?: (changedFiles: readonly string[]) => Promise<ServiceRestarts>;
+  /**
    * Test seam: wait for a service's latest deployment. Defaults to
    * `resolveDeploymentConfig(service)` + `resolveAdapter(config).waitForLatestDeployment(...)`
    * — the same production path `deployment.wait-for-latest` uses.
@@ -94,6 +108,16 @@ export interface SessionPrDrivePostMergeDependencies {
     service: string,
     options: { timeoutSeconds?: number; pollIntervalSeconds?: number; notBefore?: string }
   ) => Promise<DeploymentRecord>;
+  /**
+   * Test seam: judge whether `deployment` carries `mergedCommitSha`. Defaults
+   * to {@link defaultAssessIdentity}, which accepts a containing commit for a
+   * `local` target (mt#5327) and requires an exact match everywhere else.
+   */
+  assessIdentity?: (
+    service: string,
+    deployment: DeploymentRecord,
+    mergedCommitSha: string | undefined
+  ) => Promise<BuildIdentityAssessment>;
 }
 
 export interface SessionPrDrivePostMergeResult {
@@ -133,6 +157,43 @@ export interface SessionPrDrivePostMergeResult {
   deployBoundApplied: boolean;
 }
 
+/**
+ * A `local` target runs whatever its checkout held at start-up, so a later
+ * commit that contains the merge carries it (mt#5327). Every other platform
+ * keeps the exact-match judgement. A service whose config cannot be loaded
+ * gets the exact-match judgement too, which is the stricter of the two.
+ */
+async function defaultAssessIdentity(
+  service: string,
+  deployment: DeploymentRecord,
+  mergedCommitSha: string | undefined
+): Promise<BuildIdentityAssessment> {
+  let platform: string | null = null;
+  try {
+    platform = (await resolveDeploymentConfig(service)).config.platform;
+  } catch {
+    // intentional-swallow: no loadable config means no local target; exact match applies.
+    platform = null;
+  }
+  return platform === "local"
+    ? assessBuildIdentityContaining(deployment, mergedCommitSha, gitCommitContains)
+    : assessBuildIdentity(deployment, mergedCommitSha);
+}
+
+async function defaultListLocalServices(available: readonly string[]): Promise<string[]> {
+  const local: string[] = [];
+  for (const service of available) {
+    try {
+      const { config } = await resolveDeploymentConfig(service);
+      if (config.platform === "local") local.push(service);
+    } catch {
+      // intentional-swallow: a service whose config does not load is watched like a hosted one, and
+      // the watch then reports the config error.
+    }
+  }
+  return local;
+}
+
 async function defaultWaitForDeployment(
   service: string,
   options: { timeoutSeconds?: number; pollIntervalSeconds?: number; notBefore?: string }
@@ -151,12 +212,14 @@ export async function sessionPrDrivePostMerge(
   params: SessionPrDrivePostMergeParams,
   deps: SessionPrDrivePostMergeDependencies
 ): Promise<SessionPrDrivePostMergeResult> {
-  const listAvailableServices = deps.listAvailableServices ?? listServicesWithDeployConfig;
+  const listAvailableServices = deps.listAvailableServices ?? listDeployableServices;
   const waitForDeployment = deps.waitForDeployment ?? defaultWaitForDeployment;
+  const assessIdentity = deps.assessIdentity ?? defaultAssessIdentity;
 
   try {
     let services: string[];
     let matchedFiles: string[] = [];
+    let attributed: string[] = [];
 
     if (params.services !== undefined) {
       // An explicit override wins outright — including an explicitly EMPTY
@@ -231,12 +294,22 @@ export async function sessionPrDrivePostMerge(
 
       const changedFiles = await backend.review.listChangedFiles(prNumber);
       const available = listAvailableServices();
-      const detection = findAffectedServices(
-        changedFiles.map((f) => f.filename),
-        available
+      // A moved file is loaded under its old path until the restart, so both names count.
+      const filenames = changedFiles.flatMap((f) =>
+        f.previousFilename ? [f.filename, f.previousFilename] : [f.filename]
       );
+      const servicesThatRestart =
+        deps.servicesThatRestart ??
+        ((files: readonly string[]) => servicesThatRestartInSlices(files, process.cwd()));
+      const detection = servicesToVerify({
+        changedFiles: filenames,
+        availableServices: available,
+        localServices: await (deps.listLocalServices ?? defaultListLocalServices)(available),
+        restarts: await servicesThatRestart(filenames),
+      });
       services = detection.services;
       matchedFiles = detection.matchedFiles;
+      attributed = detection.attributed;
     }
 
     if (services.length === 0) {
@@ -247,7 +320,9 @@ export async function sessionPrDrivePostMerge(
         skipReason:
           params.services !== undefined
             ? "explicit services list was empty"
-            : "no deploy-surface files changed by this PR",
+            : attributed.length > 0
+              ? "no service loads the files changed by this PR, so none restarts for it"
+              : "no deploy-surface files changed by this PR",
         matchedFiles,
         // Nothing was watched, so the bound is vacuously irrelevant — report
         // it as applied rather than implying an unbounded check happened.
@@ -270,7 +345,7 @@ export async function sessionPrDrivePostMerge(
       // mt#4583: per-service, because services deploy independently — one can
       // carry this merge while another is still serving a neighbour's build,
       // and a single aggregate verdict would hide that.
-      const identity = assessBuildIdentity(deployment, params.mergedCommitSha);
+      const identity = await assessIdentity(service, deployment, params.mergedCommitSha);
       results.push({
         service,
         deployment,

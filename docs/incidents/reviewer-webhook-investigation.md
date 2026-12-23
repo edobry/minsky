@@ -3,23 +3,20 @@
 **Purpose:** Given a missed review on PR #N at time T, this guide explains how to
 query the persisted webhook-event data to determine where processing failed.
 
-**Shipped by:** mt#1372 (forward-instrumentation rescope, 2026-05-10)
-
 ---
 
 ## Background
 
-Three confirmed instances (PR #677, #748, #761, 2026-04-23–24) showed the
-`minsky-reviewer[bot]` failing to post a review with no forensic trail. The root
-cause could not be determined because:
+Three confirmed instances showed the `minsky-reviewer[bot]` failing to post a review
+with no forensic trail. The root cause could not be determined because:
 
 1. GitHub App webhook delivery history retention (~14 days) had expired.
 2. Railway log retention was insufficient for the investigation window.
 3. The agent cannot authenticate to App-admin endpoints (`/app/hook/deliveries`)
    from its normal context.
 
-This document describes the `reviewer_webhook_events` table added by mt#1372 to
-capture full forensic context for every future missed-review incident.
+The `reviewer_webhook_events` table captures full forensic context for every
+missed-review incident, so those three gaps no longer block a diagnosis.
 
 ---
 
@@ -157,16 +154,16 @@ Railway log lines with `event=review_error` or a process restart at that timesta
 
 ## Cross-Reference with Calibration Data
 
-The calibration data at `~/.claude/projects/.../memory/project_mt1110_calibration_data.md`
-records observed instances with PR numbers and approximate timestamps. To cross-reference:
+The calibration data for missed reviews records observed instances with PR numbers and
+approximate timestamps. To cross-reference:
 
-1. Find the push timestamp from the calibration data (e.g. PR #677, push at ~12:41 UTC 2026-04-23).
-2. Query `reviewer_webhook_events` with `received_at BETWEEN '2026-04-23T12:35:00Z' AND '2026-04-23T13:00:00Z'`.
+1. Find the push timestamp from the calibration data.
+2. Query `reviewer_webhook_events` with `received_at BETWEEN '<push - 6 min>' AND '<push + 19 min>'`.
 3. Compare the `delivery_id` against GitHub App delivery history (if still within retention window).
 4. Check the `outcome` column for the failure stage.
 
-Note: The 3 historical instances (PR #677, #748, #761) pre-date mt#1372 and have no rows.
-This table captures all events from the deployment of mt#1372 onwards.
+Note: The 3 historical instances pre-date the table and have no rows. The table captures
+all events from its deployment onwards.
 
 ---
 
@@ -260,17 +257,15 @@ When a dispatch error or reviewer failure occurs, the service emits:
 
 This is the `OperatorNotify` equivalent for the Railway-deployed reviewer service.
 Railway log monitoring can alert on `event=webhook_processing_failed` for automated
-escalation. Distinct from mt#1310 alerts (which fire when an expected review is absent
+escalation. Distinct from the absent-review alert (which fires when an expected review is absent
 from GitHub's perspective — a different detection point).
 
 ---
 
 ## Related
 
-- mt#1372 — this task (forward instrumentation)
-- mt#1310 — sibling alert: fires when expected review is absent from GitHub
-- mt#1260 — sweeper: retriggers reviews when they're missing at sweep time
-- mt#1110 — calibration data with historical missed-review instances
+- The absent-review alert — fires when an expected review is absent from GitHub
+- The review sweeper — retriggers reviews when they're missing at sweep time
 - `services/reviewer/src/webhook-events.ts` — persistence module
 - `services/reviewer/src/db/schemas/webhook-events-schema.ts` — Drizzle schema
 - `services/reviewer/scripts/smoke-webhook-events.ts` — verification smoke script

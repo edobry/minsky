@@ -48,6 +48,7 @@ import {
   SYSTEMIC_DISTINCT_PR_THRESHOLD,
   type ReviewFailureClass,
 } from "../src/failure-alert";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 interface ReplayRow {
   processedAt: Date;
@@ -237,6 +238,6 @@ async function main(): Promise<number> {
 main()
   .then((code) => process.exit(code))
   .catch((err: unknown) => {
-    console.error("REPLAY FAILED:", err instanceof Error ? err.message : String(err));
+    console.error("REPLAY FAILED:", getLoggableErrorSummary(err));
     process.exit(1);
   });

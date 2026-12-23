@@ -486,8 +486,10 @@ dependencies = [
 name = "cockpit-tray"
 version = "0.1.0"
 dependencies = [
+ "auto-launch",
  "block2",
  "filetime",
+ "libc",
  "notify",
  "notify-debouncer-mini",
  "objc2",

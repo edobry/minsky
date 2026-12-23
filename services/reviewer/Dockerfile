@@ -1,4 +1,13 @@
-FROM oven/bun:1.3-slim AS base
+# Digest-pinned per the root Dockerfile's mt#1726 convention; rotate all four
+# `FROM oven/bun` lines together (root, cockpit's two stages, this one).
+FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS base
+
+# `ps` tells whether the process that holds a review's marker still runs
+# (src/marker-holder.ts). The `claude` program is deliberately not here: this image is
+# public, and its license does not allow handing it on (src/claude-program.ts).
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends procps \
+  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -46,14 +55,7 @@ COPY services/site/package.json ./services/site/package.json
 # the root `prepare: husky` and any other install hooks (none of which need
 # to run inside the production container — husky is a dev-only git-hooks
 # helper and is not present in --production deps anyway).
-# Bun 1.3.x streaming tarball extraction intermittently fails `bun install`
-# (~30% of full installs) -- mt#3623, upstream oven-sh/bun#34821 (fix PR #34827
-# unmerged). The retry is the load-bearing mitigation: the failure is an
-# intermittent truncated download, so a fresh attempt succeeds. The env var is a
-# secondary hedge that disables the implicated streaming path; it is set inline
-# rather than via ENV so it does not persist into the runtime image. Remove both
-# when a bun release carries the upstream fix.
-RUN for i in 1 2 3; do if BUN_FEATURE_FLAG_DISABLE_STREAMING_INSTALL=1 bun install --frozen-lockfile --production --ignore-scripts; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
+RUN bun install --frozen-lockfile --production --ignore-scripts
 
 # Source for workspace packages and the reviewer service.
 COPY packages/shared/src ./packages/shared/src
@@ -63,10 +65,16 @@ COPY packages/domain/tsconfig.json ./packages/domain/tsconfig.json
 COPY services/reviewer/src ./services/reviewer/src
 COPY services/reviewer/migrations ./services/reviewer/migrations
 COPY services/reviewer/tsconfig.json ./services/reviewer/tsconfig.json
+# In Minikube an init container applies the migrations with this (deploy/minikube/chart.ts).
+COPY services/reviewer/scripts/migrate.ts ./services/reviewer/scripts/migrate.ts
 
 # Railway provides PORT; we default to 3000 for local.
 ENV PORT=3000
 EXPOSE 3000
+
+# A container has no checkout, so the build says which commit it holds. /health reports it.
+ARG MINSKY_BUILD_COMMIT=""
+ENV MINSKY_BUILD_COMMIT=$MINSKY_BUILD_COMMIT
 
 # Bun runs TypeScript directly; no separate build step needed.
 CMD ["bun", "run", "services/reviewer/src/server.ts"]

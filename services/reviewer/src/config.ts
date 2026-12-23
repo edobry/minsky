@@ -6,7 +6,9 @@
  * required variables are missing.
  */
 
+import { parsePositiveIntEnvWithPrefix } from "@minsky/shared/parse-positive-int-env";
 import { log } from "./logger";
+import { CLAUDE_EFFORTS, type ClaudeEffort } from "./claude-effort";
 
 /**
  * The model providers the reviewer can be configured to use.
@@ -20,6 +22,38 @@ export const REVIEWER_PROVIDERS = ["openai", "google", "anthropic"] as const;
 
 export type ReviewerProvider = (typeof REVIEWER_PROVIDERS)[number];
 
+/**
+ * How the OpenAI provider authenticates. `api-key` is metered API usage. `subscription`
+ * uses the operator's ChatGPT plan through a one-time browser sign-in
+ * (`bun scripts/openai-subscription.ts login`) and needs no API key.
+ */
+export const OPENAI_AUTH_MODES = ["api-key", "subscription"] as const;
+
+export type OpenAIAuthMode = (typeof OPENAI_AUTH_MODES)[number];
+
+/**
+ * How the Anthropic provider authenticates. `api-key` is metered API usage. `subscription`
+ * runs each review through the operator's own `claude` CLI login (or a
+ * `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`) and needs no API key.
+ */
+export const ANTHROPIC_AUTH_MODES = ["api-key", "subscription"] as const;
+
+export type AnthropicAuthMode = (typeof ANTHROPIC_AUTH_MODES)[number];
+
+/** The model family that wrote a pull request, as far as its text shows. */
+export type ImplementerFamily = "anthropic" | "openai" | "unknown";
+
+/** Why a config is in a route. Carried on the config so the review can report it. */
+export interface ReviewRoute {
+  family: ImplementerFamily;
+  /** `primary` is the first choice for this pull request; `fallback` runs only after a usage limit. */
+  role: "primary" | "fallback";
+  /** False when the routed provider is not `REVIEWER_PROVIDER`; the model experiment then does not apply. */
+  isDefaultProvider: boolean;
+  /** A line for the review header. Set when a reader would otherwise assume a cross-family review. */
+  note?: string;
+}
+
 export interface ReviewerConfig {
   appId: number;
   privateKey: string;
@@ -32,16 +66,29 @@ export interface ReviewerConfig {
   provider: ReviewerProvider;
   providerApiKey: string;
   providerModel: string;
+  /** Absent means `api-key`. Only read by the OpenAI provider. */
+  openaiAuth?: OpenAIAuthMode;
+  /** Absent means `api-key`. Only read by the Anthropic provider. */
+  anthropicAuth?: AnthropicAuthMode;
+  /** Reasoning effort for `claude` CLI review runs. Absent means the provider's default. */
+  claudeEffort?: ClaudeEffort;
+  /** Set by per-PR routing (`reviewer-routing.ts`). Absent when routing is off. */
+  route?: ReviewRoute;
 
   tier2Enabled: boolean;
 
-  // Optional Minsky MCP endpoint, used for both provenance-based tier
-  // resolution (mt#1085) and task-spec fetch (mt#1187). When either field
-  // is absent, both features fall back to their degraded paths — tier falls
-  // back to the PR-body marker, task spec stays null. A startup warning is
-  // logged in that case.
+  // Optional Minsky MCP endpoint, for sending `pr.review_posted` events and for
+  // the adoption sweeper. Tier and task spec come from the database, not from
+  // here. A startup warning is logged when either field is absent.
   mcpUrl: string | undefined;
   mcpToken: string | undefined;
+
+  /**
+   * Bearer token for `POST /retrigger` and nothing else. When it is absent the route
+   * accepts `mcpToken`. It is separate because `mcpToken` also switches on MCP calls and
+   * the adoption sweeper, which a locally supervised reviewer must not gain by the way.
+   */
+  retriggerToken?: string;
 
   port: number;
   logLevel: "debug" | "info" | "warn" | "error";
@@ -110,6 +157,39 @@ export const REVIEWER_CALLTIME_ENV_VAR_NAMES = {
    * ends the experiment with no deploy of new code.
    */
   EXPERIMENT_MODEL: "REVIEWER_EXPERIMENT_MODEL",
+  /**
+   * `"true"` chooses the reviewer per pull request: a provider from a different model
+   * family than the one that wrote the change, falling back to the other provider when
+   * a subscription plan has no usage left. Unset, every review uses `REVIEWER_PROVIDER`.
+   * Read in `reviewer-routing.ts`.
+   */
+  ROUTE_BY_AUTHOR: "REVIEWER_ROUTE_BY_AUTHOR",
+  /** Model for the OpenAI provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
+  MODEL_OPENAI: "REVIEWER_MODEL_OPENAI",
+  /** Model for the Anthropic provider when routing selects it and it is not `REVIEWER_PROVIDER`. */
+  MODEL_ANTHROPIC: "REVIEWER_MODEL_ANTHROPIC",
+  /**
+   * `"false"` keeps the workspace of a merged pull request. Set it where the workspace
+   * folders are out of reach, as in a container: the cleanup would find no folder and
+   * delete the record, and the real folder would stay behind with nothing pointing to it.
+   * Unset, the domain's own rule decides. Read in `at-merge-sync.ts`.
+   */
+  WORKSPACE_CLEANUP: "REVIEWER_WORKSPACE_CLEANUP",
+} as const;
+
+/**
+ * Sets `ReviewerConfig.retriggerToken`. `scripts/local-start.ts` fills it from `mcp.auth.token`.
+ *
+ * No `MINSKY_` prefix: the Minsky config loader, which also runs in this process, would read
+ * `MINSKY_REVIEWER_RETRIGGER_TOKEN` as an unknown key of its strict `reviewer` section and fail.
+ */
+export const RETRIGGER_TOKEN_ENV_VAR = "REVIEWER_RETRIGGER_TOKEN";
+
+/** The model each provider uses when none is configured. */
+export const DEFAULT_PROVIDER_MODELS = {
+  openai: "gpt-5",
+  google: "gemini-2.5-pro",
+  anthropic: "claude-opus-5-6",
 } as const;
 
 /**
@@ -123,17 +203,7 @@ export const REVIEWER_CALLTIME_ENV_VAR_NAMES = {
  * Exported for tests.
  */
 export function parsePositiveIntEnv(name: string, fallback: number): number {
-  const raw = process.env[name];
-  if (raw === undefined || raw === "") return fallback;
-  // Strict integer parse: no leading whitespace, optional + sign, digits.
-  if (!/^\+?\d+$/.test(raw)) {
-    throw new Error(`minsky-reviewer: ${name} must be a positive integer (got "${raw}")`);
-  }
-  const value = Number.parseInt(raw, 10);
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error(`minsky-reviewer: ${name} must be a positive integer (got "${raw}")`);
-  }
-  return value;
+  return parsePositiveIntEnvWithPrefix("minsky-reviewer", name, fallback);
 }
 
 function requireEnv(name: string): string {
@@ -158,36 +228,48 @@ export function loadConfig(): ReviewerConfig {
     );
   }
 
+  const openaiAuth = optionalEnv("REVIEWER_OPENAI_AUTH", "api-key") as OpenAIAuthMode;
+  if (!OPENAI_AUTH_MODES.includes(openaiAuth)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_OPENAI_AUTH must be one of ${OPENAI_AUTH_MODES.join("|")}, got "${openaiAuth}"`
+    );
+  }
+
+  const anthropicAuth = optionalEnv("REVIEWER_ANTHROPIC_AUTH", "api-key") as AnthropicAuthMode;
+  if (!ANTHROPIC_AUTH_MODES.includes(anthropicAuth)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_ANTHROPIC_AUTH must be one of ${ANTHROPIC_AUTH_MODES.join("|")}, got "${anthropicAuth}"`
+    );
+  }
+
+  const claudeEffortRaw = process.env["REVIEWER_CLAUDE_EFFORT"];
+  if (claudeEffortRaw && !CLAUDE_EFFORTS.includes(claudeEffortRaw as ClaudeEffort)) {
+    throw new Error(
+      `minsky-reviewer: REVIEWER_CLAUDE_EFFORT must be one of ${CLAUDE_EFFORTS.join("|")}, got "${claudeEffortRaw}"`
+    );
+  }
+  const claudeEffort = claudeEffortRaw ? (claudeEffortRaw as ClaudeEffort) : undefined;
+
   const providerApiKey = (() => {
     switch (provider) {
       case "openai":
-        return requireEnv("OPENAI_API_KEY");
+        return openaiAuth === "subscription" ? "" : requireEnv("OPENAI_API_KEY");
       case "google":
         return requireEnv("GOOGLE_AI_API_KEY");
       case "anthropic":
-        return requireEnv("ANTHROPIC_API_KEY");
+        return anthropicAuth === "subscription" ? "" : requireEnv("ANTHROPIC_API_KEY");
     }
   })();
 
-  const providerModel = (() => {
-    switch (provider) {
-      case "openai":
-        return optionalEnv("REVIEWER_MODEL", "gpt-5");
-      case "google":
-        return optionalEnv("REVIEWER_MODEL", "gemini-2.5-pro");
-      case "anthropic":
-        return optionalEnv("REVIEWER_MODEL", "claude-sonnet-4-6");
-    }
-  })();
+  const providerModel = optionalEnv("REVIEWER_MODEL", DEFAULT_PROVIDER_MODELS[provider]);
 
   const mcpUrl = process.env["MINSKY_MCP_URL"] ?? undefined;
   const mcpToken = process.env["MINSKY_MCP_AUTH_TOKEN"] ?? undefined;
 
   if (!mcpUrl || !mcpToken) {
     log.warn(
-      "minsky-reviewer: MINSKY_MCP_URL or MINSKY_MCP_AUTH_TOKEN is not set. " +
-        "Provenance-based tier resolution (mt#1085) falls back to the PR-body marker, " +
-        "and task-spec fetch (mt#1187) is disabled for every review."
+      "minsky-reviewer: MINSKY_MCP_URL or MINSKY_MCP_AUTH_TOKEN is not set, so no " +
+        "pr.review_posted event is sent to a Minsky server."
     );
   }
 
@@ -200,11 +282,15 @@ export function loadConfig(): ReviewerConfig {
     provider,
     providerApiKey,
     providerModel,
+    openaiAuth,
+    anthropicAuth,
+    claudeEffort,
 
     tier2Enabled: optionalEnv("MINSKY_REVIEWER_TIER2_ENABLED", "false") === "true",
 
     mcpUrl,
     mcpToken,
+    retriggerToken: process.env[RETRIGGER_TOKEN_ENV_VAR] || undefined,
 
     port: parseInt(optionalEnv("PORT", "3000"), 10),
     logLevel: optionalEnv("LOG_LEVEL", "info") as ReviewerConfig["logLevel"],

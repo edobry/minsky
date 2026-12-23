@@ -5,6 +5,7 @@ import type {
   DeleteTaskOptions,
   TaskBackend as TaskBackendInterface,
   StatusWriteOutcome,
+  TaskServiceOptions,
 } from "./types";
 import { createMinskyTaskBackend } from "./minskyTaskBackend";
 import { createGitHubIssuesTaskBackend } from "./githubIssuesTaskBackend";
@@ -12,7 +13,7 @@ import { getGitHubBackendConfig } from "./githubBackendConfig";
 import { createTaskService } from "./multi-backend-service";
 import { TaskBackend } from "../configuration/backend-detection";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "../errors/index";
+import { getErrorMessage, getLoggableErrorSummary } from "../errors/index";
 import { resolveProjectIdentity } from "../project/identity";
 import { resolveProjectScope, type ScopeResolverDb } from "../project/scope-resolver";
 import { isAllProjects } from "../project/scope";
@@ -110,14 +111,17 @@ export interface TaskServiceInterface {
   getBackendForTask?(taskId: string): Promise<string>;
   listBackends?(): Pick<TaskBackendInterface, "name" | "prefix">[];
   updateTask?(taskId: string, updates: Partial<Task>): Promise<Task>;
+  /**
+   * Replace a task's text only if it still is `expected`. `replaced: false`
+   * means somebody else changed it in between and nothing was written. Used by
+   * `spec-write-gate.ts`, so that the text it compared is the text it replaces.
+   */
+  replaceTaskSpec?(taskId: string, expected: string, next: string): Promise<{ replaced: boolean }>;
   setDefaultBackend?(backendName: string): void;
 }
 
-export interface TaskServiceOptions {
-  workspacePath: string;
-  backend?: string;
-  persistenceProvider: import("../persistence/types").BasePersistenceProvider;
-}
+// Declared in ./types; re-exported for importers of this module
+export type { TaskServiceOptions };
 
 // ---- Factory Functions ----
 
@@ -142,16 +146,24 @@ export function classifyBackendUnavailableSeverity(
   return configuredButUnavailable ? "error" : "warn";
 }
 
-export async function createConfiguredTaskService(options: {
-  workspacePath: string;
-  backend?: string;
-  persistenceProvider: import("../persistence/types").BasePersistenceProvider;
-  /** Injectable warn/error sink (mt#3628); defaults to the real shared logger. */
-  logSink?: TaskServiceLogSink;
-}): Promise<TaskServiceInterface> {
+async function loadTaskConfiguration() {
+  const { getConfiguration } = await import("../configuration");
+  return getConfiguration();
+}
+
+export async function createConfiguredTaskService(
+  options: {
+    workspacePath: string;
+    backend?: string;
+    persistenceProvider: import("../persistence/types").BasePersistenceProvider;
+    /** Injectable warn/error sink (mt#3628); defaults to the real shared logger. */
+    logSink?: TaskServiceLogSink;
+  },
+  deps = { createTaskService, loadTaskConfiguration }
+): Promise<TaskServiceInterface> {
   const logSink = options.logSink ?? defaultTaskServiceLogSink;
   // Create task service - handles single or multiple backends based on options
-  const service = createTaskService({ workspacePath: options.workspacePath });
+  const service = deps.createTaskService({ workspacePath: options.workspacePath });
 
   // If specific backend requested, only register that backend
   if (options.backend) {
@@ -160,12 +172,11 @@ export async function createConfiguredTaskService(options: {
       // Covers "github", "github-issues", "GITHUB", "GITHUB_ISSUES".
       let githubBackendEnabled = false;
       try {
-        const { getConfiguration } = await import("../configuration");
-        const appConfig = getConfiguration();
+        const appConfig = await deps.loadTaskConfiguration();
         githubBackendEnabled = appConfig.tasks.githubBackend.enabled;
       } catch (error) {
         log.debug("Could not read configuration for github backend flag", {
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
       }
       if (!githubBackendEnabled) {
@@ -216,7 +227,7 @@ export async function createConfiguredTaskService(options: {
             service.registerBackend(minskyBackend);
             log.debug("Minsky backend registered successfully");
           } catch (error) {
-            log.debug("Minsky backend not available", { error: getErrorMessage(error) });
+            log.debug("Minsky backend not available", { error: getLoggableErrorSummary(error) });
             throw new Error(
               `Minsky backend requested but not available: ${getErrorMessage(error)}`
             );
@@ -243,12 +254,11 @@ export async function createConfiguredTaskService(options: {
         // Check the config flag first (default: false — github backend is disabled by default)
         let githubBackendEnabled = false;
         try {
-          const { getConfiguration } = await import("../configuration");
-          const appConfig = getConfiguration();
+          const appConfig = await deps.loadTaskConfiguration();
           githubBackendEnabled = appConfig.tasks.githubBackend.enabled;
         } catch (error) {
           log.debug("Could not read configuration for github backend flag", {
-            error: getErrorMessage(error),
+            error: getLoggableErrorSummary(error),
           });
         }
         if (!githubBackendEnabled) {
@@ -272,7 +282,7 @@ export async function createConfiguredTaskService(options: {
           }
         }
       } catch (error) {
-        log.debug("GitHub backend not available", { error: getErrorMessage(error) });
+        log.debug("GitHub backend not available", { error: getLoggableErrorSummary(error) });
       }
 
       // Add minsky backend (mt# prefix) - persistence is guaranteed
@@ -330,11 +340,11 @@ export async function createConfiguredTaskService(options: {
               "Minsky task backend unavailable: Postgres is configured but persistence " +
                 "failed to initialize — the 'mt' task backend will NOT be registered. " +
                 "This is a genuine outage, not the expected local/dev degraded mode.",
-              { error: getErrorMessage(error) }
+              { error: getLoggableErrorSummary(error) }
             );
           } else {
             logSink.warn("Minsky backend database connection failed", {
-              error: getErrorMessage(error),
+              error: getLoggableErrorSummary(error),
             });
           }
 
@@ -368,8 +378,7 @@ export async function createConfiguredTaskService(options: {
       // Set the configured default backend (respect tasks.backend configuration with fallback to 'minsky')
       let configuredBackend: string | undefined;
       try {
-        const { getConfiguration } = await import("../configuration");
-        const config = getConfiguration();
+        const config = await deps.loadTaskConfiguration();
         configuredBackend = config.tasks.backend; // Config system handles default fallback
         if (configuredBackend) {
           service.setDefaultBackend?.(configuredBackend);
@@ -377,7 +386,7 @@ export async function createConfiguredTaskService(options: {
         log.debug(`Set default backend to '${configuredBackend}' from configuration`);
       } catch (error) {
         log.debug("Could not read configuration for default backend", {
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
         // Fallback to 'minsky' if config system fails
         configuredBackend = TaskBackend.MINSKY;
@@ -401,7 +410,7 @@ export async function createConfiguredTaskService(options: {
         );
       }
     } catch (error) {
-      log.warn("Failed to register some backends", { error: getErrorMessage(error) });
+      log.warn("Failed to register some backends", { error: getLoggableErrorSummary(error) });
     }
   }
 

@@ -47,29 +47,39 @@
 // @see .minsky/hooks/duplicate-check-search-provenance.ts — the tasks_create sibling
 // @see mem#966 — the incident and the general rule
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readFileSync } from "node:fs";
-import { readInput } from "./types";
+import { findRepoRoot, readInput } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
-import { findToolCallsWithResults } from "./transcript";
-import type { ToolCallWithResult } from "./transcript";
+import { findToolCallsWithResults, resolveWriterTranscriptLines } from "./transcript";
+import type { ToolCallWithResult, TranscriptLine } from "./transcript";
 import { captureArtifact, CAPTURE_SCHEMA_VERSION } from "./judged-input-capture";
 import { extractNegativeControlRecords, mentionsNegativeControl } from "./test-first-evidence";
 import { extractExecutionEvidenceRecords } from "./require-execution-evidence-before-merge";
 import {
   callContainsQuotedFailure,
+  callMatchesCountClaim,
   callNamesSubject,
   claimedCheckKinds,
+  defaultSessionsDir,
+  extractBareIdentifiers,
+  extractCountClaims,
   extractQuotedFailures,
   extractStrictQuotedFailures,
   extractSubjectTokens,
-  failingTestRuns,
+  failingControlRuns,
   fileWrites,
   lastRunIndexOfKind,
   orderingAgainstWrites,
   CHECK_KINDS,
 } from "./evidence-provenance-table";
-import type { CheckKind, FileWrite, OrderingVerdict } from "./evidence-provenance-table";
+import type {
+  CheckKind,
+  FileWrite,
+  OrderingVerdict,
+  WorkspaceScope,
+} from "./evidence-provenance-table";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_EVIDENCE_PROVENANCE";
 
@@ -165,12 +175,34 @@ export interface ClaimVerdict {
   ordering: OrderingVerdict;
 }
 
+/**
+ * The workspace a hook invocation is judging, from the cwd the harness gave it
+ * (mt#5087). `findRepoRoot` walks up so a cwd that is a SUBDIRECTORY of the
+ * repo — routine, per `types.ts` §Repo-root resolution — still names the root;
+ * no cwd leaves the repo leg unset and the session-workspace leg standing.
+ * Shared with `scripts/replay-evidence-provenance.ts`, which reads the cwd off
+ * the transcript line instead, so a replay bounds writes the way the live guard
+ * did.
+ */
+export function workspaceScopeFor(cwd: string | undefined): WorkspaceScope {
+  return {
+    repoRoot: cwd && cwd.trim() !== "" ? findRepoRoot(cwd) : null,
+    sessionsDir: defaultSessionsDir(),
+  };
+}
+
 /** Every evidence record in `text`, judged against the session's calls. */
-export function judgeClaims(text: string, calls: readonly ToolCallWithResult[]): ClaimVerdict[] {
+export function judgeClaims(
+  text: string,
+  calls: readonly ToolCallWithResult[],
+  scope: WorkspaceScope
+): ClaimVerdict[] {
   const verdicts: ClaimVerdict[] = [];
   // The write side of the ordering join (mt#4236), computed once: a record is
   // stale when a file the discharging run READS was written after that run.
-  const writes: FileWrite[] = fileWrites(calls);
+  // Bounded to the workspace (mt#5087): a scratchpad write is not a file any
+  // run of the repo reads.
+  const writes: FileWrite[] = fileWrites(calls, scope);
 
   for (const record of extractNegativeControlRecords(text)) {
     const full = `${record.label}\n${record.body}`;
@@ -181,9 +213,29 @@ export function judgeClaims(text: string, calls: readonly ToolCallWithResult[]):
     // join alone false-positived on 4 of 4 sampled fires, every one of them a
     // record whose evidence was sitting in the body (see the table module).
     const quoted = extractQuotedFailures(full);
-    const reds = failingTestRuns(calls);
+    // Every run that can fail — a test runner observed red, a script harness or
+    // probe reporting failure in its own vocabulary, a typecheck-shaped control
+    // (mt#4309), and a detached run whose log a later read displayed (mt#5140:
+    // the read's output, joined to the run by the file path it redirected into).
+    // Widened from test runners alone because a control is an OBSERVATION, not
+    // a runner invocation, and 14 of 123 undischarged claims in a 21-day window
+    // were observed through something other than `bun test`.
+    const reds = failingControlRuns(calls);
+    // A THIRD discharge signal (mt#4306): the record states the red run's
+    // summary counts as one phrase (`17 pass / 7 fail`) where the runner prints
+    // two lines, so neither join above can see the paste. Signal only — it
+    // plays no part in adjudicability below.
+    const countClaims = extractCountClaims(full);
+    // And a FOURTH: an identifier the author wrote bare rather than backticked,
+    // which the subject extractor above cannot see. Same match as the subject
+    // join, discharge side only.
+    const bareIdentifiers = extractBareIdentifiers(full);
     const discharged = reds.some(
-      (c) => callContainsQuotedFailure(c, quoted) || callNamesSubject(c, tokens)
+      (c) =>
+        callContainsQuotedFailure(c, quoted) ||
+        callNamesSubject(c, tokens) ||
+        callMatchesCountClaim(c, countClaims) ||
+        callNamesSubject(c, bareIdentifiers)
     );
     // EITHER join discharges; NEITHER available is the only unadjudicable case.
     // A quoted failure is itself a checkable claim — a paste that appears in no
@@ -307,13 +359,21 @@ export const INJECTS_NOTHING_BY_DESIGN = true;
 // Dispatcher entry point (ADR-028 D1/D2)
 // ---------------------------------------------------------------------------
 
-export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | null {
+/**
+ * Injectable seams for `run()`. The dispatcher passes none; tests pass a
+ * transcript reader so a subagent fixture is value-only rather than a real file.
+ */
+export interface RunDeps {
+  parseTranscript?: (path: string) => TranscriptLine[];
+}
+
+export function run(
+  input: ToolHookInput,
+  ctx: DispatchContext,
+  deps: RunDeps = {}
+): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  if (
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes"
-  ) {
+  if (isTruthyEnvValue(overrideVal)) {
     return {
       auditLines: [
         `[evidence-record-provenance] OVERRIDE: ack=${overrideVal} session=${
@@ -323,11 +383,31 @@ export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | 
     };
   }
 
+  // WHICH transcript the claim is judged against (mt#5108). `transcriptLines`
+  // is the parent's by construction (mt#3293), and a subagent's write — the
+  // `implementer` pattern, where the dispatched agent runs the control and
+  // calls `session_pr_create` itself — is backed by runs the parent never made.
+  // Six of one window's nineteen fires were exactly that. The writer's own
+  // file is judged instead, writer-only; the measurement behind that choice is
+  // on the helper.
+  const writer = resolveWriterTranscriptLines(
+    input.agent_id,
+    ctx.transcriptCandidates,
+    ctx.transcriptLines,
+    deps.parseTranscript
+  );
+
   const base = {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
     toolName: input.tool_name ?? null,
     captureSchema: CAPTURE_SCHEMA_VERSION,
+    // Which agent wrote the artifact, and which transcript the verdict rests on
+    // — so a reviewer can open the file the guard actually read. Before mt#5108
+    // a subagent's record named only the parent `session_id`, and a reviewer
+    // following it found a transcript with no run in it either.
+    writerAgentId: input.agent_id ?? null,
+    judgedTranscript: writer.source,
   };
 
   const text = resolveArtifactText(input.tool_input);
@@ -335,7 +415,20 @@ export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | 
     return { calibration: { ...base, outcome: "skipped", reason: "no artifact text to read" } };
   }
 
-  const lines = ctx.transcriptLines;
+  if (writer.source === "writer-missing") {
+    // A subagent write whose transcript is not among the candidates. Judging
+    // it against the parent would produce the pre-mt#5108 miss under a verdict;
+    // `skipped` with the file named keeps the outage countable instead.
+    return {
+      calibration: {
+        ...base,
+        outcome: "skipped",
+        reason: `writer transcript agent-${input.agent_id}.jsonl not among candidates`,
+      },
+    };
+  }
+
+  const lines = writer.lines;
   if (!lines || lines.length === 0) {
     // A claim we cannot adjudicate is recorded as skipped, never as clean. A
     // guard whose "no transcript" path returned a pass would report an outage as
@@ -345,7 +438,7 @@ export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | 
     };
   }
 
-  const verdicts = judgeClaims(text, findToolCallsWithResults(lines));
+  const verdicts = judgeClaims(text, findToolCallsWithResults(lines), workspaceScopeFor(input.cwd));
   const judged = {
     ...base,
     // Every field on ClaimVerdict is rendered here, deliberately. The calibration

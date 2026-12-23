@@ -732,3 +732,20 @@ describe("environment configuration source — ambient-env isolation (mt#4221)",
     expect(config.mcp).toBeDefined();
   });
 });
+
+test("parses the configured Cockpit HTTPS origins as an array of authorities", () => {
+  const origins = ["https://node.example:9443", "https://node.example:8443"];
+  process.env.MINSKY_COCKPIT_TRUSTED_HTTPS_ORIGINS = origins.join(", ");
+  expect(loadEnvironmentConfiguration().cockpit).toMatchObject({ trustedHttpsOrigins: origins });
+});
+
+// mt#5631: the worker-interval wrapper's opt-in switch is read by scripts, never by config.
+// Unregistered, the generic MINSKY_* fallback derived a top-level `worker` key and every CLI
+// run with the switch set warned "Unrecognized top-level config key: worker".
+test("the worker-interval opt-in switch derives no config key and no mapping", () => {
+  expect(HOOK_ONLY_ENV_VARS.has("MINSKY_WORKER_INTERVALS")).toBe(true);
+  process.env.MINSKY_WORKER_INTERVALS = "1";
+  const config = loadEnvironmentConfiguration() as Record<string, unknown>;
+  expect(config.worker).toBeUndefined();
+  expect(getEnvironmentConfiguration().metadata.mappings.MINSKY_WORKER_INTERVALS).toBeUndefined();
+});

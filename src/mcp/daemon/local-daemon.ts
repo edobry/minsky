@@ -98,7 +98,9 @@ export function localDaemonTokenPath(env: NodeJS.ProcessEnv = process.env): stri
  *
  * Safe to keep short for two measured reasons: the shim's exit is a reliable
  * local disconnect signal, and a session reaped in error costs almost nothing —
- * mt#3811 measured 6/6 clients re-initializing transparently in 8–14ms.
+ * mt#3811 measured 6/6 clients re-initializing transparently in 8–14ms. That holds between
+ * calls only. A session with a request in progress is never reaped, however long the request
+ * runs (mt#5879).
  */
 export const LOCAL_DAEMON_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 

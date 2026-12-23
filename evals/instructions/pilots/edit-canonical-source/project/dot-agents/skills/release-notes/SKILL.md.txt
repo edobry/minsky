@@ -1,0 +1,5 @@
+# Release notes
+
+1. Collect the merged changes since the last tag.
+2. Group them by area.
+3. Write one line for each change.

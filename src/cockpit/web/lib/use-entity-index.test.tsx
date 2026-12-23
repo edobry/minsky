@@ -7,10 +7,11 @@
  * mechanics that are specific to `use-entity-index.ts`'s `TaskMetaBatcher`
  * and are hard to observe from a single-component test.
  */
+import { createTestQueryClient, jsonResponse } from "../test-utils/query-client";
 import { describe, test, expect, afterEach, mock } from "bun:test";
 import { act, render, cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { EntityRef } from "../components/EntityRef";
 import { useEntityIndex } from "./use-entity-index";
 import { Prose } from "../components/Prose";
@@ -21,14 +22,6 @@ afterEach(() => {
   cleanup();
   global.fetch = originalFetch;
 });
-
-function jsonResponse(body: unknown, ok = true): Response {
-  return { ok, json: async () => body } as Response;
-}
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
 
 describe("Task label channel — batching (mt#3174 acceptance test)", () => {
   test('K simultaneously-mounted <EntityRef type="task"> references issue ONE /api/tasks/meta request, not K', async () => {

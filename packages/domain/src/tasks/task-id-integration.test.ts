@@ -5,7 +5,6 @@
  * instead of executing CLI commands, following proper testing architecture.
  */
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
-import { setupTestMocks } from "../../../../src/utils/test-utils/mocking";
 import { log } from "../utils/logger";
 import { FakeGitService } from "../git/fake-git-service";
 import { FakeTaskService } from "./fake-task-service";
@@ -20,9 +19,6 @@ import { startSessionImpl } from "../session/start-session-operations";
 import type { SessionStartParameters } from "../schemas";
 import { RepositoryBackendType } from "../repository/index";
 import { type TaskServiceInterface } from "./taskService";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 describe("Task ID Integration Issues (Domain Layer Testing)", () => {
   beforeEach(() => {

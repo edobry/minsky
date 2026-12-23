@@ -29,7 +29,7 @@ import {
 } from "../../command-registry";
 import { log } from "@minsky/shared/logger";
 import { patchSection } from "./section-patch";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { EmbeddingService } from "@minsky/domain/ai/embeddings/types";
 import type { VectorStorage } from "@minsky/domain/storage/vector/types";
 import type { MemoryServiceSurface } from "@minsky/domain/memory/memory-service";
@@ -101,6 +101,12 @@ const memorySearchParams = {
     required: false as const,
     defaultValue: false,
   },
+  workspace: {
+    schema: z.string().optional(),
+    description:
+      "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+    required: false as const,
+  },
   allProjects: {
     schema: z.boolean().optional(),
     description:
@@ -142,16 +148,33 @@ const memoryListParams = {
     required: false as const,
     defaultValue: false,
   },
-  stale: {
+  unreadOrCold: {
     schema: z.boolean(),
     description:
-      "When true, filter to memories never accessed or older than the staleness threshold",
+      "When true, filter to memories never read OR last read longer ago than the threshold",
+    required: false as const,
+    defaultValue: false,
+  },
+  unreadOrColdDays: {
+    schema: z.number().int().positive(),
+    description: "Threshold (in days) for the --unread-or-cold filter; defaults to 90",
+    required: false as const,
+  },
+  // Deprecated aliases for the two params above, renamed by mt#4799 because
+  // "stale" already means "this memory's tracking task shipped" everywhere else
+  // in the codebase (`staleness.ts`, `task-state-assertion.ts`). Kept working
+  // rather than broken: this is an agent-facing tool surface, so a caller
+  // outside the repo can be passing --stale today and there is no way to find
+  // them. How the pair combines is `foldUnreadOrColdAliases` below.
+  stale: {
+    schema: z.boolean(),
+    description: "DEPRECATED alias for --unread-or-cold (mt#4799).",
     required: false as const,
     defaultValue: false,
   },
   stalenessDays: {
     schema: z.number().int().positive(),
-    description: "Threshold (in days) for the --stale filter; defaults to 90",
+    description: "DEPRECATED alias for --unread-or-cold-days (mt#4799).",
     required: false as const,
   },
   // mt#4767 curation filters. Added here as well as in the cockpit so the two
@@ -166,7 +189,8 @@ const memoryListParams = {
   neverAccessed: {
     schema: z.boolean(),
     description:
-      "When true, filter to memories never read since creation. Narrower than --stale, " +
+      "When true, filter to memories never read since creation. Narrower than " +
+      "--unread-or-cold, " +
       "which also matches records that WERE read but not recently",
     required: false as const,
     defaultValue: false,
@@ -175,7 +199,7 @@ const memoryListParams = {
     schema: z.boolean(),
     description:
       "When true, filter to memories that were read at least once but not within " +
-      "--cold-days. Disjoint from --never-accessed; --stale is the union of the two",
+      "--cold-days. Disjoint from --never-accessed; --unread-or-cold is the union of the two",
     required: false as const,
     defaultValue: false,
   },
@@ -209,6 +233,12 @@ const memoryListParams = {
       "Filter by association target ID (e.g., 'mt#2053'). Must be used together with associationType.",
     required: false as const,
   },
+  workspace: {
+    schema: z.string().optional(),
+    description:
+      "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+    required: false as const,
+  },
   allProjects: {
     schema: z.boolean().optional(),
     description:
@@ -233,12 +263,13 @@ const memoryListParams = {
   // (applyListCap) with no ordering, sorting, or offset support at all.
   sort: {
     schema: z.enum(["created", "updated", "lastAccessed", "accessCount", "shortId", "name"]),
-    description: "Sort field, applied in SQL. Defaults to 'created' (ignored when stale:true)",
+    description:
+      "Sort field, applied in SQL. Defaults to 'created' (ignored when unreadOrCold:true)",
     required: false as const,
   },
   dir: {
     schema: z.enum(["asc", "desc"]),
-    description: "Sort direction. Defaults to 'desc' (ignored when stale:true)",
+    description: "Sort direction. Defaults to 'desc' (ignored when unreadOrCold:true)",
     required: false as const,
   },
   offset: {
@@ -483,6 +514,12 @@ const memorySimilarParams = {
     description: "Minimum similarity score threshold",
     required: false as const,
   },
+  workspace: {
+    schema: z.string().optional(),
+    description:
+      "Workspace path whose project scopes this read; defaults to the process cwd (mt#5155)",
+    required: false as const,
+  },
   allProjects: {
     schema: z.boolean().optional(),
     description:
@@ -693,6 +730,53 @@ async function resolveMemoryService(
   });
 }
 
+// ─── mt#4799 deprecated-alias folding ────────────────────────────────────────
+
+/**
+ * The alias-bearing subset of `memory.list`'s params (mt#4799).
+ *
+ * Named `...AliasInput`, not `...AliasParams`: it is a projection this helper
+ * takes, not a handler's param type, and `custom/no-hand-rolled-command-params`
+ * reserves the `*Params` namespace for types derived from a params map.
+ */
+export interface UnreadOrColdAliasInput {
+  unreadOrCold?: boolean;
+  stale?: boolean;
+  unreadOrColdDays?: number;
+  stalenessDays?: number;
+}
+
+/**
+ * Fold the deprecated `stale` / `stalenessDays` params into the current
+ * `unreadOrCold` / `unreadOrColdDays` names (mt#4799).
+ *
+ * **The two halves combine DIFFERENTLY, and neither is an oversight.** PR #3593
+ * R1 caught a comment here claiming `unreadOrCold` "wins when both are
+ * supplied". It does not — and for the flag it cannot:
+ *
+ * - **The flag ORs.** Both params declare `defaultValue: false`, so an omitted
+ *   flag and an explicit `--unread-or-cold=false` arrive at this function
+ *   identically. There is no value a caller can send meaning "off, and override
+ *   the alias", so precedence is not expressible here; the honest semantics are
+ *   "either flag turns the filter on", which is also what a caller passing
+ *   only the deprecated name expects.
+ * - **The threshold uses `??`, which IS precedence.** `unreadOrColdDays` has no
+ *   default, so `undefined` genuinely distinguishes "not supplied" from any
+ *   real value, and an explicit current-name threshold beats the alias.
+ *
+ * Extracted from the inline expression so the asymmetry is stated once and
+ * asserted directly, rather than being re-derived from two operators.
+ */
+export function foldUnreadOrColdAliases(params: UnreadOrColdAliasInput): {
+  unreadOrCold: boolean;
+  unreadOrColdDays: number | undefined;
+} {
+  return {
+    unreadOrCold: Boolean(params.unreadOrCold || params.stale),
+    unreadOrColdDays: params.unreadOrColdDays ?? params.stalenessDays,
+  };
+}
+
 // ─── ADR-021 project scope resolution ────────────────────────────────────────
 
 /**
@@ -704,7 +788,8 @@ async function resolveMemoryService(
  */
 async function resolveMemoryProjectScope(
   allProjects: boolean | undefined,
-  ctx: CommandExecutionContext
+  ctx: CommandExecutionContext,
+  workspace?: string
 ): Promise<string | undefined> {
   if (allProjects) return undefined;
 
@@ -720,23 +805,27 @@ async function resolveMemoryProjectScope(
   }
 
   try {
-    const { resolveProjectIdentity } = await import("@minsky/domain/project/identity");
-    const { resolveProjectScope } = await import("@minsky/domain/project/scope-resolver");
+    const { resolveReadScope, readScopeToProjectScope } = await import(
+      "@minsky/domain/project/read-scope"
+    );
     const { isAllProjects } = await import("@minsky/domain/project/scope");
-    const identity = resolveProjectIdentity({ repoPath: process.cwd() });
-    if (identity.kind !== "resolved") return undefined;
     const rawDb = await persistence.getDatabaseConnection();
-    if (!rawDb) return undefined;
+    // Null handle included (PR #3763 R1): the helper classifies it, so an
+    // explicit workspace with no DB reads nothing rather than everything.
     // Pass the handle through UNCOPIED (mt#4509). This previously read
     // `const { type: _t, ...db } = rawDb`, and an object rest-spread copies only own
     // enumerable properties — drizzle defines `select` on the prototype, so every copy
     // arrived without it and every call threw `db.select is not a function`. The stripped
     // `type` key does not exist on the handle, so the destructuring bought nothing.
-    const scope = await resolveProjectScope(identity, rawDb, "memory");
+    //
+    // mt#5155: the caller's `workspace` outranks the process cwd (the shared daemon's
+    // cwd is the spawner's, ADR-038); an explicit workspace naming no project reads
+    // nothing rather than everything.
+    const scope = readScopeToProjectScope(await resolveReadScope({ workspace }, rawDb, "memory"));
     return isAllProjects(scope) ? undefined : scope;
   } catch (err: unknown) {
     log.debug("[memory] Project scope resolution failed; defaulting to all projects", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return undefined;
   }
@@ -769,7 +858,7 @@ async function resolveMemoryDbForPrefix(
     return connection ? (connection as MemoryServiceDb) : null;
   } catch (err: unknown) {
     log.debug("[memory] DB resolution for id-prefix lookup failed", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return null;
   }
@@ -832,7 +921,11 @@ export function registerMemoryCommands(
       const service = await resolveMemoryService(deps, ctx ?? {});
 
       // ADR-021 / mt#2416: resolve project scope for this query.
-      const projectScope = await resolveMemoryProjectScope(params.allProjects, ctx ?? {});
+      const projectScope = await resolveMemoryProjectScope(
+        params.allProjects,
+        ctx ?? {},
+        params.workspace
+      );
 
       try {
         const response = await service.search(params.query, {
@@ -848,7 +941,7 @@ export function registerMemoryCommands(
 
         return response;
       } catch (error) {
-        log.error("[memory.search] Search failed", { error: getErrorMessage(error) });
+        log.error("[memory.search] Search failed", { error: getLoggableErrorSummary(error) });
         return { results: [], backend: "none" as const, degraded: true };
       }
     },
@@ -930,7 +1023,11 @@ export function registerMemoryCommands(
       const service = await resolveMemoryService(deps, ctx ?? {});
 
       // ADR-021 / mt#2416: resolve project scope for this query.
-      const projectScope = await resolveMemoryProjectScope(params.allProjects, ctx ?? {});
+      const projectScope = await resolveMemoryProjectScope(
+        params.allProjects,
+        ctx ?? {},
+        params.workspace
+      );
 
       // mt#2817: since/until accept the same YYYY-MM-DD / 7d/24h/30m forms as
       // tasks_list's since/until — resolve to ISO strings before handing to
@@ -951,8 +1048,10 @@ export function registerMemoryCommands(
         projectId: params.projectId,
         projectScope,
         excludeSuperseded: params.excludeSuperseded,
-        stale: params.stale,
-        stalenessDays: params.stalenessDays,
+        // mt#4799: the deprecated aliases fold in here, so the domain surface
+        // sees only the current names. See {@link foldUnreadOrColdAliases} for
+        // why the two halves combine DIFFERENTLY.
+        ...foldUnreadOrColdAliases(params),
         untagged: params.untagged,
         neverAccessed: params.neverAccessed,
         cold: params.cold,
@@ -1253,7 +1352,11 @@ export function registerMemoryCommands(
       const service = await resolveMemoryService(deps, ctx ?? {});
 
       // ADR-021 / mt#2939: resolve project scope for this similarity query.
-      const projectScope = await resolveMemoryProjectScope(params.allProjects, ctx ?? {});
+      const projectScope = await resolveMemoryProjectScope(
+        params.allProjects,
+        ctx ?? {},
+        params.workspace
+      );
 
       const results: MemorySearchResult[] = await service.similar(id, {
         limit: params.limit ?? 10,

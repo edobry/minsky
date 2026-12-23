@@ -1,4 +1,4 @@
-# Bundling architecture (mt#1740)
+# Bundling architecture
 
 The Minsky CLI ships as **two artifacts** plus an orthogonal supervision layer.
 This document describes how the bundle is built, when it's regenerated, and how
@@ -16,7 +16,7 @@ the four deployment profiles (A–D) consume it.
    ```
 
    Single-file pre-parsed JavaScript output. The actual MCP server, CLI commands,
-   tool registry, etc. all live inside. `--minify` (mt#3006) roughly a third off
+   tool registry, etc. all live inside. `--minify` takes roughly a third off
    the bundle; `--sourcemap=external` emits `dist/minsky.js.map` beside it, which
    is what lets Bun symbolicate a minified stack trace back to the original
    `src/**.ts` file:line. The two flags travel together — `--minify` without the
@@ -37,10 +37,35 @@ execution before the bundle takes over.
 | Docker image build                                              | B (Railway HTTP)     | `RUN bun build ...` step in `Dockerfile`                                 |
 | Future `bun install -g @edobry/minsky` from a published package | D (end-user install) | `prepublishOnly` script ran at publish time; bundle ships in the tarball |
 | Manual `bun run build`                                          | Any                  | Convenience for dev work outside the bin-entry path                      |
+| `git pull` or merge that changes `src/` or `packages/`          | A (source install)   | `.husky/post-merge` runs `bun run build` in the background               |
 
 The bin entry only rebuilds when source has actually changed; the HEAD-sentinel
 check is ~10ms. Subsequent `/mcp` reconnects on the same HEAD reuse the existing
 bundle.
+
+## How a build replaces the one in use
+
+Minsky, the Cockpit and the tray use `dist` and `src/cockpit/web/dist` while a new build
+runs. So no build writes there directly:
+
+1. `bun run build` (`scripts/build.ts`) and `bun run cockpit:build`
+   (`scripts/build-cockpit-web.ts`) write to a staging folder, `dist.new-<process id>`. A build
+   that fails or is stopped leaves the previous one untouched. The next build removes its
+   staging folder.
+2. A finished build is brought in by `scripts/lib/publish-build.ts`. Each file is renamed into
+   place, and files that name others (the list of migrations, `index.html`) change last. Files
+   that the new build does not have are then removed, except the page's scripts and styles:
+   those stay for a day, for browser tabs that are still open.
+3. One build at a time is brought in. One that started earlier gives way to a later one.
+
+The bin entry follows the first step too, and renames its bundle into place itself: it is
+published without the rest of `scripts/`.
+
+After a merge, `scripts/build-after-merge.ts` runs the build in a session of its own, so it
+outlives the git command that started it. If the checkout moves on in the meantime, it builds
+again. Its output is in `dist.new.log` and its result in `dist.new.last.json`. When that build
+fails or is stopped, the hook that pulls main reports it at the next merge, and so does `page` in
+the Cockpit's `/api/health`, which also says whether there is a page to serve.
 
 ## How the bin entry decides what to exec
 
@@ -75,21 +100,21 @@ correctly distinguishes three install shapes:
 - Claude Code spawns `minsky mcp start` per session
 - `package.json` `"bin"` → `./scripts/cli-entry.ts`
 - Bin entry: realpath → source install detected → check HEAD-sentinel → rebuild if stale → `await import(dist/minsky.js)`
-- Combined with mt#1714's stdio proxy: the proxy spawns `minsky mcp start` as a child; the bin entry runs inside that child, transparent to the proxy
+- Combined with the stdio proxy: the proxy spawns `minsky mcp start` as a child; the bin entry runs inside that child, transparent to the proxy
 
 ### Profile B — Railway HTTP (deployed, immutable container)
 
 - Dockerfile bypasses the bin entry entirely
-- `RUN bun build --target=bun --outdir=dist --entry-naming minsky.js --sourcemap=external --minify src/cli.ts` at image-build time (mt#3023 — flag parity with the other two build sites)
+- `RUN bun build --target=bun --outdir=dist --entry-naming minsky.js --sourcemap=external --minify src/cli.ts` at image-build time (same flags as the other two build sites)
 - `dist/minsky.js.map` ships in the image by design, so production stack traces symbolicate; do not strip it as a size optimization
 - `CMD bun run dist/minsky.js mcp start --http ...` execs the bundle directly
 - No freshness check needed — the image is immutable; the bundle is fresh by definition
 
-### Profile C — Future local HTTP daemon (mt#1713)
+### Profile C — Future local HTTP daemon
 
 - User runs the daemon as a separately-managed service
 - Same `package.json` `"bin"` entry; same bin entry logic
-- Daemon is long-lived; freshness check only fires when the daemon restarts (manually OR via mt#1713's supervisor catching staleness exit and respawning)
+- Daemon is long-lived; freshness check only fires when the daemon restarts (manually OR via the daemon's supervisor catching a staleness exit and respawning)
 
 ### Profile D — Future end-user install (`bun install -g @edobry/minsky` from npm)
 
@@ -107,7 +132,7 @@ it sits **above**:
 ```
 Claude Code / HTTP client
     ↓ stable connection
-SUPERVISOR (mt#1714 stdio proxy / mt#1713 HTTP daemon)
+SUPERVISOR (stdio proxy / HTTP daemon)
     ↓ spawns `minsky mcp start` (or daemon equivalent)
 BIN ENTRY (scripts/cli-entry.ts)
     ↓ freshness check, then await import()
@@ -145,27 +170,25 @@ Measured via `scripts/measure-cold-start.ts`; results in
 `scripts/cold-start-results.json`. Run from main-agent context after PR
 creation; redacted results appended to PR body `## Live verification` section.
 
-## Future: bun build --compile (mt#1729)
+## Future: bun build --compile
 
 Bun has a `--compile` flag that produces a standalone executable (no Bun runtime
-dependency at exec time). Compatibility with mt#1719's dynamic-import lazy-load
-shape is under investigation in **mt#1729**. If `--compile` survives the
+dependency at exec time). Compatibility with the dynamic-import lazy-load
+shape is under investigation. If `--compile` survives the
 investigation, the bin entry's exec path becomes `dist/minsky` (binary) instead
 of `bun run dist/minsky.js`. Profile D especially benefits — end users wouldn't
 need Bun installed.
 
 Known [Bun issue #13405](https://github.com/oven-sh/bun/issues/13405): under
 `--compile`, `import.meta.url` resolves cwd-relative rather than file-relative,
-which would break the realpath-based source-vs-published detection. mt#1729
+which would break the realpath-based source-vs-published detection. The investigation
 evaluates workarounds (Profile D uses `--compile` while Profile A/C stay on
 non-compile bundle is one option).
 
 ## Cross-references
 
-- **mt#1720** — RFC that scoped this work
-- **mt#1740** — implementation task (this doc)
-- **mt#1719** — lazy tool registration (complementary; reduces handler-tree parse cost)
-- **mt#1714** — stdio proxy (supervision layer for Profile A)
-- **mt#1713** — future HTTP daemon (supervision layer for Profile C)
-- **mt#1729** — `--compile` investigation
-- **mt#1705** — disconnect classification (measurement layer that motivated this perf work)
+- **Lazy tool registration** — complementary; reduces handler-tree parse cost
+- **Stdio proxy** — supervision layer for Profile A
+- **HTTP daemon** — future supervision layer for Profile C
+- **`--compile` investigation** — open; see the Future section above
+- **Disconnect classification** — the measurement layer that motivated this perf work

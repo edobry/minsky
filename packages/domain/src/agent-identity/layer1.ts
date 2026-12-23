@@ -17,6 +17,18 @@ import { type ParsedAgentId } from "./format";
 import { normalizeClientInfoNameToKind, KNOWN_KINDS } from "./kinds";
 
 /**
+ * `_meta` key under which a client-side process (the `minsky mcp shim`) sends
+ * the Layer 1 id it computed over ITSELF (mt#5446).
+ *
+ * Deliberately a different key from `io.minsky/agent_id`. A value there is a
+ * DECLARATION and outranks every other source, including a conversation id the
+ * client sent only as `baggage`; a process id must never shadow one. The
+ * resolver reads this key only after every declared key has failed, in place of
+ * the server's own process hash, so the result is still Layer 1.
+ */
+export const PROCESS_AGENT_ID_META_KEY = "io.minsky/process_agent_id";
+
+/**
  * Inputs available from MCP clientInfo (from server.getClientVersion()).
  * Only `name` is required; the rest are optional extensions.
  */
@@ -38,6 +50,18 @@ export interface ProcessSignals {
   pid: number;
   /** Milliseconds since epoch when this process started. Use Date.now() at startup. */
   startTimeMs: number;
+  /**
+   * Identifies one client CONNECTION to a server that multiplexes many (mt#5446).
+   *
+   * Under the shared local daemon (ADR-038) every shim connects to one
+   * process, so `pid` and `startTimeMs` name the DAEMON: every caller that
+   * declares nothing would hash to the same id, and that id would change on
+   * every daemon restart. When set, this key replaces `pid` and `startTimeMs`
+   * in the hash, so the id names the connection instead. Leave it unset for a
+   * server that serves one client per process (stdio), where the process
+   * signals already name the client.
+   */
+  connectionKey?: string;
 }
 
 /**
@@ -81,6 +105,8 @@ export function getDefaultProcessSignals(): ProcessSignals {
  *
  * Hash inputs (canonical order, tab-separated):
  *   hostname (raw or hashed per config) \t username \t pid \t startTimeMs
+ * or, when `connectionKey` is set (mt#5446):
+ *   hostname (raw or hashed per config) \t username \t conn=<connectionKey>
  *
  * Returns 16 lowercase hex characters (first 64 bits of SHA-256).
  */
@@ -90,12 +116,11 @@ export function buildLayer1HashId(signals: ProcessSignals, config: Layer1Config 
       ? createHash("sha256").update(signals.hostname).digest("hex").slice(0, 16)
       : signals.hostname;
 
-  const canonical = [
-    hostnameComponent,
-    signals.username,
-    String(signals.pid),
-    String(signals.startTimeMs),
-  ].join("\t");
+  const canonical = (
+    signals.connectionKey !== undefined
+      ? [hostnameComponent, signals.username, `conn=${signals.connectionKey}`]
+      : [hostnameComponent, signals.username, String(signals.pid), String(signals.startTimeMs)]
+  ).join("\t");
 
   return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
 }

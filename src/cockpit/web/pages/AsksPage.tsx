@@ -33,12 +33,14 @@
  * cache with the home TriageBand; the resolved view uses its own key so the
  * band never sees a terminal ask).
  */
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { entityToPath } from "../lib/entity-codec";
+import { useMutation, useQuery, useQueryClient, useMutationState } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { PendingButton } from "../components/PendingButton";
+import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { EntityRef } from "../components/EntityRef";
@@ -57,15 +59,16 @@ import {
   type InlineAction,
 } from "../lib/ask-groups";
 import { cn } from "../lib/utils";
+import { formatDeadlineRemaining, formatRelative } from "../lib/format";
 import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
 import {
   fetchAsksScoped,
   fetchTerminalAsks,
   resolveAsk,
   deferAsk,
+  AskActionFailure,
+  mayHaveBeenRecorded,
   composeResolvePayload,
-  formatRelative,
-  formatDeadlineRemaining,
   kindStyle,
   KIND_PRIORITY,
   type AskItem,
@@ -112,8 +115,20 @@ type Filters = {
 // Inline action mutations
 // ---------------------------------------------------------------------------
 
+const INLINE_ACTION_KEY = "asks-inline-action";
+
+type ResolveVariables = { ask: AskItem; optionLetter: string };
+type ActionVariables = { ask: AskItem; scope: string | null; optionLetter?: string };
+
 function useInlineAskActions() {
+  // Which project's list a request was sent from: only that list can lose the
+  // row it was sent on.
+  const { selectedSlug } = useProject();
   const queryClient = useQueryClient();
+  const choices = useAnswerChoices();
+  // Asks with a request on the wire. A ref, because TanStack publishes
+  // `isPending` a tick late and a second tap can arrive before it does.
+  const inFlight = useRef(new Set<string>());
 
   /**
    * Refresh the lists so the answered row leaves the inbox.
@@ -127,60 +142,86 @@ function useInlineAskActions() {
     void queryClient.invalidateQueries({ queryKey: ["asks"] });
     void queryClient.invalidateQueries({ queryKey: ["attention"] });
   };
+  /** When the server may have acted all the same, read the list again (mt#6051). */
+  const onFailure = (error: Error) => {
+    if (mayHaveBeenRecorded(error)) settle();
+  };
 
   const resolveMutation = useMutation({
-    mutationFn: ({ ask, optionLetter }: { ask: AskItem; optionLetter: string }) =>
+    mutationKey: [INLINE_ACTION_KEY, "resolve"],
+    mutationFn: ({ ask, optionLetter }: ResolveVariables & { scope: string | null }) =>
       resolveAsk(ask.id, composeResolvePayload(ask, optionLetter, "inbox")),
-    onSuccess: settle,
+    onSuccess: (_data, { ask }) => {
+      // Only a sent answer is forgotten; a failed one keeps its choice (mt#5804).
+      choices.clear(ask.id);
+      settle();
+    },
+    onError: onFailure,
+    onSettled: (_data, _error, { ask }) => inFlight.current.delete(ask.id),
   });
 
   const deferMutation = useMutation({
-    mutationFn: (askId: string) => deferAsk(askId),
+    mutationKey: [INLINE_ACTION_KEY, "defer"],
+    mutationFn: ({ ask }: ActionVariables) => deferAsk(ask.id),
     onSuccess: settle,
+    onError: onFailure,
+    onSettled: (_data, _error, { ask }) => inFlight.current.delete(ask.id),
   });
 
   /**
-   * The row whose action is in flight, and which control within it (mt#4503).
-   *
-   * Derived from the mutations rather than tracked in a `pendingId` state the
-   * hook set from `onMutate` — that flag was a hand-rolled `isPending`, and
-   * rebuilding it left the sibling `isError` unread, which is the whole reason
-   * a failed inline action was invisible.
+   * Every inline action's state, read from the mutation cache (mt#4503,
+   * mt#5804). Per ask, because a choice can be sent on one row while another
+   * row's request is still out, and `useMutation` only reports the newest.
    */
-  /**
-   * Each mutation's variables, read ONCE and guarded (PR #3285 R1).
-   *
-   * `MutationObserverBaseResult.variables` is `TVariables | undefined`; the
-   * pending and error VARIANTS narrow it to `TVariables`, which is why the
-   * unguarded reads typechecked. The guard does not fix a reachable crash — it
-   * removes the dependency on that narrowing holding, since a discriminated
-   * union is a library-version detail and nothing here would fail loudly if a
-   * future version widened it.
-   *
-   * Note `deferMutation.variables` is the ask id itself (a bare string), so it
-   * needs the same guard for a different reason: `askId: undefined` would make
-   * `failure.askId === ask.id` false for every row and silently swallow the
-   * error rather than throw.
-   */
-  const resolveVars = resolveMutation.variables;
-  const deferVars = deferMutation.variables;
+  const sends = useMutationState({
+    filters: { mutationKey: [INLINE_ACTION_KEY] },
+    select: (mutation) => {
+      const variables = mutation.state.variables as ActionVariables | undefined;
+      return {
+        ask: variables?.ask,
+        scope: variables?.scope,
+        optionLetter: variables?.optionLetter,
+        status: mutation.state.status,
+        error: mutation.state.error,
+      };
+    },
+  });
+  // Oldest first, so the last entry per ask is its newest action.
+  const latest = new Map(sends.map((send) => [send.ask?.id, send]));
 
-  const acting: { askId: string; optionLetter?: string } | null =
-    resolveMutation.isPending && resolveVars
-      ? { askId: resolveVars.ask.id, optionLetter: resolveVars.optionLetter }
-      : deferMutation.isPending && deferVars
-        ? { askId: deferVars }
-        : null;
-
-  /** Which ask the last failure belongs to, so only that row shows it. */
-  const failure =
-    resolveMutation.error && resolveVars
-      ? { askId: resolveVars.ask.id, error: resolveMutation.error }
-      : deferMutation.error && deferVars
-        ? { askId: deferVars, error: deferMutation.error }
-        : null;
-
-  return { resolveMutation, deferMutation, acting, failure, pendingId: acting?.askId ?? null };
+  return {
+    choices,
+    /** The action in flight on this ask, and which option it carries. */
+    actingOn(askId: string): { optionLetter?: string } | null {
+      const send = latest.get(askId);
+      return send?.status === "pending" ? send : null;
+    },
+    /** This ask's last action's failure, so only its own row shows it. */
+    failureOf(askId: string): Error | null {
+      return latest.get(askId)?.error ?? null;
+    },
+    resolve(variables: ResolveVariables) {
+      if (inFlight.current.has(variables.ask.id)) return;
+      inFlight.current.add(variables.ask.id);
+      resolveMutation.mutate({ ...variables, scope: selectedSlug });
+    },
+    defer(ask: AskItem) {
+      if (inFlight.current.has(ask.id)) return;
+      inFlight.current.add(ask.id);
+      deferMutation.mutate({ ask, scope: selectedSlug });
+    },
+    /** Asks this list no longer holds, whose last action may have been recorded. */
+    leftPending(pending: AskItem[]): AskItem[] {
+      return [...latest.values()].flatMap(({ ask, scope, error }) =>
+        ask &&
+        scope === selectedSlug &&
+        mayHaveBeenRecorded(error) &&
+        !pending.some((a) => a.id === ask.id)
+          ? [ask]
+          : []
+      );
+    },
+  };
 }
 
 type InlineAskActions = ReturnType<typeof useInlineAskActions>;
@@ -222,8 +263,16 @@ function RequestorCell({
 // pathological label can't reintroduce the overflow.
 // ---------------------------------------------------------------------------
 
-const ACTION_LABEL_MAX_W = "max-w-[22rem]";
+// Narrow lists wrap the whole label: an option cut off with no hover to
+// recover it is not one a phone user can choose between (mt#5659).
+const ACTION_LABEL_CLASSES =
+  "whitespace-normal text-left [@container_(min-width:56rem)]:min-h-6 [@container_(min-width:56rem)]:max-w-[22rem] [@container_(min-width:56rem)]:whitespace-nowrap [@container_(min-width:56rem)]:py-0";
 
+/**
+ * Choosing an option sends nothing; the send control under the band does
+ * (mt#5804). That control takes its own full line, so appearing does not move
+ * the options. Defer settles nothing and stays one tap.
+ */
 function InlineActionBar({
   ask,
   actions,
@@ -236,60 +285,75 @@ function InlineActionBar({
   pending: boolean;
 }) {
   // Which control in THIS row is mid-request. `pending` says the row is busy;
-  // this says which button the operator actually clicked (mt#4503) — on a row
-  // offering three options, the first is not an answer to the second.
-  const acting = actions.acting?.askId === ask.id ? actions.acting : null;
-  const failure = actions.failure?.askId === ask.id ? actions.failure : null;
+  // this says which action the operator actually took (mt#4503).
+  const acting = actions.actingOn(ask.id);
+  const failure = actions.failureOf(ask.id);
+  const chosen = actions.choices.chosen(ask);
+
+  const options = inline.flatMap((a) =>
+    a.action === "resolve"
+      ? [
+          {
+            letter: a.optionLetter ?? "A",
+            name: stripOptionLetterPrefix(a.label),
+            title: optionTitle(ask, a),
+            content: (
+              <span className="min-w-0 [overflow-wrap:anywhere] [@container_(min-width:56rem)]:truncate">
+                {stripOptionLetterPrefix(a.label)}
+              </span>
+            ),
+          },
+        ]
+      : []
+  );
+
+  const layout = (group: ReactNode) => (
+    <div data-testid="inline-ask-bar" className="flex min-w-0 flex-wrap items-center gap-1">
+      {group}
+      {inline
+        .filter((a) => a.action === "defer")
+        .map((a) => (
+          <PendingButton
+            key={a.label}
+            size="sm"
+            variant="ghost"
+            className="h-6 flex-shrink-0 px-2 text-xs"
+            pending={acting !== null && acting.optionLetter === undefined}
+            disabled={pending}
+            onClick={() => actions.defer(ask)}
+          >
+            {a.label}
+          </PendingButton>
+        ))}
+    </div>
+  );
+
+  const status =
+    acting !== null ? (
+      <p role="status" className="text-xs text-muted-foreground" data-testid="inline-ask-status">
+        {acting.optionLetter === undefined ? "Deferring…" : "Saving your response…"}
+      </p>
+    ) : failure !== null ? (
+      <div data-testid="inline-ask-error">
+        <AskActionFailure error={failure} className="text-xs" />
+      </div>
+    ) : null;
 
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <div className="flex min-w-0 flex-wrap items-center gap-1">
-        {inline.map((a) =>
-          a.action === "resolve" ? (
-            <PendingButton
-              key={a.label}
-              size="sm"
-              variant={a.optionLetter === "A" ? "default" : "outline"}
-              className={cn("h-6 min-w-0 px-2 text-xs", ACTION_LABEL_MAX_W)}
-              pending={acting?.optionLetter === (a.optionLetter ?? "A")}
-              disabled={pending}
-              title={optionTitle(ask, a)}
-              onClick={() =>
-                actions.resolveMutation.mutate({ ask, optionLetter: a.optionLetter ?? "A" })
-              }
-            >
-              <span className="truncate">{stripOptionLetterPrefix(a.label)}</span>
-            </PendingButton>
-          ) : (
-            <PendingButton
-              key={a.label}
-              size="sm"
-              variant="ghost"
-              className="h-6 flex-shrink-0 px-2 text-xs"
-              pending={acting !== null && acting.optionLetter === undefined}
-              disabled={pending}
-              onClick={() => actions.deferMutation.mutate(ask.id)}
-            >
-              {a.label}
-            </PendingButton>
-          )
-        )}
-      </div>
-      {acting !== null && (
-        <p role="status" className="text-xs text-muted-foreground" data-testid="inline-ask-status">
-          {acting.optionLetter === undefined ? "Deferring…" : "Saving your response…"}
-        </p>
-      )}
-      {acting === null && failure !== null && (
-        <div data-testid="inline-ask-error">
-          <ErrorState
-            prefix="Your response was not saved"
-            error={failure.error}
-            className="text-xs"
-          />
-        </div>
-      )}
-    </div>
+    <AnswerChoice
+      options={options}
+      question={ask.title}
+      chosen={chosen}
+      onChoose={(letter) => actions.choices.choose(ask, letter)}
+      onCancel={() => actions.choices.clear(ask.id)}
+      onSend={(optionLetter) => actions.resolve({ ask, optionLetter })}
+      busy={pending}
+      sending={acting?.optionLetter !== undefined && acting.optionLetter === chosen}
+      layout={layout}
+      optionClassName={ACTION_LABEL_CLASSES}
+    >
+      {status}
+    </AnswerChoice>
   );
 }
 
@@ -398,7 +462,7 @@ function AskRow({
   const deadlineStr = resolved ? null : formatDeadlineRemaining(ask.deadline);
   const isOverdue = deadlineStr === "overdue";
   const standing = !resolved && isStanding(ask);
-  const pending = actions.pendingId === ask.id;
+  const pending = actions.actingOn(ask.id) !== null;
   const inline = resolved ? [] : inlineActionsFor(ask);
   const concludedAt = ask.closedAt ?? ask.respondedAt ?? ask.createdAt;
 
@@ -410,102 +474,121 @@ function AskRow({
         pending && "opacity-50 pointer-events-none"
       )}
     >
-      <div className="flex items-center gap-2 px-3 py-2">
+      {/* Narrow lists (mt#5659): the title takes its own wrapping line and
+          everything else sits below it. Wide lists keep one line. The switch
+          is on the LIST's width, not the viewport's, because the side rail
+          takes its room from the list. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 [@container_(min-width:56rem)]:flex-nowrap">
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
-          aria-label={expanded ? "Collapse question" : "Expand question"}
-          className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+          aria-label={`${expanded ? "Collapse" : "Expand"} question: ${ask.title}`}
+          className="grid min-w-0 basis-full grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1 overflow-hidden rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@container_(min-width:56rem)]:flex [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:basis-0 [@container_(min-width:56rem)]:items-center"
         >
           {expanded ? (
-            <ChevronDown aria-hidden className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+            <ChevronDown
+              aria-hidden
+              className="col-start-1 row-start-1 mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-muted-foreground [@container_(min-width:56rem)]:mt-0"
+            />
           ) : (
-            <ChevronRight aria-hidden className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+            <ChevronRight
+              aria-hidden
+              className="col-start-1 row-start-1 mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-muted-foreground [@container_(min-width:56rem)]:mt-0"
+            />
           )}
-          {!inGroup && (
-            <span
-              className={`text-xs px-1.5 py-0.5 rounded-full font-medium flex-shrink-0 ${ks.badge}`}
-            >
-              {ks.priority}
-            </span>
-          )}
-          {/* ask#N short id (mt#2965) — absent for legacy pre-backfill asks. */}
-          {ask.shortId && (
-            <span className="font-mono text-xs text-muted-foreground flex-shrink-0">
-              {ask.shortId}
-            </span>
-          )}
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+          <span className="col-start-2 row-start-2 flex items-center gap-2 empty:hidden [@container_(min-width:56rem)]:contents">
+            {!inGroup && (
+              <span
+                className={`text-xs px-1.5 py-0.5 rounded-full font-medium flex-shrink-0 ${ks.badge}`}
+              >
+                {ks.priority}
+              </span>
+            )}
+            {/* ask#N short id (mt#2965) — absent for legacy pre-backfill asks. */}
+            {ask.shortId && (
+              <span className="font-mono text-xs text-muted-foreground flex-shrink-0">
+                {ask.shortId}
+              </span>
+            )}
+          </span>
+          <span className="col-start-2 row-start-1 min-w-0 text-sm font-medium text-foreground [overflow-wrap:anywhere] [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:truncate">
             {ask.title}
           </span>
         </button>
 
-        {/* Project identity (mt#4773) — all-projects view only. */}
-        {projectLabel && <ProjectBadge label={projectLabel} className="flex-shrink-0" />}
+        {/* Line two on a narrow list; part of the single line on a wide one. */}
+        <div className="flex min-w-0 basis-full flex-wrap items-center gap-2 pl-[1.375rem] [@container_(min-width:56rem)]:contents">
+          {/* Project identity (mt#4773) — all-projects view only. */}
+          {projectLabel && <ProjectBadge label={projectLabel} className="flex-shrink-0" />}
 
-        <RequestorCell requestor={ask.requestor} parentTaskId={ask.parentTaskId ?? null} />
+          <RequestorCell requestor={ask.requestor} parentTaskId={ask.parentTaskId ?? null} />
 
-        {/* Per-row standing marker (mt#2917): de-emphasized to a plain dot +
+          {/* Per-row standing marker (mt#2917): de-emphasized to a plain dot +
             label rather than a filled pill — a queue can carry a dozen
             standing rows at once, and a repeated loud chip on every one of
             them drowns the exceptional signal. The queue-level "N standing"
             chip (header, GroupCard) stays a filled pill — that's the ONE
             aggregate worth calling out loudly. */}
-        {standing && (
-          <span
-            className="flex flex-shrink-0 items-center gap-1 text-xs text-warn-amber tabular-nums"
-            title={`Open since ${ask.createdAt} — standing (>24h)`}
-          >
-            <span className="h-1.5 w-1.5 rounded-full bg-warn-amber" aria-hidden />
-            standing
-          </span>
-        )}
-        {deadlineStr && (
-          <span
-            className={`text-xs flex-shrink-0 tabular-nums ${
-              isOverdue ? "text-destructive font-medium" : "text-muted-foreground"
-            }`}
-          >
-            {deadlineStr}
-          </span>
-        )}
-        {/* Which terminal state, named (mt#4092). `closed` is the ordinary
+          {standing && (
+            <span
+              className="flex flex-shrink-0 items-center gap-1 text-xs text-warn-amber tabular-nums"
+              title={`Open since ${ask.createdAt} — standing (>24h)`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-warn-amber" aria-hidden />
+              standing
+            </span>
+          )}
+          {deadlineStr && (
+            <span
+              className={`text-xs flex-shrink-0 tabular-nums ${
+                isOverdue ? "text-destructive font-medium" : "text-muted-foreground"
+              }`}
+            >
+              {deadlineStr}
+            </span>
+          )}
+          {/* Which terminal state, named (mt#4092). `closed` is the ordinary
             answered case and reads as noise on every row, so it stays implicit;
             `cancelled` and `expired` mean the ask went away WITHOUT the
             operator answering it, which is exactly what someone hunting for a
             lost decision needs to see. */}
-        {resolved && ask.state !== "closed" && (
-          <span className="flex-shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-            {ask.state}
-          </span>
-        )}
-        {resolved && ask.response?.responder && (
-          <span
-            className="hidden flex-shrink-0 max-w-[140px] truncate text-xs italic text-muted-foreground sm:block"
-            title={`Concluded by ${ask.response.responder}`}
-          >
-            {ask.response.responder}
-          </span>
-        )}
-        <span
-          className="w-14 flex-shrink-0 text-right text-xs tabular-nums text-muted-foreground"
-          title={resolved ? `Concluded ${concludedAt}` : `Opened ${ask.createdAt}`}
-        >
-          {formatRelative(resolved ? concludedAt : ask.createdAt)}
-        </span>
+          {resolved && ask.state !== "closed" && (
+            <span className="flex-shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+              {ask.state}
+            </span>
+          )}
+          {resolved && ask.response?.responder && (
+            <span
+              className="hidden flex-shrink-0 max-w-[140px] truncate text-xs italic text-muted-foreground sm:block"
+              title={`Concluded by ${ask.response.responder}`}
+            >
+              {ask.response.responder}
+            </span>
+          )}
+          {/* Age and the open button travel together, so the button cannot
+            wrap onto a line by itself. */}
+          <div className="ml-auto flex items-center gap-2 [@container_(min-width:56rem)]:contents">
+            <span
+              className="w-14 flex-shrink-0 text-right text-xs tabular-nums text-muted-foreground"
+              title={resolved ? `Concluded ${concludedAt}` : `Opened ${ask.createdAt}`}
+            >
+              {formatRelative(resolved ? concludedAt : ask.createdAt)}
+            </span>
 
-        {/* Navigation, not a decision — anchored at the row's right edge so
+            {/* Navigation, not a decision — anchored at the row's right edge so
             full detail is reachable from a fixed position on every row. */}
-        <button
-          type="button"
-          aria-label={`Open ask ${ask.shortId ?? ask.id}`}
-          title="Full detail (context, escalate)"
-          onClick={() => navigate(`/ask/${encodeURIComponent(ask.id)}`)}
-          className="flex-shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <ExternalLink aria-hidden className="h-3.5 w-3.5" />
-        </button>
+            <button
+              type="button"
+              aria-label={`Open ask ${ask.shortId ?? ask.id}`}
+              title="Full detail (context, escalate)"
+              onClick={() => navigate(`/ask/${encodeURIComponent(ask.id)}`)}
+              className="flex-shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ExternalLink aria-hidden className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Consequence + actions share one band, consequence FIRST: what the
@@ -645,7 +728,16 @@ export function AsksPage() {
     refetchInterval: resolvedView ? false : 10_000,
   });
 
+  // A choice not yet sent outlives a refresh, but not its question (mt#5804).
+  // The resolved view's list says nothing about what is still pending.
+  const pruneChoices = actions.choices.prune;
+  const pendingAsks = resolvedView ? undefined : query.data?.asks;
+  useEffect(() => {
+    if (pendingAsks) pruneChoices(pendingAsks);
+  }, [pendingAsks, pruneChoices]);
+
   const asks = query.data?.asks ?? [];
+  const leftPending = !resolvedView && query.data ? actions.leftPending(query.data.asks) : [];
   const truncated = query.data?.truncated === true;
   const matchedTotal = query.data?.total ?? asks.length;
 
@@ -707,12 +799,17 @@ export function AsksPage() {
     }
   });
 
-  if (query.isError) {
-    return (
-      <div className="p-4 max-w-5xl mx-auto w-full">
-        <ErrorState prefix="Failed to load asks" error={query.error} />
-      </div>
-    );
+  // A read that fails keeps the rows already on screen (mt#6051).
+  const loadError = query.isError ? (
+    <ErrorState
+      prefix="Failed to load asks"
+      error={query.error}
+      className="[overflow-wrap:anywhere]"
+    />
+  ) : null;
+
+  if (query.isError && !query.data) {
+    return <div className="p-4 max-w-5xl mx-auto w-full">{loadError}</div>;
   }
 
   return (
@@ -737,7 +834,7 @@ export function AsksPage() {
           {standingTotal > 0 && (
             <span
               className={cn(
-                "ml-2 rounded px-1.5 py-0.5 text-xs tabular-nums",
+                "ml-2 inline-block whitespace-nowrap rounded px-1.5 py-0.5 text-xs tabular-nums",
                 overBudget ? "bg-warn-amber/40 text-foreground" : "bg-muted text-muted-foreground"
               )}
               title={`Asks open >24h. Standing budget: ${STANDING_ASK_BUDGET} (ISA-18.2 standing-alarm ceiling) — above it the QUEUE is unhealthy, independent of any single ask.`}
@@ -840,6 +937,23 @@ export function AsksPage() {
         </div>
       </div>
 
+      {loadError}
+
+      {leftPending.map((ask) => (
+        <p
+          key={ask.id}
+          role="status"
+          data-testid="ask-left-pending"
+          className="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+        >
+          “{ask.title}” has left the pending list.{" "}
+          <Link to={entityToPath("ask", ask.id)} className="underline underline-offset-2">
+            Open it to see what was recorded
+          </Link>
+          .
+        </p>
+      ))}
+
       {query.isLoading ? (
         <LoadingState message="Loading..." variant="page" />
       ) : resolvedView ? (
@@ -857,7 +971,7 @@ export function AsksPage() {
              exist so N look-alike approvals become one decision; there is no
              decision left to make here, and grouping a record only hides rows
              behind a header. */
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 [container-type:inline-size]">
             {filteredAsks.map((ask) => (
               <AskRow key={ask.id} ask={ask} actions={actions} inGroup={false} resolved />
             ))}
@@ -873,7 +987,7 @@ export function AsksPage() {
           </p>
         </div>
       ) : (
-        <div className="space-y-1.5">
+        <div className="space-y-1.5 [container-type:inline-size]">
           {groups.map((group) => (
             <GroupCard key={group.key} group={group} actions={actions} />
           ))}

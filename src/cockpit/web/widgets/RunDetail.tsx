@@ -42,6 +42,8 @@ import { Tabs, TabsList, TabsTrigger } from "../components/ui/tabs";
 import { LoadingState } from "../components/LoadingState";
 import { ErrorState } from "../components/ErrorState";
 import { MetaItem } from "../components/MetaItem";
+import { WaitingQuestionNotice } from "../components/WaitingQuestionNotice";
+import { cn } from "../lib/utils";
 import { ConversationView } from "./ConversationView";
 import { ContextBlockView } from "./ContextBlockView";
 import { ConversationOverviewPanel } from "./ConversationOverviewPanel";
@@ -59,6 +61,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
+import type { SessionPrRef } from "../../session-detail";
 
 // ---------------------------------------------------------------------------
 // Types — mirror the backend payloads (session-detail.ts / workspace-overview.ts)
@@ -70,15 +73,6 @@ export interface SessionCommitRef {
   date: string | null;
   subject: string;
   url: string | null;
-}
-
-export interface SessionPrRef {
-  number: number | null;
-  url: string | null;
-  state: string;
-  title: string | null;
-  headBranch: string | null;
-  approved: boolean | null;
 }
 
 export interface WorkspaceOverviewFields {
@@ -177,6 +171,12 @@ export interface ConversationOverviewPayload {
      * re-ingested (e.g. ingested once, at completion — `endedAt` covers that case).
      */
     lastActivityAt: string | null;
+    /**
+     * When the generated title was last attempted (mt#4961, SC5) — ISO
+     * string, or null when never attempted. Rendered in the conversation
+     * header as "titled <relative time>" so a stale-looking title is dateable.
+     */
+    titleAttemptedAt: string | null;
   };
   workspace: WorkspaceOverviewFields | null;
 }
@@ -585,8 +585,7 @@ export function RunDetail({
    * decision that it binds where transcript bytes cross the trust boundary,
    * not on the operator's own authenticated read.
    */
-  const filmPath =
-    keySpace === "conversation" ? pathForTab(base, keySpace, "film") : undefined;
+  const filmPath = keySpace === "conversation" ? pathForTab(base, keySpace, "film") : undefined;
   // The addressable id builds paths; this one reads data. They coincide for
   // every caller except the unified route's local-id alias (mt#3132).
   const dataId = resolvedConversationId ?? id;
@@ -630,6 +629,13 @@ export function RunDetail({
     navigate(pathForTab(base, keySpace, value as RunTab));
   }
 
+  // mt#5808 — asks are bound to a WORKSPACE session, so a conversation-keyed
+  // arrival has a waiting question only once it resolves to a workspace.
+  const workspaceSessionId: string | null =
+    keySpace === "workspace"
+      ? id
+      : (conversationOverviewQuery.data?.workspace?.session.sessionId ?? null);
+
   // mt#2752 — an app-started driven session bound to this workspace gets a
   // banner linking to the input-capable drive view (/driven/:id). This is
   // how a workspace deeplink (minsky://session/<id> -> /agents/:id) reaches
@@ -648,7 +654,11 @@ export function RunDetail({
     driven != null && (driven.status === "running" || driven.status === "spawned");
 
   return (
-    <div className="flex flex-col gap-4">
+    // `flex-1` on the film tab only (mt#5888): the film takes whatever the
+    // chrome leaves of the page, so this root has to take the page's height.
+    // `min-h-0` is what `Layout.test.tsx`'s column sweep asks of a `flex-1`
+    // column; the film's own `min-h` is still the floor.
+    <div className={cn("flex flex-col gap-4", tab === "film" && "min-h-0 flex-1")}>
       {/* The pinned run-detail chrome (mt#3344). `sticky top-0` resolves
           against Layout's `<main>` scroller — nothing between here and it
           clips overflow or establishes a containing block. The negative
@@ -670,72 +680,67 @@ export function RunDetail({
             Rendered on every tab for that reason; the trigger condition (>1
             candidate) is unchanged, which keeps it hidden for the ~85% of
             workspaces that have exactly one conversation. */}
-        {keySpace === "workspace" &&
-          conversationCandidates.length > 1 &&
-          activeConversationId && (
-            <div
-              className="flex items-center gap-2 text-xs text-muted-foreground"
-              data-testid="conversation-switcher"
-            >
-              <span className="shrink-0">Conversation</span>
-              {/* `value` must be a definite string: Radix treats a nullish
+        {keySpace === "workspace" && conversationCandidates.length > 1 && activeConversationId && (
+          <div
+            className="flex items-center gap-2 text-xs text-muted-foreground"
+            data-testid="conversation-switcher"
+          >
+            <span className="shrink-0">Conversation</span>
+            {/* `value` must be a definite string: Radix treats a nullish
                   `value` as UNCONTROLLED, which would let this Select's own
                   internal state drift from `selectedConversationId`. The
                   guard above already implies a candidate exists; narrowing
                   on `activeConversationId` makes that explicit to the type
                   system instead of papering over it with `?? undefined`. */}
-              <Select
-                value={activeConversationId}
-                onValueChange={(v) => setSelectedConversationId(v || null)}
-              >
-                <SelectTrigger
-                  className="h-7 max-w-[32rem] text-xs"
-                  aria-label="Conversation"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {conversationCandidates.map((c) => (
-                    <SelectItem
-                      key={c.agentSessionId}
-                      value={c.agentSessionId}
-                      // The uuid stays reachable without spending a line on it
-                      // (mt#3691 SC2) — it is the thing this task removed from
-                      // the primary text, not from the UI.
-                      title={c.agentSessionId}
-                    >
-                      {/* `min-w-0` is load-bearing, not defensive tidying: a
+            <Select
+              value={activeConversationId}
+              onValueChange={(v) => setSelectedConversationId(v || null)}
+            >
+              <SelectTrigger className="h-7 max-w-[32rem] text-xs" aria-label="Conversation">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {conversationCandidates.map((c) => (
+                  <SelectItem
+                    key={c.agentSessionId}
+                    value={c.agentSessionId}
+                    // The uuid stays reachable without spending a line on it
+                    // (mt#3691 SC2) — it is the thing this task removed from
+                    // the primary text, not from the UI.
+                    title={c.agentSessionId}
+                  >
+                    {/* `min-w-0` is load-bearing, not defensive tidying: a
                           flex item's default `min-width: auto` refuses to
                           shrink below its content, so the `truncate` below
                           would never fire and a long label — the COMMON case,
                           since tier 1 is a full task title — would push the
                           chip and the age out of the pinned bar instead of
                           ellipsizing. */}
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="truncate">
-                          {c.label ?? shortenId(c.agentSessionId)}
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate">{c.label ?? shortenId(c.agentSessionId)}</span>
+                      {c.linkType && (
+                        <span className="shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground">
+                          {formatLinkType(c.linkType)}
                         </span>
-                        {c.linkType && (
-                          <span className="shrink-0 rounded border border-border px-1 text-[10px] text-muted-foreground">
-                            {formatLinkType(c.linkType)}
-                          </span>
-                        )}
-                        {c.startedAt && (
-                          <span className="shrink-0 text-muted-foreground">
-                            {relativeTime(c.startedAt)}
-                          </span>
-                        )}
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
+                      )}
+                      {c.startedAt && (
+                        <span className="shrink-0 text-muted-foreground">
+                          {relativeTime(c.startedAt)}
+                        </span>
+                      )}
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
         {/* mt#3554 — conversation-keyed chrome (the presence value). Gated on a
             resolved conversation so an unlinked workspace renders nothing here
             rather than an empty or "unknown" chip. */}
         {activeConversationId && renderActiveConversationChrome?.(activeConversationId)}
+        {/* mt#5808 — above the tabs, so it is on every tab. */}
+        <WaitingQuestionNotice sessionId={workspaceSessionId} />
         <Tabs value={tab} onValueChange={handleTabChange}>
           <TabsList className="h-8 gap-0.5 bg-transparent p-0 border-0">
             {runTabsFor(keySpace).map((t) => (
@@ -834,12 +839,14 @@ export function RunDetail({
         the same trap `src/cockpit/CLAUDE.md` documents for react-flow, and one
         that unit tests cannot catch (happy-dom reports every rect as 0).
 
-        The height subtracts the chrome ABOVE the film from the viewport: the
-        3.5rem sticky AppHeader, the page wrapper's `p-4`, and the pinned
-        run-detail chrome (label + presence + tab strip). The `min-h` floor keeps
-        it usable on a short window instead of collapsing toward nothing.
-        Measured against the running cockpit rather than derived — see this
-        task's live-verification note.
+        The height is whatever is left of the page below the chrome (mt#5888), not
+        the viewport minus a fixed number: the chrome's height changes with the
+        window width and with the waiting-question notice. `ConversationPage`
+        gives this tab's wrapper `min-h-full` and the root above takes it, so
+        every element from `<main>` down to here has to keep passing its height
+        on. The inner box is absolute so that the film's own content (a long ribbon)
+        cannot stretch the page; only the `min-h` floor can, on a window too
+        short to hold it, and then the page scrolls.
 
         Width is handled by `ConversationPage` dropping `max-w-4xl` on this tab:
         a prose column would squeeze the stage back below what mt#3226 SC 1 and
@@ -847,8 +854,10 @@ export function RunDetail({
         film is conversation-only (mt#3468).
       */}
       {tab === "film" && activeConversationId && (
-        <div className="flex h-[calc(100vh-13rem)] min-h-[28rem] flex-col">
-          <SessionFilm key={activeConversationId} conversationId={activeConversationId} />
+        <div className="relative min-h-[28rem] flex-1">
+          <div className="absolute inset-0 flex flex-col">
+            <SessionFilm key={activeConversationId} conversationId={activeConversationId} />
+          </div>
         </div>
       )}
     </div>

@@ -22,6 +22,7 @@
 
 import { execGitWithTimeout } from "@minsky/domain/utils/git-exec";
 import { log } from "@minsky/shared/logger";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 export const ADR_NUMBERING_COLLISION_CHECK_OVERRIDE_ENV =
   "MINSKY_SKIP_ADR_NUMBERING_COLLISION_CHECK";
@@ -37,9 +38,7 @@ export interface AdrNumberCollision {
 }
 
 export function isAdrNumberingCollisionOverrideTruthy(envValue: string | undefined): boolean {
-  if (!envValue) return false;
-  const v = envValue.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(envValue);
 }
 
 /** Extract the numeric prefix from an ADR path's basename, or null if it doesn't match the convention. */

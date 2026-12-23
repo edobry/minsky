@@ -62,6 +62,7 @@ import {
 import { projectConfigSchema, type ProjectConfig } from "./project";
 
 import { deploymentConfigSchema, type DeploymentSectionConfig } from "./deployment";
+import { mergeConfigSchema, type MergeConfig } from "./merge";
 import { principalChannelConfigSchema, type PrincipalChannelConfig } from "./principal-channel";
 import { cockpitConfigSchema, type CockpitConfig } from "./cockpit";
 
@@ -153,6 +154,9 @@ export const configurationSchema = z.object({
   // Deployment-tooling configuration (mt#2821 — default-service disambiguation)
   deployment: deploymentConfigSchema,
 
+  // The check of a pull request together with the newest base branch, right before the merge.
+  merge: mergeConfigSchema,
+
   // Principal Telegram channel (mt#3228, made launch-independent by mt#3230).
   // Optional: an absent section means the channel is off, which is the correct
   // default for a surface that turns a Telegram message into a local claude turn.
@@ -163,6 +167,11 @@ export const configurationSchema = z.object({
   // Host-header allowlist (mt#2538). Optional: an absent section means no
   // extra hosts, which is the same restrictive default the daemon has today.
   cockpit: cockpitConfigSchema,
+
+  // Local mode of each minsky-ops background job (`src/commands/ops/README.md`).
+  // Loose on purpose: a mistyped mode must not stop every process from loading
+  // its configuration. Ops checks the values itself and reports them.
+  ops: z.looseObject({ jobs: z.unknown().optional() }).nullish(),
 });
 
 /**
@@ -222,6 +231,7 @@ export type {
   ObservabilityProvidersConfig,
   ProjectConfig,
   DeploymentSectionConfig,
+  MergeConfig,
   PrincipalChannelConfig,
   CockpitConfig,
 };
@@ -252,6 +262,7 @@ export {
   observabilityConfigSchema,
   projectConfigSchema,
   deploymentConfigSchema,
+  mergeConfigSchema,
   principalChannelConfigSchema,
   cockpitConfigSchema,
 };

@@ -65,7 +65,9 @@ describe("Checkbox primitive (mt#3348)", () => {
 
   test("clicking reports the new value through onCheckedChange", () => {
     const seen: unknown[] = [];
-    render(<Checkbox aria-label="Semantic" checked={false} onCheckedChange={(v) => seen.push(v)} />);
+    render(
+      <Checkbox aria-label="Semantic" checked={false} onCheckedChange={(v) => seen.push(v)} />
+    );
     fireEvent.click(screen.getByRole("checkbox", { name: "Semantic" }));
     expect(seen).toEqual([true]);
   });

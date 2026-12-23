@@ -32,15 +32,12 @@
  * transcript corpus is present (a fresh machine), because an absent corpus is not a failure.
  */
 
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
-
 import {
   analyzeNegativeConstraints,
   BASIS_PATTERNS,
   BASIS_WINDOW_CHARS,
 } from "@minsky/domain/validation/negative-constraint";
+import { collectDispatchPrompts, defaultTranscriptDir } from "./lib/dispatch-prompts";
 
 /**
  * The SHIPPED citation marker (mt#4385) — no directory required.
@@ -117,57 +114,6 @@ const MAX_MARKED_FRACTION_ABSOLUTE_PCT = 95;
 interface Window {
   text: string;
   rung1HasBasis: boolean;
-}
-
-function defaultTranscriptDir(): string {
-  // Same derivation as calibrate-basis-nomination.ts: flatten cwd rather than hardcode one
-  // operator's path, normalizing the separator first so it holds on Windows too.
-  const flattened = process.cwd().replace(/\\/g, "/").replace(/[/.:]/g, "-");
-  return path.join(os.homedir(), ".claude", "projects", flattened);
-}
-
-function collectDispatchPrompts(transcriptDir: string, limit?: number): string[] {
-  let files: string[];
-  try {
-    files = fs
-      .readdirSync(transcriptDir)
-      .filter((f) => f.endsWith(".jsonl"))
-      .map((f) => path.join(transcriptDir, f));
-  } catch {
-    // intentional-swallow: an absent transcript dir means an empty corpus, which the caller
-    // reports as a SKIP rather than a failure.
-    return [];
-  }
-
-  const prompts: string[] = [];
-  for (const file of files) {
-    let raw: string;
-    try {
-      raw = fs.readFileSync(file, "utf8");
-    } catch {
-      // intentional-swallow: one unreadable transcript must not abort the sweep.
-      continue;
-    }
-    for (const line of raw.split("\n")) {
-      if (line.trim() === "" || !line.includes('"prompt"')) continue;
-      try {
-        const rec = JSON.parse(line) as {
-          message?: { content?: { type?: string; name?: string; input?: { prompt?: string } }[] };
-        };
-        for (const block of rec.message?.content ?? []) {
-          if (block.type !== "tool_use") continue;
-          if (block.name !== "Task" && block.name !== "Agent") continue;
-          const p = block.input?.prompt;
-          if (typeof p === "string" && p.trim().length > 0) prompts.push(p);
-        }
-      } catch {
-        // intentional-swallow: a torn line is expected in a live-appended log.
-        continue;
-      }
-      if (limit !== undefined && prompts.length >= limit) return prompts;
-    }
-  }
-  return prompts;
 }
 
 /** Every prohibition window in the corpus, labeled by Rung 1's CURRENT verdict. */

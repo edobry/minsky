@@ -93,6 +93,7 @@
 // @see ADR-042 — the seam discriminator this applies, and the row it amends
 // @see mt#4215 — why a path ARGUMENT is not proof the path was searched
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -118,8 +119,10 @@ const EDIT_TOOL_NAMES: readonly string[] = [
   "session_write_file",
   "session_search_replace",
   "session_edit_file",
+  "session_edit-file",
   "session_move_file",
   "session_rename_file",
+  "session_delete_file",
   "edit",
   "write",
   "notebookedit",
@@ -134,7 +137,8 @@ const EDIT_TOOL_NAMES: readonly string[] = [
  * published shape's address, and reading only `path`/`file_path` returned
  * `declined` for it — a silent coverage gap in a trigger whose whole premise is
  * "what did this session change?". Both ends of a move are read: moving a
- * contract OUT of `contract/` and moving one IN are both events this guard wants.
+ * contract OUT of `contract/` and moving one IN are both events this guard wants,
+ * and so is deleting one (`path`).
  */
 const EDIT_PATH_FIELDS: readonly string[] = [
   "path",
@@ -221,7 +225,7 @@ export function isSerializedSurfacePath(path: string): boolean {
 /**
  * Directories the `Config key / schema field` row prescribes.
  *
- * v1 CHECKS ONLY `docs`. The other four are listed because the row prescribes
+ * v1 CHECKS ONLY `docs`. The others are listed because the row prescribes
  * them and a later revision will want them, but they are not asserted: `src` and
  * `tests` are swept by essentially every session (measured: `src` 92.1%), so
  * requiring them would add fires that carry no information, and `services` /
@@ -230,6 +234,8 @@ export function isSerializedSurfacePath(path: string): boolean {
  */
 export const CONFIG_KEY_ROW_DIRECTORIES: readonly string[] = [
   "src",
+  "packages",
+  ".minsky/hooks",
   "tests",
   "services",
   ".github",
@@ -528,11 +534,20 @@ export function messagePhrases(literals: readonly string[]): string[] {
 export const RENDERER_DIRECTORIES: readonly string[] = [
   "src",
   "packages",
+  ".minsky/hooks",
   "services",
   "tests",
   "docs",
   ".github",
 ];
+
+/**
+ * The entry of {@link RENDERER_DIRECTORIES} a hit is in, which is the unit a sweep is credited
+ * for. The first path segment is not enough: it turns `.minsky/hooks/x.ts` into `.minsky`.
+ */
+function rendererDirectory(file: string): string {
+  return RENDERER_DIRECTORIES.find((dir) => file.startsWith(`${dir}/`)) ?? file.split("/")[0] ?? "";
+}
 
 /**
  * Tracked files that still contain `literal`, excluding ones this session edited.
@@ -551,7 +566,7 @@ export const RENDERER_DIRECTORIES: readonly string[] = [
  * because those are different facts and the caller renders them differently
  * (`skipped` vs `clean`).
  *
- * `.minsky/` is NOT in `RENDERER_DIRECTORIES` on purpose: rules, memories and
+ * Only `.minsky/hooks` (code) is searched under `.minsky/`, on purpose: rules, memories and
  * calibration logs quote old message wording as HISTORY, and a task record
  * describing what a message used to say is not a renderer that needs updating.
  * Including it would fire on every session that documented its own change.
@@ -767,9 +782,7 @@ function runMessageConstantRow(
   }
 
   const staleFiles = [...stale];
-  const staleDirectories = [
-    ...new Set(staleFiles.map((f) => f.split("/")[0]).filter((d): d is string => Boolean(d))),
-  ];
+  const staleDirectories = [...new Set(staleFiles.map(rendererDirectory))];
   const swept = sessionSweptDirectories(callsSinceLastPr(calls));
   const missing = staleDirectories.filter((d) => !swept.has(d));
 
@@ -818,11 +831,7 @@ export function run(
   deps: SearchDeps = {}
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  if (
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes"
-  ) {
+  if (isTruthyEnvValue(overrideVal)) {
     return {
       auditLines: [
         `[enumeration-scope-check] OVERRIDE: ack=${overrideVal} session=${
@@ -833,7 +842,7 @@ export function run(
   }
 
   const base = {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
     toolName: input.tool_name ?? null,
   };

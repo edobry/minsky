@@ -3,6 +3,7 @@
  *
  * Run via: bun run test:components
  */
+import { jsonResponse } from "../test-utils/query-client";
 import { describe, test, expect, afterEach, mock } from "bun:test";
 import { render, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -19,10 +20,6 @@ afterEach(() => {
   global.fetch = originalFetch;
   localStorage.removeItem(PROJECT_STORAGE_KEY);
 });
-
-function jsonResponse(body: unknown, ok = true): Response {
-  return { ok, json: async () => body } as Response;
-}
 
 function renderFamilies() {
   const calls: string[] = [];
@@ -73,9 +70,7 @@ function renderFamilies() {
 describe("MemoriesFamilies (mt#4763 AT5)", () => {
   test("renders one row per family, defaulting to member-count descending", async () => {
     const { container } = renderFamilies();
-    await waitFor(() =>
-      expect(container.textContent).toContain("assertion-without-verification")
-    );
+    await waitFor(() => expect(container.textContent).toContain("assertion-without-verification"));
     const rows = Array.from(container.querySelectorAll('[data-testid="family-row"]'));
     expect(rows).toHaveLength(2);
     expect(rows[0]?.textContent).toContain("assertion-without-verification");
@@ -93,18 +88,14 @@ describe("MemoriesFamilies (mt#4763 AT5)", () => {
 
   test("a linked structural-fix task renders as a task deeplink", async () => {
     const { container } = renderFamilies();
-    await waitFor(() =>
-      expect(container.textContent).toContain("assertion-without-verification")
-    );
+    await waitFor(() => expect(container.textContent).toContain("assertion-without-verification"));
     const link = container.querySelector('a[href="/tasks/mt%234749"]');
     expect(link).not.toBeNull();
   });
 
   test("clicking the Members header toggles sort direction", async () => {
     const { container } = renderFamilies();
-    await waitFor(() =>
-      expect(container.textContent).toContain("assertion-without-verification")
-    );
+    await waitFor(() => expect(container.textContent).toContain("assertion-without-verification"));
 
     const membersHeader = Array.from(container.querySelectorAll("button")).find((b) =>
       b.textContent?.startsWith("Members")
@@ -129,19 +120,31 @@ describe("MemoriesFamilies — project scoping (PR #3500 R1 BLOCKING)", () => {
     // would leave this assertion passing only on the pre-reset first fetch.
     localStorage.setItem(PROJECT_STORAGE_KEY, MINSKY_PROJECT.slug);
     const { container, calls } = renderFamilies();
-    await waitFor(() =>
-      expect(container.textContent).toContain("assertion-without-verification")
-    );
+    await waitFor(() => expect(container.textContent).toContain("assertion-without-verification"));
     const familiesCall = calls.find((c) => c.startsWith("/api/widget/memories-families/data"));
     expect(familiesCall).toContain(`project=${encodeURIComponent(MINSKY_PROJECT.slug)}`);
   });
 
   test("with no project selected (All projects), the fetch carries no project param", async () => {
     const { container, calls } = renderFamilies();
-    await waitFor(() =>
-      expect(container.textContent).toContain("assertion-without-verification")
-    );
+    await waitFor(() => expect(container.textContent).toContain("assertion-without-verification"));
     const familiesCall = calls.find((c) => c.startsWith("/api/widget/memories-families/data"));
     expect(familiesCall).not.toContain("project=");
+  });
+});
+
+describe("MemoriesFamilies — narrow layout (mt#5833)", () => {
+  const WIDE = "[@container_(min-width:56rem)]:";
+
+  test("the family name takes its own line and truncates only when the list is wide", async () => {
+    const { container } = renderFamilies();
+    await waitFor(() => expect(container.textContent).toContain("scope-creep"));
+
+    const link = container.querySelector('a[title="family:scope-creep"]');
+    const classes = (link?.getAttribute("class") ?? "").split(/\s+/);
+    expect(classes).toContain("basis-full");
+    expect(classes).toContain(`${WIDE}truncate`);
+    expect(classes).not.toContain("truncate");
+    expect(container.querySelector('[class*="container-type:inline-size"]')).not.toBeNull();
   });
 });

@@ -135,9 +135,9 @@ describe("SharedLinksPage (mt#4024)", () => {
     fireEvent.click(button);
 
     await waitFor(() => expect(screen.getByTestId("share-row-revoked")).toBeTruthy());
-    expect(calls.some((c) => c.url === "/api/shares/share-live/revoke" && c.method === "POST")).toBe(
-      true
-    );
+    expect(
+      calls.some((c) => c.url === "/api/shares/share-live/revoke" && c.method === "POST")
+    ).toBe(true);
   });
 
   test("an empty inventory says so rather than rendering an empty table", async () => {

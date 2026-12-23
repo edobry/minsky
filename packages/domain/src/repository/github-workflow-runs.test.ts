@@ -8,6 +8,7 @@
 import { describe, expect, test, mock } from "bun:test";
 import {
   listWorkflowRuns,
+  listWorkflowRunsForCommit,
   listWorkflowRunJobs,
   viewWorkflowRunLogs,
   viewWorkflowJobLog,
@@ -925,5 +926,35 @@ describe("viewWorkflowRunLogs size cap (mt#4749 SC2/AT2)", () => {
     );
     expect(result).toContain("run line 19");
     expect(result).not.toContain("run line 16");
+  });
+});
+
+describe("listWorkflowRunsForCommit (mt#5791)", () => {
+  test("filters by head_sha and reads every page", async () => {
+    const calls: Record<string, unknown>[] = [];
+    const octokit = {
+      rest: {
+        actions: {
+          listWorkflowRunsForRepo: async (params: Record<string, unknown>) => {
+            calls.push(params);
+            const page = params["page"] as number;
+            return {
+              data: {
+                total_count: 2,
+                workflow_runs: [rawRun({ id: page, workflow_id: 7, check_suite_id: 70 + page })],
+              },
+            };
+          },
+        },
+      },
+    } as unknown as Parameters<typeof listWorkflowRunsForCommit>[2];
+
+    const runs = await listWorkflowRunsForCommit(TEST_GH, "abc123", octokit);
+
+    expect(runs.map((r) => [r.id, r.checkSuiteId])).toEqual([
+      [1, 71],
+      [2, 72],
+    ]);
+    expect(calls.map((c) => c["head_sha"])).toEqual(["abc123", "abc123"]);
   });
 });

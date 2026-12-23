@@ -1,21 +1,20 @@
 # Git-State Injection Hook
 
-> Extracted from `.minsky/rules/hook-files.mdc` (mt#2620) — full incident narration,
-> cross-references, and worked examples for this hook/guard. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Detail extracted from `.minsky/rules/hook-files.mdc` — cross-references and worked examples
+> for this hook/guard. The compiled rule corpus carries only a terse index entry; this file is the
+> durable detail.
 
-**Dispatcher status:** migrated onto the ADR-028 guard-dispatcher framework (Phase 2b, mt#2687) —
-runs in-process via `dispatch-userpromptsubmit.ts`'s `GUARD_REGISTRY` entry `inject-git-state`;
-`run()` uses `ctx.budgets.gitTimeoutMs` (D6) rather than re-deriving its own host cap. See
+**Dispatcher status:** runs on the ADR-028 guard-dispatcher framework — in-process via
+`dispatch-userpromptsubmit.ts`'s `GUARD_REGISTRY` entry `inject-git-state`; `run()` uses
+`ctx.budgets.gitTimeoutMs` (D6) rather than re-deriving its own host cap. See
 `guard-dispatcher-framework.md`.
 
 A `UserPromptSubmit` hook (`.claude/hooks/inject-git-state.ts`) that injects
 the current git state (branch name, working-tree status, ahead/behind counts
 vs the default branch, and the 5 most-recent commits) into every turn's
-`additionalContext` (mt#2275). Sibling of the current-time injection hook
-(mt#2181); same architectural pattern, same override convention, same
-structural-injection rationale (memory `08606f7c` — "structural injection
-beats retrieval discipline").
+`additionalContext`. Sibling of the current-time injection hook; same architectural
+pattern, same override convention, same structural-injection rationale (structural injection
+beats retrieval discipline).
 
 **Hook file:** `.claude/hooks/inject-git-state.ts`
 
@@ -32,11 +31,11 @@ Expanded (multi-line, otherwise):
 
 ```
 Current git state:
-- Branch: task/mt-2275 (vs last-fetched origin/main: 3 ahead, 0 behind)
+- Branch: task/mt-NNNN (vs last-fetched origin/main: 3 ahead, 0 behind)
 - Working tree: 2 modified, 1 untracked, 0 staged
 - Recent commits on branch:
-  abc1234 feat(mt#2275): add hook
-  def5678 fix(mt#2275): R1 review
+  abc1234 feat(mt#NNNN): add hook
+  def5678 fix(mt#NNNN): R1 review
   ...
 ```
 
@@ -46,8 +45,8 @@ values are captured once and never refreshed. Long sessions accumulate
 divergence: branch switches, new merges to main, file edits — none of which
 update the anchor. The agent then asserts stale state ("we're on main",
 "the most recent commit was X") without any failure signal until a user
-catches it. This is structurally identical to the time-anchor problem mt#2181
-fixed.
+catches it. This is structurally identical to the time-anchor problem the
+current-time injection hook solves.
 
 **Performance budget:** <50ms per invocation. Per-command timeout derived
 from the host-imposed cap in settings.json via
@@ -102,27 +101,21 @@ matching the sibling-hook audit convention.
 **Env-var registration:** `MINSKY_SKIP_GIT_STATE_INJECTION` is registered in
 `HOOK_ONLY_ENV_VARS` at
 `packages/domain/src/configuration/sources/environment.ts` per the
-`custom/no-unregistered-minsky-env-var` ESLint rule from mt#1788. The
+`custom/no-unregistered-minsky-env-var` ESLint rule. The
 override env-var name's source of truth lives in
 `.claude/hooks/inject-git-state.ts` as the exported constant
 `GIT_STATE_INJECTION_OVERRIDE_ENV` so the hook, tests, and rule documentation
 cannot drift.
 
-**Originating context:** mt#2275 follows from the 2026-05-24/30/31 incident
-memo's open question #2 ("does the injection pattern generalize beyond
-time?"). The memo named git state as the clearest candidate after time:
-session-start system reminder captures it once; staleness produces
-silently-wrong assertions; cost is bounded; value is high.
+**Why git state.** Git state is the clearest injection candidate after time: the
+session-start system reminder captures it once; staleness produces silently-wrong assertions; cost
+is bounded; value is high.
 
 **Cross-references:**
 
-- mt#2181 — `inject-current-time.ts` (architectural template; same pattern,
-  same override convention)
-- Memory `08606f7c` — Structural injection beats retrieval discipline
-  (synthesis-level lesson; this hook is its second instance)
-- Notion incident memo `371937f03cb481428aeaeedd67f7216f` — originating
-  audit, open question #2
+- `inject-current-time.ts` — architectural template; same pattern, same override convention
+- The "structural injection beats retrieval discipline" memory — this hook is its second instance
 - `.claude/hooks/memory-search.ts` and `.claude/hooks/skill-staleness-detector.ts`
   — sibling injection hooks
-- mt#1788 — ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var registration
-  contract this hook conforms to)
+- The `custom/no-unregistered-minsky-env-var` ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var
+  registration contract this hook conforms to)

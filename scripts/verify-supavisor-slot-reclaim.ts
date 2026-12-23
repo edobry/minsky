@@ -90,6 +90,7 @@
  * the token is reported by LENGTH, per
  * `terminal-command-best-practices.mdc §Secret handling`.
  */
+import { sleep } from "@minsky/shared/sleep";
 import { writeFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
@@ -156,7 +157,6 @@ if (!baselineOnly && arm !== "a" && arm !== "b") {
   process.exit(1);
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const nowIso = () => new Date().toISOString();
 function log(message: string): void {
   console.log(`[${nowIso()}] ${message}`);

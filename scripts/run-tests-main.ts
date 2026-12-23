@@ -1,44 +1,18 @@
 #!/usr/bin/env bun
 /**
- * Runs the main test suite as an explicit file list, excluding src/mcp/**.
- *
- * Why this exists (mt#2665): `bun test` 1.2.21 silently truncates (exits 0,
- * prints no "Ran N tests across M files" completion summary) when several
- * real-MCP-server-subprocess test files under src/mcp run together in the
- * same invocation as the rest of this repo's ~552-file suite -- or even
- * alone, as just the 11 files under src/mcp. See docs/testing-patterns.md
- * "Root cause, pinned" for the investigation and a minimal 4-file repro.
- *
- * Directory-arg-based invocation (`bun test ./src`) and bunfig.toml's
- * `pathIgnorePatterns` do NOT reliably exclude a subdirectory once its
- * parent is explicitly targeted (confirmed empirically during mt#2665 --
- * several pattern variants tried against `bun test ./src`, none excluded
- * src/mcp). An EXPLICIT FILE LIST does reliably respect exclusions (verified
- * up to 537 files without truncation), so this script enumerates files
- * itself instead of relying on bun's own directory/glob exclusion.
- *
- * src/mcp/**.test.ts is run separately, one file per `bun test` process, via
- * `bun run test:mcp-isolated` (scripts/run-tests-mcp-isolated.ts) -- see that
- * script for why per-file isolation (not just moving mcp into its own single
- * invocation) is necessary.
+ * Runs the main test suite as an explicit file list, which its sharded sibling,
+ * the gated runner and the nightly clock-shifted run share (`discoverTestFiles`).
  *
  * Cross-file substring-collision hardening (mt#3014): `bun test <path>` does
  * NOT treat a positional argument as an exact single-file target. It performs
- * its own default repo-wide file discovery (subject only to bun's HARD-CODED
- * node_modules/.git exclusion -- confirmed empirically that bunfig.toml's
- * `pathIgnorePatterns` has NO effect at all once ANY positional arg is
- * supplied to `bun test`, e.g. `bun test services` still discovers and runs
- * every services/**.test.ts file despite `pathIgnorePatterns = ["services/**"]`
- * in bunfig.toml -- so this script's own EXCLUDE_DIR_PREFIXES is the ONLY
- * thing keeping src/mcp/**, src/cockpit/web/**, and services/** out of a run
- * that passes explicit file args), then matches each discovered candidate
+ * its own default repo-wide file discovery (without the files that bunfig.toml's
+ * `pathIgnorePatterns` excludes), then matches each discovered candidate
  * file against the given args via literal SUBSTRING containment (not a
  * path-segment-aware or anchored match -- confirmed via
  * `bun test sub/foo.test.ts` also running an unrelated
  * `sub/foo.test.ts.extra.test.ts`). An un-prefixed included-file path could,
  * in principle, be a literal substring of an EXCLUDED file's path elsewhere
- * in the repo, silently pulling it back into this invocation and
- * reintroducing the exact multi-MCP-file truncation risk mt#2665 fixed --
+ * in the repo, silently pulling it back into this invocation --
  * completely undetected, since this script trusts bun's own exit code with no
  * output inspection. No such collision exists in the CURRENT file tree
  * (verified during mt#3014's investigation), but the exposure is structural,
@@ -69,9 +43,9 @@ export const ROOTS = [
   "./src",
   // mt#1084: `scripts/` holds 20 colocated `*.test.ts` files that ran in NO
   // suite before this entry -- neither this gate nor CI targeted the directory.
-  // Three of them test the gate machinery itself (run-tests-main,
-  // run-tests-mcp-isolated, spawn-with-watchdog), so the runner deciding what
-  // the pre-push gate executes had tests the pre-push gate did not execute.
+  // Some of them test the gate machinery itself (run-tests-main,
+  // spawn-with-watchdog), so the runner deciding what the pre-push gate
+  // executes had tests the pre-push gate did not execute.
   "./scripts",
   "./tests/adapters",
   "./tests/domain",
@@ -146,15 +120,8 @@ export const GRAPH_ONLY_ROOTS = ["./.minsky/hooks"];
  */
 export const GRAPH_ROOTS = [...ROOTS, ...GRAPH_ONLY_ROOTS];
 
-// Mirrors bunfig.toml's pathIgnorePatterns, plus the src/mcp exclusion this
-// script exists to enforce reliably.
-export const EXCLUDE_DIR_PREFIXES = [
-  "src/mcp",
-  "src/cockpit/web",
-  "services",
-  "node_modules",
-  ".git",
-];
+// bunfig.toml's pathIgnorePatterns, plus the directories bun never searches.
+export const EXCLUDE_DIR_PREFIXES = ["src/cockpit/web", "services", "node_modules", ".git"];
 
 export function shouldExclude(relPath: string): boolean {
   return EXCLUDE_DIR_PREFIXES.some(

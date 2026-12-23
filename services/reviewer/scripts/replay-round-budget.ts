@@ -81,6 +81,7 @@ import {
   resolveGitHubTokenWithConfigOrSkip,
   getGitHubTokenSource,
 } from "./harness-config-auth";
+import { fetchPr, type PrContext } from "./replay-github";
 
 const DEFAULT_OWNER = "edobry";
 const DEFAULT_REPO = "minsky";
@@ -162,49 +163,6 @@ function parseArgs(): Args {
   }
 
   return { prNumbers, attempts, model, outPath, comparePaths };
-}
-
-interface PrContext {
-  prNumber: number;
-  title: string;
-  body: string;
-  branchName: string;
-  baseBranch: string;
-  headSha: string;
-  headOwner: string;
-  headRepo: string;
-  diff: string;
-}
-
-async function fetchPr(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
-  prNumber: number
-): Promise<PrContext> {
-  const [prResponse, diffResponse] = await Promise.all([
-    octokit.rest.pulls.get({ owner, repo, pull_number: prNumber }),
-    octokit.request("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
-      owner,
-      repo,
-      pull_number: prNumber,
-      mediaType: { format: "diff" },
-    }),
-  ]);
-
-  const pr = prResponse.data;
-
-  return {
-    prNumber,
-    title: pr.title,
-    body: pr.body ?? "",
-    branchName: pr.head.ref,
-    baseBranch: pr.base.ref,
-    headSha: pr.head.sha,
-    headOwner: pr.head.repo?.owner?.login ?? owner,
-    headRepo: pr.head.repo?.name ?? repo,
-    diff: String(diffResponse.data),
-  };
 }
 
 /**

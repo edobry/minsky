@@ -56,7 +56,8 @@
  * `custom/no-entity-id-param-drift` (mt#2780).
  */
 
-import { sep as pathSep } from "node:path";
+// eslint-disable-next-line no-restricted-imports -- ESLint loads rule modules through Node's ESM loader, which requires the explicit .js extension; extensionless breaks `eslint` itself (same as logger-detection.js, verified mt#4632)
+import { sourceValue, toPosix } from "./rule-helpers.js";
 
 /**
  * Entry-point roots subject to the invariant (mt#3046 hooks; mt#3178 scripts).
@@ -140,10 +141,6 @@ const REMEDY_HOOK =
 const REMEDY_SCRIPT =
   'Add a static `import "reflect-metadata"` as the first runtime import (the scripts convention, paired with `initializeConfiguration` / `setupConfiguration`), or import `ensureHookDomainBootstrap` from `.minsky/hooks/domain-bootstrap`.';
 
-function toPosix(filename) {
-  return filename.split(pathSep).join("/");
-}
-
 /** Does this file's entry-point root accept a bare static reflect polyfill? */
 function rootAcceptsReflectPolyfill(filename) {
   const normalized = toPosix(filename);
@@ -160,16 +157,6 @@ function isCoveredEntryPointFile(filename) {
   const base = normalized.slice(normalized.lastIndexOf("/") + 1);
   if (base.replace(/\.[cm]?[jt]sx?$/, "") === BOOTSTRAP_MODULE_SUFFIX) return false;
   return true;
-}
-
-/** String value of an import source / dynamic-import argument, or null. */
-function sourceValue(node) {
-  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
-  // A template literal with no substitutions is still a static specifier.
-  if (node?.type === "TemplateLiteral" && node.expressions.length === 0) {
-    return node.quasis.map((q) => q.value.cooked ?? "").join("");
-  }
-  return null;
 }
 
 function isPersistenceSpecifier(value) {

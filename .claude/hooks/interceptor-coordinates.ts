@@ -586,6 +586,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["inject-git-state", constantFeeder],
   ["inject-memory-capture", conditionalFeeder],
   ["inject-prod-state", constantFeeder],
+  ["inject-turn-starter", conditionalFeeder],
   ["knowledge-acquisition-detector", lexicalRecorder],
   ["mcp-daemon-staleness-detector", structuralInjector],
   [
@@ -610,10 +611,10 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   [
     "record-agent-dispatch",
     {
-      interventions: [mutate, recordFramework, recordOperator],
+      interventions: [recordFramework, recordOperator],
       mechanism: "structural",
       role: "infrastructure",
-      note: "Three interventions: it stamps the harness ids into the prompt (mutate), writes the pending dispatch row (record/framework), and emits operator-directed audit lines to STDERR — the third channel ontology amendment (b) added the audience parameter for.",
+      note: "Two interventions: it writes the pending dispatch row (record/framework), and emits operator-directed audit lines to STDERR — the third channel ontology amendment (b) added the audience parameter for. It stopped rewriting the prompt in mt#5792.",
     },
   ],
   [
@@ -633,7 +634,6 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     { interventions: [injectAgent, recordReview], mechanism: "structural", role: "judge" },
   ],
   ["skill-staleness-detector", structuralInjector],
-  ["stop-at-decision-scan", structuralRecorder],
   ["substrate-bypass-detector", lexicalDetector],
   ["turn-end-bare-ref-scan", lexicalDetector],
   ["turn-end-retro-scan", lexicalDetector],
@@ -644,6 +644,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   // lexical side. Same call as `turn-end-unescalated-incident-scan`, the
   // family's other hybrid.
   ["turn-end-stale-state-assertion-scan", lexicalRecorder],
+  ["turn-end-own-work-check", structuralRecorder],
   ["turn-end-unescalated-incident-scan", lexicalDetector],
   ["turn-end-untaken-action-scan", lexicalDetector],
   [
@@ -754,12 +755,21 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["drive-ready-to-implementation", conditionalFeeder],
   ["unowned-finding-scan", structuralRecorder],
   [
+    "handoff-at-work-boundary",
+    {
+      interventions: [recordReview],
+      mechanism: "structural",
+      role: "judge",
+      note: "Decides on a NUMERIC COMPARISON — fill against a token threshold — so it has no paraphrase axis and ADR-024's rung ladder does not govern it (same posture context-fill-gauge records for its own sibling signal). Log-only for a different reason: the threshold is a pre-registered hypothesis, and the calibration stream is how it gets priced before anything acts on it.",
+    },
+  ],
+  [
     "guard-events-ingest-on-session-end",
     {
       interventions: [recordFramework],
       mechanism: "constant",
       role: "infrastructure",
-      note: "A LATENCY optimization, not a correctness layer: SessionEnd does not fire on `/exit`, `/clear`, or an async kill (ADR-017, mt#2313), so completeness comes from the cockpit's periodic sweep calling the same command. Dedupe keys make the double-run a no-op.",
+      note: "A LATENCY optimization, not a correctness layer: SessionEnd never fires on a crash or async kill and is unmeasured for `/exit` — it does fire on `/clear` (ADR-017 as amended by mt#2313) — so completeness comes from the cockpit's periodic sweep calling the same command. Dedupe keys make the double-run a no-op.",
     },
   ],
   [
@@ -802,7 +812,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       interventions: [mutate],
       mechanism: "constant",
       role: "infrastructure",
-      note: "Mutates the MAIN working tree rather than the agent's trajectory: it stashes, fast-forwards main, and pops. The only entity here whose intervention lands on the repo checkout.",
+      note: "Mutates the MAIN working tree rather than the agent's trajectory: it fast-forwards main around local edits, merges an edit into the update when both changed the same file, and leaves everything as it was, with a message, when they conflict. The only entity here whose intervention lands on the repo checkout.",
     },
   ],
   [
@@ -824,6 +834,24 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   [
+    "record-agent-launch",
+    {
+      interventions: [recordFramework],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Between the two halves of the dispatch record: only the event AFTER an `Agent` launch names both the call and the worker. It writes a LOCAL file, because the stop hook needs the join before it opens a database connection, and closes the row itself for a foreground worker, whose stop event comes first.",
+    },
+  ],
+  [
+    "record-connector-call",
+    {
+      interventions: [recordFramework],
+      mechanism: "structural",
+      role: "infrastructure",
+      note: "Writes a LOCAL one-use record that the server's connector check reads. It approves and denies nothing itself; the server refuses a call that has no record.",
+    },
+  ],
+  [
     "record-conversation-run-state",
     {
       interventions: [recordFramework],
@@ -838,7 +866,16 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       interventions: [recordFramework],
       mechanism: "constant",
       role: "infrastructure",
-      note: "Closes the dispatch row the PreToolUse `agent-dispatch-stamp` opened, recovering the parent key from the agent transcript path.",
+      note: "Closes the dispatch row the PreToolUse `record-agent-dispatch` opened, under the parent key `record-agent-launch` stored after the launch. For older workers it reads the key from the stamped prompt.",
+    },
+  ],
+  [
+    "release-work-package-claims-on-session-end",
+    {
+      interventions: [recordFramework],
+      mechanism: "constant",
+      role: "infrastructure",
+      note: "The latency half of mt#5132's claim release: one CLI call at SessionEnd releasing the packages claimed under this conversation's `conv:` identity. The correctness layer is the package-lifecycle sweep's 24h presence-staleness backstop on minsky-ops — the same two-layer shape as the transcript-ingest sibling, because SessionEnd does not fire on a crash.",
     },
   ],
   ["require-checks-on-bypass-merge", deliveryGate],
@@ -975,6 +1012,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["compile-check", structuralGate],
   ["completion-manifest-regen", regenStep],
   ["deploy-domain-check", structuralGate],
+  ["doc-task-id-check", structuralGate],
   ["dockerfile-bun-build-regen", regenStep],
   ["dockerfile-workspace-copy-regen", regenStep],
   ["duplicate-generated-content-check", structuralGate],
@@ -990,7 +1028,6 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
   ["node-shim-check", structuralGate],
   ["conflict-marker-check", structuralGate],
   ["nul-byte-check", structuralGate],
-  ["rules-compile-check", structuralGate],
   [
     "secret-scanning",
     {
@@ -1030,6 +1067,14 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
       ...structuralGate,
       point: "pre-commit",
       note: "RETIRED. Superseded by `fast-related-tests`, which scopes the run to staged files.",
+    },
+  ],
+  [
+    "rules-compile-check",
+    {
+      ...structuralGate,
+      point: "pre-commit",
+      note: "RETIRED 2026-09-11 (mt#2993). The legacy `rules compile --check` step; its targets moved to `compile-check` at the mt#3058 cutover and the remaining no-op shell was deleted. Coordinates are the original step's, recorded for historical fire-log rows.",
     },
   ],
   [
@@ -1279,9 +1324,12 @@ export const OUT_OF_MODEL_NAMES: readonly string[] = [
   "post-merge-pull",
   "post-session-start",
   "record-agent-dispatch",
+  "record-agent-launch",
+  "record-connector-call",
   "record-conversation-run-state",
   "record-subagent-invocation",
   "record-turn-anchor",
+  "release-work-package-claims-on-session-end",
   "session-start",
   "stamp-ask-conversation",
   "stamp-pr-author-link",

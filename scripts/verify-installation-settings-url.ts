@@ -32,8 +32,7 @@ import "../src/reflect-polyfill";
 
 import { createSign } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { expandTilde } from "@minsky/shared/paths";
 import { setupConfiguration } from "@minsky/domain/config-setup";
 import { getConfiguration } from "@minsky/domain/configuration";
 import { installationSettingsUrl } from "@minsky/domain/setup/app-coverage";
@@ -41,11 +40,6 @@ import { createTokenProvider } from "@minsky/domain/auth";
 import { GitHubAppTokenProvider } from "@minsky/domain/auth/github-app-token-provider";
 
 const GITHUB_API_BASE = "https://api.github.com";
-
-/** Expand a leading `~` the same way the token provider does. */
-function resolveKeyPath(p: string): string {
-  return p.startsWith("~/") ? join(homedir(), p.slice(2)) : p;
-}
 
 function mintAppJwt(appId: number, privateKey: string): string {
   const now = Math.floor(Date.now() / 1000);
@@ -76,7 +70,7 @@ async function main(): Promise<void> {
   const privateKey =
     account.privateKey ??
     (account.privateKeyFile
-      ? readFileSync(resolveKeyPath(account.privateKeyFile), "utf-8")
+      ? readFileSync(expandTilde(account.privateKeyFile), "utf-8")
       : undefined);
 
   if (!privateKey) {

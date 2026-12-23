@@ -1,10 +1,11 @@
 /* eslint-disable custom/no-real-fs-in-tests -- test infrastructure: temp dirs for hermetic git grep tests */
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
+import { existsSync } from "fs";
 import { mkdtemp, writeFile, mkdir, rm } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
 import { sharedCommandRegistry } from "../command-registry";
-import { registerRepoCommands, setWorkspaceRootOverride } from "./repo";
+import { buildRepoSearchArgs, registerRepoCommands, setWorkspaceRootOverride } from "./repo";
 
 const CMD_READ_FILE = "repo.read_file";
 const CMD_SEARCH = "repo.search";
@@ -99,6 +100,113 @@ describe("repo.search", () => {
     )) as any;
     expect(result.success).toBe(true);
     expect(result.output).toBe("");
+  });
+});
+
+describe("buildRepoSearchArgs (mt#5440)", () => {
+  test("quotes the workspace root, the pattern and the path for well-formed inputs", () => {
+    const cmd = buildRepoSearchArgs({
+      workspaceRoot: "/tmp/work",
+      pattern: "foo",
+      path: "src",
+    }).join(" ");
+
+    expect(cmd).toBe("git -C '/tmp/work' grep -n -e 'foo' -- 'src'");
+  });
+
+  test("quotes a pattern that has shell metacharacters and NO space", () => {
+    // The previous code quoted only a pattern containing a space, so this is the
+    // shape that reached the shell bare.
+    const cmd = buildRepoSearchArgs({ workspaceRoot: "/tmp/work", pattern: "a;b|c$(d)" }).join(" ");
+
+    expect(cmd).toBe("git -C '/tmp/work' grep -n -e 'a;b|c$(d)'");
+  });
+
+  test("escapes a single quote inside the pattern", () => {
+    const cmd = buildRepoSearchArgs({ workspaceRoot: "/tmp/work", pattern: "it's" }).join(" ");
+
+    expect(cmd).toContain("-e 'it'\\''s'");
+  });
+
+  test("puts -i before the path separator, and the path after it as one token", () => {
+    const args = buildRepoSearchArgs({
+      workspaceRoot: "/tmp/some dir/work",
+      pattern: "foo",
+      ignoreCase: true,
+      path: "src;touch INJECTED",
+    });
+
+    expect(args.join(" ")).toBe(
+      "git -C '/tmp/some dir/work' grep -n -e 'foo' -i -- 'src;touch INJECTED'"
+    );
+  });
+});
+
+/**
+ * These run the real command through the real shell, in the temp repo, because
+ * what they assert is exactly what a model of the shell would get wrong: that a
+ * metacharacter in a tool parameter starts no second command.
+ *
+ * Each payload redirects into a marker file and contains NO space, so it is the
+ * shape the old "quote only if it contains a space" rule passed through bare.
+ */
+describe("repo.search shell safety (mt#5440)", () => {
+  test("a pattern with a command separator runs no second command", async () => {
+    const marker = join(tempDir, "INJECTED_BY_PATTERN");
+    const cmd = getCommand(CMD_SEARCH);
+
+    const result = (await cmd.execute({ pattern: `zzz_no_match;>${marker}` }, {} as any)) as any;
+
+    expect(existsSync(marker)).toBe(false);
+    expect(result.success).toBe(true);
+    expect(result.output).toBe("");
+  });
+
+  test("a pattern with a command substitution runs no command", async () => {
+    const marker = join(tempDir, "INJECTED_BY_SUBSTITUTION");
+    const cmd = getCommand(CMD_SEARCH);
+
+    const result = (await cmd.execute({ pattern: `zzz$(>${marker})` }, {} as any)) as any;
+
+    expect(existsSync(marker)).toBe(false);
+    expect(result.success).toBe(true);
+  });
+
+  test("a path with a command separator runs no second command", async () => {
+    const marker = join(tempDir, "INJECTED_BY_PATH");
+    const cmd = getCommand(CMD_SEARCH);
+
+    const result = (await cmd.execute(
+      { pattern: "nested", path: `subdir;>${marker}` },
+      {} as any
+    )) as any;
+
+    expect(existsSync(marker)).toBe(false);
+    // The whole string is now ONE pathspec that matches nothing.
+    expect(result.success).toBe(true);
+    expect(result.output).toBe("");
+  });
+
+  test.each(["line|two", "line(", "line two$", "it's", "`line`"])(
+    "pattern %p is searched for, not handed to the shell",
+    async (pattern) => {
+      const cmd = getCommand(CMD_SEARCH);
+
+      const result = (await cmd.execute({ pattern }, {} as any)) as any;
+
+      // A git result either way (match or no match) — never a /bin/sh error.
+      expect(result.error ?? "").not.toContain("/bin/sh");
+      expect(result.success).toBe(true);
+    }
+  );
+
+  test("regex metacharacters keep their meaning to git once the shell is out of the way", async () => {
+    const cmd = getCommand(CMD_SEARCH);
+
+    const result = (await cmd.execute({ pattern: "line t.o$" }, {} as any)) as any;
+
+    expect(result.success).toBe(true);
+    expect(result.output).toContain("line two");
   });
 });
 

@@ -17,6 +17,7 @@ import {
   OBSERVABILITY_BASELINE_HOOKS,
   PROJECT_LOCAL_SETTINGS_FILENAME,
   buildBaselineRegistration,
+  findMissingBaselineRegistration,
   mergeHookRegistration,
   provisionObservabilityHooks,
   resolveHookInstallDir,
@@ -107,6 +108,43 @@ describe("baseline registration", () => {
   });
 });
 
+describe("findMissingBaselineRegistration (mt#5154)", () => {
+  const INGEST_HOOK = "transcript-ingest-on-session-end.ts";
+
+  test("a freshly merged settings file is missing nothing", () => {
+    const registration = buildBaselineRegistration(INSTALL_DIR);
+    const merged = mergeHookRegistration({}, registration, INSTALL_DIR);
+    expect(findMissingBaselineRegistration(merged["hooks"], registration)).toEqual([]);
+  });
+
+  test("an empty or absent hooks value is missing every baseline command", () => {
+    const registration = buildBaselineRegistration(INSTALL_DIR);
+    const expectedCount = Object.values(registration).reduce(
+      (n, groups) => n + groups.reduce((m, g) => m + g.hooks.length, 0),
+      0
+    );
+    expect(findMissingBaselineRegistration(undefined, registration)).toHaveLength(expectedCount);
+    expect(findMissingBaselineRegistration({}, registration)).toHaveLength(expectedCount);
+  });
+
+  test("names the event and command of each gap, and ignores matcher differences", () => {
+    const registration = buildBaselineRegistration(INSTALL_DIR);
+    const merged = mergeHookRegistration({}, registration, INSTALL_DIR);
+    const hooks = merged["hooks"] as Record<string, Array<{ matcher?: string; hooks: unknown[] }>>;
+    // Drop the ingest hook from SessionEnd; narrow PreToolUse's matcher.
+    hooks["SessionEnd"] = (hooks["SessionEnd"] ?? []).filter(
+      (g) => !JSON.stringify(g).includes(INGEST_HOOK)
+    );
+    hooks["PreToolUse"] = (hooks["PreToolUse"] ?? []).map((g) => ({ ...g, matcher: "Edit" }));
+    expect(findMissingBaselineRegistration(hooks, registration)).toEqual([
+      {
+        event: "SessionEnd",
+        command: path.join(INSTALL_DIR, INGEST_HOOK),
+      },
+    ]);
+  });
+});
+
 describe("merge semantics", () => {
   test("preserves unrelated top-level keys and unrelated hook groups", () => {
     const foreignGroup = {
@@ -180,13 +218,24 @@ describe("provisionObservabilityHooks", () => {
     expect(after2).toEqual(after1);
   });
 
-  test("an unparseable existing settings file does not fail init", async () => {
-    const fs = makeFs({ [SETTINGS]: "{ this is not json" });
-    await provision(fs);
-    // A well-formed file replaces the corrupt one rather than throwing.
-    const settings = readSettings(fs);
-    expect(Object.keys(settings["hooks"] as object).length).toBeGreaterThan(0);
-  });
+  // `init` reports the refusal as a warning and goes on (mt#3499).
+  for (const [name, content] of [
+    ["cannot be parsed", '{ "permissions": { "deny": ["Read"] },, }'],
+    ["holds no object", '["permissions"]'],
+  ] as const) {
+    test(`leaves a settings file that ${name} as it is, and names it`, async () => {
+      const fs = makeFs({ [SETTINGS]: content });
+
+      const refusal = await provision(fs).then(
+        () => "",
+        (error: unknown) => String(error)
+      );
+
+      expect(fs.files.get(SETTINGS)).toBe(content);
+      expect(refusal).toContain(SETTINGS);
+      expect(refusal).toContain("was not changed");
+    });
+  }
 
   test("registered commands point at the install dir, not the project", async () => {
     const fs = makeFs();

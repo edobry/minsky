@@ -26,7 +26,7 @@ import { serve } from "bun";
 import type { AppProvisioner } from "./provisioner";
 import { BrowserCancelledError } from "./provisioner";
 import type { AppManifestSpec, AppCredentials } from "./types";
-import { pemToPkcs8ArrayBuffer } from "./pem-utils";
+import { buildAppJwt } from "./app-jwt";
 import { escapeHtmlAttribute } from "../../html/escape";
 import { trustedGitHubUrl } from "../../github/trusted-url";
 
@@ -45,6 +45,14 @@ export type InstallationLookup = (
   appName: string
 ) => Promise<number | undefined>;
 
+/** Run `expire` once `ms` have passed. Returns the call that cancels it. */
+export type DeadlineScheduler = (expire: () => void, ms: number) => () => void;
+
+const scheduleOnTimer: DeadlineScheduler = (expire, ms) => {
+  const timer = setTimeout(expire, ms);
+  return () => clearTimeout(timer);
+};
+
 export interface ManifestFlowProvisionerOptions {
   /** Milliseconds to wait for the browser callback before giving up. */
   timeoutMs?: number;
@@ -58,12 +66,15 @@ export interface ManifestFlowProvisionerOptions {
   port?: number;
   /** Override the installation-lookup strategy (test seam). */
   installationLookup?: InstallationLookup;
+  /** How the `timeoutMs` deadline is scheduled (test seam). Defaults to a timer. */
+  scheduleDeadline?: DeadlineScheduler;
 }
 
 export class ManifestFlowProvisioner implements AppProvisioner {
   private readonly timeoutMs: number;
   private readonly port: number;
   private readonly installationLookup: InstallationLookup;
+  private readonly scheduleDeadline: DeadlineScheduler;
 
   constructor(options: ManifestFlowProvisionerOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -81,6 +92,7 @@ export class ManifestFlowProvisioner implements AppProvisioner {
       );
     }
     this.installationLookup = options.installationLookup ?? lookupInstallationId;
+    this.scheduleDeadline = options.scheduleDeadline ?? scheduleOnTimer;
   }
 
   async provision(spec: AppManifestSpec): Promise<AppCredentials> {
@@ -132,13 +144,13 @@ export class ManifestFlowProvisioner implements AppProvisioner {
       // before this variable is ever assigned. A `const server = serve(...)`
       // declared after these closures leaves `server` in the temporal dead
       // zone for as long as construction is in flight; if `serve()` throws,
-      // the already-scheduled `timer` callback (and any other closure that
+      // the already-scheduled deadline callback (and any other closure that
       // captured `server`) later throws `ReferenceError: Cannot access
       // 'server' before initialization` instead of running cleanly — masking
       // the real error and leaking an orphaned timer (mt#3124).
       let server: ReturnType<typeof serve> | undefined;
 
-      const timer = setTimeout(() => {
+      const cancelDeadline = this.scheduleDeadline(() => {
         if (settled) return;
         settled = true;
         server?.stop(true);
@@ -155,7 +167,7 @@ export class ManifestFlowProvisioner implements AppProvisioner {
       const settle = (creds: AppCredentials, port: number) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        cancelDeadline();
         // Brief delay so the browser receives its response before the socket dies.
         setTimeout(() => server?.stop(true), 2000);
         // `port` is captured for /check-install message reconstruction; not used here
@@ -166,7 +178,7 @@ export class ManifestFlowProvisioner implements AppProvisioner {
       const fail = (err: unknown) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        cancelDeadline();
         server?.stop(true);
         reject(err instanceof Error ? err : new Error(String(err)));
       };
@@ -323,12 +335,12 @@ export class ManifestFlowProvisioner implements AppProvisioner {
       } catch (err) {
         // serve() failed synchronously (e.g. the port is already bound —
         // EADDRINUSE). `server` was never assigned, so surface the ORIGINAL
-        // error and clear the pending timer now — otherwise it fires later,
+        // error and cancel the pending deadline now — otherwise it fires later,
         // unguarded, into whatever test or process happens to be running
         // when its deadline elapses (mt#3124).
         if (!settled) {
           settled = true;
-          clearTimeout(timer);
+          cancelDeadline();
           reject(err instanceof Error ? err : new Error(String(err)));
         }
         return;
@@ -357,26 +369,7 @@ async function lookupInstallationId(
   owner: string,
   appName: string
 ): Promise<number | undefined> {
-  const now = Math.floor(Date.now() / 1000);
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" })).replace(/=/g, "");
-  const payload = btoa(
-    JSON.stringify({ iat: now - 60, exp: now + 300, iss: String(appId) })
-  ).replace(/=/g, "");
-  const signingInput = `${header}.${payload}`;
-
-  const key = await crypto.subtle.importKey(
-    "pkcs8",
-    pemToPkcs8ArrayBuffer(pem),
-    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const sig = await crypto.subtle.sign(
-    "RSASSA-PKCS1-v1_5",
-    key,
-    new TextEncoder().encode(signingInput)
-  );
-  const jwt = `${signingInput}.${arrayBufferToBase64Url(sig)}`;
+  const jwt = await buildAppJwt(appId, pem);
 
   const resp = await fetch("https://api.github.com/app/installations", {
     headers: {
@@ -394,11 +387,4 @@ async function lookupInstallationId(
   }>;
   const inst = installations.find((i) => i.account.login === owner);
   return inst?.id;
-}
-
-function arrayBufferToBase64Url(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 }

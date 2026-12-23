@@ -1,11 +1,10 @@
-# Ask-Permission Bridge (mt#2823)
+# Ask-Permission Bridge
 
 PreToolUse hook on `Bash` + `mcp__minsky__session_exec` that lets an **operator-approved Ask
-authorize the corresponding action** at the harness permission layer — closing the
-double-approval round-trip where an approval routed through the Ask substrate still hit a
-second, manual approval at the Claude Code auto-mode classifier (originating incident:
-conversation c01f89af, 2026-07-13 — the operator approved a bulk mutation via an Ask and then
-had to hand-type the literal command because the classifier cannot see Ask contents).
+authorize the corresponding action** at the harness permission layer. Without it, an approval
+routed through the Ask substrate would still hit a second, manual approval at the Claude Code
+auto-mode classifier, which cannot see Ask contents; the operator would have to hand-type the
+literal command after approving it.
 
 ## Mechanism
 
@@ -21,7 +20,7 @@ had to hand-type the literal command because the classifier cannot see Ask conte
    referenced Ask server-side via `minsky tools asks list` (`.minsky/hooks/ask-verification.ts`):
    the ask must exist among recent responded/closed asks, have kind `authorization.approve`,
    `response.responder === "operator"` (agent/policy/timeout responders refused — the
-   self-respond vector), and an approving response value (`{ approved: true }`-shaped;
+   self-respond vector; see [What `operator` proves](#what-operator-on-an-answer-proves)), and an approving response value (`{ approved: true }`-shaped;
    conservative default is NOT approving — the inbox `{ message }` payload does not qualify,
    so approval flows through the cockpit's approve control).
 3. **Allow** — the grant is consumed (one-shot, BEFORE the decision is emitted), a
@@ -47,38 +46,53 @@ decisions with deny outranking allow, so the bridge structurally cannot bypass o
 (git/gh CLI ban, bypass-merge guard): it only preempts the permission classifier when no
 other hook denies.
 
-## Composition with mt#2819 (bulk mutations)
+## Composition with bulk mutations
 
 `tasks_bulk-edit`'s dry-run mints a scope token binding the approved change set; the
 operator-facing Ask carries that token; the grant's command pattern includes the exact
 execute command (token embedded), so the bridge allows only that execute call — and
-mt#2819's server-side drift check remains an independent second control.
+`tasks_bulk-edit`'s server-side drift check remains an independent second control.
 
 ## Registration
 
 Standalone `settings.json` matcher block (NOT `GUARD_REGISTRY`/dispatcher): the dispatcher's
 deny-aggregation contract does not carry `permissionDecision: "allow"` outputs — mirrors
-`parallel-work-guard.ts`'s standalone precedent. Source in `.minsky/hooks/`; compiled to
+`parallel-work-guard.ts`'s standalone registration. The matcher names the server `minsky`, unlike
+the other matchers for Minsky tools: a server name does not prove that the server is Minsky, so for
+`session_exec` under any other name the bridge does not run and the normal permission flow applies.
+Source in `.minsky/hooks/`; compiled to
 `.claude/hooks/` via `minsky compile --target claude-hooks`.
 
-## Residual risk (tracked)
+## What `operator` on an answer proves
 
-Responder attribution on ask responses is caller-supplied on every surface today (cockpit
-resolve body, MCP `asks_respond` param) — the bridge's verification defeats accidental and
-naive fabrication (random uuid, unresponded ask, non-approval value, agent-attributed
-response) but not a deliberately forged `responder: "operator"` response. Authenticated,
-server-ascribed responder attribution is **mt#2898**; when it lands, the bridge's check
-becomes trustworthy with no bridge-side change. Until then every grant issuance, allow, and
-the underlying ask row remain fully audited (store file + `hook.fired` event + permission
-reason), so a forged approval is detectable after the fact even though not preventable.
+Minsky decides the name on an answer; the caller cannot. An answer over MCP is stored under the
+agent's own id, also when it asks for `operator`. So an agent cannot approve its own request by
+mistake, or by passing on what the operator said in chat. Each answer also stores which way it came
+in (`response.answeredVia`):
+
+| `answeredVia`       | How it came in                                                  | Name on it                                               |
+| ------------------- | --------------------------------------------------------------- | -------------------------------------------------------- |
+| `cockpit-local`     | The Cockpit, let in by the daemon's token                       | `operator`                                               |
+| `cockpit-remote`    | The Cockpit, let in by the owner's Tailscale sign-in or passkey | `operator`                                               |
+| `client-dialog`     | A question that the agent's client showed to its user           | `operator`                                               |
+| `cli`               | `minsky asks respond`                                           | The agent in a Claude Code or Codex shell, or `operator` |
+| `principal-channel` | The phone chat channel                                          | `principal-channel`                                      |
+| `mcp`               | A Minsky tool call                                              | The agent                                                |
+
+**What it does not prove.** Every program on the operator's machine runs with the operator's rights.
+One that sets out to cheat can still answer as `operator`: through the local Cockpit, by imitating
+the headers of the remote one on its local port, or from a shell without the agent's variables.
+`answeredVia` is therefore a record of the path and no proof of the person. A proof would need
+something only the operator can do for each answer, such as a passkey; that is not built.
+
+Every grant, every allow and the ask itself are recorded (store file, `hook.fired` event, permission
+reason), so a forged approval can be found afterwards.
 
 ## Cross-references
 
-- mt#2823 — this hook's tracking task (spec carries the plan decision + vendor-doc citation)
-- mt#2819 — bulk-mutation primitives (the dry-run token grants bind to)
-- mt#2898 — authenticated responder attribution (residual-risk closure)
-- mt#2587 — capability-escalation loop RFC (the authz-failure sibling; its Out-of-scope
+- `tasks_bulk-edit` — bulk-mutation primitives (the dry-run token grants bind to)
+- The capability-escalation loop RFC (the authz-failure sibling; its Out-of-scope
   explicitly excludes harness-side classifier denials, which is exactly this hook's surface)
 - ADR-028 D5/D8 — the grant-store pattern lineage
-- memory `abd245dc` — auto-classifier denials are stateless (the incident class this closes)
-- memory `95fa195c` — permission-denial-is-route-not-taken (the confused-deputy guardrail)
+- Auto-classifier denials are stateless (the failure class this closes)
+- A permission denial is a route not taken (the confused-deputy guardrail)

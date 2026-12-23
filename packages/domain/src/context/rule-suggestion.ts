@@ -6,7 +6,12 @@ import { injectable } from "tsyringe";
 import { z } from "zod";
 import type { AICompletionService } from "../ai/types";
 import type { RuleService } from "../rules";
-import type { RuleSuggestionRequest, RuleSuggestionResponse, RuleSuggestionConfig } from "./types";
+import type {
+  RuleSuggestionRequest,
+  RuleSuggestionResponse,
+  RuleSuggestionConfig,
+  QueryAnalysis,
+} from "./types";
 import { RuleSuggestionError } from "./types";
 import { log } from "@minsky/shared/logger";
 
@@ -15,12 +20,6 @@ interface RuleSuggestion {
   relevanceScore: number;
   reasoning: string;
   confidenceLevel: "high" | "medium" | "low";
-}
-
-interface QueryAnalysis {
-  intent: string;
-  keywords: string[];
-  suggestedCategories: string[];
 }
 
 @injectable()

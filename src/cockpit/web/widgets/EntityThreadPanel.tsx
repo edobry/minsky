@@ -34,7 +34,11 @@ import { useMemo, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type { SessionContextSnapshotBlock } from "@minsky/domain/context/types";
-import { findLatestResolveProposal, type ResolveProposal } from "../lib/resolve-proposal";
+import {
+  findLatestResolveProposalBlock,
+  wordResolveProposals,
+  type ResolveProposal,
+} from "../lib/resolve-proposal";
 import type { EntityThreadSupportedType } from "@minsky/shared/entity-thread-types";
 import { ConversationView } from "./ConversationView";
 import { DrivenSessionComposer } from "../components/DrivenSessionComposer";
@@ -370,7 +374,9 @@ export function deriveAgentStoppedNotice(reason: AgentStopReason | undefined): s
  * that leads nowhere; it is carried in the response for the daemon logs and for
  * whatever recovery surface eventually wants it.
  */
-export function deriveConversationSwapNotice(swap: ConversationSwapInfo | undefined): string | null {
+export function deriveConversationSwapNotice(
+  swap: ConversationSwapInfo | undefined
+): string | null {
   if (!swap?.replacedConversationId) return null;
   return "The earlier conversation couldn't be resumed, so a fresh agent took over — it has not seen the messages above.";
 }
@@ -415,9 +421,16 @@ export interface EntityThreadPanelProps {
    * memories), and what a "proposal" commits to is entirely entity-specific.
    * The panel's job is to FIND the proposal in its own blocks; deciding what it
    * means and whether the entity can currently accept it belongs to the page
-   * that owns the entity. Omitted → proposals render as ordinary prose.
+   * that owns the entity. Omitted → no card; see `suggestionOptionLabel` for how
+   * the message itself then reads.
    */
   proposalSlot?: (proposal: ResolveProposal) => ReactNode;
+  /**
+   * The words of the option a proposed letter names, or `null` when it names
+   * none (mt#6017). Supplying it makes the discussion show proposals as words
+   * instead of the marker block. Keep it stable between renders.
+   */
+  suggestionOptionLabel?: (letter: string) => string | null;
 }
 
 export function EntityThreadPanel({
@@ -425,6 +438,7 @@ export function EntityThreadPanel({
   entityId,
   className,
   proposalSlot,
+  suggestionOptionLabel,
 }: EntityThreadPanelProps) {
   const queryClient = useQueryClient();
   const queryKey = ["entity-thread", entityType, entityId];
@@ -459,6 +473,18 @@ export function EntityThreadPanel({
   const blocks = query.data?.blocks;
   const localId = query.data?.localId;
 
+  // Only looked up when a consumer supplied a slot — an entity kind with no
+  // resolve semantics should not pay to scan its blocks for proposals.
+  const latest = proposalSlot ? findLatestResolveProposalBlock(blocks ?? []) : null;
+  const cardBlockId = latest?.blockId ?? null;
+  const shownBlocks = useMemo(
+    () =>
+      blocks && suggestionOptionLabel
+        ? wordResolveProposals(blocks, { optionLabel: suggestionOptionLabel, cardBlockId })
+        : blocks,
+    [blocks, suggestionOptionLabel, cardBlockId]
+  );
+
   const snapshot = useMemo(
     () =>
       localId
@@ -469,7 +495,7 @@ export function EntityThreadPanel({
             // thread IS a Claude Code harness conversation. Mirrors the same
             // reasoning recorded in `DrivenSessionThread`.
             harness: "claude_code",
-            blocks: blocks ?? [],
+            blocks: shownBlocks ?? [],
             // Stamped when this memo recomputes — i.e. when the blocks it
             // wraps actually changed, which IS when the snapshot was
             // assembled. Truthful, and avoids handing a time-based consumer
@@ -479,7 +505,7 @@ export function EntityThreadPanel({
             assembledAt: new Date().toISOString(),
           }
         : null,
-    [localId, blocks]
+    [localId, shownBlocks]
   );
 
   if (query.isPending) return <LoadingState message="Loading discussion…" className={className} />;
@@ -497,7 +523,9 @@ export function EntityThreadPanel({
         </section>
       );
     }
-    return <ErrorState prefix="Failed to load discussion" error={query.error} className={className} />;
+    return (
+      <ErrorState prefix="Failed to load discussion" error={query.error} className={className} />
+    );
   }
 
   const hasTurns = (blocks?.length ?? 0) > 0;
@@ -506,9 +534,6 @@ export function EntityThreadPanel({
   const agentLive = query.data?.live;
   const composerState = deriveComposerState(blocks ?? [], sendMutation.isPending, agentLive);
   const stranded = isThreadStranded(blocks ?? [], sendMutation.isPending, agentLive);
-  // Only looked up when a consumer supplied a slot — an entity kind with no
-  // resolve semantics should not pay to scan its blocks for proposals.
-  const proposal = proposalSlot ? findLatestResolveProposal(blocks ?? []) : null;
   const originNotice = deriveOriginNotice(query.data?.originSeeded);
   const pendingNotice = derivePendingRepliesNotice(query.data?.pendingReplies);
   const stoppedNotice = deriveAgentStoppedNotice(query.data?.agentStopReason);
@@ -519,9 +544,7 @@ export function EntityThreadPanel({
     <section className={className} aria-label="Discussion">
       <h2 className="text-sm font-medium text-foreground mb-2">Discussion</h2>
 
-      {originNotice ? (
-        <p className="text-xs text-muted-foreground mb-2">{originNotice}</p>
-      ) : null}
+      {originNotice ? <p className="text-xs text-muted-foreground mb-2">{originNotice}</p> : null}
 
       {hasTurns && snapshot ? (
         <ConversationView snapshot={snapshot} />
@@ -539,7 +562,10 @@ export function EntityThreadPanel({
           this to show one of those would restore exactly the silent continuity
           the swap creates. Placed under the history it qualifies. */}
       {swapNotice ? (
-        <p className="text-sm text-muted-foreground mt-2" data-testid="entity-thread-conversation-swap">
+        <p
+          className="text-sm text-muted-foreground mt-2"
+          data-testid="entity-thread-conversation-swap"
+        >
           {swapNotice}
         </p>
       ) : null}
@@ -551,7 +577,10 @@ export function EntityThreadPanel({
           reply is often the restart that stranded another. Placed under the
           history because that is where the recovered turns are. */}
       {recoveredNotice ? (
-        <p className="text-sm text-muted-foreground mt-2" data-testid="entity-thread-recovered-replies">
+        <p
+          className="text-sm text-muted-foreground mt-2"
+          data-testid="entity-thread-recovered-replies"
+        >
           {recoveredNotice}
         </p>
       ) : null}
@@ -564,7 +593,10 @@ export function EntityThreadPanel({
           outage drops the reply to the operator's last question, which is
           exactly the 2026-08-11 shape. */}
       {pendingNotice ? (
-        <p className="text-sm text-muted-foreground mt-2" data-testid="entity-thread-pending-replies">
+        <p
+          className="text-sm text-muted-foreground mt-2"
+          data-testid="entity-thread-pending-replies"
+        >
           {pendingNotice}
         </p>
       ) : stoppedNotice ? (
@@ -583,7 +615,7 @@ export function EntityThreadPanel({
         </p>
       ) : null}
 
-      {proposal && proposalSlot ? proposalSlot(proposal) : null}
+      {latest && proposalSlot ? proposalSlot(latest.proposal) : null}
 
       {sendMutation.isError ? (
         <ErrorState

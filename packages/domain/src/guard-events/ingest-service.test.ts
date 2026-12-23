@@ -257,6 +257,23 @@ describe("runGuardEventsIngestSweep", () => {
     expect(summary.perStream[0]).toMatchObject({ stream: "fire-log", read: 0, inserted: 0 });
   });
 
+  test("a stream at exactly the per-tick cap is not truncated, and one line over is", async () => {
+    const atCap = buildFakeWorld([FIRE_LOG_SOURCE], {
+      [FIRE_LOG_PATH]: ONE_GUARD_LINE.repeat(2),
+    });
+    atCap.deps.maxRecordsPerStreamPerTick = 2;
+    const overCap = buildFakeWorld([FIRE_LOG_SOURCE], {
+      [FIRE_LOG_PATH]: ONE_GUARD_LINE.repeat(3),
+    });
+    overCap.deps.maxRecordsPerStreamPerTick = 2;
+
+    const atCapSummary = await runGuardEventsIngestSweep(atCap.deps);
+    const overCapSummary = await runGuardEventsIngestSweep(overCap.deps);
+
+    expect(atCapSummary.perStream[0]).toMatchObject({ read: 2, truncated: false });
+    expect(overCapSummary.perStream[0]).toMatchObject({ read: 2, truncated: true });
+  });
+
   test("batches project-id resolution once per unique session id, not per row", async () => {
     const content =
       '{"guardName":"g","sessionId":"s1"}\n{"guardName":"g","sessionId":"s1"}\n{"guardName":"g","sessionId":"s2"}\n';

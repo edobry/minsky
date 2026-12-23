@@ -51,7 +51,7 @@ function readHostCapSec(): number {
       hooks?: { PreToolUse?: Array<{ matcher?: string; hooks?: Array<{ timeout?: number }> }> };
     };
     const block = settings.hooks?.PreToolUse?.find(
-      (b) => (b.matcher ?? "") === "mcp__minsky__session_pr_create"
+      (b) => (b.matcher ?? "") === "^mcp__.+__session_pr_create$"
     );
     // Extracted stepwise rather than `block?.hooks?.[block.hooks.length - 1]`
     // (PR #3141 R1 NON-BLOCKING). Optional chaining does short-circuit the whole

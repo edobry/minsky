@@ -1,7 +1,7 @@
 /**
- * Rolling probe-history store for the hosted MCP-server status widget (mt#2077).
+ * Rolling probe-history store for the MCP-server status widget (mt#2077).
  *
- * The widget probes the hosted MCP `/health` endpoint on every poll. To compute
+ * The widget probes the MCP server `/health` endpoint on every poll. To compute
  * uptime % and last-downtime — and to fire the M1 "health-check failing for >60s"
  * anomaly — we need to remember probe results across polls and across cockpit
  * restarts. This module owns that local, operator-machine-only history:
@@ -12,7 +12,7 @@
  *     `<cockpitStateDir>/mcp-probe-history.json` — NO shared-persistence / DB
  *     schema touch, per the mt#2077 scope.
  *
- * The history is keyed globally (not per-workspace): it tracks the hosted server,
+ * The history is keyed globally (not per-workspace): it tracks the declared MCP server,
  * which is the same target regardless of which workspace's cockpit is probing.
  * Concurrent read-modify-write from two cockpit instances can drop a single
  * sample under interleaving; that is benign at the 30s probe cadence (worst case
@@ -36,12 +36,19 @@ export interface ProbeSample {
 /** The persisted rolling window of probe samples (chronological order). */
 export interface ProbeHistory {
   samples: ProbeSample[];
+  /**
+   * The URL these samples were taken from (mt#5480). History from a different
+   * URL describes a different target and must not feed this one's uptime
+   * figure; see {@link historyForUrl}. Absent on files written before the field
+   * existed, which are treated as belonging to no known URL.
+   */
+  url?: string;
 }
 
 /** 24h retention window for uptime % and history pruning. */
 export const PROBE_HISTORY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-/** M1 fires when the hosted /health has been non-200 continuously for >60s. */
+/** M1 fires when the /health has been non-200 continuously for >60s. */
 export const HEALTH_FAIL_THRESHOLD_MS = 60 * 1000;
 
 const EMPTY_HISTORY: ProbeHistory = { samples: [] };
@@ -58,11 +65,22 @@ function sampleTime(sample: ProbeSample): number {
 export function pruneHistory(history: ProbeHistory, windowMs: number, now: number): ProbeHistory {
   const cutoff = now - windowMs;
   return {
+    ...history,
     samples: history.samples.filter((s) => {
       const t = sampleTime(s);
       return !isNaN(t) && t >= cutoff;
     }),
   };
+}
+
+/**
+ * The history to use when probing `url`: the stored one when it was taken from
+ * that same URL, otherwise a fresh empty history stamped with `url` (mt#5480).
+ * A target change (Railway → local daemon, or back) thereby starts clean
+ * instead of blending two servers' samples into one uptime percentage.
+ */
+export function historyForUrl(history: ProbeHistory, url: string): ProbeHistory {
+  return history.url === url ? history : { samples: [], url };
 }
 
 /** Append a sample (assumed newest) and prune to the retention window. */
@@ -72,7 +90,7 @@ export function appendSample(
   windowMs: number,
   now: number
 ): ProbeHistory {
-  return pruneHistory({ samples: [...history.samples, sample] }, windowMs, now);
+  return pruneHistory({ ...history, samples: [...history.samples, sample] }, windowMs, now);
 }
 
 /**
@@ -120,7 +138,7 @@ export function consecutiveFailureMs(history: ProbeHistory, now: number): number
   return Math.max(0, now - firstFailureAt);
 }
 
-/** M1: hosted /health non-200 continuously for longer than the threshold. */
+/** M1: /health non-200 continuously for longer than the threshold. */
 export function healthFailing(
   history: ProbeHistory,
   now: number,
@@ -163,7 +181,8 @@ export function readProbeHistory(): ProbeHistory {
       (typeof (s as { statusCode?: unknown }).statusCode === "number" ||
         (s as { statusCode?: unknown }).statusCode === null)
   );
-  return { samples: valid };
+  const url = (parsed as { url?: unknown }).url;
+  return typeof url === "string" ? { samples: valid, url } : { samples: valid };
 }
 
 /** Persist the probe history atomically. Best-effort; never throws. */

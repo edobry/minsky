@@ -34,6 +34,7 @@ import {
 import type { AgentTranscriptService } from "./transcript-service";
 import { log } from "@minsky/shared/logger";
 import { resolveConversationForWorkspace } from "../transcripts/conversation-link-resolver";
+import { getLoggableErrorSummary } from "../errors/index";
 
 /** Maps a DB row to a typed ProvenanceRecord. */
 function toProvenanceRecord(row: typeof provenanceTable.$inferSelect): ProvenanceRecord {
@@ -225,6 +226,7 @@ export class ProvenanceService {
 
     log.cli(`Recomputing tiers for ${records.length} provenance record(s)...`);
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- started by hand; each record waits for a model's judgment
     for (let i = 0; i < records.length; i++) {
       const row = records[i];
       if (!row) continue;
@@ -298,7 +300,7 @@ export class ProvenanceService {
         summary.errors++;
         log.warn(`Failed to recompute tier for artifact ${record.artifactId}`, {
           sessionId,
-          error: error instanceof Error ? error.message : String(error),
+          error: getLoggableErrorSummary(error),
         });
       }
     }

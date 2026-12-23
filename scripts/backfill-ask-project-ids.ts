@@ -42,11 +42,20 @@
 // the documented `bun scripts/...` invocation throws "tsyringe requires a reflect polyfill"
 // (mt#2768).
 import "reflect-metadata";
+import {
+  checkScopeMatch as checkScopeMatchShared,
+  parseIntFlag,
+  type ScopeMatchVerdict,
+} from "./lib/backfill-common";
 import { sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import { ASK_STATE_VALUES } from "@minsky/domain/storage/schemas/ask-schema";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+
+// Re-exported: this script's tests import it from here.
+export { parseIntFlag };
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -105,10 +114,7 @@ export const BACKFILL_ASK_PROJECT_LOCK_NAME = "backfill-ask-project-ids";
 // Guards (pure — unit-tested)
 // ---------------------------------------------------------------------------
 
-export interface ScopeMatchVerdict {
-  ok: boolean;
-  message: string;
-}
+export type { ScopeMatchVerdict };
 
 /**
  * Compare the matched row count against the recorded baseline. Approval of an operation at one
@@ -121,39 +127,7 @@ export function checkScopeMatch(
   baseline: number = MEASURED_BASELINE,
   factor: number = SCOPE_DIVERGENCE_FACTOR
 ): ScopeMatchVerdict {
-  if (matched === 0) {
-    return { ok: true, message: "0 rows matched — already applied, or nothing to do." };
-  }
-  const upper = baseline * factor;
-  const lower = baseline / factor;
-  if (matched > upper || matched < lower) {
-    return {
-      ok: false,
-      message:
-        `STOP: matched ${matched} rows, but the recorded baseline is ${baseline} ` +
-        `(allowed ${Math.ceil(lower)}..${Math.floor(upper)} at ${factor}x). ` +
-        `Re-measure and re-confirm the scope before running --execute.`,
-    };
-  }
-  return {
-    ok: true,
-    message: `matched ${matched} rows, within ${factor}x of baseline ${baseline}.`,
-  };
-}
-
-/**
- * Parse an integer-valued flag. Throws rather than silently ignoring a malformed value: a typo'd
- * `--limit` that quietly became "no limit" would turn a bounded run into a full-population one.
- */
-export function parseIntFlag(argv: string[], flag: string, minimum: number): number | null {
-  const index = argv.indexOf(flag);
-  if (index === -1) return null;
-  const raw = argv[index + 1];
-  const parsed = Number.parseInt(raw ?? "", 10);
-  if (!Number.isFinite(parsed) || parsed < minimum) {
-    throw new Error(`${flag} expects an integer >= ${minimum}, got: ${raw ?? "(missing)"}`);
-  }
-  return parsed;
+  return checkScopeMatchShared(matched, baseline, factor);
 }
 
 // ---------------------------------------------------------------------------
@@ -361,7 +335,7 @@ async function main(): Promise<void> {
     console.error(
       "SKIP: failed to initialize DB connection — Postgres not available in this environment."
     );
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(getLoggableErrorSummary(err));
     process.exit(0);
   }
 
@@ -446,9 +420,7 @@ async function main(): Promise<void> {
 
 if (import.meta.main) {
   main().catch((err) => {
-    console.error(
-      `backfill-ask-project-ids failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    console.error(`backfill-ask-project-ids failed: ${getLoggableErrorSummary(err)}`);
     process.exit(1);
   });
 }

@@ -1,6 +1,6 @@
 # @minsky/site
 
-Marketing site for Minsky — the cyberbrain substrate. Deployed on Railway (separate service); serves at https://minsky-site-production.up.railway.app. A custom marketing domain is pending the brand-name decision (mt#2046) — do not assume `minsky.dev`, which is owned by a third party (verified 2026-05-31).
+Marketing site for Minsky — the cyberbrain substrate. The site is offline at the moment; `deploy.config.ts` in this folder holds the state. There is no custom marketing domain yet; do not assume `minsky.dev`, which is owned by a third party.
 
 ## Stack
 
@@ -8,8 +8,6 @@ Marketing site for Minsky — the cyberbrain substrate. Deployed on Railway (sep
 - **Tailwind v4** — design tokens via `@theme inline`; brand palette in `src/styles/global.css`
 - **React 19** (islands only) — used sparingly for motion components
 - **Motion** (formerly Framer Motion) — ambient identity motion per `docs/brand-system.md` §3
-
-Stack chosen 2026-05-20 per mt#1934 spec; absorbed into the monorepo from the prior separate `~/Projects/minsky-site` scaffold the same day.
 
 ## Brand
 
@@ -93,19 +91,21 @@ rebuilds automatically; the site snapshot is the manual `build:talks` step above
 
 ## Deploy
 
-Deployed to Railway as its own service. Configuration lives in:
+Not deployed at present: `deploy.config.ts` declares `not-deployed`, and its comment says how to
+bring the site back. The Railway configuration is kept:
 
-- `infra/index.ts` — canonical IaC: Railway service definition + env vars (Pulumi + TF bridge, mt#2110)
-- `services/site/deploy.config.ts` — platform declaration (Railway adapter); Railway project/service/environment IDs inlined here
+- `infra/index.ts` — canonical IaC: Railway service definition + env vars (Pulumi + TF bridge)
+- `services/site/deploy.config.ts` — platform declaration; keeps the Railway project/service/environment IDs, unread while offline
 - `services/site/nixpacks.toml` — build/install/start commands
 
-The `minsky-site` Railway project + service already exist (pre-date this monorepo absorb — the prior Hono+static scaffold deployed here). The post-absorb deploy requires three Railway-side config flips on the service:
+The `minsky-site` Railway project and service exist. The service needs this Railway-side configuration:
 
-1. **Source repository:** `edobry/minsky` (was `edobry/minsky-site` pre-absorb).
-2. **Root directory:** `services/site` (was repo root pre-absorb).
-3. **Cleanup:** the project carries three leftover `Postgres*` services from the prior scaffold. The Astro static site needs no database; pruning them is a principal-authorized followup.
+1. **Source repository:** `edobry/minsky`.
+2. **Root directory:** `services/site`.
 
-To manage Railway env vars via Pulumi (mt#2110):
+The project also carries three unused `Postgres*` services. The Astro static site needs no database; removing them requires the principal's authorization.
+
+To manage Railway env vars via Pulumi:
 
 ```bash
 cd infra
@@ -113,7 +113,7 @@ PULUMI_CONFIG_PASSPHRASE="" pulumi preview --refresh   # dry-run
 PULUMI_CONFIG_PASSPHRASE="" pulumi up --refresh        # apply
 ```
 
-## Phase progress (mt#1934)
+## Phase progress
 
 - [x] Phase 1: Foundation — Astro scaffold, brand tokens, base Layout, SEO scaffold
 - [ ] Phase 2: Hero — locked headline, left-caption + right-product-screenshot, two CTAs, co-product logo strip
@@ -124,7 +124,4 @@ PULUMI_CONFIG_PASSPHRASE="" pulumi up --refresh        # apply
 
 ## Cross-references
 
-- mt#1934 — this task
-- mt#1929 — brand workstream umbrella
-- mt#1933 — brand-foundation skill (dependency, DONE)
-- `services/minsky-mcp/`, `services/reviewer/` — sibling Railway service patterns
+- `services/minsky-mcp/`, `services/reviewer/` — sibling service patterns

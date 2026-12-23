@@ -117,8 +117,8 @@ The same staleness class that motivated the auditor's freshness preamble (mt#148
    4a. **Reply to existing threads (mt#1345) — convergence loop.** When `reviewThreads[]` is non-empty, review each **unresolved, non-outdated** thread before opening new findings. For each thread:
 
    - **Still applies** → reply with a `comments[]` entry using `inReplyTo: <first-comment databaseId>` so the reply threads under the existing discussion instead of opening a new one. Keep the reply brief: `"Still pending — [evidence from current diff]"`.
-   - **Fixed** → call `mcp__minsky__session_pr_review_thread_resolve` with `threadId` and a one-line reason. **Guard: only resolve threads where `comments[0].author === "minsky-reviewer[bot]"` — never resolve human-opened threads.**
-   - **Outdated / no longer relevant** → call `mcp__minsky__session_pr_review_thread_resolve` with a note. Same human-author guard applies.
+   - **Fixed** → list it as settled in your final report: its `threadId` and one line of reason. Resolving a thread changes the pull request, so you do not do it; the caller does. **Guard: only list threads where `comments[0].author === "minsky-reviewer[bot]"` — never list human-opened threads.**
+   - **Outdated / no longer relevant** → list it the same way, with a note. Same human-author guard applies.
 
    After processing all existing threads, open new `comments[]` entries ONLY for genuinely new findings not covered by an existing thread. This prevents duplicate findings accumulating across rounds.
 

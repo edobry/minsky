@@ -25,6 +25,7 @@ import { glob } from "glob";
 
 import type { Ask } from "./types";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 
 // ---------------------------------------------------------------------------
 // Policy text types
@@ -267,7 +268,7 @@ const NEGATION_LOOKBACK_WORDS = 4;
 function containsWord(haystack: string, needle: string): boolean {
   if (needle === "") return false;
 
-  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escaped = escapeRegExp(needle);
   return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "u").test(haystack);
 }
 

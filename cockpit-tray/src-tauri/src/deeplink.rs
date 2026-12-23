@@ -340,7 +340,7 @@ pub(crate) fn refresh_or_heal_window(app: &AppHandle) {
                     // Live document: reload so the view recovers after a
                     // daemon Start/Restart (mt#2219 behavior, unchanged).
                     if let Err(e) = window.eval("window.location.reload()") {
-                        eprintln!("[cockpit-tray] failed to reload cockpit window: {e}");
+                        tray_error!("failed to reload cockpit window: {e}");
                     }
                     return;
                 }
@@ -361,7 +361,7 @@ fn cockpit_origin() -> Option<String> {
     match cockpit.parse::<Url>() {
         Ok(u) => Some(u.origin().ascii_serialization()),
         Err(e) => {
-            eprintln!("[cockpit-tray] invalid cockpit URL {cockpit:?}: {e}");
+            tray_error!("invalid cockpit URL {cockpit:?}: {e}");
             None
         }
     }
@@ -437,11 +437,11 @@ fn recovery_ticks(app: &AppHandle) {
 
         let action = decide_tick(window.is_some(), daemon_up, document_live, rescue_armed);
 
-        // State-transition log (not per-tick): a field-diagnosable trace when
-        // the binary is run from a terminal, silent steady-state otherwise.
+        // State-transition log (not per-tick): a field-diagnosable trace in the
+        // tray log, silent steady-state otherwise.
         if last_logged != Some(action.label()) {
-            eprintln!(
-                "[cockpit-tray] recovery[t{attempt}]: {} (daemon_up={daemon_up}, doc_live={document_live:?})",
+            tray_info!(
+                "recovery[t{attempt}]: {} (daemon_up={daemon_up}, doc_live={document_live:?})",
                 action.label()
             );
             last_logged = Some(action.label());
@@ -462,13 +462,13 @@ fn recovery_ticks(app: &AppHandle) {
                             // deferred create produced no window) -- a useful
                             // field signal without spamming the happy path.
                             if schedule_count == 2 {
-                                eprintln!("[cockpit-tray] recovery: re-scheduling window creation (prior deferred create produced no window)");
+                                tray_warn!("recovery: re-scheduling window creation (prior deferred create produced no window)");
                             }
                         }
                         Err(e) => {
                             create_in_flight.store(false, Ordering::Release);
                             if attempt == 0 {
-                                eprintln!("[cockpit-tray] recovery: run_on_main_thread (window create) failed, will retry: {e}");
+                                tray_warn!("recovery: run_on_main_thread (window create) failed, will retry: {e}");
                             }
                         }
                     }
@@ -484,7 +484,7 @@ fn recovery_ticks(app: &AppHandle) {
                         Err(e) => {
                             if !navigate_err_logged {
                                 navigate_err_logged = true;
-                                eprintln!("[cockpit-tray] recovery: navigate to cockpit failed, will retry: {e}");
+                                tray_warn!("recovery: navigate to cockpit failed, will retry: {e}");
                             }
                         }
                     }
@@ -500,9 +500,7 @@ fn recovery_ticks(app: &AppHandle) {
                 let script = match serde_json::to_string(&url) {
                     Ok(json) => build_deliver_script(&json),
                     Err(e) => {
-                        eprintln!(
-                            "[cockpit-tray] deep-link: failed to JSON-encode URL {url:?}: {e}"
-                        );
+                        tray_error!("deep-link: failed to JSON-encode URL {url:?}: {e}");
                         continue;
                     }
                 };
@@ -516,7 +514,9 @@ fn recovery_ticks(app: &AppHandle) {
                         }
                         Err(e) => {
                             if attempt == 0 {
-                                eprintln!("[cockpit-tray] deep-link: eval attempt 0 failed (webview not ready?): {e}");
+                                tray_warn!(
+                                    "deep-link: eval attempt 0 failed (webview not ready?): {e}"
+                                );
                             }
                             // Webview not ready: put the link back for the
                             // next tick -- unless a newer one arrived
@@ -532,8 +532,8 @@ fn recovery_ticks(app: &AppHandle) {
         }
     }
     let dropped = PENDING_DEEP_LINK.lock().unwrap().take();
-    eprintln!(
-        "[cockpit-tray] recovery: gave up after {DEEP_LINK_RETRY_MAX} ticks{}",
+    tray_warn!(
+        "recovery: gave up after {DEEP_LINK_RETRY_MAX} ticks{}",
         match &dropped {
             Some(url) => format!(" (deep link dropped: {url:?})"),
             None => String::new(),

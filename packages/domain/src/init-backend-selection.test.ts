@@ -33,6 +33,8 @@ describe("Init System Backend Selection", () => {
       await initializeProject(
         {
           repoPath: testRepo,
+          // mt#5153: the domain no longer resolves a client; pin it so the test is machine-independent.
+          client: "claude-code",
           backend: backend,
           ruleFormat: "cursor",
           mcp: { enabled: false },
@@ -61,6 +63,8 @@ describe("Init System Backend Selection", () => {
     await initializeProject(
       {
         repoPath: testRepo,
+        // mt#5153: the domain no longer resolves a client; pin it so the test is machine-independent.
+        client: "claude-code",
         backend: "minsky",
         ruleFormat: "cursor",
         mcp: { enabled: true, transport: "stdio" },
@@ -90,6 +94,8 @@ describe("Init System Backend Selection", () => {
     await initializeProject(
       {
         repoPath: testRepo,
+        // mt#5153: the domain no longer resolves a client; pin it so the test is machine-independent.
+        client: "claude-code",
         backend: "minsky",
         ruleFormat: "cursor",
         mcp: { enabled: true, transport: "sse", port: 3000, host: "0.0.0.0" },
@@ -120,6 +126,8 @@ describe("Init System Backend Selection", () => {
     await initializeProject(
       {
         repoPath: testRepo,
+        // mt#5153: the domain no longer resolves a client; pin it so the test is machine-independent.
+        client: "claude-code",
         backend: "minsky",
         ruleFormat: "cursor",
         mcp: { enabled: false },
@@ -139,6 +147,8 @@ describe("Init System Backend Selection", () => {
     await initializeProject(
       {
         repoPath: testRepo,
+        // mt#5153: the domain no longer resolves a client; pin it so the test is machine-independent.
+        client: "claude-code",
         backend: "github-issues",
         ruleFormat: "cursor",
         mcp: { enabled: false },
@@ -165,6 +175,8 @@ describe("Init System Backend Selection", () => {
         initializeProject(
           {
             repoPath: testRepo,
+            // mt#5153: the domain no longer resolves a client; pin it so the test is machine-independent.
+            client: "claude-code",
             backend: backend as unknown as "minsky", // cast to satisfy TS; intentionally invalid
             ruleFormat: "cursor",
             mcp: { enabled: false },
@@ -189,7 +201,24 @@ describe("Init rule-format output directory (mt#4714)", () => {
     mockFileSystem = createMockFs();
   });
 
-  async function runInit(ruleFormat: "cursor" | "generic" | "minsky"): Promise<void> {
+  /**
+   * Run `init` with BOTH environment-sensitive seams injected (mt#573).
+   *
+   * `resolveClient` and `compileForHarness` used to default to the real ones
+   * here, which made these tests depend on the machine: `detectAgentHarness()`
+   * reads `CLAUDECODE` from the ambient environment, so the same test resolved
+   * to `claude-code` on a developer's machine inside Claude Code and to the
+   * `cursor` fallback in CI — and mt#573 makes the two take different compile
+   * paths. That is precisely the shape that shipped a CI failure past a green
+   * local run in mt#5003 (a domain function reading past its injected
+   * filesystem). Pinning both seams keeps these assertions about `init`'s
+   * logic rather than about where they happen to run.
+   */
+  async function runInit(
+    ruleFormat: "cursor" | "generic" | "minsky",
+    client: "claude-code" | "cursor" = "claude-code",
+    compiled: string[] = []
+  ): Promise<void> {
     await initializeProject(
       {
         repoPath: testRepo,
@@ -200,7 +229,14 @@ describe("Init rule-format output directory (mt#4714)", () => {
         mcp: { enabled: false },
         overwrite: false,
       },
-      mockFileSystem
+      mockFileSystem,
+      {
+        resolveClient: () => client,
+        compileForHarness: async (target) => {
+          compiled.push(target);
+          return { definitionsIncluded: [], definitionsSkipped: [] };
+        },
+      }
     );
   }
 
@@ -216,20 +252,36 @@ describe("Init rule-format output directory (mt#4714)", () => {
     expect(mockFileSystem.directories.has(dir(".cursor", "rules"))).toBe(false);
   });
 
-  test("ruleFormat 'cursor' still scaffolds into .cursor/rules", async () => {
-    await runInit("cursor");
+  // ─── mt#573 SC3: one SOURCE directory, every format ────────────────────────
+  //
+  // These two tests asserted the opposite until mt#573 ("still scaffolds into
+  // .cursor/rules" / ".ai/rules"), and the change is deliberate rather than a
+  // regression. `.cursor/rules` is a compile OUTPUT; writing sources there left
+  // a Cursor project — and any project with no detected harness, since
+  // `resolveInitClient` falls back to `cursor` — with nothing upstream for
+  // selection to filter, so its rule set was fixed at `init` forever. What the
+  // old assertions were really protecting is that the requested format is
+  // HONOURED, and it still is: `.cursor/rules` is produced, as compiled output.
 
-    expect(mockFileSystem.directories.has(dir(".cursor", "rules"))).toBe(true);
+  test("ruleFormat 'cursor' scaffolds SOURCES into .minsky/rules (mt#573 SC3)", async () => {
+    const compiled: string[] = [];
+    await runInit("cursor", "cursor", compiled);
+
+    expect(mockFileSystem.directories.has(dir(".minsky", "rules"))).toBe(true);
     expect(mockFileSystem.directories.has(dir(".ai", "rules"))).toBe(false);
-    expect(mockFileSystem.directories.has(dir(".minsky", "rules"))).toBe(false);
+    // `.cursor/rules` is now produced by the compile target, not by scaffolding,
+    // so `init` itself creates no such directory — the target does.
+    expect(compiled).toContain("cursor-rules-ts");
   });
 
-  test("ruleFormat 'generic' still scaffolds into .ai/rules", async () => {
+  test("ruleFormat 'generic' scaffolds into .minsky/rules, not .ai/rules (mt#573 SC3)", async () => {
     await runInit("generic");
 
-    expect(mockFileSystem.directories.has(dir(".ai", "rules"))).toBe(true);
-    expect(mockFileSystem.directories.has(dir(".cursor", "rules"))).toBe(false);
-    expect(mockFileSystem.directories.has(dir(".minsky", "rules"))).toBe(false);
+    expect(mockFileSystem.directories.has(dir(".minsky", "rules"))).toBe(true);
+    // The one format that loses a directory. No compile target writes
+    // `.ai/rules`, so `init` says so on stderr rather than leaving the operator
+    // to notice — see the `generic` warning in `init.ts`.
+    expect(mockFileSystem.directories.has(dir(".ai", "rules"))).toBe(false);
   });
 
   test("compiles for claude-code, and only the two channels it implements (mt#4715)", async () => {
@@ -255,66 +307,47 @@ describe("Init rule-format output directory (mt#4714)", () => {
       }
     );
 
-    // Exactly the two channels Claude Code implements (mt#3107) — not the
-    // full target set, which would write files nothing reads.
-    expect(compiled.map((c) => c.target)).toEqual(["claude.md", "claude-rules"]);
+    // mt#5003: `claude-rules` ONLY. `init` no longer creates a CLAUDE.md, so on
+    // a fresh project (this mock fs has none) the always-apply rules go to
+    // `.claude/rules/` and `claude.md` is not compiled at all. Still exactly the
+    // channels Claude Code implements (mt#3107) — the set is now one, not two.
+    expect(compiled.map((c) => c.target)).toEqual(["claude-rules"]);
     expect(compiled.every((c) => c.workspacePath === testRepo)).toBe(true);
     // ...and the SOURCES they compile from are where the compile pipeline looks.
     expect(mockFileSystem.directories.has(dir(".minsky", "rules"))).toBe(true);
   });
 
-  test("does NOT compile under a non-claude-code harness (mt#4715 SC3)", async () => {
+  // Was "does NOT compile under a non-claude-code harness (mt#4715 SC3)".
+  // mt#4715's finding was that a scaffolded project whose harness reads nothing
+  // it was given is broken; its remedy compiled for Claude Code and left every
+  // other harness alone, because under a Cursor `init` the sources were IN
+  // `.cursor/rules` already and there was nothing to compile FROM. SC3 removed
+  // that premise — sources are in `.minsky/rules` now — so the same finding
+  // points the other way: a Cursor project must compile too, or it would be
+  // scaffolded with files ITS harness never opens, which is mt#4715's own
+  // defect with the harnesses swapped.
+  test("a cursor harness compiles cursor-rules-ts from the shared sources (mt#573 SC3)", async () => {
     const compiled: string[] = [];
-    await initializeProject(
-      {
-        repoPath: testRepo,
-        backend: "minsky",
-        ruleFormat: "cursor",
-        mcp: { enabled: false },
-        overwrite: false,
-      },
-      mockFileSystem,
-      {
-        resolveClient: () => "cursor",
-        compileForHarness: async (target) => {
-          compiled.push(target);
-          return { definitionsIncluded: [], definitionsSkipped: [] };
-        },
-      }
-    );
+    await runInit("cursor", "cursor", compiled);
 
-    expect(compiled).toEqual([]);
-    expect(mockFileSystem.directories.has(dir(".cursor", "rules"))).toBe(true);
+    expect(compiled).toEqual(["cursor-rules-ts"]);
+    expect(mockFileSystem.directories.has(dir(".minsky", "rules"))).toBe(true);
   });
 
-  test("claude-code + a non-minsky format does NOT compile (PR #3431 R1)", async () => {
-    // The compile targets read `.minsky/rules`. An explicit `--rule-format
-    // cursor` under Claude Code puts sources in `.cursor/rules`, so compiling
-    // would read an empty directory — the project would get neither the Cursor
-    // files it asked for nor usable Claude ones.
+  // Was "claude-code + a non-minsky format does NOT compile (PR #3431 R1)".
+  // R1's concern was concrete and is now resolved rather than overruled: it
+  // objected that compiling would read an EMPTY `.minsky/rules`, leaving the
+  // project with "neither the Cursor files it asked for nor usable Claude
+  // ones". Sources land in `.minsky/rules` for every format now, so the
+  // directory is populated and the project gets BOTH. The two harness branches
+  // are independent by design — asking for Cursor output does not stop a Claude
+  // Code project from receiving what its own harness reads.
+  test("claude-code + --rule-format cursor compiles BOTH (mt#573 SC3)", async () => {
     const compiled: string[] = [];
-    await initializeProject(
-      {
-        repoPath: testRepo,
-        backend: "minsky",
-        ruleFormat: "cursor",
-        mcp: { enabled: false },
-        overwrite: false,
-      },
-      mockFileSystem,
-      {
-        resolveClient: () => "claude-code",
-        compileForHarness: async (target) => {
-          compiled.push(target);
-          return { definitionsIncluded: [], definitionsSkipped: [] };
-        },
-      }
-    );
+    await runInit("cursor", "claude-code", compiled);
 
-    expect(compiled).toEqual([]);
-    // The explicitly-requested format is still honoured.
-    expect(mockFileSystem.directories.has(dir(".cursor", "rules"))).toBe(true);
-    expect(mockFileSystem.directories.has(dir(".minsky", "rules"))).toBe(false);
+    expect(compiled.sort()).toEqual(["claude-rules", "cursor-rules-ts"]);
+    expect(mockFileSystem.directories.has(dir(".minsky", "rules"))).toBe(true);
   });
 
   test("a failing compile does not fail init (mt#4715 SC5)", async () => {
@@ -449,12 +482,144 @@ describe("Init reports rules unreachable by the harness (mt#4770)", () => {
   });
 
   test("says nothing when every rule reaches a target (AT5)", async () => {
+    // mt#5003: `claude-rules` is the only target `init` compiles on a fresh
+    // project, and since it now carries the always-apply tier too, "every rule
+    // reaches a target" means every rule reaches THIS one.
+    const warnings = await runCapturingWarnings(async () =>
+      accounting(["always-rule", "scoped-rule"], [])
+    );
+
+    expect(warnings).toEqual([]);
+  });
+
+  // ─── init tells the operator about a file it left alone (mt#4986 SC2/SC5) ──
+  //
+  // Pre-fix, measured live 2026-09-04 at `1c7a6366c`: `init` replaced a
+  // hand-written 140-byte CLAUDE.md with 15,085 bytes, zero original lines
+  // surviving, and emitted NOTHING. The compile layer now refuses the write;
+  // this is the half that makes the refusal visible, because a silent skip
+  // reproduces the defect in a quieter form.
+
+  const FOREIGN_CLAUDE_MD_PATH = `${testRepo}/CLAUDE.md`;
+
+  const skippedForeign = (
+    definitionsIncluded: string[],
+    definitionsSkipped: string[]
+  ): HarnessCompileAccounting => ({
+    definitionsIncluded,
+    definitionsSkipped,
+    skippedForeignOutputs: [
+      {
+        path: FOREIGN_CLAUDE_MD_PATH,
+        reason: `${FOREIGN_CLAUDE_MD_PATH} was left untouched — it does not carry Minsky's generated-file banner`,
+      },
+    ],
+  });
+
+  const foreignWarnings = (warnings: string[]): string[] =>
+    warnings.filter((w) => w.includes("left untouched"));
+
+  test("reports a monolithic output left alone because it is the user's file", async () => {
+    // Pins the REPORTING MECHANISM, not which target triggers it: whenever a
+    // compiled target returns a `skippedForeignOutputs` entry, `init` surfaces
+    // it. mt#5003 changed who can trigger it at init — `claude.md` is not
+    // compiled unless a CLAUDE.md of ours already exists — so the stub is
+    // attributed to the target `init` actually runs rather than to `claude.md`.
+    const warnings = await runCapturingWarnings(async () => skippedForeign([], ["always-rule"]));
+
+    const reported = foreignWarnings(warnings);
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toContain(FOREIGN_CLAUDE_MD_PATH);
+    expect(reported[0]).toContain("banner");
+  });
+
+  test("reports the skip BEFORE the unreachability warning it explains", async () => {
+    // Ordering is the whole point of emitting both. With CLAUDE.md left alone
+    // every base rule is also unreachable, and the unreachability warning on
+    // its own sends the operator hunting for a frontmatter problem that does
+    // not exist.
+    const warnings = await runCapturingWarnings(async () => skippedForeign([], ["always-rule"]));
+
+    const foreignIndex = warnings.findIndex((w) => w.includes("left untouched"));
+    const reachabilityIndex = warnings.findIndex((w) => w.includes("not reachable by Claude"));
+
+    expect(foreignIndex).toBeGreaterThanOrEqual(0);
+    expect(reachabilityIndex).toBeGreaterThanOrEqual(0);
+    expect(foreignIndex).toBeLessThan(reachabilityIndex);
+  });
+
+  test("says nothing about foreign outputs when there are none", async () => {
     const warnings = await runCapturingWarnings(async (target) =>
       target === "claude.md"
         ? accounting(["always-rule"], ["scoped-rule"])
         : accounting(["scoped-rule"], ["always-rule"])
     );
 
-    expect(warnings).toEqual([]);
+    expect(foreignWarnings(warnings)).toEqual([]);
+  });
+});
+
+describe("mt#4872 — init returns the declinable set as data, not only as output", () => {
+  test("SC2: the result carries the declinable rules with their descriptions", async () => {
+    const mockFileSystem = createMockFs();
+
+    // This is the MCP path's payload. It is asserted here rather than through a
+    // live `mcp__minsky__init` call because the MCP daemon serves the installed
+    // build, not a session workspace — calling it before merge exercises the
+    // OLD code and would be evidence about nothing.
+    const result = await initializeProject(
+      {
+        repoPath: "/tmp/mt4872-declinable",
+        // mt#5153: the domain no longer resolves a client; pin it so the test is machine-independent.
+        client: "claude-code",
+        backend: "minsky",
+        ruleFormat: "minsky",
+        mcp: { enabled: false },
+        overwrite: false,
+      },
+      mockFileSystem,
+      { compileForHarness: async () => ({ definitionsIncluded: [], definitionsSkipped: [] }) }
+    );
+
+    expect(result.declinable.length).toBeGreaterThan(0);
+    for (const rule of result.declinable) {
+      expect(rule.id.length).toBeGreaterThan(0);
+      expect(rule.description.length).toBeGreaterThan(0);
+    }
+
+    // Base rules are installed and NOT offered as declinable — an entry the
+    // user cannot act on is worse than no list.
+    const ids = result.declinable.map((r) => r.id);
+    expect(ids).not.toContain("task-status-workflow-protocol");
+    expect(ids).not.toContain("minsky-rule-selection");
+  });
+
+  test("SC5: a rule the project already declined is neither installed nor re-offered", async () => {
+    const repoPath = "/tmp/mt4872-declined";
+    const mockFileSystem = createMockFs();
+    mockFileSystem.files.set(
+      path.join(repoPath, ".minsky", "config.yaml"),
+      "rules:\n  disabled:\n    - json-parsing\n"
+    );
+
+    const result = await initializeProject(
+      {
+        repoPath,
+        // mt#5153: the domain no longer resolves a client; pin it so the test is machine-independent.
+        client: "claude-code",
+        backend: "minsky",
+        ruleFormat: "minsky",
+        mcp: { enabled: false },
+        overwrite: true,
+      },
+      mockFileSystem,
+      { compileForHarness: async () => ({ definitionsIncluded: [], definitionsSkipped: [] }) }
+    );
+
+    expect(result.declinable.map((r) => r.id)).not.toContain("json-parsing");
+    expect(result.withheld).toContain("json-parsing");
+    expect(
+      mockFileSystem.files.has(path.join(repoPath, ".minsky", "rules", "json-parsing.mdc"))
+    ).toBe(false);
   });
 });

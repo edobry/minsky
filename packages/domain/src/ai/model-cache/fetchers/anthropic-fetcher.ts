@@ -9,6 +9,12 @@
 import { ModelFetcher, CachedProviderModel, ModelFetchConfig, ModelFetchError } from "../types";
 import { AICapability } from "../../types";
 import { log } from "@minsky/shared/logger";
+import { normalizeAnthropicBaseURL } from "../../normalize-anthropic-base-url";
+import {
+  formatModelFetchDiagnostics,
+  getHttpErrorStatus,
+  getModelFetchDiagnostics,
+} from "./validate-bearer-connection";
 
 /**
  * One entry of Anthropic's `GET /v1/models` response.
@@ -46,7 +52,7 @@ export class AnthropicModelFetcher implements ModelFetcher {
     try {
       log.debug("Fetching Anthropic models from /v1/models API");
 
-      const baseURL = config.baseURL || this.defaultBaseURL;
+      const baseURL = normalizeAnthropicBaseURL(config.baseURL) || this.defaultBaseURL;
       const url = `${baseURL}/models`;
 
       const controller = new AbortController();
@@ -65,7 +71,9 @@ export class AnthropicModelFetcher implements ModelFetcher {
         clearTimeout(timeoutId);
 
         if (!response.ok) {
-          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+          throw Object.assign(new Error(`HTTP ${response.status}: ${response.statusText}`), {
+            statusCode: response.status,
+          });
         }
 
         const data = (await response.json()) as { data?: AnthropicApiModel[] };
@@ -91,7 +99,7 @@ export class AnthropicModelFetcher implements ModelFetcher {
         `Failed to fetch Anthropic models: ${errorMessage}`,
         this.provider,
         "FETCH_FAILED",
-        undefined,
+        getHttpErrorStatus(error),
         { error: errorMessage }
       );
     }
@@ -125,7 +133,7 @@ export class AnthropicModelFetcher implements ModelFetcher {
    */
   async validateConnection(config: ModelFetchConfig): Promise<boolean> {
     try {
-      const baseURL = config.baseURL || this.defaultBaseURL;
+      const baseURL = normalizeAnthropicBaseURL(config.baseURL) || this.defaultBaseURL;
       const url = `${baseURL}/models`;
 
       const controller = new AbortController();
@@ -147,7 +155,6 @@ export class AnthropicModelFetcher implements ModelFetcher {
         if (!response.ok) {
           log.debug("Anthropic connection validation got a non-OK response", {
             status: response.status,
-            statusText: response.statusText,
           });
         }
         return response.ok;
@@ -155,7 +162,9 @@ export class AnthropicModelFetcher implements ModelFetcher {
         clearTimeout(timeoutId);
       }
     } catch (error) {
-      log.debug(`Anthropic connection validation failed`, { error });
+      log.debug(`Anthropic connection validation failed: ${formatModelFetchDiagnostics(error)}`, {
+        ...getModelFetchDiagnostics(error),
+      });
       return false;
     }
   }
@@ -242,7 +251,7 @@ export class AnthropicModelFetcher implements ModelFetcher {
     config: ModelFetchConfig
   ): Promise<boolean> {
     try {
-      const baseURL = config.baseURL || this.defaultBaseURL;
+      const baseURL = normalizeAnthropicBaseURL(config.baseURL) || this.defaultBaseURL;
       const url = `${baseURL}/messages`;
 
       const controller = new AbortController();
@@ -278,7 +287,9 @@ export class AnthropicModelFetcher implements ModelFetcher {
         clearTimeout(timeoutId);
       }
     } catch (error) {
-      log.debug(`Model availability test failed for ${model.id}`, { error });
+      log.debug("Anthropic model availability test failed", {
+        ...getModelFetchDiagnostics(error),
+      });
       return false;
     }
   }

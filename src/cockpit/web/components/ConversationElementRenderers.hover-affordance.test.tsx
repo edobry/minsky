@@ -168,7 +168,9 @@ describe("disclosure-control hover affordance (mt#4251)", () => {
   });
 
   test("the thinking summary carries it", () => {
-    const { container } = wrap(<ThinkingBlock thinking="some reasoning" entityIndex={EMPTY_INDEX} />);
+    const { container } = wrap(
+      <ThinkingBlock thinking="some reasoning" entityIndex={EMPTY_INDEX} />
+    );
 
     const target = hoverTarget(container);
     expect(target).not.toBeNull();

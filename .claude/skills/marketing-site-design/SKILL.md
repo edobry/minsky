@@ -17,7 +17,7 @@ If you are pattern-matching against "what other AI startup sites look like" befo
 
 ## When to invoke
 
-- Designing or rebuilding the Minsky marketing site (`services/site/` in this monorepo; rebuilt under mt#1934 and live at https://minsky-site-production.up.railway.app)
+- Designing or rebuilding the Minsky marketing site (`services/site/` in this monorepo; rebuilt under mt#1934; the site is offline at the moment, and `services/site/deploy.config.ts` holds the state)
 - Designing any adjacent marketing surface (launch microsites, campaign pages, position-paper landing pages)
 - Auditing an existing marketing surface against the locked brand register
 - Workshopping a brand-positioning myth for a _new_ marketing surface (the locked Minsky myth is in `minsky-brand` §1 — don't re-derive)

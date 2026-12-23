@@ -19,8 +19,78 @@
  * these tests pin that precision.
  */
 import { describe, test, expect } from "bun:test";
-import { classifyOctokitOriginReadError } from "./merge-error-classification";
+import {
+  classifyOctokitOriginReadError,
+  throwIfOctokitTransportError,
+  toMergeError,
+} from "./merge-error-classification";
+import { MergeRefusedError } from "@minsky/domain/session/merge-turn/patience";
 import { ResourceNotFoundError, ValidationError, MinskyError } from "@minsky/domain/errors/index";
+import { McpErrorCode } from "@minsky/domain/errors/mcp-error-codes";
+import { StructuredMcpError } from "@minsky/domain/errors/mcp-structured-errors";
+
+/** Run the helper and return what it threw (or undefined when it returned). */
+function caught(error: unknown, activity: string): unknown {
+  try {
+    throwIfOctokitTransportError(error, activity);
+  } catch (thrown) {
+    return thrown;
+  }
+  return undefined;
+}
+
+describe("throwIfOctokitTransportError (mt#5312)", () => {
+  const rateLimitHeadline = "GitHub Rate Limit Exceeded";
+
+  test("rate-limit: throws RATE_LIMITED with the activity phrase and original message", () => {
+    const thrown = caught(new MinskyError(rateLimitHeadline), "fetching PR checks");
+    expect(thrown).toBeInstanceOf(StructuredMcpError);
+    const payload = (thrown as StructuredMcpError).payload;
+    expect(payload.code).toBe(McpErrorCode.RATE_LIMITED);
+    expect(payload.summary).toBe(
+      `GitHub API rate limit exceeded while fetching PR checks — wait a few minutes before retrying: ${rateLimitHeadline}`
+    );
+    expect(payload.details).toEqual({ originalMessage: rateLimitHeadline });
+  });
+
+  test("degraded with status: throws SERVICE_DEGRADED with the HTTP suffix", () => {
+    const message = "GitHub API degraded/unavailable (HTTP 503)";
+    const thrown = caught(new MinskyError(message), "waiting for PR review");
+    expect(thrown).toBeInstanceOf(StructuredMcpError);
+    const payload = (thrown as StructuredMcpError).payload;
+    expect(payload.code).toBe(McpErrorCode.SERVICE_DEGRADED);
+    expect(payload.summary).toBe(
+      `GitHub API degraded/unavailable while waiting for PR review (HTTP 503): ${message}`
+    );
+    expect(payload.details).toEqual({ originalMessage: message });
+  });
+
+  test("degraded without a parsable status: no HTTP suffix", () => {
+    const message = "GitHub API degraded/unavailable\n\nGitHub's API returned a server error.";
+    const thrown = caught(new MinskyError(message), "listing check-runs");
+    const payload = (thrown as StructuredMcpError).payload;
+    expect(payload.code).toBe(McpErrorCode.SERVICE_DEGRADED);
+    expect(payload.summary).toBe(
+      "GitHub API degraded/unavailable while listing check-runs: " +
+        "GitHub API degraded/unavailable GitHub's API returned a server error."
+    );
+  });
+
+  test("pass-through: returns without throwing for an unrelated error", () => {
+    expect(caught(new MinskyError("Failed to get session PR checks: unrelated"), "x")).toBe(
+      undefined
+    );
+  });
+
+  test("pass-through: a domain error merely mentioning 'rate limit' is not reclassified", () => {
+    const err = new ResourceNotFoundError("Session not found (internal rate limit tracker)");
+    expect(caught(err, "x")).toBe(undefined);
+  });
+
+  test("pass-through: a non-Error value returns without throwing", () => {
+    expect(caught("rate limit exceeded somewhere unrelated", "x")).toBe(undefined);
+  });
+});
 
 describe("classifyOctokitOriginReadError — precision (mt#2888 PR #2018 R1)", () => {
   test("matches handleOctokitError's exact rate-limit headline", () => {
@@ -66,5 +136,23 @@ describe("classifyOctokitOriginReadError — precision (mt#2888 PR #2018 R1)", (
     expect(classifyOctokitOriginReadError("rate limit exceeded somewhere unrelated")).toEqual({
       kind: "other",
     });
+  });
+});
+
+describe("toMergeError", () => {
+  test("a refused merge comes back as it is, whatever it quotes", () => {
+    const text = "merge conflict > reports a rate limit (HTTP 503)";
+    const refusal = new MergeRefusedError("combination-fails", text);
+    expect(toMergeError(refusal)).toBe(refusal);
+  });
+
+  test("the same text from anybody else is a conflict", () => {
+    const error = toMergeError(new Error("merge conflict"));
+    expect((error as Error).message).toContain("Merge conflict prevented PR from merging");
+  });
+
+  test("an error of no known kind comes back as it is", () => {
+    const error = new Error("something else");
+    expect(toMergeError(error)).toBe(error);
   });
 });

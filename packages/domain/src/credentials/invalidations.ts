@@ -17,6 +17,7 @@ import { writeFile, mkdir } from "fs/promises";
 import { join } from "path";
 import { getUserConfigDir } from "../configuration/sources/user";
 import { hasRawSqlConnection } from "../persistence/types";
+import { assertTestEnv } from "../utils/test-only-seam";
 
 interface InvalidationEntry {
   /** Provider id (e.g., "github"). */
@@ -125,13 +126,6 @@ export async function notifyCredentialInvalidated(provider: string, reason: stri
  * (filed from mt#2933's test-suite timing investigation).
  */
 let _persistenceProviderFactoryOverride: (() => Promise<unknown>) | null = null;
-
-/** Throw when a test-only seam is called outside bun:test. */
-function assertTestEnv(seam: string): void {
-  if (process.env.NODE_ENV !== "test") {
-    throw new Error(`${seam} is test-only (NODE_ENV=${process.env.NODE_ENV ?? "unset"})`);
-  }
-}
 
 /**
  * Test-only: override the persistence-provider factory used by

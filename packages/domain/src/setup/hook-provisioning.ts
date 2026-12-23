@@ -38,9 +38,12 @@
 import * as path from "path";
 import * as os from "os";
 import { existsSync } from "fs";
+import { resolveNativeAssetDir } from "@minsky/shared/native-distribution";
 import { fileURLToPath } from "url";
 import type { FsLike } from "../interfaces/fs-like";
 import { createRealFs } from "../interfaces/real-fs";
+import { parseJsonText } from "../configuration/parse-config-text";
+import { getLoggableErrorSummary } from "../errors/index";
 import { OBSERVED_HOOK_EVENTS } from "../conversation-run-state/event-mapping";
 
 // ---------------------------------------------------------------------------
@@ -124,8 +127,9 @@ export function resolveHookInstallDir(env: NodeJS.ProcessEnv = process.env): str
  *
  * Candidates, first existing wins:
  *   1. `MINSKY_HOOK_SOURCE_DIR` override (errors loud if set but missing).
- *   2. `./hooks` beside the compiled module — the bundled-install layout.
- *   3. `../../../../.claude/hooks` — the dev/source layout: this file sits at
+ *   2. Native executable embedded assets (when running the native entry).
+ *   3. `./hooks` beside the compiled module — the bundled-install layout.
+ *   4. `../../../../.claude/hooks` — the dev/source layout: this file sits at
  *      `packages/domain/src/setup/`, so four levels up is the repo root.
  */
 export function resolveHookSourceDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -140,6 +144,8 @@ export function resolveHookSourceDir(env: NodeJS.ProcessEnv = process.env): stri
     return override;
   }
 
+  const nativeHooks = resolveNativeAssetDir("hooks", OBSERVABILITY_BASELINE_HOOKS[0]);
+  if (nativeHooks) return nativeHooks;
   const candidates = [
     fileURLToPath(new URL("./hooks", import.meta.url)),
     fileURLToPath(new URL("../../../../.claude/hooks", import.meta.url)),
@@ -213,6 +219,49 @@ function isMinskyOwnedGroup(group: unknown, installDir: string): boolean {
       typeof (h as { command?: unknown }).command === "string" &&
       (h as { command: string }).command.startsWith(installDir)
   );
+}
+
+/** One baseline command the settings file does not register (mt#5154). */
+export interface MissingBaselineRegistration {
+  event: string;
+  command: string;
+}
+
+/**
+ * Which baseline commands `currentHooks` (a settings file's `hooks` value)
+ * does NOT register, per event — the read-only inverse of
+ * {@link mergeHookRegistration}, for `config doctor` (mt#5154). A command is
+ * registered when any group under that event carries it; matcher differences
+ * are not drift (the baseline's matcher is `*`, and a narrower one is the
+ * operator's choice).
+ */
+export function findMissingBaselineRegistration(
+  currentHooks: unknown,
+  registration: Record<string, HookGroup[]>
+): MissingBaselineRegistration[] {
+  const missing: MissingBaselineRegistration[] = [];
+  const hooksByEvent =
+    typeof currentHooks === "object" && currentHooks !== null
+      ? (currentHooks as Record<string, unknown>)
+      : {};
+  for (const [event, ourGroups] of Object.entries(registration)) {
+    const existing = Array.isArray(hooksByEvent[event]) ? (hooksByEvent[event] as unknown[]) : [];
+    const registered = new Set<string>();
+    for (const group of existing) {
+      const hooks = (group as { hooks?: unknown } | null)?.hooks;
+      if (!Array.isArray(hooks)) continue;
+      for (const h of hooks) {
+        const command = (h as { command?: unknown } | null)?.command;
+        if (typeof command === "string") registered.add(command);
+      }
+    }
+    for (const group of ourGroups) {
+      for (const h of group.hooks) {
+        if (!registered.has(h.command)) missing.push({ event, command: h.command });
+      }
+    }
+  }
+  return missing;
 }
 
 /**
@@ -307,17 +356,23 @@ export async function provisionObservabilityHooks(
   let current: Record<string, unknown> = {};
   if (await fileSystem.exists(settingsPath)) {
     const raw = await fileSystem.readFile(settingsPath, "utf-8");
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        current = parsed as Record<string, unknown>;
+    // An empty file has nothing to lose. Anything else that is no settings
+    // object would be replaced by the hook entries alone, permissions and all,
+    // so it is left as it is; `init` reports the refusal and goes on (mt#6005).
+    if (raw.trim() !== "") {
+      let parsed: unknown;
+      let problem = "it does not hold a JSON object";
+      try {
+        parsed = parseJsonText(raw);
+      } catch (error) {
+        problem = getLoggableErrorSummary(error);
       }
-      // A non-object JSON body (array, string, number) is not a settings file;
-      // fall through with `current = {}` and let the merge write a valid one.
-    } catch {
-      // Unparseable existing file: treat as empty rather than throwing, so a
-      // corrupt settings file cannot fail the whole init. The merge below
-      // writes a well-formed file.
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new Error(
+          `${settingsPath} was not changed: ${problem}. Fix the file and run 'minsky init' again.`
+        );
+      }
+      current = parsed as Record<string, unknown>;
     }
   }
 

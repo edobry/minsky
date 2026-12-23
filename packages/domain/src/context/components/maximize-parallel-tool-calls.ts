@@ -50,10 +50,4 @@ DEFAULT TO PARALLEL: Unless you have a specific reason why operations MUST be se
       },
     };
   },
-
-  // Legacy method for backwards compatibility
-  async generate(input: ComponentInput): Promise<ComponentOutput> {
-    const inputs = await this.gatherInputs(input);
-    return this.render(inputs, input);
-  },
 };

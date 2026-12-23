@@ -38,7 +38,7 @@
 
 import "reflect-metadata";
 
-import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { bootstrapDb } from "./lib/backfill-common";
 import type {
   GuardEventsIngestDeps,
   GuardEventsIngestSummary,
@@ -60,39 +60,6 @@ function parseArgs(argv: string[]): CliArgs {
     stream: streamArg?.split("=")[1],
     limit: limit !== undefined && Number.isFinite(limit) ? limit : undefined,
   };
-}
-
-/** Mirrors scripts/backfill-agent-tool-call-projection.ts's bootstrapDb precedent. */
-async function bootstrapDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-
-  await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-
-  interface SqlCapablePersistence {
-    getDatabaseConnection: () => Promise<PostgresJsDatabase | null>;
-  }
-  const isSqlCapablePersistence = (p: unknown): p is SqlCapablePersistence =>
-    !!p &&
-    !!(p as { capabilities?: { sql?: boolean } }).capabilities?.sql &&
-    typeof (p as { getDatabaseConnection?: unknown }).getDatabaseConnection === "function";
-
-  if (!isSqlCapablePersistence(persistence)) {
-    throw new Error("Backfill requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Backfill requires an initialized Postgres database connection.");
-  }
-  return connection;
 }
 
 // Always prints — even when every count is zero (mt#4035 R1: a summary that

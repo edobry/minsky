@@ -1,10 +1,6 @@
 import { validateProcess } from "../schemas/runtime";
 import { runGitCommandWithLockHandling, type LockDependencies } from "./lock-operations";
-
-// POSIX shell single-quote escape
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
+import { safeShellQuote } from "@minsky/shared/exec";
 
 // ---------------------------------------------------------------------------
 // Shared deps type
@@ -44,16 +40,16 @@ export async function stashImpl(
   deps: StashDependencies
 ): Promise<StashImplResult> {
   const workdir = options.repoPath ?? validateProcess(process).cwd();
-  const qWorkdir = shellQuote(workdir);
+  const qWorkdir = safeShellQuote(workdir);
 
   const args: string[] = [`git -C ${qWorkdir} stash push`];
   if (options.message) {
-    args.push(`-m ${shellQuote(options.message)}`);
+    args.push(`-m ${safeShellQuote(options.message)}`);
   }
   if (options.paths && options.paths.length > 0) {
     args.push("--");
     for (const p of options.paths) {
-      args.push(shellQuote(p));
+      args.push(safeShellQuote(p));
     }
   }
 
@@ -105,9 +101,9 @@ export async function stashPopImpl(
   deps: StashDependencies
 ): Promise<StashPopResult> {
   const workdir = options.repoPath ?? validateProcess(process).cwd();
-  const qWorkdir = shellQuote(workdir);
+  const qWorkdir = safeShellQuote(workdir);
 
-  const refArg = options.ref ? ` ${shellQuote(options.ref)}` : "";
+  const refArg = options.ref ? ` ${safeShellQuote(options.ref)}` : "";
   const cmd = `git -C ${qWorkdir} stash pop${refArg}`;
 
   try {
@@ -180,13 +176,13 @@ export async function stashListImpl(
   deps: StashDependencies
 ): Promise<StashListResult> {
   const workdir = options.repoPath ?? validateProcess(process).cwd();
-  const qWorkdir = shellQuote(workdir);
+  const qWorkdir = safeShellQuote(workdir);
 
   // Use a delimiter-separated format for reliable parsing
   // Format: ref|timestamp|branch|message
   const fmt = "%gd|%ci|%gs";
   const { stdout } = await deps.execAsync(
-    `git -C ${qWorkdir} stash list --format=${shellQuote(fmt)}`
+    `git -C ${qWorkdir} stash list --format=${safeShellQuote(fmt)}`
   );
 
   const stashes: StashEntry[] = [];
@@ -256,9 +252,9 @@ export async function stashDropImpl(
   }
 
   const workdir = options.repoPath ?? validateProcess(process).cwd();
-  const qWorkdir = shellQuote(workdir);
+  const qWorkdir = safeShellQuote(workdir);
 
-  await deps.execAsync(`git -C ${qWorkdir} stash drop ${shellQuote(options.ref)}`);
+  await deps.execAsync(`git -C ${qWorkdir} stash drop ${safeShellQuote(options.ref)}`);
 
   return { workdir, dropped: true };
 }

@@ -55,7 +55,7 @@ import type { ToolHookInput } from "./types";
 import { deriveRepoFromGit, resolvePrBodyFromTask, fetchPrBody } from "./pr-context";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import type { MergeGateFireLogContext } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 
 /** This guard's fire-log identifier (mt#3084, evaluation-loop Phase 3). */
@@ -316,17 +316,30 @@ export function scanForTriggerPhrases(body: string): PhraseMatch[] {
 // ---------------------------------------------------------------------------
 
 /**
- * Extract a PR number from a `gh api PUT .../pulls/<N>/merge` command string.
+ * The merge a `gh api PUT .../pulls/<N>/merge` command string asks for: the first one in it.
  *
- * Matches the same `/pulls/<N>/merge` pattern as block-subagent-bypass-merge.ts.
- * Returns null if no PR number is found (the merge command isn't the bypass-merge
- * shape, or it uses an env-var URL where the PR number isn't visible at parse time).
+ * Matches the same `/pulls/<N>/merge` pattern as block-subagent-bypass-merge.ts. Returns null if
+ * no PR number is found (the merge command isn't the bypass-merge shape, or it uses an env-var
+ * URL where the PR number isn't visible at parse time).
+ *
+ * `repo` is the `owner/repo` named in that same path, or null when it names none: gh's own
+ * `{owner}/{repo}` placeholders and shell variables are not names, and the folder's repository
+ * stands for them. Both values come from ONE match, so that in a chained command the number of
+ * one call is never paired with the repository of another (mt#6007).
  */
-export function extractPrNumberFromGhApiCommand(command: string): number | null {
-  const m = /\/pulls\/(\d+)\/merge\b/.exec(command);
+export function extractMergeFromGhApiCommand(
+  command: string
+): { repo: string | null; prNumber: number } | null {
+  const m = /(?:\brepos\/([\w.-]+)\/([\w.-]+))?\/pulls\/(\d+)\/merge\b/.exec(command);
   if (!m) return null;
-  const n = parseInt(m[1] as string, 10);
-  return Number.isFinite(n) ? n : null;
+  const prNumber = parseInt(m[3] as string, 10);
+  if (!Number.isFinite(prNumber)) return null;
+  return { repo: m[1] && m[2] ? `${m[1]}/${m[2]}` : null, prNumber };
+}
+
+/** The PR number of {@link extractMergeFromGhApiCommand}, or null. */
+export function extractPrNumberFromGhApiCommand(command: string): number | null {
+  return extractMergeFromGhApiCommand(command)?.prNumber ?? null;
 }
 
 // ---------------------------------------------------------------------------
@@ -403,6 +416,39 @@ export function buildRepoDerivationFailureWarning(cwd: string): string {
 // Hook entry point
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// The decision, once the PR body is in hand
+// ---------------------------------------------------------------------------
+
+export type OutOfBandMergeDecision =
+  | { decision: "allow"; why: "no-trigger-phrases" }
+  | { decision: "allow"; why: "override"; matches: PhraseMatch[] }
+  | { decision: "deny"; matches: PhraseMatch[]; reason: string };
+
+/**
+ * Everything the gate decides AFTER the PR body has been fetched: scan for the
+ * trigger phrases, honour the operator override, and compose the denial. Pure
+ * — the env is a parameter and nothing here fetches or writes. The entry point
+ * below calls this once it has `body`; the guard's canary (mt#5080) calls it
+ * with a body that documents a coupled step and observes the deny. The fetch
+ * and repo-derivation paths above it are the fail-open plumbing this
+ * deliberately excludes.
+ */
+export function decideOutOfBandMerge(
+  prNumber: number | null,
+  body: string,
+  env: NodeJS.ProcessEnv = process.env
+): OutOfBandMergeDecision {
+  const matches = scanForTriggerPhrases(body);
+  if (matches.length === 0) {
+    return { decision: "allow", why: "no-trigger-phrases" };
+  }
+  if (isOverrideSet(env)) {
+    return { decision: "allow", why: "override", matches };
+  }
+  return { decision: "deny", matches, reason: buildDenialReason(prNumber, matches) };
+}
+
 if (import.meta.main) {
   const startMs = Date.now();
   const input = await readInput<ToolHookInput>();
@@ -419,14 +465,41 @@ if (import.meta.main) {
   const toolName = input.tool_name;
   const ghTimeoutMs = deriveGhTimeoutMs();
 
-  // mt#2617: derive owner/repo from the git remote instead of hardcoding
+  // mt#3355: this gate used to read `tool_input.task` alone and pass `""` downstream.
+  // `resolvePrBodyFromTask` returns `null` on an empty task, and the `null` case below is
+  // treated as "no PR exists for this branch — legitimate, allow silently" — so a
+  // `sessionId`-invoked merge bypassed this gate through a path indistinguishable from a
+  // genuine no-PR result. Resolve first, and WARN when nothing resolves.
+  const target =
+    toolName === "mcp__minsky__session_pr_merge" ? resolveMergeGateTaskId(input) : null;
+  if (target) {
+    fireLogContext.taskResolutionSource = target.source;
+    // Before the repository: an unreadable `origin` ends in `allow` below, and must not
+    // swallow the refusal.
+    if (target.taskId === null) {
+      const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, target);
+      writeOutput(output);
+      // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
+      // check. Neither a clean decision nor a crash: nothing broke, there was simply
+      // nothing to check against.
+      recordAndExit(decision);
+    }
+  }
+  const repoDir = target ? target.repoDir : input.cwd;
+
+  // A `gh api` merge can name a repository other than the one the shell stands in, and that
+  // is the one it merges into (mt#6007).
+  const command = target ? "" : ((input.tool_input.command as string | undefined) ?? "");
+
+  // mt#2617: otherwise derive owner/repo from the git remote instead of hardcoding
   // "edobry/minsky" (consistent with the other three merge gates — no gh
   // call was ever attempted before repo resolution, so this adds no calls).
-  const repo = deriveRepoFromGit(input.cwd);
+  const named = extractMergeFromGhApiCommand(command);
+  const repo = named?.repo ?? deriveRepoFromGit(repoDir);
   if (!repo) {
     // mt#2617 R1 BLOCKING #1: fail-open WITH an audit signal, matching the
     // transport-error fail-open paths below, instead of a silent exit.
-    console.error(buildRepoDerivationFailureWarning(input.cwd));
+    console.error(buildRepoDerivationFailureWarning(repoDir));
     // mt#3920: `crashed`, not `decided` — the gate did not run. An `allow` here is a
     // fail-open, and counting it as clean-run evidence would let guard-health report a
     // guard that cannot resolve its own repo as recovered.
@@ -441,28 +514,12 @@ if (import.meta.main) {
   let prNumber: number | null = null;
   let body: string | null = null;
 
-  if (toolName === "mcp__minsky__session_pr_merge") {
-    // mt#3355: this branch used to read `tool_input.task` alone and pass `""` downstream.
-    // `resolvePrBodyFromTask` returns `null` on an empty task, and the `null` case below is
-    // treated as "no PR exists for this branch — legitimate, allow silently" — so a
-    // `sessionId`-invoked merge bypassed this gate through a path indistinguishable from a
-    // genuine no-PR result. Resolve first, and WARN when nothing resolves.
-    const resolution = resolveMergeGateTaskId(input);
-    fireLogContext.taskResolutionSource = resolution.source;
-    const task = resolution.taskId;
-    if (!task) {
-      writeOutput({
-        hookSpecificOutput: {
-          hookEventName: "PreToolUse",
-          additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME)}`,
-        },
-      });
-      // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
-      // check. Neither a clean decision nor a crash: nothing broke, there was simply
-      // nothing to check against.
-      recordAndExit("warn");
-    }
-    const resolved = resolvePrBodyFromTask(repo, task, { cwd: input.cwd, timeout: ghTimeoutMs });
+  if (target) {
+    const resolved = resolvePrBodyFromTask(repo, target.taskId, {
+      headBranch: target.headBranch,
+      cwd: repoDir,
+      timeout: ghTimeoutMs,
+    });
     // null = no PR exists for branch (legitimate; allow silently)
     // mt#3920: UNSET — the scan never ran, so this allow is not clean-run evidence.
     if (resolved === null) recordAndExit("allow");
@@ -480,8 +537,7 @@ if (import.meta.main) {
     prNumber = resolved.prNumber;
     body = resolved.body;
   } else if (toolName === "Bash" || toolName === "mcp__minsky__session_exec") {
-    const command = (input.tool_input.command as string | undefined) ?? "";
-    const extractedPrNumber = extractPrNumberFromGhApiCommand(command);
+    const extractedPrNumber = named?.prNumber ?? null;
     // If no PR-merge endpoint in the command, this isn't a merge — allow silently.
     if (extractedPrNumber === null) recordAndExit("allow");
     const resolved = fetchPrBody(repo, extractedPrNumber, { cwd: input.cwd, timeout: ghTimeoutMs });
@@ -507,23 +563,25 @@ if (import.meta.main) {
     recordAndExit("allow");
   }
 
-  // Scan for triggers
-  const matches = scanForTriggerPhrases(body);
-  if (matches.length === 0) {
-    // No coupled-step language in PR body — allow.
-    // mt#3920: the fetch succeeded and the scan ran — a clean bill of health is a verdict
-    // on real data, so this is clean-run evidence (unlike the no-PR / not-a-merge exits
-    // above, where the scan never ran).
-    recordAndExit("allow", undefined, "decided");
-  }
+  const decision = decideOutOfBandMerge(prNumber, body, process.env);
 
-  // Triggers found. Check for operator override.
-  if (isOverrideSet()) {
-    emitOverrideAuditLog(prNumber, matches);
-    recordAndExit("allow", {
-      overrideEnvVar: OVERRIDE_ENV_VAR,
-      overrideClassification: classifyOverride(OVERRIDE_ENV_VAR),
-    });
+  // `recordAndExit` is typed `never` — it writes the fire-log row and exits the
+  // process — so each branch below is terminal; the if/else makes that legible
+  // without knowing the type (PR #3739 R1).
+  if (decision.decision === "allow") {
+    if (decision.why === "override") {
+      emitOverrideAuditLog(prNumber, decision.matches);
+      recordAndExit("allow", {
+        overrideEnvVar: OVERRIDE_ENV_VAR,
+        overrideClassification: classifyOverride(OVERRIDE_ENV_VAR),
+      });
+    } else {
+      // No coupled-step language in PR body — allow.
+      // mt#3920: the fetch succeeded and the scan ran — a clean bill of health is a
+      // verdict on real data, so this is clean-run evidence (unlike the no-PR /
+      // not-a-merge exits above, where the scan never ran).
+      recordAndExit("allow", undefined, "decided");
+    }
   }
 
   // Block the merge with a structured message.
@@ -531,7 +589,7 @@ if (import.meta.main) {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: buildDenialReason(prNumber, matches),
+      permissionDecisionReason: decision.reason,
     },
   });
   recordAndExit("deny", undefined, "decided");

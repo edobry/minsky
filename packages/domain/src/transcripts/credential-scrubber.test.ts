@@ -10,6 +10,7 @@
 import { describe, test, expect } from "bun:test";
 
 import { CREDENTIAL_SHAPES, scrubText, scrubValueDeep } from "./credential-scrubber";
+import { checkForUnmaskedCredentials } from "../security/credential-shape-check";
 
 // ── Synthetic fixtures (fake, shape-matching only) ──────────────────────────
 
@@ -31,6 +32,7 @@ const FAKE_PEM_KEY = [
 ].join("\n");
 const FAKE_JWT = [`eyJ${"a".repeat(10)}`, `eyJ${"b".repeat(10)}`, `${"c".repeat(10)}`].join(".");
 const FAKE_PG_URL = "postgresql://fakeuser:fakepassword@db.example.invalid:5432/mydb";
+const PG_SHAPE = "postgres-url-credentials";
 // mt#4159. The hex fixture mirrors the shape `.mcp.json` actually carried (64
 // hex chars, no vendor sigil); the b64 fixture exercises the rest of RFC 6750
 // §2.1's charset — `-`, `_`, `~`, `+`, `/`, `.` — so a body using the full
@@ -131,7 +133,7 @@ describe("credential-scrubber", () => {
     test("redacts a postgres URL carrying inline credentials", () => {
       const { text, redactions } = scrubText(`DATABASE_URL=${FAKE_PG_URL}`);
       expect(text).not.toContain("fakepassword");
-      expect(redactions[0]?.shape).toBe("postgres-url-credentials");
+      expect(redactions[0]?.shape).toBe(PG_SHAPE);
     });
 
     // mt#4017 criterion 4 / AT4 — the leak shape is JSON-EMBEDDED, not a bare
@@ -153,12 +155,64 @@ describe("credential-scrubber", () => {
       const { text, redactions } = scrubText(dbConfigJson);
       expect(text).not.toContain("fakepassword");
       expect(text).not.toContain(FAKE_PG_URL);
-      expect(redactions.some((r) => r.shape === "postgres-url-credentials")).toBe(true);
+      expect(redactions.some((r) => r.shape === PG_SHAPE)).toBe(true);
       // The surrounding JSON structure (quotes, indentation, sibling keys)
       // survives — only the matched credential span is replaced.
       expect(text).toContain('"connectionString": "[REDACTED:postgres-url-credentials:');
       expect(text).toContain('"backend": "postgres"');
     });
+
+    // mt#4963. Postgres accepts a URL with an empty userinfo half, and the shape
+    // used `+` on both — so either half being empty made it match NOTHING, and a
+    // regex that matches nothing returns its input unchanged. The empty-USERNAME
+    // case is the severe one: the password is real and fully exposed.
+    //
+    // Measured on the live corpus before the fix: 7 turns since the 2026-07-18
+    // scrub cutoff carried an empty-half URL this shape did not see, against 0
+    // unredacted both-halves-non-empty URLs in the same window — i.e. the
+    // scrubber was working on exactly the inputs it could see, and only these.
+    test("redacts a postgres URL with an EMPTY USERNAME (the password is still real)", () => {
+      const url = "postgresql://:fakepassword@db.example.invalid:5432/mydb";
+      const { text, redactions } = scrubText(`DATABASE_URL=${url}`);
+      expect(text).not.toContain("fakepassword");
+      expect(redactions[0]?.shape).toBe(PG_SHAPE);
+    });
+
+    test("redacts a postgres URL with an EMPTY PASSWORD", () => {
+      const url = "postgresql://fakeuser:@db.example.invalid:5432/mydb";
+      const { text, redactions } = scrubText(`DATABASE_URL=${url}`);
+      expect(text).not.toContain(url);
+      expect(redactions[0]?.shape).toBe(PG_SHAPE);
+    });
+
+    test("redacts a postgres URL with BOTH halves empty", () => {
+      const url = "postgresql://:@db.example.invalid:5432/mydb";
+      const { text, redactions } = scrubText(`DATABASE_URL=${url}`);
+      expect(text).not.toContain(url);
+      expect(redactions[0]?.shape).toBe(PG_SHAPE);
+    });
+
+    // The false-positive direction, and the reason widening the quantifiers is
+    // safe: it is the trailing `@` that excludes a credential-less URL, not the
+    // `+`. Without this the widening would look like a precision regression.
+    test("does NOT redact a credential-less postgres URL (the @ anchor, not the quantifiers)", () => {
+      const url = "postgresql://db.example.invalid:5432/mydb";
+      const { text, redactions } = scrubText(`DATABASE_URL=${url}`);
+      expect(text).toContain(url);
+      expect(redactions).toHaveLength(0);
+    });
+
+    // mt#5918: the live database can run on this machine, so a local address is
+    // redacted like any other. The shape does not look at the host.
+    for (const host of ["localhost", "127.0.0.1", "[::1]", "host.docker.internal", "db"]) {
+      test(`redacts the password of a postgres URL on a local host: ${host}`, () => {
+        const { text, redactions } = scrubText(
+          `postgres://fakeuser:fakepassword@${host}:55432/mydb`
+        );
+        expect(text).not.toContain("fakepassword");
+        expect(redactions.map((r) => r.shape)).toEqual([PG_SHAPE]);
+      });
+    }
 
     test("redacts multiple distinct credentials in one string", () => {
       const combined = `${FAKE_PULUMI_TOKEN} and also ${FAKE_AWS_KEY}`;
@@ -345,5 +399,232 @@ describe("credential-scrubber", () => {
       expect(redactions[0]?.shape).toBe("bearer-token");
       expect(JSON.stringify(value)).not.toContain(FAKE_BEARER_HEX);
     });
+  });
+});
+
+// ── mt#5981 — two credentials standing next to each other ───────────────────
+
+/** Built from parts so the repository's secret scan sees no address literal. */
+const PG_SCHEME = ["postgresql", "://"].join("");
+const pgUrl = (password: string, host: string, path = "", user = "fakeuser") =>
+  `${PG_SCHEME}${user}:${password}@${host}${path}`;
+
+/** The ways two or more values stand next to each other. */
+const NEIGHBOUR_FORMS: ReadonlyArray<[string, (values: string[]) => string]> = [
+  ["compact JSON array", (v) => JSON.stringify(v)],
+  ["compact JSON object", (v) => JSON.stringify(Object.fromEntries(v.map((x, i) => [`k${i}`, x])))],
+  ["comma list", (v) => v.join(",")],
+  ["JSON inside JSON", (v) => JSON.stringify({ inner: JSON.stringify(v) })],
+  ["space separated", (v) => v.join(" ")],
+];
+
+describe("mt#5981 — neighbouring postgres addresses", () => {
+  const passwords = ["fakefirstpw", "fakesecondpw", "fakethirdpw"];
+
+  for (const path of ["", "/mydb"]) {
+    for (const count of [2, 3]) {
+      test.each(NEIGHBOUR_FORMS)(
+        `removes all ${count} passwords (path "${path}"): %s`,
+        (_label, join) => {
+          const urls = passwords
+            .slice(0, count)
+            .map((pw, i) => pgUrl(pw, `db${i}.example.invalid:5432`, path));
+          const input = join(urls);
+          const { text, redactions } = scrubText(input);
+          for (const pw of passwords) expect(text).not.toContain(pw);
+          expect(redactions).toHaveLength(count);
+          expect(checkForUnmaskedCredentials(text).hasUnmaskedCredential).toBe(false);
+          if (input.startsWith("[") || input.startsWith("{")) {
+            expect(() => JSON.parse(text)).not.toThrow();
+          }
+        }
+      );
+    }
+  }
+
+  test.each([";", "|", "&", ")", "]", "}", "'", "`", "\\", "<", ">", ""])(
+    "removes both passwords when %j stands between them",
+    (separator) => {
+      const input = [pgUrl("fakefirstpw", "h1"), pgUrl("fakesecondpw", "h2")].join(separator);
+      const { text } = scrubText(input);
+      expect(text).not.toContain("fakefirstpw");
+      expect(text).not.toContain("fakesecondpw");
+    }
+  );
+
+  test.each([
+    ["several hosts", "h1:5432,h2:5432"],
+    ["IPv6 host", "[::1]:5432"],
+    ["several IPv6 hosts", "[::1]:5432,[fe80::2%25en0]:5433"],
+    ["placeholder host", "<db-host>:5432"],
+    ["variable host", "${DB_HOST}:${DB_PORT}"],
+  ])("redacts the whole address: %s", (_label, host) => {
+    const { text } = scrubText(`url=${pgUrl("fakepw", host)} done`);
+    expect(text).toBe(`url=[REDACTED:${PG_SHAPE}:postgres…] done`);
+  });
+
+  test.each([
+    ["shell-quoted host", pgUrl("fakepw", `"$DB_HOST":5432`)],
+    ["no host (local socket)", pgUrl("fakepw", "", "/mydb")],
+    ["password in the query, no path", pgUrl("x", "h?password=fake(pw)")],
+  ])("removes the password: %s", (_label, input) => {
+    const { text } = scrubText(input);
+    expect(text).not.toContain("fake(pw)");
+    expect(text).not.toContain("fakepw");
+  });
+
+  test.each([`fake"pw,tail`, "fake'pw)tail", "fake\\pw]tail", `fake@pw"tail`, "fake@pw,x}tail"])(
+    "removes a password with special characters: %s",
+    (password) => {
+      const { text } = scrubText(`url=${pgUrl(password, "db.example.invalid:5432", "/mydb")}`);
+      expect(text).not.toContain("tail");
+    }
+  );
+
+  test("an address without a password does not run into a later one", () => {
+    const bare = `${PG_SCHEME}db.example.invalid:5432`;
+    const input = JSON.stringify([bare, pgUrl("fakesecondpw", "h2")]);
+    const { text, redactions } = scrubText(input);
+    expect(text).not.toContain("fakesecondpw");
+    expect(redactions).toHaveLength(1);
+    expect((JSON.parse(text) as string[])[0]).toBe(bare);
+  });
+
+  const SEPARATORS = [
+    ",",
+    ";",
+    "|",
+    "<br>",
+    "\n",
+    " ",
+    `","`,
+    `"`,
+    "'",
+    ")(",
+    "\\n",
+    "\\r\\n",
+    "\\t",
+  ];
+  for (const port of ["", ":5432"]) {
+    test.each([...SEPARATORS, `","note":"text","url":"`])(
+      `an address without a password stays, and so does the text after it (port "${port}"): %j`,
+      (separator) => {
+        const start = `${PG_SCHEME}db.example.invalid${port}${separator}`;
+        const { text, redactions } = scrubText(`${start}${pgUrl("fakesecondpw", "h2")} end`);
+        expect(text).toBe(`${start}[REDACTED:${PG_SHAPE}:postgres…] end`);
+        expect(redactions).toHaveLength(1);
+
+        const masked = `${start}${pgUrl("***", "h2", "", "***")}`;
+        expect(checkForUnmaskedCredentials(masked).hasUnmaskedCredential).toBe(false);
+
+        const nameOnly = `${start}${PG_SCHEME}fakeuser@h2`;
+        expect(scrubText(nameOnly).text).toBe(nameOnly);
+      }
+    );
+  }
+
+  test.each(["postgres", "my-postgres", "app_postgres", "svc.postgres", "a%2Bpostgresql"])(
+    "removes a password that starts with two slashes, of the user %s",
+    (user) => {
+      const { text } = scrubText(`url=${pgUrl("//fakepw", "h", "/mydb", user)} done`);
+      expect(text).toBe(`url=[REDACTED:${PG_SHAPE}:postgres…]/mydb done`);
+    }
+  );
+
+  test("a password with a literal @ is removed up to the last @ before a slash", () => {
+    const { text } = scrubText(`url=${pgUrl("fake@pw@x/tail", "h", "/mydb")} done`);
+    expect(text).toBe(`url=[REDACTED:${PG_SHAPE}:postgres…]/tail@h/mydb done`);
+  });
+
+  test("an email after an address is left alone and the JSON stays valid", () => {
+    const input = JSON.stringify({ url: pgUrl("fakepw", "h"), email: "a@example.invalid" });
+    const { text } = scrubText(input);
+    expect((JSON.parse(text) as { email: string }).email).toBe("a@example.invalid");
+  });
+
+  test("check-credentials finds a real address standing next to a masked one", () => {
+    const input = `${pgUrl("***", "h1", "", "***")},${pgUrl("fakesecondpw", "h2")}`;
+    expect(checkForUnmaskedCredentials(input).hasUnmaskedCredential).toBe(true);
+  });
+});
+
+describe("mt#5981 — neighbouring values of every other shape", () => {
+  const PAIRS: ReadonlyArray<[string, string, string]> = [
+    ["pulumi-token", FAKE_PULUMI_TOKEN, `pul-${"e5f6a7b8".repeat(5)}`],
+    ["openai-style-secret-key", FAKE_OPENAI_KEY, `sk-${"y".repeat(48)}`],
+    ["github-token", FAKE_GITHUB_PAT, FAKE_GITHUB_OAUTH],
+    ["slack-token", FAKE_SLACK_TOKEN, `${FAKE_SLACK_TOKEN}-SECOND`],
+    ["aws-access-key-id", FAKE_AWS_KEY, "AKIAQRSTUVWXYZABCDEF"],
+    ["pem-private-key", FAKE_PEM_KEY, FAKE_PEM_KEY.replaceAll("Zm", "Qm")],
+    ["jwt", FAKE_JWT, FAKE_JWT.replaceAll("c", "d")],
+    ["bearer-token", `Bearer ${FAKE_BEARER_HEX}`, `Bearer ${FAKE_BEARER_B64}`],
+  ];
+
+  test("every shape except the postgres one has a pair here", () => {
+    expect([...PAIRS.map(([name]) => name), PG_SHAPE].sort()).toEqual(
+      CREDENTIAL_SHAPES.map((s) => s.name).sort()
+    );
+  });
+
+  for (const [shape, first, second] of PAIRS) {
+    test.each(NEIGHBOUR_FORMS)(`${shape}: %s`, (_label, join) => {
+      const { redactions } = scrubText(join([first, second]));
+      expect(redactions.map((r) => r.shape)).toEqual([shape, shape]);
+    });
+  }
+});
+
+/**
+ * What the pre-commit secret scan reports: the matches of the rule in `.gitleaks.toml` that the
+ * rule's own allowlist does not excuse. gitleaks itself is not installed in CI. Its expressions
+ * have no lookaround, so JavaScript reads this one the same way. The file's general allowlist is
+ * left out: gitleaks holds it against the first group of a match, here only the scheme.
+ */
+async function secretScanFindings(text: string): Promise<string[]> {
+  type Rule = { id: string; regex: string; allowlists: { regexes: string[] }[] };
+  const file = Bun.file(`${import.meta.dir}/../../../../.gitleaks.toml`);
+  const config = Bun.TOML.parse(await file.text()) as { rules: Rule[] };
+  const rule = config.rules.find(({ id }) => id === "database-url-credentials");
+  if (!rule) throw new Error("the rule is gone from .gitleaks.toml");
+  const excused = rule.allowlists.flatMap((list) => list.regexes);
+  return [...text.matchAll(new RegExp(rule.regex, "g"))]
+    .map(([match]) => match)
+    .filter((match) => !excused.some((regex) => new RegExp(regex).test(match)));
+}
+
+describe("mt#6065 — the secret scan's rule for database addresses", () => {
+  const masked = pgUrl("***", "h1", "", "***");
+
+  test.each([
+    ",",
+    ";",
+    "|",
+    "&",
+    "<br>",
+    ">",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    "'",
+    `"`,
+    "\\",
+    "`",
+    " ",
+  ])("reports a real address after a masked one: %j", async (separator) => {
+    const real = pgUrl("fakesecondpw", "db.example.invalid");
+    expect(await secretScanFindings(`${masked}${separator}${real}`)).toEqual([real]);
+  });
+
+  test("reports nothing for a masked address", async () => {
+    expect(await secretScanFindings(`url=${masked}/mydb`)).toEqual([]);
+  });
+
+  test("reports a real address whatever its host looks like", async () => {
+    for (const host of ["[::1]:5432", "${DB_HOST}", "<db-host>", ""]) {
+      expect(await secretScanFindings(pgUrl("fakepw", host, "/mydb"))).toHaveLength(1);
+    }
   });
 });

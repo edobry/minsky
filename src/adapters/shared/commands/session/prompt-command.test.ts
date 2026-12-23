@@ -21,6 +21,7 @@
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { createSessionGeneratePromptCommand } from "./prompt-command";
+import { CONNECTOR_PROMPT_CALLER_ID } from "../../../../mcp/connector-caller";
 import { FakeSessionProvider } from "@minsky/domain/session/fake-session-provider";
 import type { SessionRecord } from "@minsky/domain/session/types";
 import { SessionStatus } from "@minsky/domain/session/types";
@@ -127,6 +128,7 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
         task: TASK_ID,
         type: "implementation",
         instructions: "do the thing",
+        callerActorId: "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61",
       },
       {}
     )) as { success: boolean; suggestedModel?: string; agentType?: string };
@@ -138,6 +140,8 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
     expect(row).toBeDefined();
     expect(row?.taskId).toBe(TASK_ID);
     expect(row?.subagentSessionId).toBe(SESSION_ID);
+    // mt#5610: the caller's conversation owns the dispatch from the start.
+    expect(row?.parentAgentSessionId).toBe("2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61");
     // mt#1770: the seed is `pending`, matching what this test is already NAMED for
     // ("writes a pending invocation row"). It previously asserted `crashed-no-output`
     // — the old pessimistic default, which made a never-closed row indistinguishable
@@ -210,5 +214,62 @@ describe("session.generate_prompt dispatch-time invocation writer (mt#2796)", ()
     )) as { success: boolean };
 
     expect(result.success).toBe(true);
+  });
+});
+
+/**
+ * mt#5413: the prompt's shape follows the CALLER's harness. Before this, the
+ * generator re-read the shared daemon's `process.env`, so a Claude Code caller
+ * served by a daemon spawned without Claude Code's env got `standalone` and a
+ * ~150 KB skills-embedded prompt. The cursor case is the discriminating one:
+ * no test environment sets Cursor's env, so a `cursor` answer can only come
+ * from the injected caller id.
+ */
+describe("session.generate_prompt reads the harness from the MCP caller (mt#5413)", () => {
+  beforeEach(() => {
+    SubagentDispatchTracker.resetForTest(makeMinimalFakeDb(() => undefined));
+  });
+
+  async function generateAs(callerActorId: string) {
+    const sessionDB = new FakeSessionProvider({ initialSessions: [buildSessionRecord()] });
+    const command = createSessionGeneratePromptCommand(buildGetDeps(sessionDB));
+    return (await command.execute(
+      { task: TASK_ID, type: "implementation", instructions: "do the thing", callerActorId },
+      {}
+    )) as { success: boolean; harness?: string; skillsEmbedded?: string[]; prompt?: string };
+  }
+
+  test("a Claude Code caller gets the lean prompt with no embedded skills", async () => {
+    const result = await generateAs(
+      "com.anthropic.claude-code:conv:2f1c3b1a-9d6f-4e1b-8a0c-5b7d9e2f4a61"
+    );
+    expect(result.success).toBe(true);
+    expect(result.harness).toBe("claude-code");
+    expect(result.skillsEmbedded).toEqual([]);
+    expect(result.prompt ?? "").not.toContain("## Embedded Skills");
+  });
+
+  test("a connector caller gets skill names and no skill bodies (mt#5989)", async () => {
+    const result = await generateAs(CONNECTOR_PROMPT_CALLER_ID);
+    expect(result.harness).toBe("claude-code");
+    expect(result.skillsEmbedded).toEqual([]);
+    expect(result.prompt ?? "").toContain("## Recommended Skills");
+    expect(result.prompt ?? "").not.toContain("## Embedded Skills");
+  });
+
+  test("a Cursor caller resolves to cursor, which only the caller id can supply", async () => {
+    const result = await generateAs("com.cursor.cursor:proc:0123456789abcdef");
+    expect(result.success).toBe(true);
+    expect(result.harness).toBe("cursor");
+  });
+});
+
+describe("session.generate_prompt — the description of intent (mt#5870)", () => {
+  test("says what the write gate refuses, without a list of tools", () => {
+    const command = createSessionGeneratePromptCommand(buildGetDeps(new FakeSessionProvider()));
+    const { description } = (command.parameters as unknown as { intent: { description: string } })
+      .intent;
+    expect(description).toContain("every session tool that changes files");
+    expect(description).not.toContain("session_search_replace");
   });
 });

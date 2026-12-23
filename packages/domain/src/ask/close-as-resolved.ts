@@ -1,11 +1,10 @@
 /**
  * Ask lifecycle closure — close an Ask when its triggering event resolves (mt#2593).
  *
- * `authorization.approve` asks (emitted per `session_commit`) and `quality.review`
- * asks (emitted per PR merge / PR creation) accumulate in `suspended` forever after
- * their triggering commit/PR reaches a terminal state, because nothing closes them.
- * This is the shared primitive the emit sites call to close such an Ask once its
- * event has resolved.
+ * `quality.review` asks (emitted per PR merge / PR creation) would accumulate in
+ * `suspended` forever after their triggering PR reaches a terminal state, because
+ * nothing else closes them. This is the shared primitive that closes such an Ask
+ * once its event has resolved.
  *
  * ## Why the terminal state depends on the Ask's current state
  *
@@ -25,8 +24,10 @@
  * All operations are best-effort and idempotent — an already-terminal Ask is a
  * no-op, which is what makes a re-run (or the backfill) safe.
  *
- * This primitive covers the two emit-site triggers (commit-success, PR-merge);
- * the PR-close-unmerged and parent-task-terminal triggers reuse it under mt#2760.
+ * This primitive covers the PR-merge trigger; the PR-close-unmerged and
+ * parent-task-terminal triggers reuse it under mt#2760. It also closed the
+ * per-commit `authorization.approve` asks until mt#4926 removed them, which is
+ * where the `system:commit-landed` responder on historical rows comes from.
  *
  * Reference: mt#2593 spec (Implementation refinement, 2026-07-13).
  */
@@ -37,12 +38,13 @@ import type { AskRepository } from "./repository";
 import { isTerminal } from "./state-machine";
 import { findPrRef } from "./reconciler";
 import { buildAttentionCost } from "./accounting/index";
+import { getLoggableErrorSummary } from "../errors/index";
 
 /** Input describing who/what resolved the Ask and the audit payload to attach. */
 export interface CloseAsResolvedInput {
   /**
    * Responder AgentId — conventionally `system:<event>` for automated closure
-   * (e.g. `system:commit-landed`, `system:pr-merged`). Unrecognised-prefix
+   * (e.g. `system:pr-merged`). Unrecognised-prefix
    * responders map to the `subagent` attention transport (accounting/index.ts).
    */
   responder: string;
@@ -152,7 +154,7 @@ async function closeByCurrentState(
   } catch (err) {
     log.debug("closeAskAsResolved: could not record cancellation provenance (best-effort)", {
       askId: ask.id,
-      reason: err instanceof Error ? err.message : String(err),
+      reason: getLoggableErrorSummary(err),
     });
   }
 

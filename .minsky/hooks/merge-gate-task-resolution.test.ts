@@ -32,11 +32,15 @@
 
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- real-subprocess integration test by design (see module comment): the spawned gate processes read a real git repo and write a real fire log, neither of which a mock fs can provide. Same justification as merge-gates-git-path-regression.test.ts.
-import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification: a real OS temp dir, not a mock path, is required for the real subprocess spawns below
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import {
+  resolveMergeGateTaskId,
+  taskIdForAdvice,
+  unresolvedTaskWarning,
+} from "./merge-gate-task-resolution";
 import {
   makeMergeGateDecider,
   dispatchMergeGateDecision,
@@ -61,13 +65,22 @@ const SESSION_PR_MERGE_TOOL = "mcp__minsky__session_pr_merge";
 const REVIEW_GATE = "require-review-before-merge";
 const EVIDENCE_GATE = "require-execution-evidence-before-merge";
 const OOB_GATE = "block-out-of-band-merge";
+const GROWTH_GATE = "require-growth-justification-before-merge";
 const LOG_PATH = "/fake/state/fire-log.jsonl";
 
 /** The load-bearing phrase in `unresolvedTaskWarning` — a non-evaluation must not read as a pass. */
 const DID_NOT_EVALUATE = "did NOT evaluate";
 
+const WORKSPACE_SOURCE = "session-workspace-branch";
+const CODEX_BRANCH = "codex/mt-5717-reviewer-polling";
+const CODEX_TASK_ID = "mt#5717";
 const TASK_BRANCH = "task/mt-9999";
 const EXPECTED_BRANCH_TASK_ID = "mt#9999";
+/** The task whose workspace the shell happens to stand in, when the call names another one. */
+const SHELL_BRANCH = "task/mt-1";
+const SHELL_TASK_ID = "mt#1";
+const FIXTURE_REMOTE = "https://github.com/example/fixture.git";
+const OTHER_REMOTE = "https://github.com/example/other.git";
 
 /** The env var `sessionsRoot()` reads first — pinned per-test so the real state dir is never touched. */
 const STATE_DIR_ENV = "MINSKY_STATE_DIR";
@@ -106,6 +119,7 @@ function hookInput(toolInput: Record<string, unknown>, cwd: string): ToolHookInp
 // ---------------------------------------------------------------------------
 
 let taskBranchRepo: string;
+let shellRepo: string;
 let mainBranchRepo: string;
 let nonGitDir: string;
 /** A fake `MINSKY_STATE_DIR` whose `sessions/<CAPTURED sessionId>` is a task-branch repo. */
@@ -131,18 +145,20 @@ function git(cwd: string, ...args: string[]): void {
   }
 }
 
-/** Create a throwaway repo on `branch` with one empty commit and NO origin remote. */
-function initRepo(branch: string): string {
+/** Create a throwaway repo on `branch` with one empty commit and no origin unless one is given. */
+function initRepo(branch: string, origin?: string): string {
   const dir = mkdtempSync(join(tmpdir(), "mt3355-"));
   git(dir, "init", "-q", "-b", branch);
   git(dir, "config", "user.email", "test@example.com");
   git(dir, "config", "user.name", "Test");
   git(dir, "commit", "-q", "--allow-empty", "-m", "init");
+  if (origin) git(dir, "remote", "add", "origin", origin);
   return dir;
 }
 
 beforeAll(() => {
   taskBranchRepo = initRepo(TASK_BRANCH);
+  shellRepo = initRepo(SHELL_BRANCH, FIXTURE_REMOTE);
   mainBranchRepo = initRepo("main");
 
   nonGitDir = mkdtempSync(join(tmpdir(), "mt3355-nogit-"));
@@ -162,7 +178,14 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-  for (const d of [taskBranchRepo, mainBranchRepo, nonGitDir, stateDirWithSession, emptyStateDir]) {
+  for (const d of [
+    taskBranchRepo,
+    shellRepo,
+    mainBranchRepo,
+    nonGitDir,
+    stateDirWithSession,
+    emptyStateDir,
+  ]) {
     // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the real dirs created above
     if (d) rmSync(d, { recursive: true, force: true });
   }
@@ -193,13 +216,23 @@ describe("resolveMergeGateTaskId", () => {
     expect(result.taskId).toBe("mt#0000");
   });
 
-  test("falls back to the task/mt-<id> branch when tool_input.task is absent", () => {
-    // The captured `sessionId`-invoked form — the exact shape that produced a silent allow.
-    const result = resolveMergeGateTaskId(
-      hookInput(CAPTURED.sessionIdInvoked.toolInput, taskBranchRepo)
-    );
-    expect(result.source).toBe("branch-fallback");
-    expect(result.taskId).toBe(EXPECTED_BRANCH_TASK_ID);
+  test("reads a task in every spelling as the same task and branch", () => {
+    for (const task of ["mt#2", "2", "#2", "MT#2", "mt-2", "mt2"]) {
+      expect(resolveMergeGateTaskId(hookInput({ task }, shellRepo))).toMatchObject({
+        taskId: "mt#2",
+        source: "tool_input",
+        headBranch: "task/mt-2",
+      });
+    }
+  });
+
+  test("falls back to the task/mt-<id> branch when the call names nothing", () => {
+    const result = resolveMergeGateTaskId(hookInput({}, taskBranchRepo));
+    expect(result).toMatchObject({
+      taskId: EXPECTED_BRANCH_TASK_ID,
+      source: "branch-fallback",
+      headBranch: TASK_BRANCH,
+    });
   });
 
   test("reports 'unresolved' when tool_input.task is absent, cwd is on main, and no session workspace exists", () => {
@@ -232,40 +265,108 @@ describe("resolveMergeGateTaskId", () => {
   // mt#3380 — the `sessionId` channel (AT1 / AT2 / AT3)
   // -------------------------------------------------------------------------
 
+  test("uses the real Codex head of the named workspace, with and without its task", () => {
+    const dir = join(stateDirWithSession, "sessions", CAPTURED_SESSION_ID);
+    git(dir, "checkout", "-qb", CODEX_BRANCH);
+    try {
+      withStateDir(stateDirWithSession, () => {
+        const byWorkspace = CAPTURED.sessionIdInvoked.toolInput;
+        expect(resolveMergeGateTaskId(hookInput(byWorkspace, mainBranchRepo))).toMatchObject({
+          taskId: CODEX_TASK_ID,
+          source: WORKSPACE_SOURCE,
+          headBranch: CODEX_BRANCH,
+        });
+        expect(
+          resolveMergeGateTaskId(hookInput({ ...byWorkspace, task: CODEX_TASK_ID }, mainBranchRepo))
+        ).toMatchObject({
+          taskId: CODEX_TASK_ID,
+          source: "tool_input",
+          headBranch: CODEX_BRANCH,
+        });
+      });
+    } finally {
+      git(dir, "checkout", "-q", TASK_BRANCH);
+    }
+  });
+
   test("AT1: resolves from the sessionId's workspace branch when cwd is on main", () => {
     const result = withStateDir(stateDirWithSession, () =>
       resolveMergeGateTaskId(hookInput(CAPTURED.sessionIdInvoked.toolInput, mainBranchRepo))
     );
-    expect(result.source).toBe("session-workspace-branch");
+    expect(result.source).toBe(WORKSPACE_SOURCE);
     expect(result.taskId).toBe(EXPECTED_BRANCH_TASK_ID);
   });
 
-  test("AT2: tool_input.task still wins when both selectors are present", () => {
+  test("picks neither when task and sessionId name different tasks", () => {
+    // This used to resolve to `task`. The merge itself goes by `sessionId` first, so the
+    // checks judged one task's pull request while another one's was merged.
     const result = withStateDir(stateDirWithSession, () =>
       resolveMergeGateTaskId(
-        hookInput({ task: "mt#0000", sessionId: CAPTURED_SESSION_ID }, mainBranchRepo)
+        hookInput({ task: SHELL_TASK_ID, sessionId: CAPTURED_SESSION_ID }, mainBranchRepo)
       )
     );
-    expect(result.source).toBe("tool_input");
-    expect(result.taskId).toBe("mt#0000");
+    expect(result).toMatchObject({
+      taskId: null,
+      source: "unresolved",
+      conflict: { task: SHELL_TASK_ID, workspaceTask: EXPECTED_BRANCH_TASK_ID },
+    });
   });
 
-  test("AT3: reports 'unresolved' rather than throwing when the sessionId names no workspace", () => {
-    const result = withStateDir(stateDirWithSession, () =>
-      resolveMergeGateTaskId(
-        hookInput({ sessionId: "00000000-0000-4000-8000-00000000dead" }, mainBranchRepo)
-      )
-    );
-    expect(result.source).toBe("unresolved");
-    expect(result.taskId).toBeNull();
+  test("does not pick task when the sessionId beside it cannot be read", () => {
+    // The merge follows `sessionId` and accepts forms this module cannot map to a folder, so
+    // nothing here shows that both mean the same task.
+    const task = EXPECTED_BRANCH_TASK_ID;
+    const resolve = (sessionId: string) =>
+      withStateDir(stateDirWithSession, () =>
+        resolveMergeGateTaskId(hookInput({ task, sessionId }, shellRepo))
+      );
+    const removed = "00000000-0000-4000-8000-00000000dead";
+    for (const sessionId of ["ws#12", CAPTURED_SESSION_ID.slice(0, 8), removed]) {
+      expect(resolve(sessionId)).toMatchObject({
+        taskId: null,
+        source: "unresolved",
+        conflict: { task, sessionId, workspaceTask: null },
+      });
+    }
+
+    const workspace = join(stateDirWithSession, "sessions", CAPTURED_SESSION_ID);
+    git(workspace, "checkout", "-qb", "some-other-branch");
+    try {
+      expect(resolve(CAPTURED_SESSION_ID)).toMatchObject({
+        taskId: null,
+        reason: "unrecognized branch",
+        conflict: { task, workspaceTask: null },
+      });
+    } finally {
+      git(workspace, "checkout", "-q", TASK_BRANCH);
+    }
   });
 
-  test("the cwd branch still takes precedence over the sessionId workspace", () => {
+  test("AT3: stays 'unresolved' when the sessionId names no workspace, whatever the cwd branch", () => {
+    for (const cwd of [mainBranchRepo, shellRepo]) {
+      for (const sessionId of ["00000000-0000-4000-8000-00000000dead", "ws#12", "../elsewhere"]) {
+        const result = withStateDir(stateDirWithSession, () =>
+          resolveMergeGateTaskId(hookInput({ sessionId }, cwd))
+        );
+        expect(result.source).toBe("unresolved");
+        expect(result.taskId).toBeNull();
+      }
+    }
+  });
+
+  test("the sessionId workspace takes precedence over the cwd branch", () => {
+    // Replaces "the cwd branch still takes precedence over the sessionId workspace". That
+    // order held the cwd branch for the better evidence, which is only true of a shell in the
+    // main checkout or in the same workspace. The desktop app leaves a shell in the workspace
+    // it last worked in, and the checks then judged that other task's pull request.
     const result = withStateDir(stateDirWithSession, () =>
-      resolveMergeGateTaskId(hookInput(CAPTURED.sessionIdInvoked.toolInput, taskBranchRepo))
+      resolveMergeGateTaskId(hookInput(CAPTURED.sessionIdInvoked.toolInput, shellRepo))
     );
-    expect(result.source).toBe("branch-fallback");
-    expect(result.taskId).toBe(EXPECTED_BRANCH_TASK_ID);
+    expect(result).toMatchObject({
+      taskId: EXPECTED_BRANCH_TASK_ID,
+      source: WORKSPACE_SOURCE,
+      headBranch: TASK_BRANCH,
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -321,6 +422,49 @@ describe("resolveMergeGateTaskId", () => {
       if (saved.xdg !== undefined) process.env[XDG_STATE_HOME_ENV] = saved.xdg;
       if (saved.home !== undefined) process.env[HOME_ENV] = saved.home;
     }
+  });
+});
+
+describe("a call that names a repository", () => {
+  const byWorkspace = CAPTURED.sessionIdInvoked.toolInput;
+  const resolve = (repo: string) => {
+    const workspace = join(stateDirWithSession, "sessions", CAPTURED_SESSION_ID);
+    git(workspace, "remote", "add", "origin", FIXTURE_REMOTE);
+    try {
+      return withStateDir(stateDirWithSession, () =>
+        resolveMergeGateTaskId(hookInput({ ...byWorkspace, repo }, nonGitDir))
+      );
+    } finally {
+      git(workspace, "remote", "remove", "origin");
+    }
+  };
+
+  test("changes nothing when it is the repository that is judged, by URL or by folder", () => {
+    for (const repo of [FIXTURE_REMOTE, "git@github.com:Example/Fixture.git", shellRepo]) {
+      expect(resolve(repo)).toMatchObject({ taskId: EXPECTED_BRANCH_TASK_ID });
+    }
+  });
+
+  test("resolves to nothing when it is another one, or cannot be read", () => {
+    for (const repo of [OTHER_REMOTE, nonGitDir, "no-such-folder"]) {
+      expect(resolve(repo)).toMatchObject({ taskId: null, conflict: { repo } });
+    }
+  });
+});
+
+describe("taskIdForAdvice", () => {
+  test("keeps the named task when its workspace is gone, but picks neither of two tasks", () => {
+    const task = SHELL_TASK_ID;
+    const advise = (stateDir: string) =>
+      withStateDir(stateDir, () =>
+        taskIdForAdvice(
+          resolveMergeGateTaskId(
+            hookInput({ task, sessionId: CAPTURED_SESSION_ID }, mainBranchRepo)
+          )
+        )
+      );
+    expect(advise(emptyStateDir)).toBe(task);
+    expect(advise(stateDirWithSession)).toBeNull();
   });
 });
 
@@ -458,32 +602,62 @@ const PRE_REPO_GATES = [
   EVIDENCE_GATE,
   REVIEW_GATE,
   "require-deploy-verification-before-merge",
-  "require-growth-justification-before-merge",
+  GROWTH_GATE,
 ] as const;
 
 interface GateRun {
   stdout: string;
   entries: FireLogEntry[];
+  /** Head branches the gate asked the fake forge about, i.e. whose pull request it judged. */
+  heads: string[];
 }
 
-/** Run one gate as its own process against an isolated state dir. Returns stdout + fire log. */
-function runGate(gate: string, input: ToolHookInput): GateRun {
+/**
+ * Run one gate as its own process against an isolated state dir. With `branch`, that state dir
+ * holds a workspace for the captured `sessionId`, checked out on it and cloned from `source`.
+ */
+function runGate(
+  gate: string,
+  input: ToolHookInput,
+  branch?: string,
+  source: string = shellRepo
+): GateRun {
   const stateDir = mkdtempSync(join(tmpdir(), "mt3355-state-"));
   try {
-    const result = Bun.spawnSync(["bun", join(HOOKS_DIR, `${gate}.ts`)], {
-      stdin: stdinData(JSON.stringify(input)),
-      // Explicit "pipe" (mt#2900): without it the overload resolves to the
-      // variant where stdout is not captured, so `result.stdout` types as
-      // `never` and the stdin Buffer has nowhere to go. This matches the
-      // runtime default — the option is stating what already happens.
-      stdout: "pipe",
-      stderr: "pipe",
-      env: { ...process.env, MINSKY_STATE_DIR: stateDir },
-    });
+    if (branch) {
+      const workspace = join(stateDir, "sessions", CAPTURED_SESSION_ID);
+      git(source, "clone", "-q", source, workspace);
+      git(workspace, "checkout", "-qb", branch);
+      git(workspace, "remote", "set-url", "origin", FIXTURE_REMOTE);
+    }
+    const result = Bun.spawnSync(
+      [
+        "bun",
+        "--preload",
+        join(HOOKS_DIR, "../../tests/fixtures/merge-gate-forge.ts"),
+        join(HOOKS_DIR, `${gate}.ts`),
+      ],
+      {
+        stdin: stdinData(JSON.stringify(input)),
+        // Explicit "pipe" (mt#2900): without it the overload resolves to the
+        // variant where stdout is not captured, so `result.stdout` types as
+        // `never` and the stdin Buffer has nowhere to go. This matches the
+        // runtime default — the option is stating what already happens.
+        stdout: "pipe",
+        stderr: "pipe",
+        env: {
+          PATH: process.env.PATH,
+          HOME: stateDir,
+          GH_CONFIG_DIR: stateDir,
+          MINSKY_STATE_DIR: stateDir,
+        },
+      }
+    );
     const logPath = join(stateDir, "fire-log.jsonl");
     // eslint-disable-next-line custom/no-real-fs-in-tests -- reads the real log the real subprocess just wrote
     const entries = existsSync(logPath) ? readFireLogEntries({ logPath }) : [];
-    return { stdout: result.stdout.toString(), entries };
+    const heads = [...result.stderr.toString().matchAll(/^\[fixture-forge\] head=(.*)$/gm)];
+    return { stdout: result.stdout.toString(), entries, heads: heads.map((m) => m[1] ?? "") };
   } finally {
     // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the isolated state dir
     rmSync(stateDir, { recursive: true, force: true });
@@ -491,16 +665,33 @@ function runGate(gate: string, input: ToolHookInput): GateRun {
 }
 
 describe("gate subprocess behavior (AT1 / AT2 / AT5)", () => {
+  test.each([...PRE_REPO_GATES, OOB_GATE])("%s: uses the Codex workspace from main", (gate) => {
+    const repo = initRepo("main");
+    try {
+      git(repo, "remote", "add", "origin", FIXTURE_REMOTE);
+      const input = hookInput(CAPTURED.sessionIdInvoked.toolInput, repo);
+      const { entries } = runGate(gate, input, CODEX_BRANCH);
+      expect(entries[0]).toMatchObject({
+        taskResolutionSource: WORKSPACE_SOURCE,
+        guardOutcome: "decided",
+        decision: gate === GROWTH_GATE ? "allow" : "deny",
+      });
+      const unknown = runGate(gate, input, "codex/mt-5717oops");
+      expect(unknown.stdout).toContain("unrecognized branch");
+      expect(runGate(gate, input).stdout).toContain("workspace unavailable");
+    } finally {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- isolated subprocess fixture
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   test.each([...PRE_REPO_GATES])(
-    "%s: a sessionId-only merge from a task branch resolves and does NOT exit silently",
+    "%s: a merge without task from a task branch resolves and does NOT exit silently",
     (gate) => {
-      // AT1 negative control. Before mt#3355 this input produced a bare `allow` with no
-      // output at all. The discriminating assertion is the recorded resolution source: the
-      // gate got past the early exit and identified the PR it should evaluate.
-      const { entries } = runGate(
-        gate,
-        hookInput(CAPTURED.sessionIdInvoked.toolInput, taskBranchRepo)
-      );
+      // AT1 negative control. Before mt#3355 a call without `task` produced a bare `allow`
+      // with no output at all. The discriminating assertion is the recorded resolution source:
+      // the gate got past the early exit and identified the PR it should evaluate.
+      const { entries } = runGate(gate, hookInput({}, taskBranchRepo));
       expect(entries).toHaveLength(1);
       expect(entries[0]?.taskResolutionSource).toBe("branch-fallback");
       expect(entries[0]?.decision).not.toBe("allow");
@@ -551,4 +742,308 @@ describe("gate subprocess behavior (AT1 / AT2 / AT5)", () => {
       rmSync(repoWithRemote, { recursive: true, force: true });
     }
   });
+});
+
+// ---------------------------------------------------------------------------
+// Subprocess — a shell in one task's workspace, a call that names another (mt#5999)
+// ---------------------------------------------------------------------------
+
+describe("what the call names decides which pull request is judged", () => {
+  const ALL_GATES = [...PRE_REPO_GATES, OOB_GATE];
+  const NAMED_BRANCH = "task/mt-2";
+  const NAMED_TASK_ID = "mt#2";
+  const byWorkspace = CAPTURED.sessionIdInvoked.toolInput;
+
+  // The shell stands on task/mt-1, whose pull request passes every check. The call names
+  // task/mt-2, whose pull request every check denies. So a deny proves the right one was read.
+
+  test.each(ALL_GATES)("%s: by sessionId", (gate) => {
+    const { entries, heads } = runGate(gate, hookInput(byWorkspace, shellRepo), NAMED_BRANCH);
+    expect(heads).toEqual([NAMED_BRANCH]);
+    expect(entries[0]).toMatchObject({ decision: "deny", taskResolutionSource: WORKSPACE_SOURCE });
+  });
+
+  test.each(ALL_GATES)("%s: by task", (gate) => {
+    const { entries, heads } = runGate(gate, hookInput({ task: NAMED_TASK_ID }, shellRepo));
+    expect(heads).toEqual([NAMED_BRANCH]);
+    expect(entries[0]).toMatchObject({ decision: "deny", taskResolutionSource: "tool_input" });
+  });
+
+  test.each(ALL_GATES)("%s: by task in another spelling", (gate) => {
+    for (const task of ["2", "MT#2", "mt-2"]) {
+      const { entries, heads } = runGate(gate, hookInput({ task }, shellRepo));
+      expect(heads).toEqual([NAMED_BRANCH]);
+      expect(entries[0]).toMatchObject({ decision: "deny" });
+    }
+  });
+
+  test.each(ALL_GATES)("%s: by both, on a Codex branch", (gate) => {
+    const input = hookInput({ ...byWorkspace, task: CODEX_TASK_ID }, shellRepo);
+    const { entries, heads } = runGate(gate, input, CODEX_BRANCH);
+    expect(heads).toEqual([CODEX_BRANCH]);
+    // This fixture touches no rules file, so the growth gate has nothing to refuse.
+    expect(entries[0]).toMatchObject({
+      guardOutcome: "decided",
+      decision: gate === GROWTH_GATE ? "allow" : "deny",
+    });
+  });
+
+  test.each(ALL_GATES)("%s: refuses when task and sessionId disagree", (gate) => {
+    const input = hookInput({ ...byWorkspace, task: SHELL_TASK_ID }, shellRepo);
+    const { stdout, entries, heads } = runGate(gate, input, NAMED_BRANCH);
+    expect(heads).toEqual([]);
+    expect(entries[0]).toMatchObject({ decision: "deny", taskResolutionSource: "unresolved" });
+    const { hookSpecificOutput: output } = JSON.parse(stdout) as {
+      hookSpecificOutput: { permissionDecision?: string; permissionDecisionReason?: string };
+    };
+    expect(output.permissionDecision).toBe("deny");
+    expect(output.permissionDecisionReason).toContain(SHELL_TASK_ID);
+    expect(output.permissionDecisionReason).toContain(NAMED_TASK_ID);
+  });
+
+  test.each(ALL_GATES)("%s: refuses a task beside a sessionId it cannot read", (gate) => {
+    const input = hookInput({ ...byWorkspace, task: NAMED_TASK_ID }, shellRepo);
+    const { stdout, entries, heads } = runGate(gate, input);
+    expect(heads).toEqual([]);
+    expect(entries[0]).toMatchObject({ decision: "deny", taskResolutionSource: "unresolved" });
+    const { hookSpecificOutput: output } = JSON.parse(stdout) as {
+      hookSpecificOutput: { permissionDecision?: string; permissionDecisionReason?: string };
+    };
+    expect(output.permissionDecision).toBe("deny");
+    expect(output.permissionDecisionReason).toContain(CAPTURED_SESSION_ID);
+    expect(output.permissionDecisionReason).toContain("again with only `task`");
+  });
+
+  test.each(ALL_GATES)("%s: warns on a sessionId without a workspace", (gate) => {
+    const { stdout, entries, heads } = runGate(gate, hookInput(byWorkspace, shellRepo));
+    expect(heads).toEqual([]);
+    expect(stdout).toContain(DID_NOT_EVALUATE);
+    expect(entries[0]).toMatchObject({ decision: "warn", taskResolutionSource: "unresolved" });
+  });
+
+  test.each(ALL_GATES)("%s: takes the repository from the named workspace too", (gate) => {
+    const elsewhere = initRepo(SHELL_BRANCH, OTHER_REMOTE);
+    try {
+      const { entries, heads } = runGate(gate, hookInput(byWorkspace, elsewhere), NAMED_BRANCH);
+      expect(heads).toEqual([NAMED_BRANCH]);
+      expect(entries[0]).toMatchObject({ decision: "deny" });
+    } finally {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the real repo created above
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
+
+  test.each(ALL_GATES)("%s: goes by the shell's folder when the call names nothing", (gate) => {
+    // Also the control for the tests above: the shell's own pull request is clean.
+    const { entries, heads } = runGate(gate, hookInput({}, shellRepo));
+    expect(heads).toEqual([SHELL_BRANCH]);
+    expect(entries[0]).toMatchObject({
+      guardOutcome: "decided",
+      taskResolutionSource: "branch-fallback",
+    });
+    expect(entries[0]?.decision).not.toBe("deny");
+  });
+
+  test.each(ALL_GATES)("%s: a shell in the main checkout reads the named task", (gate) => {
+    const main = initRepo("main", FIXTURE_REMOTE);
+    try {
+      const byTask = runGate(gate, hookInput({ task: NAMED_TASK_ID }, main));
+      const byId = runGate(gate, hookInput(byWorkspace, main), NAMED_BRANCH);
+      for (const run of [byTask, byId]) {
+        expect(run.heads).toEqual([NAMED_BRANCH]);
+        expect(run.entries[0]).toMatchObject({ decision: "deny" });
+      }
+    } finally {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the real repo created above
+      rmSync(main, { recursive: true, force: true });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // The shell's folder must not matter in any other way either
+  // -------------------------------------------------------------------------
+
+  test.each(ALL_GATES)("%s: answers the same from a folder that is no repository", (gate) => {
+    const run = (toolInput: Record<string, unknown>, branch?: string) =>
+      runGate(gate, hookInput(toolInput, nonGitDir), branch).entries[0];
+    const refused = { decision: "deny", taskResolutionSource: "unresolved" };
+    const warned = { decision: "warn", taskResolutionSource: "unresolved" };
+    expect(run({ ...byWorkspace, task: SHELL_TASK_ID }, NAMED_BRANCH)).toMatchObject(refused);
+    expect(run({ ...byWorkspace, task: NAMED_TASK_ID })).toMatchObject(refused);
+    expect(run(byWorkspace)).toMatchObject(warned);
+    expect(run({})).toMatchObject(warned);
+  });
+
+  test.each(ALL_GATES)("%s: judges the named workspace from a folder that is gone", (gate) => {
+    const gone = join(tmpdir(), "mt5999-does-not-exist");
+    const { entries, heads } = runGate(gate, hookInput(byWorkspace, gone), NAMED_BRANCH);
+    expect(heads).toEqual([NAMED_BRANCH]);
+    expect(entries[0]).toMatchObject({ decision: "deny", guardOutcome: "decided" });
+  });
+
+  test.each(ALL_GATES)("%s: refuses a call that names another repository", (gate) => {
+    const input = hookInput({ ...byWorkspace, repo: OTHER_REMOTE }, shellRepo);
+    const { stdout, entries, heads } = runGate(gate, input, NAMED_BRANCH);
+    expect(heads).toEqual([]);
+    expect(entries[0]).toMatchObject({ decision: "deny", taskResolutionSource: "unresolved" });
+    expect(stdout).toContain(OTHER_REMOTE);
+    expect(stdout).toContain("without `repo`");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Subprocess — whose rules the growth gate measures (mt#5999)
+// ---------------------------------------------------------------------------
+
+describe(`${GROWTH_GATE}: measures the rules of the named pull request`, () => {
+  const RULE_BRANCH = "task/mt-3";
+  const RULE_TASK_ID = "mt#3";
+  const BREACH = "fixture (16000 chars)";
+  const byWorkspace = CAPTURED.sessionIdInvoked.toolInput;
+
+  /** A repo whose stand-in compiler reports an oversized rule, but only in a folder on `branch`. */
+  function initRulesRepo(shellBranch: string, branch: string): string {
+    const dir = initRepo(shellBranch, FIXTURE_REMOTE);
+    const compiler = [
+      'const head = Bun.spawnSync(["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.toString();',
+      `const perRuleViolations = head.trim() === "${branch}" ? [{ id: "fixture", size: 16000 }] : [];`,
+      "console.log(JSON.stringify({ perRuleViolations }));",
+    ];
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- a real file: the gate runs it as a process
+    mkdirSync(join(dir, "src"));
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- same justification
+    writeFileSync(join(dir, "src", "cli.ts"), compiler.join("\n"));
+    git(dir, "add", "src/cli.ts");
+    git(dir, "commit", "-q", "-m", "compiler");
+    return dir;
+  }
+
+  /** Run the gate with the shell in `dir`; the reason and context of its ONE JSON answer. */
+  function measure(dir: string, toolInput: Record<string, unknown>, branch?: string) {
+    try {
+      const { stdout, entries } = runGate(GROWTH_GATE, hookInput(toolInput, dir), branch, dir);
+      const answer = (stdout ? JSON.parse(stdout) : {}) as {
+        hookSpecificOutput?: { permissionDecisionReason?: string; additionalContext?: string };
+      };
+      const { permissionDecisionReason = "", additionalContext = "" } =
+        answer.hookSpecificOutput ?? {};
+      return { decision: entries[0]?.decision, text: permissionDecisionReason + additionalContext };
+    } finally {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the real repo created above
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("refuses an oversized rule of the named workspace, not visible from the shell", () => {
+    const dir = initRulesRepo(SHELL_BRANCH, RULE_BRANCH);
+    const { decision, text } = measure(dir, byWorkspace, RULE_BRANCH);
+    expect(decision).toBe("deny");
+    expect(text).toContain(BREACH);
+  });
+
+  test("does not blame the named pull request for an oversized rule in the shell's folder", () => {
+    const dir = initRulesRepo(SHELL_BRANCH, SHELL_BRANCH);
+    expect(measure(dir, byWorkspace, RULE_BRANCH).decision).toBe("allow");
+  });
+
+  test("says that it did not measure when only a task is named and no folder is on its branch", () => {
+    const dir = initRulesRepo(SHELL_BRANCH, SHELL_BRANCH);
+    const { decision, text } = measure(dir, { task: RULE_TASK_ID });
+    expect(decision).toBe("warn");
+    expect(text).toContain("Per-rule ceiling NOT checked");
+    expect(text).toContain(RULE_BRANCH);
+  });
+
+  test("measures the shell's folder for a task when it is on that task's branch", () => {
+    const dir = initRulesRepo(RULE_BRANCH, RULE_BRANCH);
+    const { decision, text } = measure(dir, { task: RULE_TASK_ID });
+    expect(decision).toBe("deny");
+    expect(text).toContain(BREACH);
+  });
+
+  test("keeps the warning and the refusal in one answer when the compiler cannot run", () => {
+    // Two JSON objects on stdout do not parse as one, and the refusal would be lost with them.
+    const dir = initRepo(SHELL_BRANCH, FIXTURE_REMOTE);
+    const { decision, text } = measure(dir, byWorkspace, "task/mt-2");
+    expect(decision).toBe("deny");
+    expect(text).toContain("Could not read per-rule ceiling state");
+    expect(text).toContain("grows CLAUDE.md");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Subprocess — no pull request to check
+// ---------------------------------------------------------------------------
+
+describe(`${REVIEW_GATE}: refuses when it has no pull request to check`, () => {
+  const byWorkspace = CAPTURED.sessionIdInvoked.toolInput;
+  const CLEAN_CODEX_BRANCH = "codex/mt-8-clean";
+  const CLEAN_CODEX_TASK = "mt#8";
+
+  function review(toolInput: Record<string, unknown>, cwd: string, branch?: string) {
+    const { stdout, entries } = runGate(REVIEW_GATE, hookInput(toolInput, cwd), branch);
+    const answer = (stdout ? JSON.parse(stdout) : {}) as {
+      hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+    };
+    return { entry: entries[0], ...answer.hookSpecificOutput };
+  }
+
+  test("GitHub says there is none: a verdict", () => {
+    const { entry, permissionDecision, permissionDecisionReason } = review(
+      byWorkspace,
+      shellRepo,
+      "task/mt-9"
+    );
+    expect(permissionDecision).toBe("deny");
+    expect(entry).toMatchObject({ decision: "deny", guardOutcome: "decided" });
+    for (const part of ["task/mt-9", "example/fixture", "gh auth status"])
+      expect(permissionDecisionReason).toContain(part);
+    // The workspace is named already, so there is no better selector to point to.
+    expect(permissionDecisionReason).not.toContain("Codex");
+  });
+
+  test("GitHub could not be asked: a failure, with what gh said", () => {
+    const { entry, permissionDecision, permissionDecisionReason } = review(
+      { task: "mt#503" },
+      shellRepo
+    );
+    expect(permissionDecision).toBe("deny");
+    expect(entry).toMatchObject({ decision: "deny", guardOutcome: "crashed" });
+    for (const part of ["task/mt-503", "example/fixture", "HTTP 503", "gh auth status"])
+      expect(permissionDecisionReason).toContain(part);
+  });
+
+  test("only a task whose pull request is on a Codex branch: points to sessionId", () => {
+    const { entry, permissionDecisionReason } = review({ task: CLEAN_CODEX_TASK }, shellRepo);
+    expect(entry).toMatchObject({ decision: "deny", guardOutcome: "decided" });
+    expect(permissionDecisionReason).toContain("task/mt-8");
+    expect(permissionDecisionReason).toContain("Codex");
+    expect(permissionDecisionReason).toContain("`sessionId`");
+  });
+
+  test("the same with the sessionId of its workspace: passes", () => {
+    for (const toolInput of [byWorkspace, { ...byWorkspace, task: CLEAN_CODEX_TASK }]) {
+      expect(review(toolInput, shellRepo, CLEAN_CODEX_BRANCH).entry).toMatchObject({
+        decision: "allow",
+        guardOutcome: "decided",
+      });
+    }
+  });
+
+  test("the repository cannot be read: a failure, and names the folder", () => {
+    const { entry, permissionDecisionReason } = review({ task: "mt#2" }, mainBranchRepo);
+    expect(entry).toMatchObject({ decision: "deny", guardOutcome: "crashed" });
+    for (const part of [mainBranchRepo, "origin", "`sessionId`"])
+      expect(permissionDecisionReason).toContain(part);
+  });
+
+  test.each([EVIDENCE_GATE, "require-deploy-verification-before-merge", GROWTH_GATE, OOB_GATE])(
+    "%s: does not refuse as well",
+    (gate) => {
+      for (const task of ["mt#9", "mt#503"]) {
+        const { entries } = runGate(gate, hookInput({ task }, shellRepo));
+        expect(entries[0]?.decision).not.toBe("deny");
+      }
+    }
+  );
 });

@@ -777,7 +777,7 @@ describe("run — mt#4031 help-me-understand override", () => {
 });
 
 describe("detectDepthRequest / DEPTH_REQUEST_PATTERNS", () => {
-  test("exposes the three mt#3112 patterns, the four mt#3336 widenings, and the mt#4031 widening", () => {
+  test("exposes the three mt#3112 patterns, the four mt#3336 widenings, and the mt#4031 + mt#4969 widenings", () => {
     expect(DEPTH_REQUEST_PATTERNS.map((p) => p.name)).toEqual([
       "walk-me-through",
       "show-the-detail",
@@ -787,6 +787,8 @@ describe("detectDepthRequest / DEPTH_REQUEST_PATTERNS", () => {
       "be-expansive",
       "in-full-detail",
       "help-me-understand",
+      "lets-dive-deeper",
+      "tell-me-more",
     ]);
   });
 
@@ -2134,5 +2136,16 @@ describe("preceding-prompt capture (mt#4048)", () => {
     expect(captured.truncated).toBe(true);
     expect(captured.excerpt.length).toBeLessThanOrEqual(ARTIFACT_CAPTURE_MAX_CHARS + 1);
     expect(captured.length).toBeGreaterThan(ARTIFACT_CAPTURE_MAX_CHARS);
+  });
+});
+
+describe("deeplink counting with web links (mt#5919)", () => {
+  test("counts entity web links beside minsky:// ones", () => {
+    const origin = "https://node.tail0000.ts.net:9443";
+    const m = measureWallOfText(
+      `Merged [PR #12](${origin}/changeset/12) for [mt#34](minsky://task/mt%2334); ` +
+        "docs at https://docs.example.test/guide."
+    );
+    expect(m.deeplinkCount).toBe(2);
   });
 });

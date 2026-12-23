@@ -17,12 +17,8 @@
  * repo's own `.gitignore` ever neutralized them, which is a minsky-repo-only
  * property and precisely the premise mt#4748 exists to retire.
  *
- * **Why `packages/shared` and not a per-tree copy.** The established convention
- * for this migration is that each module tree carries its own copy rather than
- * importing across the `.minsky/hooks` ↔ `src` boundary (see `projectStateKey`
- * duplicated in `dispatcher.ts` / `ingest-runtime.ts` / `coverage-receipt.ts`).
- * That convention protects THAT boundary, and this module does not cross it:
- * `@minsky/shared` is the sanctioned shared layer for both sides, and
+ * **Why `packages/shared` and not a per-tree copy.** `@minsky/shared` is the
+ * sanctioned shared layer for both the `.minsky/hooks` and `src` trees, and
  * `calibration-review-cadence-detector.ts` already imports `@minsky/shared/paths`
  * for `getMinskyStateDir`. A reader and a writer disagreeing about a store's path
  * IS the mt#4811 failure (17,187 bytes on disk, nothing where the sweep looked),
@@ -70,12 +66,11 @@ export const CALIBRATION_REVIEW_STORE_FILENAMES = [
 /**
  * Deterministic sha256 over the resolved absolute repo root, first 16 hex chars.
  *
- * Deliberately byte-identical to the three existing copies (`dispatcher.ts`,
- * `ingest-runtime.ts`, `coverage-receipt.ts`) — the whole contract is "same input →
- * same output", so a store written under this key must land in the same
- * `projects/<key>/` directory the calibration streams already use. Pinned by a test
- * rather than by convention, because a silent divergence here separates a store from
- * the logs it indexes with no error anywhere.
+ * The single definition of this key (mt#4921): the hook writers, the stream reader
+ * (`ingest-runtime.ts`), the calibration command and these stores all import it, so a
+ * store written under this key lands in the same `projects/<key>/` directory the
+ * calibration streams use. It is a hash, so any divergence would silently address a
+ * completely different directory; golden values in the test file pin the algorithm.
  */
 export function projectStateKey(repoRoot: string): string {
   return createHash("sha256").update(repoRoot).digest("hex").slice(0, 16);

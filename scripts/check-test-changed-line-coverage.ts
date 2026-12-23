@@ -44,6 +44,7 @@ import {
   describeEvaluation,
   type CoverageEvaluation,
 } from "./test-changed-line-coverage";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /** Evaluation-log base name; `evaluationLogPath` appends `-evaluations.jsonl`. */
 export const EVALUATION_LOG_NAME = "test-changed-line-coverage";
@@ -195,7 +196,7 @@ function main(): void {
     // Exit 2 = the check could not RUN, which is a different thing from the
     // check running and finding nothing. A raw stack trace in a CI log buries
     // that distinction; the message states it.
-    console.error(`::error::${err instanceof Error ? err.message : String(err)}`);
+    console.error(`::error::${getLoggableErrorSummary(err)}`);
     process.exit(2);
   }
 

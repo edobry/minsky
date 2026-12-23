@@ -29,7 +29,9 @@
  *    representative tool-name + fingerprint samples in the prompt
  *    (mt#3429 SC3 — never raw arguments).
  * 8. Budget cap (default 5) + task-similarity dedupe (second dedupe stage)
- *    decide which survivors actually get filed as BLOCKED proposal tasks.
+ *    decide which survivors actually get filed as proposal tasks (TODO,
+ *    tagged `engprod-proposal` — contained by the computed autonomy class,
+ *    mt#5130).
  * 9. Persist per-run counters + history (self-observability, and the
  *    durable state needed for "two consecutive zero-cluster runs" —
  *    an in-memory counter would not survive an ops-service restart).
@@ -63,8 +65,8 @@ import {
   DEFAULT_FINGERPRINT_CONCENTRATION_THRESHOLD,
 } from "./fingerprint-refinement";
 import { analyzeClusters } from "./cluster-analysis";
-import { ProposalLedgerService } from "./ledger-service";
-import { fileProposal } from "./proposal-filing-service";
+import { ProposalConflictError, ProposalLedgerService } from "./ledger-service";
+import { fileProposal, type FileProposalResult } from "./proposal-filing-service";
 import {
   emptyRunCounters,
   isClusterAnalysisError,
@@ -136,7 +138,9 @@ export async function toilMinerTick(
 
   try {
     const reconciled = await ledgerService.reconcileVerdicts((id) =>
-      deps.taskService.getTask(id).then((t) => t?.status)
+      deps.taskService
+        .getTask(id)
+        .then((t) => (t ? { status: t.status, tags: t.tags ?? [] } : undefined))
     );
     log.info("engprod_toil_miner.reconciled", {
       event: "engprod_toil_miner.reconciled",
@@ -330,16 +334,31 @@ export async function toilMinerTick(
     }
 
     // Second dedupe stage (task-similarity) happens inside fileProposal.
-    const result = await file(
-      {
-        taskService: deps.taskService,
-        taskSimilarityService: deps.taskSimilarityService,
-        ledgerService,
-        similarityThreshold: options.similarityThreshold,
-      },
-      cluster,
-      outcome
-    );
+    let result: FileProposalResult;
+    try {
+      result = await file(
+        {
+          taskService: deps.taskService,
+          taskSimilarityService: deps.taskSimilarityService,
+          ledgerService,
+          similarityThreshold: options.similarityThreshold,
+        },
+        cluster,
+        outcome
+      );
+    } catch (error) {
+      // The native transaction has rolled back. Only a lost eligibility
+      // race is a dedupe outcome. Storage failures must fail the tick.
+      if (!(error instanceof ProposalConflictError)) throw error;
+      counters.suppressedByDedupe++;
+      log.info("engprod_toil_miner.suppressed_by_ledger", {
+        event: "engprod_toil_miner.suppressed_by_ledger",
+        runId,
+        signature: cluster.signature,
+        reason: error.message,
+      });
+      continue;
+    }
 
     if (result.filed) {
       filedCount++;

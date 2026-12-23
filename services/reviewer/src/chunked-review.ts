@@ -544,6 +544,9 @@ export async function runChunkedReview(input: RunChunkedReviewInput): Promise<Ca
   const allRoundLatencies: number[] = [];
   let totalTimeoutCount = 0;
   const allRetryOutcomes: string[] = [];
+  // mt#5904: the aggregate counts as plan-billed only when every chunk was. A metered chunk
+  // keeps the cost recorded. `chunks` is not empty here, so `every` semantics hold.
+  let everyChunkOnPlan = true;
 
   for (const chunk of chunks) {
     const chunkDiff = buildChunkDiff(chunk, diff);
@@ -559,6 +562,7 @@ export async function runChunkedReview(input: RunChunkedReviewInput): Promise<Ca
     );
 
     allToolCalls.push(...chunkResult.output.toolCalls);
+    everyChunkOnPlan &&= chunkResult.output.subscriptionBilled === true;
     totalPromptTokens += chunkResult.output.usage?.promptTokens ?? 0;
     totalCompletionTokens += chunkResult.output.usage?.completionTokens ?? 0;
     totalReasoningTokens += chunkResult.output.usage?.reasoningTokens ?? 0;
@@ -603,6 +607,7 @@ export async function runChunkedReview(input: RunChunkedReviewInput): Promise<Ca
     provider: config.provider,
     model: config.providerModel,
     toolCalls: allToolCalls,
+    ...(everyChunkOnPlan ? { subscriptionBilled: true } : {}),
     timing: {
       roundLatenciesMs: allRoundLatencies,
       timeoutCount: totalTimeoutCount,

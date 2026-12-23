@@ -1,8 +1,8 @@
-# mt#3884 — minimal Rust stdio->HTTP MCP shim (spike artifact)
+# Minimal Rust stdio->HTTP MCP shim (spike artifact)
 
 This crate is **not part of the minsky build** — it has no workspace membership and nothing in
 the repo references it. It is kept here purely as the reproducibility artifact for the RSS
-measurement described in `docs/mcp-http-daemon-spike-findings.md` (§Rust shim measurement) and
+measurement described in the [MCP HTTP daemon spike findings](https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80) (archived in Notion) (§Rust shim measurement) and
 folded into ADR-038's resource table (`docs/architecture/adr-038-local-shared-mcp-daemon-architecture.md`).
 
 ## What it does
@@ -12,7 +12,7 @@ forwards each message to a Streamable-HTTP MCP daemon over HTTP, stamps
 `_meta["io.minsky/agent_id"]` from `CLAUDE_CODE_SESSION_ID` on `tools/call` requests only, and
 writes the daemon's response back to stdout. It intentionally does not proxy the HTTP transport's
 GET/SSE server-push channel — Claude Code's stdio client never asks for one, so implementing it
-would measure a capability the shim's actual job (mt#3812's real shim) does not need either.
+would measure a capability the shim's actual job (the production shim) does not need either.
 
 ## Build
 
@@ -33,5 +33,5 @@ infrastructure was needed.
 
 ## Measurement result
 
-See `docs/mcp-http-daemon-spike-findings.md` for the full methodology and numbers, and
+See the [MCP HTTP daemon spike findings](https://app.notion.com/p/439937f03cb4813ba2e1f2e644310b80) (archived in Notion) for the full methodology and numbers, and
 ADR-038's resource table for how it changes (or doesn't change) the topology's central tradeoff.

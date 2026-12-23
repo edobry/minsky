@@ -8,6 +8,7 @@
 
 import {
   pgTable,
+  boolean,
   varchar,
   timestamp,
   text as pgText,
@@ -61,6 +62,9 @@ export const postgresSessions = pgTable(
     // ../../session/types.ts for why this is a field here rather than a
     // separate table.
     interfaceBinding: pgText("interface_binding"),
+
+    // Durable workspace-preservation intent (mt#5650). Nullable; additive.
+    preserveWorkspace: boolean("preserve_workspace"),
 
     /**
      * Numeric `ws#N` short id (mt#2967, ADR-029) — added alongside the
@@ -156,6 +160,9 @@ export function toPostgresInsert(record: SessionRecord): PostgresSessionInsert {
 
     // Operator-interface binding (mt#1628)
     interfaceBinding: record.interfaceBinding ? JSON.stringify(record.interfaceBinding) : null,
+
+    // Workspace-preservation intent (mt#5650)
+    preserveWorkspace: record.preserveWorkspace ?? null,
   };
 }
 
@@ -195,5 +202,8 @@ export function fromPostgresSelect(record: PostgresSessionRecord): SessionRecord
 
     // Operator-interface binding (mt#1628)
     interfaceBinding: record.interfaceBinding ? JSON.parse(record.interfaceBinding) : undefined,
+
+    // Workspace-preservation intent (mt#5650)
+    preserveWorkspace: record.preserveWorkspace ?? undefined,
   };
 }

@@ -75,6 +75,11 @@ describe("computeConversationLabel — precedence", () => {
     expect(label).toBe("a real first prompt");
   });
 
+  test("falls back when a subagent descriptor contains only whitespace", () => {
+    const label = computeConversationLabel({ ...BASE, subagentDescriptor: "  \t " });
+    expect(label).toBe(deriveFallbackLabel(BASE.agentSessionId, BASE.cwd, BASE.startedAt));
+  });
+
   test("empty-string subagentDescriptor does not block fallthrough to tier 4", () => {
     const label = computeConversationLabel({
       ...BASE,

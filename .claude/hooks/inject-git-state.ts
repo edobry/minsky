@@ -29,6 +29,7 @@
 // @see mt#2181 — `inject-current-time.ts` (architectural template)
 // @see memory 08606f7c — synthesis-level rule this hook instantiates
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { deriveBudgets, execWithPath, readHostCap, readInput, writeOutput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -349,9 +350,7 @@ export function buildGitStateSnapshot(
 }
 
 function isOverrideTruthy(value: string | undefined): boolean {
-  if (!value) return false;
-  const v = value.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(value);
 }
 
 /**

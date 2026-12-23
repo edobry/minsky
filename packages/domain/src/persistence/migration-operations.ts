@@ -9,9 +9,13 @@
  *   - postgres-migration-operations.ts
  */
 
-import { getErrorMessage } from "../errors/index";
+import { getErrorMessage, getLoggableErrorSummary } from "../errors/index";
 import { log } from "@minsky/shared/logger";
 import { getEffectivePersistenceConfig } from "../configuration/persistence-config";
+import {
+  LOCAL_MIGRATION_ROLE,
+  resolveLocalMigrationLogin,
+} from "../configuration/local-cli-selection";
 import {
   runPostgresSchemaMigrations,
   runPostgresSchemaMigrationsForBackend,
@@ -58,7 +62,7 @@ export async function checkAndGenerateMigrations(): Promise<{
       log.cli(`📋 Loaded database config for backend: ${dbConfig.backend}`);
     } catch (error) {
       log.warn(
-        `Failed to load Minsky configuration, using environment variables as fallback: ${error instanceof Error ? error.message : String(error)}`
+        `Failed to load Minsky configuration, using environment variables as fallback: ${getLoggableErrorSummary(error)}`
       );
       configuredEnv = { ...process.env };
     }
@@ -146,7 +150,12 @@ export async function runSchemaMigrationsForConfiguredBackend(
       );
     }
 
-    return runPostgresSchemaMigrations(connectionString, { dryRun });
+    // On the managed local database the configured login cannot change tables. A dry run only
+    // reads, so it needs no other login.
+    const login = dryRun ? null : resolveLocalMigrationLogin(connectionString);
+    if (!login) return runPostgresSchemaMigrations(connectionString, { dryRun });
+    log.cli(`Login for this migration: ${LOCAL_MIGRATION_ROLE}`);
+    return runPostgresSchemaMigrations(login.url, { dryRun, tlsDir: login.tlsDir });
   }
 
   throw new Error(`Unsupported backend: ${backend}`);
@@ -158,12 +167,12 @@ export async function runSchemaMigrationsForConfiguredBackend(
  */
 export async function runSchemaMigrationsForBackend(
   backend: "postgres",
-  options: { connectionString?: string } = {}
+  options: { connectionString?: string; sourceConnectionString?: string } = {}
 ): Promise<void> {
-  const { connectionString } = options;
+  const { connectionString, sourceConnectionString } = options;
   if (backend === "postgres") {
     const conn = connectionString;
     if (!conn) return; // rely on storage.initialize() fallback
-    return runPostgresSchemaMigrationsForBackend(conn);
+    return runPostgresSchemaMigrationsForBackend(conn, sourceConnectionString);
   }
 }

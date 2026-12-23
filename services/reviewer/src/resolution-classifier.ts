@@ -177,6 +177,7 @@ export async function classifyOutstandingFindings(
       }
     }
 
+    // eslint-disable-next-line custom/no-db-call-in-loop -- one bulk update per disposition, a handful
     for (const [disposition, ids] of idsByDisposition) {
       if (ids.length === 0) continue;
       await db

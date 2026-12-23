@@ -17,7 +17,7 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { validatePostgresBackend } from "./validation-operations";
+import { validatePostgresBackend, verifyPostgresConnectivity } from "./validation-operations";
 import { UnconfiguredPersistenceProvider } from "./unconfigured-provider";
 import type { Configuration } from "../configuration/schemas";
 
@@ -118,4 +118,23 @@ describe("validatePostgresBackend (mt#2949 false-positive fix)", () => {
       expect(suggestions.some((s) => s.includes("no restart is"))).toBe(true);
     });
   });
+});
+
+test("a connectivity probe reports invalid TLS material without leaking the path or URL", async () => {
+  const result = await verifyPostgresConnectivity(
+    "postgresql://fixture:hidden-password@127.0.0.1:1/demo?sslmode=verify-full",
+    {
+      tlsDeps: {
+        env: { MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: "/private/fixture" },
+        isDirectory: () => true,
+        readFile: () => {
+          throw new Error("sensitive path /private/fixture");
+        },
+      },
+    }
+  );
+  expect(result.ok).toBe(false);
+  expect(result.error).toContain("ca.crt");
+  expect(result.error).not.toContain("hidden-password");
+  expect(result.error).not.toContain("/private/fixture");
 });

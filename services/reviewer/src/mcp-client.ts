@@ -9,12 +9,13 @@
  * be initialize"` — the mt#1821 bug.
  *
  * This module is the single shared client for the reviewer service. Active
- * callers (as of mt#2121):
- * - server.ts — at-merge webhook handler (`runMergeStateSyncViaTaskId`)
+ * callers (as of mt#2842):
  * - adoption-sweeper.ts — adoption signal ingestion (pending mt#2101 migration)
+ * - review-events.ts — `pr.review_posted` event emission
  *
- * Former callers migrated to direct domain imports (mt#2121):
- * - merge-state-sweeper.ts — uses @minsky/domain/session directly
+ * Former callers migrated to direct domain imports:
+ * - server.ts — at-merge webhook handler, now at-merge-sync.ts (mt#2842)
+ * - merge-state-sweeper.ts — uses @minsky/domain/session directly (mt#2121)
  * - tier-routing.ts — uses ProvenanceService directly
  * - task-spec-fetch.ts — uses TaskServiceInterface directly
  * - pr-watch-scheduler.ts — uses @minsky/domain container directly

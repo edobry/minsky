@@ -3,14 +3,22 @@
  */
 import { join } from "path";
 import { existsSync, readdirSync, readFileSync } from "fs";
-import { execSync } from "child_process";
+import { spawn } from "child_process";
+import type { Readable } from "stream";
 import { log } from "@minsky/shared/logger";
 import { getErrorMessage } from "../errors/index";
+import { runInDirectoryOrder } from "./directory-jobs";
 
 /**
  * Supported package manager types
  */
 export type PackageManager = "bun" | "npm" | "yarn" | "pnpm" | undefined;
+
+export interface RunCommandOptions {
+  cwd: string;
+  captureOutput: boolean;
+  timeoutMs: number;
+}
 
 /**
  * Dependencies interface for package manager operations.
@@ -28,15 +36,88 @@ export interface PackageManagerDependencies {
     readFileSync?: (path: string, encoding: BufferEncoding) => string;
   };
   process: {
-    execSync: (
-      command: string,
-      options?: { cwd?: string; stdio?: string | string[]; maxBuffer?: number }
-    ) => Buffer | null;
+    /**
+     * Run a shell command to its end and resolve with its standard output (empty when
+     * `captureOutput` is false). Rejects when the command cannot be started, fails, or runs longer
+     * than `timeoutMs`; the error then carries the captured `stdout` and `stderr`.
+     */
+    runCommand: (command: string, options: RunCommandOptions) => Promise<string>;
   };
   logger?: {
     debug: (message: string) => void;
     error: (message: string) => void;
   };
+}
+
+/**
+ * Longest an install may take. The longest one measured took 35 seconds, on a machine with more
+ * than three runnable threads per core; this leaves room for an empty package cache on a slow
+ * network. It only has to end a command that hangs, so that its caller hears about it.
+ */
+const INSTALL_TIMEOUT_MS = 10 * 60 * 1_000;
+
+/**
+ * Most output kept per stream, in characters. Real installs print far less; this only bounds
+ * memory. Output past it is dropped and the command keeps running.
+ */
+const MAX_CAPTURED_OUTPUT_CHARS = 64 * 1024 * 1024;
+
+/** Collect a stream's text, up to {@link MAX_CAPTURED_OUTPUT_CHARS}. */
+function collectText(stream: Readable | null): () => string {
+  let text = "";
+  stream?.setEncoding("utf8");
+  stream?.on("data", (chunk: string) => {
+    if (text.length < MAX_CAPTURED_OUTPUT_CHARS) text += chunk;
+  });
+  return () => text;
+}
+
+/**
+ * The default {@link PackageManagerDependencies} command runner.
+ *
+ * Asynchronous on purpose (mt#5905). One long-lived MCP server runs `session_start` and
+ * `session_update` for every conversation on the machine. The `execSync` that was here held that
+ * server's event loop until the install ended, so nobody else's call was answered: 26 seconds,
+ * measured on a busy machine.
+ *
+ * stdin stays attached to the terminal, so a package manager or postinstall script that prompts
+ * still works.
+ */
+function runShellCommand(
+  command: string,
+  { cwd, captureOutput, timeoutMs }: RunCommandOptions
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, {
+      cwd,
+      shell: true,
+      stdio: captureOutput ? ["inherit", "pipe", "pipe"] : "ignore",
+    });
+    const stdout = collectText(child.stdout);
+    const stderr = collectText(child.stderr);
+    const fail = (reason: string) =>
+      reject(
+        Object.assign(new Error(`Command failed (${reason}): ${command}`), {
+          stdout: stdout(),
+          stderr: stderr(),
+        })
+      );
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      // Not left to "close": a process the command started may still hold its output open.
+      fail(`stopped after ${timeoutMs / 1_000} s`);
+    }, timeoutMs);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    // "close", not "exit": by then both streams have delivered everything.
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(stdout());
+      else fail(signal ? `signal ${signal}` : `exit code ${code}`);
+    });
+  });
 }
 
 /**
@@ -49,7 +130,7 @@ export const defaultPackageManagerDependencies: PackageManagerDependencies = {
     readFileSync,
   },
   process: {
-    execSync,
+    runCommand: runShellCommand,
   },
   logger: log,
 };
@@ -103,22 +184,13 @@ export function getInstallCommand(packageManager: PackageManager): string | unde
 }
 
 /**
- * Cap for captured install stdout/stderr. execSync's default maxBuffer is
- * ~1MB; once output is piped (rather than inherited), a verbose monorepo
- * install can exceed that and throw ERR_CHILD_PROCESS_STDIO_MAXBUFFER. 64MB
- * is comfortably above realistic install output while still bounding memory.
- * (mt#2209)
- */
-const INSTALL_OUTPUT_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
-
-/**
  * Coerce a captured stdio stream (Buffer | string | undefined) to a trimmed
  * string. Returns "" for anything that isn't a non-empty Buffer or string.
  */
 function streamToString(value: unknown): string {
   if (!value) return "";
   if (typeof value === "string") return value.trim();
-  // execSync returns/throws Buffers, which subclass Uint8Array. Avoid
+  // An injected runner may carry Buffers, which subclass Uint8Array. Avoid
   // Buffer.isBuffer (not present on the domain package's Buffer shim) and
   // decode the bytes directly.
   if (value instanceof Uint8Array) return new TextDecoder().decode(value).trim();
@@ -126,12 +198,12 @@ function streamToString(value: unknown): string {
 }
 
 /**
- * Build a diagnostic message from a failed `execSync` install. When stdio is
- * "pipe" (non-quiet mode, mt#2209), the thrown error carries the captured
+ * Build a diagnostic message from a failed install. When the output is
+ * captured (non-quiet mode, mt#2209), the error carries the captured
  * `stdout`/`stderr` — surface those so a failed install stays diagnosable
  * even though the success-path output was suppressed. Falls back to the
  * error's message alone when no captured streams are present (e.g. a
- * package-manager-detection error, or a mocked execSync that throws a bare
+ * package-manager-detection error, or an injected runner that throws a bare
  * Error).
  *
  * Exported for direct unit testing.
@@ -190,24 +262,17 @@ export async function installDependencies(
       deps.logger.debug(`Installing dependencies using ${detectedPackageManager}...`);
     }
 
-    // Execute the install command. In non-quiet mode we CAPTURE stdout/stderr
-    // (the two "pipe" slots) rather than streaming them, so a successful
-    // install's package list and progress bars don't pollute every
-    // `session start` (mt#2209). stdin stays attached to the TTY ("inherit")
-    // so a package manager or postinstall script that prompts still works
-    // interactively. The captured output is discarded on success and surfaced
-    // only on failure (see the catch block via formatInstallError). A generous
-    // maxBuffer avoids execSync's default ~1MB cap throwing
-    // ERR_CHILD_PROCESS_STDIO_MAXBUFFER on verbose installs. quiet mode
-    // discards everything ("ignore").
-    const result = deps.process.execSync(installCmd, {
-      cwd: repoPath,
-      stdio: options.quiet ? "ignore" : ["inherit", "pipe", "pipe"],
-      maxBuffer: INSTALL_OUTPUT_MAX_BUFFER_BYTES,
-    });
-
-    // Handle the case where execSync returns null when stdio is "ignore"
-    const output = result ? result.toString() : "";
+    // Non-quiet mode CAPTURES the output rather than streaming it, so a successful
+    // install's package list and progress bars don't pollute every `session start`
+    // (mt#2209). It is discarded on success and surfaced only on failure (see the
+    // catch block via formatInstallError). Quiet mode discards everything.
+    const output = await runInDirectoryOrder(repoPath, () =>
+      deps.process.runCommand(installCmd, {
+        cwd: repoPath,
+        captureOutput: !options.quiet,
+        timeoutMs: INSTALL_TIMEOUT_MS,
+      })
+    );
 
     return { success: true, output };
   } catch (error) {

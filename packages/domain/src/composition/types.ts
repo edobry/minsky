@@ -122,4 +122,15 @@ export interface AppContainerInterface {
    * Called during application shutdown (e.g., CLI exit, MCP server stop).
    */
   close(): Promise<void>;
+
+  /**
+   * Run `listener` each time `key` recovers from a degraded boot: a background
+   * retry replaced its substitute with a real instance and the keys registered
+   * after it were rebuilt. For code outside the container that captured the
+   * degraded value once. Returns an unsubscribe function. Optional: a test
+   * double without it simply never reports recovery.
+   */
+  onRecovered?(key: ServiceKey, listener: () => void | Promise<void>): () => void;
+  /** True while `key` is live but its dependents are still being rebuilt (mt#5325). */
+  isRecovering?(key: ServiceKey): boolean;
 }

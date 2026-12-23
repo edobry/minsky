@@ -12,11 +12,11 @@ tags:
 
 The `minsky-reviewer[bot]` (`.claude/agents/reviewer.md` Mode 2, auto-firing on every PR push) is the canonical verification surface. It runs at review time against the PR branch and covers spec verification, adoption sweep, and a smoke test exercising the changed code path. This is the load-bearing gate; merges are blocked until its findings are addressed.
 
-**Normal merge path for bot-authored PRs:** `minsky-reviewer[bot]` (id 278512143) is a SEPARATE GitHub App identity from `minsky-ai[bot]` (id 277592531). Since mt#1073 (two-App identity) and mt#1656 (verification-mode preamble), the reviewer bot CAN and DOES submit APPROVE on bot-authored PRs. After reviewer-bot APPROVE, call `session_pr_merge` — the standard merge path that atomically sets DONE. The `gh api PUT /merge` bypass is a convergence-failure fallback only (CoT leakage, self-reversal, reviewer silence); it is NOT the default for bot-authored PRs. Production evidence: PRs #1256, #1258 (2026-05-24), #1282 (2026-05-25).
+**Normal merge path for bot-authored PRs:** `minsky-reviewer[bot]` (id 278512143) is a SEPARATE GitHub App identity from `minsky-ai[bot]` (id 277592531). Since mt#1073 (two-App identity) and mt#1656 (verification-mode preamble), the reviewer bot CAN and DOES submit APPROVE on bot-authored PRs. After reviewer-bot APPROVE, call `session_pr_merge` — the standard merge path that atomically sets DONE. The `gh api PUT /merge` bypass is a convergence-failure fallback only (CoT leakage, self-reversal); it is NOT the default for bot-authored PRs. Production evidence: PRs #1256, #1258 (2026-05-24), #1282 (2026-05-25).
 
 Per mt#1551 (option B architecture, 2026-05-01), `/verify-task` is no longer an audit gate. It is a thin closeout wrapper for the bypass-merge path: it confirms `pr.merged === true` AND the merge-commit body contains the canonical bypass-merge audit-trail signature ("Bot self-approval bypass per feedback_self_authored_pr_merge_constraints"), then sets DONE. If neither condition holds, it halts. The auditor subagent is no longer dispatched on the standard closeout path; it remains available for ad-hoc spec verification when explicitly requested.
 
-The standard merge path (`session_pr_merge`) atomically sets DONE on successful merge, so `/verify-task` does not fire in that case (`packages/domain/src/session/session-merge-operations.ts:519-544`, line numbers approximate post-move). `/verify-task` only fires on the bypass-merge path where `session_pr_merge` was not used.
+The standard merge path (`session_pr_merge`) atomically sets DONE on successful merge, so `/verify-task` does not fire in that case (`packages/domain/src/session/session-merge-status-sync.ts`). `/verify-task` only fires on the bypass-merge path where `session_pr_merge` was not used.
 
 Concurrent-merge regression detection (two PRs that pass CI individually but interact badly post-merge) is tracked separately in mt#1592 — the pre-merge smoke run by the reviewer bot does not cover this case.
 
@@ -26,9 +26,9 @@ A PR's path to `main` is protected by three independent layers, each covering a 
 
 | Layer | Surface covered | Mechanism | Owns origin path |
 | ----- | --------------- | --------- | ---------------- |
-| 1 — Agent-tool | Claude Code tool invocations (`mcp__minsky__session_pr_merge`, agent-context `gh api PUT /merge` via `Bash`/`session_exec`) | `.claude/hooks/require-review-before-merge.ts` — review presence + freshness + CI presence (mt#1309) + bundle-boot smoke (mt#1787) + required-checks status (mt#1938) | Agent-driven merges only. |
+| 1 — Agent-tool | Claude Code tool invocations (`mcp__minsky__session_pr_merge`, agent-context `gh api PUT /merge` via `Bash`/`session_exec`) | On `session_pr_merge`: `.claude/hooks/require-review-before-merge.ts` — review presence + freshness + CI presence (mt#1309) + bundle-boot smoke (mt#1787) + required-checks status (mt#1938). On `Bash`/`session_exec`: `block-subagent-bypass-merge.ts` denies the `PUT` for every agent, and `require-checks-on-bypass-merge.ts` checks required status checks | Agent-driven merges only. |
 | 2 — GitHub-tool | Operator-terminal `gh api PUT /merge`, `gh pr merge`, GitHub web UI | GitHub branch protection: `required_status_checks.contexts` + `enforce_admins: true` | Operator-side merges. **Load-bearing** for the user's normal merge path. |
-| 3 — Main-watch | Universal post-merge backstop | `.github/workflows/main-watch.yml` — fires on `workflow_run` failure on `main`, opens a P0 issue | Anything that gets past layers 1 and 2. |
+| 3 — Main-watch | Universal post-merge backstop | `.github/workflows/main-watch.yml` — fires on `workflow_run` failure on `main`, keeps one open P0 issue per failing workflow (later failures are comments; a passing run does not close it) | Anything that gets past layers 1 and 2. |
 
 **Why this matters.** Claude Code's PreToolUse hook stack can only see Claude Code tool invocations — operator-terminal `gh api` calls and GitHub-UI clicks are outside its scope by construction. Layer 2 (GitHub branch protection) is the layer that covers the operator-API path with `enforce_admins: true`; without it, an admin token sails past the required-status-checks rule. Layer 3 catches anything that gets past layers 1 and 2, regardless of how the broken code arrived on main.
 
@@ -37,7 +37,7 @@ The originating incident (PR #1163 / mt#1927, 2026-05-19) hit all three coverage
 **Override env vars (audit-logged when used):**
 
 - `MINSKY_SKIP_BUNDLE_SMOKE=1` — bypasses layer 1's bundle-boot-smoke gate (mt#1787).
-- `MINSKY_SKIP_REQUIRED_CHECKS=1` — bypasses layer 1's required-checks status gate (mt#1938). Each override emits a stdout audit line naming the env-var value, PR number, HEAD sha, and ISO timestamp.
+- `MINSKY_SKIP_REQUIRED_CHECKS=1` — bypasses layer 1's required-checks status gate (mt#1938). Each override emits a stderr audit line naming the env var (never its value), PR number, HEAD sha, and ISO timestamp.
 
 **Branch-protection management.** Layer 2's desired config is declarative in `scripts/set-branch-protection.ts`. The default desired config keeps `enforce_admins: false` (matching current live state, so `--apply` is non-disruptive). To flip to `enforce_admins: true`, pass the explicit `--enforce-admins` flag — making the load-bearing change an operator-decided ceremony rather than a side effect of `--apply`. CLI surface:
 

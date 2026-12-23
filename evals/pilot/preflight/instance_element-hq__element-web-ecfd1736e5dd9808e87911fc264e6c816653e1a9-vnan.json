@@ -1,0 +1,115 @@
+{
+  "task": "instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan",
+  "status": "supported",
+  "reasons": [],
+  "checked_at": "2026-12-18T21:52:20+00:00",
+  "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "hashed_files": 10,
+  "checks": {
+    "baseline_lines": 2,
+    "negative_control": "src/preflight-control.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "public_unchanged": {
+      "exit": 0,
+      "executed": 8,
+      "failing_files": []
+    },
+    "public_reference_original": {
+      "exit": 1,
+      "executed": 8,
+      "failing_files": [
+        "test/components/views/rooms/SearchResultTile-test.tsx"
+      ]
+    },
+    "public_reference_updated": {
+      "exit": 0,
+      "executed": 9,
+      "failing_files": []
+    },
+    "reference_original_diagnostics": "test/components/views/rooms/SearchResultTile-test.tsx(42,17): error TS2322: Type '{ searchResult: SearchResult; }' is not assignable to type 'IntrinsicAttributes & IntrinsicClassAttributes<SearchResultTile> & Readonly<IProps> & Readonly<...>'.\n  Property 'searchResult' does not exist on type 'IntrinsicAttributes & IntrinsicClassAttributes<SearchResultTile> & Readonly<IProps> & Readonly<...>'.\n",
+    "reference_updated_diagnostics": "",
+    "obsolete_test_diagnostics": [
+      "test/components/views/rooms/SearchResultTile-test.tsx(42,17): error TS2322: Type '{ searchResult: SearchResult; }' is not assignable to type 'IntrinsicAttributes & IntrinsicClassAttributes<SearchResultTile> & Readonly<IProps> & Readonly<...>'.\n  Property 'searchResult' does not exist on type 'IntrinsicAttributes & IntrinsicClassAttributes<SearchResultTile> & Readonly<IProps> & Readonly<...>'."
+    ],
+    "obsolete_test_files_runtime": [
+      "test/components/views/rooms/SearchResultTile-test.tsx"
+    ]
+  },
+  "controls": {
+    "job": "jobs/preflight-element-web-6eacd7aa-20261218T215534Z",
+    "oracle": {
+      "reward": "1",
+      "executed": 26,
+      "passed": 26
+    },
+    "nop": {
+      "reward": "0",
+      "executed": 26,
+      "passed": 24
+    }
+  },
+  "flags": [
+    "obsolete-test"
+  ],
+  "repository": "element-web",
+  "image": "ghcr.io/scaleapi/swe-bench_pro-v2:instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan",
+  "language": "typescript",
+  "roots": [
+    "src",
+    "test"
+  ],
+  "editable": [
+    "src"
+  ],
+  "public_tests": [
+    "test/components/structures/RoomSearchView-test.tsx",
+    "test/components/views/rooms/SearchResultTile-test.tsx"
+  ],
+  "hidden_tests": [],
+  "check": [
+    "/opt/bun",
+    "node_modules/typescript/lib/tsc.js",
+    "--noEmit",
+    "--pretty",
+    "false",
+    "--incremental",
+    "--tsBuildInfoFile",
+    "/tmp/dev.tsbuildinfo"
+  ],
+  "lint": [
+    "/opt/bun",
+    "node_modules/eslint/bin/eslint.js"
+  ],
+  "test": [
+    "./node_modules/.bin/jest",
+    "--runInBand",
+    "--silent",
+    "--runTestsByPath"
+  ],
+  "runner": "jest",
+  "mounts": [
+    [
+      "pilot/dev/bun",
+      "/opt/bun"
+    ],
+    [
+      "pilot/dev/arm",
+      "/lib/aarch64-linux-gnu"
+    ],
+    [
+      "pilot/dev/arm/ld-linux-aarch64.so.1",
+      "/lib/ld-linux-aarch64.so.1"
+    ]
+  ],
+  "env": {
+    "CI": "true"
+  },
+  "compose": [],
+  "hook_typecheck": true,
+  "control": [
+    "src/preflight-control.ts",
+    "export const preflightValue: number = 'wrong';\n",
+    "TS2322"
+  ],
+  "revision": "f34c1609c3c42f095b59bc068620f342894f94ed",
+  "baseline": "src/@types/global.d.ts(19,8): error TS6137: Cannot import type declaration files. Consider importing 'css-font-loading-module' instead of '@types/css-font-loading-module'.\nsrc/@types/global.d.ts(20,8): error TS6137: Cannot import type declaration files. Consider importing 'modernizr' instead of '@types/modernizr'.\n"
+}

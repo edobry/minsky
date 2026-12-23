@@ -24,10 +24,18 @@ export interface LoadingStateProps {
   className?: string;
 }
 
-export function LoadingState({ message = "Loading…", variant = "inline", className }: LoadingStateProps) {
+export function LoadingState({
+  message = "Loading…",
+  variant = "inline",
+  className,
+}: LoadingStateProps) {
   return (
     <p
-      className={cn("text-sm text-muted-foreground", variant === "page" && "py-8 text-center", className)}
+      className={cn(
+        "text-sm text-muted-foreground",
+        variant === "page" && "py-8 text-center",
+        className
+      )}
       aria-live="polite"
     >
       {message}

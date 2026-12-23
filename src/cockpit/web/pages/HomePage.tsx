@@ -27,6 +27,12 @@ import { InstanceScopeCue } from "../components/InstanceScopeCue";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { TriageBand } from "../widgets/TriageBand";
+import {
+  COCKPIT_DAEMON_WIDGET_ID,
+  CockpitDaemonStatus,
+  OPS_DAEMON_WIDGET_ID,
+  OpsDaemonStatus,
+} from "../widgets/DaemonStatus";
 import { EmbeddingsHealth } from "../widgets/EmbeddingsHealth";
 import { McpServerStatus } from "../widgets/McpServerStatus";
 import { ReviewerBotStatus } from "../widgets/ReviewerBotStatus";
@@ -212,7 +218,12 @@ function FleetStrip() {
 // Substrate band — anomaly-only expansion over the health widgets.
 // ---------------------------------------------------------------------------
 
-type SubstrateId = "mcp-server-status" | "reviewer-bot-status" | "embeddings-health";
+type SubstrateId =
+  | "mcp-server-status"
+  | "reviewer-bot-status"
+  | typeof OPS_DAEMON_WIDGET_ID
+  | typeof COCKPIT_DAEMON_WIDGET_ID
+  | "embeddings-health";
 
 interface SubsystemHealth {
   id: SubstrateId;
@@ -229,7 +240,18 @@ interface SubsystemHealth {
  * - MCP: any anomaly flag set, or health probe not ok (mirrors
  *   McpServerStatus's `overallStatus`).
  * - Reviewer: any per-cycle DB query failure (the mt#2758 convention —
- *   failed-query zeros must never render as healthy).
+ *   failed-query zeros must never render as healthy), a failed health probe,
+ *   or any anomaly flag set — the card's own rule: if it would render an
+ *   anomaly banner, home expands it. The reviewer DB is separate from the
+ *   reviewer process, so queries keep succeeding while the process is down.
+ *   Trend flags (a4-a6) are included: no firing-rate history exists to justify
+ *   excluding them; restrict to outage flags (a1-a3) if they prove noisy
+ *   (measurement and decision tracked in mt#5491).
+ * - Ops daemon and cockpit daemon: any anomaly flag set. For the ops daemon
+ *   that covers a daemon that has stayed down, a loop whose last run failed,
+ *   and a loop past its own interval. A single unanswered probe is not one:
+ *   these daemons restart themselves onto new code several times a day, and
+ *   the card's own "down" flag waits out that gap before it is raised.
  * - Embeddings: provider status not "healthy".
  */
 export function isSubsystemAnomalous(id: SubstrateId, data: WidgetData | undefined): boolean {
@@ -251,7 +273,16 @@ export function isSubsystemAnomalous(id: SubstrateId, data: WidgetData | undefin
     }
     case "reviewer-bot-status": {
       const db = payload["db"] as { queryFailureCount?: number } | undefined;
-      return (db?.queryFailureCount ?? 0) > 0;
+      const health = payload["health"] as { ok?: boolean } | undefined;
+      const anomalies = payload["anomalies"] as Record<string, boolean> | undefined;
+      if ((db?.queryFailureCount ?? 0) > 0) return true;
+      if (health?.ok === false) return true;
+      return anomalies !== undefined && Object.values(anomalies).some(Boolean);
+    }
+    case OPS_DAEMON_WIDGET_ID:
+    case COCKPIT_DAEMON_WIDGET_ID: {
+      const anomalies = payload["anomalies"] as Record<string, boolean> | undefined;
+      return anomalies !== undefined && Object.values(anomalies).some(Boolean);
     }
     case "embeddings-health": {
       const status = payload["status"];
@@ -269,14 +300,16 @@ const SUBSTRATE_WIDGETS: {
 }[] = [
   { id: "mcp-server-status", label: "MCP", Card: McpServerStatus },
   { id: "reviewer-bot-status", label: "reviewer", Card: ReviewerBotStatus },
+  { id: OPS_DAEMON_WIDGET_ID, label: "ops", Card: OpsDaemonStatus },
+  { id: COCKPIT_DAEMON_WIDGET_ID, label: "cockpit", Card: CockpitDaemonStatus },
   { id: "embeddings-health", label: "embeddings", Card: EmbeddingsHealth },
 ];
 
 function useSubstrateHealth(): SubsystemHealth[] {
   // Deliberately-global (mt#4731, not project-scoped): the MCP server, the
-  // reviewer bot, and the embeddings pipeline are each ONE process serving
-  // every project — there is no per-project MCP server or reviewer instance
-  // to scope this to. Same query keys the widgets themselves use — one
+  // reviewer bot, the ops daemon, the cockpit daemon, and the embeddings
+  // pipeline are each ONE process serving every project — there is no
+  // per-project MCP server or reviewer instance to scope this to. Same query keys the widgets themselves use — one
   // cache, whether the data renders as a calm-line mention or as the
   // expanded card.
   const mcp = useQuery<WidgetData, Error>({
@@ -297,10 +330,24 @@ function useSubstrateHealth(): SubsystemHealth[] {
     staleTime: 15_000,
     refetchInterval: 15_000,
   });
+  const ops = useQuery<WidgetData, Error>({
+    queryKey: ["widget", OPS_DAEMON_WIDGET_ID],
+    queryFn: () => fetchWidgetData(OPS_DAEMON_WIDGET_ID),
+    staleTime: 30_000,
+    refetchInterval: 30_000,
+  });
+  const cockpit = useQuery<WidgetData, Error>({
+    queryKey: ["widget", COCKPIT_DAEMON_WIDGET_ID],
+    queryFn: () => fetchWidgetData(COCKPIT_DAEMON_WIDGET_ID),
+    staleTime: 30_000,
+    refetchInterval: 30_000,
+  });
 
   const dataById: Record<SubstrateId, WidgetData | undefined> = {
     "mcp-server-status": mcp.data,
     "reviewer-bot-status": reviewer.data,
+    [OPS_DAEMON_WIDGET_ID]: ops.data,
+    [COCKPIT_DAEMON_WIDGET_ID]: cockpit.data,
     "embeddings-health": embeddings.data,
   };
 
@@ -347,11 +394,22 @@ function SubstrateBand() {
           data-testid="substrate-calm-line"
         >
           {anomalous.length === 0 ? "Substrate healthy" : "Otherwise healthy"} ·{" "}
-          {healthy.map((s) => s.label).join(" · ")}
+          {healthy.map((s, i) => (
+            <span key={s.id}>
+              {i > 0 && " · "}
+              <Link
+                to={`/services#${s.id}`}
+                className="hover:text-foreground transition-colors underline-offset-2 hover:underline"
+                data-testid={`calm-link-${s.id}`}
+              >
+                {s.label}
+              </Link>
+            </span>
+          ))}
           <Link
-            to="/settings"
+            to="/services"
             className="ml-2 not-italic hover:text-foreground transition-colors"
-            aria-label="System details on settings"
+            aria-label="Service status details"
           >
             details →
           </Link>

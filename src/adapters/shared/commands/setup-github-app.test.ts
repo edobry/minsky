@@ -8,7 +8,6 @@
  */
 
 import { describe, test, expect, beforeEach, mock } from "bun:test";
-import { setupTestMocks } from "../../../utils/test-utils/mocking";
 import { sharedCommandRegistry } from "../command-registry";
 import {
   registerSetupGithubAppCommand,
@@ -23,8 +22,6 @@ import {
   type CredentialStore,
 } from "@minsky/domain/setup/github-app";
 import { ValidationError } from "@minsky/domain/errors/index";
-
-setupTestMocks();
 
 const SAMPLE_CREDS: AppCredentials = {
   appId: 12345,

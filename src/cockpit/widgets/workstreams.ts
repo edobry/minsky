@@ -22,10 +22,13 @@
 import type { WidgetModule, WidgetContext, WidgetData } from "../types";
 import { formatTaskIdForDisplay } from "@minsky/domain/tasks/task-id-utils";
 import { isTerminal } from "@minsky/domain/tasks/workflows";
-import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
-import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
-import type { ScopeResolverDb } from "@minsky/domain/project/scope-resolver";
 import { describeWidgetDegradedReason } from "../db-providers";
+import {
+  createTaskGraphDepsFactory,
+  normaliseStatus,
+  type TaskGraphWidgetDeps,
+  type TaskStatus,
+} from "./task-graph-shared";
 
 // ---------------------------------------------------------------------------
 // Public shapes — mirrored in Workstreams.tsx (no server imports allowed on
@@ -39,16 +42,8 @@ import { describeWidgetDegradedReason } from "../db-providers";
 // (required on the frontend, optional here) is always drift.
 // ---------------------------------------------------------------------------
 
-/** Status union shared with the task-graph widget */
-export type TaskStatus =
-  | "TODO"
-  | "READY"
-  | "IN-PROGRESS"
-  | "IN-REVIEW"
-  | "DONE"
-  | "BLOCKED"
-  | "CLOSED"
-  | "PLANNING";
+/** Status union shared with the task-graph widget (defined in task-graph-shared.ts) */
+export type { TaskStatus };
 
 /** A single child task row within a workstream card */
 export interface WorkstreamChild {
@@ -123,41 +118,11 @@ export interface WorkstreamsPayload {
 // Deps type injected by the factory
 // ---------------------------------------------------------------------------
 
-export interface WorkstreamsDeps {
-  taskService: TaskServiceInterface;
-  taskGraphService: TaskGraphService;
-  /**
-   * Optional test seam (mt#4727, mirrors task-list.ts's mt#3016 seam):
-   * overrides `resolveCockpitProjectScope`'s own db-fetch. Production
-   * callers never set this — the default factory omits it, so
-   * `resolveCockpitProjectScope` falls back to its own `defaultGetDb` (the
-   * real `getContextInspectorDb()` singleton).
-   */
-  getDb?: () => Promise<ScopeResolverDb | null>;
-}
+export type WorkstreamsDeps = TaskGraphWidgetDeps;
 
 // ---------------------------------------------------------------------------
 // Status helpers
 // ---------------------------------------------------------------------------
-
-const KNOWN_STATUSES = new Set([
-  "TODO",
-  "READY",
-  "IN-PROGRESS",
-  "IN-REVIEW",
-  "DONE",
-  "BLOCKED",
-  "CLOSED",
-  "PLANNING",
-]);
-
-function normaliseStatus(raw: string): TaskStatus {
-  const upper = raw.toUpperCase();
-  if (KNOWN_STATUSES.has(upper)) {
-    return upper as TaskStatus;
-  }
-  return "TODO";
-}
 
 /**
  * A child in a non-terminal status keeps the workstream "active" (mt#3010:
@@ -394,44 +359,11 @@ export function createWorkstreamsWidget(getDeps: () => Promise<WorkstreamsDeps>)
 // ---------------------------------------------------------------------------
 // Default production widget
 //
-// Uses the cockpit-wide PersistenceService singleton (shared-persistence.ts).
+// Uses the cockpit-wide PersistenceService singleton (shared-persistence.ts);
+// this widget owns its own epoch-keyed deps cache.
 // ---------------------------------------------------------------------------
 
-import { createEpochKeyedCache, getSharedPersistenceService } from "../shared-persistence";
-
-/**
- * Deps cached per persistence epoch (mt#3721).
- *
- * Both `taskService` and `taskGraphService` close over the provider (and, for
- * the graph service, the raw Drizzle connection) they were constructed from, so
- * a pool recycle (`recycleSharedPersistence`, mt#3638) leaves them querying a
- * torn-down pool — which postgres-js rejects forever, since `CONNECTION_ENDED`
- * is raised off an `ending` flag nothing clears. Before mt#3721 this cache had
- * no epoch check; it happened to read `ok` during the originating incident only
- * because it was built AFTER that recycle, which is timing, not immunity.
- */
-const defaultDepsFactory = createEpochKeyedCache(async (): Promise<WorkstreamsDeps> => {
-  const { createConfiguredTaskService } = await import("@minsky/domain/tasks/taskService");
-  const { TaskGraphService } = await import("@minsky/domain/tasks/task-graph-service");
-
-  const svc = await getSharedPersistenceService();
-  const provider = svc.getProvider();
-
-  const taskService = await createConfiguredTaskService({
-    workspacePath: process.cwd(),
-    persistenceProvider: provider,
-  });
-
-  // TaskGraphService needs a raw Drizzle DB connection
-  const sqlProvider =
-    provider as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-  const db = await sqlProvider.getDatabaseConnection();
-  const taskGraphService = new TaskGraphService(
-    db as import("drizzle-orm/postgres-js").PostgresJsDatabase
-  );
-
-  return { taskService, taskGraphService };
-});
+const defaultDepsFactory = createTaskGraphDepsFactory();
 
 /** Default workstreams widget — ready to drop into WIDGET_REGISTRY */
 export const workstreamsWidget: WidgetModule = createWorkstreamsWidget(defaultDepsFactory);

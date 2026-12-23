@@ -50,14 +50,27 @@
 
 import { readInput, writeOutput, execWithPath } from "./types";
 import { TERMINAL_TASK_STATUSES } from "./task-statuses";
+import { parseGitHubRemoteUrl } from "./pr-context";
 import type { ToolHookInput } from "./types";
+import type { FireLogDecision } from "./fire-log";
+import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import {
   DUPLICATE_CHILD_GUARD_NAME,
   OPEN_PR_SWEEP_GUARD_NAME,
   resolveDuplicateGuardOverride,
   resolveOpenPrSweepOverride,
+  sweepOverrideFireLogFields,
 } from "./parallel-work-guard-overrides";
 import { runStandaloneDuplicateGuard } from "./parallel-work-guard-standalone";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
+
+/**
+ * This module's fire-log identifier (mt#5081) — the catalog's name for the
+ * file. The two guards it carries keep their own override names
+ * (`DUPLICATE_CHILD_GUARD_NAME`, `OPEN_PR_SWEEP_GUARD_NAME`); the fire-log row
+ * is keyed to the interceptor the catalog counts.
+ */
+export const GUARD_NAME = "parallel-work-guard";
 
 // NOTE: execWithPath is centralized in types.ts and imported above.
 // This avoids duplicating the PATH-augmentation logic across hooks.
@@ -175,19 +188,8 @@ function extractBacktickPaths(content: string): string[] {
  * Slice out the content of a `## <headingName>` section (up to the next `##`
  * heading or end of document). Returns `null` when the heading isn't found.
  */
-/**
- * Escape RegExp metacharacters in `s` so it can be safely interpolated into
- * a `new RegExp(...)` template as a LITERAL substring match. Only the
- * current call site passes a fixed literal ("Context"), but escaping makes
- * `extractNamedSection` safe for any future heading name (PR #1953 review
- * 4708851338 R2 nit).
- */
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function extractNamedSection(specContent: string, headingName: string): string | null {
-  const headingRe = new RegExp(`^##\\s+${escapeRegex(headingName)}:?\\s*$`, "m");
+  const headingRe = new RegExp(`^##\\s+${escapeRegExp(headingName)}:?\\s*$`, "m");
   const match = specContent.match(headingRe);
   if (!match || match.index === undefined) return null;
   const start = match.index + match[0].length;
@@ -272,8 +274,8 @@ export interface ExtractInScopeFilesResult {
    *
    * Consumed by the hook entrypoint (`resolveInScopeFiles` /
    * `import.meta.main`) to route ONLY genuine failures to stderr
-   * ("GUARD DEGRADED"); routine no-scope-anywhere cases stay on stdout,
-   * matching pre-mt#2811 behavior.
+   * ("GUARD DEGRADED"); routine no-scope-anywhere cases go to stderr
+   * without that label.
    */
   genuineExtractionFailure?: boolean;
   /**
@@ -1644,10 +1646,10 @@ export interface ResolvedInScopeFiles {
 /**
  * mt#2811 R1 (PR #1953 review, BLOCKING #3): the single decision point for
  * whether a zero-files resolution should be reported LOUD (stderr, "GUARD
- * DEGRADED") or QUIET (stdout, routine). Exported and pure so it is
+ * DEGRADED") or QUIET (routine, no label). Exported and pure so it is
  * unit-testable directly — the entrypoint (`import.meta.main`) calls this
  * rather than re-deriving the logic inline, so a test asserting `false` here
- * is a direct, literal proxy for "this call would not write to stderr."
+ * is a direct, literal proxy for "this call would not report GUARD DEGRADED."
  *
  * LOUD (true) for exactly two genuine-failure classes:
  *   1. `source === "spec-fetch-failed"` — the `minsky tasks spec get` CLI
@@ -1723,49 +1725,6 @@ export function resolveInScopeFiles(
 // ---------------------------------------------------------------------------
 // Repo derivation
 // ---------------------------------------------------------------------------
-
-/**
- * Parse an `owner/repo` slug out of a GitHub remote URL. Returns null if the
- * URL doesn't look like a GitHub remote.
- *
- * Supports these forms:
- *   - SCP-style SSH:         `git@github.com:owner/repo[.git]`
- *   - URL-style SSH:         `ssh://[git@]github.com/owner/repo[.git]`
- *   - SSH with port:         `ssh://git@github.com:22/owner/repo[.git]`
- *   - git+ssh prefix:        `git+ssh://git@github.com/owner/repo.git`
- *   - HTTPS plain:           `https://github.com/owner/repo[.git][/]`
- *   - HTTPS with creds:      `https://token@github.com/owner/repo[.git]`
- *
- * Pure function — no I/O.
- */
-export function parseGitHubRemoteUrl(url: string): string | null {
-  const trimmed = url.trim();
-
-  // SCP-style SSH: git@github.com:owner/repo[.git]
-  const sshMatch = trimmed.match(/^git@github\.com:([^/]+\/[^/]+?)(?:\.git)?$/);
-  if (sshMatch) {
-    return sshMatch[1] ?? null;
-  }
-
-  // URL-style SSH (with optional port): ssh://[git@]github.com[:port]/owner/repo[.git][/]
-  // Also handles git+ssh:// prefix
-  const sshUrlMatch = trimmed.match(
-    /^(?:git\+)?ssh:\/\/(?:[^@]+@)?github\.com(?::\d+)?\/([^/]+\/[^/]+?)(?:\.git)?\/?$/
-  );
-  if (sshUrlMatch) {
-    return sshUrlMatch[1] ?? null;
-  }
-
-  // HTTPS form (with optional embedded credentials): https://[token@]github.com/owner/repo[.git][/]
-  const httpsMatch = trimmed.match(
-    /^https:\/\/(?:[^@]+@)?github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/
-  );
-  if (httpsMatch) {
-    return httpsMatch[1] ?? null;
-  }
-
-  return null;
-}
 
 /**
  * Derive the GitHub `owner/repo` slug from the `origin` remote of the given
@@ -2146,7 +2105,7 @@ export function fetchTaskChildren(
     }
     // Terminal-state (or list-missed) child → per-child fallback, budget-bounded.
     if (now() - startedAt >= DUP_GUARD_OVERALL_BUDGET_MS) {
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] dup-guard budget (${DUP_GUARD_OVERALL_BUDGET_MS}ms) exhausted after ${children.length}/${ids.length} children of ${parent} — checking the partial set (fail-open-on-budget)\n`
       );
       break;
@@ -2393,29 +2352,41 @@ export function decideTasksCreateGuard(
 // parent to enumerate a sibling pool).
 // ---------------------------------------------------------------------------
 
-/** Entrypoint wrapper: resolve the decision and map it to hook output. */
-async function runTasksCreateGuard(input: ToolHookInput): Promise<void> {
+/**
+ * Entrypoint wrapper: resolve the decision and map it to hook output.
+ *
+ * Returns `[decision, outcome]` rather than `void` (mt#5081).
+ * `evaluation-loop-fire-log.md` recorded this path as uninstrumentable because
+ * the inner `switch` bubbled nothing to the call site; each arm already held
+ * the decision, so returning it is the whole change.
+ */
+async function runTasksCreateGuard(
+  input: ToolHookInput
+): Promise<[FireLogDecision, "decided" | "crashed"]> {
   try {
-    await runTasksCreateGuardInner(input);
+    return [await runTasksCreateGuardInner(input), "decided"];
   } catch (err) {
     process.stderr.write(
       `[parallel-work-guard] tasks_create dup-guard errored — failing open (permit): ${
         err instanceof Error ? err.message : String(err)
       }\n`
     );
+    return ["allow", "crashed"];
   }
 }
 
-async function runTasksCreateGuardInner(input: ToolHookInput): Promise<void> {
+async function runTasksCreateGuardInner(input: ToolHookInput): Promise<FireLogDecision> {
   const parentForScope = resolveDuplicateGuardParent(input.tool_input) || undefined;
 
   if (!parentForScope) {
     // Standalone (parentless) create — mt#2813. The duplicate-CHILD matcher
     // below needs a parent to enumerate a sibling pool; a standalone create
     // has none, so it falls through to the STANDALONE-duplicate probe
-    // instead (embeddings search against ACTIVE tasks repo-wide).
+    // instead (embeddings search against ACTIVE tasks repo-wide). That probe
+    // is advisory and records its own fire-log row under its own name
+    // (`standalone-duplicate-matcher`), so this guard's row says `allow`.
     await runStandaloneDuplicateGuard(input);
-    return;
+    return "allow";
   }
 
   const overrideResolution = resolveDuplicateGuardOverride(parentForScope, process.env);
@@ -2429,28 +2400,28 @@ async function runTasksCreateGuardInner(input: ToolHookInput): Promise<void> {
     case "skip":
       if (decision.degraded) {
         // mt#2811 loud degradation: a real check failure (child-enumeration
-        // CLI call errored), not a routine no-op — stderr, not stdout.
+        // CLI call errored), not a routine no-op.
         process.stderr.write(
           `[parallel-work-guard] GUARD DEGRADED (tasks_create dedup skipped): ${decision.reason}\n`
         );
       } else {
-        process.stdout.write(
+        process.stderr.write(
           `[parallel-work-guard] tasks_create dedup skipped — ${decision.reason}\n`
         );
       }
-      return;
+      return "allow";
     case "warn":
-      // stdout for log-grep compatibility; additionalContext so host UIs
-      // that only surface hookSpecificOutput content still see the advisory
+      // stderr for the log line, never stdout, which carries the JSON alone;
+      // additionalContext so host UIs that only surface hookSpecificOutput content still see the advisory
       // (mirrors the open-PR sweep's permit-with-warnings path, PR #1859 R1).
-      process.stdout.write(`${decision.message}\n`);
+      process.stderr.write(`${decision.message}\n`);
       writeOutput({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
           additionalContext: decision.message,
         },
       });
-      return;
+      return "warn";
     case "override": {
       const parent = parentForScope ?? "";
       const title = typeof input.tool_input["title"] === "string" ? input.tool_input["title"] : "";
@@ -2462,10 +2433,10 @@ async function runTasksCreateGuardInner(input: ToolHookInput): Promise<void> {
         overrideResolution.reason
           ? ` reason="${overrideResolution.reason}"`
           : "";
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] override fired: parent=${parent}, title="${title}", duplicate_match=${decision.auditMatch} source=${source}${reasonPart} ts=${ts}\n`
       );
-      return;
+      return "allow";
     }
     case "block":
       writeOutput({
@@ -2475,9 +2446,9 @@ async function runTasksCreateGuardInner(input: ToolHookInput): Promise<void> {
           permissionDecisionReason: decision.message,
         },
       });
-      return;
+      return "deny";
     case "permit":
-      return;
+      return "allow";
   }
 }
 
@@ -2532,13 +2503,21 @@ export function resolveSessionStartLikeTaskId(input: ToolHookInput): string {
 // ---------------------------------------------------------------------------
 
 if (import.meta.main) {
+  const startMs = Date.now();
   const input = await readInput<ToolHookInput>();
+
+  // mt#5081: fire-log every evaluation, exactly once — the merge-gate family's
+  // recorder, reused: one closure for the nine exits below, so the decision
+  // and the exit cannot drift apart. This file carries two guards (the
+  // tasks_create duplicate-child matcher and the open-PR sweep); the catalog
+  // names the module, so the row does too.
+  const recordAndExit: RecordAndExit = makeRecordAndExit(GUARD_NAME, startMs, input);
 
   // tasks_create with a parent → duplicate-child guard (mt#1435). Fires at the
   // mutating action, upstream of where session_start would catch it.
   if (input.tool_name === "mcp__minsky__tasks_create") {
-    await runTasksCreateGuard(input);
-    process.exit(0);
+    const [decision, outcome] = await runTasksCreateGuard(input);
+    recordAndExit(decision, undefined, outcome);
   }
 
   // tasks_dispatch NEW-TASK mode (`title`, no `taskId`) creates the subtask
@@ -2548,25 +2527,25 @@ if (import.meta.main) {
   // `parentTaskId`; without it the guard skips (root create, nothing to dedup).
   // Existing-task mode falls through to the open-PR sweep below.
   if (input.tool_name === DISPATCH_TOOL_NAME && isNewTaskModeDispatch(input.tool_input)) {
-    await runTasksCreateGuard(input);
-    process.exit(0);
+    const [decision, outcome] = await runTasksCreateGuard(input);
+    recordAndExit(decision, undefined, outcome);
   }
 
   // session_start (the original Tier-3 ceiling) OR tasks_dispatch existing-task
   // mode (mt#2657 R3 fix) — both bind a session from a taskId and must run the
   // SAME open-PR sweep. Any other tool exits here.
   if (input.tool_name !== "mcp__minsky__session_start" && input.tool_name !== DISPATCH_TOOL_NAME) {
-    process.exit(0);
+    recordAndExit("allow");
   }
 
   const taskId = resolveSessionStartLikeTaskId(input);
   if (!taskId) {
     // No task identifier (session_start) or new-task-mode tasks_dispatch
     // (nothing pre-existing to check) — can't/needn't run the check; allow.
-    process.stdout.write(
+    process.stderr.write(
       `[parallel-work-guard] No resolvable existing-task id for ${input.tool_name} — check skipped\n`
     );
-    process.exit(0);
+    recordAndExit("allow");
   }
 
   // Override resolution (mt#1637): legacy MINSKY_FORCE_PARALLEL=1 env var,
@@ -2578,7 +2557,7 @@ if (import.meta.main) {
     if (process.env["MINSKY_FORCE_PARALLEL"] === "1") {
       // Legacy env path: audit line format preserved verbatim (spec SC —
       // log-grep consumers key on this exact shape).
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] OVERRIDE active (MINSKY_FORCE_PARALLEL=1) — task=${taskId} ts=${ts}\n`
       );
     } else {
@@ -2586,11 +2565,12 @@ if (import.meta.main) {
         sweepOverride.source === "grant" && sweepOverride.reason
           ? ` reason="${sweepOverride.reason}"`
           : "";
-      process.stdout.write(
+      process.stderr.write(
         `[parallel-work-guard] OVERRIDE active — task=${taskId} source=${sweepOverride.source}${reasonPart} ts=${ts}\n`
       );
     }
-    process.exit(0);
+    // Outcome deliberately UNSET: the guard did not run its check.
+    recordAndExit("allow", sweepOverrideFireLogFields(sweepOverride, process.env));
   }
 
   // Resolve in-scope files (mt#2811: prefers tasks_dispatch's own `scope`
@@ -2601,35 +2581,33 @@ if (import.meta.main) {
     // mt#2811 R1 (PR #1953 review, BLOCKING #3): only report LOUD (stderr,
     // "GUARD DEGRADED") for a GENUINE failure — see shouldReportAsGuardDegraded.
     // A routine "this spec has no scope structure at all" resolution stays
-    // quiet on stdout, matching pre-mt#2811 behavior — that was never the
-    // regression this task fixes, and making every such dispatch noisy on
-    // stderr would be its own new failure mode.
+    // quiet, without the label — that was never the regression this task fixes,
+    // and calling every such dispatch degraded would be its own new failure mode.
     const degraded = shouldReportAsGuardDegraded(resolved);
     const prefix = degraded ? "GUARD DEGRADED: " : "";
-    const stream = degraded ? process.stderr : process.stdout;
     if (resolved.warnings.length > 0) {
       for (const w of resolved.warnings) {
-        stream.write(`[parallel-work-guard] ${prefix}${w}\n`);
+        process.stderr.write(`[parallel-work-guard] ${prefix}${w}\n`);
       }
     } else {
-      stream.write(
+      process.stderr.write(
         `[parallel-work-guard] ${prefix}no in-scope files resolved for ${taskId} ` +
           `(source=${resolved.source}) — parallel-work file-overlap check SKIPPED\n`
       );
     }
-    process.exit(0);
+    recordAndExit("allow");
   }
 
   // Extraction succeeded (possibly via a fallback strategy) — surface how on
-  // stdout (informational: the check DOES run).
+  // stderr (informational: the check DOES run).
   if (resolved.source === "dispatch-scope-param") {
-    process.stdout.write(
+    process.stderr.write(
       `[parallel-work-guard] Using tasks_dispatch 'scope' parameter directly ` +
         `(${resolved.files.length} file(s)) — spec parse skipped\n`
     );
   }
   for (const w of resolved.warnings) {
-    process.stdout.write(`[parallel-work-guard] ${w}\n`);
+    process.stderr.write(`[parallel-work-guard] ${w}\n`);
   }
 
   const inScopeFiles = resolved.files;
@@ -2641,10 +2619,10 @@ if (import.meta.main) {
   // same fail-open posture as the rest of the hook.
   const repo = deriveRepoFromGit(repoDir);
   if (!repo) {
-    process.stdout.write(
+    process.stderr.write(
       `[parallel-work-guard] Could not derive owner/repo from git remote — check skipped\n`
     );
-    process.exit(0);
+    recordAndExit("allow");
   }
 
   // Detect the actual current branch — the only own-branch signal used by
@@ -2666,7 +2644,7 @@ if (import.meta.main) {
   const result = runParallelWorkChecks(checkInput, repoDir, currentBranch);
 
   for (const w of result.warnings) {
-    process.stdout.write(`[parallel-work-guard] ${w}\n`);
+    process.stderr.write(`[parallel-work-guard] ${w}\n`);
   }
 
   if (result.blocked) {
@@ -2679,13 +2657,13 @@ if (import.meta.main) {
         permissionDecisionReason: formatBlockMessage(taskId, result.collisions, actionLabel),
       },
     });
-    process.exit(0);
+    recordAndExit("deny", undefined, "decided");
   }
 
   // When permitting (not blocking), include any aggregated warnings in
   // hookSpecificOutput.additionalContext so host UIs that only surface
-  // hookSpecificOutput content (not stdout) still see them. stdout is kept
-  // for log-grep compatibility.
+  // hookSpecificOutput content still see them. The log lines above go to
+  // stderr; stdout carries this JSON object alone (mt#6007).
   if (result.warnings.length > 0) {
     writeOutput({
       hookSpecificOutput: {
@@ -2693,7 +2671,8 @@ if (import.meta.main) {
         additionalContext: result.warnings.map((w) => `[parallel-work-guard] ${w}`).join("\n"),
       },
     });
+    recordAndExit("warn", undefined, "decided");
   }
 
-  process.exit(0);
+  recordAndExit("allow", undefined, "decided");
 }

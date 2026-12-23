@@ -175,6 +175,15 @@ describe("dispatchToSubagent — capability.escalate", () => {
     expect(questionCall?.prompt).toContain("What is the best approach for X?");
   });
 
+  test("sends only the question when the contextRefs list is empty", async () => {
+    const dispatcher = createMockDispatcher();
+    const routedAsk = makeRoutedAsk(KIND_CAPABILITY_ESCALATE, { contextRefs: [] });
+
+    await dispatchToSubagent(routedAsk, { dispatcher });
+
+    expect(dispatcher.state.calls[0]?.prompt).toBe(routedAsk.question);
+  });
+
   test("includes contextRefs in the prompt when present", async () => {
     const dispatcher = createMockDispatcher();
     const routedAsk = makeRoutedAsk(KIND_CAPABILITY_ESCALATE, {

@@ -24,6 +24,7 @@
  * @see src/domain/calibration/calibration-sweep.ts — pure logic
  */
 
+import { sleep } from "@minsky/shared/sleep";
 import { z } from "zod";
 import {
   sharedCommandRegistry,
@@ -54,6 +55,7 @@ import {
   parseReviewToken,
   reconcileReviewReceipt,
   selectAckablePaths,
+  shouldSurfaceRecords,
   UNKNOWN_SILENT_STRETCH_SESSION_LABEL,
   type CalibrationLogResult,
   type CalibrationRecord,
@@ -62,6 +64,7 @@ import {
 } from "../../../domain/calibration/calibration-sweep";
 import {
   calibrationReviewStorePath,
+  projectStateKey,
   WATERMARK_STORE_FILENAME,
   WATERMARK_LOCK_FILENAME,
   CLAIM_STORE_FILENAME,
@@ -242,12 +245,6 @@ async function findGitRepoRoot(startDir: string): Promise<string> {
   }
 }
 
-/** Duplicated from `dispatcher.ts` / `ingest-runtime.ts` — see the module note above. */
-async function projectStateKey(repoRoot: string): Promise<string> {
-  const { createHash } = await import("node:crypto");
-  return createHash("sha256").update(repoRoot).digest("hex").slice(0, 16);
-}
-
 /**
  * Resolve a `CALIBRATION_LOG_REGISTRY` / derived-entry `path` (still
  * repo-relative — e.g. `.minsky/<name>-calibration.jsonl` or
@@ -259,7 +256,7 @@ export async function resolveCalibrationStatePath(
 ): Promise<string> {
   const { join } = await import("node:path");
   const repoRoot = await findGitRepoRoot(workspacePath);
-  const key = await projectStateKey(repoRoot);
+  const key = projectStateKey(repoRoot);
   const bareName = relPath.replace(/^\.minsky\//, "");
   return join(getMinskyStateDir(), "projects", key, bareName);
 }
@@ -370,11 +367,31 @@ const resolveActorId = resolveCallerActorId;
  * away a pass's classification work over a stale directory. The section holds
  * the lock for two file ops, never for the multi-second sweep, so contention is
  * brief by construction.
+ *
+ * Exported for direct testing (mt#5288): whether the section actually ran under
+ * the lock is not observable through the command's result.
  */
-async function withWatermarkLock<T>(workspacePath: string, critical: () => Promise<T>): Promise<T> {
+export async function withWatermarkLock<T>(
+  workspacePath: string,
+  critical: () => Promise<T>
+): Promise<T> {
   const { mkdir, rm, stat } = await import("node:fs/promises");
+  const { dirname } = await import("node:path");
   const lockPath = await calibrationReviewStore(workspacePath, WATERMARK_LOCK_FILENAME);
-  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // The lock's parent is the project-keyed store directory, which nothing has
+  // created before a project's first write (mt#5288). Without it the
+  // non-recursive mkdir below fails ENOENT on every attempt, the stat fails the
+  // same way, and the loop takes the "vanished, retry immediately" branch until
+  // the deadline — a full `WATERMARK_LOCK_MAX_WAIT_MS` busy-spin that ends with
+  // the critical section running UNLOCKED. Measured: 5.1s for one uncontended
+  // ack in a fresh workspace. Best-effort: if the parent cannot be created, the
+  // loop's own non-contention exit below handles it.
+  await mkdir(dirname(lockPath), { recursive: true }).catch(() => {
+    // intentional-swallow: the acquire loop below sees the same failure on its
+    // own mkdir and proceeds unlocked at once, which is the documented degraded
+    // mode; the critical section's write reports the real error.
+  });
 
   const deadline = Date.now() + WATERMARK_LOCK_MAX_WAIT_MS;
   let held = false;
@@ -383,7 +400,11 @@ async function withWatermarkLock<T>(workspacePath: string, critical: () => Promi
       await mkdir(lockPath, { recursive: false });
       held = true;
       break;
-    } catch {
+    } catch (error) {
+      // Only EEXIST means "held by someone". Any other failure (missing or
+      // unwritable parent, read-only filesystem) is one that waiting cannot
+      // change, so proceed unlocked now instead of spinning to the deadline.
+      if ((error as NodeJS.ErrnoException | null)?.code !== "EEXIST") break;
       // Held by someone. Reap it if the holder looks dead, then retry.
       try {
         const info = await stat(lockPath);
@@ -426,6 +447,90 @@ async function withWatermarkLock<T>(workspacePath: string, critical: () => Promi
  * PR #2599 R1 had caught the same class one property earlier. A formatter whose
  * only verification is a reviewer's eye keeps re-losing fields.
  */
+/**
+ * Fields on {@link CalibrationLogResult} the JSON projection deliberately does
+ * NOT carry through under their own name (mt#5011).
+ *
+ * `entry` is DECOMPOSED rather than dropped: the projection lifts `entry.name`
+ * and `entry.path` to the top level, so a consumer reads `r.name` instead of
+ * `r.entry.name` and nothing is lost.
+ *
+ * This set is the SC3 verdict in executable form. `calibration-projection.test.ts`
+ * asserts that every field of the domain result is either projected or listed
+ * here — so a field added to `CalibrationLogResult` and to neither fails that
+ * test with the field's name. That is the whole point of the set existing: this
+ * task was filed because three computed fields reached the domain result and
+ * never reached this projection, and the only signal a consumer got was a `null`
+ * indistinguishable from a real zero (`CLAUDE.md §Claim Confidence` — a
+ * projection over a missing key is a constructor, not a filter).
+ */
+export const PROJECTION_EXEMPT_RESULT_FIELDS: ReadonlySet<string> = new Set(["entry"]);
+
+/**
+ * Project one {@link CalibrationLogResult} into the shape the `--json` path
+ * returns.
+ *
+ * Extracted from the inline literal it used to be so a test can diff its key set
+ * against the domain result's; see {@link PROJECTION_EXEMPT_RESULT_FIELDS}.
+ */
+export function projectCalibrationLogResult(r: CalibrationLogResult) {
+  return {
+    name: r.entry.name,
+    path: r.entry.path,
+    exists: r.exists,
+    totalFires: r.totalFires,
+    watermarkCount: r.watermarkCount,
+    // mt#4904 (PR #3572 R1): projected for EVERY result, not only
+    // review-due ones. A stranded log that the review-due leg
+    // declines — an absent log, e.g. the retired `policy-coverage`
+    // with a watermark of 1760 — is otherwise reported as
+    // `firesSinceLastReview: 0` with nothing distinguishing it from a
+    // just-reviewed log, which is the silent clamping this task
+    // exists to end. The `reviewDue` entry alone cannot carry it.
+    watermarkStranded: r.watermarkStranded,
+    firesSinceLastReview: r.firesSinceLastReview,
+    suppressedSinceLastReview: r.suppressedSinceLastReview,
+    injectedFiresSinceLastReview: r.injectedFiresSinceLastReview,
+    evaluatedOnlySinceLastReview: r.evaluatedOnlySinceLastReview,
+    // mt#4970: the third withheld-volume column, and the one a reviewer
+    // needs BESIDE `injectedFiresSinceLastReview` to divide by the right
+    // denominator. `/calibration-review` Step 1 instructs reading it and
+    // names the MCP form — which returns this JSON — as the invocation, so
+    // until mt#5011 that instruction pointed at a key the payload lacked.
+    logOnlyFamilySinceLastReview: r.logOnlyFamilySinceLastReview,
+    // mt#5000: the could-not-check SUBSET of `suppressedSinceLastReview`. It has
+    // to reach the JSON for the same reason `logOnlyFamilySinceLastReview` did —
+    // `/calibration-review` reads this payload, and a reviewer asked "is the
+    // suppression gate too broad?" about a population that never ran a check has
+    // been handed an unanswerable question with no way to see that it is one.
+    undeterminedSinceLastReview: r.undeterminedSinceLastReview,
+    distinctFiresSinceLastReview: r.distinctFiresSinceLastReview,
+    ungroupableSinceLastReview: r.ungroupableSinceLastReview,
+    distinctPhrases: r.distinctPhrases,
+    atCountThreshold: r.atCountThreshold,
+    lowDiversity: r.lowDiversity,
+    pastThreshold: r.pastThreshold,
+    // mt#4049 / mt#4970: the two all-withheld gates. `allWithheld` is what
+    // the review-due routing actually keys off; `allSuppressed` is its
+    // narrower predecessor, kept because consumers that specifically mean
+    // "suppressed" read it. Both were reconstructible from
+    // `reviewDue[].reason` for a log the routing DECLARED due, and
+    // unavailable for every log it declined — which is exactly the
+    // population a reviewer is checking when asking whether a gate is too
+    // narrow.
+    allSuppressed: r.allSuppressed,
+    allWithheld: r.allWithheld,
+    firstRecordTimestamp: r.firstRecordTimestamp,
+    newRecordCount: r.newRecords.length,
+    newRecords: r.newRecords,
+    openAskId: r.openAskId,
+    // mt#3610: the JSON path is what an AGENT reads, and an agent is
+    // who misread the records in the originating incident — so the
+    // verdict has to be here, not only in the human-readable text.
+    classifiability: r.classifiability,
+  };
+}
+
 export function formatResult(results: CalibrationLogResult[], reviewDue: ReviewDueLog[]): string {
   const lines: string[] = ["=== Calibration Review Sweep ===", ""];
   const reasonByPath = new Map(reviewDue.map((d) => [d.path, d.reason]));
@@ -541,7 +646,20 @@ export function formatResult(results: CalibrationLogResult[], reviewDue: ReviewD
     } else {
       lines.push(`  Judged text:            n/a — no un-reviewed records to assess`);
     }
-    if (r.atCountThreshold && r.newRecords.length > 0) {
+    // mt#5047: reads the producer's OWN predicate instead of restating it.
+    //
+    // This line used to mirror `computeLogResult`'s gate by hand, and the mirror
+    // broke twice. mt#4049 (PR #3630 R1) widened the producer to
+    // `atCountThreshold || allSuppressed` and left this on `atCountThreshold`
+    // alone — reviewer-caught, with the note "the producer-side gate was widened
+    // and this consumer was not." mt#4970 then widened the producer again to
+    // `allWithheld` (suppressed PLUS log-only-family) and this consumer was left
+    // behind a second time, so a log whose entire volume is log-only would be
+    // routed for review with its records silently dropped here.
+    //
+    // Sharing the predicate is what makes a third recurrence structurally
+    // impossible rather than merely unlikely.
+    if (shouldSurfaceRecords(r) && r.newRecords.length > 0) {
       lines.push(`  New records (${r.newRecords.length}):`);
       for (const rec of r.newRecords.slice(0, 5)) {
         if ("matchedPhrases" in rec) {
@@ -619,10 +737,25 @@ export function formatResult(results: CalibrationLogResult[], reviewDue: ReviewD
         // known to be meaningless. Sibling of the `legLine` branch in
         // `.minsky/hooks/calibration-review-cadence-detector.ts`; both render
         // the comparison instead.
+        // mt#4049: the all-suppressed leg needs its own rendering for the third
+        // time in this family's history, and for the same reason each time —
+        // the shared form quotes a count this leg's own condition invalidates.
+        // Here the misleading half is the OTHER one: `firesSinceLastReview` is
+        // real, but printing it as "N new fires" says the operator saw N, when
+        // the defining fact is that they saw zero.
         d.reason === "watermark-stranded"
           ? `  - ${d.name}: ${d.reason} (watermark ${d.watermarkCount} exceeds ` +
               `${d.totalFires} record(s) — new-fire count not meaningful)`
-          : `  - ${d.name}: ${d.reason} (${d.firesSinceLastReview} new / ${d.totalFires} total fires)`
+          : d.reason === "all-suppressed"
+            ? `  - ${d.name}: ${d.reason} (${d.suppressedSinceLastReview} suppressed, ` +
+              `0 injected — nothing reached the operator)`
+            : // mt#4970: same shape, other column. Quoting the suppressed count
+              // here would print 0 and read as "nothing happened", when the
+              // defining fact is that N matches were never eligible to inject.
+              d.reason === "all-withheld"
+              ? `  - ${d.name}: ${d.reason} (${d.logOnlyFamilySinceLastReview} matched in ` +
+                `log-only families, 0 injected — nothing reached the operator)`
+              : `  - ${d.name}: ${d.reason} (${d.firesSinceLastReview} new / ${d.totalFires} total fires)`
       );
     }
     lines.push(
@@ -652,7 +785,8 @@ export function registerCalibrationCommands(): void {
         schema: z.boolean(),
         description:
           "Advance the watermark for every review-due log — any reason: past-threshold, " +
-          "time-stale, never-reviewed, never-fired or watermark-stranded — marking them as " +
+          "time-stale, never-reviewed, never-fired, watermark-stranded or all-suppressed — " +
+          "marking them as " +
           "reviewed (mt#2878, mt#4904). Without this flag the command is read-only.",
         required: false,
         defaultValue: false,
@@ -672,7 +806,9 @@ export function registerCalibrationCommands(): void {
           "log has grown to by ack time — records that arrive mid-pass stay unreviewed and " +
           "are reported as `midPassArrivals` rather than silently marked seen. A token that " +
           "is malformed, or that claims more records than the log holds, is REJECTED (no " +
-          "watermark moves); one whose count sits below an existing watermark is raised to it.",
+          "watermark moves); one whose count sits below an existing watermark is raised to it " +
+          "— UNLESS that watermark is stranded above the log's own record count, in which case " +
+          "it is reset to 0 and the log's records go back in the review queue (mt#4941).",
         required: false,
       },
       askId: {
@@ -882,9 +1018,10 @@ export function registerCalibrationCommands(): void {
         //
         // mt#2878: this path used to re-derive its own, narrower selection
         // (`results.filter((r) => r.pastThreshold)`) rather than consuming the
-        // `reviewDue` set computed just above. `computeReviewDueLogs` has FIVE
+        // `reviewDue` set computed just above. `computeReviewDueLogs` has SIX
         // legs — past-threshold, time-stale, never-reviewed (mt#2896),
-        // never-fired (mt#3078) and watermark-stranded (mt#4904) — and only the
+        // never-fired (mt#3078), watermark-stranded (mt#4904) and
+        // all-suppressed (mt#4049) — and only the
         // first was ackable, so a log
         // flagged by any other leg could be reviewed but never MARKED reviewed.
         // The cadence hook then re-warned on it every turn with no operator
@@ -934,6 +1071,7 @@ export function registerCalibrationCommands(): void {
         let skippedOpenAskPaths: string[] = [];
         let midPassArrivals: { path: string; count: number }[] = [];
         let clampedPaths: string[] = [];
+        let repairedPaths: string[] = [];
         let unreceiptedPaths: string[] = [];
         let newlyDuePaths: string[] = [];
         let claimHeldPaths: string[] = [];
@@ -976,6 +1114,7 @@ export function registerCalibrationCommands(): void {
           }
           midPassArrivals = reconciliation.midPassArrivals;
           clampedPaths = reconciliation.clampedPaths;
+          repairedPaths = reconciliation.repairedPaths;
           unreceiptedPaths = reconciliation.unreceiptedPaths;
           newlyDuePaths = reconciliation.newlyDuePaths;
           claimHeldPaths = reconciliation.claimHeldPaths;
@@ -1001,9 +1140,40 @@ export function registerCalibrationCommands(): void {
               params.askId
             );
             const { drifted } = await persistWatermarks(watermarks, updated, advancedPaths);
+            const driftedSet = new Set(drifted);
             // An ack whose every target drifted advanced nothing. Reporting it
             // as advanced is what makes the race silent (mt#3899).
-            watermarkAdvanced = drifted.length < advancedPaths.size;
+            //
+            // mt#4941: nor does an ack whose every target was CLAMPED. A clamp
+            // writes the watermark's existing value straight back, so the write
+            // LANDS and nothing moves — which is how 13 permanently-stranded
+            // logs got `watermarkAdvanced: true` from every ack while their
+            // counts sat unchanged. Counting write ATTEMPTS cannot see that;
+            // asking whether the persisted entry differs from the baseline
+            // answers the question the field's name actually asks, and covers
+            // the clamped case, the stranded repair, and a receipt that merely
+            // re-states the current count — without enumerating any of them.
+            //
+            // CREATING an entry counts as movement even at count 0, and that
+            // case is not academic: a `never-fired` log has no records to
+            // count, so its ack changes no number and still takes it out of
+            // the review-due set for good. Comparing counts alone reported
+            // that ack as advancing nothing (caught by mt#4408's AT3).
+            // `lastReviewedAt` is deliberately NOT compared — it changes on
+            // every ack, so including it would make this true unconditionally.
+            // A REPAIR is not an advance either, and in the opposite direction:
+            // it resets a stranded watermark to 0, which moves the number a long
+            // way while recording no review at all. `repairedPaths` reports it,
+            // so a repair-only pass reads honestly as `watermarkAdvanced: false`
+            // beside a populated `repairedPaths` — nothing reviewed, N strands
+            // cleared.
+            const repairedSet = new Set(reconciliation.repairedPaths);
+            watermarkAdvanced = [...advancedPaths].some((p) => {
+              if (driftedSet.has(p) || repairedSet.has(p)) return false;
+              const before = watermarks[p];
+              if (before === undefined) return updated[p] !== undefined;
+              return updated[p]?.lastReviewedCount !== before.lastReviewedCount;
+            });
           }
         }
 
@@ -1011,37 +1181,10 @@ export function registerCalibrationCommands(): void {
           return {
             success: true,
             json: true,
-            results: results.map((r) => ({
-              name: r.entry.name,
-              path: r.entry.path,
-              exists: r.exists,
-              totalFires: r.totalFires,
-              watermarkCount: r.watermarkCount,
-              // mt#4904 (PR #3572 R1): projected for EVERY result, not only
-              // review-due ones. A stranded log that the review-due leg
-              // declines — an absent log, e.g. the retired `policy-coverage`
-              // with a watermark of 1760 — is otherwise reported as
-              // `firesSinceLastReview: 0` with nothing distinguishing it from a
-              // just-reviewed log, which is the silent clamping this task
-              // exists to end. The `reviewDue` entry alone cannot carry it.
-              watermarkStranded: r.watermarkStranded,
-              firesSinceLastReview: r.firesSinceLastReview,
-              suppressedSinceLastReview: r.suppressedSinceLastReview,
-              injectedFiresSinceLastReview: r.injectedFiresSinceLastReview,
-              evaluatedOnlySinceLastReview: r.evaluatedOnlySinceLastReview,
-              distinctPhrases: r.distinctPhrases,
-              atCountThreshold: r.atCountThreshold,
-              lowDiversity: r.lowDiversity,
-              pastThreshold: r.pastThreshold,
-              firstRecordTimestamp: r.firstRecordTimestamp,
-              newRecordCount: r.newRecords.length,
-              newRecords: r.newRecords,
-              openAskId: r.openAskId,
-              // mt#3610: the JSON path is what an AGENT reads, and an agent is
-              // who misread the records in the originating incident — so the
-              // verdict has to be here, not only in the human-readable text.
-              classifiability: r.classifiability,
-            })),
+            // mt#5011: extracted to `projectCalibrationLogResult` so its key
+            // set is diffable against the domain result's in a test. The
+            // comments that lived on individual keys moved with them.
+            results: results.map(projectCalibrationLogResult),
             reviewDue: reviewDue.map((d) => ({
               name: d.name,
               path: d.path,
@@ -1074,6 +1217,9 @@ export function registerCalibrationCommands(): void {
             // the tail rather than infer it from a later sweep.
             midPassArrivals,
             clampedPaths,
+            // mt#4941: the stranded counterpart of `clampedPaths` — watermarks
+            // brought back DOWN to a count their log can actually support.
+            repairedPaths,
             unreceiptedPaths,
             // mt#4391: logs that became review-due AFTER this pass's token was
             // issued. Not advanced, because nobody classified them — the
@@ -1089,11 +1235,32 @@ export function registerCalibrationCommands(): void {
         }
 
         const text = formatResult(results, reviewDue);
-        const suffix = watermarkAdvanced
-          ? "\nWatermarks advanced for review-due logs."
-          : params.ack && skippedOpenAskPaths.length === 0
-            ? "\nNo review-due logs to advance."
-            : "";
+        // PR #3614 R1 (non-blocking, mt#4941): this line used to be derivable
+        // from `watermarkAdvanced` alone, because that flag was true whenever
+        // any write was attempted. It is now false for two passes that did real
+        // work — a repair-only ack and a clamp-only ack — so deriving it that
+        // way prints "No review-due logs to advance." directly above a report of
+        // 13 repairs. That is the same misreport this task exists to end, one
+        // layer up: the operator reads the summary line, not the sixth suffix.
+        //
+        // Both no-advance cases are named, not just the repair one — a
+        // clamp-only ack was already reaching the misleading line before this
+        // change, and the class is "the watermark did not move, for a reason
+        // worth stating" rather than the one instance the reviewer saw.
+        let suffix = "";
+        if (watermarkAdvanced) {
+          suffix = "\nWatermarks advanced for review-due logs.";
+        } else if (repairedPaths.length > 0) {
+          suffix =
+            `\nNo watermark advanced — this pass classified nothing — but ` +
+            `${repairedPaths.length} stranded watermark(s) were repaired (see below).`;
+        } else if (clampedPaths.length > 0) {
+          suffix =
+            `\nNo watermark advanced: all ${clampedPaths.length} target(s) were clamped to the ` +
+            `count already recorded (see below).`;
+        } else if (params.ack && skippedOpenAskPaths.length === 0) {
+          suffix = "\nNo review-due logs to advance.";
+        }
         const clearedSuffix = clearedAskId ? "\nCleared resolved ask from watermark(s)." : "";
         const skippedSuffix =
           skippedOpenAskPaths.length > 0
@@ -1139,6 +1306,14 @@ export function registerCalibrationCommands(): void {
           clampedPaths.length > 0
             ? `\nRaised ${clampedPaths.length} count(s) to the existing watermark — the token ` +
               `predates a later review: ${clampedPaths.join(", ")}`
+            : "";
+        const repairedSuffix =
+          repairedPaths.length > 0
+            ? `\nRepaired ${repairedPaths.length} stranded watermark(s) — each sat ABOVE its log's ` +
+              `record count, so its basis was gone. Reset to 0 rather than to the count this ` +
+              `sweep observed: a stranded sweep shows the reviewer nothing, so those records ` +
+              `have never been classified and are now back in the queue. Expect these logs in ` +
+              `the next sweep with a real backlog: ${repairedPaths.join(", ")}`
             : "";
         const unreceiptedSuffix =
           unreceiptedPaths.length > 0
@@ -1192,6 +1367,7 @@ export function registerCalibrationCommands(): void {
             claimedSuffix +
             midPassSuffix +
             clampedSuffix +
+            repairedSuffix +
             unreceiptedSuffix +
             newlyDueSuffix +
             claimHeldSuffix +
@@ -1205,6 +1381,7 @@ export function registerCalibrationCommands(): void {
           reviewToken,
           midPassArrivals,
           clampedPaths,
+          repairedPaths,
           unreceiptedPaths,
           newlyDuePaths,
           claimHeldPaths,

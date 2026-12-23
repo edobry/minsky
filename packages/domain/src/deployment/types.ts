@@ -171,6 +171,29 @@ export interface WaitForLatestOptions {
    * `./build-identity` is the shared classifier.
    */
   notBefore?: string;
+  /**
+   * The commit the caller expects to be running (mt#5327). Adapters whose
+   * platform cannot replace a deployment by waiting MAY enforce it, failing at
+   * once when the running build cannot be shown to contain this commit: the
+   * local adapter does, since nothing restarts a local process on merge.
+   * Platform adapters ignore it and leave the identity judgement to the caller
+   * (see `notBefore` above).
+   */
+  expectCommitSha?: string;
+  /**
+   * True when the caller is a process that a restart of the checked service
+   * cannot end, so it may wait a restart out. The CLI sets it. A long-lived
+   * server hosting the call (the MCP daemon) must leave it unset: that daemon
+   * is itself a self-restarting local service, its restart waits for the calls
+   * in flight and then cuts them off, so a wait held open inside it either
+   * delays the restart it is waiting for or is cut off by the daemon's own
+   * restart for the same merge.
+   *
+   * Read by the local adapter only, for a service that declares
+   * `local.selfRestart`. Platform adapters ignore it: their deployments are
+   * replaced by the platform, whoever is waiting.
+   */
+  callerOutlivesRestart?: boolean;
 }
 
 /**
@@ -263,17 +286,58 @@ export interface ServiceMetricsSnapshot {
  * for the v1 derivation). `byStatus` lets a consumer threshold on FAILED
  * clusters specifically (M3 restart-loop).
  *
+ * **Local:** the tray app supervises the daemons and records each exit it
+ * observes; the count is read from its log (see `local/tray-restart-log.ts`).
+ * That source tells a crash from an intended restart, so it also fills
+ * `crashCount` and `lastExit`. It records nothing while the tray is not
+ * running, and a daemon ended from outside the tray reads as a crash.
+ *
  * Added mt#2296.
  */
 export interface RestartCountResult {
-  /** Total deployment records created within the window. */
-  count: number;
+  /**
+   * Restarts within the window (Railway: deployment records created; local:
+   * exits the tray supervisor recorded and followed with a new process).
+   * Null when the count could not be established, which is not zero restarts:
+   * see {@link unknownReason}.
+   */
+  count: number | null;
   /** Window length in hours. */
   windowHours: number;
-  /** ISO8601 lower bound of the counted window. */
+  /**
+   * ISO8601 lower bound of what was counted: the window's start, or a later
+   * instant when the source's history begins inside the window.
+   */
   since: string;
   /** Count per normalized DeploymentStatus within the window. */
   byStatus: Partial<Record<DeploymentStatus, number>>;
+  /**
+   * Of the restarts, how many the supervisor classed as crashes with no
+   * operator action behind them. Present only where the platform tells a
+   * crash from an intended restart; a consumer watching for a restart loop
+   * reads this when it is present and {@link count} otherwise. Null when
+   * unknown.
+   */
+  crashCount?: number | null;
+  /**
+   * The most recent recorded exit, inside the window or before it. Present
+   * only where the platform records exits; null when none is on record.
+   */
+  lastExit?: RestartExit | null;
+  /** Why {@link count} is null. Absent when the count is known. */
+  unknownReason?: string;
+}
+
+/** One recorded process exit, as a supervisor classified it. */
+export interface RestartExit {
+  /** The supervisor's class for the exit (the tray's: `crash`, `clean-stop`, `stopped`, ...). */
+  exitClass: string;
+  /** Why it ended, as far as the supervisor knows (`unprompted`, `source-change`, ...). */
+  cause: string;
+  /** Whether an operator's action in the supervisor's own interface is behind it. */
+  operator: boolean;
+  /** ISO8601 time the exit was recorded. */
+  at: string;
 }
 
 /**

@@ -6,7 +6,7 @@
  * `src/cockpit/widgets/interceptor-aggregates.ts` for the two paths behind it.
  * This is a SECOND fetch alongside `useInterceptors`, deliberately: the static
  * catalog is a build-time artifact that only changes when the repo does, while
- * this moves on the sweeper's cadence. Joining them server-side would drag the
+ * this moves every few minutes. Joining them server-side would drag the
  * static half onto the live clock for nothing.
  *
  * THE PAGES DO NOT RECOMPUTE ANY FIGURE HERE. Every state and count comes from
@@ -17,11 +17,12 @@
  * Query keys: ["interceptors", "aggregates"] / ["interceptors", "detail", name]
  */
 import { useQuery } from "@tanstack/react-query";
-import { fetchWidgetData } from "../lib/widget-client";
+import { fetchWidgetPayload } from "../lib/widget-client";
 import type {
   InterceptorAggregateRow,
   InterceptorAggregatesSnapshot,
 } from "@minsky/domain/guard-events/aggregates";
+import type { InterceptorDetailResult as InterceptorDetailPayload } from "../../interceptor-aggregates-cache";
 import { allAggregateRows } from "@minsky/domain/guard-events/interceptor-state";
 
 /** Mirrors `InterceptorAggregatesCatalogPayload` in the widget. */
@@ -30,38 +31,25 @@ export interface InterceptorAggregatesCatalogPayload {
   snapshot: InterceptorAggregatesSnapshot | null;
 }
 
-/** Mirrors `InterceptorDetailResult` in `interceptor-aggregates-cache.ts`. */
-export interface InterceptorDetailPayload {
-  guardName: string;
-  windowDays: number;
-  row: InterceptorAggregateRow | null;
-  /** True when the name is unknown to the fire log entirely — a finding, not an empty row. */
-  unknownToFireLog: boolean;
-  snapshotComputedAt: string | null;
-}
+/** The server's `InterceptorDetailResult`, under the name this hook's callers use. */
+export type { InterceptorDetailPayload };
 
 async function fetchAggregates(): Promise<InterceptorAggregatesCatalogPayload> {
-  const data = await fetchWidgetData("interceptor-aggregates");
-  if (data.state !== "ok") {
-    throw new Error(`interceptor-aggregates widget: ${data.reason}`);
-  }
-  return data.payload as InterceptorAggregatesCatalogPayload;
+  return fetchWidgetPayload<InterceptorAggregatesCatalogPayload>("interceptor-aggregates");
 }
 
 async function fetchDetail(guardName: string): Promise<InterceptorDetailPayload> {
-  const data = await fetchWidgetData("interceptor-aggregates", { guard: guardName });
-  if (data.state !== "ok") {
-    throw new Error(`interceptor-aggregates widget: ${data.reason}`);
-  }
-  return data.payload as InterceptorDetailPayload;
+  return fetchWidgetPayload<InterceptorDetailPayload>("interceptor-aggregates", {
+    guard: guardName,
+  });
 }
 
 /**
  * The catalog snapshot.
  *
- * The server serves this from an off-request cache the sweeper refreshes every
- * 5 minutes, so a 1-minute poll costs a cache read; it exists so a catalog
- * opened before the first tick stops saying "pending" on its own.
+ * The server computes this only when asked and its last result is older than five
+ * minutes, so most polls cost a cache read. The poll keeps an open page current,
+ * and picks up a first result that took longer than the server lets a request wait.
  */
 export function useInterceptorAggregates() {
   return useQuery({
@@ -72,12 +60,27 @@ export function useInterceptorAggregates() {
   });
 }
 
-export function useInterceptorDetail(guardName: string | undefined) {
+/**
+ * How soon to ask again after an answer without the snapshot, or a failed
+ * request. The server renews the snapshot only when asked. After a failed
+ * refresh it waits at least five minutes, and answers without one until then.
+ */
+const MISSING_SNAPSHOT_RETRY_MS = 15_000;
+
+export function useInterceptorDetail(
+  guardName: string | undefined,
+  missingRetryMs: number = MISSING_SNAPSHOT_RETRY_MS
+) {
   return useQuery({
     queryKey: ["interceptors", "detail", guardName],
     queryFn: () => fetchDetail(guardName as string),
     enabled: Boolean(guardName),
     staleTime: 60_000,
+    refetchInterval: (query) => {
+      const { data, errorUpdatedAt } = query.state;
+      const missing = data ? data.snapshotComputedAt === null : errorUpdatedAt > 0;
+      return missing ? missingRetryMs : false;
+    },
   });
 }
 

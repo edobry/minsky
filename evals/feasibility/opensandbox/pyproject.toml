@@ -1,0 +1,15 @@
+[project]
+name = "minsky-opensandbox-feasibility"
+version = "0.1.0"
+description = "mt#5488: offline feasibility probe of Harbor's OpenSandbox environment"
+requires-python = ">=3.13,<3.14"
+# Harbor is pinned to the version evals/ already uses. The SDK and server are pinned to one
+# release so the probe is reproducible; the server's support images are pinned in probe.py.
+dependencies = [
+  "harbor[opensandbox]==0.29.0",
+  "opensandbox==1.3.1",
+  "opensandbox-server==1.3.1",
+]
+
+[tool.uv]
+package = false

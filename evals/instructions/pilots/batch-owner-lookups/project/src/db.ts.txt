@@ -1,0 +1,21 @@
+import { Database, type SQLQueryBindings } from "bun:sqlite";
+
+/** A connection to one database server. */
+export class Db {
+  #sqlite = new Database(":memory:");
+
+  async run(sql: string, params: SQLQueryBindings[] = []): Promise<void> {
+    this.#sqlite.query(sql).run(...params);
+  }
+
+  async all<T>(sql: string, params: SQLQueryBindings[] = []): Promise<T[]> {
+    return this.#sqlite.query(sql).all(...params) as T[];
+  }
+}
+
+export interface Stores {
+  /** The tracker's own database. */
+  tracker: Db;
+  /** The company directory, a separate server. */
+  directory: Db;
+}

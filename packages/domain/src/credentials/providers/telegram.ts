@@ -20,9 +20,13 @@
 import { existsSync } from "fs";
 import { join, resolve } from "path";
 import { spawnSync as nodeSpawnSync } from "child_process";
+import { runBounded, type FinishedRun } from "../bounded-run";
 import type { CredentialProvider, CredentialCheckResult } from "../types";
 
 export const TELEGRAM_PULUMI_SECRET_KEY = "secrets:minsky-reviewer-telegram-bot-token";
+
+/** A normal read takes about 1.5 s. */
+const READ_LIMITS = { timeoutMs: 5_000, graceMs: 1_000 };
 
 /**
  * Resolve the infra/ directory (Pulumi project home) from the server's cwd.
@@ -87,7 +91,9 @@ async function callGetMe(token: string): Promise<CredentialCheckResult> {
     return { ok: false, detail: `Telegram getMe failed (HTTP ${response.status})` };
   }
   const name = data.result?.username ?? data.result?.first_name ?? "bot";
-  return { ok: true, detail: `telegram:@${name}` };
+  const line = `telegram:@${name}`;
+  // Already state-shaped and short — `status` repeats it (mt#5031).
+  return { ok: true, detail: line, status: line };
 }
 
 async function callGetUpdatesSummary(token: string): Promise<CredentialCheckResult> {
@@ -116,6 +122,10 @@ async function callGetUpdatesSummary(token: string): Promise<CredentialCheckResu
       scopeGap: true,
       detail:
         "token valid, but a Telegram webhook is set on this bot — chat-id discovery (getUpdates) is blocked until it is deleted",
+      // The detail explains WHAT TO DO about it, which is right when it is
+      // shown to someone who just pressed Validate and wrong in a status
+      // column. The column takes the condition alone (mt#5031).
+      status: "valid; webhook blocks discovery",
     };
   }
   let body: unknown;
@@ -147,9 +157,17 @@ async function callGetUpdatesSummary(token: string): Promise<CredentialCheckResu
       ok: true,
       scopeGap: true,
       detail: `token valid; no chats visible yet — send ${botHint} one message so chat-id discovery can find you`,
+      // 95 chars — the longest string in the corpus, and an INSTRUCTION rather
+      // than a state. It was the worst offender in the column (~47% truncated)
+      // even though the reported one was Claude Code's (mt#5031).
+      status: "valid; no chats discovered yet",
     };
   }
-  return { ok: true, detail: `token valid; ${chatCount} chat(s) visible to discovery` };
+  return {
+    ok: true,
+    detail: `token valid; ${chatCount} chat(s) visible to discovery`,
+    status: `valid; ${chatCount} chat(s) visible`,
+  };
 }
 
 /** Store the token into the Pulumi stack config (value via STDIN — never argv). */
@@ -196,23 +214,30 @@ async function storeInPulumi(token: string): Promise<{ location: string }> {
   return { location: `pulumi stack config (${TELEGRAM_PULUMI_SECRET_KEY})` };
 }
 
+export type PulumiConfigRun = (infraDir: string, args: readonly string[]) => Promise<FinishedRun>;
+
+/**
+ * `pulumi config ...` for reading, with a deadline. Every read of the principal channel goes through
+ * here. It rejects when `pulumi` did not finish in time or could not start.
+ */
+export const runPulumiConfig: PulumiConfigRun = (infraDir, args) =>
+  runBounded(["pulumi", "-C", infraDir, "config", ...args], pulumiEnv(), READ_LIMITS);
+
 /**
  * Read the stored token back from the Pulumi stack config (PR #1672 R1) so
  * recheck/401-invalidation work for this provider-owned credential. The value
  * is captured and returned in-process — never printed.
+ *
+ * Null = not set. A read that was cut off rejects instead: it says nothing about
+ * the value, and the caller must be able to ask again.
  */
-async function readFromPulumi(): Promise<string | null> {
-  const infraDir = resolveInfraDir();
+export async function readTokenFromPulumi(
+  infraDir: string | null,
+  run: PulumiConfigRun
+): Promise<string | null> {
   if (!infraDir) return null;
-  // NOTE (mt#2729): shares the same un-timeout-bounded-subprocess gap as
-  // storeInPulumi above — out of scope for this task, follow-up note only.
-  const proc = Bun.spawnSync(
-    ["pulumi", "-C", infraDir, "config", "get", TELEGRAM_PULUMI_SECRET_KEY],
-    { stdout: "pipe", stderr: "pipe", env: pulumiEnv() }
-  );
-  if (proc.exitCode !== 0) return null;
-  const token = proc.stdout.toString().trim();
-  return token || null;
+  const { exitCode, stdout } = await run(infraDir, ["get", TELEGRAM_PULUMI_SECRET_KEY]);
+  return exitCode === 0 ? stdout.trim() || null : null;
 }
 
 /** Delete the token from the Pulumi stack config (PR #1672 R1). */
@@ -277,7 +302,7 @@ export const telegramProvider: CredentialProvider = {
   validate: callGetMe,
   test: callGetUpdatesSummary,
   store: storeInPulumi,
-  read: readFromPulumi,
+  read: () => readTokenFromPulumi(resolveInfraDir(), runPulumiConfig),
   remove: removeFromPulumi,
   isConfigured: isConfiguredInPulumi,
   // Deployment-specific provider (mt#2419): only surfaced where this

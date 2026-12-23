@@ -41,6 +41,10 @@ describe("Glob Matching for Rules", () => {
       expect(parseGlobsField(undefined as any)).toEqual([]);
     });
 
+    it("should drop the empty entries left by stray commas", () => {
+      expect(parseGlobsField("**/*.ts,, src/**/*.tsx, ")).toEqual(["**/*.ts", "src/**/*.tsx"]);
+    });
+
     it("should trim whitespace from patterns", () => {
       const globs = " **/*.ts , src/**/*.tsx , !**/*.test.ts ";
 

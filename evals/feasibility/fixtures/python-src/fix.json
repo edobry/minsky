@@ -1,0 +1,1 @@
+[{"path": "src/calc/core.py", "old": "min(value, low)", "new": "min(value, high)"}]

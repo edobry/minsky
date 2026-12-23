@@ -20,6 +20,7 @@ import {
 } from "@minsky/domain/configuration/backend-detection";
 import { updateSessionTaskAssociation } from "@minsky/domain/session/session-task-association";
 import type { SessionProviderInterface } from "@minsky/domain/session/types";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // Supported backends for migration (subset of TaskBackend)
 const MIGRATION_BACKENDS = [TaskBackend.MINSKY, TaskBackend.GITHUB] as const;
@@ -347,6 +348,9 @@ export class TasksMigrateBackendCommand extends BaseTaskCommand<typeof migrateBa
             id: newTaskId,
             status: fullTask.status,
             tags: fullTask.tags,
+            // mt#5136: a migration copies a row, it does not create work — carry
+            // the source's creation channel rather than stamping the migrator's.
+            origin: fullTask.origin ?? undefined,
           });
 
           // Update session task associations if task ID changed
@@ -379,7 +383,7 @@ export class TasksMigrateBackendCommand extends BaseTaskCommand<typeof migrateBa
               log.warn("Failed to update session associations", {
                 taskId,
                 newTaskId,
-                error: error instanceof Error ? error.message : String(error),
+                error: getLoggableErrorSummary(error),
               });
             }
           }
@@ -404,7 +408,7 @@ export class TasksMigrateBackendCommand extends BaseTaskCommand<typeof migrateBa
             log.debug("Failed to check session associations in dry-run", {
               taskId,
               newTaskId,
-              error: error instanceof Error ? error.message : String(error),
+              error: getLoggableErrorSummary(error),
             });
           }
         }
@@ -658,6 +662,26 @@ export class TasksMigrateBackendCommand extends BaseTaskCommand<typeof migrateBa
             targetTaskId,
             reason: "STATUS_MISMATCH",
             details: `Status mismatch: source="${sourceTask.status}" vs target="${targetTask.status}"`,
+          });
+          continue;
+        }
+
+        // 3b. Verify the creation channel survived the copy (mt#5136) — only
+        // when both sides can carry it: a backend that does not store `origin`
+        // (GitHub Issues) reads `undefined`, which is not a mismatch. NULL and
+        // undefined are the same "unknown" and compare equal here.
+        const sourceOrigin = sourceTask.origin ?? null;
+        const targetOrigin = targetTask.origin ?? null;
+        if (
+          sourceTask.origin !== undefined &&
+          targetTask.origin !== undefined &&
+          sourceOrigin !== targetOrigin
+        ) {
+          failed.push({
+            taskId: migratedTask.id,
+            targetTaskId,
+            reason: "ORIGIN_MISMATCH",
+            details: `Creation channel mismatch: source="${sourceOrigin}" vs target="${targetOrigin}"`,
           });
           continue;
         }

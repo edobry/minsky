@@ -76,6 +76,7 @@ import {
 } from "../../packages/domain/src/validation/negative-constraint";
 import type { NegativeConstraintReport } from "../../packages/domain/src/validation/negative-constraint";
 import { logCalibrationRecord } from "./dispatcher";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /** Override env var: set to "1"/"true"/"yes" to suppress detection and emit an audit line. */
 export const OVERRIDE_ENV_VAR = "MINSKY_ACK_BARE_PROHIBITION";
@@ -88,10 +89,7 @@ export const PROMPT_FIELD = "prompt";
 
 /** True when the override env var is set to a recognized truthy value. */
 export function isOverrideActive(env: NodeJS.ProcessEnv = process.env): boolean {
-  const value = env[OVERRIDE_ENV_VAR];
-  if (typeof value !== "string") return false;
-  const normalized = value.toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes";
+  return isTruthyEnvValue(env[OVERRIDE_ENV_VAR]);
 }
 
 /**

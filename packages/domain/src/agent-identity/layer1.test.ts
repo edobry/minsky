@@ -99,3 +99,40 @@ describe("resolveLayer1", () => {
     expect(r1.id).not.toBe(r2.id);
   });
 });
+
+describe("buildLayer1HashId — connectionKey (mt#5446)", () => {
+  test("without a connectionKey the id is byte-identical to the pre-change encoding", () => {
+    // Golden value computed by the implementation as it stood before connectionKey
+    // existed, for BASE_SIGNALS. Pinned so a change to the unkeyed encoding fails
+    // here rather than silently re-keying every existing Layer 1 id.
+    const LEGACY_ID = "99ffc2ca7fb12bb8";
+    expect(resolveLayer1({ name: "claude-code" }, BASE_SIGNALS)).toEqual({
+      kind: KNOWN_KINDS.CLAUDE_CODE,
+      scope: "proc",
+      id: LEGACY_ID,
+    });
+    expect(buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: undefined })).toBe(LEGACY_ID);
+  });
+
+  test("differs between two connections of the same process", () => {
+    const a = buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: "conn-a" });
+    const b = buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: "conn-b" });
+    expect(a).not.toBe(b);
+  });
+
+  test("is the same for one connection across a server restart", () => {
+    const before = buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: "conn-a" });
+    const after = buildLayer1HashId({
+      ...BASE_SIGNALS,
+      pid: 54321,
+      startTimeMs: 1800000000000,
+      connectionKey: "conn-a",
+    });
+    expect(before).toBe(after);
+  });
+
+  test("differs from the process-signal id of the same server", () => {
+    const keyed = buildLayer1HashId({ ...BASE_SIGNALS, connectionKey: "conn-a" });
+    expect(keyed).not.toBe(buildLayer1HashId(BASE_SIGNALS));
+  });
+});

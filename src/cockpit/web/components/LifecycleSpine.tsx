@@ -170,7 +170,10 @@ export function LifecycleSpine({
       <h2 className="text-[11px] font-mono font-semibold tracking-[0.04em] text-muted-foreground m-0">
         LIFECYCLE SPINE — one turn&apos;s trajectory
       </h2>
-      <p className="text-[10px] font-mono text-muted-foreground/70 mt-0.5 mb-2" data-testid="spine-window-note">
+      <p
+        className="text-[10px] font-mono text-muted-foreground/70 mt-0.5 mb-2"
+        data-testid="spine-window-note"
+      >
         {snapshotReady && windowDays !== null
           ? `Sized by fires in the last ${windowDays} day(s), colored by canary-backed health.`
           : "Aggregates pending — placement only; size and health arrive with the first rollup."}
@@ -188,7 +191,9 @@ export function LifecycleSpine({
               >
                 <span className="text-[10px] font-semibold text-foreground">{station.label}</span>
                 {station.point && (
-                  <span className="text-[9px] font-mono text-muted-foreground">{station.point}</span>
+                  <span className="text-[9px] font-mono text-muted-foreground">
+                    {station.point}
+                  </span>
                 )}
                 {station.populationGap ? (
                   <span
@@ -250,7 +255,10 @@ export function LifecycleSpine({
       </div>
 
       {(unplaced.length > 0 || stationless.length > 0 || excluded.length > 0) && (
-        <p className="mt-1 text-[9px] font-mono text-muted-foreground/70" data-testid="spine-population-note">
+        <p
+          className="mt-1 text-[9px] font-mono text-muted-foreground/70"
+          data-testid="spine-population-note"
+        >
           {unplaced.length > 0 &&
             `${unplaced.length} unplaced (no declared point): ${unplaced.map((e) => e.guardName).join(", ")}. `}
           {stationless.length > 0 &&

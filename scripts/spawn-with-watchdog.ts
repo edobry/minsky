@@ -69,8 +69,10 @@
  * escalation is defense for the general case.
  *
  * @see mt#3156 — originating task, all three occurrences
- * @see scripts/run-tests-gated.ts, scripts/run-tests-main.ts, scripts/run-tests-mcp-isolated.ts
+ * @see scripts/run-tests-gated.ts, scripts/run-tests-main.ts, scripts/run-tests-main-sharded.ts
  */
+
+import { sleep } from "@minsky/shared/sleep";
 
 /** Default grace period between SIGTERM and the SIGKILL escalation. */
 const DEFAULT_GRACE_MS = 5_000;
@@ -92,8 +94,6 @@ export const WATCHDOG_BUDGETS_MS = {
   GATED_STEP: 1_200_000, // 20 min
   /** `run-tests-main.ts` -> `bun test` (~103s observed). */
   MAIN: 900_000, // 15 min
-  /** `run-tests-mcp-isolated.ts` -> `bun test` for ONE file. */
-  MCP_ISOLATED_PER_FILE: 300_000, // 5 min
   /**
    * `run-related-tests.ts` -> `bun test` for ONE partition of the pre-commit
    * related set (mt#3765). Deliberately the tightest budget here, and sized on
@@ -116,13 +116,13 @@ export const WATCHDOG_BUDGETS_MS = {
    * partition (mt#3765, PR #2733 R1).
    *
    * A per-partition budget alone does not bound the gate: a set that splits
-   * into regular + cockpit-web + N services + M isolated src/mcp files can
-   * spend PARTITION_BUDGET on each, so the total is unbounded in the number of
-   * partitions. `related-tests-check.ts` wraps the whole gate at
-   * RELATED_TESTS_WRAPPER and treats a kill as a hard FAILURE — so an
-   * unbounded total would let two timed-out partitions (120s) blow the wrapper
-   * and reintroduce exactly the unpassable state this task removed, on the one
-   * path where the timeout is NOT reported as a deferral.
+   * into regular + cockpit-web + N services can spend PARTITION_BUDGET on
+   * each, so the total is unbounded in the number of partitions.
+   * `related-tests-check.ts` wraps the whole gate at RELATED_TESTS_WRAPPER and
+   * treats a kill as a hard FAILURE — so an unbounded total would let two
+   * timed-out partitions (120s) blow the wrapper and reintroduce exactly the
+   * unpassable state this task removed, on the one path where the timeout is
+   * NOT reported as a deferral.
    *
    * The gate self-reports within this bound instead, leaving the wrapper as a
    * backstop that only fires on a genuine anomaly.
@@ -162,7 +162,7 @@ export const WATCHDOG_BUDGETS_MS = {
  * ~200ms alone, each green on an unchanged retry.
  *
  * **Why NOT applied to narrow runs.** `package.json`'s `test:components` /
- * `test:hooks` / `test:eslint-rules`, and the single-file invocation documented
+ * `test:eslint-rules`, `run-tests-hooks.ts`, and the single-file invocation documented
  * in `build-and-test.mdc`, deliberately keep 15s. They do not run against 800+
  * competing files, so they have no contention to absorb — and a tight timer is
  * useful feedback when you are iterating on one file. Every recorded starvation
@@ -192,8 +192,13 @@ export interface WatchdogSpawnOptions {
   budgetMs: number;
   /** Delay between SIGTERM and SIGKILL. Defaults to 5s. */
   graceMs?: number;
-  /** Extra environment for the child (merged over `process.env`). */
-  env?: Record<string, string>;
+  /**
+   * Extra environment for the child, merged over `process.env`. A key set to
+   * `undefined` is REMOVED from the child's environment rather than inherited —
+   * the only way a caller can stop a parent variable (for example a git hook's
+   * `GIT_INDEX_FILE`) from reaching the child (mt#5381).
+   */
+  env?: Record<string, string | undefined>;
   /**
    * When true the child writes straight through to this process's stdout and
    * stderr and the returned `stdout`/`stderr` are empty. When false (default)
@@ -446,6 +451,26 @@ function signalPid(pid: number, signal: NodeJS.Signals): boolean {
   }
 }
 
+/** Loud, not silent (PR #2963 R1): what the killed process started may still be running. */
+function warnDescendantsUnknown(): void {
+  process.stderr.write(
+    "[mt#4098] WARNING: could not enumerate descendants — neither `ps` nor `pgrep` " +
+      "is available. Killing only the direct child; anything it spawned may be orphaned.\n"
+  );
+}
+
+/**
+ * SIGKILLs `proc` and every process below it. A process that `proc` started and that lives on
+ * also holds its output pipes open, so a caller reading them to the end would wait for it.
+ */
+export function killProcessTree(proc: { pid: number; kill(signal: NodeJS.Signals): void }): void {
+  // Listed first: once `proc` is dead, nothing links its children to it any more.
+  const { pids, enumerationFailed } = scanDescendants(proc.pid);
+  if (enumerationFailed) warnDescendantsUnknown();
+  proc.kill("SIGKILL");
+  for (const pid of pids) signalPid(pid, "SIGKILL");
+}
+
 /** How often to re-check whether SIGTERM'd descendants have exited. */
 const SURVIVOR_POLL_MS = 100;
 
@@ -462,7 +487,7 @@ async function killSurvivors(pids: number[], graceMs: number): Promise<number> {
   let survivors = pids.filter(isProcessAlive);
 
   while (survivors.length > 0 && performance.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, SURVIVOR_POLL_MS));
+    await sleep(SURVIVOR_POLL_MS);
     survivors = survivors.filter(isProcessAlive);
   }
 
@@ -480,6 +505,21 @@ async function killSurvivors(pids: number[], graceMs: number): Promise<number> {
  * to `timedOut: true`, so a caller that only inspects the exit code still
  * treats the hang as a failure and can never report it as a pass.
  */
+/**
+ * The child environment: `extra` merged over `base`, with every key whose merged
+ * value is `undefined` dropped. Exported for unit testing (mt#5381).
+ */
+export function mergeChildEnv(
+  base: Record<string, string | undefined>,
+  extra: Record<string, string | undefined> | undefined
+): Record<string, string> {
+  const merged: Record<string, string> = {};
+  for (const [key, value] of Object.entries({ ...base, ...extra })) {
+    if (value !== undefined) merged[key] = value;
+  }
+  return merged;
+}
+
 export async function spawnWithWatchdog(
   cmd: string[],
   options: WatchdogSpawnOptions
@@ -492,7 +532,7 @@ export async function spawnWithWatchdog(
   const startedAt = performance.now();
 
   const proc = Bun.spawn(cmd, {
-    env: options.env ? { ...process.env, ...options.env } : process.env,
+    env: options.env ? mergeChildEnv(process.env, options.env) : process.env,
     stdout: options.inheritStdio ? "inherit" : "pipe",
     stderr: options.inheritStdio ? "inherit" : "pipe",
     stdin: "ignore",
@@ -523,15 +563,10 @@ export async function spawnWithWatchdog(
     const scan = scanDescendants(proc.pid);
     descendants = scan.pids;
     descendantScanFailed = scan.enumerationFailed;
-    if (scan.enumerationFailed) {
-      // Loud, not silent (PR #2963 R1). This run degrades to the pre-mt#4098
-      // child-only kill; saying so on stderr puts it in the CI log next to the
-      // timeout that caused it, and `descendantScanFailed` carries it to callers.
-      process.stderr.write(
-        "[mt#4098] WARNING: could not enumerate descendants — neither `ps` nor `pgrep` " +
-          "is available. Killing only the direct child; anything it spawned may be orphaned.\n"
-      );
-    }
+    // This run then degrades to the pre-mt#4098 child-only kill; the warning puts
+    // that in the CI log next to the timeout that caused it, and
+    // `descendantScanFailed` carries it to callers.
+    if (scan.enumerationFailed) warnDescendantsUnknown();
     proc.kill("SIGTERM");
     for (const pid of descendants) {
       if (signalPid(pid, "SIGTERM")) reapedDescendants++;

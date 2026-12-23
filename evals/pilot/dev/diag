@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+docker run --rm --network none --platform linux/amd64 --entrypoint /bin/sh -v "$PWD/pilot/dev/bun:/opt/bun:ro" -v "$PWD/pilot/dev/arm:/lib/aarch64-linux-gnu:ro" -v "$PWD/pilot/dev/arm/ld-linux-aarch64.so.1:/lib/ld-linux-aarch64.so.1:ro" "$(cat pilot/dev.image)" -c 'cd /app; /opt/bun node_modules/typescript/lib/tsc.js --version; /opt/bun node_modules/eslint/bin/eslint.js src/components/structures/RoomSearchView.tsx; echo lint=$?; /opt/bun node_modules/jest/bin/jest.js --runInBand --runTestsByPath test/components/structures/RoomSearchView-test.tsx --silent; echo test=$?'

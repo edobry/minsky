@@ -54,12 +54,15 @@ import {
   closeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { UUID_RE } from "@minsky/shared/constants";
+import { canonicalMinskyToolName } from "./types";
 
 // ---------------------------------------------------------------------------
 // Transcript JSONL types (minimal subset the detectors use)
 // ---------------------------------------------------------------------------
 
 export interface TranscriptLine {
+  payload?: Record<string, unknown>;
   type?: string;
   message?: {
     role?: string;
@@ -115,8 +118,44 @@ export interface TranscriptLine {
 // ---------------------------------------------------------------------------
 
 /**
+ * Gives the calls of Minsky tools in `line` the names that `readInput` gives them. Without this, a
+ * guard that asks whether a tool ran would miss a call made under another server name, and refuse
+ * somebody who did what it asks for.
+ */
+function canonicalizeToolCalls(line: TranscriptLine | null): void {
+  if (line?.type === "tool_use") {
+    if (typeof line.name === "string") line.name = canonicalMinskyToolName(line.name);
+    if (typeof line.tool_name === "string")
+      line.tool_name = canonicalMinskyToolName(line.tool_name);
+  }
+  const content = line?.message?.content;
+  if (!Array.isArray(content)) return;
+  for (const block of content as Array<Record<string, unknown> | null>) {
+    if (block?.["type"] === "tool_use" && typeof block["name"] === "string") {
+      block["name"] = canonicalMinskyToolName(block["name"]);
+    }
+  }
+}
+
+/**
+ * True for a line that holds a `message` but is not part of the conversation. The line's type
+ * decides that; a role alone proves nothing.
+ *
+ * Claude Code also logs a copy of each message it sends to the API, as a line of type
+ * `api-request-blob` (first seen 2026-11-15, version 2.1.322). A copy has the role user, assistant
+ * or system and the full content, but no uuid and no timestamp. Taken by role, it passed for a
+ * typed prompt, so the turn seemed to start after it, and its tool calls and results counted twice.
+ * The two types that count are named here, so a type added later stays out as well.
+ */
+function holdsForeignMessage(line: TranscriptLine | null): boolean {
+  return line?.message !== undefined && line.type !== "user" && line.type !== "assistant";
+}
+
+/**
  * Parse a JSONL transcript file. Returns one object per non-blank line,
- * skipping malformed lines. Never throws — returns [] on any read error.
+ * skipping malformed lines and copies of messages ({@link holdsForeignMessage}).
+ * Never throws — returns [] on any read error.
+ * Calls of Minsky tools carry the name `mcp__minsky__<tool>`, whatever the server is called.
  */
 export function parseTranscript(transcriptPath: string): TranscriptLine[] {
   let raw: string;
@@ -131,7 +170,10 @@ export function parseTranscript(transcriptPath: string): TranscriptLine[] {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
-      result.push(JSON.parse(trimmed) as TranscriptLine);
+      const parsed = JSON.parse(trimmed) as TranscriptLine;
+      if (holdsForeignMessage(parsed)) continue;
+      canonicalizeToolCalls(parsed);
+      result.push(parsed);
     } catch {
       // skip malformed line, continue
     }
@@ -360,6 +402,75 @@ export function resolveParentTranscriptLinesForPath(
 }
 
 // ---------------------------------------------------------------------------
+// Writer-scoped line resolution (mt#5108 — provenance guards)
+// ---------------------------------------------------------------------------
+
+/**
+ * Where {@link resolveWriterTranscriptLines} found the writer's lines.
+ *
+ * `writer-missing` is a distinct value rather than a fallback to `parent`
+ * because the two mean different things to a provenance guard: `parent` is a
+ * main-thread write judged against its own conversation; `writer-missing` is a
+ * subagent write whose transcript could not be located, and a guard that quietly
+ * judged it against the parent would be reproducing the miss this helper exists
+ * to close — under a verdict, where nobody would look for it.
+ */
+export type WriterTranscriptSource = "parent" | "writer" | "writer-missing";
+
+export interface WriterTranscriptLines {
+  lines: TranscriptLine[];
+  source: WriterTranscriptSource;
+}
+
+/**
+ * Resolve the lines of the transcript that recorded the CALLING agent's own
+ * tool calls — the WRITER of the artifact a provenance guard is about to judge.
+ *
+ * `ctx.transcriptLines` is the PARENT conversation's lines by construction
+ * (mt#3293; see `registry.ts`). That is right for the turn-extraction consumers
+ * the field was hoisted for, and wrong for a guard adjudicating a writer's
+ * CLAIM against the runs that back it: when a dispatched subagent runs the
+ * tests, runs the negative control, and calls `session_pr_create` itself — the
+ * `implementer` pattern — every run the record describes is in
+ * `<session-dir>/subagents/agent-<agent_id>.jsonl`, and the parent holds none
+ * of it. Measured over 30 days of subagent writes (306 records on 371 writes):
+ * judged against the parent, 201 undischarged; against the writer, 27.
+ *
+ * WRITER-ONLY, not parent+writer, and that was measured rather than reasoned
+ * out. The union bought nothing on the same population: every record it
+ * discharged beyond writer-only was either a parent run that happened AFTER the
+ * subagent's write (which a PreToolUse guard could never have seen) or a parent
+ * test run on a different task, hours earlier, discharging a block that was not
+ * about it. The orchestrator's runs are not the subagent's evidence.
+ *
+ * - No `agentId` → `parent`: `parentLines` returned unchanged, so a main-thread
+ *   write is judged exactly as before mt#5108.
+ * - `agentId` present and a candidate ends in `subagents/agent-<agentId>.jsonl`
+ *   → `writer`: that file parsed alone. The match is the directory-qualified
+ *   suffix `record-subagent-invocation.ts` uses, never a bare basename — a
+ *   similarly-named file outside a `subagents/` directory is not the writer.
+ * - `agentId` present and no such candidate → `writer-missing`, no lines. The
+ *   caller records `skipped`; see {@link WriterTranscriptSource} for why this
+ *   does not fall back to the parent.
+ *
+ * `resolveTranscriptCandidates` already places the per-agent file in the
+ * candidate list whenever `agent_id` is present (its third entry), so the path
+ * is known to every dispatched guard; this helper is the consumption side.
+ */
+export function resolveWriterTranscriptLines(
+  agentId: string | undefined,
+  transcriptCandidates: readonly string[] | undefined,
+  parentLines: TranscriptLine[],
+  parseTranscriptFn: (path: string) => TranscriptLine[] = parseTranscript
+): WriterTranscriptLines {
+  if (!agentId) return { lines: parentLines, source: "parent" };
+  const writerSuffix = join("subagents", `agent-${agentId}.jsonl`);
+  const writerPath = transcriptCandidates?.find((candidate) => candidate.endsWith(writerSuffix));
+  if (!writerPath) return { lines: [], source: "writer-missing" };
+  return { lines: parseTranscriptFn(writerPath), source: "writer" };
+}
+
+// ---------------------------------------------------------------------------
 // Per-session dedupe-log primitives (mt#3003 — shared dedup helpers)
 // ---------------------------------------------------------------------------
 
@@ -448,10 +559,6 @@ export function sessionHasLoggedKey(
 // Real-user-prompt discriminator
 // ---------------------------------------------------------------------------
 
-function isUserRole(line: TranscriptLine): boolean {
-  return line.type === "user" || line.message?.role === "user";
-}
-
 /**
  * Claude Code-synthesized markers recorded with `role: "user"` and a single
  * `{ type: "text" }` content block that are NOT actual human input — they
@@ -520,7 +627,8 @@ function isRealTextBlock(block: unknown): boolean {
 /**
  * True iff `line` is a REAL user prompt (text from the human), as opposed to a
  * `tool_result` line that Claude Code also records with user role, or a
- * {@link SYNTHETIC_INTERRUPT_MARKERS} harness-internal marker.
+ * {@link SYNTHETIC_INTERRUPT_MARKERS} harness-internal marker. The line's type must be `user`;
+ * the role is not looked at, since a copied request has it too ({@link holdsForeignMessage}).
  *
  * A real prompt carries text content:
  *   - `message.content` is a STRING that is not itself (once trimmed) a
@@ -538,7 +646,7 @@ function isRealTextBlock(block: unknown): boolean {
  * array-content-block shape actually observed in the wild).
  */
 export function isRealUserPrompt(line: TranscriptLine): boolean {
-  if (!isUserRole(line)) return false;
+  if (line.type !== "user") return false;
   // Harness-synthetic user-role lines (skill bodies, re-invocation notices)
   // are marked isMeta and are never human prompts (mt#2357).
   if (line.isMeta === true) return false;
@@ -598,14 +706,8 @@ export function findRealPromptIndices(lines: TranscriptLine[]): number[] {
  * private there, so the second detector needing a window would otherwise have had to
  * copy it. Hoisting rather than copying is what keeps the boundary rule single.
  *
- * **Pending migration:** `pre-narration-detector.ts` still carries its own private
- * copy. It could not be touched when this landed — open PR #3412 changes that file
- * and `parallel-work-guard` correctly denied the overlap — so the duplicate is
- * deliberate and short-lived. Migrate it onto this export and delete the private one
- * once #3412 merges; the two are byte-equivalent in behaviour, which is what makes
- * the migration a deletion rather than a rewrite. Tracked in mt#4701's spec under
- * `## Parallel-work reframe`, with a 2026-09-01 threshold for filing it separately
- * if #3412 has not merged.
+ * `pre-narration-detector.ts` consumes this export (its former private copy was
+ * deleted once it could be migrated, mt#5266).
  *
  * @param windowTurns turns to include. **Pass `>= 1`.** A window LARGER than the
  *                    transcript yields the whole transcript, which is the safe
@@ -615,9 +717,8 @@ export function findRealPromptIndices(lines: TranscriptLine[]): number[] {
  *                    the single most recent turn. That is the opposite of the safe
  *                    direction, and a suppressor built on it would silently stop
  *                    suppressing. Behaviour is preserved verbatim from the
- *                    `pre-narration-detector.ts` original rather than "fixed" here,
- *                    so the pending migration above stays a deletion rather than a
- *                    semantic change; pinned by a test.
+ *                    original `pre-narration-detector.ts` implementation rather than
+ *                    "fixed" here; pinned by a test.
  */
 export function windowSlice(lines: TranscriptLine[], windowTurns: number): TranscriptLine[] {
   let boundaries = 0;
@@ -878,7 +979,7 @@ function textFromContent(content: unknown): string[] {
 export function extractAssistantText(turnLines: TranscriptLine[]): string {
   const parts: string[] = [];
   for (const line of turnLines) {
-    if (line.type === "assistant" || line.message?.role === "assistant") {
+    if (line.type === "assistant") {
       parts.push(...textFromContent(line.message?.content));
     }
   }
@@ -933,6 +1034,35 @@ export function findToolUseInputs(
   lines: TranscriptLine[],
   toolName: string
 ): Array<Record<string, unknown>> {
+  return findToolUseInputsMatching(lines, (name) => name === toolName);
+}
+
+/**
+ * {@link findToolUseInputs} with the name test supplied by the caller, so a
+ * caller that NORMALIZES names can reach the same inputs.
+ *
+ * This exists because the exact-match form above is a trap for exactly that
+ * caller. Live transcripts carry the MCP-prefixed spelling
+ * (`mcp__minsky__tasks_search`), so `findToolUseInputs(lines, "tasks_search")`
+ * returns ZERO on real data while returning the expected rows on a synthetic
+ * fixture written with bare names — the failure is invisible to a unit test and
+ * total in production. `normalizeToolName` in `./evidence-provenance-table`
+ * already owns that normalization for the membership tests; this lets the
+ * inputs be fetched through the same predicate rather than a second, divergent
+ * spelling rule.
+ *
+ * The predicate is passed the RAW name; normalize inside it.
+ *
+ * The `typeof n === "string"` guards are not a behavior change for
+ * {@link findToolUseInputs} (PR #3642 R1 asked): its predicate is `n === toolName`
+ * against a `string`, and no non-string value is ever `===` a string. The guards
+ * exist so an arbitrary caller predicate is handed a `string` rather than
+ * `unknown`.
+ */
+export function findToolUseInputsMatching(
+  lines: TranscriptLine[],
+  matches: (toolName: string) => boolean
+): Array<Record<string, unknown>> {
   const inputs: Array<Record<string, unknown>> = [];
   const pushInput = (raw: unknown): void => {
     inputs.push(raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {});
@@ -940,12 +1070,13 @@ export function findToolUseInputs(
   for (const line of lines) {
     if (line.type === "tool_use") {
       const n = line.name ?? line.tool_name;
-      if (n === toolName) pushInput(line.input);
+      if (typeof n === "string" && matches(n)) pushInput(line.input);
     }
     const content = line.message?.content;
     if (Array.isArray(content)) {
       for (const block of content as Array<Record<string, unknown>>) {
-        if (block && block["type"] === "tool_use" && block["name"] === toolName) {
+        const n = block?.["name"];
+        if (block && block["type"] === "tool_use" && typeof n === "string" && matches(n)) {
           pushInput(block["input"]);
         }
       }
@@ -1348,9 +1479,6 @@ export function extractLastUserMessage(lines: TranscriptLine[]): string {
   return "";
 }
 
-/** A full 36-char canonical UUID. */
-const BINDING_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /** An ADR-029 numeric short id, e.g. `mem#1045`. */
 const BINDING_SHORT_ID_RE = /^(?:ask|mem|ws)#\d+$/i;
 
@@ -1422,7 +1550,7 @@ function bindEntityIdsByFieldName(node: Record<string, unknown>): FieldNameBindi
   const id = node["id"];
   const shortId = node["shortId"];
   if (typeof id !== "string" || typeof shortId !== "string") return { outcome: "not-applicable" };
-  if (!BINDING_UUID_RE.test(id) || !BINDING_SHORT_ID_RE.test(shortId)) {
+  if (!UUID_RE.test(id) || !BINDING_SHORT_ID_RE.test(shortId)) {
     return { outcome: "not-applicable" };
   }
 
@@ -1542,7 +1670,7 @@ export function collectShortIdBindings(lines: TranscriptLine[]): Map<string, str
       const shortIds = new Set<string>();
       for (const value of Object.values(node as Record<string, unknown>)) {
         if (typeof value !== "string") continue;
-        if (BINDING_UUID_RE.test(value)) uuids.add(value.toLowerCase());
+        if (UUID_RE.test(value)) uuids.add(value.toLowerCase());
         else if (BINDING_SHORT_ID_RE.test(value)) shortIds.add(value.toLowerCase());
       }
       uuid = uuids.size === 1 ? [...uuids][0] : undefined;

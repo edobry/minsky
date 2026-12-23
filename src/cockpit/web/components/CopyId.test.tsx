@@ -69,9 +69,7 @@ describe("buildCopyPayload (pure core)", () => {
   });
 
   test("link action: a task id's '#' is percent-encoded (AT2)", () => {
-    expect(buildCopyPayload("task", "mt#2410", undefined, "link")).toBe(
-      "minsky://task/mt%232410"
-    );
+    expect(buildCopyPayload("task", "mt#2410", undefined, "link")).toBe("minsky://task/mt%232410");
   });
 });
 
@@ -123,21 +121,23 @@ describe("CopyId", () => {
 // ---------------------------------------------------------------------------
 
 describe("CopyId — wiring (real clipboard via happy-dom, driven by user-event)", () => {
-  test("mouse: Copy ID writes buildCopyPayload's \"id\" payload to the clipboard and shows Copied feedback", async () => {
+  test('mouse: Copy ID writes buildCopyPayload\'s "id" payload to the clipboard and shows Copied feedback', async () => {
     const user = userEvent.setup();
     render(<CopyId type="ask" id={ASK_ID} />);
 
     await user.click(screen.getByRole("button", { name: "Copy ask id" }));
     await user.click(await screen.findByText("Copy ID"));
 
-    expect(await navigator.clipboard.readText()).toBe(buildCopyPayload("ask", ASK_ID, undefined, "id"));
+    expect(await navigator.clipboard.readText()).toBe(
+      buildCopyPayload("ask", ASK_ID, undefined, "id")
+    );
     // Icon/label swap: "Copied" feedback renders transiently. (The ~2s revert
     // itself is exercised deterministically, with a fake timer, in the
     // "copy feedback timing" describe block below — no real-time wait here.)
     await screen.findByText("Copied");
   });
 
-  test("mouse: Copy link writes buildCopyPayload's \"link\" payload to the clipboard", async () => {
+  test('mouse: Copy link writes buildCopyPayload\'s "link" payload to the clipboard', async () => {
     const user = userEvent.setup();
     render(<CopyId type="task" id="mt#2410" />);
 

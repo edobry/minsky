@@ -306,7 +306,15 @@ export function tokenizeEntities(text: string, index: EntityIndex): EntityToken[
     // reordering and self-documenting (mt#2536 R1: reviewer flagged positional
     // brittleness in the prior `match[0..6]` destructuring).
     const fullMatch = match[0];
-    const { minskyUri, taskId, uuid: uuidCandidate, httpsUrl, prRef, prNumber, shortId } = match.groups ?? {};
+    const {
+      minskyUri,
+      taskId,
+      uuid: uuidCandidate,
+      httpsUrl,
+      prRef,
+      prNumber,
+      shortId,
+    } = match.groups ?? {};
     const matchStart = match.index;
 
     if (matchStart > lastIndex) pushText(text.slice(lastIndex, matchStart));
@@ -523,8 +531,9 @@ export function pathToEntity(path: string): {
   if (path.includes("?") || path.includes("#")) return null;
   // `/<segment>/<encodedId>` — first path segment maps 1:1 to a
   // RoutableEntityType (entityToPath's switch, inverted).
-  const match =
-    /^\/(tasks|ask|memory|agents|changeset|conversation|interceptors)\/(.+)$/.exec(path);
+  const match = /^\/(tasks|ask|memory|agents|changeset|conversation|interceptors)\/(.+)$/.exec(
+    path
+  );
   if (!match) return null;
   const [, segment, encodedId] = match;
   const SEGMENT_TO_TYPE: Record<string, RoutableEntityType> = {

@@ -34,6 +34,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { getStateDir, atomicWriteJSON } from "./lifecycle";
 import { log } from "@minsky/shared/logger";
+import type { UnsafeSql } from "@minsky/domain/persistence/schema-drift-detector";
 import { ProdStateSweepTracker } from "./prod-state-sweep-tracker";
 import { describeQueryFailure, describeSourceFailure } from "./source-failure-log";
 
@@ -66,11 +67,6 @@ export interface ProdStateSnapshot {
 export interface ProdStateCacheRecord extends ProdStateSnapshot {
   /** ISO-8601 timestamp of when this snapshot was read from the prod DB. */
   checkedAt: string;
-}
-
-/** Minimal raw-SQL surface needed to read the ledger (matches the persistence provider's `getRawSqlConnection()`). */
-export interface UnsafeSql {
-  unsafe: (query: string, params?: unknown[]) => Promise<Array<Record<string, unknown>>>;
 }
 
 /**

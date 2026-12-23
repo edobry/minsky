@@ -7,11 +7,8 @@
  */
 
 import { describe, test, expect } from "bun:test";
-import { setupTestMocks } from "../../../../../src/utils/test-utils/mocking";
 import { LocalConfigCredentialStore, type CredentialFs } from "./local-config-credential-store";
 import type { AppCredentials } from "./types";
-
-setupTestMocks();
 
 const SAMPLE_CREDS: AppCredentials = {
   appId: 12345,

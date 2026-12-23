@@ -5,7 +5,7 @@
  * (Policy-coverage, Diff-signature, Trajectory-probe, Post-mortem) implements
  * the `Detector` interface and produces `DetectionSignal[]`.
  *
- * Reference: docs/research/mt1035-system3-detector.md §Detector interface
+ * Reference: https://app.notion.com/p/439937f03cb4811f899ae1cee79e9265 §Detector interface
  * Reference: docs/architecture/adr-008-attention-allocation-subsystem.md §Detection
  */
 

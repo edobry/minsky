@@ -10,7 +10,7 @@ import {
   boolean,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import type { AskKind, AskState, AskOption, ContextRef } from "../../ask/types";
+import type { AnswerPath, AskKind, AskState, AskOption, ContextRef } from "../../ask/types";
 import { projectsTable } from "./projects-schema";
 import { shortIdColumn, shortIdUniqueIndex } from "./short-id-column";
 
@@ -31,8 +31,11 @@ import { shortIdColumn, shortIdUniqueIndex } from "./short-id-column";
  * - snake_case column names, camelCase TypeScript identifiers
  */
 
-/** Allowed AskKind values — must mirror src/domain/ask/types.ts AskKind */
-const ASK_KIND_VALUES = [
+/**
+ * Allowed AskKind values — must mirror src/domain/ask/types.ts AskKind.
+ * Exported so consumers share this table.
+ */
+export const ASK_KIND_VALUES = [
   "capability.escalate",
   "information.retrieve",
   "authorization.approve",
@@ -166,10 +169,11 @@ export const asksTable = pgTable(
 
     /**
      * The resolved response payload.
-     * Shape: { responder, payload, attentionCost? }
+     * Shape: { responder, answeredVia?, payload, attentionCost? }
      */
     response: jsonb("response").$type<{
       responder: string;
+      answeredVia?: AnswerPath;
       payload: unknown;
       attentionCost?: unknown;
     }>(),

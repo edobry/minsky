@@ -24,6 +24,10 @@
  * threshold) so callers can diagnose the miss class without a separate
  * forensics round-trip (mt#2043).
  *
+ * `timeoutSeconds` covers the whole call (mt#4021): the lookups made before the
+ * first poll share the poll loop's deadline. When one of them does not answer
+ * in time, the timeout result names it in `setupStalledAt`.
+ *
  * By default (mt#2656) a matched review is returned TRIMMED — state,
  * submittedAt, reviewer, blocking/non-blocking finding counts, and a
  * findings list (severity + file:line + one-sentence summary each) —
@@ -33,13 +37,15 @@
  * `ReviewListEntry` (pre-mt#2656 behavior).
  */
 
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { sleep as defaultSleep } from "@minsky/shared/sleep";
+import { resolveSessionRecord } from "./resolve-session-record";
 import type { SessionProviderInterface } from "../types";
 import {
   MinskyError,
   ResourceNotFoundError,
   ValidationError,
   getErrorMessage,
+  getLoggableErrorSummary,
 } from "../../errors/index";
 import { log } from "@minsky/shared/logger";
 import type { RepositoryBackend, ReviewListEntry } from "../../repository/index";
@@ -48,9 +54,12 @@ import {
   pickLatestDecisionPerReviewer,
   pickLatestSubmitted,
 } from "../../repository/review-verdict";
+import { GitHubApiError } from "../../repository/github-error-handler";
 import { createRepositoryBackendFromSession } from "../session-pr-operations";
 import type { TokenProvider, TokenRole } from "../../auth/token-provider";
+import { clamp } from "../../utils/clamp";
 import { withDeadline, DeadlineExceededError } from "../../utils/deadline";
+import { ENDED_FOR_RESTART, pauseOrRestart } from "../../utils/server-restart";
 import { DEFAULT_CHECK_RUN_NAME } from "./pr-check-run-submit-subcommand";
 
 export interface SessionPrWaitForReviewDependencies {
@@ -97,6 +106,9 @@ export interface SessionPrWaitForReviewDependencies {
    * the harness's idle-timeout perspective, to a genuine hang. A no-op when
    * omitted (the CLI interface, or an MCP caller that didn't request
    * progress notifications via `_meta.progressToken`).
+   *
+   * mt#4021: ALSO invoked once as the call starts, before the setup lookups, so
+   * a slow setup produces a sign of life before the first poll can.
    */
   onProgress?: (message: string) => void;
 }
@@ -107,7 +119,7 @@ export interface SessionPrWaitForReviewParams {
   repo?: string;
   /** Max seconds to wait (default 600; capped at 1800 by the parameter schema). */
   timeoutSeconds?: number;
-  /** Polling interval in seconds (default 15). Clamped to [5, 60] internally. */
+  /** Polling interval in seconds (default 30). Clamped to [5, 60] internally. */
   intervalSeconds?: number;
   /**
    * Optional reviewer filter. Accepts either:
@@ -171,6 +183,15 @@ export interface SessionPrWaitForReviewParams {
    * one (mt#2586). Set `false` to accept any review regardless of commit (the
    * pre-mt#2586 behavior). Ignored on backends that don't implement
    * `getPullRequestHeadSha` (the wait falls back to the `since` filter).
+   *
+   * A matching commit SHA is necessary, not sufficient. GitHub moves a
+   * review's `commit_id` to a new head whose diff is unchanged (a merge of the
+   * base branch, an empty commit), so an older review can carry the current
+   * head's sha. Where the backend implements `getPullRequestHeadSince`, a
+   * review submitted before the head most recently became the head is skipped
+   * too. That is exact when the backend reads the push time, and a lower bound
+   * when it falls back to the commit's committer date; a backend that resolves
+   * the head sha but not that time still matches on the sha alone.
    */
   requireCurrentHead?: boolean;
   /**
@@ -249,6 +270,75 @@ export function headShaMatchesExpected(
   if (expected.length > head.length) return false;
 
   return head.startsWith(expected);
+}
+
+/**
+ * How a FAILED `expectedHeadSha` match should be read (mt#4995).
+ *
+ * - `push-pending` — the expected sha and the observed head have essentially
+ *   nothing in common, which is what a commit still in flight looks like: the
+ *   remote is serving some earlier commit and the caller's will arrive. Waiting
+ *   resolves it, so the wait keeps polling. This is the case mt#3877 added the
+ *   filter for and mt#4039 kept working.
+ * - `divergent-prefix` — the two share a long common prefix and then diverge.
+ *   A commit still in flight does not do that; a caller who started from a real
+ *   ABBREVIATED sha and extended it to look like a full one does exactly that.
+ *   Waiting can never resolve it, because the value names no commit.
+ */
+export type HeadShaMismatchKind = "push-pending" | "divergent-prefix";
+
+/**
+ * Length of the common leading run of two normalized shas.
+ */
+function sharedPrefixLength(a: string, b: string): number {
+  const limit = Math.min(a.length, b.length);
+  let shared = 0;
+  while (shared < limit && a[shared] === b[shared]) shared += 1;
+  return shared;
+}
+
+/**
+ * Classify a failed `expectedHeadSha` match, or `null` when there is nothing to
+ * classify — the values match, or either side is absent so no comparison is
+ * possible (a backend without `getPullRequestHeadSha`, or `requireCurrentHead:
+ * false`).
+ *
+ * WHY A THRESHOLD OF `MIN_ABBREVIATED_SHA_LENGTH` (7), AND WHY THAT IS SAFE.
+ * Two UNRELATED commits sharing a 7-hex-character prefix is one chance in
+ * 16^7 = 268,435,456. The comparison only ever runs on hexadecimal values —
+ * `sessionPrWaitForReview` rejects a non-hex `expectedHeadSha` at its boundary
+ * — so the digits really are drawn from that alphabet, and SHA-1 output is
+ * uniform enough over a repository's history for the estimate to hold. Reusing
+ * git's own abbreviation floor rather than inventing a second constant also
+ * keeps one number to reason about: below 7 the matcher refuses to match at
+ * all, and at or above 7 a shared prefix is evidence of a shared ORIGIN rather
+ * than of coincidence.
+ *
+ * The residual false NEGATIVE is deliberate and is why the default is the
+ * conservative branch: a fabricated sha extending an OLDER head's abbreviation,
+ * on a PR whose head has since advanced, shares ~0 characters with the CURRENT
+ * head and is therefore reported as `push-pending`. That degrades to exactly
+ * today's behaviour (the wait runs its course) rather than to a wrong verdict,
+ * and catching it would mean retaining head history this wait does not keep.
+ * The same reasoning covers a sha stranded by a rebase (mem#1013): its cause is
+ * fixed upstream by mt#4046, and here it is simply not the shared-prefix shape.
+ */
+export function classifyHeadShaMismatch(
+  headSha: string | undefined,
+  expectedHeadSha: string | undefined
+): HeadShaMismatchKind | null {
+  if (headShaMatchesExpected(headSha, expectedHeadSha)) return null;
+  // `headShaMatchesExpected` returns true when either side is undefined, so
+  // reaching here guarantees both are present; the guards keep that a compile
+  // -time fact rather than an inherited assumption.
+  if (expectedHeadSha === undefined || headSha === undefined) return null;
+
+  const expected = expectedHeadSha.trim().toLowerCase();
+  const head = headSha.trim().toLowerCase();
+
+  return sharedPrefixLength(expected, head) >= MIN_ABBREVIATED_SHA_LENGTH
+    ? "divergent-prefix"
+    : "push-pending";
 }
 
 export interface SessionPrWaitForReviewMatch {
@@ -384,6 +474,11 @@ export interface AnnotatedReview extends ReviewListEntry {
    *     post-date the `since` filter; `<relation>` is `<` (predates) or `==`
    *     (exact boundary — excluded since mt#2656 made `since` strictly-after).
    *   - `"reviewer-mismatch: reviewerLogin <login> != filter <filter>"` — reviewer filter excluded it.
+   *   - `"stale-head: review commit_id <sha> != HEAD <sha>"` — the review is listed under another commit.
+   *   - `"predates-head: submittedAt <iso> < <iso>, when <sha> became the PR head ..."` — the review
+   *     is listed under the head commit but was submitted before that commit was the head.
+   *   - `"head-since-unresolved: ..."` — the time the head became the head could not be read, so
+   *     no review was matched on this read.
    *
    * `null` is intentionally not possible here — if a review matched, it would
    * have been returned in the `matched: true` payload instead. This field is
@@ -417,8 +512,20 @@ export interface ReviewerCheckRunState {
   url: string | null;
 }
 
+/** The setup lookup a wait was still in when its budget ran out (mt#4021). */
+export type SetupPhase =
+  | "reviewer-identity"
+  | "session-record"
+  | "repository-backend"
+  | "pr-created-at";
+
 export interface SessionPrWaitForReviewTimeout {
   matched: false;
+  /**
+   * mt#6021: set when the wait ended early because its server restarts. The time is not up, so this
+   * is NOT evidence that the reviewer is silent.
+   */
+  notFinished?: string;
   elapsedMs: number;
   pollCount: number;
   /**
@@ -453,8 +560,24 @@ export interface SessionPrWaitForReviewTimeout {
    * this shows the resolved default (PR `created_at`, or call start when
    * the backend doesn't support PR-time lookup). Surfacing this lets
    * agents quickly see whether the `since`-default did what they expected.
+   *
+   * mt#4021: `"unresolved"` when setup timed out before the default could be
+   * resolved. Deliberately not a timestamp: passing a made-up one back as
+   * `since` would silently exclude reviews that already exist.
    */
   sinceUsed: string;
+  /**
+   * mt#4021: set when the budget ran out before the first poll, naming the
+   * lookup that had not answered. No review was read, so this is NOT evidence
+   * that the reviewer is silent.
+   */
+  setupStalledAt?: SetupPhase;
+  /**
+   * mt#4021: set when GitHub's rate limit stopped the final re-read. Carries
+   * GitHub's headline, with the reset time when one is known. A limit hit on an
+   * earlier poll ends the wait with that error instead.
+   */
+  githubRateLimit?: string;
   /**
    * mt#3877: set when the caller passed `expectedHeadSha` and the remote
    * never reached it — the wait spent its whole budget on a PR whose head was
@@ -465,8 +588,26 @@ export interface SessionPrWaitForReviewTimeout {
    *
    * Absent (undefined) whenever `expectedHeadSha` was not passed, so an
    * ordinary timeout payload is unchanged.
+   *
+   * mt#4995: `classification` says WHICH of the two mismatch causes this is,
+   * because they call for opposite responses and were previously reported
+   * identically. `push-pending` keeps the historical semantics (the wait ran
+   * its full budget). `divergent-prefix` means the caller's sha can never
+   * arrive, and the wait returned EARLY rather than burning the budget — so on
+   * this value `elapsedMs` is deliberately far below the configured timeout.
+   *
+   * `classification` is NON-NULLABLE by construction (PR #3641 R1): this whole
+   * object is present only when the classifier returned a kind, so a consumer
+   * reading it has a reliable discriminator rather than one it must null-check.
+   * That also makes it the machine-readable signal for "returned early" — a
+   * JSON-mode caller distinguishes an early classified return from a genuine
+   * waited-out timeout by this field, without parsing the rendered message.
    */
-  expectedHeadShaUnreached?: { expected: string; lastObservedHeadSha: string | null };
+  expectedHeadShaUnreached?: {
+    expected: string;
+    lastObservedHeadSha: string | null;
+    classification: HeadShaMismatchKind;
+  };
   /**
    * mt#2777 SC#1: whether the one-time final authoritative reviews-list
    * re-read (performed immediately before reporting this timeout) actually
@@ -495,10 +636,6 @@ export interface SessionPrWaitForReviewTimeout {
 export type SessionPrWaitForReviewResult =
   | SessionPrWaitForReviewMatch
   | SessionPrWaitForReviewTimeout;
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
 
 /**
  * Normalize a GitHub login for comparison: lowercase, and strip a trailing
@@ -699,7 +836,7 @@ export async function fetchReviewerCheckRunState(
   } catch (checkRunError) {
     log.debug(
       `session_pr_wait_for_review: PR #${prNumber} final check-run-state fetch failed ` +
-        `(mt#2777 SC#1, best-effort). ${getErrorMessage(checkRunError)}`
+        `(mt#2777 SC#1, best-effort). ${getLoggableErrorSummary(checkRunError)}`
     );
     return null;
   }
@@ -716,7 +853,8 @@ export async function fetchReviewerCheckRunState(
  *
  * Reason format (mt#2043): each non-null return value is a structured tag
  * (`state-pending`, `missing-submittedAt`, `unparseable-submittedAt`,
- * `since`, `reviewer-mismatch`) followed by the relevant evidence.
+ * `since`, `stale-head`, `predates-head`, `reviewer-mismatch`) followed by the
+ * relevant evidence.
  * Agents can string-match on the tag for programmatic dispatch.
  *
  * `since` comparison is strictly-after (mt#2656): a review whose
@@ -729,7 +867,8 @@ export function explainReviewRejection(
   review: ReviewListEntry,
   since: number,
   reviewer: string | undefined,
-  headSha?: string
+  headSha?: string,
+  headSinceMs?: number
 ): string | null {
   // Exclude PENDING — those are draft reviews the reviewer hasn't submitted
   // yet; they don't count as "a review has been posted" for waiter purposes.
@@ -754,6 +893,19 @@ export function explainReviewRejection(
   // headSha means "no HEAD filter" — the fallback path for backends/opt-outs.
   if (headSha !== undefined && review.commitId !== headSha) {
     return `stale-head: review commit_id ${review.commitId ?? "<none>"} != HEAD ${headSha}`;
+  }
+  // A commit_id equal to HEAD is necessary, not sufficient. GitHub moves a
+  // review's commit_id to a new head whose diff is unchanged (a merge of the
+  // base branch, an empty commit): on PR #3974 an APPROVED review submitted
+  // nine hours before its head commit existed was listed under that commit and
+  // passed the check above. A review cannot be submitted before the head it
+  // reviews was the head, so reject on time. Equal timestamps are admitted:
+  // both values have one-second resolution on GitHub.
+  if (headSha !== undefined && headSinceMs !== undefined && submittedMs < headSinceMs) {
+    return (
+      `predates-head: submittedAt ${review.submittedAt} < ${new Date(headSinceMs).toISOString()}, ` +
+      `when ${headSha} became the PR head; the review is listed under that commit but was written before it`
+    );
   }
   if (reviewer !== undefined) {
     // GitHub logins are case-insensitive at the platform level; the
@@ -819,10 +971,11 @@ export function findMatchingReview(
   reviews: ReviewListEntry[],
   since: number,
   reviewer: string | undefined,
-  headSha?: string
+  headSha?: string,
+  headSinceMs?: number
 ): ReviewListEntry | undefined {
   const candidates = reviews.filter(
-    (review) => explainReviewRejection(review, since, reviewer, headSha) === null
+    (review) => explainReviewRejection(review, since, reviewer, headSha, headSinceMs) === null
   );
   if (candidates.length === 0) return undefined;
 
@@ -860,12 +1013,13 @@ export function annotateReviewRejections(
   since: number,
   reviewer: string | undefined,
   headSha?: string,
-  suppressedReason?: string
+  suppressedReason?: string,
+  headSinceMs?: number
 ): AnnotatedReview[] {
   return reviews.map((review) => ({
     ...review,
     rejectionReason:
-      explainReviewRejection(review, since, reviewer, headSha) ??
+      explainReviewRejection(review, since, reviewer, headSha, headSinceMs) ??
       suppressedReason ??
       "matched: review satisfies all filter criteria (annotation defensive fallback)",
   }));
@@ -875,7 +1029,7 @@ export function annotateReviewRejections(
  * Block until a matching review appears, or the timeout elapses.
  *
  * Contract:
- * - Resolves the session's PR via `resolveSessionContextWithFeedback`.
+ * - Resolves the session's PR via `resolveSessionRecord`.
  * - Calls `backend.review.listReviews` at each poll tick.
  * - Returns the standing verdict among the reviews matching `since` and the
  *   optional `reviewer` filter — the reviewer's latest decision-bearing
@@ -903,8 +1057,7 @@ export async function sessionPrWaitForReview(
 ): Promise<SessionPrWaitForReviewResult> {
   const { sessionDB } = deps;
   const now = deps.now ?? (() => Date.now());
-  const sleep =
-    deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = deps.sleep ?? defaultSleep;
   const createBackend = deps.createBackend ?? createRepositoryBackendFromSession;
   const getTokenProvider = deps.getTokenProvider ?? defaultGetTokenProvider;
 
@@ -927,9 +1080,10 @@ export async function sessionPrWaitForReview(
 
   // Parameter schema enforces the outer cap of 1800s; clamp defensively here.
   const timeoutMs = clamp(params.timeoutSeconds ?? 600, 1, 1800) * 1000;
-  // Polling interval: 15s default, clamped [5, 60] so callers can't hammer
-  // the API (lower bound) or wait forever between checks (upper bound).
-  const intervalMs = clamp(params.intervalSeconds ?? 15, 5, 60) * 1000;
+  // Polling interval, clamped [5, 60] so callers can't hammer the API (lower
+  // bound) or wait forever between checks (upper bound). The default is 30s:
+  // every waiting caller draws on one hourly GitHub request limit (mt#4021).
+  const intervalMs = clamp(params.intervalSeconds ?? 30, 5, 60) * 1000;
 
   const start = now();
 
@@ -963,25 +1117,23 @@ export async function sessionPrWaitForReview(
     }
   }
 
-  try {
+  // mt#4021: one deadline for the whole call, shared by setup and the poll loop.
+  const deadline = start + timeoutMs;
+
+  // The lookup setup is currently in, so a timeout can name it.
+  let setupPhase: SetupPhase = "reviewer-identity";
+
+  // Everything the poll loop needs that takes a lookup to get. Each of these
+  // calls can stall with no bound of its own, so the caller below bounds them.
+  const runSetup = async () => {
     // Resolve the reviewer filter ONCE up front. A TokenRole identifier
     // (`"reviewer"` / `"implementer"`) is converted to the configured App's
     // login here; literal logins pass through unchanged. Role-config errors
     // surface before any session/backend lookups so we fail fast on misconfig.
     const resolvedReviewer = await resolveReviewerFilter(params.reviewer, getTokenProvider);
 
-    const resolvedContext = await resolveSessionContextWithFeedback({
-      sessionId: params.sessionId,
-      task: params.task,
-      repo: params.repo,
-      sessionProvider: sessionDB,
-      allowAutoDetection: true,
-    });
-
-    const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-    if (!sessionRecord) {
-      throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-    }
+    setupPhase = "session-record";
+    const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
     const prNumber = sessionRecord.pullRequest?.number;
     if (!prNumber) {
@@ -991,6 +1143,7 @@ export async function sessionPrWaitForReview(
       );
     }
 
+    setupPhase = "repository-backend";
     const backend = await createBackend(sessionRecord, sessionDB);
     if (!backend.review.listReviews) {
       throw new MinskyError(
@@ -1014,6 +1167,7 @@ export async function sessionPrWaitForReview(
     if (params.since !== undefined) {
       since = Date.parse(params.since);
     } else if (backend.review.getPullRequestCreatedAt) {
+      setupPhase = "pr-created-at";
       const createdAt = await backend.review.getPullRequestCreatedAt(prNumber);
       const createdMs = Date.parse(createdAt);
       if (Number.isNaN(createdMs)) {
@@ -1033,6 +1187,32 @@ export async function sessionPrWaitForReview(
       since = start;
     }
 
+    return { resolvedReviewer, prNumber, backend, listReviews, since };
+  };
+
+  try {
+    // mt#4021: a ping before setup, so a slow lookup is not mistaken for a hang.
+    deps.onProgress?.("Resolving session and repository backend...");
+
+    let setup: Awaited<ReturnType<typeof runSetup>>;
+    try {
+      setup = await withDeadline(runSetup(), Math.max(0, deadline - now()));
+    } catch (setupError) {
+      if (!(setupError instanceof DeadlineExceededError)) throw setupError;
+      log.debug(`session_pr_wait_for_review: setup exceeded the wait's deadline at ${setupPhase}`);
+      return {
+        matched: false,
+        elapsedMs: now() - start,
+        pollCount: 0,
+        lastSeenReviews: [],
+        sinceUsed: params.since !== undefined ? new Date(params.since).toISOString() : "unresolved",
+        setupStalledAt: setupPhase,
+        finalCheckPerformed: false,
+        reviewerCheckRunState: null,
+      };
+    }
+    const { resolvedReviewer, prNumber, backend, listReviews, since } = setup;
+
     const sinceIso = new Date(since).toISOString();
 
     // The PR's current HEAD sha (mt#2586), REFRESHED on every poll below — not
@@ -1048,7 +1228,58 @@ export async function sessionPrWaitForReview(
     const getHeadSha =
       params.requireCurrentHead !== false ? backend.review.getPullRequestHeadSha : undefined;
 
-    const deadline = start + timeoutMs;
+    // When the current head most recently became the head, in epoch ms. Paired
+    // with `headSha` on every read: GitHub moves a review's commit_id to a new
+    // head whose diff is unchanged, so the sha comparison alone admits an older
+    // review. Undefined when there is no head filter, or the backend cannot say
+    // (then the sha comparison stands alone, as before).
+    //
+    // Asked only on a read with a review that could match (see
+    // `refreshHeadSince`), and then asked again rather than cached by sha. The answer for one
+    // sha is not fixed: the ref can go A -> B -> A, and the time that matters is
+    // the reset to A, not A's first push. A cache keyed by sha would keep the
+    // first answer, and one invalidated on an observed head change would still
+    // miss a round trip that happens between two polls.
+    //
+    // READ ORDER, on every read: reviews first, then the head sha, then this
+    // time. The order is what closes the window, not a convenience. Say the
+    // reviews are listed at t1, the head read as H at t2, and the latest push
+    // to H read as P at t3. No push to H happened in (P, t2], and the ref was H
+    // at t2, so the ref was H for all of [P, t2]: leaving H and coming back
+    // would itself be a push to H later than P. A listed review was submitted
+    // at some s <= t1, so one that passes `s >= P` was submitted while H was
+    // the head. Reading this time BEFORE the reviews leaves a gap in which the
+    // ref can go H -> B -> H and a review written on B can be listed under H
+    // against a P that is already out of date.
+    let headSinceMs: number | undefined;
+    const getHeadSince = getHeadSha ? backend.review.getPullRequestHeadSince : undefined;
+    const refreshHeadSince = async (
+      reviews: ReviewListEntry[],
+      budgetMs: number
+    ): Promise<void> => {
+      // Cleared first so a failed lookup can never leave an earlier answer
+      // paired with the current head's sha.
+      headSinceMs = undefined;
+      if (!getHeadSince || headSha === undefined) return;
+      // The time can only EXCLUDE reviews. When the other filters leave none,
+      // it cannot change the result, so its two GitHub requests are not spent.
+      // That is nearly every poll of a wait (mt#4021).
+      if (!findMatchingReview(reviews, since, resolvedReviewer, headSha)) return;
+      const resolvedFor = headSha;
+      const headSince = await withDeadline(getHeadSince(prNumber, resolvedFor), budgetMs);
+      const parsed = Date.parse(headSince.at);
+      if (Number.isNaN(parsed)) {
+        throw new MinskyError(
+          `Backend returned an unparseable time for when ${resolvedFor} became the head of PR #${prNumber}: "${headSince.at}"`
+        );
+      }
+      headSinceMs = parsed;
+    };
+    // True when a head-since lookup is expected for the current head and has
+    // not produced a value. No review may be matched in that state.
+    const headSinceUnresolved = (): boolean =>
+      getHeadSince !== undefined && headSha !== undefined && headSinceMs === undefined;
+
     let pollCount = 0;
     // Track the most recent poll's reviews so the timeout payload can
     // surface them with per-entry rejection reasons (mt#2043).
@@ -1062,36 +1293,60 @@ export async function sessionPrWaitForReview(
     const remoteIsServingExpectedHead = (): boolean =>
       headShaMatchesExpected(headSha, expectedHeadSha);
 
+    // mt#4995: read off the SAME `headSha` closure the payload reports, so the
+    // classification can never describe a different observation than the
+    // `lastObservedHeadSha` printed beside it.
+    const mismatchKind = (): HeadShaMismatchKind | null =>
+      classifyHeadShaMismatch(headSha, expectedHeadSha);
+
     const buildTimeoutResult = (
       overrides: Partial<
-        Pick<SessionPrWaitForReviewTimeout, "finalCheckPerformed" | "reviewerCheckRunState">
+        Pick<
+          SessionPrWaitForReviewTimeout,
+          "finalCheckPerformed" | "reviewerCheckRunState" | "githubRateLimit" | "notFinished"
+        >
       > = {}
-    ): SessionPrWaitForReviewTimeout => ({
-      matched: false,
-      elapsedMs: now() - start,
-      pollCount,
-      lastSeenReviews: annotateReviewRejections(
-        lastReviews,
-        since,
-        resolvedReviewer,
-        headSha,
-        remoteIsServingExpectedHead()
-          ? undefined
-          : `push-not-landed: matching suppressed while remote head ${headSha ?? "<unresolved>"} != expected ${expectedHeadSha}`
-      ),
-      sinceUsed: sinceIso,
-      ...(expectedHeadSha !== undefined && !remoteIsServingExpectedHead()
-        ? {
-            expectedHeadShaUnreached: {
-              expected: expectedHeadSha,
-              lastObservedHeadSha: headSha ?? null,
-            },
-          }
-        : {}),
-      finalCheckPerformed: false,
-      reviewerCheckRunState: null,
-      ...overrides,
-    });
+    ): SessionPrWaitForReviewTimeout => {
+      // mt#4995 (PR #3641 R1): compute the classification ONCE, and let it
+      // decide whether the diagnostic is present at all. `mismatchKind()`
+      // returns null in exactly the cases `remoteIsServingExpectedHead()`
+      // returns true — both delegate to `headShaMatchesExpected` — so this is
+      // the SAME gate the field already carried, re-expressed as the value it
+      // reports. Two things follow, and the second is the point: the pair can
+      // no longer drift apart, and `classification: null` becomes
+      // UNREPRESENTABLE rather than merely unreachable.
+      const kind = mismatchKind();
+      return {
+        matched: false,
+        elapsedMs: now() - start,
+        pollCount,
+        lastSeenReviews: annotateReviewRejections(
+          lastReviews,
+          since,
+          resolvedReviewer,
+          headSha,
+          !remoteIsServingExpectedHead()
+            ? `push-not-landed: matching suppressed while remote head ${headSha ?? "<unresolved>"} != expected ${expectedHeadSha}`
+            : headSinceUnresolved()
+              ? `head-since-unresolved: could not read when ${headSha} became the PR head, so no review was matched on this read`
+              : undefined,
+          headSinceMs
+        ),
+        sinceUsed: sinceIso,
+        ...(expectedHeadSha !== undefined && kind !== null
+          ? {
+              expectedHeadShaUnreached: {
+                expected: expectedHeadSha,
+                lastObservedHeadSha: headSha ?? null,
+                classification: kind,
+              },
+            }
+          : {}),
+        finalCheckPerformed: false,
+        reviewerCheckRunState: null,
+        ...overrides,
+      };
+    };
 
     /**
      * mt#2777 SC#1: perform ONE final authoritative check immediately before
@@ -1126,18 +1381,41 @@ export async function sessionPrWaitForReview(
      */
     const finalizeTimeout = async (): Promise<SessionPrWaitForReviewResult> => {
       let finalCheckPerformed = false;
+      let githubRateLimit: string | undefined;
       const finalCheckDeadline = now() + finalCheckBudgetMs;
+      // GitHub's rate-limit headline, or nothing for any other failure.
+      const rateLimitHeadline = (error: unknown): string | undefined =>
+        error instanceof GitHubApiError && error.classification.kind === "rate-limit"
+          ? error.message.split("\n")[0]
+          : undefined;
       try {
+        // Reviews BEFORE the head and its time; see READ ORDER above.
+        const freshReviews = await withDeadline(
+          listReviews(prNumber),
+          Math.max(0, finalCheckDeadline - now())
+        );
         if (getHeadSha) {
           headSha = await withDeadline(
             getHeadSha(prNumber),
             Math.max(0, finalCheckDeadline - now())
           );
+          // Contained on its own: if the head's time cannot be read here, the
+          // fresh reviews are still reported in the timeout payload.
+          // `headSinceMs` is left undefined by the failed read, which
+          // `headSinceUnresolved()` turns into "match nothing" just below.
+          try {
+            await refreshHeadSince(freshReviews, Math.max(0, finalCheckDeadline - now()));
+          } catch (headSinceError) {
+            githubRateLimit = rateLimitHeadline(headSinceError);
+            log.debug(
+              `session_pr_wait_for_review: PR #${prNumber} final check could not read when ` +
+                `${headSha} became the head; no review will be matched on this read. ` +
+                `${getLoggableErrorSummary(headSinceError)}`
+            );
+          }
         }
-        const freshReviews = await withDeadline(
-          listReviews(prNumber),
-          Math.max(0, finalCheckDeadline - now())
-        );
+        // Published only once the head read has succeeded, so the timeout
+        // payload never annotates fresh reviews against an earlier head.
         lastReviews = freshReviews;
         finalCheckPerformed = true;
 
@@ -1145,9 +1423,10 @@ export async function sessionPrWaitForReview(
         // so a push that landed inside the closing gap is picked up here — but
         // if the remote STILL has not reached the expected sha, the same
         // superseded-tree reasoning applies and this must not match either.
-        const finalMatch = remoteIsServingExpectedHead()
-          ? findMatchingReview(freshReviews, since, resolvedReviewer, headSha)
-          : null;
+        const finalMatch =
+          remoteIsServingExpectedHead() && !headSinceUnresolved()
+            ? findMatchingReview(freshReviews, since, resolvedReviewer, headSha, headSinceMs)
+            : null;
         if (finalMatch) {
           return {
             matched: true,
@@ -1159,10 +1438,13 @@ export async function sessionPrWaitForReview(
           };
         }
       } catch (finalError) {
+        // Not thrown (see above), but not dropped either: without it the
+        // timeout reads as the reviewer's silence (mt#4021).
+        githubRateLimit = rateLimitHeadline(finalError);
         log.debug(
           `session_pr_wait_for_review: PR #${prNumber} final authoritative reviews-list ` +
             `re-read failed (mt#2777 SC#1, best-effort); reporting timeout from the last ` +
-            `successful poll instead. ${getErrorMessage(finalError)}`
+            `successful poll instead. ${getLoggableErrorSummary(finalError)}`
         );
       }
 
@@ -1171,7 +1453,11 @@ export async function sessionPrWaitForReview(
         prNumber,
         Math.max(0, finalCheckDeadline - now())
       );
-      return buildTimeoutResult({ finalCheckPerformed, reviewerCheckRunState });
+      return buildTimeoutResult({
+        finalCheckPerformed,
+        reviewerCheckRunState,
+        ...(githubRateLimit ? { githubRateLimit } : {}),
+      });
     };
 
     while (true) {
@@ -1196,23 +1482,60 @@ export async function sessionPrWaitForReview(
       // iterations, so it never fires while an iteration's own I/O is stuck.
       // DeadlineExceededError is caught below and treated exactly like a
       // normal poll-loop timeout.
-      const ioDeadlineMs = Math.max(0, deadline - now());
+      //
+      // Recomputed before EACH sequential read, not once per iteration: three
+      // reads sharing one figure taken at the top could each spend the whole
+      // remainder, tripling the overshoot the bound exists to prevent.
+      const remainingIoMs = (): number => Math.max(0, deadline - now());
 
       try {
+        // Reviews BEFORE the head and its time; see READ ORDER above.
+        const reviews = await withDeadline(listReviews(prNumber), remainingIoMs());
+
         // mt#2586: refresh HEAD each poll so a mid-wait HEAD advance keeps
         // rejecting reviews of the prior head (getHeadSha captured once above).
         if (getHeadSha) {
-          headSha = await withDeadline(getHeadSha(prNumber), ioDeadlineMs);
+          headSha = await withDeadline(getHeadSha(prNumber), remainingIoMs());
+
+          // mt#4995: the FIRST poll that actually observes a remote head is
+          // enough to tell a sha that has not arrived yet from one that never
+          // will. Polling on through a `divergent-prefix` mismatch spends the
+          // caller's entire budget — up to 1800s — to re-derive, at timeout,
+          // the same conclusion available right now; and a wait that returns
+          // nothing after its full budget is the documented lead-in to the
+          // bypass ladder, so the cost is not merely the wasted time.
+          //
+          // `finalizeTimeout` rather than a bare `buildTimeoutResult`: it is
+          // already bounded by its own short budget, and it attaches the fresh
+          // reviews list and `reviewerCheckRunState` a caller needs to see that
+          // the reviewer was never the problem. It cannot mis-report a review
+          // as a match here, because its `finalMatch` is gated on
+          // `remoteIsServingExpectedHead()` — the very predicate that is false.
+          if (mismatchKind() === "divergent-prefix") {
+            log.debug(
+              `session_pr_wait_for_review: PR #${prNumber} poll ${pollCount} expected sha ` +
+                `${expectedHeadSha} shares a >=${MIN_ABBREVIATED_SHA_LENGTH}-character prefix ` +
+                `with remote head ${headSha} and then diverges; it names no commit, so ` +
+                `returning now instead of waiting out the remaining budget`
+            );
+            return await finalizeTimeout();
+          }
+
+          // Resolve when this head most recently became the head, so the
+          // match below can reject a review that GitHub lists under the head
+          // but that was submitted before the head existed.
+          await refreshHeadSince(reviews, remainingIoMs());
         }
 
-        const reviews = await withDeadline(listReviews(prNumber), ioDeadlineMs);
+        // Published only once this poll's head read has succeeded, so the
+        // timeout payload never annotates these reviews against an earlier head.
         lastReviews = reviews;
         // mt#3877: while the remote is still serving the pre-push tree, every
         // review on it is about superseded code — including one that
         // `requireCurrentHead` would happily admit, since that commit IS the
         // current head right now. Poll on rather than return it.
         const match = remoteIsServingExpectedHead()
-          ? findMatchingReview(reviews, since, resolvedReviewer, headSha)
+          ? findMatchingReview(reviews, since, resolvedReviewer, headSha, headSinceMs)
           : null;
         if (match) {
           return {
@@ -1255,7 +1578,7 @@ export async function sessionPrWaitForReview(
         `Waiting for review on PR #${prNumber} (poll ${pollCount}, ` +
           `${Math.round(remaining / 1000)}s remaining)`
       );
-      await sleep(sleepMs);
+      if (await pauseOrRestart(sleepMs, sleep)) return buildTimeoutResult(ENDED_FOR_RESTART);
     }
   } catch (error) {
     if (

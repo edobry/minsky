@@ -22,6 +22,7 @@ import {
 import { systemEventsTable } from "../storage/schemas/system-events-schema";
 import type {
   DispatchView,
+  ExcludedCandidate,
   SettledBy,
   SupervisionDispatchStatus,
   SupervisionStore,
@@ -32,7 +33,7 @@ import type {
  * Fixed advisory-lock namespace for supervision-tick exclusion (mt#4571 SC6).
  *
  * Stable and distinct from the sibling namespaces in this codebase —
- * `DRIVEN_SESSION_RESUME_LOCK_NAMESPACE` (3_038_001) and `TURN_WRITE_LOCK_NAMESPACE`
+ * `DRIVEN_SESSION_RESUME_LOCK_NAMESPACE` (3_038_001) and `CHAT_LOCK_NAMESPACE`
  * — so the two-key `pg_try_advisory_xact_lock(int, int)` overload can pair it
  * with `hashtext(supervisionId)` without any JS-side hashing.
  */
@@ -62,6 +63,7 @@ function toSupervisionView(row: TaskSupervisionRecord): SupervisionView {
     lastTickAt: row.lastTickAt,
     lastAdvanceAt: row.lastAdvanceAt,
     lastHoldReason: row.lastHoldReason,
+    lastExcludedByClass: (row.lastExcludedByClass as ExcludedCandidate[] | null) ?? null,
   };
 }
 
@@ -206,6 +208,7 @@ export class DrizzleSupervisionStore implements SupervisionStore {
     lastTickAt?: Date;
     lastAdvanceAt?: Date;
     lastHoldReason?: string | null;
+    lastExcludedByClass?: ExcludedCandidate[] | null;
     lastError?: string | null;
   }): Promise<void> {
     const patch: Partial<TaskSupervisionRecord> = { updatedAt: new Date() };
@@ -214,6 +217,9 @@ export class DrizzleSupervisionStore implements SupervisionStore {
     if (input.lastTickAt !== undefined) patch.lastTickAt = input.lastTickAt;
     if (input.lastAdvanceAt !== undefined) patch.lastAdvanceAt = input.lastAdvanceAt;
     if (input.lastHoldReason !== undefined) patch.lastHoldReason = input.lastHoldReason;
+    if (input.lastExcludedByClass !== undefined) {
+      patch.lastExcludedByClass = input.lastExcludedByClass;
+    }
     if (input.lastError !== undefined) patch.lastError = input.lastError;
     if (input.status === "completed" || input.status === "stopped") {
       patch.stoppedAt = input.lastTickAt ?? new Date();

@@ -2,8 +2,7 @@
  * Acceptance tests for the audited reviewer-convergence-failure bypass (mt#2215).
  *
  * forceBypass is the in-band, audited replacement for the raw `gh api PUT /merge` bypass.
- * It is the CHANGES_REQUESTED-present path that the acceptStaleReviewerSilence waiver
- * explicitly refuses. It:
+ * It covers only the CHANGES_REQUESTED-present case. It:
  *   - requires a non-empty bypassReason,
  *   - requires at least one prior review round,
  *   - refuses when a required status check is failing (CI-not-green),
@@ -17,8 +16,11 @@ import { describe, it, expect, mock } from "bun:test";
 import { mergeSessionPr, type SessionMergeParams } from "./session-merge-operations";
 import { ValidationError } from "../errors/index";
 import type { SessionRecord } from "./types";
+import { FakeAskRepository } from "../ask/repository";
+import { mergeTurnForTest } from "./merge-turn/testing";
 
 const TEST_SESSION_WORKDIR = "/test/session/workdir";
+const REFUSED = "would break main";
 const SHORT_REASON = "verified false-positive";
 const REVIEWER_BOT = "minsky-reviewer[bot]";
 
@@ -94,6 +96,7 @@ function buildDeps(approvalStatus: unknown): { deps: any; mocks: FakeBackendMock
         review: { getApprovalStatus, dismissReview },
         getType: () => "github",
       } as any),
+    mergeTurn: mergeTurnForTest(),
     taskService: {
       setTaskStatus: async () => ({ recordsAffected: 1 }),
       getTaskStatus: async () => "IN-REVIEW",
@@ -127,6 +130,45 @@ function changesRequestedStatus(overrides: Record<string, unknown> = {}) {
 }
 
 describe("session merge — audited force-bypass (mt#2215)", () => {
+  const headSha = "d".repeat(40);
+  const metadata = { github: { reviewerHeadSha: headSha, statusChecks: [] } };
+
+  it("binds the validated force bypass to the PR, current head and observed rejections", async () => {
+    const { deps, mocks } = buildDeps(changesRequestedStatus({ metadata }));
+    await mergeSessionPr(
+      {
+        session: botPrSession.sessionId,
+        json: true,
+        forceBypass: true,
+        bypassReason: SHORT_REASON,
+      },
+      deps
+    );
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({
+      reviewPrecondition: {
+        prNumber: botPullRequest.number,
+        headSha,
+        exception: { kind: "forceBypass", reviewIds: ["55501"] },
+      },
+    });
+  });
+
+  it("never grants an exception for a flag on an already approved PR", async () => {
+    const { deps, mocks } = buildDeps({ isApproved: true, canMerge: true, metadata });
+    await mergeSessionPr(
+      {
+        session: botPrSession.sessionId,
+        json: true,
+        forceBypass: true,
+        bypassReason: SHORT_REASON,
+      },
+      deps
+    );
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({
+      reviewPrecondition: { prNumber: botPullRequest.number, headSha, exception: undefined },
+    });
+  });
+
   it("rejects when forceBypass=true but bypassReason is missing", async () => {
     const { deps, mocks } = buildDeps(changesRequestedStatus());
     const params: SessionMergeParams = {
@@ -212,7 +254,7 @@ describe("session merge — audited force-bypass (mt#2215)", () => {
 
   it("rejects when no present CHANGES_REQUESTED review exists (only COMMENTED)", async () => {
     // >=1 review, green CI, no blockers — but the lone review is COMMENTED, not
-    // CHANGES_REQUESTED. forceBypass must refuse (this is the acceptStaleReviewerSilence case).
+    // CHANGES_REQUESTED. forceBypass must refuse.
     const { deps, mocks } = buildDeps(
       changesRequestedStatus({
         rawReviews: [
@@ -304,5 +346,95 @@ describe("session merge — audited force-bypass (mt#2215)", () => {
     expect(mocks.merge).toHaveBeenCalledTimes(1);
     const mergeOptions = mocks.merge.mock.calls[0]?.[2] as { bypassAuditMessage?: string };
     expect(mergeOptions.bypassAuditMessage).toBeUndefined();
+  });
+});
+
+describe("session merge — taking turns", () => {
+  const approved = { isApproved: true, canMerge: true, approvals: [], requiredApprovals: 1 };
+  const target = { baseRef: "main", baseSha: "base", headSha: "checked-head" };
+  const params = { session: botPrSession.sessionId, json: true };
+
+  it("merges in its turn, and exactly the head that the turn checked", async () => {
+    const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    const seen: unknown[] = [];
+    deps.mergeTurn = {
+      run: async (request: any) => {
+        const { repository, pullRequest, source } = request;
+        seen.push({ repository, pullRequest, source, calls: mocks.merge.mock.calls.length });
+        return { result: await request.merge(target.headSha), report: { notes: [] } };
+      },
+    };
+    await mergeSessionPr(params, deps);
+    expect(seen).toEqual([
+      {
+        repository: "test/repo",
+        pullRequest: botPullRequest.number,
+        source: { url: botPrSession.repoUrl, clone: TEST_SESSION_WORKDIR },
+        calls: 0,
+      },
+    ]);
+    expect(mocks.merge.mock.calls).toHaveLength(1);
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({ headSha: target.headSha });
+  });
+
+  it("does not merge, and leaves the task alone, when the turn refuses", async () => {
+    const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    const statuses: string[] = [];
+    deps.taskService.setTaskStatus = async (_id: string, status: string) => statuses.push(status);
+    deps.mergeTurn = { run: () => Promise.reject(new Error(REFUSED)) };
+    await expect(mergeSessionPr(params, deps)).rejects.toThrow(REFUSED);
+    expect(mocks.merge).not.toHaveBeenCalled();
+    expect(statuses).toEqual([]);
+  });
+
+  it("refuses a bypass without a trace, so that the next attempt can use it", async () => {
+    const { deps, mocks } = buildDeps(changesRequestedStatus());
+    const bypass = { ...params, forceBypass: true, bypassReason: SHORT_REASON };
+    const { mergeTurn } = deps;
+    deps.mergeTurn = { run: () => Promise.reject(new Error("the turn did not come")) };
+    await expect(mergeSessionPr(bypass, deps)).rejects.toThrow("the turn did not come");
+    expect(mocks.dismissReview).not.toHaveBeenCalled();
+
+    deps.mergeTurn = mergeTurn;
+    await mergeSessionPr(bypass, deps);
+    expect(mocks.dismissReview).toHaveBeenCalledTimes(1);
+    expect(mocks.merge.mock.calls[0]?.[2]).toMatchObject({
+      bypassAuditMessage: expect.stringContaining("CHANGES_REQUESTED dismissed: 55501"),
+    });
+  });
+
+  it("asks for one review of a pull request, however often its merge is refused", async () => {
+    const { deps } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    deps.askRepository = new FakeAskRepository();
+    deps.mergeTurn = { run: () => Promise.reject(new Error(REFUSED)) };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(mergeSessionPr(params, deps)).rejects.toThrow(REFUSED);
+    }
+    expect(await deps.askRepository.listByParentTask(botPrSession.taskId)).toHaveLength(1);
+  });
+
+  it("tells the turn which head the gates have seen, from before they ran", async () => {
+    const { deps, mocks } = buildDeps({ ...approved, prState: "open", rawReviews: [] });
+    const { createRepositoryBackend } = deps;
+    let head = "before-the-gates";
+    deps.createRepositoryBackend = async (config: any) => {
+      const backend = await createRepositoryBackend(config);
+      backend.pr.getMergeTarget = async () => ({ ...target, headSha: head });
+      backend.review.getApprovalStatus = (async () => {
+        head = "pushed-later";
+        return { ...approved, prState: "open", rawReviews: [] };
+      }) as any;
+      return backend;
+    };
+    await expect(mergeSessionPr(params, deps)).rejects.toThrow("got a new commit");
+    expect(mocks.merge).not.toHaveBeenCalled();
+  });
+
+  it("takes no turn before the gates have passed", async () => {
+    const { deps } = buildDeps(changesRequestedStatus());
+    let turns = 0;
+    deps.mergeTurn = { run: async () => turns++ };
+    await expect(mergeSessionPr(params, deps)).rejects.toThrow();
+    expect(turns).toBe(0);
   });
 });

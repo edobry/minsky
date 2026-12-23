@@ -36,7 +36,8 @@ export function createSessionCleanupCommand(
         "@minsky/domain/session/session-lifecycle-operations"
       );
       const { log } = await import("@minsky/shared/logger");
-      const { existsSync, rmSync } = await import("node:fs");
+      const { existsSync } = await import("node:fs");
+      const { removeDirectory } = await import("@minsky/domain/utils/directory-jobs");
 
       const deps = await getDeps();
       const sessionProvider = deps.sessionProvider;
@@ -181,7 +182,7 @@ export function createSessionCleanupCommand(
       for (const orphan of fsOrphans) {
         try {
           if (existsSync(orphan.dirPath)) {
-            rmSync(orphan.dirPath, { recursive: true, force: true });
+            await removeDirectory(orphan.dirPath);
             deleted++;
             log.debug(`Removed filesystem orphan workspace dir '${orphan.dirPath}' (no DB record)`);
           } else {

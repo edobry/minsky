@@ -59,7 +59,7 @@ export interface ExtractedTurn {
  * Normalise a message's `content` field into an array of ContentBlock objects.
  * Claude Code stores content as either a plain string or an array of blocks.
  */
-function normalizeContent(content: unknown): ContentBlock[] {
+export function normalizeContent(content: unknown): ContentBlock[] {
   if (typeof content === "string") {
     return [{ type: "text", text: content }];
   }
@@ -127,15 +127,16 @@ const SYNTHETIC_INTERRUPT_MARKERS: ReadonlySet<string> = new Set([
   "[Request interrupted by user]",
 ]);
 
+/** True iff `text` is exactly one synthetic interrupt marker. */
+export function isInterruptMarker(text: string): boolean {
+  return SYNTHETIC_INTERRUPT_MARKERS.has(text.trim());
+}
+
 /** True iff a `user` line's raw message content is EXACTLY one synthetic interrupt marker. */
-function isSyntheticInterruptLine(blocks: ContentBlock[]): boolean {
+export function isSyntheticInterruptLine(blocks: ContentBlock[]): boolean {
   if (blocks.length !== 1) return false;
   const block = blocks[0];
-  return (
-    block?.type === "text" &&
-    typeof block.text === "string" &&
-    SYNTHETIC_INTERRUPT_MARKERS.has(block.text.trim())
-  );
+  return block?.type === "text" && typeof block.text === "string" && isInterruptMarker(block.text);
 }
 
 /**
@@ -156,6 +157,9 @@ function extractToolCalls(blocks: ContentBlock[]): ContentBlock[] {
  */
 export const CHILD_AGENT_SESSION_ID_KEY = "child_agent_session_id";
 
+/** What a worker's conversation id starts with, and an ordinary conversation's does not. */
+export const WORKER_CONVERSATION_PREFIX = "agent-";
+
 /**
  * Transcript-side form of a child conversation id.
  *
@@ -168,7 +172,9 @@ export const CHILD_AGENT_SESSION_ID_KEY = "child_agent_session_id";
  * transcript twice cannot double-prefix.
  */
 export function normalizeChildAgentSessionId(rawAgentId: string): string {
-  return rawAgentId.startsWith("agent-") ? rawAgentId : `agent-${rawAgentId}`;
+  return rawAgentId.startsWith(WORKER_CONVERSATION_PREFIX)
+    ? rawAgentId
+    : `${WORKER_CONVERSATION_PREFIX}${rawAgentId}`;
 }
 
 /**

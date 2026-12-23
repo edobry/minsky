@@ -32,15 +32,13 @@
  * `SKIP` + exits 0 when no transcripts are present, so CI without a local corpus is not a failure.
  */
 
-import fs from "fs";
-import path from "path";
-import os from "os";
 import {
   analyzeNegativeConstraints,
   PROHIBITION_PATTERNS,
   BASIS_PATTERNS,
   BASIS_WINDOW_CHARS,
 } from "../packages/domain/src/validation/negative-constraint";
+import { collectDispatchPrompts, defaultTranscriptDir } from "./lib/dispatch-prompts";
 
 interface Finding {
   phrase: string;
@@ -71,57 +69,6 @@ function analyzeUnelided(text: string): Finding[] {
     }
   }
   return findings;
-}
-
-/** The default Claude Code transcript directory for this project. */
-function defaultTranscriptDir(): string {
-  const flattened = process.cwd().replace(/\\/g, "/").replace(/[/.:]/g, "-");
-  return path.join(os.homedir(), ".claude", "projects", flattened);
-}
-
-/** Extract every dispatch prompt from the local transcripts. */
-function collectDispatchPrompts(transcriptDir: string, limit?: number): string[] {
-  let files: string[];
-  try {
-    files = fs
-      .readdirSync(transcriptDir)
-      .filter((f) => f.endsWith(".jsonl"))
-      .map((f) => path.join(transcriptDir, f));
-  } catch {
-    // intentional-swallow: an absent transcript dir means an empty corpus, which the caller
-    // reports as a SKIP rather than a failure.
-    return [];
-  }
-
-  const prompts: string[] = [];
-  for (const file of files) {
-    let raw: string;
-    try {
-      raw = fs.readFileSync(file, "utf8");
-    } catch {
-      // intentional-swallow: one unreadable transcript must not abort the sweep.
-      continue;
-    }
-    for (const line of raw.split("\n")) {
-      if (line.trim() === "" || !line.includes('"prompt"')) continue;
-      try {
-        const rec = JSON.parse(line) as {
-          message?: { content?: { type?: string; name?: string; input?: { prompt?: string } }[] };
-        };
-        for (const block of rec.message?.content ?? []) {
-          if (block.type !== "tool_use") continue;
-          if (block.name !== "Task" && block.name !== "Agent") continue;
-          const p = block.input?.prompt;
-          if (typeof p === "string" && p.trim().length > 0) prompts.push(p);
-        }
-      } catch {
-        // intentional-swallow: a torn line is expected in a live-appended log.
-        continue;
-      }
-      if (limit !== undefined && prompts.length >= limit) return prompts;
-    }
-  }
-  return prompts;
 }
 
 /**

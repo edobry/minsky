@@ -11,8 +11,16 @@
 
 export {
   defineDeployment,
+  describeRollout,
   isPlatformName,
+  selfRestartOverdueMinutes,
   type DeploymentConfig,
+  type LocalDeploymentConfig,
+  type LocalRollout,
+  type LocalSelfRestart,
+  type LocalTargetConfig,
+  type NotDeployedTargetConfig,
   type PlatformName,
   type RailwayDeploymentConfig,
+  type RailwayTargetConfig,
 } from "@minsky/shared/deployment-config";

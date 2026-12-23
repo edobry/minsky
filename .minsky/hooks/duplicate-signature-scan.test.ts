@@ -9,7 +9,6 @@
 
 import { describe, test, expect } from "bun:test";
 import {
-  escapeLike,
   excerptAround,
   buildSignatureWarning,
   MAX_REPORTED_MATCHES,
@@ -34,23 +33,6 @@ function result(matches: SignatureMatch[], dropped: string[] = []): ScanResult {
     tokensDroppedAsUbiquitous: dropped,
   };
 }
-
-describe("escapeLike", () => {
-  test("escapes the LIKE wildcards so an underscore is not a single-char match", () => {
-    // `task_specs` must not match `taskXspecs`. This is the case that made the
-    // escaping necessary — snake_case identifiers are a whole token rule.
-    expect(escapeLike("task_specs")).toBe("task\\_specs");
-  });
-
-  test("escapes percent and backslash", () => {
-    expect(escapeLike("100%")).toBe("100\\%");
-    expect(escapeLike("a\\b")).toBe("a\\\\b");
-  });
-
-  test("leaves an ordinary path untouched", () => {
-    expect(escapeLike("src/cockpit/routes/sweeps.ts")).toBe("src/cockpit/routes/sweeps.ts");
-  });
-});
 
 describe("excerptAround", () => {
   test("returns the whole line containing the token", () => {

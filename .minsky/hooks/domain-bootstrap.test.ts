@@ -13,7 +13,11 @@ import { describe, expect, test } from "bun:test";
 // eslint-disable-next-line custom/no-real-fs-in-tests -- read-only corpus scan; see the mt#3869 block below for why a fixture cannot stand in for it
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
+import {
+  describeProviderResolutionFailure,
+  ensureHookDomainBootstrap,
+  escapeLike,
+} from "./domain-bootstrap";
 
 // The default every non-hook Minsky process gets when no connect timeout is
 // configured (`postgres-provider.ts` `|| 10`, `?? 10`; `validation-operations.ts`
@@ -406,5 +410,22 @@ describe("hook persistence-resolution diagnosis (mt#3869)", () => {
     // then throws the resolution away would satisfy the two checks above while
     // reporting nothing.
     expect(findUnconvertedHooks(hookSources, CONVERTED_HOOKS)).toEqual([]);
+  });
+});
+
+describe("escapeLike", () => {
+  test("escapes the LIKE wildcards so an underscore is not a single-char match", () => {
+    // `task_specs` must not match `taskXspecs`. This is the case that made the
+    // escaping necessary — snake_case identifiers are a whole token rule.
+    expect(escapeLike("task_specs")).toBe("task\\_specs");
+  });
+
+  test("escapes percent and backslash", () => {
+    expect(escapeLike("100%")).toBe("100\\%");
+    expect(escapeLike("a\\b")).toBe("a\\\\b");
+  });
+
+  test("leaves an ordinary path untouched", () => {
+    expect(escapeLike("src/cockpit/routes/sweeps.ts")).toBe("src/cockpit/routes/sweeps.ts");
   });
 });

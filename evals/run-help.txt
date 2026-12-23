@@ -1,0 +1,184 @@
+                                                                                                                                                                   
+ Usage: harbor run [OPTIONS]                                                                                                                                       
+                                                                                                                                                                   
+ Start a job. Alias for `harbor job start`.                                                                                                                        
+                                                                                                                                                                   
+╭─ Options ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --help  -h      <bool>  Show this message and exit.                                                                                                             │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Config ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --config           -c      <list[str]>  YAML/JSON JobConfig file or GitHub URL. Repeatable; later configs override earlier ones. Additive lists append; []      │
+│                                         clears them. Schema: harbor job schema.                                                                                 │
+│ --official-config          <bool>       Apply the official config published with the -d Harbor Hub dataset (samples, retries, timeouts, verifier, and any       │
+│                                         custom agent harness) after --config files. Flags still override it.                                                    │
+│ --diff                     <list[str]>  Source job directory or Harbor Hub job UUID to compare against. Can be used multiple times. Prints a                    │
+│                                         reuse/regrade/rerun preview before running a job.                                                                       │
+│ --print-config             <bool>       Print the resolved JobConfig JSON and exit.                                                                             │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Job Settings ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --job-name                                      <str>               Name of the job (default: timestamp)                                                        │
+│ --jobs-dir                              -o      <path>              Directory to store job results (default: jobs)                                              │
+│ --n-samples                             -k      <int>               Number of samples per task (default: 1)                                                     │
+│ --timeout-multiplier                            <float>             Multiplier for task timeouts (default: 1.0)                                                 │
+│ --agent-timeout-multiplier                      <float>             Multiplier for agent execution timeout (overrides --timeout-multiplier)                     │
+│ --verifier-timeout-multiplier                   <float>             Multiplier for verifier timeout (overrides --timeout-multiplier)                            │
+│ --agent-setup-timeout-multiplier                <float>             Multiplier for agent setup timeout (overrides --timeout-multiplier)                         │
+│ --environment-build-timeout-multiplier          <float>             Multiplier for environment build timeout (overrides --timeout-multiplier)                   │
+│ --quiet,--silent                        -q      <bool>              Suppress individual trial progress displays                                                 │
+│ --debug                                         <bool>              Enable debug logging                                                                        │
+│ --n-concurrent                          -n      <int>               Number of concurrent trials to run (default: 4)                                             │
+│ --n-concurrent-agents                           <int range> [x>=1]  Per-agent execution concurrency cap, at most --n-concurrent. Local only; incompatible with  │
+│                                                                     --launch. Default: unset.                                                                   │
+│ --max-retries                           -r      <int>               Maximum number of retry attempts (default: 0)                                               │
+│ --retry-include                                 <list[str]>         Exception types to retry on. If not specified, all exceptions except those in               │
+│                                                                     --retry-exclude are retried (can be used multiple times)                                    │
+│ --retry-exclude                                 <list[str]>         Exception types to NOT retry on (can be used multiple times)                                │
+│ --yes                                   -y      <bool>              Auto-confirm prompts, including diff execution, host environment access, and sharing with   │
+│                                                                     organizations you are not a member of.                                                      │
+│ --env-file                                      <path>              Path to a .env file to load into environment.                                               │
+│ --install-only                                  <bool>              Install the agent, then exit without running or verifying.                                  │
+│ --artifact                                      <list[str]>         Environment path to download after the trial. Repeatable.                                   │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Agent ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --agent                   -a      [aider|antigravity-cli|antigravity-sdk|claude-code|cline-cli|  Agent to run, or a custom agent import path                    │
+│                                   code-puppy|codex|computer-1|copilot-cli|copilot-sdk|cortex-co  (module.path:ClassName). Also accepts an ACP registry          │
+│                                   de|cursor-cli|deepseek-harness|deerflow|devin|dspy-rlm|eve|fa  shorthand (e.g. acp:opencode@1.3.9). Options: harbor agent     │
+│                                   bric|fx|fx-dev|gemini-cli|goose|grok-build|hermes|junie|kimi-  schema <name>.                                                 │
+│                                   cli|kimi-code|kiro-cli|langgraph|mcode|mimo|mini-swe-agent|mu                                                                 │
+│                                   se-code|nemo-agent|nop|openclaw|opencode|opencode-v2|openhand                                                                 │
+│                                   s|openhands-sdk|oracle|pi|qwen-coder|rovodev-cli|strands|swe-                                                                 │
+│                                   agent|terminus|terminus-1|terminus-2|trae-agent|vibe|zcode|ac                                                                 │
+│                                   p:<agent>]                                                                                                                    │
+│ --model                   -m      <list[str]>                                                    Model name for the agent (can be used multiple times)          │
+│ --ak,--agent-kwarg                <list[str]>                                                    Agent key=value option. Repeatable. See harbor agent schema    │
+│                                                                                                  <name>.                                                        │
+│ --effort                          <str>                                                          Reasoning effort for the agent.                                │
+│ --allow-agent-host                <list[str]>                                                    Allow hostname or IP/CIDR during agent execution only. Extends │
+│                                                                                                  the agent allowlist. Repeatable.                               │
+│ --resume-trajectory               <bool>                                                         Resume the previous step's native session in multi-step tasks. │
+│                                                                                                  Requires agent resume support.                                 │
+│ --load-trajectory                 <str>                                                          Load a session for the first step: native .jsonl (same agent)  │
+│                                                                                                  or ATIF .json (supported agents). Later steps start fresh      │
+│                                                                                                  unless --resume-trajectory is set.                             │
+│ --ae,--agent-env                  <list[str]>                                                    Agent environment variable as KEY=VALUE. Repeatable.           │
+│ --mcp-config                      <list[Path]>                                                   Claude-style .mcp.json or Harbor MCP config file. Repeatable.  │
+│ --skill,--skills                  <list[str]>                                                    Skill directory or git source: org/name or URL. Repeatable.    │
+│ --skip-credential-checks          <bool>                                                         Defer agent credential checks to runtime. Other preflight      │
+│                                                                                                  checks still run.                                              │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Model Auth Override ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --base-url            <str>                                                                Override the inference API base URL.                                 │
+│ --api-key-name        <str>                                                                Name of the environment variable containing the inference API key.   │
+│ --api-format          <openai_chat_completions|openai_responses|anthropic_messages|google  Inference API format. See harbor agent auth <agent>.                 │
+│                       _generate_content|bedrock_converse>                                                                                                       │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Simulated User ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --user-agent                       [aider|antigravity-cli|antigravity-sdk|claude-code|cline-cli|  Agent that plays the simulated user in a multi-turn trial.    │
+│                                    code-puppy|codex|computer-1|copilot-cli|copilot-sdk|cortex-co  The --agent becomes the ACP target it converses with.         │
+│                                    de|cursor-cli|deepseek-harness|deerflow|devin|dspy-rlm|eve|fa                                                                │
+│                                    bric|fx|fx-dev|gemini-cli|goose|grok-build|hermes|junie|kimi-                                                                │
+│                                    cli|kimi-code|kiro-cli|langgraph|mcode|mimo|mini-swe-agent|mu                                                                │
+│                                    se-code|nemo-agent|nop|openclaw|opencode|opencode-v2|openhand                                                                │
+│                                    s|openhands-sdk|oracle|pi|qwen-coder|rovodev-cli|strands|swe-                                                                │
+│                                    agent|terminus|terminus-1|terminus-2|trae-agent|vibe|zcode|ac                                                                │
+│                                    p:<agent>]                                                                                                                   │
+│ --user-model                       <str>                                                          Model name for the simulated-user agent.                      │
+│ --uk,--user-agent-kwarg            <list[str]>                                                    Additional simulated-user agent kwarg in key=value format.    │
+│ --user-persona-path                <path>                                                         Persona text file for {{ persona }}. Default: built-in        │
+│                                                                                                   persona.                                                      │
+│ --user-prompt-template-path        <path>                                                         Jinja2 prompt file. Requires {{ instruction }} and {{         │
+│                                                                                                   bridge_instructions }}; {{ persona }} is optional. Default:   │
+│                                                                                                   built-in template.                                            │
+│ --bridge                           <acp>                                                          Protocol bridge connecting the simulated user to the target.  │
+│ --bridge-prompt-path               <path>                                                         Plain-text instructions teaching the user agent how to use    │
+│                                                                                                   the bridge.                                                   │
+│ --bk,--bridge-kwarg                <list[str]>                                                    Additional bridge kwarg in key=value format.                  │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Environment ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --env                     -e                      [aca-sandbox|ack|apple-container|beam|blaxel|boxd|cua  Environment type (default: docker) or a custom         │
+│                                                   -cloud|cwsandbox|daytona|daytona-v0|daytona-v2|docker  environment import path (module.path:ClassName).       │
+│                                                   |e2b|ec2|gke|hf-sandbox|hyperbrowser|islo|kata|kernel                                                         │
+│                                                   |langsmith|modal|mosaic|novita|opensandbox|openshift|                                                         │
+│                                                   podman|prime|runloop|runta|sail|sbx|singularity|skypi                                                         │
+│                                                   lot|smol|snowflake|superserve|tensorlake|thunder|use-                                                         │
+│                                                   computer|vercel]                                                                                              │
+│ --allow-environment-host                          <list[str]>                                            Add hostname or IP/CIDR to the environment network     │
+│                                                                                                          baseline at startup. Repeatable.                       │
+│ --force-build                 --no-force-build    <bool>                                                 Whether to force rebuild the environment (default:     │
+│                                                                                                          --no-force-build)                                      │
+│ --delete                      --no-delete         <bool>                                                 Whether to delete the environment after completion     │
+│                                                                                                          (default: --delete)                                    │
+│ --stream                      --no-stream         <bool>                                                 Sync the trajectory and enable browser VS Code over    │
+│                                                                                                          SSH.                                                   │
+│ --record                                          <bool>                                                 Record workspace file changes during agent execution   │
+│                                                                                                          for later replay.                                      │
+│ --cpus                                            <auto|limit|request|guarantee|ignore>                  Task CPU enforcement policy.                           │
+│ --memory                                          <auto|limit|request|guarantee|ignore>                  Task memory enforcement policy.                        │
+│ --override-cpus                                   <float>                                                Override the number of CPUs for the environment        │
+│ --override-memory-mb                              <int>                                                  Override the memory (in MB) for the environment        │
+│ --override-storage-mb                             <int>                                                  Override the storage (in MB) for the environment       │
+│ --override-gpus                                   <int>                                                  Override the number of GPUs for the environment        │
+│ --mounts,--mounts-json                            <str>                                                  JSON array of volume mounts for the environment        │
+│                                                                                                          container (Docker Compose service volume format).      │
+│                                                                                                          --mounts-json is a deprecated alias.                   │
+│ --extra-docker-compose                            <list[Path]>                                           Additional Docker Compose overlay file. Can be used    │
+│                                                                                                          multiple times.                                        │
+│ --ek,--environment-kwarg                          <list[str]>                                            Environment kwarg in key=value format (can be used     │
+│                                                                                                          multiple times)                                        │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Verifier ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --ve,--verifier-env                                <list[str]>  Verifier environment variable as KEY=VALUE. Repeatable.                                         │
+│ --allow-verifier-host                              <list[str]>  Allow hostname or IP/CIDR for the verifier: during verification, and from startup in a separate │
+│                                                                 verifier environment. Repeatable.                                                               │
+│ --verifier                                         <str>        Custom verifier import path (module.path:ClassName).                                            │
+│ --verifier-kwarg                                   <list[str]>  Additional verifier kwarg in the format 'key=value'.                                            │
+│ --disable-verification    --enable-verification    <bool>       Disable task verification (skip running tests)                                                  │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Dataset ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --path                    -p      <path>        Path to a local task or dataset directory                                                                       │
+│ --extra-instruction-path          <list[Path]>  Append instruction file before --extra-instruction text. Repeatable.                                            │
+│ --extra-instruction               <list[str]>   Append instruction text after --extra-instruction-path files. Repeatable.                                       │
+│ --dataset                 -d      <str>         Dataset name@version (e.g., 'dataset@1.0')                                                                      │
+│ --registry-path                   <path>        Path to a registry.json file or its parent directory. With --repo, this is a repo-relative path.                │
+│ --repo                            <str>         Git registry to resolve datasets from (e.g. 'org/name', a GitHub/Hugging Face/GitLab URL, optionally pinned     │
+│                                                 with '@ref').                                                                                                   │
+│ --task                    -t      <str>         Run a single task from the registry (org/name)                                                                  │
+│ --include-task-name       -i      <list[str]>   Task name to include from dataset (supports glob patterns)                                                      │
+│ --exclude-task-name       -x      <list[str]>   Task name to exclude from dataset (supports glob patterns)                                                      │
+│ --n-tasks                 -l      <int>         Maximum number of tasks to run (applied after other filters)                                                    │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Integrations ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --plugin                   <list[str]>  Import path for a job plugin class (module:ClassName). Repeatable.                                                      │
+│ --pk,--plugin-kwarg        <list[str]>  key=value for one plugin, or PLUGIN.key=value to target a --plugin import path. Repeatable.                             │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Harbor Hub ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --upload                                     <bool>            Upload the finished job to Harbor Hub for sharing.                                               │
+│ --launch                                     <bool>            Run on Harbor Hub.                                                                               │
+│ --dry-run                                    <bool>            Validate config, preflight, and task metadata without downloading tasks, cloning repositories,   │
+│                                                                or running trials. With --server, resolves inputs on the server without submitting a job (may    │
+│                                                                download tasks). With --launch, validates on Hub without queuing or charging quota. With --diff, │
+│                                                                resolves tasks and downloads source jobs as needed, then shows the comparison without prompting  │
+│                                                                or running trials.                                                                               │
+│ --use-static-ip                              <bool>            Use a static outbound IP. Requires --launch.                                                     │
+│ --experimental-cpu-snapshots                 <bool>            Enable experimental CPU snapshots for hosted trials. Requires --launch.                          │
+│ --credential-mode                            <gateway|direct>  Model credentials via Hub proxy (gateway) or native provider endpoint (direct). Default:         │
+│                                                                gateway. Requires --launch.                                                                      │
+│ --inference-billing                          <harbor|byok>     Charge inference to Hub credits (harbor) or use your provider account with your own key (byok).  │
+│                                                                Defaults to byok. Requires --launch.                                                             │
+│ --one-off-secret                             NAME[=VALUE]      Job-only secret; bare NAME reads your environment. Overrides account-wide secrets; encrypted and │
+│                                                                revoked at job end. Requires --launch. Repeatable.                                               │
+│ --stored-secret                              NAME[@TAG][=AS]   Grant an owning-org secret to all agents, adding to config selections. Requires --launch.        │
+│                                                                Repeatable. Select credentials or use --no-secrets (oracle/nop exempt).                          │
+│ --no-secrets                                 <bool>            Launch without selecting customer secrets. Conflicts with selections in flags or config.         │
+│                                                                Requires --launch.                                                                               │
+│ --registry-secret                            HOST=NAME_OR_ID   Select a stored image-pull secret when multiple credentials match a host. Requires --launch.     │
+│                                                                Repeatable.                                                                                      │
+│ --public                        --private    <bool>            Uploaded job visibility (default: private). Requires --upload.                                   │
+│ --share                                      <list[str]>       Share the job with an organization. Requires --upload or --launch. Repeatable.                   │
+│ --org                                        <str>             Owning organization (default: personal org). Requires --upload or --launch.                      │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Rollout Server ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ --server        <str>   Submit to a harbor rollout server. Paths in the job config refer to the server filesystem; files are not uploaded.                      │
+│ --watch         <bool>  Watch a server job until it finishes. Disconnecting leaves it running.                                                                  │
+╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+

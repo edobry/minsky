@@ -86,7 +86,7 @@ function generateCliSyntax(commandId: string, parameters: CommandParameter[]): s
  * Generates the MCP syntax for a command
  */
 function generateMcpSyntax(commandId: string, parameters: CommandParameter[]): string {
-  const mcpCommandName = `mcp_minsky-server_${commandId.replace(/\./g, "_")}`;
+  const mcpCommandName = `mcp_minsky_${commandId.replace(/\./g, "_")}`;
 
   if (parameters.length === 0) {
     return `<function_calls>

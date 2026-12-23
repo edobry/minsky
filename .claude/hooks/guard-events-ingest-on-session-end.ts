@@ -6,9 +6,10 @@
 // phase 3) so the guard/calibration exhaust becomes queryable promptly.
 //
 // THE SWEEP IS THE CORRECTNESS LAYER; THIS HOOK IS A LATENCY OPTIMIZATION
-// ONLY. Per ADR-017 and mt#2313, SessionEnd does not fire (or complete) on
-// `/exit`, `/clear`, or an async kill — so this hook covers only the subset
-// of turns that end cleanly. Completeness comes from the periodic cockpit
+// ONLY. Per ADR-017 as amended by mt#2313, SessionEnd never fires on a crash
+// or SIGKILL, can be killed mid-run by a tab-close SIGHUP, and is unmeasured
+// for `/exit` (it does fire on `/clear`) — so this hook covers only the
+// conversations whose end delivers the event. Completeness comes from the periodic cockpit
 // sweeper (`startGuardEventsSweepBackstop`, `src/cockpit/sweepers.ts`), which
 // calls the exact same `guard-events.ingest` command on a fixed cadence
 // regardless of whether any SessionEnd event ever fires. Mirrors
@@ -39,19 +40,33 @@
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
-import { readInput } from "./types";
-import type { ClaudeHookInput } from "./types";
+import { runSessionEndHook } from "./types";
+import { resolveStateDir } from "./session-end-common";
+import type { ClaudeHookInput, ExecResult } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { truncateWithMarker } from "@minsky/shared/truncate-with-marker";
 
 export const GUARD_EVENTS_INGEST_OVERRIDE_ENV = "MINSKY_SKIP_GUARD_EVENTS_INGEST_HOOK";
 export const HOOK_LOG_FILENAME = "guard-events-ingest-hook-log.jsonl";
 export const INGEST_TIMEOUT_MS = 20_000;
 
-export interface CommandResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  timedOut?: boolean;
-}
+/**
+ * What this hook passes to the `minsky` binary.
+ *
+ * The CLI gives each command CATEGORY one top-level command and nests the
+ * dotted id under it, so the command with id `guard-events.ingest` (category
+ * OBSERVABILITY) is reached as `minsky observability guard-events ingest`.
+ * `minsky guard-events ingest` names nothing: until this constant existed the
+ * hook spawned exactly that, and every run exited 1 with `unknown command
+ * 'guard-events'`.
+ *
+ * `session-end-cli-argv.test.ts` resolves this against the CLI's command tree
+ * and fails if it stops naming `guard-events.ingest`, so a later rename or
+ * re-categorisation cannot break the hook without a test saying so.
+ */
+export const GUARD_EVENTS_INGEST_ARGS = ["observability", "guard-events", "ingest"] as const;
+
+export type CommandResult = ExecResult;
 
 export interface IngestDeps {
   runCommand: (cmd: string[], opts: { timeoutMs: number }) => CommandResult;
@@ -59,16 +74,6 @@ export interface IngestDeps {
   resolveLogPath: () => string;
   now: () => Date;
   minskyBin: string;
-}
-
-export function isTruthy(value: string | undefined): boolean {
-  if (!value) return false;
-  const v = value.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
-}
-
-function truncate(s: string, max: number): string {
-  return s.length > max ? `${s.slice(0, max)}…[truncated]` : s;
 }
 
 export interface IngestOutcome {
@@ -101,7 +106,7 @@ export function runGuardEventsIngestOnSessionEnd(
 
   let ingest: CommandResult;
   try {
-    ingest = deps.runCommand([deps.minskyBin, "guard-events", "ingest"], {
+    ingest = deps.runCommand([deps.minskyBin, ...GUARD_EVENTS_INGEST_ARGS], {
       timeoutMs: INGEST_TIMEOUT_MS,
     });
   } catch (err) {
@@ -114,7 +119,7 @@ export function runGuardEventsIngestOnSessionEnd(
     ingest: {
       exitCode: ingest.exitCode,
       timedOut: ingest.timedOut ?? false,
-      ...(ingestOk ? {} : { stderr: truncate(ingest.stderr || ingest.stdout, 2000) }),
+      ...(ingestOk ? {} : { stderr: truncateWithMarker(ingest.stderr || ingest.stdout, 2000) }),
     },
   });
 
@@ -122,13 +127,6 @@ export function runGuardEventsIngestOnSessionEnd(
 }
 
 // ── Real dependency wiring ──────────────────────────────────────────────────
-
-function resolveStateDir(env: Record<string, string | undefined>): string {
-  const stateDir = env.MINSKY_STATE_DIR;
-  return stateDir && stateDir.trim().length > 0
-    ? stateDir
-    : join(homedir(), ".local", "state", "minsky");
-}
 
 function realRunCommand(cmd: string[], opts: { timeoutMs: number }): CommandResult {
   const pathPrefix = `${join(homedir(), ".bun", "bin")}:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH ?? ""}`;
@@ -166,29 +164,26 @@ function realRunCommand(cmd: string[], opts: { timeoutMs: number }): CommandResu
 async function main(): Promise<void> {
   const env = process.env;
 
-  if (isTruthy(env[GUARD_EVENTS_INGEST_OVERRIDE_ENV])) {
+  if (isTruthyEnvValue(env[GUARD_EVENTS_INGEST_OVERRIDE_ENV])) {
     process.stdout.write(
       `[guard-events-ingest-on-session-end] override active: ${GUARD_EVENTS_INGEST_OVERRIDE_ENV}=${env[GUARD_EVENTS_INGEST_OVERRIDE_ENV]} at ${new Date().toISOString()}\n`
     );
     return;
   }
 
-  let input: ClaudeHookInput;
-  try {
-    input = await readInput<ClaudeHookInput>();
-  } catch {
-    return; // garbage-in → no-op
-  }
-
-  runGuardEventsIngestOnSessionEnd(input, {
-    runCommand: realRunCommand,
-    appendLog: (logPath, line) => {
-      mkdirSync(dirname(logPath), { recursive: true });
-      appendFileSync(logPath, line);
-    },
-    resolveLogPath: () => join(resolveStateDir(env), HOOK_LOG_FILENAME),
-    now: () => new Date(),
-    minskyBin: "minsky",
+  // The ingest runs in a detached worker so this process returns in well under Codex's 3s
+  // SessionEnd clamp (mt#5442); the worker writes the log line.
+  await runSessionEndHook<ClaudeHookInput>(import.meta.path, (input) => {
+    runGuardEventsIngestOnSessionEnd(input, {
+      runCommand: realRunCommand,
+      appendLog: (logPath, line) => {
+        mkdirSync(dirname(logPath), { recursive: true });
+        appendFileSync(logPath, line);
+      },
+      resolveLogPath: () => join(resolveStateDir(env), HOOK_LOG_FILENAME),
+      now: () => new Date(),
+      minskyBin: "minsky",
+    });
   });
 }
 

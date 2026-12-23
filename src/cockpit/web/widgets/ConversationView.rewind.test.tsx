@@ -14,18 +14,15 @@
  * These tests feed synthetic snapshots through the public `{ snapshot }` prop
  * (the layout-agnostic path), mirroring ConversationView.windowing.test.tsx.
  */
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, afterEach } from "bun:test";
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { ConversationView } from "./ConversationView";
 import type {
   SessionContextSnapshot,
   SessionContextSnapshotBlock,
 } from "@minsky/domain/context/types";
-
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
-}
 
 function renderCV(snapshot: SessionContextSnapshot) {
   return render(

@@ -133,6 +133,16 @@ describe("extractTrackingTaskRefs", () => {
     expect(source).toBe("text");
   });
 
+  test("an EMPTY tracksTask list declares nothing and falls through to the text scan", () => {
+    // `memory.update` treats an empty list as removal of the key, so it reads like absence.
+    const { refs, source } = extractTrackingTaskRefs({
+      content: BUDGET_CLAUSE,
+      associations: { tracksTask: [] },
+    });
+    expect(refs).toEqual([TRACKED_TASK]);
+    expect(source).toBe("text");
+  });
+
   test("deduplicates repeated refs and normalizes case", () => {
     const { refs } = extractTrackingTaskRefs({
       content: `${TRACKING_CLAUSE}. Retire when MT#1700 ships. Until ${TRACKED_TASK} lands.`,

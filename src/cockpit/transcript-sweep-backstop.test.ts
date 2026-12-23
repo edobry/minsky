@@ -125,6 +125,12 @@ describe("startTranscriptSweepBackstop (mt#2321)", () => {
     const stop = startTranscriptSweepBackstop(memoryJournal(), {
       intervalMs: 60_000, // Don't tick again during the test.
       deps,
+      // Every start in this file injects `deps` and has no database for the
+      // readiness gate to interrogate. Left on, the gate reaches whatever
+      // persistence an EARLIER test file in the same process initialized — and
+      // on a branch carrying a new migration the live DB is "behind", every
+      // tick is skipped, and `sweepsRun` never moves (mt#5137, same shape as
+      // mt#3575). The option's docblock names this case.
       schemaReadiness: false,
     });
 

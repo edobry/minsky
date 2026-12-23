@@ -7,7 +7,14 @@ import { CommandCategory, type CommandDefinition } from "../../command-registry"
 import { type LazySessionDeps, withErrorLogging } from "./types";
 import { z } from "zod";
 import { SubagentDispatchTracker } from "../../../../mcp/subagent-dispatch-tracker";
+import { CONNECTOR_PROMPT_CALLER_ID } from "../../../../mcp/connector-caller";
 import { log } from "@minsky/shared/logger";
+import { CALLER_ACTOR_ID_PARAM } from "../client-resolution";
+import { resolveAgentHarness } from "@minsky/domain/runtime/harness-detection";
+import {
+  conversationIdFromAgentId,
+  resolveCallerActorId,
+} from "@minsky/domain/agent-identity/index";
 
 const promptCommandParams = {
   task: { schema: z.string(), description: "Task ID (required)", required: true },
@@ -54,11 +61,11 @@ const promptCommandParams = {
       'Dispatch intent (mt#2865). Defaults to "implementation" — no behavior change from before ' +
       'this param existed. "read-only" adds an explicit read-only-bound section to the generated ' +
       "prompt AND writes a TTL-bound declaration to the dispatch-intent store for this session — " +
-      "the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES " +
-      "session_commit/session_edit_file/session_write_file/session_search_replace/" +
-      "session_pr_create/session_pr_edit for ANY subagent operating in this session while the " +
-      "declaration is live, regardless of which specific agent_id makes the call (covers a " +
-      "context-inheriting `fork`, not just the dispatched agent itself). IMPORTANT: on " +
+      "the PreToolUse write-gate guard (dispatch-intent-write-gate.ts) then DENIES every session " +
+      "tool that changes files, commits, this session or its pull request (posting a review stays " +
+      "allowed) for ANY subagent operating in this session while the declaration is live, " +
+      "regardless of which specific agent_id makes the call (covers a context-inheriting `fork`, " +
+      "not just the dispatched agent itself). IMPORTANT: on " +
       '"read-only" the generated prompt also SILENTLY OMITS the commit/PR instructions ' +
       "(the `session_commit`/`session_pr_create` sections present in an `implementation`-intent " +
       "prompt) and forces the read-only Operating Envelope regardless of `type` — since those " +
@@ -68,6 +75,9 @@ const promptCommandParams = {
       "subagent-routing.mdc.",
     required: false,
   },
+  // mt#5413: the prompt's shape (lean vs skills-embedded) follows the CALLER's
+  // harness, not the shared daemon's environment. Server-injected for this tool.
+  callerActorId: CALLER_ACTOR_ID_PARAM,
 };
 
 export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): CommandDefinition {
@@ -122,6 +132,10 @@ export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): Co
         scopeNotes,
         omitOperatingEnvelope,
         intent,
+        harness: resolveAgentHarness({
+          callerAgentId: typeof params.callerActorId === "string" ? params.callerActorId : null,
+        }),
+        nameSkills: params.callerActorId === CONNECTOR_PROMPT_CALLER_ID,
       });
 
       // mt#2865: write the dispatch-intent declaration BEFORE the caller
@@ -140,6 +154,8 @@ export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): Co
           );
           const declared = declareReadOnlyIntent(sessionId, {
             issuedBy: `session.generate_prompt:${task}`,
+            taskId: session.taskId,
+            shortId: session.shortId,
             // Not pre-truncated here — the writer itself sanitizes (strips
             // newlines, caps length) at declaration time (mt#2865 PR #2033
             // R1 BLOCKING #2), so every caller gets the same guaranteed-clean
@@ -193,6 +209,13 @@ export function createSessionGeneratePromptCommand(getDeps: LazySessionDeps): Co
         await tracker.recordSubagentInvocation({
           taskId: session.taskId ?? normalizeTaskIdInput(task),
           subagentSessionId: sessionId,
+          // mt#5610: the owner from the start. A prompt handed to a worker outside
+          // the Agent tool gets no later write that could name it.
+          parentAgentSessionId: conversationIdFromAgentId(
+            resolveCallerActorId(
+              typeof params.callerActorId === "string" ? params.callerActorId : undefined
+            )
+          ),
           agentType: result.agentType ?? type,
           suggestedModel: result.suggestedModel ?? null,
           startedAt: new Date(),

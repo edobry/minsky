@@ -303,3 +303,42 @@ describe("ADR-002 — scheduler is not constructed during no-op CLI commands", (
     expect(cliSrc).not.toContain("scheduler-wiring");
   });
 });
+
+// ---------------------------------------------------------------------------
+// startScheduler — activation is best-effort (mt#5325)
+// ---------------------------------------------------------------------------
+
+describe("startScheduler", () => {
+  it("returns false and stops the instance when start() throws", async () => {
+    const { startScheduler } = await import("./scheduler-wiring");
+    let stops = 0;
+    const scheduler = {
+      start() {
+        throw new Error("no fire time within the lookahead window");
+      },
+      async stop() {
+        stops += 1;
+      },
+    };
+    expect(startScheduler(scheduler)).toBe(false);
+    await Promise.resolve();
+    expect(stops).toBe(1);
+  });
+
+  it("returns true and leaves the instance running when start() succeeds", async () => {
+    const { startScheduler } = await import("./scheduler-wiring");
+    let starts = 0;
+    let stops = 0;
+    const scheduler = {
+      start() {
+        starts += 1;
+      },
+      async stop() {
+        stops += 1;
+      },
+    };
+    expect(startScheduler(scheduler)).toBe(true);
+    expect(starts).toBe(1);
+    expect(stops).toBe(0);
+  });
+});

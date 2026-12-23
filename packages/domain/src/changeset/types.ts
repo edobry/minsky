@@ -248,6 +248,32 @@ export interface ChangesetListOptions {
 }
 
 /**
+ * One changeset in a summary listing: only what the list request itself returns.
+ */
+export interface ChangesetSummaryRow {
+  id: string;
+  title: string;
+  status: ChangesetStatus;
+  sourceBranch: string;
+  targetBranch: string;
+  /** Author username */
+  author: string;
+  /** ISO-8601 */
+  updatedAt: string;
+}
+
+/**
+ * Result of a summary listing
+ */
+export interface ChangesetSummaryList {
+  rows: ChangesetSummaryRow[];
+  /** The page size actually requested from the platform */
+  limit: number;
+  /** The platform returned a full page, so more changesets may exist */
+  truncated: boolean;
+}
+
+/**
  * Search options for changesets
  */
 export interface ChangesetSearchOptions extends ChangesetListOptions {

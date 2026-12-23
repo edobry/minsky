@@ -18,6 +18,7 @@ import {
   typecheckParams,
   type WorkspaceFs,
 } from "./validate";
+import { listTypecheckProjects } from "../../../utils/typecheck-projects";
 
 const ROOT = "/repo";
 
@@ -506,5 +507,32 @@ describe("buildSessionDirResolver — container-absent path", () => {
     >[0];
     const resolve = buildSessionDirResolver(fakeContainer);
     await expect(resolve({ task: "mt#9" })).rejects.toThrow(/Cannot resolve session workspace/);
+  });
+});
+
+describe("listTypecheckProjects (mt#5876 — the list the commit hook shares)", () => {
+  test("lists each project once, including every -p of a chained script", async () => {
+    const fs = memFs({
+      [`${ROOT}/package.json`]: JSON.stringify({
+        workspaces: ["packages/*"],
+        scripts: {
+          "typecheck:extra": "tsgo --noEmit -p a.json && tsgo --noEmit -p b.json",
+          "typecheck:cockpit-web": "tsgo --noEmit -p src/cockpit/web/tsconfig.json",
+        },
+      }),
+      [`${ROOT}/packages/shared/package.json`]: wsPkg("shared", TSC),
+      [`${ROOT}/packages/shared/tsconfig.json`]: TSCONFIG,
+      [`${ROOT}/src/cockpit/web/tsconfig.json`]: TSCONFIG,
+      [`${ROOT}/a.json`]: TSCONFIG,
+      [`${ROOT}/b.json`]: TSCONFIG,
+    });
+
+    expect((await listTypecheckProjects(ROOT, fs)).projects).toEqual([
+      { label: "." },
+      { label: "packages/shared", tsconfig: "packages/shared/tsconfig.json" },
+      { label: "src/cockpit/web", tsconfig: "src/cockpit/web/tsconfig.json" },
+      { label: "a.json", tsconfig: "a.json" },
+      { label: "b.json", tsconfig: "b.json" },
+    ]);
   });
 });

@@ -1,0 +1,507 @@
+# Capacity assessment (local, on demand)
+
+`capacity.assess` answers one question for one provider: given what the signed-in local client
+reports about its usage allowances, does an estimated workload fit, and what should you do next?
+It is advisory. It never blocks work, changes a setting, switches a model or account, or schedules
+anything.
+
+## Running it
+
+CLI:
+
+```bash
+minsky observability capacity assess openai --estimates '{"none/10080":5}'
+minsky observability capacity assess anthropic --model opus \
+  --estimates '{"all/10080":5,"all/300":20,"model:opus/10080":5}'
+```
+
+The provider is positional. The CLI prints the structured result; there is no `--json` flag.
+
+MCP: the `capacity_assess` tool (`capacity.assess`), with `provider`, `model` and `estimates`
+arguments.
+
+- `provider` — `openai` (Codex) or `anthropic` (Claude Code).
+- `model` — optional. Only the exact names `fable`, `opus`, `sonnet` and `haiku` are recognized.
+  Any other name, including a variant such as `claude-fable-5`, is treated as unknown, so every
+  model-scoped allowance stays a possible constraint instead of being ruled out.
+- `estimates` — optional percentage points per allowance, keyed `<scope>/<durationMinutes>`
+  (`300` is the session window, `10080` the weekly one). `null` says the demand is unknown; an
+  allowance left out counts as missing demand.
+
+The command takes no account, path, credential or time argument. It identifies the account from
+the local client itself: for Codex, the session in `CODEX_THREAD_ID` or `CODEX_SESSION_ID` (if
+both are set and differ, the answer is `identity-conflict`); for
+Claude Code, the version reported by `claude --version` and the signed-in account in its local
+config.
+
+Codex records a resumed conversation in a new file named
+`rollout-<timestamp>-<conversation>_<continuation>.jsonl`, next to the original
+`rollout-<timestamp>-<conversation>.jsonl`. The first UUID is the conversation and is confirmed
+against the file's `session_meta`; the second is never used as an identity. Both the live read and
+the sampler use the newest segment of the conversation, and neither falls back to an older one when
+the newest is a symlink or ambiguous (same timestamp). The live read also refuses a malformed
+newest segment or one whose metadata names another account (the collector's checks). The sampler
+scans the dated directories once, newest day first, and uses a conversation's newest segment from
+the newest day it appears in. A conversation whose newest segment is tied, a symlink or outside the
+sampling window is skipped, and a day that cannot be read completely (or a linked dated directory)
+ends the scan rather than exposing older days. Filename IDs keep their case and are compared
+exactly with the metadata.
+
+## Reading the result
+
+A result is either `kind: "assessment"` or `kind: "unknown"` with a `reason` and an `explanation`.
+
+An assessment carries:
+
+- `observations` — one per applicable allowance: usage, headroom, reset time, freshness,
+  availability and the gaps that keep it from a definite answer.
+- `scenario` — whether the workload fits, the limiting allowance and a forecast range.
+- `action` — a suggested next step (`proceed`, `proceed-with-caution`, `wait-for-reset`,
+  `refresh-evidence`, `estimate-demand`, `specify-model`) with an explanation.
+- `collection` — `collected`, or `cached` with the read failure (for example `unavailable` when
+  the client was offline) when earlier readings for the same account were used. A cached reading
+  keeps its own freshness, but its `availability` reports the current read (`offline` for an
+  unreadable source or a timeout, `interrupted` otherwise) and confidence drops accordingly.
+
+- `freshness` — for each allowance, why its reading can or cannot be relied on, and when
+  waiting could help. See below.
+
+Account identifiers never appear in the output.
+
+## Fable reset offers and conditional outcomes
+
+A supervisor can ask whether an unused reset exists and how redeeming it before or after a job
+would change both weekly balances.
+
+**Sourcing.** No supported, read-only source of unused reset inventory is verified. The Claude
+usage cache adapter reads only `utilization.limits` and weekly shares; no adapter or
+`RawResetEvidence` names an unused offer, its expiry or its refund rule. So the inventory is
+**unknown** unless the local operator supplies evidence, and it is always reported as
+`operator-supplied` — a time-limited record of what someone saw, never a live reading. This is an
+open sourcing gap: automatic ingestion needs a source verified read-only and independently of the
+signed-in page. A scheduled weekly renewal (`scheduledRenewalAt`) is reported separately and is
+never an offer.
+
+```bash
+minsky observability capacity assess anthropic --model fable \
+  --reset-evidence '{"recordedAt":1797768000000,"scope":"model:fable","weeklyResetAt":1797940800000,
+    "scopedResetAt":1797940800000,"accountBinding":"0123456789abcdef",
+    "usedPercentAtRecording":{"shared":68.7,"scoped":92},
+    "offers":[{"id":"a","expiresAt":1797782400000}],
+    "terms":{"restores":"scoped-to-zero","refund":"scoped-share"}}' \
+  --reset-demand '{"scopedPoints":2,"sharedPoints":1}'
+```
+
+MCP: `capacity_assess` with `resetEvidence` and `resetDemand`, stdio only. The `resets` field
+(present for a scoped model or when either argument is given) in a sanitized sample, with
+50% share, 68.7% shared and 92% Fable used:
+
+```json
+{
+  "status": "available",
+  "unusedCount": 1,
+  "scheduledRenewalAt": 1797940800000,
+  "evidence": { "provenance": "operator-supplied", "ageMs": 3600000, "validUntil": 1797789600000 },
+  "issues": [],
+  "comparison": {
+    "status": "computed",
+    "hypothetical": true,
+    "spendableHeadroom": { "shared": 31.3, "scoped": 8 },
+    "scenarios": {
+      "none": { "status": "feasible", "sharedHeadroomPercent": 30.3, "scopedHeadroomPercent": 6 },
+      "resetFirst": {
+        "status": "feasible",
+        "sharedHeadroomPercent": 76.3,
+        "scopedHeadroomPercent": 98
+      },
+      "workFirst": {
+        "status": "feasible",
+        "sharedHeadroomPercent": 77.3,
+        "scopedHeadroomPercent": 100
+      }
+    }
+  }
+}
+```
+
+- `status` is one of `no-evidence`, `unknown-inventory`, `known-zero`, `expired`,
+  `unknown-terms`, `available` or `unusable`; `unusedCount` is `null` when unknown and `0` only
+  when known zero.
+- Refund rule: redeeming restores the scope to 0% and, with `refund: "scoped-share"`, credits the
+  shared allowance with the scope's used percent times its share. One offer is redeemed per
+  scenario; the three scenarios are alternatives, never cumulative.
+- Evidence needs `accountBinding`, `weeklyResetAt` and `scopedResetAt`. Copy `accountBinding`
+  from a prior assessment's `resets.accountBinding`: a local token derived from the signed-in
+  subscription, never its identifier. Evidence is `unusable` (offers withheld, but the
+  no-redemption baseline is kept) when it is stale (default 6 h, at most 24 h via `validForMs`),
+  future-dated, for another scope, unbound or bound to another subscription, when either
+  current weekly renewal is missing or differs from the recorded one, when retained redemption
+  state cannot be read, or when usage fell since recording without a valid confirmed use.
+- `confirmedUsed` entries must name the redeemed offer by its stable `offerId`, be dated after
+  `recordedAt` and not after the assessment, and not follow that offer's expiry. Duplicates count
+  once. A retained confirmation is resolved by id before any other offer is considered, so
+  replaying it, with the same or an updated inventory, can never spend a second offer. An offer's
+  identity is its id alone: re-listing a spent id with a different expiry is `conflicting-offer`
+  (evidence withheld), and replaying a confirmation at a different instant than the retained one is
+  `invalid-confirmation`. A redemption explains a usage drop only when it falls strictly after
+  `recordedAt` and no later than the reading; one before the baseline never does, and a reading
+  taken before `recordedAt` cannot establish a later drop. Offers sort by expiry, then id.
+- Redemptions are retained in a private local SQLite ledger (`reset-ledger.sqlite`, keyed by the
+  binding token and offer id; expiry and confirmation instant stored). Each write is one immediate
+  transaction, so overlapping CLI and stdio callers cannot drop each other's confirmation. A
+  confirmation is acknowledged only after it is durably written; if the write fails the evidence
+  is `unusable` with `retention-failed`, and nothing is projected. A tombstone is dropped only
+  once its offer expired more than 24 h ago (the longest evidence lifetime); it is never evicted
+  by count, and a write that would exceed 200 live tombstones fails rather than forget one.
+  Replaying the original import cannot revive a spent offer. Raw usage history is untouched.
+  Without readable ledger state, evidence is withheld.
+- After a confirmed redemption, the comparison is withheld (`readings-predate-redemption`) until
+  every weekly reading was observed at or after the latest redemption, because earlier readings
+  still count usage the redemption cleared.
+- `spendableHeadroom` is the current observed headroom and never changes with a scenario.
+  Scenario outcomes are hypothetical, not advice, and not confirmed reset history.
+- When the work (`durationMinutes`) would finish at or after either weekly renewal, every scenario
+  is `unsupported` (`completion-crosses-renewal`). `workFirst` is also `unsupported` when every
+  offer expires before completion, or when completion passes the evidence deadline (fresh
+  confirmation is required), and `infeasible` (with the binding limit) when the work does not fit
+  first. Missing, expired or unusable inventory leaves only `none` computed; the two
+  redemption scenarios are `unsupported` with the reason.
+- Stale or missing readings withhold the comparison. Collection cadence and stored history are
+  unchanged; this adds no polling.
+
+## Freshness and the next check
+
+`freshness.allowances` has one entry per observation. It keeps two questions apart:
+
+- **Last known** (`lastKnown`) — the newest reading for the verified account: used and
+  headroom percent, when it was observed and its age in milliseconds. It stays visible however
+  old it is, with its `source`. It is `null` only when the reading has no usage value or no
+  observation time.
+- **Safe to use** (`safeToUse`) — whether that reading may support a fit right now. It is
+  `false` when the reading is stale (`stale-evidence`), undated (`unknown-freshness`), from after
+  the assessment (`future-evidence`), without usage (`unknown-usage`), contradicted by another
+  fresh source (`conflicting-evidence`), or of uncertain model scope. `blockedBy` lists the
+  evidence reasons. The rule is the one fit uses, so a reading marked unsafe never supports
+  `fits`. A stale reading is therefore visible with its age and cannot authorize a fit.
+
+`caveats` lower confidence without blocking: `collection-offline`, `collection-interrupted`,
+`not-reported` and `model-scope-unknown`. `collectionHealth` repeats the collection status
+(`collected` or `cached` with the failure) and the allowance's availability.
+
+`wait` says whether waiting could help, never when a reading will arrive:
+
+- `forReset` — the provider-reported reset time, only for an exhausted allowance whose reset is
+  still ahead.
+- `forRefresh` — `scheduled-check` when the opt-in Claude refresh could run a check,
+  `passive-only` for Codex (a newer reading appears only when the client next records usage),
+  `none` when no check can be scheduled.
+
+`freshness.nextCheck` explains Claude's next eligible check from the refresh ledger
+(`claude-refresh.json`), read-only, once per assessment:
+
+| `kind`        | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `passive`     | Codex: no check exists.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `eligible`    | The idle heartbeat is eligible now. Reporting it runs nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `waiting`     | `earliestIfActiveAt`: no check before this, even with client activity. `heartbeatAt`: eligible without activity. `gate` is `wait`, or `cap` when the daily limit of 150 binds.                                                                                                                                                                                                                                                                                                                                                             |
+| `unavailable` | `not-enrolled`, `disabled`, `halted` (with the ledger's own `halt` code), `account-mismatch` (the ledger belongs to another account, for example after an account switch), `state-unreadable` (the ledger is present but unsafe to read or fails the refresh job's own strict validation), `unverified-cache` (only saved readings answered, the live fetch time was missing, or the assessment did not read the refresh worker's config file, so the worker's own input was not verified) or `clock`. A missing ledger is `not-enrolled`. |
+
+A `halted` result also carries `diagnosis` when the refresh helper recorded one for the ledger's
+latest attempt: `source` (`check` or `diagnosis`), `termination` (`exit-0`, `exit-nonzero`,
+`signal`, `timeout`, `exit-delay`, `output-limit`, `not-run`), `output` (`local`, `activity`, `error-result`,
+`schema`, `not-json`, `empty`, `none`), `fields` (names of attestation fields that failed, never
+their values) and `cache` (`advanced`, `unchanged` or `unverified`). A halt is reported from the
+ledger alone, so an earlier `refreshed` outcome never hides it. `cache: "advanced"` is not evidence
+of zero model turns.
+
+For Claude, when the ledger is read, the assessment also carries `automaticChecks`: `stopped` when
+the signed-in account's ledger is disabled or halted, `enabled` when it is enabled and not halted,
+and `unknown` when there is no ledger, it is unreadable, it belongs to another account, or
+`ops.json` does not pin the same client. `enabled` says nothing about health or freshness.
+
+Both times come from the refresh job's own constants and gate (`decideRefresh`), and the tests
+replay them through it. They are eligibility bounds, not run times: the Ops job ticks on its own
+schedule, and whether the client was active is known only to it. No ETA is produced, activity is
+not scanned, and an unreadable or missing ledger is reported, never treated as fresh budget.
+
+### Evidence limits
+
+- The 90-second horizon is provisional and applies to every source, so a reading at exactly 90s
+  is already stale.
+- `ageMs` is measured against the assessment time, not the clock when you read the output.
+- `nextCheck` reflects the ledger's last write. A check by another client since then can only
+  make a check eligible later than reported, never earlier.
+- The ledger is trusted only for the signed-in account; it is compared and never echoed.
+- This changes no polling, calibration or refresh behavior. It reads the ledger, `ops.json` and
+  the private diagnostic log `claude-refresh-diagnostic.json`, all local.
+
+### Reproducible verification
+
+The fixed-clock cases (89s, 91s, 5 minutes and 1 hour, an account switch, an unreadable ledger
+and one failed provider) are tests with injected clocks and synthetic readings:
+
+```bash
+bun test packages/domain/src/capacity/freshness-report.test.ts \
+  packages/domain/src/capacity/refresh-eligibility.test.ts \
+  src/adapters/shared/commands/capacity.test.ts
+```
+
+Expected: every test passes. For the same reading observed at `T0`, `safeToUse` is `true` at 89s
+and `false` from 90s on, `lastKnown` keeps the same 20% with a growing `ageMs`, and a Claude
+check moves from `waiting` (`earliestIfActiveAt` = T0+5min, `heartbeatAt` = T0+1h) to `eligible`
+at 1h.
+
+## Limitations
+
+- Callers must be local: the CLI, or MCP over a stdio server the client spawned itself. A
+  process serving MCP over HTTP, including the shared local daemon, answers
+  `untrusted-caller`, because its environment does not describe the connected client's account.
+- Freshness uses a provisional 90-second horizon for every source.
+- Claude Code's version comes from the `claude` on `PATH`, which may differ from the running
+  client. Only versions whose usage cache format is known are read; others answer
+  `unsupported-version`.
+- `eligible` and `waiting` describe cadence only. They do not say Ops is running, that a check is
+  scheduled, or that one will run: the Ops job ticks on its own schedule, ticks missed while the
+  machine sleeps or Ops is stopped are not replayed, and activity is known only to that job.
+- For Claude, an assessment makes one bounded collection plus one separate read of the local
+  refresh ledger (never written). Eligibility needs both a ledger the refresh job would accept and
+  a live, verified collection; saved fallback readings report `unverified-cache`. Cadence uses the
+  live frame's own fetch time (the worker's input), never retained or model-filtered rows, and only
+  when the config path read is the worker's (`CLAUDE_CONFIG_DIR` can differ); no extra read is made.
+- Each on-demand collection performs one bounded read and caches readings privately under
+  `~/.local/state/minsky/conductor`. It starts no background jobs. On macOS, the optional
+  [background sampler](conductor-history.md#automatic-local-sampling-on-macos) and
+  [hourly calibration replay](conductor-calibration.md#run-privately-on-macos) run separately
+  when installed.
+
+The [optional adaptive Claude refresh](conductor-history.md#optional-adaptive-claude-refresh)
+uses Claude Code’s built-in usage command in a separate local Ops job. The
+assessment path stays read-only with respect to provider requests.
+
+## Routing eligibility policy (domain contract)
+
+`resolveEligibility` in `packages/domain/src/capacity/eligibility.ts` decides which
+(account, model) assignments an advisory recommendation may consider. It is a pure domain
+function with no CLI or MCP surface yet: it reads no clock, credential, provider or store, and
+it does not rank by quota, dispatch, spend, redeem or switch models. A later ranking layer
+consumes its output.
+
+**Inputs** (all parameters, including `assessedAt`):
+
+- `candidates` — verified accounts, each with an opaque handle (`id`), its `AccountRef`, an
+  `verified` account (the exact object `verifyClaudeAccount` / `verifyCodexAccount` returned,
+  recognised by the verifier's own registry; `fromVerifiedAccount` builds one), its `billing` and
+  its allowed models.
+- `state`, `horizons` — the existing `CapacityState` and freshness horizons.
+- `catalog` — model capability tiers, supplied by the caller. This module defines none.
+- `workload` — `priority` (`background` | `normal` | `high`) and an optional
+  `minCapabilityTier`.
+- Optional policy: `exclusions` and temporary `preferences` (selectors on handle, provider and
+  model; preferences carry `expiresAt`), a `pin`, and `allowPaidFallback`.
+
+**Behavior an agent can rely on:**
+
+- Only verified subscription accounts are eligible. An account whose `verified` object is
+  missing, copied, hand-built or for a different account than the one named,
+  with no capacity records, or whose provider answered `offline` / `interrupted` is excluded
+  with a reason; its sibling accounts and providers stay usable.
+- Each assignment is judged from its own account's readings. Two subscriptions from one
+  provider are never combined, and no account reference or other account's reading appears in
+  the output; assignments are named by handle.
+- Evidence gaps (stale, unknown or missing readings, an unknown model scope) do not exclude. The
+  assignment stays eligible with the gaps listed. Absent evidence is itself listed:
+  `no-windows` when no allowance applies and `unreported-window` when the latest answer omitted
+  one, so an empty `gaps` means fully evidenced. Only fresh, applicable, exhausted evidence that
+  was observed and received by `assessedAt` excludes; later evidence is a `future-evidence` gap.
+- A `pin` evaluates exactly one (account, model). If it is ineligible, the result is empty with
+  the reason (`pin.reason`); it never falls back to another model or account. Preferences do not
+  apply to a pin, and an exclusion naming it makes it ineligible.
+- A preference only reorders eligible assignments, and only while `assessedAt < expiresAt`.
+  Expired preferences are reported in `expiredPreferences`.
+- Paid fallback is excluded unless `allowPaidFallback` is true, then ranks after every
+  subscription assignment and carries no windows.
+- `priority` is carried through and does not change eligibility. Any unknown field, including
+  an identity-like one such as `requester`, rejects the whole request as `invalid-request`.
+- A selector naming an unknown handle rejects the request (`unknown-account`); two candidates
+  with the same account identity reject it (`duplicate-account`).
+
+**Evidence limits.** Eligibility is only as good as the readings behind it, with the same
+provisional freshness horizons as above. It does not estimate demand, so it cannot say a workload
+fits. Capability tiers are the caller's claims. Identity is verifier-produced, but the module
+checks that a verified object was issued for the account, not that it is still current. Priority is not yet used to order or defer work.
+
+**Reproducible verification.** The synthetic fixtures need no provider, credential or clock:
+
+```bash
+bun test --preload ./tests/setup.ts packages/domain/src/capacity/eligibility.test.ts
+```
+
+Each acceptance case has its own test: a pin stays fixed when its model is exhausted, two
+subscriptions from one provider keep separate readings, an offline provider leaves its sibling
+usable, a temporary Claude preference expires at an injected `assessedAt`, and unknown accounts
+are rejected without leaking another account's data.
+
+## Passive Claude evidence (offline experiment)
+
+**Keep passive readings out of history and advice.** Neither input below establishes
+the signed-in account or when the provider measured usage. A future collector would
+need independent evidence of both for that session, including across account changes.
+A receipt time or scheduled reset cannot establish freshness.
+
+| Source                                                                | Evidence                                                                                                                                                   | Limits                                                                                                                                                            |
+| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code 2.1.353, stream-json                                      | One reported session emitted a `rate_limit_event` with two weekly entries in `rate_limit_info.unifiedWindows`. No five-hour entry was seen in that sample. | The selected entry was `seven_day_overage_included`. Its model scope is unknown, even in a Fable session. One sample says nothing about cadence or other clients. |
+| [Claude Code status line](https://code.claude.com/docs/en/statusline) | The documented `rate_limits` fields include independent `five_hour` and `seven_day` percentages and Unix reset seconds.                                    | Documentation and synthetic replay only. No live status line was sampled. Both windows may be absent and a redraw can repeat old values.                          |
+
+The installed Agent SDK 0.3.257 declaration for `SDKRateLimitInfo` lists the
+top-level selector but omits `unifiedWindows`. The diagnostic therefore accepts
+only the sampled CLI version. It requires a valid `seven_day` entry, a recognized
+selector and agreement with the selected entry. It interprets utilization as a
+fraction and reset time as Unix seconds. It returns only an unbound weekly
+summary and a flag for the second entry. It never assigns a model.
+
+For sessions Cockpit already drives, [the Claude transport](../src/cockpit/claude-transport.ts)
+passes parsed events to [the host](../src/cockpit/driven-session-host.ts).
+That boundary could supply events without changing user hooks. Its in-memory
+log holds at most 2,000 events and subscriber callbacks run synchronously.
+Any future capture would have to discard private fields immediately and keep
+I/O off that path. This stream does not cover standalone terminals or other
+clients. The experiment attaches no listener and makes no provider calls.
+
+Run the synthetic replay with
+`bun test ./packages/domain/src/capacity/claude-source.test.ts -t "passive Claude diagnostics"`.
+The same numeric input, `0.25`, yields 25% from the event and 0.25% from the
+status line. Repeated receipts leave observation time unknown. The fixtures
+also exercise account changes, contradictory windows and malformed units.
+
+## Keeping Claude and Codex limits current
+
+The Conductor page asks the cockpit for both readings when it opens, again
+every 30 seconds while the tab is visible, and when the tab becomes visible
+again. A hidden or closed page makes
+no requests. These are local reads of the signed-in account's recorded usage;
+they send nothing to the provider and do not change the background collection
+schedule.
+
+- **Age is a stated condition, not a lock.** The research-runs planner, the
+  renewal comparison, the Fable reset comparison and the headline answer from
+  the last known balances, however old. Once a reading is older than 90 seconds,
+  each of them says "Based on your balance at <time>, <age>" and words the
+  balance as last seen. When the balances were observed at different times, the
+  line gives the range and the oldest age, and the planner adds each aged row's
+  age. Beside a current balance the line covers only the last-seen ones. Age is judged from the source's own observation time, so
+  receiving the same old response again never makes it look newer. Past the
+  hourly idle interval the page also says that no newer Claude reading has
+  arrived. A reading the person imported never renews on its own, and the page
+  says so.
+- **What still withholds a comparison.** A row whose scheduled renewal has
+  passed reads "Check renewal"; no balance is assumed to have refilled. A row
+  that is Unavailable, needs a model specified, has an unverified time or is
+  Incomplete is withheld too. Other rows keep working.
+- **Run count.** The research-runs planner takes any whole number from 0 to
+  10,000. It says how many runs fit, which limit binds and whether the entered
+  count fits. Up to 12 runs the chart draws every count. Above that it draws
+  zero, the last count that fits, the first that does not and the entered count.
+  A count past 10,000 has no column; the page says more than 10,000 fit.
+- **Usable Fable.** Fable also draws on the shared weekly allowance, so the
+  headline and the Fable weekly row say how much of the Fable balance can be
+  used and which limit is lower: the shared week, Fable's own limit, or both
+  alike. The amount is rounded down. It is worked out only from the readings the
+  reset comparison accepts. Otherwise the page says the usable amount is unknown
+  and why: no Fable share was reported, the two weekly readings were taken at
+  different times, the two weekly limits renew at different times, a renewal has
+  passed, a weekly reading is missing or can't be used, or the readings
+  contradict each other. A possible reset is never counted. A Fable balance of
+  zero gets no such line.
+- **Fable reset points.** The comparison takes tenths of a point, typed or set
+  with the slider. "Try the current limit" (or "last seen limit") fills the
+  exact usable amount, which may have more decimals.
+- **Agent advice is stricter.** `capacity.assess`, `capacity.recommend` and the
+  delegation offer keep their own freshness rules. This page only lets a person
+  explore plans and starts no work.
+- **Automatic Claude checks have stopped.** This notice can appear even when
+  the last reading is fresh. Reloading the page only reads saved limits. It
+  cannot trigger a new provider check. If the notice is absent, the checker
+  may be configured or its status may be unknown. Neither confirms that
+  checks are succeeding.
+- **Stable inputs.** A re-read that reports the same observations leaves the
+  planner and any estimates typed into it untouched, even when the assessment
+  time advances.
+- **Failures.** A network or collection failure keeps the last Claude reading and says
+  the renewal failed. Denied access, a signed-out account or a missing usage
+  record removes the automatic reading; nothing private is retained. A reading
+  imported by hand always takes priority over the automatic one.
+- **Codex** updates when activity on the host produces a new local sample.
+  Idle time alone never makes an automatic Codex reading overdue. The private
+  route checks the host's owner-only, file-backed ChatGPT sign-in before and
+  after looking up that account in local Postgres. Only windows recorded
+  together for the regular Codex allowance appear. No active provider request
+  is made. A failed check clears the automatic balance. For another credential
+  store or a different conversation, an explicit import remains available.
+  Run `bun --no-env-file scripts/check-conductor-codex.ts` locally to check
+  the binding and display parser without printing balances or identifiers.
+- **Version evidence.** The route needs the installed Claude Code version on
+  every read. It runs `claude --version` once and reuses the result while the
+  executable's resolved path and file stamp are unchanged. If either cannot be
+  read, the version is treated as unknown instead of reusing a remembered one.
+
+## Promotions and reset grants
+
+Temporary usage boosts and one-off reset grants are not read from any provider field; they are
+operator-entered and evaluated separately from these readings. See
+[conductor-promotions.md](conductor-promotions.md).
+
+## Messages on the phone
+
+The account owner is told without asking when the Claude week renews, when readings stop, and when
+an allowance is nearly full. See [conductor-notices.md](conductor-notices.md).
+
+## Which plan each program uses
+
+`capacity.plans` says which AI plan or metered key each program on this Mac uses, how that is known
+and how old it is. Ask it instead of guessing from file names.
+
+```bash
+minsky observability capacity plans
+minsky observability capacity plans reviewer
+```
+
+The optional word is `claude`, `codex`, `reviewer`, `benchmarks`, `embeddings` or `summaries`. The
+command line prints text. Over MCP the same answer also comes as rows. Like `capacity.assess` it
+serves only a local command line or a stdio MCP process. Any process that serves HTTP is refused.
+
+- **The plan name** is read when you ask, from Claude Code's state file and from Codex's sign-in.
+  Both keep the name from when they last fetched it, so the answer gives that time.
+- **The reviewer's ChatGPT sign-in names no plan.** Its verified login is compared with the one in
+  Codex's sign-in, in memory. The same login means the same plan.
+- **Which sign-in or key a program uses** comes from a table in
+  `packages/domain/src/capacity/plan-use.ts`. An answer that rests on the table says "expected from
+  the code, not confirmed by the running program". Update the table when a program changes.
+- **The reviewer can confirm its own rows.** When `reviewer-ai-routes.json` in Minsky's state folder
+  names a process that is still running, the rows say what the reviewer reported when it started.
+
+When the plan is unknown, the answer gives one of these reasons:
+
+| Reason                  | Meaning                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------ |
+| `not-signed-in`         | The sign-in was not found.                                                           |
+| `login-not-recognized`  | The reviewer uses a login, token or configuration that no sign-in read here matches. |
+| `no-login-in-sign-in`   | The reviewer's sign-in holds no verified login.                                      |
+| `company-plan`          | Codex is on a company plan. One login can hold a personal plan beside it.            |
+| `not-visible-from-here` | The sign-in names no plan that this command knows.                                   |
+| `unreadable`            | The file could not be read.                                                          |
+
+No login, account id, token or balance is returned or logged. Nothing is written, no token is
+renewed and no request is made.
+
+Limits:
+
+- Only the usual places are read: `~/.claude.json`, `~/.codex/auth.json` and
+  `~/.config/minsky/reviewer-siwc.json`. A program started with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
+  has another sign-in, which is not seen.
+- The desktop app and isolated benchmark runs have sign-ins of their own, which are not compared.
+- If Codex keeps its sign-in in the system keychain, an old file can remain. It is read as if it
+  were current.
+- If the reviewer signed in to a company plan under the same login, this is not visible while Codex
+  is on a personal one.
+- Minsky's settings are not read, so the rows for embeddings and summaries give the default provider.

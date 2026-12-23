@@ -18,7 +18,7 @@ import * as clack from "@clack/prompts";
 import type { AppProvisioner } from "./provisioner";
 import { BrowserCancelledError } from "./provisioner";
 import type { AppManifestSpec, AppCredentials } from "./types";
-import { pemToPkcs8ArrayBuffer } from "./pem-utils";
+import { buildAppJwt } from "./app-jwt";
 import { trustedGitHubUrl } from "../../github/trusted-url";
 
 /**
@@ -192,7 +192,7 @@ export class GuidedWizardProvisioner implements AppProvisioner {
 
     if (shouldValidate) {
       try {
-        const jwt = await buildJwt(appId, pem);
+        const jwt = await buildAppJwt(appId, pem);
         const resp = await fetch(`${this.apiBaseUrl}/app`, {
           headers: {
             Authorization: `Bearer ${jwt}`,
@@ -249,31 +249,4 @@ export class GuidedWizardProvisioner implements AppProvisioner {
       installationId,
     };
   }
-}
-
-async function buildJwt(appId: number, pem: string): Promise<string> {
-  const now = Math.floor(Date.now() / 1000);
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" })).replace(/=/g, "");
-  const payload = btoa(
-    JSON.stringify({ iat: now - 60, exp: now + 300, iss: String(appId) })
-  ).replace(/=/g, "");
-  const signingInput = `${header}.${payload}`;
-
-  const key = await crypto.subtle.importKey(
-    "pkcs8",
-    pemToPkcs8ArrayBuffer(pem),
-    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-    false,
-    ["sign"]
-  );
-  const sig = await crypto.subtle.sign(
-    "RSASSA-PKCS1-v1_5",
-    key,
-    new TextEncoder().encode(signingInput)
-  );
-  const bytes = new Uint8Array(sig);
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  const b64u = btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
-  return `${signingInput}.${b64u}`;
 }

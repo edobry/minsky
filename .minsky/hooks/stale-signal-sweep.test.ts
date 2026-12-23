@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
-  escapeLike,
   excerptAround,
   sweepAdrDocs,
   buildSweepWarning,
@@ -13,19 +12,6 @@ import {
 import type { ChangedOutputLabel } from "./output-label-tokens";
 
 const label = (text: string): ChangedOutputLabel => ({ text, file: "src/a.ts" });
-
-describe("escapeLike", () => {
-  test("escapes LIKE metacharacters so `_` does not act as a wildcard", () => {
-    // `turns_written=` must not match `turnsXwritten=`.
-    expect(escapeLike("turns_written=")).toBe("turns\\_written=");
-    expect(escapeLike("100%=")).toBe("100\\%=");
-    expect(escapeLike("a\\b")).toBe("a\\\\b");
-  });
-
-  test("leaves an ordinary label untouched", () => {
-    expect(escapeLike("extracted=")).toBe("extracted=");
-  });
-});
 
 describe("excerptAround", () => {
   test("returns the whole line containing the token", () => {

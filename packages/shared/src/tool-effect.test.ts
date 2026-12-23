@@ -47,8 +47,8 @@ describe("classifyTool — unknown stays unknown (AT4, SC6)", () => {
   });
 
   test("a recorded gap is distinguishable from an unrecognized tool", () => {
-    expect(classifyTool("tasks.analyze")).toBe("unclassified");
-    expect(isKnownUnclassified("tasks.analyze")).toBe(true);
+    expect(classifyTool("tasks.dispatch-recover")).toBe("unclassified");
+    expect(isKnownUnclassified("tasks.dispatch-recover")).toBe(true);
     expect(isKnownUnclassified(UNREGISTERED_TOOL)).toBe(false);
   });
 

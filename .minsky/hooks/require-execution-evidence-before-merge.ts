@@ -36,11 +36,12 @@
 // @see mt#3033 — this addition; mt#2542 (root incident); mt#2263 (calibration ladder)
 // @see mt#3059 / mt#3316 / mt#3339 — graduation lineage (WARN -> deny)
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { execWithPath, findRepoRoot, readInput, writeOutput } from "./types";
 import type { ToolHookInput } from "./types";
 import { makeRecordAndExit, type RecordAndExit } from "./merge-gate-fire-log";
 import type { MergeGateFireLogContext } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { computeFenceInternalLines, collectHeadingSections } from "./markdown-sections";
 import { elideQuotedContexts } from "./elision";
 import { logCalibrationRecord } from "./dispatcher";
@@ -62,7 +63,6 @@ import { classifyOverride } from "./fire-log";
 import {
   deriveRepoFromGit as deriveRepoFromGitImpl,
   parseGitHubRemoteUrl as parseGitHubRemoteUrlImpl,
-  resolvePrNumber as resolvePrNumberImpl,
   makeProdPrDeps as makeProdPrDepsImpl,
   fetchPrContext,
   fetchPrFilePatches,
@@ -85,13 +85,11 @@ const GUARD_NAME = "require-execution-evidence-before-merge";
 // consumer (deploy-surface-detector.ts, deploy-verification-after-merge.ts,
 // require-deploy-verification-before-merge.ts, and this file's own test
 // suite) keeps importing from "./require-execution-evidence-before-merge"
-// unchanged. `resolvePrNumber`'s raw-stdout parsing contract is directly
-// unit-tested and is kept byte-identical in ./pr-context.
+// unchanged.
 // ---------------------------------------------------------------------------
 
 export const deriveRepoFromGit = deriveRepoFromGitImpl;
 export const parseGitHubRemoteUrl = parseGitHubRemoteUrlImpl;
-export const resolvePrNumber = resolvePrNumberImpl;
 export const makeProdPrDeps = makeProdPrDepsImpl;
 export type PrFile = PrFileImpl;
 export type ExecFn = ExecFnImpl;
@@ -963,7 +961,7 @@ export const AT_COVERAGE_CALIBRATION_LOG = `.minsky/${AT_COVERAGE_STREAM}-calibr
 /** True when the AT-coverage check is skipped via env var. */
 export function isAtCoverageSkipped(): boolean {
   const v = process.env[AT_COVERAGE_SKIP_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(v);
 }
 
 /**
@@ -983,14 +981,22 @@ export function isAtCoverageSkipped(): boolean {
  * parameter itself is now gone, so neither failure has anywhere left to occur: every call site
  * names a stream constant, and `logCalibrationRecord` derives the filename from it.
  *
- * `repoRootDir` is authoritative here — the caller resolved it, it is not a raw shell cwd — so it
- * goes in the `projectDir` tier, which outranks `CLAUDE_PROJECT_DIR`.
+ * mt#4885: `repoRootDir` goes in the `fallbackCwd` tier, NOT `projectDir`. This docblock
+ * previously claimed it was "authoritative here — the caller resolved it, it is not a raw shell
+ * cwd". That was false: the caller resolves it as `findRepoRoot(input.cwd)`, so it IS a raw shell
+ * cwd walked up to a repo root. In a session workspace `findRepoRoot` returns the CLONE — a real
+ * repo root, and the wrong project — which is why `calibrationLogPath`'s docblock reserves the top
+ * tier for an ALREADY-RESOLVED authoritative directory and says passing a cwd there "would preserve
+ * the bug through the migration". Demoting it lets `CLAUDE_PROJECT_DIR` outrank it.
+ *
+ * TIER only. With `CLAUDE_PROJECT_DIR` unset the ladder still falls through to this value and still
+ * keys to the clone — a separate defect, tracked as mt#4954.
  */
 export function appendAtCoverageCalibration(
   record: Record<string, unknown>,
   repoRootDir: string
 ): void {
-  logCalibrationRecord(AT_COVERAGE_STREAM, record, { projectDir: repoRootDir });
+  logCalibrationRecord(AT_COVERAGE_STREAM, record, { fallbackCwd: repoRootDir });
 }
 
 /** Result of fetching a task's spec for the AT-coverage check. */
@@ -1186,23 +1192,19 @@ if (import.meta.main) {
   // id, and WARN rather than allow when neither does.
   const resolution = resolveMergeGateTaskId(input);
   fireLogContext.taskResolutionSource = resolution.source;
-  const task = resolution.taskId;
-  if (!task) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME)}`,
-      },
-    });
-    // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
+  if (resolution.taskId === null) {
+    const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, resolution);
+    writeOutput(output);
+    // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
     // check. Neither a clean decision nor a crash: nothing broke, there was simply
     // nothing to check against.
-    recordAndExit("warn");
+    recordAndExit(decision);
   }
+  const { taskId: task, headBranch, repoDir } = resolution;
 
   // Derive owner/repo from the git remote so the hook works on forks and
   // non-edobry/minsky remotes. Fail-open with a warning if derivation fails.
-  const repo = deriveRepoFromGit(input.cwd);
+  const repo = deriveRepoFromGit(repoDir);
   if (!repo) {
     writeOutput({
       hookSpecificOutput: {
@@ -1219,7 +1221,12 @@ if (import.meta.main) {
   // mt#2617: ONE consolidated fetch (PR-number resolution + title/body/files)
   // instead of the previous resolvePrNumber (1-2 calls) + fetchPrMeta (1
   // call) + fetchPrFiles (1 call) = up to 4 calls.
-  const context = fetchPrContext(repo, { task, cwd: input.cwd, include: { files: true } });
+  const context = fetchPrContext(repo, {
+    task,
+    headBranch,
+    cwd: repoDir,
+    include: { files: true },
+  });
 
   // mt#2617 R1 BLOCKING #2 (class-not-instance fix — same pattern flagged in
   // require-deploy-verification-before-merge.ts): surface BOTH the primary
@@ -1257,8 +1264,10 @@ if (import.meta.main) {
   // the AT result coupled them: `MINSKY_SKIP_AT_COVERAGE=1` returned early with no spec, which
   // silently disabled the success-criteria surface too, despite the two having separate
   // documented overrides.
+  // The shell's folder on purpose: it only says where calibration records go when
+  // CLAUDE_PROJECT_DIR is not set. The named workspace is removed after the merge.
   const repoRootDir = findRepoRoot(input.cwd);
-  const specFetch = fetchTaskSpecForAtCoverage(task, input.cwd);
+  const specFetch = fetchTaskSpecForAtCoverage(task, repoDir);
 
   const atCoverage = runAtCoverageCalibrationWithSpec(
     task,
@@ -1281,7 +1290,7 @@ if (import.meta.main) {
     );
     if (scCoverage.calibrationRecord) {
       logCalibrationRecord(SC_COVERAGE_STREAM, scCoverage.calibrationRecord, {
-        projectDir: repoRootDir,
+        fallbackCwd: repoRootDir,
       });
     }
     if (scCoverage.warning) {
@@ -1306,7 +1315,7 @@ if (import.meta.main) {
   );
   if (testFirst.calibrationRecord) {
     logCalibrationRecord(TEST_FIRST_STREAM, testFirst.calibrationRecord, {
-      projectDir: repoRootDir,
+      fallbackCwd: repoRootDir,
     });
   }
   if (testFirst.warning) {
@@ -1321,7 +1330,7 @@ if (import.meta.main) {
   const renderPath = runRenderPathCalibration(task, context.prNumber, prFiles, prBody);
   if (renderPath.calibrationRecord) {
     logCalibrationRecord(RENDER_PATH_STREAM, renderPath.calibrationRecord, {
-      projectDir: repoRootDir,
+      fallbackCwd: repoRootDir,
     });
   }
   if (renderPath.warning) {
@@ -1335,7 +1344,9 @@ if (import.meta.main) {
   // file list already in hand, so a docs/rules/tests-only PR makes no extra call at all.
   // Log-only: never influences `result.blocked`.
   if (context.prNumber !== null && repo && hasInScopeFiles(prFiles.map((f) => f.filename))) {
-    const { patches, warning: patchWarning } = fetchPrFilePatches(repo, context.prNumber);
+    const { patches, warning: patchWarning } = fetchPrFilePatches(repo, context.prNumber, {
+      cwd: repoDir,
+    });
     if (patchWarning) {
       allWarnings.push(patchWarning);
     }
@@ -1350,7 +1361,7 @@ if (import.meta.main) {
     );
     if (consumerAccount.calibrationRecord) {
       logCalibrationRecord(CONSUMER_ACCOUNT_STREAM, consumerAccount.calibrationRecord, {
-        projectDir: repoRootDir,
+        fallbackCwd: repoRootDir,
       });
     }
     if (consumerAccount.warning) {

@@ -36,6 +36,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { getMinskyStateDir } from "@minsky/shared/paths";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { utf8ByteLength } from "@minsky/domain/guard-events/parsing";
 
 /**
  * Maximum size, in UTF-8 bytes, of a tool response's text this module will
@@ -60,10 +61,6 @@ export interface ResponseSizeGuardDeps {
   writeFileSync?: typeof fs.writeFileSync;
   /** Injected for tests — defaults to `getMinskyStateDir()`. */
   stateDir?: string;
-}
-
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).length;
 }
 
 /**

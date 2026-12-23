@@ -2,20 +2,32 @@
  * MCP Server Staleness Detector
  *
  * Detects when the MCP server's loaded code is stale relative to the workspace.
- * Records git HEAD at startup, periodically checks if it moved and src/ changed.
+ * Records git HEAD at startup, periodically checks if it moved and whether a file the server
+ * loads changed (`packages/domain/src/deployment/restart-rule.ts` decides which those are).
  * Returns a warning message to append to tool responses when stale.
  */
 
 import { execSync } from "child_process";
 import { log } from "@minsky/shared/logger";
+import type { RestartWait } from "@minsky/domain/deployment/reported-runtime";
+import { filesThatRestartInSlices } from "@minsky/domain/deployment/restart-rule";
+import { StaleDecision, type StaleFilesFn } from "@minsky/domain/deployment/stale-decision";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /** How often to re-check git HEAD (milliseconds) */
 const CHECK_INTERVAL_MS = 60_000; // 60 seconds
 
 type ExecFn = (
   cmd: string,
-  opts: { cwd: string; timeout: number; stdio: unknown }
+  opts: { cwd: string; timeout: number; stdio: unknown; maxBuffer?: number }
 ) => Buffer | string;
+
+/** Room for the names of every file in the repository, should a diff ever list them all. */
+const DIFF_MAX_BYTES = 32 * 1024 * 1024;
+
+/** The changed files the server loads, worked out beside the tool calls. */
+const staleFilesOfTheServer: StaleFilesFn = (changedFiles, workspacePath) =>
+  filesThatRestartInSlices("minsky-mcp", changedFiles, workspacePath);
 
 export class StalenessDetector {
   private startupHead: string | null = null;
@@ -23,9 +35,22 @@ export class StalenessDetector {
   private isStale = false;
   private staleMessage: string | null = null;
   private lastCheckTime = 0;
+  private lastAskedAtMs: number | null = null;
   private exec: ExecFn;
+  /** A HEAD whose changes were found not to touch the server. */
+  private unaffectedHead: string | null = null;
+  private readonly decision: StaleDecision;
 
-  constructor(workspacePath: string, exec?: ExecFn) {
+  constructor(
+    workspacePath: string,
+    exec?: ExecFn,
+    staleFiles: StaleFilesFn = staleFilesOfTheServer
+  ) {
+    this.decision = new StaleDecision(staleFiles, (err) =>
+      log.warn("StalenessDetector: could not tell which files the server loads, so it is stale", {
+        error: getLoggableErrorSummary(err),
+      })
+    );
     this.workspacePath = workspacePath;
     this.exec = exec ?? ((cmd, opts) => execSync(cmd, opts as Parameters<typeof execSync>[1]));
     this.startupHead = this.getGitHead();
@@ -52,22 +77,46 @@ export class StalenessDetector {
   }
 
   /**
-   * Check if src/ files changed between startup HEAD and current HEAD
+   * Every file that differs between the startup HEAD and `currentHead`, or null when git could not
+   * say. Rename detection is off, so a moved file is also listed under the path it had; `-z`,
+   * because git quotes a path with non-ASCII characters otherwise.
    */
-  private checkSrcChanged(currentHead: string): boolean {
-    if (!this.startupHead) return false;
+  private changedFiles(currentHead: string): string[] | null {
     try {
-      const diff = this.exec(`git diff --name-only ${this.startupHead} ${currentHead} -- src/`, {
-        cwd: this.workspacePath,
-        timeout: 5000,
-        stdio: ["pipe", "pipe", "pipe"],
-      })
+      return this.exec(
+        `git diff --name-only --no-renames -z ${this.startupHead} ${currentHead} --`,
+        {
+          cwd: this.workspacePath,
+          timeout: 5000,
+          stdio: ["pipe", "pipe", "pipe"],
+          maxBuffer: DIFF_MAX_BYTES,
+        }
+      )
         .toString()
-        .trim();
-      return diff.length > 0;
+        .split("\0")
+        .filter((path) => path !== "");
     } catch {
-      return false;
+      // intentional-swallow: null is the documented answer; the next check asks git again.
+      return null;
     }
+  }
+
+  private markStale(currentHead: string): void {
+    const from = (this.startupHead ?? "").slice(0, 8);
+    const to = currentHead.slice(0, 8);
+    // The `loaded from commit X … now at Y` shape is parsed by `triggerStaleSignal` in server.ts;
+    // keep both anchors intact.
+    this.isStale = true;
+    this.staleMessage =
+      `\n\n⚠️ The Minsky MCP server was loaded from commit ${from} ` +
+      `but the workspace is now at ${to}. Source files have changed. ` +
+      `Run: /mcp then reconnect minsky`;
+    log.info(`StalenessDetector: server is stale (${from} → ${to})`);
+  }
+
+  /** Resolves once no decision is being made. */
+  async settled(): Promise<void> {
+    await this.decision.settled();
   }
 
   /**
@@ -79,10 +128,31 @@ export class StalenessDetector {
   }
 
   /**
-   * Check for staleness (debounced). Call on each tool invocation.
-   * Returns a warning string if stale, or null if current.
+   * What `/health` says about the wait for a restart (mt#5830): nothing looks
+   * for new code until a request does, so report when one last did.
    */
-  getStaleWarning(): string | null {
+  restartWait(nowMs: number = Date.now()): RestartWait {
+    return {
+      waitsFor: "request",
+      checkIntervalSeconds: CHECK_INTERVAL_MS / 1000,
+      secondsSinceCheck:
+        this.lastAskedAtMs === null ? null : Math.max(0, nowMs - this.lastAskedAtMs) / 1000,
+    };
+  }
+
+  /**
+   * Check for staleness (debounced). Call on each tool invocation.
+   * Returns a warning string if stale, or null if current or not decided yet.
+   *
+   * Which files the server loads takes a moment to work out, longer than a tool call may wait. If
+   * the server turns out to be stale only after this has returned null, `onStale` is called. The
+   * restart must not wait for another tool call, which on a quiet machine may not come.
+   */
+  getStaleWarning(nowMs: number = Date.now(), onStale?: () => void): string | null {
+    // Before every early return, so a detector that cannot detect still counts
+    // as asked and its missing restart shows.
+    this.lastAskedAtMs = nowMs;
+
     // Already detected as stale — return cached message
     if (this.isStale) {
       return this.staleMessage;
@@ -94,31 +164,68 @@ export class StalenessDetector {
     }
 
     // Debounce: only check every CHECK_INTERVAL_MS
-    const now = Date.now();
-    if (now - this.lastCheckTime < CHECK_INTERVAL_MS) {
+    if (nowMs - this.lastCheckTime < CHECK_INTERVAL_MS) {
       return null;
     }
-    this.lastCheckTime = now;
+    this.lastCheckTime = nowMs;
+
+    // A decision about an earlier move is still being made; the next check looks at this one.
+    if (this.decision.isRunning()) return null;
 
     // Check current HEAD
     const currentHead = this.getGitHead();
-    if (!currentHead || currentHead === this.startupHead) {
+    if (!currentHead || currentHead === this.startupHead || currentHead === this.unaffectedHead) {
       return null;
     }
 
-    // HEAD moved — check if src/ changed
-    if (this.checkSrcChanged(currentHead)) {
-      this.isStale = true;
-      this.staleMessage =
-        `\n\n⚠️ The Minsky MCP server was loaded from commit ${this.startupHead.slice(0, 8)} ` +
-        `but the workspace is now at ${currentHead.slice(0, 8)}. Source files have changed. ` +
-        `Run: /mcp then reconnect minsky`;
-      log.info(
-        `StalenessDetector: server is stale (${this.startupHead.slice(0, 8)} → ${currentHead.slice(0, 8)})`
-      );
-      return this.staleMessage;
-    }
-
-    return null;
+    const changedFiles = this.changedFiles(currentHead);
+    if (changedFiles === null || changedFiles.length === 0) return null;
+    let returned = false;
+    this.decision.decide(changedFiles, this.workspacePath, (relevant) => {
+      if (relevant.length === 0) {
+        this.unaffectedHead = currentHead;
+        return;
+      }
+      this.markStale(currentHead);
+      if (returned) onStale?.();
+    });
+    returned = true;
+    return this.staleMessage;
   }
+}
+
+/**
+ * The detector of this process's MCP server, for the `/health` body.
+ * `MinskyMCPServer` sets it on construction.
+ */
+let processDetector: StalenessDetector | null = null;
+
+export function setProcessStalenessDetector(detector: StalenessDetector | null): void {
+  processDetector = detector;
+  processHold = null;
+}
+
+/** Since when this process knows it must restart, and when it does so at the latest (mt#5927). */
+export interface RestartHold {
+  sinceMs: number;
+  latestExitMs: number;
+}
+
+let processHold: RestartHold | null = null;
+
+/** Called once the server has seen new code and is letting its running calls finish. */
+export function setProcessRestartHold(hold: RestartHold): void {
+  processHold = hold;
+}
+
+/** Undefined in a process that runs no MCP server, so the body omits the field. */
+export function processRestartWait(nowMs: number = Date.now()): RestartWait | undefined {
+  if (processHold !== null) {
+    return {
+      waitsFor: "running-work",
+      waitedSeconds: Math.max(0, nowMs - processHold.sinceMs) / 1000,
+      maxWaitSeconds: (processHold.latestExitMs - processHold.sinceMs) / 1000,
+    };
+  }
+  return processDetector?.restartWait(nowMs);
 }

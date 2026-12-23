@@ -50,8 +50,9 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
+import { storeFileName } from "./turn-end-scan-store";
 
 /**
  * Minimum time between two injected (non-suppressed) surfacings of the SAME
@@ -66,13 +67,7 @@ import { join } from "node:path";
 export const CLAIM_DEDUP_COOLDOWN_MS = 60 * 60 * 1000;
 
 /** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
-function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || join(process.env["HOME"] || homedir(), ".local/state");
-  return join(xdgStateHome, "minsky");
-}
+const getStateDir = getMinskyStateDirWithOverride;
 
 function defaultStoreDir(): string {
   return join(getStateDir(), "code-mechanism-assertion-dedup");
@@ -109,21 +104,6 @@ export function claimSetSignature(
     .sort()
     .join("|");
   return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
-}
-
-/**
- * Build a collision-resistant filename for `sessionId`'s cooldown-state file.
- * Mirrors `guard-health-escalation-notify-store.ts`'s `storeFileName` exactly
- * (a naive char-replace sanitization can map two distinct session ids onto
- * the same sanitized string; appending a hash of the full original id keeps
- * the combined filename unique regardless of what the readable prefix
- * collapsed to).
- */
-function storeFileName(sessionId: string): string {
-  const raw = sessionId || "unknown-session";
-  const safe = raw.replace(/[^A-Za-z0-9_-]/g, "_");
-  const hash = createHash("sha256").update(raw).digest("hex").slice(0, 8);
-  return `${safe}-${hash}`;
 }
 
 export interface ClaimDedupOptions {

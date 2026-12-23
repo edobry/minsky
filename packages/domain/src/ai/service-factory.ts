@@ -10,7 +10,8 @@ import { DefaultAIConfigurationService } from "./config-service";
 import { DefaultModelCacheService } from "./model-cache";
 import { PROVIDER_FETCHER_REGISTRY } from "./provider-registry";
 import { log } from "@minsky/shared/logger";
-import type { ResolvedConfig } from "../configuration/types";
+import type { ResolvedConfig, BackendConfig } from "../configuration/types";
+import type { getConfiguration } from "../configuration";
 
 /**
  * Wraps a resolved config into the shape expected by AI services.
@@ -18,6 +19,23 @@ import type { ResolvedConfig } from "../configuration/types";
 function wrapConfig(config: ResolvedConfig) {
   return {
     loadConfiguration: () => Promise.resolve({ resolved: config }),
+  };
+}
+
+/**
+ * Project getConfiguration()'s result into ResolvedConfig. The structural type
+ * is wider than ResolvedConfig and not directly assignable; the completion
+ * service reads only `ai` at runtime, but the factory's parameter type wants
+ * the full shape.
+ */
+export function projectToResolvedConfig(cfg: ReturnType<typeof getConfiguration>): ResolvedConfig {
+  return {
+    backendConfig: cfg.backendConfig as BackendConfig,
+    persistence: cfg.persistence,
+    github: cfg.github,
+    ai: cfg.ai,
+    logger: cfg.logger,
+    tasks: cfg.tasks as Record<string, unknown> | undefined,
   };
 }
 

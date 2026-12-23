@@ -44,6 +44,7 @@ import {
   MAX_USER_TURN_CANDIDATES,
   pickSubstantiveUserText,
 } from "@minsky/domain/transcripts/conversation-label";
+import { pickBestLinks } from "@minsky/domain/transcripts/transcript-list-service";
 import type { TaskTitleCache } from "./task-title-cache";
 
 /** Per-conversation enrichment inputs feeding `computeConversationLabel`. */
@@ -58,48 +59,6 @@ export const EMPTY_ENRICHMENT: RowEnrichment = {
   firstUserText: null,
   subagentDescriptor: null,
 };
-
-/**
- * Resolve the best `minsky_session_links` row per `agentSessionId` — highest
- * `confidence` wins; ties break on the most recently `detectedAt`. Multiple
- * rows per agent session are possible (a conversation can touch more than one
- * Minsky workspace over its life); we only need the strongest link for a
- * label.
- */
-export function pickBestLinks(
-  links: {
-    agentSessionId: string;
-    minskySessionId: string;
-    confidence: number | null;
-    detectedAt: Date | null;
-  }[]
-): Map<string, string> {
-  const best = new Map<
-    string,
-    { minskySessionId: string; confidence: number; detectedAt: number }
-  >();
-  for (const link of links) {
-    const confidence = link.confidence ?? 0;
-    const detectedAt = link.detectedAt instanceof Date ? link.detectedAt.getTime() : 0;
-    const existing = best.get(link.agentSessionId);
-    if (
-      !existing ||
-      confidence > existing.confidence ||
-      (confidence === existing.confidence && detectedAt > existing.detectedAt)
-    ) {
-      best.set(link.agentSessionId, {
-        minskySessionId: link.minskySessionId,
-        confidence,
-        detectedAt,
-      });
-    }
-  }
-  const result = new Map<string, string>();
-  for (const [agentSessionId, entry] of best) {
-    result.set(agentSessionId, entry.minskySessionId);
-  }
-  return result;
-}
 
 /** One user-turn candidate, in the shape `pickSubstantiveUserText` consumes. */
 export interface BoundedUserTurn {

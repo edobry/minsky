@@ -116,6 +116,7 @@ import type { DispatchContext, GuardOutcome } from "./registry";
 import type { StopHookInput } from "./turn-end-retro-scan";
 import { flagKey, readFlagged, writeFlagged } from "./turn-end-scan-store";
 import { extractFinalTurn, findCreatedResourceIds, findToolUseInputs } from "./transcript";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_ACK_UNWALKED_TASK";
 
@@ -563,10 +564,7 @@ export function run(
   storeDir?: string
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [

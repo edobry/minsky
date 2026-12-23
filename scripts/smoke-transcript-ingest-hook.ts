@@ -106,12 +106,31 @@ if ((run.status ?? 1) !== 0) {
 }
 
 // ── Assert the observable log got a clean ingest record ──────────────────────
+// The hook hands the ingest to a detached worker and exits before it runs, so the record
+// appears after the hook returns. Wait for THIS session's record, bounded by the worker's own
+// ingest budget plus headroom.
 const logPath = join(stateDir, "transcript-ingest-hook-log.jsonl");
-if (!existsSync(logPath)) fail(`observable log not written at ${logPath}`);
-const lines = readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean);
-const lastLine = lines[lines.length - 1];
-if (!lastLine) fail("observable log is empty");
-const record = JSON.parse(lastLine);
+const WORKER_RECORD_DEADLINE_MS = 60_000;
+
+function findSessionRecord(): string | undefined {
+  if (!existsSync(logPath)) return undefined;
+  return readFileSync(logPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .find((line) => (JSON.parse(line) as { sessionId?: string }).sessionId === sessionId);
+}
+
+const waitStart = Date.now();
+let recordLine = findSessionRecord();
+while (recordLine === undefined && Date.now() - waitStart < WORKER_RECORD_DEADLINE_MS) {
+  await Bun.sleep(250);
+  recordLine = findSessionRecord();
+}
+if (recordLine === undefined) {
+  fail(`no record for ${sessionId} in ${logPath} within ${WORKER_RECORD_DEADLINE_MS}ms`);
+}
+const record = JSON.parse(recordLine);
 if (record.event !== "session_end") fail(`unexpected event: ${record.event}`);
 if (record.skipped) fail(`hook skipped: ${record.reason}`);
 if (!record.ingest || record.ingest.exitCode !== 0 || record.ingest.timedOut) {

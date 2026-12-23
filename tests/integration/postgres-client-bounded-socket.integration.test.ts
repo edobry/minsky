@@ -21,7 +21,7 @@
  * Nothing here needs a pooler. Same reasoning as
  * `transcript-metadata-fill-if-null.integration.test.ts` (mt#3349): the
  * `supabase` job is gated on a secret that is currently unset (mt#3356), while
- * the `Integration (Postgres service container)` job runs free on every PR.
+ * the `Integration (Postgres)` step runs free on every matching PR.
  *
  * Skips (does not fail) without a database:
  *

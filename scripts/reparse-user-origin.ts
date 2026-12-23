@@ -7,7 +7,7 @@
  * ingest, so mt#4875's fix corrects newly-ingested lines and leaves every stored
  * row at its old value. ADR-025 §Promoted-column register requires such a column
  * to be *"backfilled by re-parse, not by a bespoke script"*, and
- * `writeTurnsForTranscript` is that re-parse — but nothing drives it over a
+ * `writeStoredTurns` is that re-parse — but nothing drives it over a
  * CHOSEN population. The two candidates were both eliminated by running them:
  *
  * - `scripts/backfill-agent-transcript-turns.ts` drives the same writer, but its
@@ -41,7 +41,7 @@
  * run that errored a session.
  *
  * @see mt#4877 — this task; mt#4875 — the classifier fix it follows
- * @see packages/domain/src/transcripts/turn-writer.ts — writeTurnsForTranscript
+ * @see packages/domain/src/transcripts/turn-writer.ts — writeStoredTurns
  * @see docs/architecture/adr-025-transcript-storage-object-store-system-of-record.md
  */
 
@@ -49,6 +49,7 @@ import "reflect-metadata";
 
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { sql } from "drizzle-orm";
+import { bootstrapDb } from "./lib/backfill-common";
 
 /** Affected-session count measured full-corpus 2026-09-01 (mt#4877 §Context). */
 const EXPECTED_SESSIONS = 230;
@@ -91,42 +92,6 @@ export function parseArgs(argv: string[]): Args {
   return { execute, afterId, pageSize };
 }
 
-/**
- * Duck-typed persistence guard, matching `backfill-agent-transcript-turns.ts`:
- * an `instanceof` against a dynamically-imported class false-negatives under the
- * dual-package hazard, so check for the capability this script needs instead.
- */
-interface SqlCapablePersistence {
-  getDatabaseConnection: () => Promise<PostgresJsDatabase | null>;
-}
-
-async function bootstrapDb(): Promise<PostgresJsDatabase> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-
-  await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  const isSqlCapable = (p: unknown): p is SqlCapablePersistence =>
-    !!p &&
-    !!(p as { capabilities?: { sql?: boolean } }).capabilities?.sql &&
-    typeof (p as { getDatabaseConnection?: unknown }).getDatabaseConnection === "function";
-
-  if (!isSqlCapable(persistence)) {
-    throw new Error("reparse-user-origin requires a SQL-capable persistence provider (Postgres).");
-  }
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("reparse-user-origin requires an initialized Postgres database connection.");
-  }
-  return connection;
-}
-
 interface PageRow {
   agent_session_id: string;
   shadowed: number;
@@ -167,14 +132,6 @@ async function fetchPage(
   }));
 }
 
-/** Load one session's raw line array for re-parse. */
-async function loadTranscript(db: PostgresJsDatabase, sessionId: string): Promise<unknown> {
-  const rows = (await db.execute(sql`
-    SELECT transcript FROM agent_transcripts WHERE agent_session_id = ${sessionId}
-  `)) as Array<Record<string, unknown>>;
-  return rows?.[0]?.transcript ?? null;
-}
-
 /** `user_origin` distribution over rows carrying text — the before/after evidence. */
 async function originDistribution(db: PostgresJsDatabase): Promise<Record<string, number>> {
   const rows = (await db.execute(sql`
@@ -191,7 +148,7 @@ async function originDistribution(db: PostgresJsDatabase): Promise<Record<string
 
 async function main(): Promise<void> {
   const { execute, afterId, pageSize } = parseArgs(process.argv.slice(2));
-  const db = await bootstrapDb();
+  const db = await bootstrapDb("reparse-user-origin");
 
   console.log(`reparse-user-origin ${execute ? "(EXECUTE)" : "(dry-run)"}`);
   if (afterId) console.log(`  resuming after session id: ${afterId}`);
@@ -279,7 +236,7 @@ async function main(): Promise<void> {
   const before = await originDistribution(db);
   console.log(`  user_origin BEFORE: ${JSON.stringify(before)}`);
 
-  const { writeTurnsForTranscript } = await import("@minsky/domain/transcripts/turn-writer");
+  const { writeStoredTurns } = await import("@minsky/domain/transcripts/turn-writer");
 
   let processed = 0;
   let turnsWritten = 0;
@@ -300,9 +257,8 @@ async function main(): Promise<void> {
    */
   let resumeCursor = "";
   for (const row of affected) {
-    const transcript = await loadTranscript(db, row.agent_session_id);
     try {
-      const result = await writeTurnsForTranscript(db, row.agent_session_id, transcript);
+      const { result } = await writeStoredTurns(db, row.agent_session_id);
       processed++;
       turnsWritten += result.written;
       if (erroredIds.length === 0) resumeCursor = row.agent_session_id;

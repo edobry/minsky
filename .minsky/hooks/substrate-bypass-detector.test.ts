@@ -10,11 +10,11 @@ import {
   detectDbSubstrateBypass,
   detectPassiveOutcomeAsMechanism,
   detectOperatorInstructionAfterMerge,
-  elideMarkdownContexts,
   OVERRIDE_ENV_VAR,
   run,
   buildReminder,
 } from "./substrate-bypass-detector";
+import { elideMarkdownContexts } from "./elision";
 import { parseTranscript, extractLastAssistantTurn } from "./transcript";
 import type { ClaudeHookInput } from "./types";
 import type { DispatchContext } from "./registry";

@@ -217,6 +217,17 @@ describe("SummaryGenerator", () => {
       await expect(generator.generateSummary(SESSION_ID, turns)).resolves.toBe("Done.");
     });
 
+    test("a full 50-turn prompt does not report omitted turns", async () => {
+      const { provider, calls } = makeFakeProvider({ kind: "success", summary: "Done." });
+      const turns = Array.from({ length: 50 }, (_, i) => makeTurn(i));
+
+      await new SummaryGenerator(provider).generateSummary(SESSION_ID, turns);
+
+      const prompt = calls[0]?.task.userPrompt;
+      expect(prompt).toContain("user prompt 49");
+      expect(prompt).not.toContain("additional turns omitted");
+    });
+
     test("large transcripts are truncated: only first 50 turns included in prompt", async () => {
       const { provider, calls } = makeFakeProvider({ kind: "success", summary: "Done." });
       const generator = new SummaryGenerator(provider);

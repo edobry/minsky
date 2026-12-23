@@ -17,6 +17,7 @@
  */
 
 import { MinskyError } from "../errors/index";
+import { chunk } from "../utils/chunk";
 import { log } from "@minsky/shared/logger";
 import { handleOctokitError } from "./github-error-handler";
 import { type GitHubContext, createOctokit } from "./github-pr-operations";
@@ -143,7 +144,7 @@ export async function submitCheckRun(
 
     // Split annotations into batches of at most 50.
     const firstBatch = annotations.slice(0, MAX_ANNOTATIONS_PER_CALL);
-    const remainingBatches = chunkArray(
+    const remainingBatches = chunk(
       annotations.slice(MAX_ANNOTATIONS_PER_CALL),
       MAX_ANNOTATIONS_PER_CALL
     );
@@ -249,15 +250,6 @@ export function deriveConclusion(levels: AnnotationLevel[]): "failure" | "neutra
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────
-
-/** Split an array into chunks of at most `size` elements. */
-function chunkArray<T>(arr: T[], size: number): T[][] {
-  const chunks: T[][] = [];
-  for (let i = 0; i < arr.length; i += size) {
-    chunks.push(arr.slice(i, i + size));
-  }
-  return chunks;
-}
 
 /** Map our internal CheckRunAnnotation to the Octokit REST API shape. */
 function mapAnnotation(a: CheckRunAnnotation): {

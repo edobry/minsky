@@ -64,26 +64,18 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { COMPONENT_SUITE } from "./run-tests-components";
+import { HOOK_SUITE, type FolderSuite } from "./run-tests-hooks";
 import { EXCLUDE_DIR_PREFIXES, ROOTS } from "./run-tests-main";
-import { MCP_DIR } from "./run-tests-mcp-isolated";
+import { validateAllowlist } from "./lib/coverage-allowlist";
+import type { AllowlistEntry, AllowlistProblem } from "./lib/coverage-allowlist";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+
+// Re-exported so this script's tests keep importing from the script.
+export { validateAllowlist };
+export type { AllowlistEntry, AllowlistProblem };
 
 // ── Allowlist ────────────────────────────────────────────────────────────────
-
-/**
- * A test file deliberately, or knowingly, not run by any PR-gating suite.
- *
- * `reason` is REQUIRED and must be non-empty: the point of the allowlist is
- * that a hole is a RECORDED decision rather than an oversight, so an entry that
- * does not say why is itself a failure (see `validateAllowlist`).
- */
-export interface AllowlistEntry {
-  /** Repo-relative path prefix. Directory prefixes should end with `/`. */
-  readonly prefix: string;
-  /** Why this is not run. Must be non-empty. */
-  readonly reason: string;
-  /** Task that will retire the hole, when it is temporary rather than permanent. */
-  readonly tracking?: string;
-}
 
 export const REACHABILITY_ALLOWLIST: readonly AllowlistEntry[] = [
   {
@@ -116,19 +108,6 @@ export const REACHABILITY_ALLOWLIST: readonly AllowlistEntry[] = [
       "lands', mt#3482 / PR #2503 R1). A recorded decision with an owner, not an oversight.",
     tracking: "mt#3509",
   },
-  {
-    prefix: "tests/integration/engprod-ledger-suppression-verdict.integration.test.ts",
-    reason:
-      "Named by no integration-tests.yml job. The workflow lists its files individually rather " +
-      "than running the directory, and this one is in no list — the first hole this check found " +
-      "on its own rather than by someone happening to look.",
-    tracking: "mt#4884",
-  },
-  {
-    prefix: "tests/integration/transcript-divergence-verdict-update.integration.test.ts",
-    reason: "Same integration-tests.yml omission as engprod-ledger-suppression-verdict.",
-    tracking: "mt#4884",
-  },
   // ── Permanent: deliberately not PR-gated, by design rather than by omission ──
   {
     prefix: "tests/integration/*.testcontainer.integration.test.ts",
@@ -140,22 +119,9 @@ export const REACHABILITY_ALLOWLIST: readonly AllowlistEntry[] = [
       "tenth member is covered the day it is added.",
   },
   {
-    prefix: "tests/integration/github-api.integration.test.ts",
-    reason:
-      "PERMANENT BY DESIGN. Runs only when `needs.check-secrets.outputs.has_github_token == " +
-      "'true'`, so it is skipped on any PR without repo secrets — including this one, where the " +
-      "job concluded `skipped`. It exercises a real GitHub repo and cannot run credential-free.",
-  },
-  {
-    prefix: "tests/integration/github-issues-backend.integration.test.ts",
-    reason:
-      "PERMANENT BY DESIGN. Same secret-gated `github-api` job as github-api.integration — " +
-      "`needs.check-secrets.outputs.has_github_token == 'true'`.",
-  },
-  {
     prefix: "tests/integration/postgres-pool-saturation.supabase.integration.test.ts",
     reason:
-      "PERMANENT BY DESIGN. Runs only when `needs.check-secrets.outputs.has_supabase_url == " +
+      "PERMANENT BY DESIGN. Runs only when `needs.integration.outputs.has_supabase_url == " +
       "'true'` — it needs a real Supabase branch database, so it cannot be PR-gated.",
   },
 ];
@@ -183,31 +149,6 @@ export interface SuiteScope {
   readonly conditional?: boolean;
   /** The guarding expression, for the report. */
   readonly guard?: string;
-}
-
-export interface AllowlistProblem {
-  readonly index: number;
-  readonly prefix: string;
-  readonly problem: string;
-}
-
-/**
- * Reject allowlist entries that do not record WHY the hole exists.
- *
- * An entry with a blank reason is the exact thing the allowlist is meant to
- * prevent — an undocumented hole that reads as a decision.
- */
-export function validateAllowlist(entries: readonly AllowlistEntry[]): AllowlistProblem[] {
-  const problems: AllowlistProblem[] = [];
-  entries.forEach((entry, index) => {
-    if (entry.prefix.trim() === "") {
-      problems.push({ index, prefix: entry.prefix, problem: "empty prefix" });
-    }
-    if (entry.reason.trim() === "") {
-      problems.push({ index, prefix: entry.prefix, problem: "missing or empty reason" });
-    }
-  });
-  return problems;
 }
 
 /**
@@ -425,22 +366,21 @@ export function parseBunTestCommand(command: string): ParsedBunTest | null {
 
 const REPO_ROOT = join(import.meta.dir, "..");
 
+const folderScope = ({ dir, ignore = [] }: FolderSuite) => ({
+  roots: [dir],
+  excludePrefixes: ignore,
+});
+
+const MAIN_SCOPE = { roots: [...ROOTS], excludePrefixes: [...EXCLUDE_DIR_PREFIXES] };
+
 /** Suites we know how to resolve statically, by the runner script they invoke. */
 const KNOWN_RUNNERS: Record<string, { roots: string[]; excludePrefixes: string[] }> = {
-  "scripts/run-tests-main.ts": {
-    roots: [...ROOTS],
-    excludePrefixes: [...EXCLUDE_DIR_PREFIXES],
-  },
-  "scripts/run-tests-main-sharded.ts": {
-    roots: [...ROOTS],
-    excludePrefixes: [...EXCLUDE_DIR_PREFIXES],
-  },
-  "scripts/run-tests-mcp-isolated.ts": { roots: [MCP_DIR], excludePrefixes: [] },
-  // The gated runner spawns the two above; its scope is their union.
-  "scripts/run-tests-gated.ts": {
-    roots: [...ROOTS, MCP_DIR],
-    excludePrefixes: EXCLUDE_DIR_PREFIXES.filter((p) => p !== "src/mcp"),
-  },
+  "scripts/run-tests-main.ts": MAIN_SCOPE,
+  "scripts/run-tests-main-sharded.ts": MAIN_SCOPE,
+  // Spawns run-tests-main.ts.
+  "scripts/run-tests-gated.ts": MAIN_SCOPE,
+  "scripts/run-tests-hooks.ts": folderScope(HOOK_SUITE),
+  "scripts/run-tests-components.ts": folderScope(COMPONENT_SUITE),
 };
 
 /**
@@ -634,7 +574,7 @@ export function resolveCommandScopes(
  * Whether an `if:` expression lets its job/step run on a `pull_request` event.
  *
  * A workflow triggering on `pull_request` is NOT the same as all of its jobs
- * running on one — PR #3556 R1 (BLOCKING). `integration-tests.yml` gates
+ * running on one — PR #3556 R1 (BLOCKING). `integration-tests.yml` gated
  * `github-api` and `supabase` on secrets being present, and both concluded
  * `skipped` on this PR's own CI run while the check credited their files as
  * covered. Crediting a job that does not run is precisely the failure this
@@ -642,14 +582,26 @@ export function resolveCommandScopes(
  */
 export type ConditionVerdict = "runs-on-pr" | "never-on-pr" | "conditional";
 
-export function classifyCondition(raw: string | undefined): ConditionVerdict {
+/** The values of a job's `strategy.matrix`, by key. Every one of them runs as a job of its own. */
+type JobMatrix = ReadonlyMap<string, readonly string[]>;
+
+export function classifyCondition(
+  raw: string | undefined,
+  matrix: JobMatrix = new Map()
+): ConditionVerdict {
   if (raw === undefined) return "runs-on-pr";
   const expr = raw
     .replace(/\$\{\{|\}\}/g, "")
     .trim()
     .toLowerCase();
   if (expr === "") return "runs-on-pr";
-  if (expr === "always()" || expr === "success()") return "runs-on-pr";
+  // `!cancelled()` (mt#5285) is what ci.yml's steps use in place of `always()`:
+  // identical on any run that is not cancelled, and a cancelled run gates
+  // nothing. It is the ONLY negated status function accepted here — `!failure()`
+  // and friends fall through to "conditional" like any other undecided guard.
+  if (expr === "always()" || expr === "success()" || expr === "!cancelled()") {
+    return "runs-on-pr";
+  }
 
   // `github.event_name != 'schedule'` is TRUE on a pull_request, so a job
   // carrying it is unconditional for our purposes.
@@ -657,6 +609,16 @@ export function classifyCondition(raw: string | undefined): ConditionVerdict {
   if (notEvent?.[1] !== undefined) {
     return notEvent[1] === "pull_request" ? "never-on-pr" : "runs-on-pr";
   }
+
+  // A step for the first job of the matrix always runs: every matrix has a first
+  // job, and a job without a matrix counts as one (mt#5936).
+  if (expr === "strategy.job-index == 0") return "runs-on-pr";
+
+  // A step for one value of the job's matrix runs exactly when that value is in
+  // the matrix (mt#5882). Any other value is a typo or a leftover, and never runs.
+  const forMatrixValue = expr.match(/^matrix\.([\w-]+)\s*==\s*'([^']*)'$/);
+  const values = matrix.get(forMatrixValue?.[1] ?? "");
+  if (values) return values.includes(forMatrixValue?.[2] ?? "") ? "runs-on-pr" : "never-on-pr";
 
   // An expression that requires some event and never names pull_request cannot
   // fire on one — e.g. the nightly docker suite's
@@ -697,11 +659,13 @@ export function extractPullRequestRunSteps(yaml: string): WorkflowStep[] {
   const lines = yaml.split("\n");
   let jobIf: string | undefined;
   let stepIf: string | undefined;
+  let matrix = new Map<string, string[]>();
+  let inMatrix = false;
   let inJobs = false;
 
   const record = (command: string): void => {
     const jobVerdict = classifyCondition(jobIf);
-    const stepVerdict = classifyCondition(stepIf);
+    const stepVerdict = classifyCondition(stepIf, matrix);
     const verdict: ConditionVerdict =
       jobVerdict === "never-on-pr" || stepVerdict === "never-on-pr"
         ? "never-on-pr"
@@ -709,7 +673,7 @@ export function extractPullRequestRunSteps(yaml: string): WorkflowStep[] {
           ? "conditional"
           : "runs-on-pr";
     const guard = [jobIf, stepIf].filter(
-      (c) => c !== undefined && classifyCondition(c) !== "runs-on-pr"
+      (c) => c !== undefined && classifyCondition(c, matrix) !== "runs-on-pr"
     );
     steps.push({ command, verdict, guard: guard.join(" && ") });
   };
@@ -726,6 +690,17 @@ export function extractPullRequestRunSteps(yaml: string): WorkflowStep[] {
     if (indentOf(line) === 2 && /^\s{2}[A-Za-z0-9_-]+:\s*$/.test(line)) {
       jobIf = undefined;
       stepIf = undefined;
+      matrix = new Map();
+      continue;
+    }
+    // Only lists on one line are read. A step for a value of any other matrix
+    // stays "conditional".
+    if (indentOf(line) <= 6 && line.trim() !== "") inMatrix = /^\s{6}matrix:\s*$/.test(line);
+    // `classifyCondition` compares in lower case, as GitHub does.
+    const list = inMatrix ? line.toLowerCase().match(/^\s{8}([\w-]+):\s*\[(.*)\]\s*$/) : null;
+    if (list?.[1] !== undefined && list[2] !== undefined) {
+      const values = list[2].split(",").map((v) => v.trim().replace(/^(["'])(.*)\1$/, "$2"));
+      matrix.set(list[1], values);
       continue;
     }
     const jobCond = line.match(/^\s{4}if:\s*(\S.*)$/);
@@ -808,7 +783,7 @@ function main(): never {
   } catch (error) {
     console.error(
       `test-reachability: could not resolve every PR-gating suite, so this run proves nothing.\n` +
-        `  ${error instanceof Error ? error.message : String(error)}`
+        `  ${getLoggableErrorSummary(error)}`
     );
     process.exit(2);
   }

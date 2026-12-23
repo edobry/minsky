@@ -1,0 +1,153 @@
+# Local Minikube migration
+
+**[INSTALL.md](INSTALL.md) has one command for these steps.** This page explains the parts.
+
+This renderer prepares a separate target. It does not migrate data, issue credentials,
+install clients, start a receiver or change service owners. Use only from a clean
+tracked export with an independently verified profile, cluster CA and operator.
+Do not apply the rehearsal or external handoff manifests here.
+
+## Render offline
+
+From deploy/minikube in Bash, set DB_IMAGE, REVIEWER_IMAGE and OPS_IMAGE to distinct
+reviewed local image tags and record their immutable IDs. Require the matching
+PostgreSQL 17 pgvector image, both application ownership gates and the TLS client
+and verify-only journal support described below. Older images may silently ignore
+settings. Keep the authentication path for Reviewer separate from database bootstrap.
+
+```bash
+set -euo pipefail
+umask 077
+out=$(mktemp -d)
+scope=(--profile local-minsky --namespace local-minsky)
+bun install --frozen-lockfile --ignore-scripts
+bun migration.ts "${scope[@]}" --mode prepare --db-image "$DB_IMAGE" \
+  --reviewer-image "$REVIEWER_IMAGE" --ops-image "$OPS_IMAGE" >"$out/prepare.json"
+shasum -a 256 "$out/prepare.json"
+```
+
+Only create in a fresh local-minsky profile and namespace with a private kubeconfig,
+no host mounts and enforced Cilium DNS and SNI policies. Refuse an existing namespace.
+Check available node space for the dataset, retained WAL, restore and growth. The
+standard 64 GiB RWO claim is node-local. Verify actual free space and storage class
+behavior independently. Set up alerts for low space, stalled streaming and slot lag.
+Do not routinely reapply preparation. It sets all replicas to zero.
+
+## Provision and verify independently
+
+- Create a fresh, offline copy from a verified full backup under a dedicated
+  operator. Include public, drizzle, extensions, owners, sequences and grants.
+  Reconcile tablespaces and server settings. Never copy an active data directory.
+  For physical restores require the same platform, major version, compatible
+  extension binaries, and a matching WAL timeline. Place the PG17 data directory
+  at pgdata within postgres-data, owned by UID 999 with mode 0700. Direct postgres
+  startup must fail on an empty claim. No entrypoint creates a replacement DB.
+- Supply db-tls with ca.crt, tls.crt and tls.key. Require server DNS SANs
+  postgres.local-minsky.svc.cluster.local and localhost. Only postgres gets the
+  server key. A non-root init container reads the projected Secret at /input,
+  mounted only there. It stages the three files as UID 999 with mode 0600 in a
+  memory volume. The server mounts that volume read-only. Replace the pod to
+  reload changed certificate files. The DB pod has no fsGroup. Keep automatic
+  group changes off the claim. Verify the pgdata child is 999:999 mode 0700
+  before and after the first start and a replacement with the same PVC UID.
+  Require a different pod UID and confirm a persisted marker before proceeding.
+  Give each Mac and pod client a separate certificate whose CN equals
+  its login, matching CA and a distinct SCRAM password. Keep CA signing keys off
+  the node. Protect and rotate client files. Run [logins.sql](logins.sql) as postgres
+  on the local socket to create the logins with only the rights each program needs,
+  then set the passwords. Run it again after a change to that file. Only
+  minsky_migrate can change tables. No app superuser or automatic migration.
+  minsky_backup can replicate and read the server's settings, and nothing else, as
+  [the backup](BACKUP.md) needs it. Restrict its credential
+  like a complete database copy. Audit the actual HBA parse and privileges.
+- For reviewer and ops supply separate reviewer-db-tls and ops-db-tls Secrets
+  with the same three filenames. Check read access as 10001 and effective key
+  mode 0440. The apps use MINSKY_PERSISTENCE_POSTGRES_TLS_DIR=/run/db-tls with
+  the verify-full URL in each app's own environment Secret per [handoff](HANDOFF.md).
+  Reviewer requires MINSKY_REVIEWER_MIGRATIONS=verify. Its init container `migrate`
+  alone uses minsky_migrate, from migrate-env and migrate-db-tls, and applies the
+  Reviewer's pending migrations at every start. Verify both journals under
+  the intended roles. Require the PVC driver to preserve private state modes across
+  mounts. Pre-provision volume roots for OnRootMismatch or use a compatible driver.
+  Check 0700 state children and 0600 grant before and after restart. Stop on drift.
+- Bring up only one DB writer behind denied ingress before publishing. Check
+  identity, recovery completion and HBA from its local socket. Independently verify
+  schema and row totals, sequence positions, vector queries, index validity and
+  migration status. Readiness alone cannot prove the migration succeeded.
+
+## Independent subscription gate
+
+Only after the registration and identity path is approved, use a separate local
+template. The external handoff's namespace is incompatible with this profile.
+For example, to inspect an inert enrollment template offline:
+
+```bash
+bun migration.ts "${scope[@]}" --mode subscription --operation enroll \
+  --reviewer-image "$REVIEWER_IMAGE" >"$out/enroll.json"
+```
+
+Use the same arguments with `link`, `reconnect`, `verify` or `revoke` for
+their respective templates. Follow the [Reviewer identity procedure](../../services/reviewer/README.md#one-private-local-minikube-enrollment)
+for operator confirmation on first link or reuse of a pinned registration.
+Keep the latest Reviewer claim separate from database backup and restore.
+No operation starts a pod. Verify that Reviewer is stopped and cannot restart,
+the correct reviewer-state PVC is idle and the exact app image is pinned.
+Supply the independently confirmed Reviewer subject in reviewer-enrollment
+ConfigMap key REVIEWER_EXPECTED_SUBJECT for enroll only. Do not substitute an
+identity from another registration. Create the corresponding policy first,
+verify DNS and SNI restrictions, then instantiate one Pod from the PodTemplate
+with its exact label, namespace and service account. Follow the [operator
+procedure](HANDOFF.md) for private login, teardown and verification using
+local-minsky throughout. No DB, GitHub or app credentials belong in this Pod.
+Remove the Pod before the next operation and recheck exclusive ownership.
+If confirmation is unavailable, leave Reviewer at zero.
+
+## Separate Mac route
+
+At profile creation map two free IPv4 loopback ports to node ports:
+
+| On the Mac                              | Node port | Leads to                   |
+| --------------------------------------- | --------- | -------------------------- |
+| 127.0.0.1:51282, or another except 6543 | 31497     | PostgreSQL, `mac-route`    |
+| 127.0.0.1:51284                         | 31498     | Reviewer, `reviewer-route` |
+
+The Reviewer's port is fixed, because
+[the commands that switch its public address](../../docs/reviewer-address.md) and
+Cockpit expect it there.
+
+Pin the endpoints across replacement. Verify the driver bindings and the actual private
+IPv4 gateway against the selected network on each boot. Only after database
+authentication is enforced and the gateway is confirmed, render and inspect the four
+route objects, a network rule and a Service for each port. Never accept an arbitrary
+address just because it passes syntax validation.
+
+```bash
+bun migration.ts "${scope[@]}" --mode route --gateway "$VERIFIED_GATEWAY" >"$out/route.json"
+shasum -a 256 "$out/route.json"
+```
+
+Docker peers can reach a loopback publish. Require mutual TLS and SCRAM even with
+the gateway /32. Test wrong client and server identities, missing certificate,
+invalid CA, bad password, plaintext and unauthorized pods. Probe libpq and Bun
+using localhost identity at 127.0.0.1 and a bounded authenticated read. Require
+overlapping sessions and reconnect after replacement. Never retry uncertain writes.
+
+## Release and rollback
+
+1. Keep candidate writes fenced. Start [the backup](BACKUP.md) and wait until its
+   first full backup has passed its restore test and no warning is left. Restore
+   once by hand from the archive alone and compare. The database never waits for
+   this backup, and a fault in it never closes the database.
+2. Verify the compatible tray, authenticated webhook route, independent Reviewer
+   grant, per-client TLS, restore integrity and rollback controls outside the
+   services being moved. Check the [handoff ownership rules](HANDOFF.md). Move
+   only package-lifecycle from a settled snapshot. Keep other loops native.
+3. Agree a freeze among operators. Drain ingress, jobs and clients. Prevent
+   reconnects. Verify zero other writers. Take the final protected backup and
+   record a recoverable source position. Validate the final copy and archive
+   coverage before enabling any writes. Verify exactly one owner per service.
+4. Before target writes, rollback by fencing the target and reopening only the
+   original owner. After target writes, quiesce again, transfer the latest state
+   back and verify coverage through the final write before restoring routing.
+   Merge only the latest settled portable loop state. Keep both sides fenced on
+   ambiguous ownership, outstanding transactions or missing recovery evidence.

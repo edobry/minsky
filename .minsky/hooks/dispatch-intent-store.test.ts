@@ -10,8 +10,10 @@ import {
   withDispatchIntentStoreLock,
   type DispatchIntentDeclaration,
   type DispatchIntentStoreFsDeps,
+  isDeclarationValid,
   type DispatchIntentLockDeps,
 } from "./dispatch-intent-store";
+import { declareReadOnlyIntent } from "@minsky/domain/session/dispatch-intent-writer";
 
 /** Always-available in-memory lock (per custom/no-real-fs-in-tests) — mirrors ask-grant-store.test.ts's passthroughLock exactly. */
 const passthroughLock: DispatchIntentLockDeps = {
@@ -300,6 +302,41 @@ describe("appendDispatchIntentDeclaration", () => {
     expect(persistedReason).not.toContain("\n");
     expect(persistedReason).not.toContain("\r");
     expect(persistedReason.length).toBeLessThanOrEqual(MAX_REASON_LENGTH);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Writer -> store round trip (mt#4414 AT2): the `src/`-side writer and this
+// store share only the on-disk JSON contract and the gate module's record.
+// ---------------------------------------------------------------------------
+
+describe("dispatch-intent-writer round trip", () => {
+  it("a declaration appended by the writer is read back by the store and matched by isDeclarationValid", () => {
+    const fakeFs = makeFakeFs();
+    const original = process.env[STATE_DIR_ENV_VAR];
+    process.env[STATE_DIR_ENV_VAR] = "/mock/state/minsky";
+    try {
+      const ok = declareReadOnlyIntent(SESSION_ID, {
+        nowMs: NOW,
+        reason: `multi\nline ${SAMPLE_REASON}`,
+        fsDeps: fakeFs,
+        lockDeps: passthroughLock,
+      });
+      expect(ok).toBe(true);
+    } finally {
+      if (original === undefined) delete process.env[STATE_DIR_ENV_VAR];
+      else process.env[STATE_DIR_ENV_VAR] = original;
+    }
+
+    const result = readDispatchIntentStore(MOCK_STORE_PATH, fakeFs);
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.declarations).toHaveLength(1);
+    const declaration = result.declarations[0] as DispatchIntentDeclaration;
+    expect(declaration.intent).toBe("read-only");
+    expect(declaration.reason).toBe(`multi line ${SAMPLE_REASON}`);
+    expect(isDeclarationValid(declaration, { sessionId: SESSION_ID }, NOW + 1000)).toBe(true);
+    expect(isDeclarationValid(declaration, { sessionId: "other" }, NOW + 1000)).toBe(false);
   });
 });
 

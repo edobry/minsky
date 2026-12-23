@@ -87,7 +87,7 @@ supabase-health:
 
 # Restart the Supabase project (full restart — resets Supavisor circuit breaker).
 # DESTRUCTIVE. Default: dry-run (preview only). Add EXECUTE=1 to actually restart.
-# See scripts/supabase/restart-project.ts and docs/incidents/2026-06-28-supabase-connectivity-breaker.md
+# See scripts/supabase/restart-project.ts and https://app.notion.com/p/439937f03cb4810d80f9ddcf2fef7537
 supabase-restart:
     #!/bin/sh
     set -eu

@@ -31,6 +31,7 @@
 import { createHash } from "node:crypto";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { isSqlCapable } from "@minsky/domain/persistence/types";
+import { assertTestEnvironment } from "@minsky/domain/utils/test-only-seam";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { TaskGraphService } from "@minsky/domain/tasks/task-graph-service";
@@ -67,6 +68,7 @@ import {
   PersistenceInitTimeoutError,
   type DbStatus,
 } from "./shared-persistence";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // getCachedPersistenceProvider — shared bootstrap step
@@ -121,7 +123,7 @@ export async function describeServerPersistenceUnavailability(): Promise<string>
     return describePersistenceUnavailability(await getCachedPersistenceProvider());
   } catch (err: unknown) {
     log.warn("cockpit: persistence unavailable", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return describeFailedPersistenceInit(err);
   }
@@ -350,20 +352,6 @@ export interface CachedSqlDbGetter {
   __resetForTests(): void;
 }
 
-/**
- * Guard for the test-only reset surface: `bun test` sets NODE_ENV to "test",
- * so any other environment reaching a reset API is production misuse — throw
- * instead of silently corrupting the live singleton caches. (Reviewer-bot
- * non-blocking finding, PR #2159.)
- */
-function assertTestEnvironment(api: string): void {
-  if (process.env.NODE_ENV !== "test") {
-    throw new Error(
-      `${api} is test-only (NODE_ENV must be "test"; got ${JSON.stringify(process.env.NODE_ENV)})`
-    );
-  }
-}
-
 /** @internal Test-only registry of every getter this factory has produced, so `__resetDbProvidersForTests()` (below) can reset all of them without needing to name each one individually. */
 const _allCachedSqlDbGetters: CachedSqlDbGetter[] = [];
 
@@ -394,8 +382,8 @@ export const ALLOW_TEST_DB_ENV_VAR = "MINSKY_ALLOW_TEST_DB";
  * Decide whether a resolved database must be refused.
  *
  * Extracted as a pure function so the decision is unit-testable without a live
- * connection, mirroring how `assertTestEnvironment` above keeps its own
- * NODE_ENV check in one readable place.
+ * connection. The test-only NODE_ENV guard used elsewhere in this file comes from
+ * the shared `test-only-seam` helper.
  *
  * `isProductionResolution` is the load-bearing input: a getter built WITHOUT
  * the `getProvider` seam resolves through `getCachedPersistenceProvider`, i.e.
@@ -807,11 +795,7 @@ export async function getDefaultChangesetRepoRef(): Promise<ChangesetRepoRef | n
       parseGitHubRepoRef(repoUrl) ??
       (github?.owner && github?.repo ? { owner: github.owner, repo: github.repo } : null);
   } catch (err) {
-    log.debug(
-      `[cockpit] default changeset repo unresolved: ${
-        err instanceof Error ? err.message : String(err)
-      }`
-    );
+    log.debug(`[cockpit] default changeset repo unresolved: ${getLoggableErrorSummary(err)}`);
     _defaultChangesetRepo = null;
   }
   return _defaultChangesetRepo;
@@ -857,9 +841,9 @@ export async function getProjectRepoRefBySlug(slug: string): Promise<ChangesetRe
     return parseGitHubRepoRef(row?.repoUrl) ?? fromSlug;
   } catch (err) {
     log.debug(
-      `[cockpit] project repo lookup for "${slug}" degraded to slug derivation: ${
-        err instanceof Error ? err.message : String(err)
-      }`
+      `[cockpit] project repo lookup for "${slug}" degraded to slug derivation: ${getLoggableErrorSummary(
+        err
+      )}`
     );
     return fromSlug;
   }
@@ -933,11 +917,7 @@ export async function getServerChangesetService(
     // Never swallow silently: a dead credential path is indistinguishable from
     // "no live data" at the endpoint, which is exactly how a degraded page
     // looks healthy. Log the real reason.
-    log.debug(
-      `[cockpit] changeset service construction failed: ${
-        err instanceof Error ? err.message : String(err)
-      }`
-    );
+    log.debug(`[cockpit] changeset service construction failed: ${getLoggableErrorSummary(err)}`);
     return null;
   }
 }
@@ -968,14 +948,12 @@ export async function getServerChecksReader(
     // SHA queried against a different repository returns an empty check-run set
     // rather than an error, so a mismatch here renders an unearned "no checks"
     // (mt#4724). It is carried on the deps rather than re-derived from the url.
+    // The reader also reads the commit's workflow runs, so a run that is waiting
+    // or that failed is not shown as passed (mt#5852).
     return (headSha: string) =>
       getCheckRunsForRef({ owner: deps.repo.owner, repo: deps.repo.repo }, headSha, octokit);
   } catch (err) {
-    log.debug(
-      `[cockpit] checks reader construction failed: ${
-        err instanceof Error ? err.message : String(err)
-      }`
-    );
+    log.debug(`[cockpit] checks reader construction failed: ${getLoggableErrorSummary(err)}`);
     return null;
   }
 }

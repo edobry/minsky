@@ -2,6 +2,19 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
+import { formatRelative } from "../lib/format";
+import { Row } from "../components/WidgetRow";
+import { AnomalyBanner } from "../components/AnomalyBanner";
+import {
+  ServiceRuntimeBanners,
+  ServiceRuntimeRows,
+  type ServiceRuntimePayload,
+} from "../components/ServiceRuntimeRows";
+import {
+  RestartLoopBanner,
+  ServiceRestartRows,
+  type ServiceRestartPayload,
+} from "../components/ServiceRestartRows";
 
 // Mirrors McpServerStatusPayload in src/cockpit/widgets/mcp-server-status.ts.
 type DeploymentStatus =
@@ -30,36 +43,78 @@ interface McpServerStatusPayload {
   } | null;
   recentErrors: string[];
   metrics: {
-    cpuPercent: number | null;
-    memoryPercent: number | null;
     restartCount24h: number | null;
   } | null;
+  /** Restart rows shared with the reviewer card; absent from older servers. */
+  restarts?: ServiceRestartPayload | null;
+  /** Declared deployment target the probe followed; absent from older servers. */
+  target?: {
+    platform: string | null;
+    healthUrl: string;
+    remedy: string;
+  };
+  /** Runtime facts shared with the reviewer card; absent from older servers. */
+  runtime?: ServiceRuntimePayload;
   anomalies: {
     m1HealthFailing: boolean;
     m2DeployFailed: boolean;
     m3RestartLoop: boolean;
-    m4ResourceNearLimit: boolean;
+    m5RestartOverdue?: boolean;
+    m6SchemaNotCurrent?: boolean;
+    m7PublicUnreachable?: boolean;
   };
 }
 
-type OverallStatus = "healthy" | "unreachable" | "down";
+type OverallStatus = "healthy" | "stale" | "unreachable" | "down";
 
 function overallStatus(payload: McpServerStatusPayload): OverallStatus {
   // M1 (health failing) and M3 (crash loop) are both down-class signals.
   if (payload.anomalies.m1HealthFailing || payload.anomalies.m3RestartLoop) return "down";
-  if (!payload.health.ok) return "unreachable";
+  if (!payload.health.ok || payload.anomalies.m7PublicUnreachable) return "unreachable";
+  // Answering, but not running what the checkout holds: a "Healthy" badge
+  // beside a restart-overdue banner would contradict it.
+  if (payload.anomalies.m5RestartOverdue || payload.anomalies.m6SchemaNotCurrent) return "stale";
   return "healthy";
 }
 
-/** Format a 0..100 percentage, or an em-dash when the datapoint is absent or non-finite. */
-function formatPercent(pct: number | null): string {
-  return pct === null || !Number.isFinite(pct) ? "—" : `${pct.toFixed(1)}%`;
+/** Remedy sentence for an anomaly, from the declared platform; generic when the payload lacks it. */
+function remedyText(payload: McpServerStatusPayload): string {
+  return payload.target?.remedy ?? "Check the service's logs.";
+}
+
+/**
+ * True when the Version row would repeat the Running commit row: the deploy
+ * record names the commit the process reports, or there is no deploy record
+ * beside a reported commit. A deploy of a different commit (a build that has
+ * not replaced the old process, or failed to) keeps its row.
+ */
+function deployRepeatsRunningCommit(payload: McpServerStatusPayload): boolean {
+  const running = payload.runtime?.runningCommit;
+  if (!running) return false;
+  const deployed = payload.deploy?.commitHash;
+  if (!deployed) return true;
+  return running.startsWith(deployed) || deployed.startsWith(running);
+}
+
+/**
+ * True when the deploy record is the running process described a second time:
+ * a successful "deploy" stamped with the process's own start time.
+ */
+function deployRepeatsStart(payload: McpServerStatusPayload): boolean {
+  const startedAt = payload.runtime?.startedAt;
+  return (
+    payload.deploy !== null &&
+    payload.deploy.status === "SUCCESS" &&
+    startedAt != null &&
+    payload.deploy.lastDeployAt === startedAt
+  );
 }
 
 function statusDotColor(status: OverallStatus): string {
   switch (status) {
     case "healthy":
       return "bg-emerald-500";
+    case "stale":
     case "unreachable":
       return "bg-amber-500";
     case "down":
@@ -71,6 +126,8 @@ function statusLabel(status: OverallStatus): string {
   switch (status) {
     case "healthy":
       return "Healthy";
+    case "stale":
+      return "Out of date";
     case "unreachable":
       return "Unreachable";
     case "down":
@@ -99,18 +156,6 @@ function deployStatusColor(status: string): string {
   }
 }
 
-function formatRelative(isoTimestamp: string): string {
-  const diffMs = Date.now() - new Date(isoTimestamp).getTime();
-  if (isNaN(diffMs)) return "unknown";
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
-}
-
 function formatDuration(ms: number): string {
   const sec = Math.floor(ms / 1000);
   if (sec < 60) return `${sec}s`;
@@ -124,15 +169,6 @@ function shortSha(hash: string | null): string {
   return hash.slice(0, 7);
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex items-center justify-between py-1.5 border-b border-border last:border-0 text-sm">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className="tabular-nums text-right max-w-[60%]">{children}</dd>
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Chrome-agnostic body — no Card/CardHeader/CardTitle in any branch
 // ---------------------------------------------------------------------------
@@ -143,9 +179,7 @@ interface McpServerStatusBodyProps {
 
 function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
   if (query.isError) {
-    return (
-      <p className="text-muted-foreground text-sm">Failed to load: {query.error.message}</p>
-    );
+    return <p className="text-muted-foreground text-sm">Failed to load: {query.error.message}</p>;
   }
 
   if (query.isLoading || !query.data) {
@@ -172,7 +206,7 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
             "text-xs px-1.5 py-0.5 rounded",
             status === "healthy"
               ? "bg-emerald-500/10 text-emerald-500"
-              : status === "unreachable"
+              : status === "unreachable" || status === "stale"
                 ? "bg-amber-500/10 text-amber-500"
                 : "bg-destructive/10 text-destructive"
           )}
@@ -182,29 +216,32 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
       </div>
 
       {payload.anomalies.m1HealthFailing && (
-        <div className="mb-2 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive">
-          M1 — Health check failing for {formatDuration(payload.health.consecutiveFailureMs)}.
-          Hosted MCP is down; check Railway.
-        </div>
+        <AnomalyBanner
+          message={
+            <>
+              M1 — Health check failing for {formatDuration(payload.health.consecutiveFailureMs)}.
+              MCP server is down. {remedyText(payload)}
+            </>
+          }
+        />
       )}
       {payload.anomalies.m2DeployFailed && payload.deploy && (
-        <div className="mb-2 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive">
-          M2 — Latest deploy outcome is {payload.deploy.status}. Revert or push a fix.
-        </div>
+        <AnomalyBanner
+          message={
+            <>M2 — Latest deploy outcome is {payload.deploy.status}. Revert or push a fix.</>
+          }
+        />
       )}
-      {payload.anomalies.m3RestartLoop && (
-        <div className="mb-2 rounded bg-destructive/10 px-2 py-1 text-xs text-destructive">
-          M3 — Restart loop: more than 3 restarts in the last hour. Read deployment logs and
-          identify the crash cause.
-        </div>
-      )}
-      {payload.anomalies.m4ResourceNearLimit && (
-        <div className="mb-2 rounded bg-amber-500/10 px-2 py-1 text-xs text-amber-500">
-          M4 — Resource near limit (CPU {formatPercent(payload.metrics?.cpuPercent ?? null)},
-          memory {formatPercent(payload.metrics?.memoryPercent ?? null)}). Consider upgrading the
-          Railway plan.
-        </div>
-      )}
+      <RestartLoopBanner
+        active={payload.anomalies.m3RestartLoop}
+        code="M3"
+        restarts={payload.restarts}
+      />
+
+      <ServiceRuntimeBanners
+        runtime={payload.runtime}
+        codes={{ restartOverdue: "M5", schemaNotCurrent: "M6", publicUnreachable: "M7" }}
+      />
 
       <dl>
         <Row label="Health check">
@@ -214,6 +251,8 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
             <span className="text-destructive">{payload.health.statusCode ?? "no response"}</span>
           )}
         </Row>
+
+        <ServiceRuntimeRows runtime={payload.runtime} />
 
         <Row label="Uptime (24h)">
           {payload.uptime24hPct === null ? "—" : `${payload.uptime24hPct.toFixed(1)}%`}
@@ -227,37 +266,45 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
           )}
         </Row>
 
-        <Row label="Version">
-          {payload.deploy ? (
-            <span title={payload.deploy.commitMessage ?? undefined}>
-              {shortSha(payload.deploy.commitHash)}
-            </span>
-          ) : (
-            "—"
-          )}
-        </Row>
-
-        <Row label="Last deploy">
-          {payload.deploy ? (
-            <span className="inline-flex items-center gap-1.5">
-              {payload.deploy.lastDeployAt ? (
-                <span className="text-muted-foreground" title={payload.deploy.lastDeployAt}>
-                  {formatRelative(payload.deploy.lastDeployAt)}
-                </span>
-              ) : null}
-              <span
-                className={cn(
-                  "text-xs px-1.5 py-0.5 rounded",
-                  deployStatusColor(payload.deploy.status)
-                )}
-              >
-                {payload.deploy.status}
+        {/* The deploy record's commit and time are shown only where they say
+            something the running process has not already said above: a
+            platform that deploys builds reports its own, while a service run
+            from a checkout reports the same commit and start time twice. */}
+        {!deployRepeatsRunningCommit(payload) && (
+          <Row label="Version">
+            {payload.deploy ? (
+              <span title={payload.deploy.commitMessage ?? undefined}>
+                {shortSha(payload.deploy.commitHash)}
               </span>
-            </span>
-          ) : (
-            "—"
-          )}
-        </Row>
+            ) : (
+              "—"
+            )}
+          </Row>
+        )}
+
+        {!deployRepeatsStart(payload) && (
+          <Row label="Last deploy">
+            {payload.deploy ? (
+              <span className="inline-flex items-center gap-1.5">
+                {payload.deploy.lastDeployAt ? (
+                  <span className="text-muted-foreground" title={payload.deploy.lastDeployAt}>
+                    {formatRelative(payload.deploy.lastDeployAt)}
+                  </span>
+                ) : null}
+                <span
+                  className={cn(
+                    "text-xs px-1.5 py-0.5 rounded",
+                    deployStatusColor(payload.deploy.status)
+                  )}
+                >
+                  {payload.deploy.status}
+                </span>
+              </span>
+            ) : (
+              "—"
+            )}
+          </Row>
+        )}
 
         <Row label="Recent errors">
           {payload.recentErrors.length === 0 ? (
@@ -269,13 +316,20 @@ function McpServerStatusBody({ query }: McpServerStatusBodyProps) {
           )}
         </Row>
 
-        <Row label="CPU">{payload.metrics ? formatPercent(payload.metrics.cpuPercent) : "—"}</Row>
-
-        <Row label="Memory">
-          {payload.metrics ? formatPercent(payload.metrics.memoryPercent) : "—"}
-        </Row>
-
-        <Row label="Restarts (24h)">{payload.metrics?.restartCount24h ?? "—"}</Row>
+        {/* An older server sends only `metrics`; the restart block supersedes it. */}
+        <ServiceRestartRows
+          restarts={
+            payload.restarts !== undefined
+              ? payload.restarts
+              : payload.metrics
+                ? {
+                    count24h: payload.metrics.restartCount24h,
+                    unknownReason: null,
+                    lastCrash: null,
+                  }
+                : null
+          }
+        />
       </dl>
     </>
   );

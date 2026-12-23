@@ -6,8 +6,7 @@
  * to demonstrate, with fast fake fixtures (not the real 651-file suite), that a
  * multi-shard aggregation contract can preserve mt#2665's "missing completion-summary
  * line = FAILURE" discipline per shard even when shards run CONCURRENTLY via
- * `Bun.spawn` rather than sequentially. See scripts/run-tests-mcp-isolated.ts for the
- * sequential-isolation precedent this generalizes to concurrent execution.
+ * `Bun.spawn` rather than sequentially.
  *
  * If mt#2981's design pass recommends building the production sharded runner, that
  * work is a SEPARATE follow-up task (do not extend this file into that rewrite --
@@ -21,7 +20,7 @@
  *   2. Concurrency primitive: `Bun.spawn` fan-out + `Promise.all`, no new
  *      dependency -- see `runShardsConcurrently`.
  *   3. Aggregation contract: per-shard "Ran N tests across M files" verification
- *      (mirrors run-tests-mcp-isolated.ts) + fail-closed "<N> fail" parsing (mirrors
+ *      + fail-closed "<N> fail" parsing (mirrors
  *      .github/workflows/ci.yml's outer gate), then a synthesized unified summary
  *      line so a downstream grep-based gate would keep matching unchanged if this
  *      were ever wired into that path -- see `verifyShard` / `aggregateShardResults`.
@@ -136,8 +135,7 @@ export interface ShardOutcome {
  *
  * Each child's stdout/stderr is captured (not "inherit") so concurrent shards don't
  * interleave chaotically on the terminal -- a real production runner would print
- * each shard's captured output sequentially as it completes, mirroring
- * run-tests-mcp-isolated.ts's capture-then-print discipline.
+ * each shard's captured output sequentially as it completes.
  */
 export async function runShardsConcurrently(
   shardCommands: ShardCommand[]
@@ -159,7 +157,7 @@ export async function runShardsConcurrently(
 // 3. Aggregation contract
 // ---------------------------------------------------------------------------
 
-// Mirrors run-tests-mcp-isolated.ts exactly: bun prints singular "1 file" (no
+// Bun prints singular "1 file" (no
 // trailing "s") for a single-file run -- the "s?" is load-bearing.
 const SUMMARY_PATTERN = /Ran (\d+) tests across (\d+) files?/;
 
@@ -177,9 +175,8 @@ export interface ShardVerification {
 }
 
 /**
- * Verifies ONE shard's outcome using the exact same fail-closed discipline as
- * run-tests-mcp-isolated.ts (per-shard completion-summary requirement) plus
- * ci.yml's outer gate (fail-closed "<N> fail" parsing). A shard that exits 0 but
+ * Verifies ONE shard's outcome fail-closed: a completion summary is required, and
+ * its "<N> fail" line is parsed as ci.yml's outer gate does. A shard that exits 0 but
  * prints no completion summary -- the exact mt#2665 silent-truncation signature --
  * is FAILED regardless of exit code.
  */

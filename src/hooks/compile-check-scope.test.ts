@@ -1,0 +1,212 @@
+/**
+ * Which commits skip the compile check, and what it still catches (mt#5934).
+ */
+/* eslint-disable custom/no-real-fs-in-tests -- the step reads the staged set from a real git index and compares real files; a per-test mkdtemp keeps the rule's fixed-path race from applying. */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { dirname, join, relative } from "path";
+import { runMinskyCompile } from "@minsky/domain/compile/compile";
+import { PreCommitHook, type HookResult } from "./pre-commit";
+import {
+  allTargetsUpToDate,
+  commitCanChangeOutputs,
+  isCompileCheckInput,
+} from "./compile-check-scope";
+
+type Exec = NonNullable<ConstructorParameters<typeof PreCommitHook>[1]>;
+type ExecResult = { stdout: string; stderr: string };
+
+const REPO = join(import.meta.dir, "..", "..");
+const RULE = ".minsky/rules/demo.mdc";
+const RULE_OUTPUT = ".claude/rules/demo.md";
+const COMPILER = "packages/domain/src/compile/compile.ts";
+
+const ruleText = (body: string) =>
+  `---\ndescription: Demo\nglobs: ["**/*.ts"]\nalwaysApply: false\n---\n\n# Demo\n\n${body}\n`;
+
+describe("runCompileCheck", () => {
+  let root: string;
+
+  function git(...args: string[]): string {
+    const identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    return execFileSync("git", [...identity, "-c", "commit.gpgsign=false", ...args], {
+      cwd: root,
+      encoding: "utf-8",
+    });
+  }
+
+  function write(path: string, text: string): void {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+
+  /** Changes the rule's compiled text and leaves the generated-file banner in place. */
+  function editOutput(): void {
+    const text = String(readFileSync(join(root, RULE_OUTPUT)));
+    write(RULE_OUTPUT, text.replace("First.", "Edited by hand."));
+  }
+
+  /** A repository whose compile outputs are up to date and committed. */
+  beforeEach(async () => {
+    root = mkdtempSync(join(tmpdir(), "mt5934-"));
+    write(RULE, ruleText("First."));
+    write("src/app.ts", "export {};\n");
+    write(COMPILER, "export {};\n");
+    await runMinskyCompile({ workspacePath: root });
+    git("init", "--quiet");
+    git("add", "--all");
+    git("commit", "--quiet", "--message", "base");
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  /**
+   * Stands in for `bun run src/cli.ts compile --check [--target x]`: the real compile check over
+   * the fixture, reported in the command's own words, without loading the CLI for each case.
+   */
+  function compileCli(commands: string[]): Exec {
+    return (async (command: string): Promise<ExecResult> => {
+      commands.push(command);
+      const target = command.split("--target ")[1];
+      const result = await runMinskyCompile({ check: true, target, workspacePath: root });
+      const stdout = (result.targets ?? [{ ...result, target: target ?? "" }])
+        .map((r) =>
+          r.stale
+            ? `[compile --check] Target "${r.target}" is STALE`
+            : `[compile] Target "${r.target}": ${r.filesWritten.length} file(s) written`
+        )
+        .join("\n");
+      if (result.stale) throw Object.assign(new Error("Command failed"), { stdout, stderr: "" });
+      return { stdout, stderr: "" };
+    }) as unknown as Exec;
+  }
+
+  async function runStep(): Promise<{ result: HookResult; commands: string[] }> {
+    const commands: string[] = [];
+    const hook = new PreCommitHook(root, compileCli(commands)) as unknown as {
+      runCompileCheck: () => Promise<HookResult>;
+    };
+    return { result: await hook.runCompileCheck(), commands };
+  }
+
+  const refused = { success: false, message: expect.stringContaining("is stale") };
+
+  test("a source staged without its output is refused", async () => {
+    write(RULE, ruleText("Second."));
+    git("add", RULE);
+
+    expect((await runStep()).result).toMatchObject(refused);
+  });
+
+  test("an output staged without its source is refused", async () => {
+    editOutput();
+    git("add", RULE_OUTPUT);
+
+    expect((await runStep()).result).toMatchObject(refused);
+  });
+
+  test("a deleted source whose output remains is refused", async () => {
+    // The only staged path is the deletion.
+    git("rm", "--quiet", RULE);
+    write(".minsky/rules/other.mdc", ruleText("Other."));
+
+    expect((await runStep()).result).toMatchObject(refused);
+  });
+
+  test("a changed compiler whose outputs were not regenerated is refused", async () => {
+    // The committed output is what an older compiler wrote; the current one writes another text.
+    editOutput();
+    git("commit", "--quiet", "--all", "--message", "outputs of the old compiler");
+    write(COMPILER, "export const changed = true;\n");
+    git("add", COMPILER);
+
+    expect((await runStep()).result).toMatchObject(refused);
+  });
+
+  test("a commit that stages none of its inputs starts no process", async () => {
+    write("src/app.ts", "export const a = 1;\n");
+    write("docs/guide.md", "# Guide\n");
+    git("add", "src/app.ts", "docs/guide.md");
+
+    const { result, commands } = await runStep();
+
+    expect(result.success).toBe(true);
+    expect(commands).toEqual([]);
+  });
+
+  test("up-to-date outputs take one process for all targets", async () => {
+    write(RULE, ruleText("Second."));
+    await runMinskyCompile({ workspacePath: root });
+    git("add", "--all");
+
+    const { result, commands } = await runStep();
+
+    expect(result.success).toBe(true);
+    expect(commands).toEqual(["bun run src/cli.ts compile --check"]);
+  });
+});
+
+describe("allTargetsUpToDate", () => {
+  const run = (exec: () => Promise<ExecResult>) =>
+    allTargetsUpToDate(["a", "b"], "/repo", exec as unknown as Exec, 1000);
+  const line = (target: string) => `[compile] Target "${target}": 1 file(s) written`;
+
+  test("needs every target named in the output, not only a zero exit", async () => {
+    const both = `${line("a")}\n${line("b")}`;
+
+    expect(await run(async () => ({ stdout: both, stderr: "" }))).toBe(true);
+    expect(await run(async () => ({ stdout: line("a"), stderr: "" }))).toBe(false);
+    expect(await run(async () => ({ stdout: "", stderr: "" }))).toBe(false);
+  });
+
+  test("a run that fails or is killed confirms nothing", async () => {
+    const killed = Object.assign(new Error("Command failed"), { killed: true, signal: "SIGTERM" });
+
+    expect(await run(() => Promise.reject(killed))).toBe(false);
+  });
+});
+
+test("the check runs when the staged files cannot be read", async () => {
+  expect(await commitCanChangeOutputs(() => Promise.reject(new Error("no git")))).toBe(true);
+  expect(await commitCanChangeOutputs(async () => "")).toBe(false);
+});
+
+test("a folder entry covers what is below it, a file entry only itself", () => {
+  expect(isCompileCheckInput(".minsky/rules/a.mdc")).toBe(true);
+  expect(isCompileCheckInput("package.json")).toBe(true);
+  expect(isCompileCheckInput("services/site/package.json")).toBe(false);
+  expect(isCompileCheckInput("src/commands/compile-other/a.ts")).toBe(false);
+});
+
+/** Repository files that `entries` load when they run, found by following their imports. */
+function loadedFiles(entries: string[]): string[] {
+  const seen = new Set<string>();
+  const queue = entries.map((entry) => join(REPO, entry));
+  for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
+    const source = String(readFileSync(file)).replace(/^#!.*/, "");
+    const loader = file.endsWith("x") ? "tsx" : "ts";
+    for (const { path } of new Bun.Transpiler({ loader }).scanImports(source)) {
+      if (/^(\.|@minsky\/)/.test(path)) queue.push(Bun.resolveSync(path, dirname(file)));
+    }
+  }
+  return [...seen].map((file) => relative(REPO, file));
+}
+
+test("the compile command and the definitions it runs load nothing outside the list", () => {
+  const definitions = ["skills", "agents"].flatMap((kind) =>
+    readdirSync(join(REPO, ".minsky", kind), { recursive: true })
+      .map((path) => join(".minsky", kind, String(path)))
+      .filter((path) => path.endsWith(".ts"))
+  );
+  const files = loadedFiles(["src/commands/compile/index.ts", ...definitions]);
+
+  expect(files).toContain(COMPILER);
+  expect(files.filter((file) => !isCompileCheckInput(file))).toEqual([]);
+});

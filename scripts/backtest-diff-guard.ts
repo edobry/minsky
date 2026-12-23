@@ -28,7 +28,7 @@
 // Must precede any import that reaches tsyringe (the persistence factory does).
 import "reflect-metadata";
 import { extractChangedOutputLabels } from "../.minsky/hooks/output-label-tokens";
-import { escapeLike } from "../.minsky/hooks/stale-signal-sweep";
+import { escapeLike } from "../.minsky/hooks/domain-bootstrap";
 import {
   findUnrenderedResultFields,
   type UnrenderedField,
@@ -40,6 +40,7 @@ import {
   type CommitSelection,
   type DiffGuardAdapter,
 } from "./lib/diff-guard-backtest";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 const DEFAULT_DAYS = 60;
 const DEFAULT_LIMIT = 400;
@@ -249,7 +250,7 @@ if (import.meta.main) {
   try {
     await main();
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(getLoggableErrorSummary(error));
     process.exit(2);
   }
 }

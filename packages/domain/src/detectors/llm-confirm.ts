@@ -52,7 +52,7 @@ export const CONFIRM_PROVIDER = "anthropic";
 const MAX_TOKENS = 600;
 
 /** Cap on turn text sent to the model; admissions live in prose, not in bulk. */
-const MAX_TURN_CHARS = 6000;
+export const MAX_TURN_CHARS = 6000;
 
 export type ConfirmDegradedReason =
   | "provider-unconfigured"
@@ -125,8 +125,6 @@ const verdictSchema = z.object({
   ),
 });
 
-type VerdictOutput = z.infer<typeof verdictSchema>;
-
 // ---------------------------------------------------------------------------
 // Prompt
 // ---------------------------------------------------------------------------
@@ -156,12 +154,60 @@ NOT admissions — classify isGenuineAdmission=false:
 
 Return one verdict per candidate family. Keep each rationale to ONE short sentence (under 15 words) — verdict payloads are latency-bounded. When uncertain, classify false — the cost of a false confirmation is an unwarranted process interruption.`;
 
-function buildUserPrompt(turnText: string, candidates: ConfirmCandidate[]): string {
+/**
+ * What one consumer asks the model to decide.
+ *
+ * The stage's mechanics — budget, schema validation, the never-throws
+ * contract, "the model cannot add families" — are the same for every family.
+ * The QUESTION is not: an agent admitting a process failure and a user
+ * correcting the agent are different judgments over different text, and one
+ * system prompt cannot ask both without each set of negative examples bleeding
+ * into the other's boundary.
+ */
+export interface ConfirmProfile {
+  systemPrompt: string;
+  /**
+   * The boolean field the model fills per verdict. Named per profile because
+   * the field name is part of the prompt the model reads.
+   */
+  verdictKey: string;
+  /** Heading above the candidate list in the user message. */
+  candidatesHeader: string;
+  /** Heading above the judged text in the user message. */
+  textLabel: string;
+}
+
+/** The R1-R5 admission question, as piloted and shipped by the original stage. */
+export const ADMISSION_CONFIRM_PROFILE: ConfirmProfile = {
+  systemPrompt: SYSTEM_PROMPT,
+  verdictKey: "isGenuineAdmission",
+  candidatesHeader: "Candidate families nominated for this turn:",
+  textLabel: "Turn text:",
+};
+
+function verdictSchemaFor(profile: ConfirmProfile): z.ZodTypeAny {
+  if (profile.verdictKey === ADMISSION_CONFIRM_PROFILE.verdictKey) return verdictSchema;
+  return z.object({
+    verdicts: z.array(
+      z.object({
+        family: z.string(),
+        [profile.verdictKey]: z.boolean(),
+        rationale: z.string(),
+      })
+    ),
+  });
+}
+
+function buildUserPrompt(
+  turnText: string,
+  candidates: ConfirmCandidate[],
+  profile: ConfirmProfile = ADMISSION_CONFIRM_PROFILE
+): string {
   const lines: string[] = [
-    "Candidate families nominated for this turn:",
+    profile.candidatesHeader,
     ...candidates.map((c) => `- ${c.family}: nominated on the segment "${c.segment}"`),
     "",
-    "Turn text:",
+    profile.textLabel,
     "---",
     turnText.length > MAX_TURN_CHARS
       ? `${safeTruncate(turnText, MAX_TURN_CHARS, "head")}…`
@@ -186,13 +232,15 @@ export async function confirmNominations(
   turnText: string,
   candidates: ConfirmCandidate[],
   deps: ConfirmDeps,
-  opts?: { timeoutMs?: number }
+  opts?: { timeoutMs?: number; profile?: ConfirmProfile }
 ): Promise<ConfirmResult> {
   if (candidates.length === 0) {
     return { confirmations: [], degraded: false };
   }
 
   const timeoutMs = opts?.timeoutMs ?? DEFAULT_CONFIRM_TIMEOUT_MS;
+  const profile = opts?.profile ?? ADMISSION_CONFIRM_PROFILE;
+  const schema = verdictSchemaFor(profile);
   const started = Date.now();
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -204,10 +252,10 @@ export async function confirmNominations(
     const raced = await Promise.race([
       deps.completionService.generateObject({
         messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: buildUserPrompt(turnText, candidates) },
+          { role: "system", content: profile.systemPrompt },
+          { role: "user", content: buildUserPrompt(turnText, candidates, profile) },
         ],
-        schema: verdictSchema,
+        schema,
         model: CONFIRM_MODEL,
         provider: CONFIRM_PROVIDER,
         temperature: 0,
@@ -226,7 +274,7 @@ export async function confirmNominations(
       };
     }
 
-    const parsed = verdictSchema.safeParse(raced);
+    const parsed = schema.safeParse(raced);
     if (!parsed.success) {
       return {
         confirmations: [],
@@ -239,9 +287,11 @@ export async function confirmNominations(
 
     const nominated = new Map(candidates.map((c) => [c.family, c]));
     const confirmations: Confirmation[] = [];
-    for (const verdict of (parsed.data as VerdictOutput).verdicts) {
+    const verdicts = (parsed.data as { verdicts: Array<Record<string, unknown>> }).verdicts;
+    for (const rawVerdict of verdicts) {
+      const verdict = rawVerdict as { family: string; rationale: string };
       const candidate = nominated.get(verdict.family);
-      if (!candidate || !verdict.isGenuineAdmission) continue;
+      if (!candidate || rawVerdict[profile.verdictKey] !== true) continue;
       confirmations.push({
         family: verdict.family,
         segment: candidate.segment,

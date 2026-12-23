@@ -41,10 +41,14 @@ export function registerSessionTools(
         description: "Create a pull request for a session",
       },
       "session.pr.list": {
-        description: "List pull requests for sessions",
+        description:
+          "List pull requests for sessions. A `task` filter also finds the pull request of a " +
+          "task whose session was cleaned up (for example after its merge); that row has no sessionId.",
       },
       "session.pr.get": {
-        description: "Get a specific pull request for a session",
+        description:
+          "Get a specific pull request for a session. With `task`, also works after the session " +
+          "was cleaned up (for example after its merge); the result then has no sessionId.",
       },
       "session.inspect": {
         hidden: true, // Hide from MCP - no "current session" context in remote calls

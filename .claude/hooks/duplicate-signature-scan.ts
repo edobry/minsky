@@ -60,9 +60,14 @@
 // tune tasks directly but Asks for enforcement-posture changes). Flipping to
 // deny is explicitly NOT in mt#3722.
 
-import { describeProviderResolutionFailure, ensureHookDomainBootstrap } from "./domain-bootstrap";
+import {
+  describeProviderResolutionFailure,
+  ensureHookDomainBootstrap,
+  escapeLike,
+} from "./domain-bootstrap";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { TERMINAL_TASK_STATUSES } from "./task-statuses";
-import { CANARY_MODE_ENV } from "./types";
+import { CANARY_MODE_ENV, excerptAround } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import {
@@ -172,27 +177,8 @@ function isSpecRow(row: unknown): row is SpecRow {
   return typeof r["id"] === "string" && typeof r["content"] === "string";
 }
 
-/**
- * LIKE metacharacters must be escaped or a token containing `_` over-matches.
- * @internal Exported for unit testing the escape rules.
- */
-export function escapeLike(token: string): string {
-  return token.replace(/([\\%_])/g, "\\$1");
-}
-
-/**
- * The candidate spec line containing the token — the evidence a reader needs.
- * @internal Exported for unit testing the excerpt bounds.
- */
-export function excerptAround(content: string, token: string): string {
-  const idx = content.toLowerCase().indexOf(token.toLowerCase());
-  if (idx === -1) return "";
-  const lineStart = content.lastIndexOf("\n", idx) + 1;
-  const lineEndRaw = content.indexOf("\n", idx);
-  const lineEnd = lineEndRaw === -1 ? content.length : lineEndRaw;
-  const line = content.slice(lineStart, lineEnd).trim();
-  return line.length > 200 ? `${line.slice(0, 197)}...` : line;
-}
+// `excerptAround` lives in `types.ts`; re-exported because the test imports it from here.
+export { excerptAround };
 
 /**
  * Scan the active task corpus for this create's signature tokens.
@@ -437,8 +423,7 @@ export function buildSignatureWarning(result: ScanResult): string {
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_DUPLICATE_SIGNATURE_SCAN";
 
 function isOverridden(): boolean {
-  const v = process.env[OVERRIDE_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(process.env[OVERRIDE_ENV_VAR]);
 }
 
 /**
@@ -483,7 +468,7 @@ export async function run(
   if (process.env[CANARY_MODE_ENV] === "1") {
     return {
       calibration: {
-        ts: new Date().toISOString(),
+        timestamp: new Date().toISOString(),
         sessionId: input.session_id ?? null,
         title,
         tokensTried: [],
@@ -497,7 +482,7 @@ export async function run(
   const result = await scanForSignatureMatches(title, spec);
 
   const base = {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
     title,
     tokensTried: result.tokensTried.map((t) => `${t.rule}:${t.text}`),

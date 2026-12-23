@@ -11,6 +11,8 @@
 
 import { log } from "@minsky/shared/logger";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { assertTestEnvironment } from "../utils/test-only-seam";
+import { sleep } from "@minsky/shared/sleep";
 
 export interface PgPoolRetryOptions {
   maxAttempts?: number;
@@ -54,8 +56,8 @@ const JITTER_FLOOR = 0.8;
 //
 // Errors with NO `query` own-property at all (e.g. plain Error from undici,
 // PgBouncer's wire-protocol-rejection errors that bypass postgres-js' error
-// wrapping) fall through to the predicate's code/message match — they could
-// not have transmitted a query through postgres-js.
+// wrapping) fall through to the predicate's code/message match. Signals
+// that need positive pre-send evidence also check hasPreSendQueryShape.
 //
 // mt#1193 originally used `"query" in e` (presence + prototype-chain check),
 // which returns `true` even when `e.query === undefined`. That made the
@@ -77,6 +79,10 @@ function hasNonRetryableQueryShape(e: Record<string, unknown>): boolean {
   return Object.prototype.hasOwnProperty.call(e, "query") && e.query !== undefined;
 }
 
+function hasPreSendQueryShape(e: Record<string, unknown>): boolean {
+  return Object.prototype.hasOwnProperty.call(e, "query") && e.query === undefined;
+}
+
 export function isPgPoolExhaustionError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const e = err as Record<string, unknown>;
@@ -85,6 +91,11 @@ export function isPgPoolExhaustionError(err: unknown): boolean {
   const message = typeof e.message === "string" ? e.message : String(e);
   return (
     code === "53300" ||
+    // Supavisor 1.1.56 also uses the generic XX000 code for a session login limit.
+    // Require the driver's pre-send marker since a statement can raise the same error.
+    (code === "XX000" &&
+      e.message === "Max client connections reached" &&
+      hasPreSendQueryShape(e)) ||
     /max clients reached/i.test(message) ||
     /too_many_connections/i.test(message) ||
     /sorry, too many clients already/i.test(message)
@@ -150,8 +161,7 @@ export function isPgStaleConnectionError(err: unknown): boolean {
   // query did NOT reach the server. Wrappers that drop `query` entirely are
   // ambiguous — treat them as non-retryable to avoid double-applying a
   // mutation that already executed.
-  const hasPreSendShape = Object.prototype.hasOwnProperty.call(e, "query") && e.query === undefined;
-  if (!hasPreSendShape) return false;
+  if (!hasPreSendQueryShape(e)) return false;
 
   return (
     /connection terminated/i.test(message) ||
@@ -297,17 +307,11 @@ export function getPgRetryCounters(): PgRetryCounters {
  * #3338 R1). The naming convention signals intent; the guard is what makes
  * production misuse fail loudly instead of silently zeroing a live fault
  * counter — which for THIS counter would erase the evidence an alarm reads.
- * Mirrors `assertTestEnvironment` in `src/cockpit/shared-persistence.ts` and
- * `db-providers.ts`, so the whole family behaves the same way.
+ * Uses the shared `assertTestEnvironment` guard (`../utils/test-only-seam`), so the
+ * whole family of test-only seams behaves the same way.
  */
 export function __resetPgRetryCountersForTests(): void {
-  if (process.env.NODE_ENV !== "test") {
-    throw new Error(
-      `__resetPgRetryCountersForTests is test-only (NODE_ENV must be "test"; got ${JSON.stringify(
-        process.env.NODE_ENV
-      )})`
-    );
-  }
+  assertTestEnvironment("__resetPgRetryCountersForTests");
   _saturationRetries = 0;
   _staleConnectionRetries = 0;
   _retriesExhausted = 0;
@@ -367,7 +371,7 @@ export async function withPgPoolRetry<T>(
       log.warn(
         `[retry ${attempt}/${maxAttempts}] ${label}: ${failureClass} (code=${errCode}): ${errSummary} — retrying in ${delay}ms`
       );
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await sleep(delay);
     }
   }
   // Unreachable: loop either returns or throws on the final attempt.

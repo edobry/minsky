@@ -171,6 +171,12 @@ export class FakeSessionProvider implements SessionProviderInterface {
     }
   }
 
+  async setPreserveWorkspace(session: string, preserve: boolean): Promise<void> {
+    const existing = this.store.get(session);
+    if (!existing) throw new Error(`Session '${session}' not found`);
+    this.store.set(session, { ...existing, preserveWorkspace: preserve });
+  }
+
   async deleteSession(session: string): Promise<boolean> {
     return this.store.delete(session);
   }

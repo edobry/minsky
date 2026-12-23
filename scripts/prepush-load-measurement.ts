@@ -19,14 +19,7 @@
  * --list and no --dry-run, so there is no other way to ask "what would this
  * diff select?" without running the tests.
  */
-
-/** Strip ANSI escapes, mirroring `run-tests-gated.ts` — bun colorizes whenever
- * the child inherits a FORCE_COLOR-set environment, which agent sessions set,
- * and every anchored regex below would silently stop matching (mt#3075). */
-export function stripAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex -- deliberately matching the ESC (0x1B) CSI sequences bun's colorized reporter emits
-  return text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
-}
+import { stripAnsi } from "./lib/strip-csi-ansi";
 
 /** Bun's `--changed` selection report, in its three observed shapes. */
 export type SelectionReport =

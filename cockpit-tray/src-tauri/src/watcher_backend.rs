@@ -34,9 +34,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
-use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
+use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventKind, Debouncer};
 use tauri::{AppHandle, Manager};
 
+use crate::supervisor::source_change::{checkout_commit, SourceChange};
 use crate::supervisor::{resolve_repo_root, DaemonId, SupervisorCmd, SupervisorHandle};
 use crate::watcher_web::is_editor_temp_file;
 
@@ -137,24 +138,61 @@ pub(crate) async fn wait_for_turn_idle_or_grace_expiry(client: &reqwest::Client)
 /// so we coalesce a burst of backend edits into a single restart.
 const RESTART_DEBOUNCE: Duration = Duration::from_secs(2);
 
-/// Path to the cockpit server-side source dir under a repo root.
+/// Path to the cockpit server-side source dir under a repo root. This is the
+/// PRESENCE gate — "is this a checkout with cockpit backend source?" (see
+/// `cockpit_backend_root`) — and no longer the watched root: the daemon's
+/// import closure is far wider than this directory (mt#5060), so the roots
+/// come from [`daemon_source_tree`] instead.
 pub(crate) fn cockpit_backend_src(repo_root: &Path) -> PathBuf {
     repo_root.join("src/cockpit")
 }
 
-/// Runtime-closure roots BEYOND `src/cockpit` whose change invalidates the
-/// running daemon (mt#4230).
+/// The tree the daemon's ENTRY POINT lives in — `src/`, because the daemon is
+/// spawned as `bun run src/cli.ts` (mt#5060).
+///
+/// Watching the entry point's own tree is a superset of the closure by
+/// construction: a relative import from an entry under `src/` resolves within
+/// `src/`, or — via the `@minsky/*` workspace packages — within `packages/*/src`,
+/// which [`cockpit_backend_roots`] discovers separately. Measured on
+/// 2026-09-11 with a `Bun.build` recording plugin over `src/cli.ts`: the static
+/// closure is 1,194 in-repo files, 465 of them under `src/`, and only 143 of
+/// those under `src/cockpit`. The other 322 (`src/adapters` 216, `src/commands`
+/// 47, `src/mcp` 39, `src/utils` 10, `src/domain` 3, `src/generated` 2, …) were
+/// unwatched, so a merge confined to them left the daemon serving stale code
+/// with nothing to notice — the same defect mt#4230 closed on the `packages/`
+/// side, one tree over.
+///
+/// Why a tree root rather than an exact closure: an exact list would be precise
+/// for static imports and blind to dynamic ones, and it would need a bun
+/// subprocess and a Rust↔bun contract at tray boot. The superset cannot miss a
+/// closure file, cannot drift as new `src/` subdirectories appear, and the cost
+/// of the extra coverage is a spurious restart on an edit to one of the ~89
+/// non-test modules under `src/` the daemon never loads — the trade mt#4230
+/// already accepted for `packages/`, measured at zero occurrences over the
+/// 24h sample that reproduced the defect.
+///
+/// The narrowing is done by [`BACKEND_WALK_EXCLUDES`] and the file-class
+/// check in [`is_backend_module_file`], both applied to root-RELATIVE
+/// paths — so `src/cockpit/web/**` is still excluded here (the `web` component)
+/// and stays `watcher_web`'s territory.
+pub(crate) fn daemon_source_tree(repo_root: &Path) -> PathBuf {
+    repo_root.join("src")
+}
+
+/// Runtime-closure roots BEYOND `src/` whose change invalidates the running
+/// daemon (mt#4230).
 ///
 /// The daemon runs `bun run src/cli.ts`, so its import closure is `src/**` plus
 /// `packages/**` — not `src/cockpit` alone. Until mt#4230 every mechanism here
 /// modelled it as `src/cockpit`, which made a `packages/domain`-only change
 /// invisible to all three at once: no auto-restart, no adoption-staleness
 /// detection, and an `(src @ …)` uptime hint that read as current while the
-/// daemon served stale code.
+/// daemon served stale code. mt#4230 widened the `packages/**` half; mt#5060
+/// widened the `src/**` half (see [`daemon_source_tree`]).
 ///
 /// Scoped to each package's `src/` rather than the package root so the walk
 /// skips `node_modules`, `dist`, and fixture trees without relying on
-/// {@link BACKEND_WALK_EXCLUDES} to enumerate them.
+/// [`BACKEND_WALK_EXCLUDES`] to enumerate them.
 ///
 /// Incident: 2026-08-17. mt#4212's fix was `packages/domain`-only; the daemon
 /// kept serving the pre-merge commit for ~70 minutes while the bug recurred
@@ -164,23 +202,24 @@ const WORKSPACE_PACKAGES_DIR: &str = "packages";
 
 /// Every source root whose change should restart the daemon.
 ///
-/// Always includes {@link cockpit_backend_src}, then DISCOVERS `packages/*/src`
-/// rather than naming packages (mt#4230, PR #3083 R2). The first cut hardcoded
-/// `packages/domain/src` + `packages/shared/src` — currently an exhaustive list
-/// (`packages/` holds exactly those two, and `src/cli.ts` imports exactly those
-/// two) — but a hardcoded set reproduces THIS TASK'S OWN BUG one level up: the
-/// watched set drifts from the real import closure, silently, and the tell is a
-/// daemon serving stale code with nothing to notice. Discovery cannot drift.
+/// Always includes [`daemon_source_tree`] (`src/`, the entry point's tree —
+/// mt#5060), then DISCOVERS `packages/*/src` rather than naming packages
+/// (mt#4230, PR #3083 R2). The first cut hardcoded `packages/domain/src` +
+/// `packages/shared/src` — currently an exhaustive list (`packages/` holds
+/// exactly those two, and `src/cli.ts` imports exactly those two) — but a
+/// hardcoded set reproduces THIS TASK'S OWN BUG one level up: the watched set
+/// drifts from the real import closure, silently, and the tell is a daemon
+/// serving stale code with nothing to notice. Discovery cannot drift.
 ///
 /// Results are sorted so the root order is deterministic across runs (directory
 /// iteration order is not guaranteed), which keeps the watch order and any
 /// order-sensitive test stable.
 ///
-/// A missing or unreadable `packages/` yields just the cockpit root, so a
-/// packaged or partial checkout degrades to the pre-mt#4230 behavior rather
-/// than failing.
+/// A missing or unreadable `packages/` yields just the `src/` root, so a
+/// packaged or partial checkout degrades to watching the entry tree alone
+/// rather than failing.
 pub(crate) fn cockpit_backend_roots(repo_root: &Path) -> Vec<PathBuf> {
-    let mut roots = vec![cockpit_backend_src(repo_root)];
+    let mut roots = vec![daemon_source_tree(repo_root)];
 
     if let Ok(entries) = std::fs::read_dir(repo_root.join(WORKSPACE_PACKAGES_DIR)) {
         let mut discovered: Vec<PathBuf> = entries
@@ -247,35 +286,54 @@ fn backend_path_is_excluded(path: &Path) -> bool {
     })
 }
 
-/// A TypeScript module file the daemon loads — `.ts`/`.mts`/`.cts`, excluding
-/// test files (`*.test.{ts,mts,cts}`). The cockpit backend is currently all
-/// `.ts`, but `.mts`/`.cts` are included so a future ESM/CJS module still
-/// triggers a restart (reviewer R1 NB1). Operator config
-/// (`~/.config/minsky/cockpit.json`) lives outside `src/cockpit` and is loaded
-/// fresh per request, so it is intentionally not part of the watched tree.
+/// A module file the daemon loads — `.ts`/`.mts`/`.cts`, plus `.json`
+/// (mt#5060) — excluding test files (`*.test.{ts,mts,cts}`). The cockpit
+/// backend is currently all `.ts`, but `.mts`/`.cts` are included so a future
+/// ESM/CJS module still triggers a restart (reviewer R1 NB1). Operator config
+/// (`~/.config/minsky/cockpit.json`) lives outside the watched tree entirely and
+/// is loaded fresh per request, so it is intentionally not covered.
+///
+/// `.json` is a module class, not a data class, for this daemon: bun resolves a
+/// JSON import at process start exactly like a TS module, and the closure
+/// carries two — `src/generated/interceptor-catalog.json` (the `/interceptors`
+/// page and the aggregates cache) and `src/generated/completion-manifest.json`.
+/// Those are also the only `.json` files under `src/` outside the excluded
+/// directories, so admitting the class costs nothing today. Until mt#5060 this
+/// list was `.ts`-only, written for an all-TS `src/cockpit` — so even a WATCHED
+/// `src/generated` would have dropped the catalog on the floor here, which is
+/// why the root widening and this admission ship together.
 fn is_backend_module_file(name: &str) -> bool {
-    const EXTS: [&str; 3] = [".ts", ".mts", ".cts"];
+    const EXTS: [&str; 4] = [".ts", ".mts", ".cts", ".json"];
     // `.spec.*` joins `.test.*` at mt#4230 R1. The packages roots carry 0 of
     // them today, so this is pre-emptive rather than a measured miss — but the
     // convention is live elsewhere in the ecosystem and a first `.spec.ts` under
     // `packages/*/src` would otherwise restart the daemon on every edit, with
     // nothing to make the cause visible.
-    const TEST_EXTS: [&str; 6] = [
+    // `.test.json` / `.spec.json` join the list with the `.json` module class
+    // (PR #3717 R1): none exist under the watched roots today, but a JSON
+    // fixture named by the test-suffix convention outside an excluded directory
+    // would otherwise restart the daemon on every edit.
+    const TEST_EXTS: [&str; 8] = [
         ".test.ts",
         ".test.mts",
         ".test.cts",
+        ".test.json",
         ".spec.ts",
         ".spec.mts",
         ".spec.cts",
+        ".spec.json",
     ];
     EXTS.iter().any(|e| name.ends_with(e)) && !TEST_EXTS.iter().any(|e| name.ends_with(e))
 }
 
-/// True if a path **relative to the backend source root** is a real server-side
-/// change worth a daemon restart: a non-test TS module file, not under an
-/// excluded dir (esp. `web/`), not an editor temp file. Callers pass a
-/// `src/cockpit`-relative path (mirrors `watcher_web::is_relevant_source_change`,
-/// PR #1558).
+/// True if a path **relative to a watched root** is a real server-side change
+/// worth a daemon restart: a non-test module file (`is_backend_module_file`),
+/// not under an excluded dir (esp. `web/`), not an editor temp file. Callers
+/// pass a ROOT-relative path — `src/`-relative or `packages/<pkg>/src`-relative
+/// (mirrors `watcher_web::is_relevant_source_change`, PR #1558). Under the
+/// `src/` root (mt#5060) the cockpit's frontend arrives as `cockpit/web/…`, and
+/// the `web` component exclusion is what keeps it out — it is matched anywhere
+/// in the relative path, not only at its head.
 fn is_relevant_backend_change(rel: &Path) -> bool {
     if backend_path_is_excluded(rel) {
         return false;
@@ -286,8 +344,29 @@ fn is_relevant_backend_change(rel: &Path) -> bool {
     }
 }
 
-/// Newest mtime among relevant backend-source files under `root` (`src/cockpit`),
-/// skipping excluded dirs. `None` if `root` is absent or has no relevant files.
+/// True if a filesystem event path is a change the running daemon loads: under
+/// `src/`, or under `packages/<pkg>/src/` for any package, including one that
+/// did not exist when the watch started.
+fn is_relevant_watched_path(repo_root: &Path, path: &Path) -> bool {
+    if let Ok(rel) = path.strip_prefix(daemon_source_tree(repo_root)) {
+        return is_relevant_backend_change(rel);
+    }
+    let Ok(rel) = path.strip_prefix(repo_root.join(WORKSPACE_PACKAGES_DIR)) else {
+        return false;
+    };
+    let mut parts = rel.components();
+    let _package = parts.next();
+    match parts.next() {
+        Some(std::path::Component::Normal(dir)) if dir == "src" => {
+            is_relevant_backend_change(parts.as_path())
+        }
+        _ => false,
+    }
+}
+
+/// Newest mtime among relevant backend-source files under one watched `root`
+/// (`src/` or a `packages/*/src`), skipping excluded dirs. `None` if `root` is
+/// absent or has no relevant files.
 pub(crate) fn newest_backend_mtime(root: &Path) -> Option<SystemTime> {
     fn walk(dir: &Path, root: &Path, newest: &mut Option<SystemTime>) {
         let entries = match std::fs::read_dir(dir) {
@@ -328,40 +407,65 @@ pub(crate) fn newest_backend_mtime_across(roots: &[PathBuf]) -> Option<SystemTim
     roots.iter().filter_map(|r| newest_backend_mtime(r)).max()
 }
 
-/// Start the runtime backend-source watcher on `src/cockpit`. Mirrors
-/// `watcher_web::start_web_watcher` but dispatches `SupervisorCmd::AutoRestart`
-/// (not `Rebuild`) on a larger debounce — `AutoRestart`, not the operator-explicit
-/// `Restart`, so the mt#3048 turn-active gate applies (see this module's
-/// top-of-file doc comment). `web/**` events are filtered out (mt#2297 owns
-/// them), so a frontend edit never triggers a backend restart. Hold the
-/// returned `Debouncer` alive for the watch to persist.
+/// Start the runtime backend-source watcher over the daemon's source (`src/`
+/// plus `packages/*/src`). Mirrors `watcher_web::start_web_watcher` but
+/// dispatches `SupervisorCmd::AutoRestart` (not `Rebuild`) on a larger debounce
+/// — `AutoRestart`, not the operator-explicit `Restart`, so the mt#3048
+/// turn-active gate applies (see this module's top-of-file doc comment).
+/// `web/**` events are filtered out (mt#2297 owns them), so a frontend edit
+/// never triggers a backend restart. Hold the returned `Debouncer` alive for
+/// the watch to persist.
 pub(crate) fn start_backend_watcher(
     app: &AppHandle,
-    backend_roots: &[PathBuf],
+    repo_root: &Path,
 ) -> Option<Debouncer<RecommendedWatcher>> {
     let tx = app.try_state::<SupervisorHandle>()?.0.clone();
-    let roots: Vec<PathBuf> = backend_roots.to_vec();
+    watch_backend_tree(repo_root, move |change| {
+        // Addressed to the cockpit entry: this watcher watches the
+        // COCKPIT's backend source tree (mt#3815).
+        let _ = tx.send(SupervisorCmd::AutoRestart(DaemonId::Cockpit, change));
+    })
+}
+
+/// The watch behind [`start_backend_watcher`], with the restart request left to
+/// the caller so it can be tested without an `AppHandle`. `on_change` runs once
+/// per debounced batch that holds at least one relevant change. The debounce is
+/// per file, so files written together can arrive in several batches; the
+/// supervisor makes one restart of them (mt#5979).
+fn watch_backend_tree(
+    repo_root: &Path,
+    on_change: impl Fn(SourceChange) + Send + 'static,
+) -> Option<Debouncer<RecommendedWatcher>> {
+    // `packages/` itself is watched, not each `packages/*/src` (mt#5789): a list
+    // of packages read here would miss every one added while the tray runs.
+    // The narrowing to `src/` happens per event instead.
+    let watch_roots = [
+        daemon_source_tree(repo_root),
+        repo_root.join(WORKSPACE_PACKAGES_DIR),
+    ];
+    let repo_root = repo_root.to_path_buf();
     let mut debouncer = new_debouncer(RESTART_DEBOUNCE, move |res: DebounceEventResult| {
-        if let Ok(events) = res {
-            // Relevance is judged against WHICHEVER root contains the event
-            // (mt#4230). The filter takes a root-relative path, so a single
-            // hardcoded prefix would silently reject every event from the
-            // packages roots — `strip_prefix` fails, `unwrap_or(false)`, no
-            // restart, and nothing to notice.
-            let relevant = events.iter().any(|e| {
-                roots.iter().any(|root| {
-                    e.path
-                        .strip_prefix(root)
-                        .map(is_relevant_backend_change)
-                        .unwrap_or(false)
-                })
-            });
-            if relevant {
-                // Addressed to the cockpit entry: this watcher watches the
-                // COCKPIT's backend source tree (mt#3815).
-                let _ = tx.send(SupervisorCmd::AutoRestart(DaemonId::Cockpit));
-            }
+        let Ok(mut events) = res else {
+            return;
+        };
+        events.retain(|e| is_relevant_watched_path(&repo_root, &e.path));
+        if events.is_empty() {
+            return;
         }
+        // `Any` means the file has been quiet for the whole debounce time. The
+        // other kind is still being written.
+        let now = Instant::now();
+        let quiet = events.iter().all(|e| e.kind == DebouncedEventKind::Any);
+        let quiet_since = now.checked_sub(RESTART_DEBOUNCE).filter(|_| quiet);
+        on_change(SourceChange {
+            changed_by: quiet_since.unwrap_or(now),
+            files: events
+                .iter()
+                .map(|e| e.path.strip_prefix(&repo_root).unwrap_or(&e.path))
+                .map(|path| path.display().to_string())
+                .collect(),
+            commit: checkout_commit(&repo_root),
+        });
     })
     .ok()?;
     // Every root is watched by the SAME debouncer, so a burst spanning two of
@@ -370,11 +474,10 @@ pub(crate) fn start_backend_watcher(
     // Partial failure degrades rather than failing closed (mt#4230, PR #3083 R1).
     // `.ok()?` inside this loop would abort the whole function on ONE bad root,
     // dropping the debouncer and with it EVERY watch — so an unreadable
-    // `packages/shared/src` would silently disable auto-restart for
-    // `src/cockpit` too, which worked fine before this task widened the roots.
+    // `packages/` would silently disable auto-restart for `src/` too.
     // Watching some roots strictly beats watching none; the count is returned to
     // the caller's decision below.
-    let watched = backend_roots
+    let watched = watch_roots
         .iter()
         .filter(|root| {
             debouncer
@@ -419,6 +522,8 @@ mod tests {
     fn backend_roots_include_the_daemons_real_import_closure() {
         // mt#4230: the daemon runs `bun run src/cli.ts`, so a `packages/**`
         // change invalidates it exactly as a `src/cockpit` change does.
+        // mt#5060: and so does a change anywhere else under `src/` — the root
+        // is the entry point's tree, not the cockpit subdirectory.
         let repo = tmp("roots-full");
         for d in ["src/cockpit", "packages/domain/src", "packages/shared/src"] {
             std::fs::create_dir_all(repo.join(d)).expect("mkdir");
@@ -427,9 +532,58 @@ mod tests {
         let roots = cockpit_backend_roots(&repo);
 
         assert_eq!(roots.len(), 3, "all three roots present: {roots:?}");
-        assert!(roots.contains(&repo.join("src/cockpit")));
+        assert!(roots.contains(&repo.join("src")));
+        assert!(
+            !roots.contains(&repo.join("src/cockpit")),
+            "the cockpit subdirectory is covered by the `src/` root, not listed beside it: {roots:?}"
+        );
         assert!(roots.contains(&repo.join("packages/domain/src")));
         assert!(roots.contains(&repo.join("packages/shared/src")));
+    }
+
+    #[test]
+    fn backend_roots_cover_a_src_subdirectory_nobody_named_in_code() {
+        // mt#5060: the originating gap was `src/generated` (and `src/adapters`,
+        // `src/domain`, …) — 322 of the daemon's 465 `src/` closure files sat
+        // outside the `src/cockpit` root. A tree root covers a subdirectory
+        // that appears nowhere in this crate, so the watched set never needs
+        // editing when the daemon starts importing from a new one.
+        let repo = tmp("roots-src-tree");
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let newer = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000);
+        touch(&repo.join("src/cockpit/server.ts"), base);
+        touch(&repo.join("src/zzz-future/module.ts"), newer);
+
+        let roots = cockpit_backend_roots(&repo);
+
+        assert_eq!(
+            newest_backend_mtime_across(&roots),
+            Some(newer),
+            "a module under an unnamed `src/` subdirectory counts: {roots:?}"
+        );
+    }
+
+    #[test]
+    fn newest_mtime_across_sees_a_generated_json_only_change() {
+        // The file that motivated mt#5060, as a unit test: only
+        // `src/generated/interceptor-catalog.json` is new. Two independent
+        // predicates used to drop it — the root (`src/cockpit` did not contain
+        // it) and the module class (`.ts`-only rejected it). Both are fixed;
+        // this walk exercises them together, the negative control below pins
+        // the root half, and `is_relevant_backend_change_filters_web_test_and_nonts`
+        // pins the module-class half on its own.
+        let repo = tmp("across-generated-json");
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let new = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000);
+        touch(&repo.join("src/cockpit/server.ts"), old);
+        touch(&repo.join("src/generated/interceptor-catalog.json"), new);
+
+        let roots = cockpit_backend_roots(&repo);
+
+        assert_eq!(newest_backend_mtime_across(&roots), Some(new));
+        // Negative control on the ROOT half: the single `src/cockpit` walk this
+        // change replaces cannot see the newer file at all.
+        assert_eq!(newest_backend_mtime(&cockpit_backend_src(&repo)), Some(old));
     }
 
     #[test]
@@ -460,7 +614,7 @@ mod tests {
 
         let roots = cockpit_backend_roots(&repo);
 
-        assert_eq!(roots, vec![repo.join("src/cockpit")]);
+        assert_eq!(roots, vec![repo.join("src")]);
     }
 
     #[test]
@@ -495,14 +649,14 @@ mod tests {
 
     #[test]
     fn backend_roots_degrade_when_packages_are_absent() {
-        // A packaged or partial checkout keeps the pre-mt#4230 behavior rather
-        // than watching a path that does not exist.
+        // A packaged or partial checkout watches the entry tree alone rather
+        // than a `packages/` path that does not exist.
         let repo = tmp("roots-partial");
         std::fs::create_dir_all(repo.join("src/cockpit")).expect("mkdir");
 
         let roots = cockpit_backend_roots(&repo);
 
-        assert_eq!(roots, vec![repo.join("src/cockpit")]);
+        assert_eq!(roots, vec![repo.join("src")]);
     }
 
     #[test]
@@ -568,11 +722,49 @@ mod tests {
             "node_modules/x/y.ts"
         )));
         assert!(!is_relevant_backend_change(Path::new(".git/HEAD")));
-        // non-.ts, test files, and editor temp files excluded.
+        // non-module, test files, and editor temp files excluded.
         assert!(!is_relevant_backend_change(Path::new("README.md")));
         assert!(!is_relevant_backend_change(Path::new("server.test.ts")));
         assert!(!is_relevant_backend_change(Path::new(
             "widgets/.agents.ts.swp"
+        )));
+        // mt#5060: paths are now `src/`-relative, so the cockpit's own modules
+        // arrive under a `cockpit/` prefix and its frontend under
+        // `cockpit/web/` — the `web` exclusion must still catch the latter
+        // when it is NOT the first component (test 6 under the wider root).
+        assert!(is_relevant_backend_change(Path::new("cockpit/server.ts")));
+        assert!(is_relevant_backend_change(Path::new(
+            "adapters/shared/commands/calibration.ts"
+        )));
+        assert!(!is_relevant_backend_change(Path::new(
+            "cockpit/web/App.tsx"
+        )));
+        assert!(!is_relevant_backend_change(Path::new(
+            "cockpit/web/lib/entity-codec.ts"
+        )));
+        // mt#5060: `.json` is a module class — bun resolves a JSON import at
+        // process start — and the two generated artifacts the daemon imports
+        // are the only `.json` under `src/` outside excluded dirs. A `.json`
+        // under an excluded dir stays excluded by the directory rule.
+        assert!(is_relevant_backend_change(Path::new(
+            "generated/interceptor-catalog.json"
+        )));
+        assert!(is_relevant_backend_change(Path::new(
+            "generated/completion-manifest.json"
+        )));
+        assert!(!is_relevant_backend_change(Path::new(
+            "__fixtures__/sample.json"
+        )));
+        assert!(!is_relevant_backend_change(Path::new(
+            "cockpit/web/package.json"
+        )));
+        // A JSON file named by the test-suffix convention is a test artifact,
+        // not a module (PR #3717 R1).
+        assert!(!is_relevant_backend_change(Path::new(
+            "adapters/fixture.test.json"
+        )));
+        assert!(!is_relevant_backend_change(Path::new(
+            "adapters/fixture.spec.json"
         )));
         // .mts/.cts modules trigger; their test variants don't (reviewer R1 NB1).
         assert!(is_relevant_backend_change(Path::new("server.mts")));
@@ -602,6 +794,94 @@ mod tests {
             Some(base + Duration::from_secs(10))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // mt#5789 — the live watch, against the real filesystem notifier.
+    // -----------------------------------------------------------------------
+
+    /// A scratch checkout with one existing package, and a running watch that
+    /// reports each restart request on the returned channel.
+    fn watched_repo(
+        label: &str,
+    ) -> (
+        PathBuf,
+        std::sync::mpsc::Receiver<SourceChange>,
+        Debouncer<RecommendedWatcher>,
+    ) {
+        let repo = tmp(label);
+        std::fs::create_dir_all(repo.join("src/cockpit")).expect("mkdir");
+        std::fs::create_dir_all(repo.join("packages/domain/src")).expect("mkdir");
+        // The notifier reports resolved paths (`/private/var/…` on macOS).
+        let repo = repo.canonicalize().expect("canonicalize");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watcher = watch_backend_tree(&repo, move |change| {
+            let _ = tx.send(change);
+        })
+        .expect("watcher");
+        (repo, rx, watcher)
+    }
+
+    fn write_module(path: &Path) {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, "export {};\n").expect("write");
+    }
+
+    #[test]
+    fn a_package_created_after_the_watcher_starts_is_watched() {
+        let (repo, rx, watcher) = watched_repo("watch-new-package");
+
+        let before = Instant::now();
+        write_module(&repo.join("packages/zzz-new/src/module.ts"));
+
+        let requested = rx.recv_timeout(RESTART_DEBOUNCE * 5);
+        drop(watcher);
+        let _ = std::fs::remove_dir_all(&repo);
+        let change = requested.expect("no restart request for the new package");
+        assert_eq!(
+            change.files.into_iter().collect::<Vec<_>>(),
+            ["packages/zzz-new/src/module.ts"]
+        );
+        // The time of the change, not of the report two seconds later: a daemon
+        // started in between has the file.
+        assert!(change.changed_by > before);
+        assert!(change.changed_by <= Instant::now() - RESTART_DEBOUNCE);
+    }
+
+    #[test]
+    fn many_new_packages_do_not_restart_the_daemon_in_a_loop() {
+        // An update of the checkout can add many folders at once. Folders and
+        // files outside `src/` ask for nothing; source added together is
+        // coalesced by the debounce, and the requests then stop.
+        const PACKAGES: usize = 20;
+        let (repo, rx, watcher) = watched_repo("watch-many-packages");
+        let package = |i: usize| repo.join(format!("packages/zzz-{i}"));
+
+        for i in 0..PACKAGES {
+            std::fs::create_dir_all(package(i).join("src")).expect("mkdir");
+            write_module(&package(i).join("index.ts"));
+            write_module(&package(i).join("node_modules/dep/src/index.ts"));
+        }
+        let without_source = rx.recv_timeout(RESTART_DEBOUNCE * 3);
+
+        for i in 0..PACKAGES {
+            write_module(&package(i).join("src/module.ts"));
+        }
+        let mut requests = 0;
+        while rx.recv_timeout(RESTART_DEBOUNCE * 3).is_ok() {
+            requests += 1;
+            if requests > PACKAGES {
+                break;
+            }
+        }
+        drop(watcher);
+        let _ = std::fs::remove_dir_all(&repo);
+
+        assert!(without_source.is_err(), "no source changed yet");
+        assert!(
+            (1..=3).contains(&requests),
+            "{PACKAGES} new packages asked for {requests} restarts"
+        );
     }
 
     // -----------------------------------------------------------------------

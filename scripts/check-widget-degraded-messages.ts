@@ -50,6 +50,7 @@
  */
 import { readdirSync, readFileSync, statSync } from "fs";
 import { join } from "path";
+import { isCommentLine, markedAbove } from "./lib/source-line-scan";
 
 /** Directory this check scans — cockpit widgets only. */
 const WIDGETS_DIR = join("src", "cockpit", "widgets");
@@ -71,11 +72,6 @@ const CLASSIFIER_CALL = "describeWidgetDegradedReason(";
  */
 const INTERPOLATED_REASON = /reason:\s*`[^`]*\$\{/g;
 
-function isCommentLine(line: string): boolean {
-  const trimmed = line.trimStart();
-  return trimmed.startsWith("*") || trimmed.startsWith("//") || trimmed.startsWith("/*");
-}
-
 function* walk(dir: string): Generator<string> {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
@@ -92,13 +88,6 @@ function* walk(dir: string): Generator<string> {
       yield full;
     }
   }
-}
-
-function markedAbove(lines: string[], i: number): boolean {
-  return lines
-    .slice(Math.max(0, i - MARKER_LOOKBEHIND), i)
-    .join("\n")
-    .includes(MARKER);
 }
 
 const violations: string[] = [];
@@ -122,7 +111,7 @@ for (const file of walk(WIDGETS_DIR)) {
     // first line of it.
     if (match[0].includes(CLASSIFIER_CALL)) continue;
     if (isCommentLine(lines[i] ?? "")) continue;
-    if (markedAbove(lines, i)) continue;
+    if (markedAbove(lines, i, MARKER, MARKER_LOOKBEHIND)) continue;
     violations.push(`${file}:${i + 1}: ${(lines[i] ?? "").trim()}`);
   }
 }

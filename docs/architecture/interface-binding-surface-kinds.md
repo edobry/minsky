@@ -1,21 +1,20 @@
 # Operator-interface binding: surface kinds (v0)
 
 This document describes the v0 slice of the operator-interface binding
-concept shipped by mt#1628: what a "surface kind" is, the two values v0
+concept: what a "surface kind" is, the two values v0
 recognizes, how they're computed, and the local-only constraint. It is the
 reference for the `InterfaceBinding` type and the iTerm-tab correlator.
 
 **Scope note.** This is the v0 slice only. The broader, polymorphic
 `InterfaceBinding` design (VS Code windows, Claude desktop, autonomous
 loops, CI runners, and the stale-but-bound / stale-and-unbound alarm
-semantics across all of them) is mt#1506's ADR, still in PLANNING at the
-time this doc was written. Nothing here should be read as the final schema
+semantics across all of them) is a separate ADR that is not written yet. Nothing here should be read as the final schema
 — it is deliberately narrow.
 
 ## What a surface kind is
 
 A Minsky session (`SessionRecord`) identifies an agent _process_
-(`agentId`, per ADR-006) and its activity recency (`liveness`, per mt#951).
+(`agentId`, per ADR-006) and its activity recency (`liveness`).
 Neither says anything about the operator-facing _surface_ driving that
 process — the terminal tab, IDE window, or other UI the operator would use
 to interact with it. `interfaceBinding` fills that gap: it classifies which
@@ -39,7 +38,7 @@ v0 does **not** distinguish "closed tab, agent still alive" (recoverable —
 an operator could resume) from "genuinely never bound." That finer-grained
 matrix — the four-cell `(agent alive|dead) × (surface bound|unbound)`
 semantics, and the cockpit alarm-on-orphan behavior it would drive — is
-explicitly mt#1506's design to make, not this task's.
+explicitly left to that ADR, not made here.
 
 ## How a binding is computed: the iTerm-tab correlator
 
@@ -47,25 +46,24 @@ explicitly mt#1506's design to make, not this task's.
 design that deliberately reuses existing infrastructure rather than
 re-deriving session↔terminal correlation from scratch:
 
-1. **Candidate signal — already captured, no new work.** mt#2284/mt#2285
-   already ship a session-grain runtime-attachment layer: each session's
+1. **Candidate signal — already captured, no new work.** The
+   session-grain runtime-attachment layer: each session's
    own process self-registers a `terminalContext` env bag (`TERM_PROGRAM`,
    `TERM_SESSION_ID`, etc.) at startup, confirmed live via pid-liveness
    checks (`listLiveSessionAttachments()`, `packages/domain/src/session/attachment.ts`).
-   The mt#2285 focus-adapter registry already proves, in this codebase,
+   The focus-adapter registry already proves, in this codebase,
    that iTerm2's `TERM_SESSION_ID` is the correct native per-tab identity
    (`packages/domain/src/session/focus/adapters.ts`'s `iterm2FocusAdapter`
    keys its AppleScript activation off exactly this value). The correlator
-   reuses this as its candidate signal instead of the cwd-prefix / tab-name
-   / tty-to-pid heuristics the original task spec sketched — those
-   heuristics predate mt#2284/mt#2285 and are strictly less precise than an
+   reuses this as its candidate signal instead of cwd-prefix / tab-name
+   / tty-to-pid heuristics, which are strictly less precise than an
    identity iTerm2 itself hands out.
 2. **Liveness confirmation — the genuinely new piece.** A session's process
    can outlive the tab it started in (operator closes the tab; the agent
    process, now orphaned, keeps running). The correlator enumerates every
    currently-open iTerm2 session id via a read-only AppleScript
    (`listLiveItermSessionIds()`, walking `windows → tabs → sessions of t`,
-   mirroring the loop shape and escaping discipline of the mt#2285 focus
+   mirroring the loop shape and escaping discipline of the focus
    adapter's activation script) and checks whether the candidate
    `TERM_SESSION_ID` is still in that live set. Only then is `iterm-tab`
    confirmed; otherwise `unbound`.
@@ -74,7 +72,7 @@ Pure classification (`classifyAttachment()`) is unit-tested without any
 subprocess execution; `listLiveItermSessionIds()` takes an injectable
 `CommandExecutor` seam (reused from `../session/focus/types.ts`) so
 production wiring is the only code path that ever spawns a real
-`osascript` process — the same hard-sandbox discipline mt#2285 established.
+`osascript` process — the same hard-sandbox discipline the focus adapter uses.
 
 ## Persistence: a `SessionRecord` field, not a new table
 
@@ -105,14 +103,13 @@ mcp__minsky__session_bindings_refresh
 ```
 
 (`src/adapters/shared/commands/session/bindings-command.ts`.) v0 ships this
-as an on-demand, operator/CLI-invoked command — the same shape mt#2284's
-`session ps --reap` established for a v0 manual-invocation pattern in this
+as an on-demand, operator/CLI-invoked command — the same shape as
+`session ps --reap`, the manual-invocation pattern in this
 exact domain (that reaper is also not wired to a scheduler). Periodic
 scheduling — e.g. wiring `runItermCorrelationPass()` into the cockpit
 daemon's `createIntervalSweeper` factory (`src/cockpit/sweepers.ts`), which
-already runs several 5–10 minute local-only sweeps with DB access — is a
-natural fast-follow once operator feedback confirms a cadence, but is not
-required for this v0 slice.
+already runs several 5–10 minute local-only sweeps with DB access — is not
+handled yet; it waits on operator feedback confirming a cadence.
 
 ## The local-only / deployment-mode gate
 
@@ -143,19 +140,15 @@ The Agents widget's per-session row (`AgentRow.interfaceBinding`,
 renders a small `Anchor` icon only for the confirmed `iterm-tab` case — no
 icon at all for `unbound`, matching the "lightweight cockpit hook" framing
 for v0. This is distinct from the existing attachment-state indicator
-(mt#2286, `AttachStateIndicator`): that answers "is _something_
+(`AttachStateIndicator`): that answers "is _something_
 self-registered as live"; this answers "specifically, is a currently-open
 iTerm2 tab bound to this session."
 
 ## Cross-references
 
-- mt#1628 — this v0 slice (task spec has the full acceptance-test list).
-- mt#1506 — the broader `InterfaceBinding` ADR (PLANNING; NOT touched by
-  this task per its own explicit instruction — see mt#1628's task
-  description).
-- mt#2284/mt#2285/mt#2286 — the session-grain runtime-attachment substrate,
-  focus-adapter registry, and Agents-widget attachment-state indicator this
-  v0 slice builds directly on top of.
+- The broader `InterfaceBinding` ADR — not written yet; this v0 slice does not touch it.
+- The session-grain runtime-attachment substrate, the focus-adapter registry, and the Agents-widget
+  attachment-state indicator this v0 slice builds directly on top of.
 - `packages/domain/src/session/types.ts` — the `SessionRecord.interfaceBinding`
   Design Decision comment (authoritative persistence-choice rationale).
 - `packages/domain/src/interface-binding/` — the domain module (types,

@@ -63,6 +63,7 @@
 // @see .minsky/hooks/duplicate-signature-scan.ts — the omission axis
 // @see docs/architecture/hooks/duplicate-check-candidate-read.md
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
@@ -175,11 +176,7 @@ export function buildCandidateReadWarning(unread: readonly string[]): string {
 
 export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  if (
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes"
-  ) {
+  if (isTruthyEnvValue(overrideVal)) {
     return {
       auditLines: [
         `[duplicate-check-candidate-read] OVERRIDE: ack=${overrideVal} session=${
@@ -193,7 +190,7 @@ export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | 
   const record = extractDuplicateCheckRecord(typeof spec === "string" ? spec : undefined);
 
   const base = {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
     title: typeof input.tool_input?.["title"] === "string" ? input.tool_input["title"] : null,
     guardOutcome: "decided" as const,

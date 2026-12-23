@@ -110,6 +110,7 @@
 // @see .minsky/hooks/registry.ts — ADR-028 GUARD_REGISTRY entry for this guard
 
 import { readInput, readHostCap, deriveBudgets, readTunedThreshold } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readTunedValue } from "./guard-tuning-store";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
@@ -129,6 +130,7 @@ import {
   logEvaluationRecord,
 } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Calibration gate — GRADUATED to injection (mt#3399)
@@ -219,9 +221,9 @@ export const HARD_CALL_COUNT_THRESHOLD = 30;
  * during tool-only stretches`):
  *
  *   "During research/build chains where several tool calls run back-to-back
- *    with no interstitial prose, emit a one-line status update ... at least
- *    every 10 minutes of wall-clock time OR 15 consecutive tool calls,
- *    whichever comes first."
+ *    with no interstitial prose, emit one line ... at least every
+ *    **10 minutes of wall-clock time OR 15 consecutive tool calls,
+ *    whichever comes first**"
  *
  * `GAP_MINUTES_THRESHOLD` / `TOOL_CALL_THRESHOLD` implement the trigger. This
  * constant implements the scope condition — "several tool calls run
@@ -623,10 +625,7 @@ export function run(
   deps: RunDeps = {}
 ): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [
@@ -782,10 +781,7 @@ export async function main(): Promise<void> {
   const overallDeadline = Date.now() + budgets.overallBudgetMs;
 
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -841,9 +837,7 @@ export async function main(): Promise<void> {
     boundaries = findTurnBoundaryTimestamps(lines);
     measurement = measureSilentStretch(turnLines, boundaries.turnStartTimestamp);
   } catch (err) {
-    console.error(
-      `[silent-stretch-detector] Measurement error: ${err instanceof Error ? err.message : String(err)}`
-    );
+    console.error(`[silent-stretch-detector] Measurement error: ${getLoggableErrorSummary(err)}`);
     process.exit(0);
   }
 

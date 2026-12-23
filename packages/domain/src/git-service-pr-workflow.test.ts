@@ -9,15 +9,11 @@
 
 import { describe, test, expect, mock } from "bun:test";
 import { GitService } from "./git";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import {
   expectToHaveBeenCalled,
   expectToHaveBeenCalledWith,
 } from "../../../src/utils/test-utils/assertions";
 import { GIT_TEST_PATTERNS } from "../../../src/utils/test-utils/test-constants";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 describe("PR Workflow with Dependencies", () => {
   test("should generate PR markdown with proper dependency injection", async () => {

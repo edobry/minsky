@@ -43,6 +43,7 @@
  */
 import { readdirSync, readFileSync, statSync } from "fs";
 import { join } from "path";
+import { isCommentLine, markedAbove } from "./lib/source-line-scan";
 
 /** Phrases that indicate a cause-free SQL-capability message. */
 const BARE_PHRASES = [/not SQL-capable/, /does not support SQL/, /requires a SQL-capable/];
@@ -68,11 +69,6 @@ const ROOTS = ["src", "packages"];
  * appears here, so scanning it would only ever report its own definitions.
  */
 const EXCLUDED_FILES = [join("persistence", "unconfigured-provider.ts")];
-
-function isCommentLine(line: string): boolean {
-  const trimmed = line.trimStart();
-  return trimmed.startsWith("*") || trimmed.startsWith("//") || trimmed.startsWith("/*");
-}
 
 function* walk(dir: string): Generator<string> {
   for (const entry of readdirSync(dir)) {
@@ -103,13 +99,6 @@ for (const root of ROOTS) {
   }
 }
 
-function markedAbove(lines: string[], i: number): boolean {
-  return lines
-    .slice(Math.max(0, i - MARKER_LOOKBEHIND), i)
-    .join("\n")
-    .includes(MARKER);
-}
-
 // ---------------------------------------------------------------------------
 // Pass 1 — PHRASE-keyed (mt#3661). Sees only messages that mention SQL.
 // ---------------------------------------------------------------------------
@@ -127,7 +116,7 @@ for (const [file, lines] of sources) {
     // available fixes are to reword around the checker or to mark the site exempt, and
     // the marker would misrepresent a message that does carry its cause.
     if (/describe\w*Unavailab\w*\(/.test(line)) return;
-    if (markedAbove(lines, i)) return;
+    if (markedAbove(lines, i, MARKER, MARKER_LOOKBEHIND)) return;
     violations.push(`${file}:${i + 1}: ${line.trim()}`);
   });
 }
@@ -192,7 +181,7 @@ for (const [file, lines] of sources) {
 
     // Cause-carrying if it calls any describe*Unavailab* helper, or is marked.
     if (/describe\w*Unavailab\w*\(/.test(body)) return;
-    if (markedAbove(lines, i)) return;
+    if (markedAbove(lines, i, MARKER, MARKER_LOOKBEHIND)) return;
 
     violations.push(
       `${file}:${i + 1}: persistence-gated \`${guarded}\` guarded, but the error carries no cause`

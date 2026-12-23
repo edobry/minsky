@@ -291,41 +291,6 @@ if (process.env.RUN_INTEGRATION_TESTS && process.env.RUN_TESTCONTAINER_TESTS) {
   const db = drizzle(sql);
   await migrate(db, { migrationsFolder });
 
-  // WORKAROUND — tracking task mt#3509. The bootstrap snapshot declares itself
-  // current through journal entry 0048 but does NOT contain
-  // `agent_transcript_attachments`, which entry 0039 creates.
-  // `bootstrapFreshPostgres` stamps the drizzle ledger through `throughTag`, so
-  // `migrate()` starts at 0049 and never replays 0039 — on this path the table
-  // can never be created, and every attachment assertion below would fail with
-  // `42P01`. Applying 0039 explicitly is the only way this file can run at all.
-  //
-  // Escalation threshold: DELETE this block the moment mt#3509 lands. The
-  // else-branch below reports that case in the run output rather than silently
-  // no-opping, so the workaround cannot outlive its cause unnoticed.
-  const attachmentsTable = await sql`
-    select 1 from information_schema.tables
-    where table_schema = 'public' and table_name = 'agent_transcript_attachments'
-    limit 1
-  `;
-  if (attachmentsTable.length === 0) {
-    // eslint-disable-next-line custom/no-real-fs-in-tests -- reads a real committed migration file, the same artifact drizzle's own migrator reads
-    const ddl = readFileSync(join(migrationsFolder, "0039_agent_transcript_attachments.sql"), {
-      encoding: "utf8",
-    }) as string;
-    for (const stmt of ddl.split("--> statement-breakpoint")) {
-      if (stmt.trim().length > 0) await sql.unsafe(stmt);
-    }
-    process.stdout.write(
-      `[snapshot-window/testcontainer] mt#3509 workaround ACTIVE: bootstrap omitted ` +
-        `agent_transcript_attachments (created by 0039, snapshot stamped through 0048); applied it explicitly\n`
-    );
-  } else {
-    process.stdout.write(
-      `[snapshot-window/testcontainer] mt#3509 appears FIXED — the bootstrap created ` +
-        `agent_transcript_attachments. Delete the workaround block in this file.\n`
-    );
-  }
-
   // Seed one conversation: 120 turns plus the boundary-straddling attachments.
   // Bound as a STRING with an explicit ::jsonb cast rather than via `sql.json`.
   // postgres-js's json helper hands the array straight to its Bind serializer,

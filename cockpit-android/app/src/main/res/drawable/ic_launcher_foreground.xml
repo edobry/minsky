@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher icon foreground layer (mt#5465). Cyan mark for the unthemed icon, on @color/ic_launcher_background.
+     The Minsky mark, path data from assets/icon/minsky-icon.svg (512 viewport).
+     Sized like other launcher glyphs: the mark's smallest enclosing circle,
+     r=224 around (256,246) in SVG units, becomes r=24dp centred at (54,54)
+     (scale 0.107143), so the mark is ~45dp tall, close to Android's 48dp logo
+     keyline and well inside the 66dp safe zone that every mask shape keeps.
+     (r=30dp was tried first and read as oversized next to neighbouring icons.) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.107143"
+        android:scaleY="0.107143"
+        android:translateX="26.571"
+        android:translateY="27.643">
+        <path
+            android:fillColor="#00BFD8"
+            android:fillType="evenOdd"
+            android:pathData="M 155,445 C 30,360 16,105 256,22 C 496,105 482,360 357,445 C 362,410 387,300 360,200 Q 345,268 256,350 Q 167,268 152,200 C 125,300 150,410 155,445 Z M 256,71 Q 391,175 256,279 Q 121,175 256,71 Z M 225,175 a 31,31 0 1,0 62,0 a 31,31 0 1,0 -62,0 Z" />
+    </group>
+</vector>

@@ -56,6 +56,126 @@ describe("findMissingSessionPaths", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Where a path ends and where it starts (mt#5841)
+// ---------------------------------------------------------------------------
+
+const SESSIONS_ROOT = "/Users/x/.local/state/minsky/sessions";
+const REAL = `${SESSIONS_ROOT}/0f0f0f0f-1111-2222-3333-444444444444`;
+const onlyRealExists = (p: string) => p === REAL;
+const MADE_UP_IDS = [SESSION_ID, "my-session", "mt-572", "mt#572", "mt%23572", "task_mt_572"];
+
+describe("a shell character or punctuation right after the id", () => {
+  const followers: Array<[string, (path: string) => string]> = [
+    ["semicolon", (p) => `cd ${p}; ls`],
+    ["double ampersand", (p) => `cd ${p}&& ls`],
+    ["pipe", (p) => `ls ${p}| wc -l`],
+    ["closing paren", (p) => `(cd ${p}) && ls`],
+    ["backtick", (p) => `echo \`ls ${p}\``],
+    ["redirect", (p) => `ls ${p}>out.txt`],
+    ["comma", (p) => `look in ${p}, then stop`],
+    ["end of a sentence", (p) => `the workspace is ${p}.`],
+    ["ellipsis", (p) => `still reading ${p}...`],
+  ];
+
+  test.each(followers)("%s: a real folder is allowed", (_name, command) => {
+    expect(findMissingSessionPaths(command(REAL), onlyRealExists)).toEqual([]);
+  });
+
+  test.each(followers)("%s: a made-up id is refused under its own name", (_name, command) => {
+    for (const sessionId of MADE_UP_IDS) {
+      const path = `${SESSIONS_ROOT}/${sessionId}`;
+      expect(findMissingSessionPaths(command(path), onlyRealExists)).toEqual([{ path, sessionId }]);
+    }
+  });
+
+  test("the denial message shows the id without the trailing character", () => {
+    const missing = findMissingInToolInput(
+      { command: `cd ${SESSIONS_ROOT}/my-session; ls` },
+      onlyRealExists
+    );
+    expect(buildDenialReason(missing)).toContain(
+      `  - ${SESSIONS_ROOT}/my-session  (sessionId: my-session)\n`
+    );
+  });
+});
+
+describe("shell syntax written against the start of the path", () => {
+  const prefixes = ["$(", "<(", ">(", "$(<", "<", ">", "2>", ">>", "FOO=", "--dir=", "DIR=$("];
+
+  test.each(prefixes)("%s: a real folder is allowed", (prefix) => {
+    expect(findMissingSessionPaths(`x ${prefix}${REAL}/f`, onlyRealExists)).toEqual([]);
+  });
+
+  test.each(prefixes)("%s: a made-up id is refused", (prefix) => {
+    const path = `${SESSIONS_ROOT}/my-session`;
+    expect(findMissingSessionPaths(`x ${prefix}${path}/f`, onlyRealExists)).toEqual([
+      { path, sessionId: "my-session" },
+    ]);
+  });
+
+  // One token, two absolute paths: each is checked on its own (mt#6067).
+  const joined: Array<[string, (a: string, b: string) => string]> = [
+    ["semicolon", (a, b) => `cd ${a};${b}/run.sh`],
+    ["double ampersand", (a, b) => `cd ${a}&&${b}/run.sh`],
+    ["pipe", (a, b) => `${a}/list|${b}/filter`],
+    ["path list", (a, b) => `x ${a}/bin:${b}/lib`],
+    ["comma", (a, b) => `x ${a}/a,${b}/b`],
+    ["redirect", (a, b) => `${a}/run.sh>${b}/out.txt`],
+  ];
+
+  test.each(joined)("two real folders joined by a %s are allowed", (_name, command) => {
+    expect(findMissingSessionPaths(command(REAL, REAL), onlyRealExists)).toEqual([]);
+  });
+
+  test.each(joined)(
+    "a made-up id joined by a %s is refused under its own name",
+    (_name, command) => {
+      const path = `${SESSIONS_ROOT}/my-session`;
+      const refused = [{ path, sessionId: "my-session" }];
+      expect(findMissingSessionPaths(command(REAL, path), onlyRealExists)).toEqual(refused);
+      expect(findMissingSessionPaths(command(path, REAL), onlyRealExists)).toEqual(refused);
+    }
+  );
+
+  // A plain `(` or a backtick is how notes and PR text quote a path, often one
+  // to a finished workspace, so a path written right after one is left alone.
+  test.each([
+    ["backticked", (p: string) => `the work was in \`${p}\`, now deleted`],
+    ["parenthesised", (p: string) => `the old workspace (${p}) is gone`],
+    ["both", (p: string) => `the old workspace (\`${p}\`) is gone`],
+  ])("a deleted folder, %s in prose, passes", (_name, prose) => {
+    const command = `cat <<'EOF' > notes.md\n${prose(`${SESSIONS_ROOT}/${SESSION_ID}`)}\nEOF`;
+    expect(findMissingSessionPaths(command, () => false)).toEqual([]);
+  });
+
+  test("a made-up path later inside a backtick command is still refused", () => {
+    const path = `${SESSIONS_ROOT}/my-session`;
+    expect(findMissingSessionPaths(`echo \`cat ${path}\``, onlyRealExists)).toEqual([
+      { path, sessionId: "my-session" },
+    ]);
+  });
+
+  // These cannot be resolved from the text, or are not one local path. All are
+  // allowed even though no folder here exists.
+  test.each([
+    ["home shorthand", "ls ~/.local/state/minsky/sessions/abc"],
+    ["variable", "ls $HOME/.local/state/minsky/sessions/abc"],
+    ["command substitution", "ls $(pwd)/state/minsky/sessions/abc"],
+    ["backtick substitution", "ls `pwd`/state/minsky/sessions/abc"],
+    ["relative", "ls ./x/state/minsky/sessions/abc"],
+    ["remote host", "scp f host:/home/u/.local/state/minsky/sessions/abc"],
+    ["remote host after a flag", "x --to=host:/home/u/.local/state/minsky/sessions/abc"],
+    ["search path list", `PATH=/usr/bin:${REAL}/bin ls`],
+    ["two assignments", `A=${REAL};B=${REAL}`],
+    ["variable as the id", `ls ${SESSIONS_ROOT}/$ID`],
+    ["placeholder", `grep 'sessions/<id>' ${SESSIONS_ROOT}/<id>`],
+    ["parent folder", `ls ${SESSIONS_ROOT}/..`],
+  ])("%s: left alone", (_name, command) => {
+    expect(findMissingSessionPaths(command, () => false)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // collectStrings / findMissingInToolInput / buildDenialReason
 // ---------------------------------------------------------------------------
 

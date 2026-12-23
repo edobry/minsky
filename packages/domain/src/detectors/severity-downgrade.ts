@@ -11,7 +11,7 @@
  * Downgrade is scoped to the detector's versioned ruleset: bumping `detectorVersion`
  * resets the baseline so rule revisions don't inherit stale dismissal rates.
  *
- * Reference: docs/research/mt1035-system3-detector.md §Calibration and dismissal
+ * Reference: https://app.notion.com/p/439937f03cb4811f899ae1cee79e9265 §Calibration and dismissal
  */
 
 /** Severity levels shared with `DetectionSignal`. */

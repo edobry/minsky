@@ -8,8 +8,10 @@
  * was silently truncated at the second one and written as a success.
  */
 import { describe, expect, test } from "bun:test";
-import { join } from "path";
+import { isolatedMinsky } from "../../utils/test-utils/isolated-environment";
 import { parseToolArgs } from "./direct-client";
+
+const minsky = isolatedMinsky();
 
 describe("parseToolArgs", () => {
   test("splits on the FIRST separator only and preserves the remainder", () => {
@@ -61,28 +63,13 @@ describe("parseToolArgs", () => {
 describe("mcp call --arg round trip", () => {
   const PAYLOAD = ["alpha=beta=gamma", "second \"line\" with 'quotes'", "trailing"].join("\n");
 
-  test("a value with separators, newlines and quotes reaches the tool intact", async () => {
-    const cliEntry = join(import.meta.dir, "..", "..", "cli.ts");
-    const proc = Bun.spawn(
-      [
-        "bun",
-        "run",
-        cliEntry,
-        "mcp",
-        "call",
-        "debug_echo",
-        "--timeout",
-        "90",
-        "--arg",
-        `message=${PAYLOAD}`,
-      ],
-      { stdout: "pipe", stderr: "pipe" }
+  test("a value with separators, newlines and quotes reaches the tool intact", () => {
+    // The command starts a server of its own, which inherits the isolated environment. The log mode
+    // that tests/setup.ts sets would mix JSON log lines into the answer.
+    const { stdout, stderr } = minsky.run(
+      ["mcp", "call", "debug_echo", "--timeout", "90", "--arg", `message=${PAYLOAD}`],
+      { env: { MINSKY_LOG_MODE: undefined }, timeout: 110_000 }
     );
-    const [stdout, stderr] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
-    await proc.exited;
 
     // Surface the child's stderr on failure — a bare "no match" here is otherwise
     // indistinguishable from the server failing to start.

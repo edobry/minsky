@@ -12,18 +12,31 @@
  * unambiguous-inference step (RAILWAY_SERVICE_ID match) and, finally, an
  * error that lists every candidate service name.
  *
+ * mt#5439: `deployment_status` alone does not end in that error. When nothing
+ * picks one service it reports every declared service, and `all: true` asks
+ * for that outright. The two commands that act on ONE deployment keep the
+ * error. See `readDeploymentStatus`.
+ *
  * Tracking task: mt#1730.
  */
 
 import { z } from "zod";
 
 import {
+  AmbiguousDeploymentServiceError,
+  listServicesWithDeployConfig,
   resolveAdapter,
   resolveDeploymentConfig,
+  type DeploymentConfig,
   type DeploymentRecord,
   type DeploymentWaitResult,
-  assessBuildIdentity,
+  assessBuildIdentityForPlatform,
+  gitCommitContains,
+  type BuildIdentityAssessment,
+  type CommitContainmentCheck,
+  type DeploymentPlatformAdapter,
   type LogLine,
+  type WaitForLatestOptions,
 } from "@minsky/domain/deployment";
 // Side-effect import registers built-in adapters with the registry.
 import "@minsky/domain/deployment";
@@ -35,6 +48,7 @@ import {
 } from "../command-registry";
 import { log } from "@minsky/shared/logger";
 import { emitSystemEventBestEffort } from "./system-event-emit";
+import { ValidationError, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Configured default service (mt#2821)
@@ -64,7 +78,7 @@ export async function readConfiguredDefaultDeploymentService(): Promise<string |
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
   } catch (error) {
     log.debug("Failed to read deployment.defaultService config key", {
-      error: error instanceof Error ? error.message : String(error),
+      error: getLoggableErrorSummary(error),
     });
     return undefined;
   }
@@ -109,8 +123,8 @@ const serviceParam = {
  * and it is where a post-merge verification spends most of its life.
  *
  * **This was never the shim's `REQUEST_TIMEOUT_MS`** (`src/mcp/shim/client.ts`),
- * which is an ABSOLUTE bound sized above the largest declared tool wait
- * (mt#4455). Which layer actually holds the idle clock was never confirmed —
+ * which was an ABSOLUTE bound then, sized above the largest declared tool wait
+ * (mt#4455), and limits silence since mt#5880. Which layer actually holds the idle clock was never confirmed —
  * see mt#1576 Occurrence 8, which says so explicitly — and the fix does not
  * depend on knowing: progress defeats the clock wherever it lives.
  *
@@ -164,8 +178,134 @@ const deploymentWaitParams = {
 };
 
 const deploymentStatusParams = {
-  service: serviceParam,
+  service: {
+    ...serviceParam,
+    description:
+      "Service name (matches services/<name>/deploy.config.ts). When omitted, the usual " +
+      "resolution applies: the only declared service, the 'deployment.defaultService' config " +
+      "key, or a RAILWAY_SERVICE_ID match. If SEVERAL services are declared and none of those " +
+      "picks one, this command returns every declared service's status instead of failing " +
+      "(the same shape as `all`). If NO service is declared at all, it still fails with the " +
+      "no-services error; pass `all: true` to get an empty list in that case.",
+  },
+  all: {
+    schema: z.boolean().optional(),
+    description:
+      "Return the latest deployment of EVERY declared service as " +
+      "{ services: [{ service, record } | { service, error }] }. A service that fails to " +
+      "report does not fail the call: its entry carries `error` and the others are still " +
+      "returned. Cannot be combined with `service`.",
+    required: false,
+    defaultValue: false,
+  },
 };
+
+// ---------------------------------------------------------------------------
+// deployment.status across services (mt#5439)
+// ---------------------------------------------------------------------------
+
+/** One service's line in a multi-service status read: a record, or why there is none. */
+export type DeploymentStatusEntry =
+  | { service: string; record: DeploymentRecord }
+  | { service: string; error: string };
+
+/** The result of `deployment.status` when it reports every declared service. */
+export interface DeploymentStatusAllResult {
+  services: DeploymentStatusEntry[];
+}
+
+/**
+ * IO seams for {@link readDeploymentStatus}. The DECISION — one record, every
+ * service, or a per-service error — is what the unit tests exercise, so the
+ * filesystem scan, the config load and the platform call are handed in rather
+ * than reached for (ADR-036).
+ */
+export interface DeploymentStatusDeps {
+  /** Every service that declares a `deploy.config.ts`. */
+  listServices: () => string[];
+  /** `resolveDeploymentConfig`, already bound to its options. */
+  resolveConfig: (
+    service: string | undefined
+  ) => Promise<{ service: string; config: DeploymentConfig }>;
+  /** The platform adapter's latest-deployment read for one resolved config. */
+  getStatus: (config: DeploymentConfig) => Promise<DeploymentRecord>;
+}
+
+/**
+ * Reject `service` together with `all` (mt#5439). ADR-004 `validate()` phase:
+ * the two ask for different result shapes, so the combination has no answer.
+ *
+ * @throws {ValidationError} when both are supplied
+ */
+export function assertDeploymentStatusParams(params: { service?: string; all?: boolean }): void {
+  if (params.all && params.service) {
+    throw new ValidationError(
+      "deployment.status: pass either `service` (one record) or `all: true` (every service), " +
+        "not both."
+    );
+  }
+}
+
+async function readEveryDeploymentStatus(
+  services: string[],
+  deps: DeploymentStatusDeps
+): Promise<DeploymentStatusAllResult> {
+  const entries = await Promise.all(
+    services.map(async (service): Promise<DeploymentStatusEntry> => {
+      try {
+        const { config } = await deps.resolveConfig(service);
+        return { service, record: await deps.getStatus(config) };
+      } catch (error) {
+        // One service that cannot report (missing credentials, a platform
+        // error, a broken config) must not hide the others — that is the whole
+        // point of asking for all of them. The reason travels with the entry.
+        return { service, error: error instanceof Error ? error.message : String(error) };
+      }
+    })
+  );
+  return { services: entries };
+}
+
+/**
+ * The `deployment.status` decision (mt#5439).
+ *
+ * - `all: true` → every declared service, one entry each.
+ * - otherwise → the single record for the explicit or resolved service, exactly
+ *   as before.
+ * - EXCEPT when no service was named and resolution is ambiguous. That used to
+ *   throw `AmbiguousDeploymentServiceError`. For a read-only snapshot the
+ *   refusal was the wrong default: the caller is asking what is deployed where,
+ *   and had to fail once to learn the service names, then call once per
+ *   service. It now answers with every service.
+ *
+ * Only this command behaves that way. `deployment.wait-for-latest` and
+ * `deployment.logs` act on ONE deployment, so for them an ambiguous target
+ * stays an error.
+ *
+ * Ambiguity is the ONLY resolution failure turned into a list. Every other one
+ * is rethrown unchanged, including `NoDeploymentServicesError` for a project
+ * that declares no service: a call with no arguments there still fails, while
+ * `all: true` answers `{ services: [] }` because it never resolves a service.
+ */
+export async function readDeploymentStatus(
+  params: { service?: string; all?: boolean },
+  deps: DeploymentStatusDeps
+): Promise<DeploymentRecord | DeploymentStatusAllResult> {
+  if (params.all) {
+    return readEveryDeploymentStatus(deps.listServices(), deps);
+  }
+
+  let resolved: { service: string; config: DeploymentConfig };
+  try {
+    resolved = await deps.resolveConfig(params.service);
+  } catch (error) {
+    if (!params.service && error instanceof AmbiguousDeploymentServiceError) {
+      return readEveryDeploymentStatus(error.availableServices, deps);
+    }
+    throw error;
+  }
+  return deps.getStatus(resolved.config);
+}
 
 const deploymentLogsParams = {
   deploymentId: {
@@ -257,6 +397,54 @@ export function makeDeployBuildObserver(
   };
 }
 
+/**
+ * Can the caller of `deployment.wait-for-latest` wait out the restart of a
+ * local service?
+ *
+ * Only a CLI run can: it is its own process, which no service restart ends.
+ * Every other interface is hosted by a long-lived server (the MCP daemon),
+ * which is itself a self-restarting local service. Its restart waits for the
+ * calls in flight and then cuts them off, so a wait held open there delays the
+ * restart it is waiting for, or is cut off by the daemon's own restart for the
+ * same merge. An unknown or missing interface is treated like MCP: answering
+ * at once is always safe, waiting is not.
+ */
+export function callerOutlivesLocalRestart(interfaceName: string | undefined): boolean {
+  return interfaceName === "cli";
+}
+
+/**
+ * One `deployment.wait-for-latest` invocation: wait for the deployment, then
+ * judge whether it is the caller's change.
+ *
+ * mt#4583: the status answers "did a deploy finish?"; the identity answers
+ * "was it MINE?". mt#5327: a local target runs whatever the checkout held at
+ * start-up, so a LATER commit that contains the merge is the merge deployed.
+ *
+ * `contains` must be the SAME check the adapter used while waiting (the local
+ * adapter's default is `gitCommitContains`, which is what the command passes).
+ * That check remembers a positive answer, so when the adapter has already shown
+ * that the running commit contains the expected one, this second ask is
+ * answered from that result: it runs no git, takes no time beyond the wait's
+ * own bound, and cannot report "indeterminate" for a deployment the wait just
+ * confirmed.
+ */
+export async function waitForLatestAndAssess(
+  adapter: Pick<DeploymentPlatformAdapter, "waitForLatestDeployment">,
+  platform: string,
+  options: WaitForLatestOptions,
+  contains: CommitContainmentCheck
+): Promise<{ result: DeploymentRecord; identity: BuildIdentityAssessment }> {
+  const result = await adapter.waitForLatestDeployment(options);
+  const identity = await assessBuildIdentityForPlatform(
+    platform,
+    result,
+    options.expectCommitSha,
+    contains
+  );
+  return { result, identity };
+}
+
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
@@ -270,7 +458,9 @@ export function registerDeploymentCommands(): void {
       description:
         "Block until the latest deployment for the configured service reaches a terminal state " +
         "(SUCCESS/FAILED/CANCELLED/CRASHED). Returns the final deployment record. " +
-        "Platform-neutral; routes to the platform declared in services/<svc>/deploy.config.ts.",
+        "Platform-neutral; routes to the platform declared in services/<svc>/deploy.config.ts. " +
+        "For a local service that restarts itself, only a CLI run waits for the restart; over " +
+        "MCP the call answers at once and its error says when to check again.",
       requiresSetup: false,
       parameters: deploymentWaitParams,
       execute: async (params, ctx): Promise<DeploymentWaitResult> => {
@@ -285,21 +475,28 @@ export function registerDeploymentCommands(): void {
           platform: config.platform,
         });
         const expectCommitSha = params.expectCommitSha as string | undefined;
-        const result = await adapter.waitForLatestDeployment({
-          timeoutSeconds: params.timeoutSeconds as number,
-          pollIntervalSeconds: params.pollIntervalSeconds as number,
-          notBefore: params.notBefore as string | undefined,
-          onStatusObserved: makeDeployBuildObserver(ctx?.container, service),
-          // mt#1576: keeps the MCP transport from reading this wait as idle.
-          // Separate from the observer above, which fires only once a
-          // deployment is being tracked — see WaitForLatestOptions.onProgress.
-          onProgress: ctx?.onProgress,
-        });
-
-        // mt#4583: the status answers "did a deploy finish?"; this answers
-        // "was it MINE?". Logged alongside the status so an operator reading
-        // service logs sees both, not just the half that always looks fine.
-        const identity = assessBuildIdentity(result, expectCommitSha);
+        const { result, identity } = await waitForLatestAndAssess(
+          adapter,
+          config.platform,
+          {
+            timeoutSeconds: params.timeoutSeconds as number,
+            pollIntervalSeconds: params.pollIntervalSeconds as number,
+            notBefore: params.notBefore as string | undefined,
+            // mt#5327: enforced by adapters that cannot replace a deployment by
+            // waiting (local); ignored by platform adapters.
+            expectCommitSha,
+            // A CLI run is its own process, so it can wait out a local service's
+            // self-restart. An MCP call is hosted by the daemon, which may itself
+            // restart for the same merge and cut the call off; it never waits.
+            callerOutlivesRestart: callerOutlivesLocalRestart(ctx?.interface),
+            onStatusObserved: makeDeployBuildObserver(ctx?.container, service),
+            // mt#1576: keeps the MCP transport from reading this wait as idle.
+            // Separate from the observer above, which fires only once a
+            // deployment is being tracked — see WaitForLatestOptions.onProgress.
+            onProgress: ctx?.onProgress,
+          },
+          gitCommitContains
+        );
         log.info("deployment.wait-for-latest: complete", {
           service,
           deploymentId: result.id,
@@ -329,17 +526,31 @@ export function registerDeploymentCommands(): void {
       name: "status",
       description:
         "Read-only snapshot of the latest deployment for the configured service. " +
-        "Does not block. Platform-neutral.",
+        "Does not block. Platform-neutral. With `all: true`, or with no `service` when " +
+        "several are declared and none is the default, returns every service as " +
+        "{ services: [...] } instead of one record.",
       requiresSetup: false,
       parameters: deploymentStatusParams,
-      execute: async (params): Promise<DeploymentRecord> => {
-        const { config } = await resolveDeploymentConfig(
-          params.service as string | undefined,
-          undefined,
-          { configuredDefaultService: await readConfiguredDefaultDeploymentService() }
+      validate: async (params) => {
+        assertDeploymentStatusParams({
+          service: params.service as string | undefined,
+          all: params.all as boolean | undefined,
+        });
+      },
+      execute: async (params): Promise<DeploymentRecord | DeploymentStatusAllResult> => {
+        const configuredDefaultService = await readConfiguredDefaultDeploymentService();
+        return readDeploymentStatus(
+          {
+            service: params.service as string | undefined,
+            all: params.all as boolean | undefined,
+          },
+          {
+            listServices: () => listServicesWithDeployConfig(),
+            resolveConfig: (service) =>
+              resolveDeploymentConfig(service, undefined, { configuredDefaultService }),
+            getStatus: (config) => resolveAdapter(config).getLatestDeploymentStatus(),
+          }
         );
-        const adapter = resolveAdapter(config);
-        return adapter.getLatestDeploymentStatus();
       },
     })
   );

@@ -41,6 +41,8 @@ import type { TaskGraphService } from "./tasks/task-graph-service";
 import {
   setTaskStatusFromParams as setTaskStatusValidated,
   updateTaskFromParams as updateTaskFromParamsValidated,
+  updateTaskSpecFromParams as updateTaskSpecFromParamsValidated,
+  type UpdateTaskParams,
   createTaskFromParams as createTaskFromParamsValidated,
   createTaskFromTitleAndSpec as createTaskFromTitleAndSpecValidated,
   deleteTaskFromParams as deleteTaskFromParamsValidated,
@@ -51,6 +53,7 @@ import {
   getTaskStatusFromParams as getTaskStatusFromParamsValidated,
   getTaskSpecContentFromParams as getTaskSpecContentValidated,
 } from "./tasks/commands/query-commands";
+import type { ReadScopeResolution } from "./project/read-scope";
 
 // ---- Dependency injection types ----
 
@@ -62,6 +65,12 @@ export interface TaskServiceDeps {
    * parent-DONE guard (mt#1649; absorbed mt#2606's umbrella guard per mt#2311).
    */
   taskGraphService?: Pick<TaskGraphService, "listChildren">;
+  /**
+   * `listTasksFromParams` only: receives the project-scope resolution the read
+   * ran under (mt#5155), so an adapter can report an unresolved explicit
+   * `workspace` / `repo` without resolving a second time.
+   */
+  onScopeResolved?: (resolution: ReadScopeResolution) => void;
 }
 
 // Note: this file no longer constructs a TaskServiceInterface directly (every
@@ -119,6 +128,7 @@ export async function listTasksFromParams(params: Record<string, unknown>, deps?
   return listTasksValidated(params as TaskListParams, {
     taskService: deps?.taskService,
     persistenceProvider: deps?.persistenceProvider,
+    onScopeResolved: deps?.onScopeResolved,
   });
 }
 
@@ -196,6 +206,24 @@ export async function setTaskStatusFromParams(
   };
 }
 
+/**
+ * Replace a task's text through the gate that refuses a text which loses part
+ * of the plan (`tasks/spec-write-gate.ts`). The three commands that change a
+ * text call this and nothing else. Returns the saved text, the rewordings and
+ * the entries written under "Removed from the plan".
+ */
+export async function updateTaskSpecFromParams(
+  params: UpdateTaskParams & { spec: string },
+  deps?: TaskServiceDeps & { now?: () => Date }
+) {
+  return updateTaskSpecFromParamsValidated(params, {
+    taskService: deps?.taskService,
+    persistenceProvider: deps?.persistenceProvider,
+    resolveRepoPath: resolveRepoOrCwd,
+    now: deps?.now,
+  });
+}
+
 export async function updateTaskFromParams(
   params: Record<string, unknown>,
   deps?: TaskServiceDeps
@@ -213,24 +241,13 @@ export async function updateTaskFromParams(
   // (`src/adapters/mcp/task-edit-tools.ts`) call `updateTaskFromParams` via
   // `@minsky/domain/tasks` with `spec` set on every call, so a silent drop
   // here would have made both tools no-op.
-  return updateTaskFromParamsValidated(
-    params as {
-      taskId: string;
-      title?: string;
-      spec?: string;
-      repo?: string;
-      workspace?: string;
-      session?: string;
-      backend?: string;
-    },
-    {
-      taskService: deps?.taskService,
-      persistenceProvider: deps?.persistenceProvider,
-      // resolveRepoPath (args-aware), not resolveMainWorkspacePath (zero-arg,
-      // can never see repo/session) — see resolveRepoOrCwd above.
-      resolveRepoPath: resolveRepoOrCwd,
-    }
-  );
+  return updateTaskFromParamsValidated(params as UpdateTaskParams, {
+    taskService: deps?.taskService,
+    persistenceProvider: deps?.persistenceProvider,
+    // resolveRepoPath (args-aware), not resolveMainWorkspacePath (zero-arg,
+    // can never see repo/session) — see resolveRepoOrCwd above.
+    resolveRepoPath: resolveRepoOrCwd,
+  });
 }
 
 export async function createTaskFromParams(

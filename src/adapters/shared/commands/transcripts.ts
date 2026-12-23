@@ -17,6 +17,7 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../command-registry";
 import type { SharedCommandRegistry } from "../command-registry";
+import { requireSqlDatabase } from "./resolve-sql-database";
 import { log } from "@minsky/shared/logger";
 // mt#2741: migrate transcripts_ingest onto the family's canonical conversationId
 // key (mt#2526 / ADR-022), keeping `session` as a deprecated back-compat alias —
@@ -26,7 +27,7 @@ import {
   deprecatedConversationAlias,
   resolveConversationId,
 } from "./transcripts/conversation-id-param";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getErrorMessage, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import { registerTranscriptIndexEmbeddingsCommand } from "./transcripts/index-embeddings-command";
 import { registerTranscriptSearchCommand } from "./transcripts/search-command";
@@ -111,29 +112,7 @@ export function registerTranscriptCommands(
       }
 
       // ── Resolve persistence provider from DI container ──────────────────
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. " +
-            "Ensure the container was initialized before running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. " +
-            "transcripts.ingest requires a PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "transcripts.ingest");
 
       // ── Build TranscriptSource ───────────────────────────────────────────
       const { ClaudeCodeTranscriptSource } = await import(
@@ -156,7 +135,7 @@ export function registerTranscriptCommands(
           log.info("transcripts.ingest --all complete", { ...result });
           return { ...result, harness };
         } catch (err) {
-          log.error("transcripts.ingest --all failed", { error: getErrorMessage(err) });
+          log.error("transcripts.ingest --all failed", { error: getLoggableErrorSummary(err) });
           throw err;
         }
       }
@@ -198,7 +177,7 @@ export function registerTranscriptCommands(
         };
       } catch (err) {
         log.error(`transcripts.ingest --session=${sessionId} failed`, {
-          error: getErrorMessage(err),
+          error: getLoggableErrorSummary(err),
         });
         throw err;
       }

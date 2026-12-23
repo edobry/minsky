@@ -54,12 +54,6 @@ Note: Prefer using absolute paths over relative paths as tool call args when pos
       },
     };
   },
-
-  // Legacy method for backwards compatibility (delegates to new split architecture)
-  async generate(input: ComponentInput): Promise<ComponentOutput> {
-    const gatheredInputs = await this.gatherInputs(input);
-    return this.render(gatheredInputs, input);
-  },
 };
 
 export function createEnvironmentComponent(): ContextComponent {

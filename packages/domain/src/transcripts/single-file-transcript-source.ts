@@ -31,9 +31,13 @@ import type {
   TimestampISO,
   TranscriptSource,
 } from "./transcript-source";
+import { readJsonlLines, readJsonlObjects, type FilePosition } from "./jsonl-lines";
+import { parseJsonlLine } from "./transcript-line-fields";
 
 const HARNESS = "claude_code";
 const JSONL_EXT = ".jsonl";
+/** The first turn records the `cwd`, within the first few kilobytes of the file. */
+const CWD_CHUNK_BYTES = 64 * 1024;
 // Path-separator-agnostic so subagent transcripts classify correctly on Windows.
 const SUBAGENTS_SEGMENT_RE = /[\\/]subagents[\\/]/;
 /**
@@ -58,9 +62,6 @@ const RETAINED_TYPES = new Set([
 
 export class SingleFileTranscriptSource implements TranscriptSource {
   readonly harness = HARNESS;
-
-  /** Memoized file contents — read once per instance (the source is constructed per event). */
-  private rawCache: string | null | undefined = undefined;
 
   constructor(private readonly jsonlPath: string) {}
 
@@ -98,19 +99,15 @@ export class SingleFileTranscriptSource implements TranscriptSource {
    * `agentSessionId` argument is ignored. See `TranscriptSource.readSessionRaw`
    * for why the unfiltered stream is the one `transcript_lines` captures from.
    */
-  async *readSessionRaw(
+  readSessionRaw(
     _agentSessionId: AgentSessionId,
-    _jsonlPath?: string
-  ): AsyncIterable<RawTurnLine> {
-    const raw = await this.readRaw();
-    if (raw === null) return;
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const parsed = parseJsonlLine(trimmed);
-      if (!parsed) continue;
-      yield parsed as RawTurnLine;
-    }
+    _jsonlPath?: string,
+    from?: FilePosition
+  ): AsyncIterable<RawTurnLine, FilePosition | undefined> {
+    return readJsonlObjects(this.jsonlPath, from) as AsyncGenerator<
+      RawTurnLine,
+      FilePosition | undefined
+    >;
   }
 
   isRetainedLine(line: RawTurnLine): boolean {
@@ -135,19 +132,11 @@ export class SingleFileTranscriptSource implements TranscriptSource {
     return ts;
   }
 
-  private async readRaw(): Promise<string | null> {
-    if (this.rawCache !== undefined) return this.rawCache;
-    this.rawCache = await safeReadFile(this.jsonlPath);
-    return this.rawCache;
-  }
-
   private async recoverCwd(): Promise<string | undefined> {
-    const raw = await this.readRaw();
-    if (raw === null) return undefined;
-    for (const line of raw.split("\n")) {
+    for await (const line of readJsonlLines(this.jsonlPath, { chunkBytes: CWD_CHUNK_BYTES })) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const parsed = parseJsonlLine(trimmed);
+      const parsed = parseJsonlLine(trimmed) as JsonlLine | null;
       if (!parsed) continue;
       const cwd = parsed.cwd;
       if (typeof cwd === "string" && cwd.length > 0) return cwd;
@@ -161,22 +150,4 @@ interface JsonlLine {
   timestamp?: unknown;
   cwd?: unknown;
   [key: string]: unknown;
-}
-
-function parseJsonlLine(line: string): JsonlLine | null {
-  try {
-    const parsed: unknown = JSON.parse(line);
-    if (typeof parsed !== "object" || parsed === null) return null;
-    return parsed as JsonlLine;
-  } catch {
-    return null;
-  }
-}
-
-async function safeReadFile(path: string): Promise<string | null> {
-  try {
-    return String(await fs.readFile(path, "utf-8"));
-  } catch {
-    return null;
-  }
 }

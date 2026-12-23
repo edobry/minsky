@@ -21,6 +21,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// First, so its macros are in scope for every module below.
+#[macro_use]
+mod tray_log;
+
 mod deeplink;
 mod hotkey;
 mod launchd;
@@ -42,6 +46,7 @@ fn main() {
     // Before anything that can observe it: the single-instance callback reads
     // this to tell the login-time launch race from a deliberate re-launch.
     single_instance::mark_started();
+    tray_log::mark_started();
 
     // One slot per daemon the tray spawns (mt#3815): a single `Option` could
     // only remember the last one, so quitting would have left the other running.
@@ -141,8 +146,9 @@ fn main() {
             #[cfg(not(debug_assertions))]
             {
                 use tauri_plugin_autostart::ManagerExt;
-                if let Err(e) = app.autolaunch().enable() {
-                    eprintln!("[cockpit-tray] could not register Login Item: {e}");
+                let enable = || app.autolaunch().enable().map_err(|e| e.to_string());
+                if let Err(e) = launchd::register_login_item(&app.package_info().name, enable) {
+                    tray_error!("could not register Login Item: {e}");
                 }
             }
 
@@ -156,7 +162,8 @@ fn main() {
             // criterion 2).
             let hotkey_registered = hotkey::register(&handle);
 
-            menu::build(app, hotkey_registered)?;
+            let ownership = supervisor::registry::Ownership::load();
+            menu::build(app, hotkey_registered, ownership)?;
 
             // Mouse back/forward -> cockpit history (mt#3570). Installed after
             // the menu so both navigation surfaces share one seam; must be
@@ -165,7 +172,7 @@ fn main() {
             mouse_nav::install(&handle);
 
             // Command channel: menu handler (main thread) → supervisor thread.
-            supervisor::spawn(handle, spawned_setup.clone());
+            supervisor::spawn(handle, spawned_setup.clone(), ownership);
 
             Ok(())
         })

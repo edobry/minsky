@@ -634,3 +634,154 @@ describe("isUsabilityClaimOverrideSet (mt#2545 Gap A)", () => {
     expect(isUsabilityClaimOverrideSet()).toBe(false);
   });
 });
+
+describe("hasDeployVerification — tracked deferral marker (mt#5869)", () => {
+  // The section of PR #4257 as first written, which the gate refused.
+  const PR_4257_SECTION = `## Deploy verification
+
+Deploy verification: \`src/mcp/server.ts\` runs in the local MCP server, which restarts itself through this exit, so check it after the merge.
+
+1. The first restart after the merge still uses the old code. Check that \`http://127.0.0.1:48765/health\` shows a new start time and the merge commit.
+2. The next change on \`main\` to a server source file is the first restart through the new code. Check the start time and commit again. If the server stays on the old commit for more than two minutes after a tool call, \`minsky mcp restart --execute\` recovers it and this PR should be reverted.
+
+[at3-deferred: mt#5856] Acceptance test 3 (the running server restarts itself after a merge) can only run after the merge.`;
+
+  test("accepts PR #4257's original section", () => {
+    expect(hasDeployVerification(PR_4257_SECTION)).toBe(true);
+  });
+
+  // Commitments as merged PRs wrote them, each with the marker added.
+  test.each([
+    "After merge, wait for the deployment of the merge commit and confirm its build identity.",
+    "After the merge, whoever merges waits for the service deployment created after the merge time, checks that it names the merge commit, and checks health.",
+    "After the merge, check that each deployed service builds from the merge commit and that its health endpoint answers with its own service name.",
+    "After merge: `deployment_wait-for-latest` for each service with `notBefore` set to the merge time.",
+    "Deploy verification: after merge, the hosted MCP service is checked with `deployment_wait-for-latest` for the merge commit and its `/health` identity.",
+  ])("accepts a concrete commitment beside a marker: %s", (commitment) => {
+    const body = `${SECTION_HEADING}\n${commitment}\n\n[sc1-deferred: mt#1] runs after the merge.`;
+    expect(hasDeployVerification(body)).toBe(true);
+  });
+
+  test("accepts the word 'deferred' when another sentence names the check", () => {
+    const body = `${SECTION_HEADING}\nAcceptance test 3 is deferred to mt#1. After merge, run\ndeployment_wait-for-latest and confirm SUCCESS.`;
+    expect(hasDeployVerification(body)).toBe(true);
+  });
+
+  test.each([
+    "deferred, see [at3-deferred: mt#1]",
+    "[at3-deferred: mt#1]",
+    "[at3-deferred: mt#1] Acceptance test 3 can only run after the merge.",
+    "Deferred to mt#1: run deployment_wait-for-latest then.",
+    "Verification is deferred. We will not run deployment_wait-for-latest.",
+    "Deferred. Someone should check /health.",
+    "Deferred. Will check /health later.",
+    "Deferred. See https://example.com/plan.",
+    "Deferred.\n\n```\nrun deployment_wait-for-latest after merge\n```",
+  ])("refuses a section that only puts the check off: %s", (section) => {
+    expect(hasDeployVerification(`${SECTION_HEADING}\n${section}`)).toBe(false);
+  });
+
+  // A line that puts the check off covers the list or paragraph it introduces (mt#6067).
+  test.each([
+    "Deferred to mt#1:\n- Run `deployment_wait-for-latest` after merge\n- Check `/health`",
+    "Deferred to mt#1:\n\n- Run `deployment_wait-for-latest` after merge\n- Check `/health`",
+    "To be verified:\n\n1. Check /health returns 200",
+    "**Deferred to mt#1:**\n\n* Run deployment_wait-for-latest after merge",
+    "Deferred to mt#1:\n\nRun deployment_wait-for-latest after merge.",
+    "Deferred to mt#1:\n\n| Check | Result |\n| --- | --- |\n| Run deployment_wait-for-latest after merge | open |",
+    "Deferred to mt#1:\n- AT 3\n\n  More about it.\n- Run deployment_wait-for-latest after merge",
+    "- Deferred to mt#1:\n  - Run deployment_wait-for-latest after merge",
+    "- Deferred to mt#1:\n- Run deployment_wait-for-latest after merge",
+    "Verification is deferred.\n\nWe will not do this:\n- run deployment_wait-for-latest after merge",
+    "Deferred to mt#1:\n\nThe checks:\n- Run deployment_wait-for-latest after merge",
+    "Deferred to mt#1\n- Run deployment_wait-for-latest after merge",
+    "Deferred to mt#1, i.e. `deployment_wait-for-latest` after merge.",
+    // A put-off label with no subject of its own can only mean the list below it.
+    "Deferred to mt#1.\n- Run deployment_wait-for-latest after merge",
+    "**Deferred to mt#1**\n\n- Run deployment_wait-for-latest after merge",
+    "Deferred (mt#1).\n\n- Run deployment_wait-for-latest after merge",
+    "The deploy verification is deferred to mt#1.\n\n- Run deployment_wait-for-latest after merge",
+    "To be verified.\n- Run deployment_wait-for-latest after merge",
+    "- Deferred to mt#1.\n  - Run deployment_wait-for-latest after merge",
+    "Acceptance test 3 is deferred to mt#1\n— run deployment_wait-for-latest after merge",
+    "Deferred.\n\nIn a separate task:\n- Run deployment_wait-for-latest after merge",
+  ])("refuses a check listed under a line that puts it off: %s", (section) => {
+    expect(hasDeployVerification(`${SECTION_HEADING}\n${section}`)).toBe(false);
+  });
+
+  const LIST_MARKERS = [
+    ...["-", "*", "+", "•", "–", "1.", "1)", "(1)", "a)", "a.", "(a)", "ii)", "[ ]", "[x]"],
+    ...["- [ ]", "1. [ ]", "**1.**"],
+  ];
+
+  test.each(LIST_MARKERS)("refuses a postponed list and accepts a planned one: %s", (marker) => {
+    const items = [
+      `${marker} Acceptance test 3`,
+      `${marker} Run deployment_wait-for-latest after merge`,
+    ];
+    for (const separator of ["\n", "\n\n"]) {
+      const list = items.join(separator);
+      const verdict = (above: string) =>
+        hasDeployVerification(`${SECTION_HEADING}\n${above}${separator}${list}`);
+      expect(verdict("Deferred to mt#1:")).toBe(false);
+      expect(verdict("Deferred to mt#1.")).toBe(false);
+      expect(verdict("Acceptance test 4 is deferred to mt#1. After merge:")).toBe(true);
+    }
+  });
+
+  test.each([
+    "After merge (not before):",
+    "What cannot run before the merge:",
+    "No migration needed",
+    "This may take a few minutes:",
+    "What should answer after the merge:",
+    "Post-merge follow-up:",
+  ])("a negation or a modal verb above the list does not refuse it: %s", (above) => {
+    const body = `${SECTION_HEADING}\n[at3-deferred: mt#1]\n\n${above}\n- Run deployment_wait-for-latest after merge`;
+    expect(hasDeployVerification(body)).toBe(true);
+  });
+
+  test.each([
+    "Acceptance test 3 is deferred to mt#1.\n\nAfter merge:\n- Run `deployment_wait-for-latest`\n- Check `/health`",
+    "Acceptance test 3 is deferred to mt#1. After merge:\n\n1. Run deployment_wait-for-latest",
+    "Deferred to mt#1:\n- Acceptance test 3\n\nAfter merge, run deployment_wait-for-latest.",
+    "Deferred to mt#1:\n- Acceptance test 3\n\nAfter merge:\n- Run deployment_wait-for-latest",
+    "- Deferred to mt#1: acceptance test 3\n- Run deployment_wait-for-latest after merge",
+    "- Deferred to mt#1\n- Run deployment_wait-for-latest after merge",
+    "- Deferred to mt#1:\n  - Acceptance test 3\n- Run deployment_wait-for-latest after merge",
+    "- After merge:\n  - Run deployment_wait-for-latest\n- Acceptance test 3 is deferred to mt#1",
+    "Not a license to defer:\n- Run deployment_wait-for-latest after merge",
+    "[at3-deferred: mt#1]\n\n- Run deployment_wait-for-latest after merge",
+    "Acceptance test 3 is deferred to mt#1.\n- Run deployment_wait-for-latest after merge",
+    "Acceptance test 3 is deferred to mt#1\n\n- Run deployment_wait-for-latest after merge",
+    "Deferred: acceptance test 3.\n- Run deployment_wait-for-latest after merge",
+  ])("accepts a check that the put-off line does not introduce: %s", (section) => {
+    expect(hasDeployVerification(`${SECTION_HEADING}\n${section}`)).toBe(true);
+  });
+
+  test("the refusal says a section was found and quotes the words", () => {
+    const body = "Deploy verification: deferred, see [at3-deferred: mt#1]";
+    const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, body);
+    expect(r.blocked).toBe(true);
+    expect(r.reason).toContain('found and refused: it puts the check off ("deferred")');
+    expect(r.reason).not.toContain("has no deploy-verification section");
+  });
+
+  test("the refusal of a listed check points at the line that introduces it", () => {
+    const body = `${SECTION_HEADING}\nDeferred to mt#1:\n- Run deployment_wait-for-latest after merge`;
+    const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, body);
+    expect(r.blocked).toBe(true);
+    expect(r.reason).toContain("not under a line that puts it off");
+  });
+
+  test("the refusal quotes the marker when it is the only put-off text", () => {
+    const body = "Deploy verification: [at3-deferred: mt#1]";
+    const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, body);
+    expect(r.reason).toContain('("[at3-deferred: mt#1]")');
+  });
+
+  test("the refusal for an absent section still says there is none", () => {
+    const r = checkDeployVerification(DEPLOY_FILES, DEPLOY_CHANGE_TITLE, NO_SECTION_BODY);
+    expect(r.reason).toContain("has no deploy-verification section");
+  });
+});

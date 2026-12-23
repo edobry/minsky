@@ -6,7 +6,6 @@
  * for debugging purposes.
  */
 import {
-  MinskyError,
   ValidationError,
   ResourceNotFoundError,
   ServiceUnavailableError,
@@ -18,13 +17,7 @@ import {
 import { ZodError } from "zod";
 import { log, isStructuredMode } from "@minsky/shared/logger";
 import { exit } from "@minsky/shared/process";
-/**
- * Determines if debug mode is enabled based on environment variables
- */
-export const isDebugMode = (): boolean =>
-  process.env.DEBUG === "true" ||
-  process.env.DEBUG === "1" ||
-  (typeof process.env.NODE_DEBUG === "string" && process.env.NODE_DEBUG.includes("minsky"));
+import { SharedErrorHandler, logCliDebugInformation } from "../../shared/error-handling";
 
 /**
  * Handles CLI command errors with consistent formatting
@@ -47,7 +40,7 @@ export function handleCliError(error: unknown): never {
 
     // Detect Drizzle-style error strings and extract useful parts
     if (msg.includes("Failed query")) {
-      const showFull = isDebugMode() || process.env.MINSKY_SHOW_SQL === "true";
+      const showFull = SharedErrorHandler.isDebugMode() || process.env.MINSKY_SHOW_SQL === "true";
 
       // Extract the failed query block and primary error message when possible
       const failedQueryMatch = msg.match(/Failed query:[\s\S]*?(?=(\nError:|\nparams:|$))/i);
@@ -95,7 +88,7 @@ export function handleCliError(error: unknown): never {
     }
 
     // Show validation details in debug mode
-    if (isDebugMode() && error.errors) {
+    if (SharedErrorHandler.isDebugMode() && error.errors) {
       log.cliError("\nValidation details:");
       log.cliError(JSON.stringify(error.errors, undefined, 2));
     }
@@ -113,7 +106,7 @@ export function handleCliError(error: unknown): never {
     log.cliError(`Validation error: ${issueMessage}${issuePath}`);
 
     // Show full issue details in debug mode
-    if (isDebugMode()) {
+    if (SharedErrorHandler.isDebugMode()) {
       log.cliError("\nValidation details:");
       log.cliError(JSON.stringify((error as ZodError).issues, undefined, 2));
     }
@@ -226,26 +219,12 @@ export function handleCliError(error: unknown): never {
   }
 
   // Show detailed debug information only in debug mode
-  if (isDebugMode()) {
-    log.cliError("\nDebug information:");
-    if (normalizedError.stack) {
-      log.cliError(normalizedError.stack);
-    }
-
-    // Log cause chain if available
-    if (normalizedError instanceof MinskyError && normalizedError.cause) {
-      log.cliError("\nCaused by:");
-      const cause = normalizedError.cause;
-      if (cause instanceof Error) {
-        log.cliError(cause.stack || cause.message);
-      } else {
-        log.cliError(String(cause));
-      }
-    }
+  if (SharedErrorHandler.isDebugMode()) {
+    logCliDebugInformation(normalizedError);
   }
 
   // Avoid JSON blob in CLI: emit structured logs only in debug mode
-  if (isStructuredMode() && isDebugMode()) {
+  if (isStructuredMode() && SharedErrorHandler.isDebugMode()) {
     const conciseMsg = sanitizeMessage(normalizedError.message);
     log.error("CLI operation failed", { message: conciseMsg });
   }

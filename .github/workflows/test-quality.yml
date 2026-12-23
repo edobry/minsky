@@ -7,15 +7,12 @@ on:
   pull_request:
     branches: [main]
 
-env:
-  # Secondary hedge for the mt#3623 install flake: disables the streaming
-  # tarball path implicated upstream (oven-sh/bun#34821; fix PR #34827 is still
-  # unmerged, so no release carries a fix). Measured at 0 failures in 10
-  # cold-cache installs with the flag set, against a 3-in-10 unmitigated
-  # baseline -- mt#3623 records both runs and the method. The per-step retry
-  # loops remain the load-bearing mitigation.
-  # Remove both when a bun release carries the upstream fix.
-  BUN_FEATURE_FLAG_DISABLE_STREAMING_INSTALL: "1"
+# mt#5285, mt#5936: a newer push to the same PR cancels this run. On `main`, only
+# a run that still waits gives way to a newer one. Same block and same reasoning
+# as ci.yml, see the note there.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && github.ref) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test-quality:
@@ -35,26 +32,35 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3.14"
+          bun-version: "1.5.0"
+
+      # The placeholder check uses only Bun and git. The coverage script
+      # imports the repository's dependencies and runs only on PRs.
+      - name: Restore installed node_modules
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            services/*/node_modules
+            !services/reviewer/node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-bun1.5.0-${{ hashFiles('bun.lock') }}
 
       - name: Install dependencies
-        run: for i in 1 2 3; do if bun install; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
+        if: github.event_name == 'pull_request'
+        run: bun install --frozen-lockfile --no-progress
 
       - name: Detect placeholder tests
+        run: bun run lint:tests
+
+      # mt#6011 — a change to a shipped rule must list the version it replaces.
+      # Needs history, which this job's checkout has; the job is required.
+      # The PR head, not the merge ref: a branch is asked about the text it had.
+      - name: Replaced rule versions are listed
+        if: github.event_name == 'pull_request'
         run: |
-          # Check for bare expect(true).toBe(true) placeholder assertions
-          if grep -r --exclude-dir=node_modules "expect(true)\.toBe(true)" --include="*.test.ts" --include="*.test.js" .; then
-            echo "::error::Placeholder assertions detected (expect(true).toBe(true)). Please replace with real assertions."
-            exit 1
-          fi
-
-          # Check for tests explicitly marked as placeholders via comments
-          if grep -r --exclude-dir=node_modules "// [Pp]laceholder\|// TODO.*test\|// FIXME.*test" --include="*.test.ts" --include="*.test.js" .; then
-            echo "::error::Placeholder test comments detected. Please implement proper tests."
-            exit 1
-          fi
-
-          echo "No placeholder tests detected."
+          bun scripts/generate-rule-version-history.ts --check "${{ github.event.pull_request.head.sha }}"
 
       # mt#4779 — a newly ADDED test file that executes none of the PR's changed
       # lines is vacuous by construction. Log-only (calibration-first per

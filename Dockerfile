@@ -6,18 +6,18 @@
 #
 # See docs/deploy-minsky-railway.md for deployment specifics (env vars, auth).
 
-# Base-image digest pin (mt#1726). The mutable `oven/bun:1.3-slim` tag is
+# Base-image digest pin (mt#1726). The mutable `oven/bun:1.5.0-slim` tag is
 # pinned to a content-addressed digest so the build is reproducible and so
 # image-tag drift cannot silently alter the runtime bun version. The pin
 # itself is the safety measure — without it, a `docker pull` weeks from now
 # could surface a different bun version against the same lockfile.
 #
-# To rotate the digest (only when intentionally adopting a newer bun): run
-# `docker pull oven/bun:1.3-slim`, copy the `Digest:` line it prints,
-# replace the `@sha256:...` suffix below, verify locally that
-# `bun install --frozen-lockfile --production --ignore-scripts` still
-# succeeds against the committed lockfile, commit, let Railway rebuild.
-FROM oven/bun:1.3-slim@sha256:d56a2534ffd262e92c12fd3249d3924d296d97086da773f821d7d0477435ea04 AS base
+# To upgrade, inspect the new tag with docker buildx imagetools inspect and
+# use the multi-architecture manifest digest. Update the tag and digest in
+# this file, both stages of services/cockpit/Dockerfile and the base in
+# services/reviewer/Dockerfile. Keep services/site/nixpacks.toml aligned.
+# Build all three images to check the frozen installs and smoke each service.
+FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS base
 
 WORKDIR /app
 
@@ -77,14 +77,7 @@ COPY services/site/package.json ./services/site/package.json
 #
 # Mirrors `services/reviewer/Dockerfile:24` which uses the same flag set
 # and ships to production without issue.
-# Bun 1.3.x streaming tarball extraction intermittently fails `bun install`
-# (~30% of full installs) -- mt#3623, upstream oven-sh/bun#34821 (fix PR #34827
-# unmerged). The retry is the load-bearing mitigation: the failure is an
-# intermittent truncated download, so a fresh attempt succeeds. The env var is a
-# secondary hedge that disables the implicated streaming path; it is set inline
-# rather than via ENV so it does not persist into the runtime image. Remove both
-# when a bun release carries the upstream fix.
-RUN for i in 1 2 3; do if BUN_FEATURE_FLAG_DISABLE_STREAMING_INSTALL=1 bun install --frozen-lockfile --production --ignore-scripts; then break; fi; if [ "$i" = 3 ]; then exit 1; fi; echo "bun install failed (mt#3623 tarball flake) - retry $i"; sleep 5; done
+RUN bun install --frozen-lockfile --production --ignore-scripts
 
 # Source layer — selective COPY (mt#1726). Replaces the prior blanket
 # `COPY . .` which pulled in tests, docs, scripts, eslint configuration,
@@ -169,8 +162,27 @@ EXPOSE 3000
 # the RUN line below — change bunBuildArgs() and rerun the generator;
 # pre-commit does this automatically and re-stages the result (mt#3091,
 # mirroring the mt#2621 workspace-COPY-block pattern).
-RUN bun build --target=bun --outdir=dist --entry-naming minsky.js --sourcemap=external --minify src/cli.ts
+RUN bun build --target=bun --outdir=dist --entry-naming minsky.js --sourcemap=external --minify --external tiktoken --external @pnpm/tabtab --external typescript --external vite src/cli.ts
 # === END GENERATED: bun build invocation ===
+
+# mt#5063 — the container build calls `bun build` DIRECTLY, so it never runs
+# `package.json`'s `build` script and never picked up the portability guard
+# wired in there. That is exactly the gap PR #3706 R1 flagged: the image is a
+# published artifact too, and the defect this guards (a `__dirname` baked to the
+# BUILD host, breaking a runtime asset lookup for everyone) would ship here
+# unchecked while the npm path was covered.
+#
+# Fails the image build rather than warning: a bundle pinned to the builder's
+# filesystem is not a degraded image, it is a broken one.
+#
+# Copying the ONE file rather than `scripts/` wholesale: this stage deliberately
+# copies a minimal set (manifests, tsconfigs, packages/*/src, src), and pulling
+# the whole directory in would widen the build context and invalidate the layer
+# on every unrelated script edit. The first version of this omitted the COPY
+# entirely and failed `docker-build-smoke` with `Module not found` — the check
+# is only worth having if the image build can actually run it.
+COPY scripts/verify-bundle-portability.ts ./scripts/verify-bundle-portability.ts
+RUN bun scripts/verify-bundle-portability.ts
 
 # mt#1767 — copy Drizzle migrations next to the bundle so the bundled
 # `postgres-provider.ts`'s `resolveMigrationsFolder()` can find them via the
@@ -183,9 +195,13 @@ RUN bun build --target=bun --outdir=dist --entry-naming minsky.js --sourcemap=ex
 # any future regression of this exact class at PR time before merge.
 RUN mkdir -p dist/storage/migrations && cp -r packages/domain/src/storage/migrations/pg dist/storage/migrations/pg
 
+# A container has no checkout, so the build says which commit it holds. /health reports it.
+ARG MINSKY_BUILD_COMMIT=""
+ENV MINSKY_BUILD_COMMIT=$MINSKY_BUILD_COMMIT
+
 # Default: start MCP over HTTP with auth required. The MINSKY_MCP_AUTH_TOKEN
 # env var must be set for this to succeed. $PORT expands at container start
-# via the shell form.
+# via the explicit shell below.
 #
 # IN-IMAGE SOURCE-MAP POLICY (mt#3023): `dist/minsky.js.map` (~57 MB) sits next
 # to the bundle and is shipped BY DESIGN. Bun reads it to symbolicate this
@@ -203,4 +219,9 @@ RUN mkdir -p dist/storage/migrations && cp -r packages/domain/src/storage/migrat
 # than none, because it would leave production the one place that never
 # exercises the self-sufficient path. `bundle-boot-smoke.yml` boots this exact
 # bare form, so a regression fails at PR time rather than at container start.
-CMD bun run dist/minsky.js mcp start --http --host 0.0.0.0 --port $PORT --require-auth
+#
+# Exec form with an explicit shell, and `exec` inside it. Shell-form CMD leaves
+# `sh` as PID 1 with Bun as its child, and `sh` does not forward the SIGTERM that
+# `docker stop` sends, so Bun never drained. The shell is only here to expand
+# $PORT; `exec` makes Bun replace it as PID 1 so it receives SIGTERM directly.
+CMD ["/bin/sh", "-c", "exec bun run dist/minsky.js mcp start --http --host 0.0.0.0 --port \"$PORT\" --require-auth"]

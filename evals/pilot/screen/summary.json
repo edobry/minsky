@@ -1,0 +1,604 @@
+{
+  "split": {
+    "discovery": {
+      "trials": 48,
+      "scored": 48,
+      "solved": 39,
+      "infra": 0,
+      "rate": 0.812,
+      "tasks": 6,
+      "trial_wilson95": [
+        0.681,
+        0.898
+      ],
+      "no_patch": 1,
+      "tokens": 14389260,
+      "usd": 7.7177,
+      "client_seconds": 6889.0
+    },
+    "heldout": {
+      "trials": 40,
+      "scored": 40,
+      "solved": 36,
+      "infra": 0,
+      "rate": 0.9,
+      "tasks": 5,
+      "trial_wilson95": [
+        0.769,
+        0.96
+      ],
+      "no_patch": 1,
+      "tokens": 23832149,
+      "usd": 10.4123,
+      "client_seconds": 6555.6
+    }
+  },
+  "config": {
+    "discovery / claude-haiku-5-5 / high": {
+      "trials": 6,
+      "scored": 6,
+      "solved": 5,
+      "infra": 0,
+      "rate": 0.833,
+      "tasks": 6,
+      "trial_wilson95": [
+        0.436,
+        0.97
+      ],
+      "no_patch": 0,
+      "tokens": 3340750,
+      "usd": 0.1066,
+      "client_seconds": 947.3
+    },
+    "discovery / claude-haiku-5-5 / low": {
+      "trials": 6,
+      "scored": 6,
+      "solved": 4,
+      "infra": 0,
+      "rate": 0.667,
+      "tasks": 6,
+      "trial_wilson95": [
+        0.3,
+        0.903
+      ],
+      "no_patch": 0,
+      "tokens": 1550992,
+      "usd": 0.062,
+      "client_seconds": 446.4
+    },
+    "discovery / claude-opus-5-5 / high": {
+      "trials": 6,
+      "scored": 6,
+      "solved": 6,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 6,
+      "trial_wilson95": [
+        0.61,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 2028783,
+      "usd": 2.3113,
+      "client_seconds": 963.9
+    },
+    "discovery / claude-opus-5-5 / low": {
+      "trials": 6,
+      "scored": 6,
+      "solved": 6,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 6,
+      "trial_wilson95": [
+        0.61,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 1019195,
+      "usd": 1.3801,
+      "client_seconds": 760.4
+    },
+    "discovery / gpt-6-luna / high": {
+      "trials": 6,
+      "scored": 6,
+      "solved": 5,
+      "infra": 0,
+      "rate": 0.833,
+      "tasks": 6,
+      "trial_wilson95": [
+        0.436,
+        0.97
+      ],
+      "no_patch": 0,
+      "tokens": 1404465,
+      "usd": 0.028,
+      "client_seconds": 878.5
+    },
+    "discovery / gpt-6-luna / low": {
+      "trials": 6,
+      "scored": 6,
+      "solved": 4,
+      "infra": 0,
+      "rate": 0.667,
+      "tasks": 6,
+      "trial_wilson95": [
+        0.3,
+        0.903
+      ],
+      "no_patch": 1,
+      "tokens": 1356981,
+      "usd": 0.0229,
+      "client_seconds": 896.6
+    },
+    "discovery / gpt-6.3-astra / high": {
+      "trials": 6,
+      "scored": 6,
+      "solved": 5,
+      "infra": 0,
+      "rate": 0.833,
+      "tasks": 6,
+      "trial_wilson95": [
+        0.436,
+        0.97
+      ],
+      "no_patch": 0,
+      "tokens": 2720025,
+      "usd": 2.7775,
+      "client_seconds": 1144.9
+    },
+    "discovery / gpt-6.3-astra / low": {
+      "trials": 6,
+      "scored": 6,
+      "solved": 4,
+      "infra": 0,
+      "rate": 0.667,
+      "tasks": 6,
+      "trial_wilson95": [
+        0.3,
+        0.903
+      ],
+      "no_patch": 0,
+      "tokens": 968069,
+      "usd": 1.0293,
+      "client_seconds": 851.0
+    },
+    "heldout / claude-haiku-5-5 / high": {
+      "trials": 5,
+      "scored": 5,
+      "solved": 5,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 5,
+      "trial_wilson95": [
+        0.566,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 7586179,
+      "usd": 0.4507,
+      "client_seconds": 1065.4
+    },
+    "heldout / claude-haiku-5-5 / low": {
+      "trials": 5,
+      "scored": 5,
+      "solved": 4,
+      "infra": 0,
+      "rate": 0.8,
+      "tasks": 5,
+      "trial_wilson95": [
+        0.376,
+        0.964
+      ],
+      "no_patch": 0,
+      "tokens": 2944041,
+      "usd": 0.0861,
+      "client_seconds": 742.0
+    },
+    "heldout / claude-opus-5-5 / high": {
+      "trials": 5,
+      "scored": 5,
+      "solved": 5,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 5,
+      "trial_wilson95": [
+        0.566,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 4069507,
+      "usd": 3.4935,
+      "client_seconds": 986.2
+    },
+    "heldout / claude-opus-5-5 / low": {
+      "trials": 5,
+      "scored": 5,
+      "solved": 5,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 5,
+      "trial_wilson95": [
+        0.566,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 1552127,
+      "usd": 1.6288,
+      "client_seconds": 549.0
+    },
+    "heldout / gpt-6-luna / high": {
+      "trials": 5,
+      "scored": 5,
+      "solved": 5,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 5,
+      "trial_wilson95": [
+        0.566,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 2080777,
+      "usd": 0.038,
+      "client_seconds": 847.6
+    },
+    "heldout / gpt-6-luna / low": {
+      "trials": 5,
+      "scored": 5,
+      "solved": 2,
+      "infra": 0,
+      "rate": 0.4,
+      "tasks": 5,
+      "trial_wilson95": [
+        0.118,
+        0.769
+      ],
+      "no_patch": 1,
+      "tokens": 824514,
+      "usd": 0.0154,
+      "client_seconds": 361.6
+    },
+    "heldout / gpt-6.3-astra / high": {
+      "trials": 5,
+      "scored": 5,
+      "solved": 5,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 5,
+      "trial_wilson95": [
+        0.566,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 3958981,
+      "usd": 3.7479,
+      "client_seconds": 1345.9
+    },
+    "heldout / gpt-6.3-astra / low": {
+      "trials": 5,
+      "scored": 5,
+      "solved": 5,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 5,
+      "trial_wilson95": [
+        0.566,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 816023,
+      "usd": 0.9519,
+      "client_seconds": 657.9
+    }
+  },
+  "provider": {
+    "discovery / claude": {
+      "trials": 24,
+      "scored": 24,
+      "solved": 21,
+      "infra": 0,
+      "rate": 0.875,
+      "tasks": 6,
+      "trial_wilson95": [
+        0.69,
+        0.957
+      ],
+      "no_patch": 0,
+      "tokens": 7939720,
+      "usd": 3.86,
+      "client_seconds": 3117.9
+    },
+    "discovery / codex": {
+      "trials": 24,
+      "scored": 24,
+      "solved": 18,
+      "infra": 0,
+      "rate": 0.75,
+      "tasks": 6,
+      "trial_wilson95": [
+        0.551,
+        0.88
+      ],
+      "no_patch": 1,
+      "tokens": 6449540,
+      "usd": 3.8577,
+      "client_seconds": 3771.1
+    },
+    "heldout / claude": {
+      "trials": 20,
+      "scored": 20,
+      "solved": 19,
+      "infra": 0,
+      "rate": 0.95,
+      "tasks": 5,
+      "trial_wilson95": [
+        0.764,
+        0.991
+      ],
+      "no_patch": 0,
+      "tokens": 16151854,
+      "usd": 5.659,
+      "client_seconds": 3342.7
+    },
+    "heldout / codex": {
+      "trials": 20,
+      "scored": 20,
+      "solved": 17,
+      "infra": 0,
+      "rate": 0.85,
+      "tasks": 5,
+      "trial_wilson95": [
+        0.64,
+        0.948
+      ],
+      "no_patch": 1,
+      "tokens": 7680295,
+      "usd": 4.7532,
+      "client_seconds": 3213.0
+    }
+  },
+  "repository": {
+    "discovery / NodeBB": {
+      "trials": 24,
+      "scored": 24,
+      "solved": 23,
+      "infra": 0,
+      "rate": 0.958,
+      "tasks": 3,
+      "trial_wilson95": [
+        0.798,
+        0.993
+      ],
+      "no_patch": 0,
+      "tokens": 6702391,
+      "usd": 4.243,
+      "client_seconds": 2016.7
+    },
+    "discovery / element-web": {
+      "trials": 24,
+      "scored": 24,
+      "solved": 16,
+      "infra": 0,
+      "rate": 0.667,
+      "tasks": 3,
+      "trial_wilson95": [
+        0.467,
+        0.82
+      ],
+      "no_patch": 1,
+      "tokens": 7686869,
+      "usd": 3.4746,
+      "client_seconds": 4872.3
+    },
+    "heldout / NodeBB": {
+      "trials": 24,
+      "scored": 24,
+      "solved": 21,
+      "infra": 0,
+      "rate": 0.875,
+      "tasks": 3,
+      "trial_wilson95": [
+        0.69,
+        0.957
+      ],
+      "no_patch": 1,
+      "tokens": 19616144,
+      "usd": 8.4867,
+      "client_seconds": 3370.6
+    },
+    "heldout / element-web": {
+      "trials": 16,
+      "scored": 16,
+      "solved": 15,
+      "infra": 0,
+      "rate": 0.938,
+      "tasks": 2,
+      "trial_wilson95": [
+        0.717,
+        0.989
+      ],
+      "no_patch": 0,
+      "tokens": 4216005,
+      "usd": 1.9256,
+      "client_seconds": 3185.0
+    }
+  },
+  "task": {
+    "discovery / instance_NodeBB__NodeBB-04998908ba6721d64eba79ae3b65a351dcfbc5b5-vnan": {
+      "trials": 8,
+      "scored": 8,
+      "solved": 7,
+      "infra": 0,
+      "rate": 0.875,
+      "tasks": 1,
+      "trial_wilson95": [
+        0.529,
+        0.978
+      ],
+      "no_patch": 0,
+      "tokens": 2986601,
+      "usd": 1.732,
+      "client_seconds": 918.8
+    },
+    "discovery / instance_NodeBB__NodeBB-0f788b8eaa4bba3c142d171fd941d015c53b65fc-v0ec6d6c2baf3cb4797482ce4829bc25cd5716649": {
+      "trials": 8,
+      "scored": 8,
+      "solved": 8,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 1,
+      "trial_wilson95": [
+        0.676,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 2218644,
+      "usd": 1.5175,
+      "client_seconds": 640.1
+    },
+    "discovery / instance_NodeBB__NodeBB-f083cd559d69c16481376868c8da65172729c0ca-vnan": {
+      "trials": 8,
+      "scored": 8,
+      "solved": 8,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 1,
+      "trial_wilson95": [
+        0.676,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 1497146,
+      "usd": 0.9935,
+      "client_seconds": 457.8
+    },
+    "discovery / instance_element-hq__element-web-494d9de6f0a94ffb491e74744d2735bce02dc0ab-vnan": {
+      "trials": 8,
+      "scored": 8,
+      "solved": 8,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 1,
+      "trial_wilson95": [
+        0.676,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 3418801,
+      "usd": 1.1709,
+      "client_seconds": 2277.6
+    },
+    "discovery / instance_element-hq__element-web-b007ea81b2ccd001b00f332bee65070aa7fc00f9-vnan": {
+      "trials": 8,
+      "scored": 8,
+      "solved": 2,
+      "infra": 0,
+      "rate": 0.25,
+      "tasks": 1,
+      "trial_wilson95": [
+        0.071,
+        0.591
+      ],
+      "no_patch": 1,
+      "tokens": 994287,
+      "usd": 0.825,
+      "client_seconds": 520.5
+    },
+    "discovery / instance_element-hq__element-web-f0359a5c180b8fec4329c77adcf967c8d3b7b787-vnan": {
+      "trials": 8,
+      "scored": 8,
+      "solved": 6,
+      "infra": 0,
+      "rate": 0.75,
+      "tasks": 1,
+      "trial_wilson95": [
+        0.409,
+        0.929
+      ],
+      "no_patch": 0,
+      "tokens": 3273781,
+      "usd": 1.4788,
+      "client_seconds": 2074.3
+    },
+    "heldout / instance_NodeBB__NodeBB-84dfda59e6a0e8a77240f939a7cb8757e6eaf945-v2c59007b1005cd5cd14cbb523ca5229db1fd2dd8": {
+      "trials": 8,
+      "scored": 8,
+      "solved": 7,
+      "infra": 0,
+      "rate": 0.875,
+      "tasks": 1,
+      "trial_wilson95": [
+        0.529,
+        0.978
+      ],
+      "no_patch": 0,
+      "tokens": 3578591,
+      "usd": 2.1713,
+      "client_seconds": 785.2
+    },
+    "heldout / instance_NodeBB__NodeBB-8ca65b0c78c67c1653487c02d1135e1b702185e1-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e": {
+      "trials": 8,
+      "scored": 8,
+      "solved": 8,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 1,
+      "trial_wilson95": [
+        0.676,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 2860366,
+      "usd": 1.341,
+      "client_seconds": 912.8
+    },
+    "heldout / instance_NodeBB__NodeBB-f1a80d48cc45877fcbadf34c2345dd9709722c7f-v4fbcfae8b15e4ce5d132c408bca69ebb9cf146ed": {
+      "trials": 8,
+      "scored": 8,
+      "solved": 6,
+      "infra": 0,
+      "rate": 0.75,
+      "tasks": 1,
+      "trial_wilson95": [
+        0.409,
+        0.929
+      ],
+      "no_patch": 1,
+      "tokens": 13177187,
+      "usd": 4.9744,
+      "client_seconds": 1672.5
+    },
+    "heldout / instance_element-hq__element-web-459df4583e01e4744a52d45446e34183385442d6-vnan": {
+      "trials": 8,
+      "scored": 8,
+      "solved": 7,
+      "infra": 0,
+      "rate": 0.875,
+      "tasks": 1,
+      "trial_wilson95": [
+        0.529,
+        0.978
+      ],
+      "no_patch": 0,
+      "tokens": 3080115,
+      "usd": 1.4318,
+      "client_seconds": 2010.7
+    },
+    "heldout / instance_element-hq__element-web-ca58617cee8aa91c93553449bfdf9b3465a5119b-vnan": {
+      "trials": 8,
+      "scored": 8,
+      "solved": 8,
+      "infra": 0,
+      "rate": 1.0,
+      "tasks": 1,
+      "trial_wilson95": [
+        0.676,
+        1.0
+      ],
+      "no_patch": 0,
+      "tokens": 1135890,
+      "usd": 0.4938,
+      "client_seconds": 1174.3
+    }
+  }
+}

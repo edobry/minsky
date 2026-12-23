@@ -1,18 +1,18 @@
 # Prod-State Injection Hook
 
-> Extracted from `.minsky/rules/hook-files.mdc` (mt#2620) — full incident narration,
-> cross-references, and worked examples for this hook/guard. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Full narration, cross-references, and worked examples for this hook/guard, which the compiled
+> rule corpus (`.minsky/rules/hook-files.mdc`) carries only as a terse index entry. This file is
+> the durable detail.
 
-**Dispatcher status:** migrated onto the ADR-028 guard-dispatcher framework (Phase 2b, mt#2687) —
-runs in-process via `dispatch-userpromptsubmit.ts`'s `GUARD_REGISTRY` entry `inject-prod-state`;
-see `guard-dispatcher-framework.md`.
+**Dispatcher status:** runs in-process on the ADR-028 guard-dispatcher framework via
+`dispatch-userpromptsubmit.ts`'s `GUARD_REGISTRY` entry `inject-prod-state`; see
+`guard-dispatcher-framework.md`.
 
 A `UserPromptSubmit` hook (`.claude/hooks/inject-prod-state.ts`) that injects the current
 shared/PROD state (count of applied migrations + the latest-applied-migration timestamp)
-into every turn's `additionalContext` (mt#2506). Third instance of the structural-injection
-pattern after `inject-current-time` (mt#2181) and `inject-git-state` (mt#2275); same override
-convention; same rationale (memory `08606f7c` — "structural injection beats retrieval
+into every turn's `additionalContext`. Third instance of the structural-injection
+pattern after `inject-current-time` and `inject-git-state`; same override
+convention; same rationale (memory "structural injection beats retrieval
 discipline").
 
 **Producer / consumer split (the cost-aware variant).** Unlike its siblings — which read
@@ -21,7 +21,7 @@ _local_ state cheaply per turn — prod state lives behind a network query. Per 
 
 - **Producer:** `src/cockpit/prod-state-cache.ts` + `startProdStateRefreshSweeper` in
   `src/cockpit/server.ts` (wired at cockpit boot in `src/commands/cockpit/start-command.ts`).
-  Piggybacks the cockpit cadence sweep (sibling of the mt#2265 ask-advancement sweeper):
+  Piggybacks the cockpit cadence sweep (sibling of the ask-advancement sweeper):
   once at boot, then every ~10m, it reads `drizzle.__drizzle_migrations` via the persistence
   provider's `getRawSqlConnection()` and writes a small local cache file
   (`<state-dir>/prod-state-cache.json`).
@@ -51,14 +51,13 @@ Unknown (no cache yet):
 Current prod state: UNKNOWN (no local snapshot yet). Do NOT assert prod state ("nothing has touched prod") from memory — read the prod migration ledger (drizzle.__drizzle_migrations) to verify before asserting.
 ```
 
-**Why this exists.** R10 of the assertion-without-verification family (family tracker
-`b0b294ab`, 2026-06-16): the agent told the principal "nothing has touched prod" without
-reading the prod ledger — false (migrations had auto-applied via the `initialize()`
-side-channel). That is an objectively-verifiable factual claim about shared/prod state, made
-in a status report, that gates NO tool call — so the tier-1 tool-boundary evidence gate
-(mt#2488) structurally cannot reach it. This hook is the no-tool-boundary sibling: it puts the
-prod ground truth in front of the agent every turn so the claim is informed, not asserted
-from stale memory.
+**Why this exists.** It guards the assertion-without-verification family (family tracker
+`b0b294ab`): an agent tells the principal "nothing has touched prod" without reading the prod
+ledger — false when migrations have auto-applied via the `initialize()` side-channel. That is an
+objectively-verifiable factual claim about shared/prod state, made in a status report, that gates
+NO tool call — so the tier-1 tool-boundary evidence gate structurally cannot reach it. This hook
+is the no-tool-boundary sibling: it puts the prod ground truth in front of the agent every turn
+so the claim is informed, not asserted from stale memory.
 
 **Performance budget:** <50ms per invocation — the hook does a single local fs read + parse,
 NO network and NO git. The expensive prod-DB read is amortized into the producer's ~10m
@@ -83,7 +82,7 @@ sibling-hook audit convention.
 
 **Env-var registration:** `MINSKY_SKIP_PROD_STATE_INJECTION` is registered in
 `HOOK_ONLY_ENV_VARS` at `packages/domain/src/configuration/sources/environment.ts` per the
-`custom/no-unregistered-minsky-env-var` ESLint rule (mt#1788). The override env-var name's
+`custom/no-unregistered-minsky-env-var` ESLint rule. The override env-var name's
 source of truth lives in `.claude/hooks/inject-prod-state.ts` as the exported constant
 `PROD_STATE_INJECTION_OVERRIDE_ENV`; the cache filename + state-dir resolution are duplicated
 between the hook and `src/cockpit/prod-state-cache.ts` (separate module graphs) and kept in
@@ -94,12 +93,12 @@ real ledger query (env-gated on `DATABASE_URL`; skips gracefully without it).
 
 **Cross-references:**
 
-- mt#2506 — this hook (the R10 no-tool-boundary seam, split from tier-1 mt#2488)
-- mt#2485 — parent reframe; mt#2488 — tier-1 tool-boundary evidence gate (the write-side
-  sibling); mt#2277 — unmerged-migration guard (also write-side)
-- mt#2275 `inject-git-state.ts` / mt#2181 `inject-current-time.ts` — sibling injection hooks
-- mt#2234 — cockpit cadence sweep (the periodic-refresh host); mt#2265 — ask-advancement
-  sweeper (the sweeper pattern this producer mirrors)
-- Memory `08606f7c` — Structural injection beats retrieval discipline (synthesis-level lesson;
+- The tier-1 tool-boundary evidence gate is the write-side sibling of this hook; the
+  unmerged-migration guard is also write-side.
+- `inject-git-state.ts` / `inject-current-time.ts` — sibling injection hooks
+- The cockpit cadence sweep is the periodic-refresh host; the ask-advancement sweeper is the
+  sweeper pattern this producer mirrors.
+- Memory: structural injection beats retrieval discipline (synthesis-level lesson;
   this hook is its third instance and the first cost-aware/cached variant)
-- mt#1788 — ESLint rule + `HOOK_ONLY_ENV_VARS` (env-var registration contract)
+- The `custom/no-unregistered-minsky-env-var` ESLint rule + `HOOK_ONLY_ENV_VARS` form the
+  env-var registration contract.

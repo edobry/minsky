@@ -30,6 +30,7 @@ import { Router, type Request, type Response } from "express";
 
 import { log } from "@minsky/shared/logger";
 import { respondIfDatabaseUnavailable } from "./db-unavailable-response";
+import { toHex } from "./hex";
 
 // ---------------------------------------------------------------------------
 // Store contract
@@ -89,13 +90,6 @@ export interface ConversationShareDeps {
  * longer URL and nothing else.
  */
 const TOKEN_BYTES = 32;
-
-function toHex(bytes: Uint8Array): string {
-  // Not `Buffer#toString("hex")` — this repo's root @types/node and bun-types
-  // disagree about that overload set (see src/cockpit/auth.ts for the same
-  // workaround).
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
 
 export function mintShareToken(): string {
   return toHex(randomBytes(TOKEN_BYTES));

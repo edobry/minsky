@@ -170,6 +170,17 @@ describe("nextRecycleIntervalMs (mt#3826)", () => {
     }
   });
 
+  it("keeps a base above the ceiling unchanged at the threshold", () => {
+    expect(
+      nextRecycleIntervalMs({
+        failure: failureOf("connect-timeout"),
+        consecutiveRecycles: ESCALATE_AFTER_CONSECUTIVE_RECYCLES,
+        baseIntervalMs: base,
+        maxIntervalMs: base / 2,
+      })
+    ).toBe(base);
+  });
+
   it("doubles past the threshold for a failure a fresh pool cannot fix", () => {
     const at = (n: number): number =>
       nextRecycleIntervalMs({

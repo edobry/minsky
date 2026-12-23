@@ -11,7 +11,8 @@
 // DB and was only locatable by grepping the raw JSONL on disk.
 //
 // This hook fires on SessionEnd and runs `minsky transcripts ingest
-// --session=<id> --ended` synchronously. Ingest is HWM-gated and incremental, so
+// --session=<id> --ended` in a detached worker it launches and does not wait for
+// (mt#5442), so the hook itself returns at once. Ingest is HWM-gated and incremental, so
 // it is a cheap no-op for an already-ingested session and an incremental top-up
 // otherwise. `--ended` (mt#3131, D2) is the ONE call site with genuine positive
 // evidence the conversation has terminated — the harness's own SessionEnd
@@ -32,12 +33,23 @@
 // and (on failure) stderr, so a failed ingest leaves a signal an operator can
 // find rather than being silently swallowed.
 //
-// Reliability boundary (Covers / Does NOT cover):
-//   Covers   — sessions that end normally (SessionEnd fires).
-//   Does NOT — sessions killed via SIGKILL / crash (SessionEnd never fires), and
-//              embedding backfill when the opt-in embed step is off or times out.
-//              Both are backstopped by the MCP boot sweep (mt#2051) and the
-//              cadence sweep (mt#2234).
+// Reliability boundary (Covers / Does NOT cover) — enumerated from MEASURED
+// SessionEnd deliveries, not from assumed exit semantics (mt#2313; ADR-017):
+//   Covers   — conversations whose SessionEnd fires: `/clear` (reason `clear` —
+//              340 deliveries measured in conversation_run_state 2026-07-29 →
+//              2026-09-13), `logout`, `prompt_input_exit`, and `other`. The
+//              hooks reference lists `clear` and `resume` as reason values.
+//   Does NOT — a crash / SIGKILL (the event never fires); a machine shutdown
+//              that kills the detached worker mid-ingest (a tab-close SIGHUP or
+//              a harness timeout no longer reaches it — mt#5442); a Codex
+//              conversation, whose transcript format `transcripts ingest` does
+//              not read (the worker runs and ingests nothing); `/exit`, which is UNMEASURED (no reason value distinguishes it —
+//              `other` may include it; Claude Code issues #17885/#6428 say it
+//              does not fire); and embedding backfill when the opt-in embed
+//              step is off or times out. All of these are backstopped by the
+//              MCP boot sweep (mt#2051) and the cadence sweep (mt#2234), which
+//              ADR-017 makes the coverage guarantee — this hook is the
+//              non-load-bearing latency optimization for the exits that do fire.
 //
 // Override: MINSKY_SKIP_TRANSCRIPT_INGEST_HOOK=1|true|yes skips the hook with an
 // audit line to stdout. The hook ALWAYS exits 0 — SessionEnd is a
@@ -51,7 +63,7 @@
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { appendFileSync, mkdirSync } from "node:fs";
-import { readInput } from "./types";
+import { runSessionEndHook } from "./types";
 import type { ClaudeHookInput } from "./types";
 
 /** Skip the whole hook. Registered in HOOK_ONLY_ENV_VARS (mt#1788 rule). */
@@ -61,8 +73,8 @@ export const TRANSCRIPT_INGEST_EMBED_ENV = "MINSKY_TRANSCRIPT_INGEST_HOOK_EMBED"
 /** Observable JSONL log filename under the minsky state dir. */
 export const HOOK_LOG_FILENAME = "transcript-ingest-hook-log.jsonl";
 
-// Internal per-step budgets. The settings.json host timeout (45s) bounds the
-// whole hook; these keep ingest + optional embed under that cap.
+// Internal per-step budgets. These bound the detached worker; the settings.json
+// host timeout now bounds only the hand-off, which returns at once (mt#5442).
 export const INGEST_TIMEOUT_MS = 20_000;
 export const EMBED_TIMEOUT_MS = 20_000;
 
@@ -92,14 +104,32 @@ export interface IngestDeps {
   embeddingsEnabled: boolean;
 }
 
+// Deliberately file-local (not `@minsky/shared/env-flag`): baseline hook, must stay
+// self-contained (self-containment.test.ts, mt#3503). Same semantics as `isTruthyEnvValue`.
 export function isTruthy(value: string | undefined): boolean {
   if (!value) return false;
   const v = value.toLowerCase();
   return v === "1" || v === "true" || v === "yes";
 }
 
+// Deliberately file-local (not `@minsky/shared/truncate-with-marker`): this is a
+// baseline hook and must stay self-contained (self-containment.test.ts, mt#3503).
 function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}…[truncated]` : s;
+}
+
+/**
+ * What this hook passes to the `minsky` binary to ingest one session. Exported
+ * so `session-end-cli-argv.test.ts` can resolve it against the CLI's command
+ * tree: a command or flag the CLI does not have fails that test.
+ */
+export function transcriptIngestArgs(sessionId: string): string[] {
+  return ["transcripts", "ingest", `--session=${sessionId}`, "--harness=claude_code", "--ended"];
+}
+
+/** What this hook passes to the `minsky` binary to embed one session. */
+export function transcriptEmbedArgs(sessionId: string): string[] {
+  return ["transcripts", "index-embeddings", `--session=${sessionId}`];
 }
 
 export interface IngestOutcome {
@@ -146,20 +176,12 @@ export function runTranscriptIngestOnSessionEnd(
     return { skipped: true, reason: NO_SESSION_ID_REASON };
   }
 
-  // ── Ingest (synchronous, fast, no external API needed). ──
+  // ── Ingest (fast, no external API needed). ──
   let ingest: CommandResult;
   try {
-    ingest = deps.runCommand(
-      [
-        deps.minskyBin,
-        "transcripts",
-        "ingest",
-        `--session=${sessionId}`,
-        "--harness=claude_code",
-        "--ended",
-      ],
-      { timeoutMs: INGEST_TIMEOUT_MS }
-    );
+    ingest = deps.runCommand([deps.minskyBin, ...transcriptIngestArgs(sessionId)], {
+      timeoutMs: INGEST_TIMEOUT_MS,
+    });
   } catch (err) {
     writeRecord({
       sessionId,
@@ -175,10 +197,9 @@ export function runTranscriptIngestOnSessionEnd(
   let embed: CommandResult | undefined;
   if (ingestOk && deps.embeddingsEnabled) {
     try {
-      embed = deps.runCommand(
-        [deps.minskyBin, "transcripts", "index-embeddings", `--session=${sessionId}`],
-        { timeoutMs: EMBED_TIMEOUT_MS }
-      );
+      embed = deps.runCommand([deps.minskyBin, ...transcriptEmbedArgs(sessionId)], {
+        timeoutMs: EMBED_TIMEOUT_MS,
+      });
       embeddingsRan = true;
     } catch (err) {
       embed = {
@@ -271,23 +292,21 @@ async function main(): Promise<void> {
     return;
   }
 
-  let input: SessionEndHookInput;
-  try {
-    input = await readInput<SessionEndHookInput>();
-  } catch {
-    return; // garbage-in → no-op
-  }
-
-  runTranscriptIngestOnSessionEnd(input, {
-    runCommand: realRunCommand,
-    appendLog: (logPath, line) => {
-      mkdirSync(dirname(logPath), { recursive: true });
-      appendFileSync(logPath, line);
-    },
-    resolveLogPath: () => join(resolveStateDir(env), HOOK_LOG_FILENAME),
-    now: () => new Date(),
-    minskyBin: "minsky",
-    embeddingsEnabled: isTruthy(env[TRANSCRIPT_INGEST_EMBED_ENV]),
+  // The ingest runs in a detached worker so this process returns in well under Codex's 3s
+  // SessionEnd clamp, and a tab-close SIGHUP no longer cuts it short (mt#5442). The worker
+  // writes the log line.
+  await runSessionEndHook<SessionEndHookInput>(import.meta.path, (input) => {
+    runTranscriptIngestOnSessionEnd(input, {
+      runCommand: realRunCommand,
+      appendLog: (logPath, line) => {
+        mkdirSync(dirname(logPath), { recursive: true });
+        appendFileSync(logPath, line);
+      },
+      resolveLogPath: () => join(resolveStateDir(env), HOOK_LOG_FILENAME),
+      now: () => new Date(),
+      minskyBin: "minsky",
+      embeddingsEnabled: isTruthy(env[TRANSCRIPT_INGEST_EMBED_ENV]),
+    });
   });
 }
 

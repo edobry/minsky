@@ -128,6 +128,19 @@ describe("refreshRailwayToken()", () => {
     );
   });
 
+  test("quotes a rejection body of 300 characters whole, and marks one of 301 as cut", async () => {
+    const messageFor = async (body: string): Promise<string> => {
+      const { fetchImpl } = makeFetchMock(() => new Response(body, { status: 400 }));
+      const err = await refreshRailwayToken(RT_PLACEHOLDER, { fetchImpl }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(RailwayAuthError);
+      return (err as Error).message;
+    };
+    const atLimit = "x".repeat(300);
+
+    expect(await messageFor(atLimit)).toContain(`: ${atLimit}. The refresh token`);
+    expect(await messageFor(`${atLimit}y`)).toContain(`: ${atLimit}.... The refresh token`);
+  });
+
   test("throws RailwayApiError on 5xx", async () => {
     const { fetchImpl } = makeFetchMock(() => new Response("server error", { status: 503 }));
     await expect(refreshRailwayToken(RT_PLACEHOLDER, { fetchImpl })).rejects.toBeInstanceOf(

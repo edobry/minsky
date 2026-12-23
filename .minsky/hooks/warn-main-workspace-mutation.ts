@@ -18,7 +18,8 @@
 //
 // `require-session-for-main-workspace-edits.ts` (mt#1103) is the same-class
 // guard and it denies main-workspace edits — but its `FILE_EDITING_TOOLS` set is
-// `{Edit, Write, NotebookEdit}`, so a Bash call returns un-denied immediately.
+// `{Edit, Write, NotebookEdit, apply_patch}` (Codex's patch tool joined in
+// mt#5425), so a Bash call returns un-denied immediately.
 // Meanwhile the harness's auto mode instructs agents to "make file changes with
 // sed, heredocs, or short scripts, rather than using the dedicated Read, Edit,
 // or Write tools" — routing mutations to precisely the channel that guard cannot

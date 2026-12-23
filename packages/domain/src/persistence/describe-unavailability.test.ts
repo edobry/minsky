@@ -20,6 +20,9 @@ import {
 } from "./unconfigured-provider";
 import { FakePersistenceProvider } from "./fake-persistence-provider";
 
+/** Opening of the message for a backend that was never configured. */
+const NOT_CONFIGURED_PREFIX = "Persistence is not configured";
+
 /** The verbatim boot failure from the 2026-08-03 incident. */
 const BOOT_FAILURE = "getaddrinfo ENOTFOUND";
 
@@ -90,7 +93,7 @@ describe("describePersistenceUnavailability (mt#3636)", () => {
       new UnconfiguredPersistenceProvider("no Postgres connection configured", false)
     );
 
-    expect(described).toContain("Persistence is not configured");
+    expect(described).toContain(NOT_CONFIGURED_PREFIX);
     expect(described).toContain("persistence.postgres.connectionString");
     // Case-insensitive: the configured-but-failed branch renders "AT BOOT" in
     // caps since mt#4383, and a case-sensitive assertion here would pass for
@@ -170,5 +173,47 @@ describe("UnconfiguredPersistenceProvider stays fail-closed (mt#3636 SC5)", () =
     expect(error.bootDeferrable).toBe(true);
     // The reason must survive into the message the operator actually reads.
     expect(error.message).toContain(BOOT_FAILURE);
+  });
+});
+
+describe("UnconfiguredPersistenceProvider method errors (mt#5324)", () => {
+  const CONFIG_HINT = "persistence.postgres.connectionString";
+
+  test("a configured-but-unavailable provider never tells the caller to set the connection string", async () => {
+    const provider = new UnconfiguredPersistenceProvider(
+      "connect ECONNREFUSED 127.0.0.1:55432",
+      true
+    );
+    const thrown = [
+      await provider.getDatabaseConnection().catch((e: unknown) => e),
+      await provider.getRawSqlConnection().catch((e: unknown) => e),
+      (() => {
+        try {
+          provider.getVectorStorageForDomain("memory", 1536);
+        } catch (e) {
+          return e;
+        }
+        return undefined;
+      })(),
+    ];
+    for (const error of thrown) {
+      expect(error).toBeInstanceOf(PersistenceUnavailableError);
+      const message = (error as Error).message;
+      expect(message).toContain("Postgres IS configured");
+      expect(message).toContain("ECONNREFUSED");
+      expect(message).not.toContain(NOT_CONFIGURED_PREFIX);
+      expect(message).not.toContain(CONFIG_HINT);
+    }
+  });
+
+  test("an unconfigured provider still points the caller at the config key", async () => {
+    const provider = new UnconfiguredPersistenceProvider(
+      "no Postgres connection configured",
+      false
+    );
+    const error = await provider.getDatabaseConnection().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(PersistenceUnavailableError);
+    expect((error as Error).message).toContain(NOT_CONFIGURED_PREFIX);
+    expect((error as Error).message).toContain(CONFIG_HINT);
   });
 });

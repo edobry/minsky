@@ -1,0 +1,203 @@
+{
+  "job": "jobs/dev-20261218T182724Z-55886",
+  "wall": 558.18,
+  "client_span": 328.4,
+  "after_last_client": 193.21,
+  "tokens": 5159950,
+  "usd": 0.30965933,
+  "trials": [
+    {
+      "compiler_with_grader_tests": 0,
+      "stop_feedback": 9,
+      "cache_reads_after_feedback": 1063433,
+      "edit_hook_invocations": 4,
+      "model": "claude-haiku-5-5",
+      "arm": "minsky",
+      "cli_checks": [
+        1
+      ],
+      "public_tests": [
+        0
+      ],
+      "hook_calls": {
+        "typecheck-on-edit.ts": 4,
+        "typecheck-on-stop.ts": 9
+      },
+      "hook_error_reports": 13,
+      "stop_times": [
+        2.704,
+        2.737,
+        2.716,
+        2.661,
+        2.739,
+        2.769,
+        2.706,
+        2.715,
+        2.697
+      ],
+      "events_failed": [
+        {
+          "hook_failure": "typecheck-on-stop.ts",
+          "exit": 2,
+          "stderr": ""
+        },
+        {
+          "hook_failure": "typecheck-on-stop.ts",
+          "exit": 2,
+          "stderr": ""
+        },
+        {
+          "hook_failure": "typecheck-on-stop.ts",
+          "exit": 2,
+          "stderr": ""
+        },
+        {
+          "hook_failure": "typecheck-on-stop.ts",
+          "exit": 2,
+          "stderr": ""
+        },
+        {
+          "hook_failure": "typecheck-on-stop.ts",
+          "exit": 2,
+          "stderr": ""
+        },
+        {
+          "hook_failure": "typecheck-on-stop.ts",
+          "exit": 2,
+          "stderr": ""
+        },
+        {
+          "hook_failure": "typecheck-on-stop.ts",
+          "exit": 2,
+          "stderr": ""
+        },
+        {
+          "hook_failure": "typecheck-on-stop.ts",
+          "exit": 2,
+          "stderr": ""
+        },
+        {
+          "hook_failure": "typecheck-on-stop.ts",
+          "exit": 2,
+          "stderr": ""
+        }
+      ],
+      "final_check": 1,
+      "mcp_tools": 259,
+      "mcp_calls": 0,
+      "files": [
+        "src/components/structures/RoomSearchView.tsx",
+        "src/components/views/rooms/SearchResultTile.tsx"
+      ],
+      "graded": 25,
+      "solved": 0,
+      "hook_success": 174,
+      "tokens": 2665281,
+      "usd": 0.24904129,
+      "seconds": 312.2
+    },
+    {
+      "compiler_with_grader_tests": 0,
+      "stop_feedback": 0,
+      "cache_reads_after_feedback": 0,
+      "edit_hook_invocations": 0,
+      "model": "claude-haiku-5-5",
+      "arm": "stock",
+      "cli_checks": [
+        2
+      ],
+      "public_tests": [
+        0
+      ],
+      "hook_calls": {},
+      "hook_error_reports": 0,
+      "stop_times": [],
+      "events_failed": [],
+      "final_check": 1,
+      "mcp_tools": 0,
+      "mcp_calls": 0,
+      "files": [
+        "src/components/structures/RoomSearchView.tsx",
+        "src/components/views/rooms/SearchResultTile.tsx"
+      ],
+      "graded": 26,
+      "solved": 1,
+      "hook_success": 0,
+      "tokens": 988291,
+      "usd": 0.03379183,
+      "seconds": 268.35
+    },
+    {
+      "compiler_with_grader_tests": 0,
+      "stop_feedback": 0,
+      "cache_reads_after_feedback": 0,
+      "edit_hook_invocations": 4,
+      "model": "gpt-6-luna",
+      "arm": "minsky",
+      "cli_checks": [
+        2,
+        0,
+        0
+      ],
+      "public_tests": [
+        0,
+        0
+      ],
+      "hook_calls": {
+        "typecheck-on-stop.ts": 1
+      },
+      "hook_error_reports": 0,
+      "stop_times": [
+        2.704
+      ],
+      "events_failed": [],
+      "final_check": 0,
+      "mcp_tools": 259,
+      "mcp_calls": 0,
+      "files": [
+        "src/components/structures/RoomSearchView.tsx",
+        "src/components/views/rooms/SearchResultTile.tsx"
+      ],
+      "graded": 26,
+      "solved": 1,
+      "hook_success": 88,
+      "tokens": 981983,
+      "usd": 0.01690394,
+      "seconds": 324.86
+    },
+    {
+      "compiler_with_grader_tests": 0,
+      "stop_feedback": 0,
+      "cache_reads_after_feedback": 0,
+      "edit_hook_invocations": 0,
+      "model": "gpt-6-luna",
+      "arm": "stock",
+      "cli_checks": [
+        2,
+        0,
+        0
+      ],
+      "public_tests": [
+        0,
+        0
+      ],
+      "hook_calls": {},
+      "hook_error_reports": 0,
+      "stop_times": [],
+      "events_failed": [],
+      "final_check": 0,
+      "mcp_tools": 0,
+      "mcp_calls": 0,
+      "files": [
+        "src/components/structures/RoomSearchView.tsx",
+        "src/components/views/rooms/SearchResultTile.tsx"
+      ],
+      "graded": 26,
+      "solved": 1,
+      "hook_success": 0,
+      "tokens": 524395,
+      "usd": 0.00992227,
+      "seconds": 285.35
+    }
+  ]
+}

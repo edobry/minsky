@@ -39,6 +39,7 @@ import {
 } from "@minsky/domain/configuration/sources/environment";
 
 const TOKEN_ENV = "MINSKY_MCP_AUTH_TOKEN";
+const MCP_TOKEN_PRESENT = "mcp-token-present";
 const URL_ENV = "MINSKY_REVIEWER_URL";
 const TOKEN_PATH = "mcp.auth.token";
 const URL_PATH = "reviewer.url";
@@ -215,7 +216,7 @@ describe("runReviewerRetrigger credential branching (mt#2679)", () => {
       await initializeConfiguration(new CustomConfigFactory(), {
         overrides: {
           github: { token: "gh-token-present" },
-          mcp: { auth: { token: "mcp-token-present" } },
+          mcp: { auth: { token: MCP_TOKEN_PRESENT } },
           reviewer: { url: "https://reviewer.example.test" },
         },
         skipValidation: true,
@@ -248,6 +249,53 @@ describe("runReviewerRetrigger credential branching (mt#2679)", () => {
         process.env["XDG_CONFIG_HOME"] = savedXdg;
       } else {
         delete process.env["XDG_CONFIG_HOME"];
+      }
+    }
+  });
+
+  it("targets the reviewer's declared origin when reviewer.url is unset (mt#5327)", async () => {
+    const savedToken = process.env[TOKEN_ENV];
+    const savedUrl = process.env[URL_ENV];
+    const savedXdg = process.env["XDG_CONFIG_HOME"];
+    delete process.env[TOKEN_ENV];
+    delete process.env[URL_ENV];
+    const { tmpdir } = await import("os");
+    const { join } = await import("path");
+    process.env["XDG_CONFIG_HOME"] = join(
+      tmpdir(),
+      `minsky-retrigger-test-isolated-${process.pid}-${Math.random().toString(36).slice(2)}`
+    );
+    const savedFetch = globalThis.fetch;
+    const fetched: string[] = [];
+    try {
+      await initializeConfiguration(new CustomConfigFactory(), {
+        overrides: { mcp: { auth: { token: MCP_TOKEN_PRESENT } } },
+        skipValidation: true,
+      });
+      globalThis.fetch = (async (url: unknown) => {
+        fetched.push(String(url));
+        return new Response(JSON.stringify({ ok: true, pr: 5, deliveryId: "d-2" }), {
+          status: 200,
+          headers: JSON_HEADERS,
+        });
+      }) as typeof fetch;
+
+      const result = await runReviewerRetrigger(
+        { pr: 5, owner: "o", repo: "r" },
+        { resolveDefaultUrl: async () => "https://declared.example.test" }
+      );
+
+      expect(result.path).toBe("direct");
+      expect(fetched).toEqual(["https://declared.example.test/retrigger"]);
+    } finally {
+      globalThis.fetch = savedFetch;
+      for (const [key, saved] of [
+        [TOKEN_ENV, savedToken],
+        [URL_ENV, savedUrl],
+        ["XDG_CONFIG_HOME", savedXdg],
+      ] as const) {
+        if (saved !== undefined) process.env[key] = saved;
+        else delete process.env[key];
       }
     }
   });
@@ -361,7 +409,7 @@ describe("direct-path failure diagnosability + fallback-on-failure (mt#3143)", (
       await initializeConfiguration(new CustomConfigFactory(), {
         overrides: {
           github: options.githubToken ? { token: options.githubToken } : {},
-          mcp: { auth: options.omitMcpToken ? {} : { token: "mcp-token-present" } },
+          mcp: { auth: options.omitMcpToken ? {} : { token: MCP_TOKEN_PRESENT } },
           reviewer: { url: REVIEWER_URL },
         },
         skipValidation: true,

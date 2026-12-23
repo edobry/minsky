@@ -113,6 +113,15 @@ export const WIDGET_ALLOWLIST: AllowlistEntry[] = [
       "visibly inapplicable rather than silently ignored.",
   },
   {
+    id: "cockpit-daemon-status",
+    reason: "not project-attributable: the cockpit daemon is one process serving every project.",
+  },
+  {
+    id: "ops-daemon-status",
+    reason:
+      "not project-attributable: the ops daemon and its loops are one process serving every project.",
+  },
+  {
     id: "mcp-server-status",
     reason: "not project-attributable: MCP server connection status is process-level.",
   },
@@ -155,6 +164,12 @@ export const ROUTE_ALLOWLIST: AllowlistEntry[] = [
     id: "agent-focus",
     reason:
       "not project-attributable: acts on one already-identified agent id (POST /api/agents/:id/focus).",
+  },
+  {
+    id: "asset-links",
+    reason:
+      "not project-attributable: serves the instance's Android Digital Asset Links statement " +
+      "(GET /.well-known/assetlinks.json) from cockpit.androidApp config, not project data.",
   },
   {
     id: "agents",

@@ -6,16 +6,19 @@
  */
 
 import type { RuleFormat } from "../../rules";
+import type { Rule, RuleOptions } from "../types";
 import type { MemoryLoadingMode } from "../../configuration/schemas/memory";
 import type { SizeBudget, SizeBudgetStatus, RuleContribution } from "../../compile/size-budget";
 
 // ─── Rules Selection Config ──────────────────────────────────────────────────
 
-export interface RulesSelectionConfig {
-  presets: string[];
-  enabled: string[];
-  disabled: string[];
-}
+/**
+ * Re-exported from `../selection-resolution`, which is where the shape now
+ * lives (mt#573 SC2): the two readers of `.minsky/rules/` need it and neither
+ * can import this module without a cycle. Kept as an alias so every existing
+ * importer of `RulesSelectionConfig` is unaffected.
+ */
+export type { RuleSelectionConfig as RulesSelectionConfig } from "../selection-resolution";
 
 // ─── Migration ───────────────────────────────────────────────────────────────
 
@@ -47,25 +50,6 @@ export interface MigrateRulesResult {
   nextSteps?: string[];
 }
 
-// ─── Index Embeddings ────────────────────────────────────────────────────────
-
-export interface IndexEmbeddingsOptions {
-  workspacePath: string;
-  limit?: number;
-  force?: boolean;
-  json?: boolean;
-  debug?: boolean;
-}
-
-export interface IndexEmbeddingsResult {
-  success: boolean;
-  indexed?: number;
-  skipped?: number;
-  total?: number;
-  ms?: number;
-  error?: string;
-}
-
 // ─── Enhanced Search ─────────────────────────────────────────────────────────
 
 export interface EnhancedRuleSearchResult {
@@ -81,6 +65,16 @@ export interface SearchRulesEnhancedOptions {
   query?: string;
   limit?: number;
   threshold?: number;
+  /** Where the search reads rules from. Defaults to the workspace's rule files. */
+  listRules?: (options: RuleOptions) => Promise<Rule[]>;
+}
+
+export interface SearchRulesEnhancedResult {
+  results: EnhancedRuleSearchResult[];
+  searchedBy: string;
+  rulesSearched: number;
+  degraded: boolean;
+  degradedReason?: string;
 }
 
 // ─── Config / Presets ────────────────────────────────────────────────────────
@@ -198,25 +192,6 @@ export interface GetRuleResult {
 }
 
 // ─── Generate Rules ──────────────────────────────────────────────────────────
-
-export interface GenerateRulesOptions {
-  workspacePath: string;
-  interface?: "cli" | "mcp" | "hybrid";
-  rules?: string;
-  outputDir?: string;
-  dryRun?: boolean;
-  overwrite?: boolean;
-  format?: RuleFormat;
-  preferMcp?: boolean;
-  mcpTransport?: "stdio" | "http";
-}
-
-export interface GenerateRulesResult {
-  success: boolean;
-  rules: unknown[];
-  errors: unknown[];
-  generated: number;
-}
 
 // ─── Create Rule ─────────────────────────────────────────────────────────────
 

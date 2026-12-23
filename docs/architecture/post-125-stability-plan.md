@@ -1,6 +1,6 @@
 > **Historical document**: This stability plan is from May 2025, immediately after Task #125's CLI
-> bridge merge. Status: historical — resolved May 2025 (see `docs/research/task-130-progress.md` and
-> `docs/research/task-130-test-stabilization-progress.md` for the stabilization work that resolved
+> bridge merge. Status: historical — resolved May 2025 (see https://app.notion.com/p/439937f03cb48152b5ade7d3aace2da4 and
+> https://app.notion.com/p/439937f03cb4815e9ddec1ffb6896bdb for the stabilization work that resolved
 > the issues tracked here). Preserved for reference; it reflects the codebase state at that time, not
 > the current implementation.
 

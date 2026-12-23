@@ -136,7 +136,9 @@ describe("MessagesPage — states that must not look like each other", () => {
 
     await waitFor(() => expect(screen.getByTestId("messages-error")).toBeDefined());
     expect(screen.getByText("Data unavailable")).toBeDefined();
-    expect(screen.getByTestId("messages-error").textContent).toContain("database connection failed");
+    expect(screen.getByTestId("messages-error").textContent).toContain(
+      "database connection failed"
+    );
     // Not the empty state, and not a feed with zero rows.
     expect(screen.queryByTestId("messages-empty")).toBeNull();
     expect(screen.queryByTestId("messages-feed")).toBeNull();
@@ -150,9 +152,7 @@ describe("MessagesPage — states that must not look like each other", () => {
     expect(screen.getByText("No cross-session messages in this project")).toBeDefined();
     // SC10 — the limits are on the page in the empty state too.
     expect(screen.getByTestId("messages-coverage")).toBeDefined();
-    expect(screen.getByTestId("messages-coverage").textContent).toContain(
-      "Local transcripts only"
-    );
+    expect(screen.getByTestId("messages-coverage").textContent).toContain("Local transcripts only");
     expect(screen.queryByTestId("messages-error")).toBeNull();
   });
 });
@@ -360,8 +360,6 @@ describe("MessagesPage — the feed", () => {
     renderPage();
 
     await waitFor(() => expect(screen.getByTestId("messages-scan-truncated")).toBeDefined());
-    expect(screen.getByTestId("messages-scan-truncated").textContent).toContain(
-      "newest 500 sends"
-    );
+    expect(screen.getByTestId("messages-scan-truncated").textContent).toContain("newest 500 sends");
   });
 });

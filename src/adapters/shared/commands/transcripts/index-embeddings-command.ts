@@ -34,13 +34,14 @@
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../../command-registry";
 import type { SharedCommandRegistry } from "../../command-registry";
+import { requireSqlDatabase } from "../resolve-sql-database";
 import {
   conversationIdParam,
   deprecatedConversationAlias,
   resolveConversationId,
 } from "./conversation-id-param";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { PipelineRunResult } from "@minsky/domain/transcripts/per-turn-embedding-pipeline";
 import type { SummaryPipelineRunResult } from "@minsky/domain/transcripts/summary-pipeline";
@@ -135,29 +136,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
       }
 
       // ── Resolve DB from DI container ─────────────────────────────────────
-      const persistenceProvider = (() => {
-        if (context.container?.has("persistence")) {
-          return context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider;
-        }
-        return null;
-      })();
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. " +
-            "Ensure the container was initialized before running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        throw new Error(
-          "getDatabaseConnection() returned null. " +
-            "transcripts.index-embeddings requires a PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      const db = await requireSqlDatabase(context, "transcripts.index-embeddings");
 
       // ── Build embedding service ──────────────────────────────────────────
       const { createEmbeddingServiceFromConfig } = await import(
@@ -203,7 +182,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
       // separate, API-free stage from embedding; we run it first so historical
       // sessions (ingested before extraction-on-capture) have turn rows for the
       // vector-only backfill to fill.
-      const { extractTurnsForAllTranscripts, writeTurnsForTranscript, classifyWriteOutcome } =
+      const { extractTurnsForAllTranscripts, writeStoredTurns, classifyWriteOutcome } =
         await import("@minsky/domain/transcripts/turn-writer");
       const pgDb = db as import("drizzle-orm/postgres-js").PostgresJsDatabase;
 
@@ -215,7 +194,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
           extractionResult = await extractTurnsForAllTranscripts(pgDb);
         } catch (err) {
           log.error("transcripts.index-embeddings --all: extraction failed", {
-            error: getErrorMessage(err),
+            error: getLoggableErrorSummary(err),
           });
         }
 
@@ -228,7 +207,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
           });
         } catch (err) {
           log.error("transcripts.index-embeddings --all: per-turn backfill failed", {
-            error: getErrorMessage(err),
+            error: getLoggableErrorSummary(err),
           });
         }
 
@@ -241,7 +220,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
           });
         } catch (err) {
           log.error("transcripts.index-embeddings --all: summary pipeline failed", {
-            error: getErrorMessage(err),
+            error: getLoggableErrorSummary(err),
           });
         }
 
@@ -267,20 +246,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
       // its turn rows (text-only, embedding-preserving), then embed just its turns.
       let extractionResult: ExtractAllTurnsResult | null = null;
       try {
-        const { agentTranscriptsTable } = await import(
-          "@minsky/domain/storage/schemas/agent-transcripts-schema"
-        );
-        const { eq } = await import("drizzle-orm");
-        const trows = await pgDb
-          .select({ transcript: agentTranscriptsTable.transcript })
-          .from(agentTranscriptsTable)
-          .where(eq(agentTranscriptsTable.agentSessionId, sessionId as AgentSessionId))
-          .limit(1);
-        const writeResult = await writeTurnsForTranscript(
-          pgDb,
-          sessionId as string,
-          trows[0]?.transcript ?? null
-        );
+        const { result: writeResult } = await writeStoredTurns(pgDb, sessionId as string);
         // mt#2457 R1 review: mirror extractTurnsForAllTranscripts's per-row
         // classification exactly (turn-writer.ts) so the single-session path
         // reports the same degraded-state signal as the --all sweep and the
@@ -306,7 +272,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
         };
       } catch (err) {
         log.error(`transcripts.index-embeddings --session=${sessionId}: extraction failed`, {
-          error: getErrorMessage(err),
+          error: getLoggableErrorSummary(err),
         });
       }
 
@@ -316,7 +282,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
         perTurnResult = await perTurnPipeline.run({ agentSessionId: sessionId as string });
       } catch (err) {
         log.error(`transcripts.index-embeddings --session=${sessionId}: per-turn failed`, {
-          error: getErrorMessage(err),
+          error: getLoggableErrorSummary(err),
         });
       }
 
@@ -333,7 +299,7 @@ export function registerTranscriptIndexEmbeddingsCommand(
         };
       } catch (err) {
         log.error(`transcripts.index-embeddings --session=${sessionId}: summary failed`, {
-          error: getErrorMessage(err),
+          error: getLoggableErrorSummary(err),
         });
       }
 

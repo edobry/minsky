@@ -1,8 +1,8 @@
 # Turn-End Unescalated-Incident Detector (live)
 
-> Extracted from `.minsky/rules/hook-observers.mdc` (mt#3667) — full narration,
-> cross-references, and design rationale for this observer. The compiled rule corpus
-> carries only a terse index entry; this file is the durable detail.
+> Full narration, cross-references, and design rationale for this observer, which the compiled
+> rule corpus (`.minsky/rules/hook-observers.mdc`) carries only as a terse index entry. This
+> file is the durable detail.
 
 **Hook file:** `.minsky/hooks/turn-end-unescalated-incident-scan.ts`
 **Event:** `Stop`
@@ -11,7 +11,7 @@
 
 ## What it detects
 
-A `Stop`-event scan (mt#3593). It fires when the turn's final message **reports an incident AND
+A `Stop`-event scan. It fires when the turn's final message **reports an incident AND
 names the remediation as the principal's**, and the turn contains **no `asks_create` carrying
 `severity: "incident"`**.
 
@@ -22,11 +22,11 @@ escalated the ask's transport.
 
 ## Why it is LIVE rather than calibration-first
 
-Deliberately not calibration-first. The family had already spent a prose fix — `mt#3436`, the
-severity-transport-binding rule text — and that fix failed three days later with the rule's own
-wording verbatim in the agent's context. A log-only third tier would have stopped nothing. It
-still writes its calibration record, so the false-positive rate stays measurable even though the
-detector injects.
+Deliberately not calibration-first. The prose fix for this family — the
+severity-transport-binding rule text — does not hold even with the rule's own wording verbatim
+in the agent's context, so a log-only tier would stop nothing. It still writes its
+calibration record, so the false-positive rate stays measurable even though the detector
+injects.
 
 ## Why its predicate is a hybrid
 
@@ -42,16 +42,15 @@ read from tool-call state. Neither sibling's approach alone can express the pred
 ## It reads the argument, not just the call
 
 An `asks_create` **without** the severity marker does not count as discharge. That shape — ask
-filed, principal never told — is exactly the R1 incident (mt#3433 / mem#779), where a correctly
-diagnosed, correctly filed, correctly severity-reported incident still cost roughly four hours of
-avoidable downtime because no notification was sent.
+filed, principal never told — is the failure the detector exists for: a correctly diagnosed,
+correctly filed, correctly severity-reported incident still costs hours of avoidable downtime
+when no notification is sent.
 
 ## What it deliberately does NOT check
 
-It does **not** look for a `principal_notify` call. After mt#3595 the substrate sends the
-notification itself from the `severity: "incident"` marker, so a correctly-handled incident
-contains no such call by design. A predicate requiring one would have fired on every correct
-handling — the superseded shape.
+It does **not** look for a `principal_notify` call. The substrate sends the notification itself
+from the `severity: "incident"` marker, so a correctly-handled incident contains no such call by
+design. A predicate requiring one would fire on every correct handling.
 
 ## False-positive containment
 
@@ -60,8 +59,4 @@ this page's own subject matter, for instance — does not trip it.
 
 ## Cross-references
 
-- mt#3593 — this detector.
-- mt#3436 — the prose fix that preceded it, and failed.
-- mt#3595 — the substrate change that made `principal_notify` redundant.
-- mt#3433 / mem#779 — the originating incident.
 - `communication-contract.mdc §Severity transport binding` — the rule this enforces.

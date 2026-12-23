@@ -51,6 +51,75 @@ const RULE_SOURCE = ".minsky/rules/key-workflows.mdc";
 // the presence list, the mt#3855 prose list, and the drift guard (PR #3071 R1).
 const PLAN_TASK_GENERATED = ".claude/skills/plan-task/SKILL.md";
 
+describe("a principal decision pauses the gated action while the caller waits", () => {
+  const section = "Blocking operator Asks";
+  const reference = `work-completion.mdc §${section}`;
+  function between(text: string, start: string, end: string): string {
+    const from = text.indexOf(start);
+    const to = text.indexOf(end, from + start.length);
+    expect(from).toBeGreaterThanOrEqual(0);
+    expect(to).toBeGreaterThan(from);
+    return text.slice(from, to);
+  }
+
+  for (const [surface, content] of [
+    [SKILL_SOURCE, planTaskSkill.content as string],
+    [PLAN_TASK_GENERATED, read(PLAN_TASK_GENERATED)],
+  ] as const) {
+    test(`${surface} classifies mixed gaps before filing and keeps the turn open through adoption`, () => {
+      const failure = between(content, "**One or more gate criteria fail", "**Why this step");
+      const filing = "mcp__minsky__asks_create";
+      const reporting = "**Emit a plain-language chat message**";
+      const beforeFiling = between(failure, "**Classify every blocking gap", filing);
+      expect(beforeFiling).toContain("agent-actionable");
+      expect(beforeFiling).toContain("operator-actionable");
+      expect(beforeFiling).toContain("file asynchronously");
+      expect(beforeFiling).toContain("blocking: true");
+      const progress = between(failure, reporting, "**Any gap operator-actionable");
+      expect(failure.indexOf(filing)).toBeLessThan(failure.indexOf(reporting));
+      expect(progress).toContain("progress update");
+      expect(failure).toContain("adopt the same Ask");
+    });
+
+    test(`${surface} directs both the closeout and the operator gap to the wait rule`, () => {
+      const closeout = between(
+        content,
+        "**Ask-or-cite-ask at closeout",
+        "**One or more gate criteria fail"
+      );
+      expect(closeout).toContain(reference);
+      const operator = between(content, "**Any gap operator-actionable", "**Why this step");
+      expect(operator).toContain(reference);
+      expect(operator).toContain("renew");
+      expect(operator).not.toContain("the turn ends on the human");
+    });
+  }
+
+  for (const dir of [".minsky", ".claude"]) {
+    test(`${dir} escalation guidance links the protocol before filing`, () => {
+      const skill = read(`${dir}/skills/escalation-packaging/SKILL.md`);
+      expect(skill.split("asks_create")[0]).toContain(reference);
+    });
+  }
+
+  for (const surface of [
+    ".minsky/rules/work-completion.mdc",
+    ".cursor/rules/work-completion.mdc",
+    "AGENTS.md",
+    "CLAUDE.md",
+  ]) {
+    test(`${surface} separates stale tools from pending waits and external watchers`, () => {
+      const rule = read(surface);
+      const external = "## External self-resolving waits";
+      const protocol = between(rule, `## ${section}`, external);
+      expect(protocol).toContain("before filing");
+      expect(protocol).toContain("reconnect");
+      expect(protocol).toContain("Never create a second Ask");
+      expect(between(rule, external, "**Mechanisms:**")).toContain(section);
+    });
+  }
+});
+
 // mt#4141: the THIRD surface carrying the citation test, added after R7 of the
 // confabulated-strategic-frame family. The two surfaces above are both scoped to a
 // skill-chain transition ("override the chain-walk default at any transition"), so a
@@ -182,6 +251,9 @@ const NON_PROVENANCE_MARKER = "Agent-authored artifact text is NOT provenance";
 const CONDITION1_MARKER = "name which step the quote defers";
 // Both conditions (R8 refinement): a genuine quote that does not say what you claim.
 const QUOTE_SUPPORT_MARKER = "A quote must SUPPORT the claim";
+// mt#6037: an open reserved question needs no act yet; the skill and the rule both say so.
+const OPEN_QUESTION_MARKER =
+  "An open question that itself falls in a category is the principal's even without such an act, unless a wrong answer costs only a quick edit";
 
 // The PROSE surfaces carry the full discipline. Same source-plus-generated split as
 // SURFACES above, for the same reason: a source-only assertion passes on a stale compile.
@@ -200,6 +272,7 @@ describe("both halt conditions require a supporting citation (mt#3855)", () => {
     expect(content).toContain(NON_PROVENANCE_MARKER);
     expect(content).toContain(CONDITION1_MARKER);
     expect(content).toContain(QUOTE_SUPPORT_MARKER);
+    expect(content).toContain(OPEN_QUESTION_MARKER);
   });
 
   for (const surface of PROSE_SURFACES) {
@@ -209,6 +282,7 @@ describe("both halt conditions require a supporting citation (mt#3855)", () => {
       expect(content).toContain(NON_PROVENANCE_MARKER);
       expect(content).toContain(CONDITION1_MARKER);
       expect(content).toContain(QUOTE_SUPPORT_MARKER);
+      expect(content).toContain(OPEN_QUESTION_MARKER);
     });
   }
 

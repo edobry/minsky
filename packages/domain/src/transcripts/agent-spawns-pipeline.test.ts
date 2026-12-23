@@ -77,6 +77,14 @@ function makeDb(opts: {
   spawnsStore: Map<string, FakeSpawnRow>;
   /** Collects each `onConflictDoUpdate` argument the pipeline builds. */
   capturedConflictOpts?: unknown[];
+  /** `child:workspace` pairs that are linked already. */
+  linkedPairs?: Set<string>;
+  /** Counts link inserts and statements of every kind. */
+  counts?: { linkInserts: number; statements: number };
+  /** Collects what the query of the spawn turns is ordered by. */
+  orderedBy?: unknown[];
+  /** Make the read of the stored spawns reject. */
+  failStoredSpawnsQuery?: boolean;
 }) {
   const { turnRows, transcriptRows, spawnsStore } = opts;
   const capturedConflictOpts = opts.capturedConflictOpts ?? [];
@@ -94,6 +102,7 @@ function makeDb(opts: {
   const db = {
     select(_fields?: Record<string, unknown>) {
       const selectedFields = _fields ?? {};
+      if (opts.counts) opts.counts.statements++;
 
       return {
         from: (table: unknown) => {
@@ -113,7 +122,7 @@ function makeDb(opts: {
             innerJoin: (_joinTable: unknown, _condition: unknown) => ({
               where: (_condition2: unknown) => {
                 // Spawn-boundary query: join turn rows with transcript rows.
-                return Promise.resolve(
+                const joined = Promise.resolve(
                   turnRows.map((t) => {
                     const transcript = transcriptRows.find(
                       (tr) => tr.agentSessionId === t.agentSessionId
@@ -127,15 +136,46 @@ function makeDb(opts: {
                     };
                   })
                 );
+                // `runForSession` orders by turn; the full sweep does not.
+                return Object.assign(joined, {
+                  orderBy: (...columns: Array<{ name: string }>) => {
+                    opts.orderedBy?.push(...columns.map((column) => column.name));
+                    return joined;
+                  },
+                });
               },
             }),
             where: (_condition: unknown) => {
-              // Heuristic query on agent_transcripts: return rows whose cwd/startedAt match.
-              // We don't parse the drizzle condition — just return all transcript rows
-              // and let the pipeline filter. The heuristic test controls data to make
-              // one match or zero matches.
+              if ("parentToolUseId" in selectedFields) {
+                return opts.failStoredSpawnsQuery
+                  ? Promise.reject(new Error("simulated stored-spawns read failure"))
+                  : Promise.resolve([...spawnsStore.values()]);
+              }
+              if ("minskySessionId" in selectedFields) {
+                return Promise.resolve(
+                  [...(opts.linkedPairs ?? [])].map((pair) => {
+                    const [agentSessionId, minskySessionId] = pair.split(":");
+                    return { agentSessionId, minskySessionId };
+                  })
+                );
+              }
+              // Which children are stored: here, all that a call names.
+              if (!("startedAt" in selectedFields)) {
+                const calls = turnRows.flatMap(
+                  (turn) => turn.toolCalls as Record<string, string>[]
+                );
+                return Promise.resolve(
+                  calls.map((call) => ({ agentSessionId: call[CHILD_AGENT_SESSION_ID_KEY] }))
+                );
+              }
+              // Heuristic query on agent_transcripts. We don't parse the drizzle
+              // condition — just return all transcript rows; the pipeline compares
+              // the start times itself.
               return Promise.resolve(
-                transcriptRows.map((tr) => ({ agentSessionId: tr.agentSessionId }))
+                transcriptRows.map(({ agentSessionId, startedAt }) => ({
+                  agentSessionId,
+                  startedAt,
+                }))
               );
             },
           };
@@ -144,22 +184,21 @@ function makeDb(opts: {
     },
 
     insert(_table: unknown) {
+      if (opts.counts) opts.counts.statements++;
       return {
-        values(
-          values: Partial<FakeSpawnRow> & { parentAgentSessionId: string; parentTurnIndex: number }
-        ) {
-          const newRow: FakeSpawnRow = {
-            parentAgentSessionId: values.parentAgentSessionId,
-            parentTurnIndex: values.parentTurnIndex,
-            parentToolUseId: values.parentToolUseId ?? null,
-            childAgentSessionId: values.childAgentSessionId ?? null,
-            spawnType: values.spawnType ?? null,
-            agentKind: values.agentKind ?? null,
-            spawnedAt: values.spawnedAt ?? null,
-          };
-          const key = spawnKey(values.parentAgentSessionId, values.parentToolUseId ?? null);
-
+        values(rows: FakeSpawnRow[]) {
           return {
+            onConflictDoNothing(): Promise<void> {
+              const links = rows as unknown as Array<{
+                agentSessionId: string;
+                minskySessionId: string;
+              }>;
+              if (opts.counts) opts.counts.linkInserts++;
+              for (const link of links) {
+                opts.linkedPairs?.add(`${link.agentSessionId}:${link.minskySessionId}`);
+              }
+              return Promise.resolve();
+            },
             onConflictDoUpdate(_opts: unknown): Promise<void> {
               // Capture what the pipeline actually built, so a test can assert on
               // the REAL conflict clause rather than only on this fake's
@@ -171,11 +210,12 @@ function makeDb(opts: {
               // because a fake that plain-overwrites would let the regression
               // test below pass against the fake while production still lost
               // the link.
-              const existing = spawnsStore.get(key);
-              if (existing && newRow.childAgentSessionId === null) {
-                newRow.childAgentSessionId = existing.childAgentSessionId;
+              for (const row of rows) {
+                const key = spawnKey(row.parentAgentSessionId, row.parentToolUseId);
+                const childAgentSessionId =
+                  row.childAgentSessionId ?? spawnsStore.get(key)?.childAgentSessionId ?? null;
+                spawnsStore.set(key, { ...row, childAgentSessionId });
               }
-              spawnsStore.set(key, newRow);
               return Promise.resolve();
             },
           };
@@ -336,6 +376,15 @@ describe("extraction helpers", () => {
           call as Parameters<typeof extractChildSessionIdFromMetadata>[0]
         )
       ).toBe(SESSION_CHILD);
+    });
+
+    test("treats an empty projected child id as missing", () => {
+      const call = makeAgentToolCall({ sessionId: "" });
+      expect(
+        extractChildSessionIdFromMetadata(
+          call as Parameters<typeof extractChildSessionIdFromMetadata>[0]
+        )
+      ).toBeNull();
     });
 
     test("returns null when the projected child id is absent", () => {
@@ -1052,5 +1101,126 @@ describe("per-Agent-call spawn rows", () => {
     expect(result.spawnsWritten).toBe(2);
     expect(result.spawnsSkippedNoToolUseId).toBe(1);
     expect(spawnsStore.size).toBe(2);
+  });
+});
+
+describe("runForSession writes only what differs from the stored spawns (mt#5941)", () => {
+  const SESSIONS_DIR = "/state/minsky/sessions";
+  const WORKSPACE = "9682a708-8d6c-46af-91a9-c234ac1af445";
+
+  /** `count` spawns with known children, dispatched into a Minsky workspace. */
+  const spawnTurns = (count: number): FakeTurnRow[] =>
+    Array.from({ length: count }, (_, i) => {
+      const call = makeAgentToolCall({ id: `toolu_${i}`, sessionId: `child-${i}` });
+      const prompt = `Work in ${SESSIONS_DIR}/${WORKSPACE}`;
+      return makeSpawnTurn({ turnIndex: i, toolCall: { ...call, input: { prompt } } });
+    });
+
+  const extract = async (
+    store: Map<string, FakeSpawnRow>,
+    turnRows: FakeTurnRow[],
+    linkedPairs: Set<string>,
+    failStoredSpawnsQuery = false
+  ) => {
+    const upserts: unknown[] = [];
+    const counts = { linkInserts: 0, statements: 0 };
+    const db = makeDb({
+      turnRows,
+      transcriptRows: [],
+      spawnsStore: store,
+      capturedConflictOpts: upserts,
+      linkedPairs,
+      counts,
+      failStoredSpawnsQuery,
+    });
+    const result = await new AgentSpawnsPipeline(
+      db as unknown as import("drizzle-orm/postgres-js").PostgresJsDatabase,
+      SESSIONS_DIR
+    ).runForSession(SESSION_PARENT);
+    return { result, upserts: upserts.length, ...counts };
+  };
+
+  test("one more spawn after fifty writes one spawn and one link, in as few statements as after two", async () => {
+    const run = async (count: number) => {
+      const store = new Map<string, FakeSpawnRow>();
+      const linked = new Set<string>();
+      const all = spawnTurns(count + 1);
+      await extract(store, all.slice(0, count), linked);
+      return { ...(await extract(store, all, linked)), stored: store.size, links: linked.size };
+    };
+
+    const many = await run(50);
+    const few = await run(2);
+
+    expect(many).toMatchObject({ upserts: 1, linkInserts: 1, stored: 51, links: 51 });
+    expect(many.statements).toBe(few.statements);
+    expect(many.result).toMatchObject({ spawnsWritten: 51, spawnLinksWritten: 51 });
+  });
+
+  test("a spawn that moved to another turn, or got its child, is written again", async () => {
+    const store = new Map<string, FakeSpawnRow>();
+    const linked = new Set<string>();
+    const [first, second] = spawnTurns(2);
+    if (!first || !second) throw new Error("no spawns");
+    const running = makeSpawnTurn({ turnIndex: 1, toolCall: makeAgentToolCall({ id: "toolu_1" }) });
+    await extract(store, [first, running], linked);
+
+    const moved = [{ ...first, turnIndex: 7 }, second];
+    const { upserts } = await extract(store, moved, linked);
+
+    const rebuilt = new Map<string, FakeSpawnRow>();
+    await extract(rebuilt, moved, new Set());
+    expect(upserts).toBe(1); // both rows in one statement
+    expect([...store.entries()].sort()).toEqual([...rebuilt.entries()].sort());
+  });
+
+  test("a call that stands in two turns has one row, for the later turn", async () => {
+    const store = new Map<string, FakeSpawnRow>();
+    const linked = new Set<string>();
+    const [first] = spawnTurns(1);
+    if (!first) throw new Error("no spawns");
+    const twice = [first, { ...first, turnIndex: 5 }];
+
+    await extract(store, twice, linked);
+    expect([...store.values()].map((row) => row.parentTurnIndex)).toEqual([5]);
+    const { upserts, result } = await extract(store, twice, linked);
+    expect({ upserts, spawnsWritten: result.spawnsWritten }).toEqual({
+      upserts: 0,
+      spawnsWritten: 1,
+    });
+  });
+
+  test("a link that is missing for a stored spawn is written", async () => {
+    const store = new Map<string, FakeSpawnRow>();
+    const turns = spawnTurns(3);
+    await extract(store, turns, new Set());
+    const linked = new Set([`child-0:${WORKSPACE}`, `child-2:${WORKSPACE}`]);
+
+    const { upserts, linkInserts } = await extract(store, turns, linked);
+
+    expect({ upserts, linkInserts }).toEqual({ upserts: 0, linkInserts: 1 });
+    expect(linked).toContain(`child-1:${WORKSPACE}`);
+  });
+
+  test("when the stored spawns cannot be read, nothing is written", async () => {
+    const { upserts, linkInserts, result } = await extract(
+      new Map(),
+      spawnTurns(2),
+      new Set(),
+      true
+    );
+    expect(result.firstError).toEqual(new Error("simulated stored-spawns read failure"));
+    expect({ upserts, linkInserts }).toEqual({ upserts: 0, linkInserts: 0 });
+  });
+});
+
+describe("the spawn turns of one chat (mt#6068)", () => {
+  test("are read in turn order, so that the later turn of a call counts", async () => {
+    const orderedBy: unknown[] = [];
+    const db = makeDb({ turnRows: [], transcriptRows: [], spawnsStore: new Map(), orderedBy });
+
+    await makePipeline(db).runForSession("aaaaaaaa-0000-0000-0000-000000000001");
+
+    expect(orderedBy).toEqual(["turn_index"]);
   });
 });

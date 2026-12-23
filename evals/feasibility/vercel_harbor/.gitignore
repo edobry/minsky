@@ -1,0 +1,4 @@
+node_modules/
+.stage/
+out/
+__pycache__/

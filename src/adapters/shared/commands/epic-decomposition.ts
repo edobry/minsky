@@ -25,9 +25,8 @@ import { eq, and, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory, defineCommand } from "../command-registry";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
-import type { SqlCapablePersistenceProvider } from "@minsky/domain/persistence/types";
 import {
   taskRelationshipsTable,
   PARENT_RELATIONSHIP_TYPE,
@@ -41,6 +40,7 @@ import {
   type EpicChildSnapshot,
   type EpicStalenessCandidate,
 } from "@minsky/domain/detectors/epic-decomposition-staleness";
+import { trySqlDatabase } from "./resolve-sql-database";
 
 // ---------------------------------------------------------------------------
 // Output shapes
@@ -205,19 +205,11 @@ export function buildAuditResult(
 // ---------------------------------------------------------------------------
 
 async function resolveDb(container: AppContainerInterface | undefined): Promise<AuditDb | null> {
-  if (!container?.has("persistence")) return null;
-  try {
-    const persistenceProvider = container.get("persistence") as SqlCapablePersistenceProvider;
-    if (!persistenceProvider.getDatabaseConnection) return null;
-    const db = await persistenceProvider.getDatabaseConnection();
-    if (!db) return null;
-    return db as AuditDb;
-  } catch (err: unknown) {
-    log.warn("epic-decomposition: could not initialize db connection", {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return null;
-  }
+  const db = await trySqlDatabase(
+    container,
+    "epic-decomposition: could not initialize db connection"
+  );
+  return db as AuditDb | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -287,7 +279,7 @@ export function registerEpicDecompositionCommands(container?: AppContainerInterf
           return buildAuditResult(epicId, snapshots.length, candidates);
         } catch (error) {
           log.error("epic-decomposition.audit failed", {
-            error: getErrorMessage(error),
+            error: getLoggableErrorSummary(error),
             epicId,
           });
           throw error;

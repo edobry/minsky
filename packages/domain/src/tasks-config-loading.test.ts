@@ -1,72 +1,92 @@
-/**
- * Test-Driven Bug Fix for Configuration Loading Issue
- *
- * Bug Description: listTasksFromParams and getTaskFromParams were not properly
- * reading the tasks.backend configuration due to incorrect property path access.
- *
- * Root Cause: Code was accessing configResult.data.tasks.backend instead of
- * configResult.config.tasks.backend, causing silent fallback to markdown backend.
- *
- * Steps to Reproduce:
- * 1. Set tasks.backend = "minsky" in configuration
- * 2. Call listTasksFromParams() or getTaskFromParams() without explicit backend param
- * 3. Functions should use minsky backend but were falling back to markdown
- */
+import { describe, expect, it } from "bun:test";
+import { ConfigurationLoader } from "./configuration/loader";
+import { getTaskFromParams, listTasksFromParams } from "./tasks";
+import { createPartialMock } from "../../../src/utils/test-utils/mocking";
+import { FakePersistenceProvider } from "./persistence/fake-persistence-provider";
+import { createTaskService, type TaskBackend } from "./tasks/multi-backend-service";
+import { createConfiguredTaskService } from "./tasks/taskService";
 
-import { describe, it, expect } from "bun:test";
+describe("Task configuration loading", () => {
+  it("exposes the default backend under config.tasks.backend", async () => {
+    const result = await new ConfigurationLoader({ sourcesToLoad: ["defaults"] }).load();
 
-// Mock the configuration loader to simulate the bug scenario
-const mockConfigLoader = {
-  load: async () => ({
-    // This is the actual structure returned by ConfigurationLoader
-    config: {
-      tasks: {
-        backend: "minsky",
-        strictIds: false,
-      },
-    },
-    sources: [],
-    validationResult: { success: true },
-    loadedAt: new Date(),
-    mergeOrder: [],
-    effectiveValues: {},
-    // Note: success and data properties are undefined/missing
-    // This is what caused the original bug
-  }),
-};
-
-describe("Configuration Loading Bug Fix", () => {
-  describe("Bug: Incorrect property path access in configuration loading", () => {
-    it("should read backend from config.tasks.backend, not data.tasks.backend", async () => {
-      // Bug Documentation: The original code accessed configResult.data.tasks.backend
-      // but the actual structure has configResult.config.tasks.backend
-
-      const configResult = await mockConfigLoader.load();
-
-      // This demonstrates the bug - data property doesn't exist
-      expect((configResult as any).data).toBeUndefined();
-
-      // But config property does exist and contains the backend setting
-      expect(configResult.config.tasks.backend).toBe("minsky");
-    });
+    expect(result).not.toHaveProperty("data");
+    expect(result.config.tasks?.backend).toBe("minsky");
   });
 
-  describe("Regression Prevention", () => {
-    it("should document the correct ConfigurationLoadResult structure", () => {
-      // This test documents the expected structure to prevent future bugs
-      const expectedStructure = {
-        config: expect.any(Object), // ✅ Contains actual configuration
-        sources: expect.any(Array),
-        validationResult: expect.any(Object),
-        loadedAt: expect.any(Date),
-        mergeOrder: expect.any(Array),
-        effectiveValues: expect.any(Object),
-        // success: undefined            // ❌ This property doesn't exist
-        // data: undefined               // ❌ This property doesn't exist
-      };
+  it("returns source, validation and merge metadata alongside the configuration", async () => {
+    const result = await new ConfigurationLoader({ sourcesToLoad: ["defaults"] }).load();
 
-      // Future developers should access configResult.config, not configResult.data
-      expect(mockConfigLoader.load()).resolves.toMatchObject(expectedStructure);
+    expect(result).toMatchObject({
+      config: expect.any(Object),
+      sources: expect.any(Array),
+      validationResult: { success: true },
+      loadedAt: expect.any(Date),
+      mergeOrder: ["defaults"],
+      effectiveValues: expect.any(Object),
     });
+  });
+});
+
+describe("Task queries without a backend override", () => {
+  const task = { id: "mt#42", title: "Configured task", status: "TODO" } as const;
+
+  const workspacePath = "/fake/project";
+
+  async function configuredService(backend: "minsky" | "github") {
+    const { config } = await new ConfigurationLoader({ sourcesToLoad: ["defaults"] }).load();
+    return createConfiguredTaskService(
+      { workspacePath, persistenceProvider: new FakePersistenceProvider() },
+      {
+        loadTaskConfiguration: async () => ({ ...config, tasks: { ...config.tasks, backend } }),
+        createTaskService: (settings) => {
+          const service = createTaskService(settings);
+          service.registerBackend(
+            createPartialMock<TaskBackend>({
+              name: "minsky",
+              prefix: "mt",
+              listTasks: async () => [task],
+              getTask: async (id) => (id === task.id ? task : null),
+            })
+          );
+          service.registerBackend(
+            createPartialMock<TaskBackend>({
+              name: "github",
+              prefix: "gh",
+              listTasks: async () => [],
+              getTask: async () => null,
+            })
+          );
+          return service;
+        },
+      }
+    );
+  }
+
+  it("uses the configured default for bare IDs even when another backend registered first", async () => {
+    const service = await configuredService("github");
+
+    expect(await service.getBackendForTask?.("42")).toBe("github");
+    expect(await service.getBackendForTask?.(task.id)).toBe("minsky");
+  });
+
+  it("uses the configured Minsky default when GitHub is also registered", async () => {
+    const service = await configuredService("minsky");
+
+    expect(await service.getBackendForTask?.("42")).toBe("minsky");
+  });
+
+  // List aggregates the registered backends, and get normalizes a bare number to mt#.
+  // The routing assertions above exercise the separate default-backend decision.
+  it("lists tasks from the configured service", async () => {
+    const taskService = await configuredService("minsky");
+
+    expect(await listTasksFromParams({}, { taskService })).toEqual([task]);
+  });
+
+  it("looks up a bare task number through the configured service", async () => {
+    const taskService = await configuredService("minsky");
+
+    expect(await getTaskFromParams({ taskId: "42" }, { taskService })).toEqual(task);
   });
 });

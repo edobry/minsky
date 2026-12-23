@@ -15,6 +15,7 @@ import type { KnowledgeDocument, KnowledgeSourceProvider, ListOptions } from "..
 import { IntelligentRetryService } from "../../ai/intelligent-retry-service";
 import { isRetryableGoogleDocsError } from "../../ai/request-resilience";
 import { createSign } from "crypto";
+import { matchesExcludePattern, type FetchFn } from "./provider-common";
 
 // ---------------------------------------------------------------------------
 // Google API constants
@@ -59,12 +60,6 @@ interface ServiceAccountKey {
   private_key_id?: string;
   project_id?: string;
 }
-
-// ---------------------------------------------------------------------------
-// Fetch function type for DI
-// ---------------------------------------------------------------------------
-
-export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
 // ---------------------------------------------------------------------------
 // Token cache entry (for service account)
@@ -125,22 +120,6 @@ function buildServiceAccountJwt(key: ServiceAccountKey, scopes: string): string 
   const signature = base64url(sign.sign(key.private_key));
 
   return `${signingInput}.${signature}`;
-}
-
-// ---------------------------------------------------------------------------
-// Helper: check if a name matches any exclude pattern (simple glob: * wildcard)
-// ---------------------------------------------------------------------------
-
-function matchesExcludePattern(name: string, patterns: string[]): boolean {
-  if (patterns.length === 0) return false;
-  return patterns.some((pattern) => {
-    const regexStr = pattern
-      .split("*")
-      .map((segment) => segment.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
-      .join(".*");
-    const regex = new RegExp(`^${regexStr}$`, "i");
-    return regex.test(name);
-  });
 }
 
 // ---------------------------------------------------------------------------

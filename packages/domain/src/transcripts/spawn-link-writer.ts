@@ -39,14 +39,18 @@
  * @see mt#2756 — this file
  */
 
+import { inArray } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 
 import { getSessionsDir } from "@minsky/shared/paths";
 import { log } from "@minsky/shared/logger";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import { agentTranscriptTurnsTable } from "../storage/schemas/agent-transcript-turns-schema";
 import { agentSpawnsTable } from "../storage/schemas/agent-spawns-schema";
+import { agentTranscriptsTable } from "../storage/schemas/agent-transcripts-schema";
 import { minskySessionLinksTable } from "../storage/schemas/minsky-session-links-schema";
 import { getLoggableErrorSummary } from "../errors/index";
+import type { ConversationId } from "../ids";
 import { findAgentToolCall } from "./agent-tool-call-shape";
 
 /** Link-type value written by this module (mt#1313's `subagent_spawn` class). */
@@ -60,20 +64,6 @@ export const SUBAGENT_SPAWN_LINK_TYPE = "subagent_spawn";
  * link gets the same confidence.
  */
 export const SUBAGENT_SPAWN_CONFIDENCE = 1.0;
-
-/**
- * Escape every regex metacharacter in a literal string so it can be embedded
- * verbatim inside a dynamically-constructed `RegExp` pattern. This is the
- * standard MDN-documented `escapeRegExp` form
- * (developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Regular_expressions) —
- * named and isolated here (rather than inlined) so a reader doesn't have to
- * re-derive that the character class covers every metacharacter, including
- * `[` and `]` (see the `escapes regex special characters` test cases in
- * spawn-link-writer.test.ts for explicit `[`/`]` coverage).
- */
-function escapeRegExpLiteral(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 /**
  * Extract the Minsky workspace session id embedded in a subagent dispatch
@@ -102,7 +92,7 @@ export function extractMinskySessionIdFromPrompt(
   if (!prompt || typeof prompt !== "string") return null;
 
   const normalizedRoot = sessionsDir.endsWith("/") ? sessionsDir.slice(0, -1) : sessionsDir;
-  const escapedRoot = escapeRegExpLiteral(normalizedRoot);
+  const escapedRoot = escapeRegExp(normalizedRoot);
   const match = prompt.match(new RegExp(`${escapedRoot}/([A-Za-z0-9-]+)`));
   return match?.[1] || null;
 }
@@ -111,7 +101,7 @@ export function extractMinskySessionIdFromPrompt(
  * Discriminated outcome of {@link writeSpawnLink} (mt#2756 R1 — replaces a
  * collapsing `boolean` return). A caller that only sees `false` cannot tell
  * WHY the link wasn't written: "there's no child conversation to link at
- * all" (`no-child`), "the child exists but its dispatch prompt wasn't
+ * all, or it is not stored yet" (`no-child`), "the child exists but its dispatch prompt wasn't
  * Minsky-shaped" (`no-prompt-match`), and "the DB write itself failed"
  * (`error`) are three distinct, actionable causes with different operator
  * responses — conflating them into one boolean was the exact ambiguity a
@@ -148,33 +138,81 @@ export async function writeSpawnLink(
   prompt: unknown,
   sessionsDir?: string
 ): Promise<WriteSpawnLinkOutcome> {
-  if (!childAgentSessionId) return "no-child";
+  const spawn = { childAgentSessionId: childAgentSessionId ?? null, prompt };
+  const counts = await writeSpawnLinks(db, [spawn], () => false, sessionsDir);
+  const outcomes: WriteSpawnLinkOutcome[] = ["written", "no-child", "no-prompt-match"];
+  return outcomes.find((outcome) => counts[outcome] > 0) ?? "error";
+}
 
-  const promptText = typeof prompt === "string" ? prompt : null;
-  const minskySessionId = extractMinskySessionIdFromPrompt(
-    promptText,
-    sessionsDir ?? getSessionsDir()
-  );
-  if (!minskySessionId) return "no-prompt-match";
-
-  try {
-    await db
-      .insert(minskySessionLinksTable)
-      .values({
+/**
+ * Like {@link writeSpawnLink}, for several spawns in one statement.
+ *
+ * @param isLinked - Whether a pair is known to be linked already; it needs no write then.
+ * @returns how many spawns had each outcome.
+ */
+export async function writeSpawnLinks(
+  db: PostgresJsDatabase,
+  spawns: Array<{ childAgentSessionId: string | null; prompt: unknown }>,
+  isLinked: (childAgentSessionId: string, minskySessionId: string) => boolean,
+  sessionsDir: string = getSessionsDir()
+): Promise<Record<WriteSpawnLinkOutcome, number> & { firstError?: unknown }> {
+  const counts: Record<WriteSpawnLinkOutcome, number> & { firstError?: unknown } = {
+    written: 0,
+    "no-child": 0,
+    "no-prompt-match": 0,
+    error: 0,
+  };
+  const missing: Array<typeof minskySessionLinksTable.$inferInsert> = [];
+  for (const { childAgentSessionId, prompt } of spawns) {
+    const minskySessionId = extractMinskySessionIdFromPrompt(
+      typeof prompt === "string" ? prompt : null,
+      sessionsDir
+    );
+    if (!childAgentSessionId) counts["no-child"]++;
+    else if (!minskySessionId) counts["no-prompt-match"]++;
+    else if (isLinked(childAgentSessionId, minskySessionId)) counts["written"]++;
+    else {
+      missing.push({
         agentSessionId: childAgentSessionId,
         minskySessionId,
         linkType: SUBAGENT_SPAWN_LINK_TYPE,
         confidence: SUBAGENT_SPAWN_CONFIDENCE,
-      })
-      .onConflictDoNothing();
-    return "written";
-  } catch (err) {
-    log.warn(`writeSpawnLink: failed to upsert link for session ${childAgentSessionId}`, {
-      error: getLoggableErrorSummary(err),
-      minskySessionId,
-    });
-    return "error";
+      });
+    }
   }
+  if (missing.length === 0) return counts;
+
+  try {
+    const children = await loadStoredChats(
+      db,
+      missing.map((link) => link.agentSessionId)
+    );
+    const links = missing.filter((link) => children.has(link.agentSessionId));
+    counts["no-child"] += missing.length - links.length;
+    if (links.length === 0) return counts;
+    await db.insert(minskySessionLinksTable).values(links).onConflictDoNothing();
+    counts["written"] += links.length;
+  } catch (err) {
+    counts["error"] += missing.length;
+    counts.firstError = err;
+    log.warn("writeSpawnLinks: failed to insert links", {
+      error: getLoggableErrorSummary(err),
+      links: missing.map((link) => [link.agentSessionId, link.minskySessionId]),
+    });
+  }
+  return counts;
+}
+
+/** A link refers to its child's row, and one child without a row would fail the whole statement. */
+async function loadStoredChats(
+  db: PostgresJsDatabase,
+  agentSessionIds: string[]
+): Promise<Set<string>> {
+  const rows = await db
+    .select({ agentSessionId: agentTranscriptsTable.agentSessionId })
+    .from(agentTranscriptsTable)
+    .where(inArray(agentTranscriptsTable.agentSessionId, agentSessionIds as ConversationId[]));
+  return new Set(rows.map((row) => row.agentSessionId));
 }
 
 /**
@@ -246,6 +284,7 @@ export async function backfillSpawnLinks(
   result.spawnsScanned = rows.length;
   const resolvedSessionsDir = sessionsDir ?? getSessionsDir();
 
+  // eslint-disable-next-line custom/no-db-call-in-loop -- one-time backfill, started by hand
   for (const row of rows) {
     if (!row.childAgentSessionId) {
       result.linksSkippedNoMatch++;

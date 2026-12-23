@@ -16,9 +16,7 @@ import { sessionPrChecksCommandParams } from "./session-parameters";
 import { sessionPrChecks, trimChecksResult } from "@minsky/domain/session/commands/pr-subcommands";
 import type { TrimmedChecksResult } from "@minsky/domain/session/commands/pr-subcommands";
 import type { CheckRunResult, ChecksResult } from "@minsky/domain/repository/github-pr-checks";
-import { McpErrorCode } from "@minsky/domain/errors/mcp-error-codes";
-import { mcpStructuredError } from "@minsky/domain/errors/mcp-structured-errors";
-import { classifyOctokitOriginReadError, withOriginalMessage } from "./merge-error-classification";
+import { throwIfOctokitTransportError } from "./merge-error-classification";
 
 // ── Formatting helpers ───────────────────────────────────────────────────
 
@@ -66,17 +64,57 @@ function formatCheckLine(check: CheckRunResult): string {
 export function formatChecksStatusLine(result: {
   allPassed: boolean;
   timedOut?: boolean;
+  notFinished?: string;
   mergeBlocked?: string;
+  workflowRunsUnreadable?: string;
+  checkRunsIncomplete?: string;
   summary: { failed: number; pending: number };
 }): string {
-  const { allPassed, timedOut, mergeBlocked, summary } = result;
+  const { allPassed, timedOut, notFinished, mergeBlocked, summary } = result;
+  const unreadable = result.workflowRunsUnreadable ?? result.checkRunsIncomplete;
+  if (notFinished) return `${ICON_PENDING} ${notFinished}`;
   if (mergeBlocked) {
     return `${ICON_FAIL} Checks cannot be read as merge-readiness — ${mergeBlocked}`;
   }
   if (allPassed) return `${ICON_PASS} All checks passed`;
+  if (unreadable && summary.failed === 0) {
+    return `${ICON_PENDING} Not confirmed — ${unreadable}`;
+  }
   if (timedOut) return `${ICON_PENDING} Timed out — ${summary.pending} check(s) still pending`;
   if (summary.failed > 0) return `${ICON_FAIL} ${summary.failed} check(s) failed`;
   return `${ICON_PENDING} ${summary.pending} check(s) pending`;
+}
+
+/** The whole text output: verdict, counts, then one line per check. */
+export function formatChecksMessage(result: ChecksResult): string {
+  const { summary, checks } = result;
+  const statusLine = formatChecksStatusLine(result);
+
+  const summaryLine =
+    `Checks: ${summary.total} total, ` +
+    `${summary.passed} passed, ` +
+    `${summary.failed} failed, ` +
+    `${summary.pending} pending`;
+
+  const lines: string[] = [statusLine, summaryLine];
+
+  // mt#5791: a run with a listed pending job has no entry of its own in
+  // `checks`, so the workflow is named here.
+  if (result.pendingWorkflowRuns?.length) {
+    const runs = result.pendingWorkflowRuns.map((run) => `${run.name} (${run.status})`);
+    lines.push(`Unfinished workflow runs: ${runs.join(", ")}`);
+  }
+  lines.push("");
+
+  if (checks.length === 0) {
+    lines.push("  (no checks reported)");
+  } else {
+    for (const check of checks) {
+      lines.push(formatCheckLine(check));
+    }
+  }
+
+  return lines.join("\n");
 }
 
 /**
@@ -152,26 +190,7 @@ export function createSessionPrChecksCommand(getDeps: LazySessionDeps): CommandD
         }
 
         // --- Text output ---
-        const { summary, checks } = result;
-        const statusLine = formatChecksStatusLine(result);
-
-        const summaryLine =
-          `Checks: ${summary.total} total, ` +
-          `${summary.passed} passed, ` +
-          `${summary.failed} failed, ` +
-          `${summary.pending} pending`;
-
-        const lines: string[] = [statusLine, summaryLine, ""];
-
-        if (checks.length === 0) {
-          lines.push("  (no checks reported)");
-        } else {
-          for (const check of checks) {
-            lines.push(formatCheckLine(check));
-          }
-        }
-
-        return { success: true, message: lines.join("\n") };
+        return { success: true, message: formatChecksMessage(result) };
       } catch (error) {
         // ORDERING (mt#2888, fixed per PR #2018 R1): preserve already
         // domain-typed errors (ResourceNotFoundError — missing session/PR;
@@ -180,7 +199,7 @@ export function createSessionPrChecksCommand(getDeps: LazySessionDeps): CommandD
         // limit" for unrelated reasons can never be reclassified into a
         // transport-error shape. Then classify what's LEFT using a TIGHT
         // match on handleOctokitError's exact headline text
-        // (classifyOctokitOriginReadError — see merge-error-
+        // (throwIfOctokitTransportError → classifyOctokitOriginReadError — see merge-error-
         // classification.ts's module doc for why this is narrower than
         // classifyMergeError). Anything that doesn't match either headline
         // falls through to the original generic MinskyError wrap, matching
@@ -189,30 +208,7 @@ export function createSessionPrChecksCommand(getDeps: LazySessionDeps): CommandD
           throw error;
         }
 
-        const errorClass = classifyOctokitOriginReadError(error);
-        const originalMessage = error instanceof Error ? error.message : String(error);
-
-        if (errorClass.kind === "rate-limit") {
-          throw mcpStructuredError({
-            code: McpErrorCode.RATE_LIMITED,
-            summary: withOriginalMessage(
-              "GitHub API rate limit exceeded while fetching PR checks — wait a few minutes before retrying",
-              originalMessage
-            ),
-            details: { originalMessage },
-          });
-        }
-        if (errorClass.kind === "degraded") {
-          const statusSuffix = errorClass.status ? ` (HTTP ${errorClass.status})` : "";
-          throw mcpStructuredError({
-            code: McpErrorCode.SERVICE_DEGRADED,
-            summary: withOriginalMessage(
-              `GitHub API degraded/unavailable while fetching PR checks${statusSuffix}`,
-              originalMessage
-            ),
-            details: { originalMessage },
-          });
-        }
+        throwIfOctokitTransportError(error, "fetching PR checks");
 
         throw new MinskyError(`Failed to get session PR checks: ${getErrorMessage(error)}`);
       }

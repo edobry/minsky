@@ -34,6 +34,7 @@ import {
   createPullRequest as createPR,
   updatePullRequest as updatePR,
   closePullRequest as closePR,
+  getMergeTarget,
   mergePullRequest as mergePR,
   getPullRequestDetails as getPRDetails,
   getPullRequestDiff as getPRDiff,
@@ -58,6 +59,7 @@ import {
   listReviews as listReviewsImpl,
   getPullRequestCreatedAt as getPullRequestCreatedAtImpl,
   getPullRequestHeadSha as getPullRequestHeadShaImpl,
+  getPullRequestHeadSince as getPullRequestHeadSinceImpl,
   listChangedFiles as listChangedFilesImpl,
   listReviewComments as listReviewCommentsImpl,
 } from "./github-pr-review";
@@ -68,7 +70,12 @@ import {
   type SubmitCheckRunResult,
 } from "./github-checks-run";
 import { handleOctokitError } from "./github-error-handler";
-import type { ReviewListEntry, PrChangedFile, PostedReviewComment } from "./index";
+import type {
+  ReviewListEntry,
+  PrChangedFile,
+  PostedReviewComment,
+  PullRequestHeadSince,
+} from "./index";
 import { FallbackTokenProvider, type TokenProvider } from "../auth";
 import {
   listWorkflowRuns as listWorkflowRunsImpl,
@@ -719,9 +726,15 @@ Repository: https://github.com/${this.owner}/${this.repo}
           (prNum: number, octokit: Octokit) => diagnoseMergeBlocker(gh, prNum, octokit),
           options?.mergeTrailers,
           options?.tokenOverride,
-          options?.bypassAuditMessage
+          options?.bypassAuditMessage,
+          options?.reviewPrecondition,
+          undefined,
+          undefined,
+          options?.headSha
         );
       },
+
+      getMergeTarget: (prNumber: number) => getMergeTarget(this.requireGitHubContext(), prNumber),
 
       get: async (options: { prIdentifier?: string | number; session?: string }) => {
         const gh = this.requireGitHubContext();
@@ -843,6 +856,14 @@ Repository: https://github.com/${this.owner}/${this.repo}
       getPullRequestHeadSha: async (prIdentifier: string | number): Promise<string> => {
         const gh = this.requireGitHubContext();
         return getPullRequestHeadShaImpl(gh, prIdentifier);
+      },
+
+      getPullRequestHeadSince: async (
+        prIdentifier: string | number,
+        headSha: string
+      ): Promise<PullRequestHeadSince> => {
+        const gh = this.requireGitHubContext();
+        return getPullRequestHeadSinceImpl(gh, prIdentifier, headSha);
       },
 
       listChangedFiles: async (prIdentifier: string | number): Promise<PrChangedFile[]> => {

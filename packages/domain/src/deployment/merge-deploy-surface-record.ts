@@ -36,7 +36,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import * as os from "node:os";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 import { isDeploySurfaceFile, isLocalAppDeploySurfaceFile } from "./deploy-surface";
 
 /** Filename under the Minsky state dir. */
@@ -63,21 +63,8 @@ export interface MergeDeploySurfaceRecord {
 /** The on-disk shape: key (task id) -> verdict. */
 export type MergeDeploySurfaceStore = Record<string, MergeDeploySurfaceRecord>;
 
-/**
- * Resolve the Minsky state dir. Mirrors `inject-prod-state.ts`'s replication of
- * `getMinskyStateDir()` — same `process.env.HOME` precedence — because the hooks
- * tree is a separate module graph and cannot import the domain helper.
- */
-function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || join(process.env["HOME"] || os.homedir(), ".local/state");
-  return join(xdgStateHome, "minsky");
-}
-
 export function getMergeDeploySurfaceRecordPath(): string {
-  return join(getStateDir(), RECORD_FILENAME);
+  return join(getMinskyStateDirWithOverride(), RECORD_FILENAME);
 }
 
 /**

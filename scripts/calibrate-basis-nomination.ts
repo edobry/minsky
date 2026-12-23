@@ -56,10 +56,6 @@
 
 import "reflect-metadata";
 
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
-
 import {
   analyzeNegativeConstraints,
   BASIS_WINDOW_CHARS,
@@ -69,72 +65,12 @@ import {
   cosineSimilarity,
   splitCandidateSegments,
 } from "@minsky/domain/detectors/embedding-nomination";
-
-/**
- * Claude Code stores a project's transcripts under a directory named by
- * flattening the project's absolute path (`/` and `.` -> `-`). Deriving it from
- * `cwd` rather than hardcoding one operator's path (PR #3033 R1) is what makes
- * this reproducible on another machine; `--transcript-dir` overrides for the
- * case where the corpus lives somewhere else.
- */
-function defaultTranscriptDir(): string {
-  // Normalize the separator before flattening (PR #3033 R2): on Windows `cwd()`
-  // returns `C:\Users\...`, whose backslashes the character class below would
-  // leave intact, producing a directory name that matches nothing. Folding `\`
-  // to `/` first makes the flattening platform-independent.
-  const flattened = process.cwd().replace(/\\/g, "/").replace(/[/.:]/g, "-");
-  return path.join(os.homedir(), ".claude", "projects", flattened);
-}
+import { collectDispatchPrompts, defaultTranscriptDir } from "./lib/dispatch-prompts";
 
 interface Window {
   text: string;
   /** True when Rung 1 already recognized a basis — the nullification population. */
   rung1HasBasis: boolean;
-}
-
-/** Extract every dispatch prompt from the local transcripts. */
-function collectDispatchPrompts(transcriptDir: string, limit?: number): string[] {
-  let files: string[];
-  try {
-    files = fs
-      .readdirSync(transcriptDir)
-      .filter((f) => f.endsWith(".jsonl"))
-      .map((f) => path.join(transcriptDir, f));
-  } catch {
-    // intentional-swallow: an absent transcript dir means an empty corpus, which
-    // the caller reports as a SKIP rather than a failure.
-    return [];
-  }
-
-  const prompts: string[] = [];
-  for (const file of files) {
-    let raw: string;
-    try {
-      raw = fs.readFileSync(file, "utf8");
-    } catch {
-      // intentional-swallow: one unreadable transcript must not abort the sweep.
-      continue;
-    }
-    for (const line of raw.split("\n")) {
-      if (line.trim() === "" || !line.includes('"prompt"')) continue;
-      try {
-        const rec = JSON.parse(line) as {
-          message?: { content?: { type?: string; name?: string; input?: { prompt?: string } }[] };
-        };
-        for (const block of rec.message?.content ?? []) {
-          if (block.type !== "tool_use") continue;
-          if (block.name !== "Task" && block.name !== "Agent") continue;
-          const p = block.input?.prompt;
-          if (typeof p === "string" && p.trim().length > 0) prompts.push(p);
-        }
-      } catch {
-        // intentional-swallow: a torn line is expected in a live-appended log.
-        continue;
-      }
-      if (limit !== undefined && prompts.length >= limit) return prompts;
-    }
-  }
-  return prompts;
 }
 
 /** Every prohibition window in the corpus, labeled by Rung 1's verdict. */
@@ -202,18 +138,24 @@ async function main(): Promise<void> {
   );
   await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
 
-  const { resolveNominationDeps } = await import(
+  const { resolveNominationDeps, describeNominationDepsResolution } = await import(
     "@minsky/domain/detectors/embedding-nomination-factory"
   );
-  const deps = await resolveNominationDeps();
-  if (deps === null || !deps.semantic) {
+  const resolution = await resolveNominationDeps();
+  if (resolution.kind !== "resolved") {
     process.stdout.write(
-      "SKIP: no semantic embedding provider available — calibration needs live embeddings.\n"
+      `SKIP: embedding provider ${describeNominationDepsResolution(resolution)} — calibration needs live embeddings.\n`
+    );
+    process.exit(2);
+  }
+  const deps = resolution.deps;
+  if (!deps.semantic) {
+    process.stdout.write(
+      "SKIP: the configured embedding provider is non-semantic — calibration needs live embeddings.\n"
     );
     process.exit(2);
   }
 
-  // Bind after the null check so the closure below needs no non-null assertion.
   const embeddings = deps.embeddingService;
 
   // One batched embed of the exemplar set, reused for every window.

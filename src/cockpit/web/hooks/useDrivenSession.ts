@@ -37,6 +37,7 @@ import {
   type DrivenSessionInteractionState,
   type DrivenSessionResultSummary,
 } from "../lib/driven-session-accumulator";
+import { fetchSessionDriverRegistry } from "./useConversationAddress";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -89,6 +90,22 @@ export interface UseDrivenSessionResult {
   resultSummary: DrivenSessionResultSummary | null;
   errorMessage: string | null;
   harnessSessionId: string | null;
+  /** The `--model` value this chat was started with (mt#5990), from the
+   * registry snapshot; `null` when none was passed or it is not known yet. */
+  askedModel: string | null;
+  /** The model the run reports; `null` until it says. */
+  reportedModel: string | null;
+  /**
+   * Which harness drives this session (mt#4935) — `"claude-code"` today.
+   * Read from the registry snapshot (`GET /api/driven-session`), NOT the WS
+   * event stream: unlike `harnessSessionId`, it is static for the record's
+   * whole life and was never something to fold out of a stream-json frame.
+   * `null` until the registry read resolves (or for a falsy `localId`).
+   */
+  harnessKind: string | null;
+  /** Credential/identity posture (mt#4935) — `"subscription"` or `"api-key"`.
+   * Same registry-read source and lifecycle as `harnessKind`. */
+  authMode: string | null;
   /**
    * Send operator input as `{"text": ...}`. When the channel is not yet open —
    * the window between a spawn POST returning and the child's first frame, or
@@ -153,6 +170,19 @@ function deriveStatus(
   return "live";
 }
 
+function askedModelFromArgv(argv: readonly string[] | undefined): string | null {
+  const flag = argv?.indexOf("--model") ?? -1;
+  return flag >= 0 ? (argv?.[flag + 1] ?? null) : null;
+}
+
+/** The static record fields before the registry has been read. */
+const UNREAD_RECORD: {
+  localId: string | null;
+  harnessKind: string | null;
+  authMode: string | null;
+  askedModel: string | null;
+} = { localId: null, harnessKind: null, authMode: null, askedModel: null };
+
 /**
  * Subscribe to the driven-session WS channel at `localId` (the
  * `DrivenSessionRecord.localId` returned by `POST /api/driven-session`).
@@ -161,6 +191,51 @@ function deriveStatus(
  *   idle (no connection) and returns empty/initial state.
  */
 export function useDrivenSession(localId: string | null | undefined): UseDrivenSessionResult {
+  // mt#4935 — harnessKind/authMode, unlike everything else this hook tracks,
+  // are NOT observed over the WS channel: they are static record fields, read
+  // from the SAME registry snapshot `GET /api/driven-session` that
+  // `useConversationAddress` already reads (reusing its `fetchSessionDriverRegistry`
+  // fetch function, not its react-query wrapper — this hook is mounted by
+  // components with no `QueryClientProvider` ancestor, e.g. `AgentDrivenPeek`'s
+  // and `DrivenSessionPage`'s own test harnesses). A plain effect + local
+  // state, matching every other simple-GET hook in this directory
+  // (`useTaskBacklogCounts`, `useReadyCount`, …). Fails open to `null` on any
+  // read error — this is a one-line informational header, never a reason to
+  // block or degrade the thread itself.
+  const [recordSummary, setRecordSummary] = useState(UNREAD_RECORD);
+  // Read again each time the channel opens (mt#6058): opening it is what
+  // resumes a chat after a restart, and until then the record has no argv.
+  const [opened, setOpened] = useState(0);
+
+  useEffect(() => {
+    if (!localId) {
+      setRecordSummary(UNREAD_RECORD);
+      return;
+    }
+    let cancelled = false;
+    fetchSessionDriverRegistry()
+      .then((sessions) => {
+        if (cancelled) return;
+        const match = sessions.find((s) => s.sessionId === localId);
+        setRecordSummary({
+          localId,
+          harnessKind: match?.harnessKind ?? null,
+          authMode: match?.authMode ?? null,
+          askedModel: askedModelFromArgv(match?.argv),
+        });
+      })
+      .catch(() => {
+        // Fail open — see the doc comment above. A failed read after an earlier
+        // one for the same chat keeps what that one found (mt#6058).
+        if (!cancelled) {
+          setRecordSummary((known) => (known.localId === localId ? known : UNREAD_RECORD));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [localId, opened]);
+
   const [connectionState, setConnectionState] =
     useState<DrivenSessionConnectionState>("connecting");
   const [accState, setAccState] = useState<DrivenAccumulatorState>(() =>
@@ -231,6 +306,7 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
 
     const handleOpen = () => {
       neverLiveAttemptsRef.current = 0;
+      setOpened((n) => n + 1);
       setConnectionState("open");
       // Anything the operator sent while this socket was connecting goes out
       // now, in the order they sent it.
@@ -340,6 +416,10 @@ export function useDrivenSession(localId: string | null | undefined): UseDrivenS
     resultSummary: accState.resultSummary,
     errorMessage: accState.errorMessage,
     harnessSessionId: accState.harnessSessionId,
+    harnessKind: recordSummary.harnessKind,
+    authMode: recordSummary.authMode,
+    askedModel: recordSummary.askedModel,
+    reportedModel: accState.reportedModel,
     sendText,
     stop,
   };

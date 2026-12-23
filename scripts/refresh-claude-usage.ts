@@ -1,0 +1,812 @@
+#!/usr/bin/env bun
+/** Local tray child. Never writes quota rows. stdout is a fixed status only for operator actions. */
+import {
+  fsyncSync,
+  openSync,
+  closeSync,
+  writeFileSync,
+  renameSync,
+  constants,
+  lstatSync,
+  realpathSync,
+  mkdirSync,
+  opendirSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import {
+  cacheIdentity,
+  classifyCommand,
+  confirmedRefresh,
+  decideRefresh,
+  demandWaitReason,
+  nextEligibleAt,
+  DAY_MS,
+  parseRefreshUsageMs,
+  REFRESH_DEADLINES,
+  REFRESH_USAGE_ENV,
+  REFRESH_VERSION,
+} from "../packages/domain/src/capacity/claude-refresh";
+import { CLAUDE_PLAN_FILE, claudePlanCheckNote } from "../packages/domain/src/capacity/claude-plan";
+import { createClaudeConfigReader } from "../packages/domain/src/capacity/local-sources";
+import { nodeLocalFs } from "../packages/domain/src/capacity/live";
+import { ASSESSMENT_HORIZON_MS } from "../packages/domain/src/capacity/provider-assessment";
+import { refreshLedgerSchema } from "../packages/domain/src/capacity/refresh-ledger";
+import {
+  clearPending,
+  diagnoseOutput,
+  diagnosisGate,
+  parseDiagnosticLog,
+  rearmVerified,
+  recordDiagnostic,
+  statusOf,
+  type DiagnosticLog,
+  type DiagnosticRead,
+  type DiagnosticRecord,
+  type Termination,
+} from "../packages/domain/src/capacity/refresh-diagnostic";
+import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
+import { enrollment, readMarker, readMarkerOutcome } from "../src/commands/ops/conductor-marker";
+import { holdOpsLock } from "./capacity-ops-lock";
+
+const home = homedir();
+const dir = join(home, ".local/state/minsky/conductor");
+const cwd = join(dir, "usage-client");
+const FILE = "claude-refresh.json";
+const target = join(dir, FILE);
+const DIAGNOSTIC_FILE = "claude-refresh-diagnostic.json";
+const stateSchema = refreshLedgerSchema;
+type State = z.infer<typeof stateSchema>;
+
+// Never replace an unreadable or corrupt ledger with fresh budget.
+function readState() {
+  const raw = readMarker(FILE);
+  if (raw !== null) return stateSchema.parse(JSON.parse(raw));
+  if (lstatSync(target, { throwIfNoEntry: false })) throw new Error("unsafe-ledger");
+  return null;
+}
+function persist(state: State) {
+  writePrivate(target, JSON.stringify(stateSchema.parse(state)));
+}
+// The allowlisted diagnostic log; an unsafe or corrupt file reads as "unreadable".
+function readDiagnostics(): DiagnosticRead {
+  const read = readMarkerOutcome(DIAGNOSTIC_FILE);
+  if (read.kind === "missing") return null;
+  return read.kind === "ok" ? parseDiagnosticLog(read.raw) : "unreadable";
+}
+// Never replaces an unreadable log: that would erase the record of a failure.
+function noteDiagnostic(record: DiagnosticRecord, opts: { pending?: number } = {}) {
+  const log = readDiagnostics();
+  if (log === "unreadable") throw new Error("unsafe-diagnostics");
+  writeDiagnostics(recordDiagnostic(log, record, record.at, opts));
+}
+function writeDiagnostics(log: DiagnosticLog) {
+  writePrivate(join(dir, DIAGNOSTIC_FILE), JSON.stringify(log));
+}
+// Notes the tier the client reported for this account during this check.
+function notePlan(check: Parameters<typeof claudePlanCheckNote>[0]) {
+  try {
+    const note = claudePlanCheckNote(check);
+    if (note !== null) writePrivate(join(dir, CLAUDE_PLAN_FILE), note);
+  } catch {
+    // intentional-swallow: a lost note leaves that reading's plan unknown, never wrong.
+  }
+}
+function writePrivate(path: string, data: string) {
+  const temp = `${path}.${crypto.randomUUID()}`;
+  if (Buffer.byteLength(data) > 8192) throw new Error("state-limit");
+  const fd = openSync(temp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+  try {
+    writeFileSync(fd, data);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(temp, path);
+  const directory = openSync(dir, constants.O_RDONLY);
+  try {
+    fsyncSync(directory);
+  } finally {
+    closeSync(directory);
+  }
+}
+// While halted, the last outcome belongs to an earlier check and is reported as
+// `priorOutcome`, with the allowlisted diagnosis of the latest attempt if one exists.
+function report(state: State) {
+  console.log(JSON.stringify(statusOf(state, readDiagnostics(), Date.now())));
+}
+function enrolledPin(): State["pin"] {
+  const marker = enrollment.parse(JSON.parse(readMarker() ?? "null"));
+  if (!("pin" in marker) || marker.pin[2] !== REFRESH_VERSION) throw new Error("not-enrolled");
+  return [marker.pin[0], marker.pin[1], REFRESH_VERSION];
+}
+function binary(pin: State["pin"]) {
+  const path = realpathSync(pin[0]);
+  const stat = lstatSync(path);
+  if (
+    !stat.isFile() ||
+    stat.mode & 0o022 ||
+    pin[1] !== [stat.dev, stat.ino, stat.size, Math.floor(stat.mtimeMs / 1000)].join("-")
+  )
+    throw new Error("client-changed");
+  return path;
+}
+function checkWorkDir() {
+  mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  const info = lstatSync(cwd);
+  if (!info.isDirectory() || info.uid !== process.getuid?.() || info.mode & 0o077) return false;
+  const handle = opendirSync(cwd);
+  try {
+    return !handle.readSync();
+  } finally {
+    handle.closeSync();
+  }
+}
+async function identity() {
+  const reader = createClaudeConfigReader({
+    configPath: resolveClaudeJsonPath({}, home),
+    fs: nodeLocalFs,
+  });
+  const data = await reader.read(AbortSignal.timeout(REFRESH_DEADLINES.identityMs));
+  return cacheIdentity(data, Date.now());
+}
+
+// Inspect only the mtime of regular direct project logs. A scan cannot read
+// transcript content, store names, descend into linked directories or launch a job.
+function latestActivity(after: number, now: number) {
+  const root = join(home, ".claude");
+  const projects = join(root, "projects");
+  if (
+    !lstatSync(root, { throwIfNoEntry: false })?.isDirectory() ||
+    !lstatSync(projects, { throwIfNoEntry: false })?.isDirectory()
+  )
+    return 0;
+  const top = opendirSync(projects);
+  let remaining = 8192;
+  try {
+    while (remaining-- > 0) {
+      const project = top.readSync();
+      if (!project) break;
+      if (!project.isDirectory()) continue;
+      const path = join(projects, project.name);
+      if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) continue;
+      const files = opendirSync(path);
+      try {
+        while (remaining-- > 0) {
+          const file = files.readSync();
+          if (!file) break;
+          if (!file.isFile() || !file.name.endsWith(".jsonl")) continue;
+          const stat = lstatSync(join(path, file.name), { throwIfNoEntry: false });
+          if (stat?.isFile() && stat.mtimeMs > after && stat.mtimeMs <= now) return stat.mtimeMs;
+        }
+      } finally {
+        files.closeSync();
+      }
+    }
+  } finally {
+    top.closeSync();
+  }
+  return 0;
+}
+
+const signedIn = z.object({
+  loggedIn: z.literal(true),
+  authMethod: z.literal("claude.ai"),
+  apiProvider: z.literal("firstParty"),
+});
+// The only other field kept from the sign-in answer. It never decides a halt.
+const reportedPlan = z.object({ planTier: z.string().optional().catch(undefined) });
+const usage = [
+  "-p",
+  "--output-format",
+  "json",
+  "--no-session-persistence",
+  "--setting-sources",
+  "",
+  "--strict-mcp-config",
+  "--tools",
+  "",
+  "--max-turns",
+  "0",
+  "--model",
+  "ai-usage-no-model",
+  "--settings",
+  '{"disableAllHooks":true}',
+  "/usage",
+];
+// The gate cannot exec on EOF. Persist the actual client PID before the only
+// write that permits exec. Both execs replace the gate without changing PID.
+// Suppress the shell's additions to the client environment as well.
+const gateScript =
+  'read -r permit && [ "$permit" = go ] || exit 1; exec /usr/bin/env -i "HOME=$HOME" "PATH=$PATH" "USER=$USER" "$@" </dev/null';
+const MAX_OUTPUT = 128 * 1024;
+function requireExited(pid: number) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+    throw error;
+  }
+  // A reused PID may delay recovery. Never guess or kill an unknown process.
+  throw new Error("client-busy");
+}
+// Ops deliberately strips USER. Bun's userInfo() can report "unknown" in
+// this environment, which silently selects an unsigned Claude profile.
+const MAX_LOGIN_BYTES = 1024;
+type LoginLookup = () => { success: boolean; stdout: Uint8Array };
+const lookupLogin: LoginLookup = () =>
+  Bun.spawnSync(["/usr/bin/id", "-un"], {
+    env: { PATH: "/usr/bin:/bin" },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+    timeout: REFRESH_DEADLINES.loginMs,
+    killSignal: "SIGKILL",
+    maxBuffer: MAX_LOGIN_BYTES,
+  });
+function effectiveLogin(lookup: LoginLookup): string | null {
+  try {
+    const result = lookup();
+    if (!result.success || result.stdout.byteLength > MAX_LOGIN_BYTES) return null;
+    const line = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
+    if (!line.endsWith("\n")) return null;
+    const login = line.slice(0, -1);
+    return !login || login.trim() !== login || /\p{Cc}/u.test(login) ? null : login;
+  } catch {
+    // intentional-swallow: treat spawn and decoding failures as a closed auth gate.
+    return null;
+  }
+}
+
+// How the client ended and its raw stdout. The bytes stay in this process: only
+// `parsed` (the attestation input) and `diagnoseOutput` (fixed categories) read them.
+interface CommandResult {
+  termination: Termination;
+  bytes: Uint8Array | null;
+}
+// The halt that only a verified zero-turn diagnosis plus an explicit --rearm can lift.
+const GATED = "unexpected-command" as const;
+async function command(
+  state: State,
+  path: string,
+  login: string,
+  args: string[],
+  timeout: number,
+  exitGrace = 0
+): Promise<CommandResult> {
+  const child = Bun.spawn(["/bin/sh", "-c", gateScript, "claude-gate", path, ...args], {
+    cwd,
+    env: {
+      HOME: home,
+      USER: login,
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
+    },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const running = () => child.exitCode === null && child.signalCode === null;
+  // Deadlines are kept here, not delegated to the spawn option, so a kill is
+  // recorded by cause. With no output by `timeout` the client is killed as a
+  // `timeout`. With output already received it may take `exitGrace` more to exit:
+  // a result still counts only after exit 0, and a client killed in the grace is
+  // an `exit-delay`, never a success.
+  let killed: "timeout" | "exit-delay" | null = null;
+  let received = 0;
+  const kill = (cause: "timeout" | "exit-delay") => {
+    if (!running()) return;
+    killed = cause;
+    child.kill("SIGKILL");
+  };
+  let timer = setTimeout(() => {
+    if (received === 0 || exitGrace <= 0) return kill("timeout");
+    timer = setTimeout(() => kill("exit-delay"), exitGrace);
+  }, timeout);
+  try {
+    // A crash from here on must leave a halt. A ledger already halted with the gated
+    // `unexpected-command` (a diagnosis) keeps that code: `incomplete` would replace the
+    // ledger's only record of the zero-turn requirement.
+    const interrupted = state.halted === GATED ? GATED : "incomplete";
+    persist({ ...state, halted: interrupted, clientPid: child.pid });
+    child.stdin.write("go\n");
+    child.stdin.end();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of child.stdout) {
+      size += chunk.byteLength;
+      if (size > MAX_OUTPUT) return { termination: "output-limit", bytes: null };
+      received = size;
+      chunks.push(chunk);
+    }
+    const code = await child.exited;
+    const bytes = Buffer.concat(chunks);
+    if (killed !== null) return { termination: killed, bytes };
+    if (child.signalCode !== null) return { termination: "signal", bytes };
+    return { termination: code === 0 ? "exit-0" : "exit-nonzero", bytes };
+  } finally {
+    clearTimeout(timer);
+    if (running()) child.kill("SIGKILL");
+    await child.exited;
+  }
+}
+// The attestation input, unchanged in meaning: a nonzero, signalled or timed-out
+// client is null; oversized or unparseable output throws and leaves `incomplete`.
+function parsed(result: CommandResult): unknown {
+  if (result.termination === "output-limit") throw new Error("output-limit");
+  if (result.termination !== "exit-0" || result.bytes === null) return null;
+  return JSON.parse(Buffer.from(result.bytes).toString());
+}
+type Identity = NonNullable<Awaited<ReturnType<typeof identity>>>;
+// One local cache reread after the command. An advance is recorded, never treated
+// as attestation: it cannot show that no model turn ran.
+async function cacheAfter(before: Identity): Promise<DiagnosticRecord["cache"]> {
+  const after = await identity().catch(() => null);
+  if (!after || after.account !== before.account) return "unverified";
+  return after.fetched > before.fetched ? "advanced" : "unchanged";
+}
+function diagnosis(
+  at: number,
+  source: DiagnosticRecord["source"],
+  result: CommandResult,
+  cache: DiagnosticRecord["cache"]
+): DiagnosticRecord {
+  const { output, fields } = diagnoseOutput(result.bytes);
+  return { at, source, termination: result.termination, output, fields, cache };
+}
+// Diagnostics never decide or delay a halt: the halt is already durable here.
+async function noteFailure(
+  at: number,
+  result: CommandResult,
+  before: Identity,
+  opts: { pending?: number } = {}
+) {
+  try {
+    noteDiagnostic(diagnosis(at, "check", result, await cacheAfter(before)), opts);
+  } catch {
+    // intentional-swallow: a lost diagnostic leaves `--status` without `lastFailure`, never wrong.
+  }
+}
+function stop(state: State, halted: NonNullable<State["halted"]>) {
+  persist({ ...state, halted });
+  process.exitCode = 1;
+}
+// What one pass concluded. Only a request reports it; scheduled ticks ignore it.
+// `reason` and `earliestAt` are fixed codes and a timestamp, never provider text.
+interface Outcome {
+  result: "refreshed" | "unchanged" | "current" | "waiting" | "halted";
+  reason?: string;
+  earliestAt?: number;
+  observedAt?: number;
+  /** True only when this request ran the usage command. */
+  launched?: boolean;
+}
+// "current" is evidence inside the same horizon assessment uses; anything else is a wait.
+function waitOutcome(fetched: number, now: number, earliestAt: number): Outcome {
+  const fresh = demandWaitReason(fetched, now, ASSESSMENT_HORIZON_MS) === "fresh-evidence";
+  return {
+    result: fresh ? "current" : "waiting",
+    reason: fresh ? "fresh-evidence" : "interval",
+    earliestAt,
+    observedAt: fetched,
+  };
+}
+const REREAD = "Re-read placement with: minsky observability capacity assess anthropic";
+
+// `demand` marks an explicit local request. It shares every check below with the
+// scheduled tick and differs only in the spacing rule: no activity scan, five minutes.
+async function tick(
+  state: State,
+  args: string[],
+  lookup: LoginLookup,
+  limits: Limits,
+  demand = false
+): Promise<Outcome> {
+  const halt = (from: State, code: NonNullable<State["halted"]>): Outcome => {
+    stop(from, code);
+    return { result: "halted", reason: code };
+  };
+  let client: string;
+  try {
+    if (
+      JSON.stringify(args) !== JSON.stringify(state.pin) ||
+      JSON.stringify(enrolledPin()) !== JSON.stringify(args)
+    )
+      return halt(state, "client-changed");
+    client = binary(state.pin);
+  } catch {
+    return halt(state, "client-changed");
+  }
+  const before = await identity().catch(() => null);
+  if (!before) return halt(state, "invalid-cache");
+  if (before.account !== state.account) return halt(state, "account-changed");
+  const now = Date.now();
+  const observedAt = Math.max(before.fetched, state.observedAt);
+  let activity = 0;
+  if (!demand) {
+    try {
+      activity = latestActivity(Math.max(observedAt, ...state.attempts), now);
+    } catch {
+      // intentional-swallow: an unreadable activity signal can only defer to the hourly heartbeat.
+    }
+  }
+  const gate = decideRefresh(state, observedAt, activity, now, demand);
+  if (gate === "clock") return halt(state, "clock");
+  const attempts = state.attempts.filter((t) => t > now - DAY_MS);
+  // Ledger enums predate "demand"; a launched request is stored as "none" so older
+  // helpers still accept the file.
+  const stored = gate === "demand" ? "none" : gate;
+  state = { ...state, attempts, observedAt, checkedAt: now, gate: stored };
+  if (gate === "cap" || gate === "backoff" || gate === "wait") {
+    // A refused request leaves the ledger byte-for-byte as it found it.
+    if (!demand) persist(state);
+    const earliestAt = nextEligibleAt(state, observedAt, demand ? "demand" : "idle", now);
+    if (gate === "wait") return waitOutcome(before.fetched, now, earliestAt);
+    return { result: "waiting", reason: gate, earliestAt, observedAt: before.fetched };
+  }
+  if (!checkWorkDir()) return halt(state, "unsafe-directory");
+  const login = effectiveLogin(lookup);
+  if (!login) return halt(state, "auth");
+  // Persist an interrupted-attempt halt before starting either client command.
+  // A crash between launch and attestation must never permit automatic retries.
+  const checking = { ...state, attempts: [...attempts, now] };
+  const authStarted = Date.now();
+  const auth = parsed(
+    await command(checking, client, login, ["auth", "status", "--json"], REFRESH_DEADLINES.authMs)
+  );
+  const authEnded = Date.now();
+  if (!signedIn.safeParse(auth).success) return halt(checking, "auth");
+  const planTier = reportedPlan.safeParse(auth).data?.planTier;
+  const planCheck = { planTier, account: state.account, startedAt: authStarted };
+  // Login may have changed, or another client may have refreshed while the
+  // preflight was running. Never launch against a stale eligibility decision.
+  const current = await identity().catch(() => null);
+  if (!current) return halt(checking, "invalid-cache");
+  if (current.account !== state.account) return halt(checking, "account-changed");
+  const started = Date.now();
+  if (started < now || started - now > 10_000) return halt(checking, "clock");
+  if (current.fetched > before.fetched) {
+    const advanced: State = {
+      ...checking,
+      gate: "wait",
+      observedAt: Math.max(observedAt, current.fetched),
+      checkedAt: started,
+    };
+    persist(advanced);
+    // Another client fetched during the sign-in check; no usage command runs.
+    notePlan({ ...planCheck, reading: current, endedAt: authEnded });
+    return waitOutcome(
+      current.fetched,
+      started,
+      nextEligibleAt(advanced, advanced.observedAt, "demand", started)
+    );
+  }
+  if (current.fetched < before.fetched) return halt(checking, "invalid-cache");
+  if (binary(state.pin) !== client) return halt(checking, "client-changed");
+  const reserved = { ...state, attempts: [...attempts, started], checkedAt: started };
+  const result = await command(reserved, client, login, usage, limits.usageMs, limits.exitGraceMs);
+  const usageEnded = Date.now();
+  let value: unknown;
+  try {
+    value = parsed(result);
+  } catch (error) {
+    await noteFailure(started, result, before);
+    throw error;
+  }
+  if (classifyCommand(value) !== "local") {
+    const stopped = halt(reserved, "unexpected-command");
+    // The halt itself gates rearm; `pending` keeps that gate if a later diagnosis
+    // fails its preflight and rewrites the halt code.
+    await noteFailure(started, result, before, { pending: started });
+    return stopped;
+  }
+  const after = await identity().catch(() => null);
+  if (!after) return halt(reserved, "invalid-cache");
+  const finished = Date.now();
+  const outcome = confirmedRefresh(before, after, started, finished);
+  if (outcome === "clock" || outcome === "account-changed") return halt(reserved, outcome);
+  const done: State = {
+    ...reserved,
+    checkedAt: finished,
+    outcome,
+    failures: outcome === "unchanged" ? Math.min(10, state.failures + 1) : 0,
+    observedAt: Math.max(observedAt, after.fetched),
+  };
+  persist(done);
+  // The account was verified before and after. An earlier reading is outside the window.
+  notePlan({ ...planCheck, reading: after, endedAt: usageEnded });
+  return {
+    result: outcome,
+    earliestAt: nextEligibleAt(done, done.observedAt, "demand", finished),
+    observedAt: done.observedAt,
+    launched: true,
+  };
+}
+
+function isLockBusy(error: unknown) {
+  const { code, message } = error as { code?: unknown; message?: unknown };
+  return (
+    (typeof code === "string" && code.startsWith("SQLITE_BUSY")) ||
+    (typeof message === "string" && /locked|busy/i.test(message))
+  );
+}
+
+// One explicit request on the scheduled path's protections. It takes no pin,
+// binary or path: identity comes from the ledger and the Ops enrollment. A held
+// lock or a live client means another check is in flight, so it never launches.
+async function request(args: string[], lookup: LoginLookup, limits: Limits) {
+  if (args.length) throw new Error("arguments");
+  const inFlight = () =>
+    console.log(JSON.stringify({ result: "in-flight", guidance: `A check is running. ${REREAD}` }));
+  try {
+    holdOpsLock("claude-refresh");
+  } catch (error) {
+    if (!isLockBusy(error)) throw error;
+    return inFlight();
+  }
+  const prior = readState();
+  if (!prior) return console.log(JSON.stringify({ result: "not-enrolled" }));
+  if (prior.clientPid !== undefined) {
+    try {
+      requireExited(prior.clientPid);
+    } catch {
+      // intentional-swallow: a live or unverifiable client means a check may be running.
+      return inFlight();
+    }
+    delete prior.clientPid;
+  }
+  if (!prior.enabled) return console.log(JSON.stringify({ result: "disabled", guidance: REREAD }));
+  if (prior.halted) {
+    process.exitCode = 1;
+    return console.log(
+      JSON.stringify({ result: "halted", reason: prior.halted, guidance: REREAD })
+    );
+  }
+  const outcome = await tick(prior, prior.pin, lookup, limits, true);
+  if (outcome.result === "halted") process.exitCode = 1;
+  const latest = readState() ?? prior;
+  // Describe this request only. The ledger's own gate and outcome belong to an earlier
+  // check and would read as this request's answer, so they are never echoed here.
+  const { launched, ...answer } = outcome;
+  console.log(
+    JSON.stringify({
+      ...answer,
+      ...(launched ? { outcome: outcome.result, checkedAt: latest.checkedAt } : {}),
+      attempts24h: latest.attempts.filter((t) => t > Date.now() - DAY_MS).length,
+      guidance: REREAD,
+    })
+  );
+}
+
+// One explicit, budgeted diagnosis while halted with `unexpected-command`. It runs
+// the same pinned client, identity checks, writer lock, durable reservation,
+// sign-in preflight and zero-turn usage arguments as a check, then records only
+// allowlisted categories. It never clears the halt: success only permits `--rearm`.
+async function diagnose(args: string[], lookup: LoginLookup, limits: Limits) {
+  if (args.length) throw new Error("arguments");
+  const answer = (body: Record<string, unknown>, failed: boolean) => {
+    if (failed) process.exitCode = 1;
+    console.log(JSON.stringify({ ...body, guidance: DIAGNOSE_GUIDANCE }));
+  };
+  try {
+    holdOpsLock("claude-refresh");
+  } catch (error) {
+    if (!isLockBusy(error)) throw error;
+    return answer({ result: "in-flight" }, true);
+  }
+  const prior = readState();
+  if (!prior) return answer({ result: "not-enrolled" }, true);
+  if (prior.clientPid !== undefined) {
+    try {
+      requireExited(prior.clientPid);
+    } catch {
+      // intentional-swallow: a live or unverifiable client means a check may be running.
+      return answer({ result: "in-flight" }, true);
+    }
+    delete prior.clientPid;
+  }
+  const log = readDiagnostics();
+  if (log === "unreadable") return answer({ result: "refused", reason: "diagnostics" }, true);
+  const now = Date.now();
+  const gate = diagnosisGate(prior, log, now);
+  if (gate.kind !== "allowed") return answer({ result: gate.kind, ...stripKind(gate) }, true);
+  // Record the zero-turn requirement before any check can rewrite the halt code,
+  // so no failed, interrupted or foreign diagnosis can lift it. Legacy halts that
+  // predate the log get it here; an existing requirement is kept as it was.
+  if (log === null || log.pending === undefined) {
+    writeDiagnostics({ records: log?.records ?? [], pending: now });
+  }
+  // The ledger is the authoritative record: from here every write keeps the gated
+  // halt, so removing or losing the diagnostic log can never lift the requirement.
+  // A legacy ledger whose halt an earlier revision rewrote is moved back to it here.
+  const held: State = { ...prior, halted: GATED };
+  if (prior.halted !== GATED) persist(held);
+  // A failed check is reported by its own code but never stored as the halt.
+  const halt = (from: State, code: NonNullable<State["halted"]>) => {
+    stop({ ...from, halted: GATED }, GATED);
+    answer({ result: "halted", reason: code, halted: GATED }, true);
+  };
+  let client: string;
+  try {
+    if (JSON.stringify(enrolledPin()) !== JSON.stringify(prior.pin)) throw new Error("pin");
+    client = binary(prior.pin);
+  } catch {
+    return halt(held, "client-changed");
+  }
+  const before = await identity().catch(() => null);
+  if (!before) return halt(held, "invalid-cache");
+  if (before.account !== prior.account) return halt(held, "account-changed");
+  if (!checkWorkDir()) return halt(held, "unsafe-directory");
+  const login = effectiveLogin(lookup);
+  if (!login) return halt(held, "auth");
+  const started = Date.now();
+  if (started < now || started - now > 10_000) return halt(held, "clock");
+  // Count the diagnosis and the ledger attempt durably before any client starts.
+  const attempts = held.attempts.filter((t) => t > started - DAY_MS);
+  const reserved: State = { ...held, attempts: [...attempts, started], checkedAt: started };
+  const notRun: CommandResult = { termination: "not-run", bytes: null };
+  noteDiagnostic(diagnosis(started, "diagnosis", notRun, "unverified"));
+  persist(reserved);
+  const auth = await command(
+    reserved,
+    client,
+    login,
+    ["auth", "status", "--json"],
+    REFRESH_DEADLINES.authMs
+  );
+  if (!signedIn.safeParse(parsedOrNull(auth)).success) return halt(reserved, "auth");
+  const current = await identity().catch(() => null);
+  if (!current) return halt(reserved, "invalid-cache");
+  if (current.account !== prior.account) return halt(reserved, "account-changed");
+  if (binary(prior.pin) !== client) return halt(reserved, "client-changed");
+  const result = await command(reserved, client, login, usage, limits.usageMs, limits.exitGraceMs);
+  // Verification needs the ledger owner on the post-command read as well; an
+  // unreadable or foreign identity is `unverified`, whether or not the cache moved.
+  const after = await identity().catch(() => null);
+  const cache: DiagnosticRecord["cache"] =
+    after === null || after.account !== prior.account
+      ? "unverified"
+      : after.fetched > current.fetched
+        ? "advanced"
+        : "unchanged";
+  const record = diagnosis(started, "diagnosis", result, cache);
+  noteDiagnostic(record);
+  if (after !== null && after.account !== prior.account) return halt(reserved, "account-changed");
+  // Still halted: only an explicit rearm resumes automatic checks.
+  persist(reserved);
+  const verified = rearmVerified("unexpected-command", readDiagnostics(), reserved.attempts);
+  const { at: _at, source: _source, ...categories } = record;
+  answer(
+    {
+      result: "diagnosed",
+      ...categories,
+      verified,
+      halted: "unexpected-command",
+      attempts24h: reserved.attempts.length,
+    },
+    !verified
+  );
+}
+const DIAGNOSE_GUIDANCE =
+  "Automatic checks stay stopped. Inspect with --status; rearm only after a verified diagnosis.";
+function stripKind<T extends { kind: string }>({ kind: _kind, ...rest }: T) {
+  return rest;
+}
+// Diagnosis reads output it does not trust: an unparseable result is a category, not a crash.
+function parsedOrNull(result: CommandResult): unknown {
+  try {
+    return parsed(result);
+  } catch {
+    // intentional-swallow: the auth preflight treats unreadable output as signed out.
+    return null;
+  }
+}
+
+/**
+ * Deadlines a test may shorten through the imported entry point; never via CLI. The
+ * one environment input is Ops's per-tick usage wait on `--tick`, which can only
+ * shorten `usageMs` (see `parseRefreshUsageMs`).
+ */
+export interface Limits {
+  usageMs: number;
+  exitGraceMs: number;
+}
+const LIMITS: Limits = {
+  usageMs: REFRESH_DEADLINES.usageMs,
+  exitGraceMs: REFRESH_DEADLINES.exitGraceMs,
+};
+
+export async function runRefresh(argv: string[], lookup: LoginLookup, limits: Limits = LIMITS) {
+  const [mode, ...args] = argv;
+  if (mode === "--status") {
+    const state = readState();
+    if (state) report(state);
+    else console.log('{"enabled":false}');
+    return;
+  }
+  if (mode === "--request") return request(args, lookup, limits);
+  if (mode === "--diagnose") return diagnose(args, lookup, limits);
+  holdOpsLock("claude-refresh");
+  const prior = readState();
+  if (prior?.clientPid !== undefined) {
+    requireExited(prior.clientPid);
+    delete prior.clientPid;
+  }
+  if (mode === "--tick" && process.env.CAPACITY_OPS === "1") {
+    // Ops passes what is left of the tick it claimed. It can only shorten the wait;
+    // an unreadable value starts nothing and fails the tick with the ledger untouched.
+    const usageMs = parseRefreshUsageMs(process.env[REFRESH_USAGE_ENV]);
+    if (usageMs === null) {
+      process.exitCode = 1;
+      return;
+    }
+    const scheduled = { ...limits, usageMs: Math.min(limits.usageMs, usageMs) };
+    if (prior?.enabled && !prior.halted) await tick(prior, args, lookup, scheduled);
+    // Enabled but halted: fail every scheduled tick so Ops records stopped checks
+    // instead of a silent success. Nothing launches and the ledger is untouched.
+    else if (prior?.enabled && prior.halted) process.exitCode = 1;
+    return;
+  }
+  if (args.length) throw new Error("arguments");
+  if (mode === "--disable") {
+    if (prior) persist({ ...prior, enabled: false });
+    console.log('{"enabled":false}');
+    return;
+  }
+  if (mode !== "--enable" && mode !== "--rearm") throw new Error("arguments");
+  if (prior?.halted && mode !== "--rearm") throw new Error("halted");
+  if (prior && !rearmVerified(prior.halted, readDiagnostics(), prior.attempts)) {
+    process.exitCode = 1;
+    console.log(JSON.stringify({ result: "requires-diagnosis", guidance: DIAGNOSE_GUIDANCE }));
+    return;
+  }
+  const pin = enrolledPin();
+  binary(pin);
+  if (!checkWorkDir()) throw new Error("unsafe-directory");
+  const binding = await identity();
+  const now = Date.now();
+  if (!binding || (prior && prior.checkedAt > now)) throw new Error("invalid-cache");
+  // Enable and rearm alike keep the ledger's owner and client: a different signed-in
+  // account or Ops pin never inherits or resets this ledger's halt and budget.
+  if (
+    prior &&
+    (prior.account !== binding.account || JSON.stringify(prior.pin) !== JSON.stringify(pin))
+  ) {
+    process.exitCode = 1;
+    console.log(JSON.stringify({ result: "binding-mismatch" }));
+    return;
+  }
+  const attempts = prior?.attempts ?? (binding.fetched > now - DAY_MS ? [binding.fetched] : []);
+  const state: State = {
+    enabled: true,
+    pin,
+    account: binding.account,
+    attempts,
+    checkedAt: now,
+    observedAt: Math.max(prior?.observedAt ?? 0, binding.fetched),
+    failures: prior?.failures ?? 0,
+    halted: null,
+    outcome: "enabled",
+    gate: "none",
+  };
+  persist(state);
+  // A successful rearm is the only transition that lifts a pending requirement.
+  const log = readDiagnostics();
+  if (typeof log === "object" && log !== null && log.pending !== undefined) {
+    try {
+      writeDiagnostics(clearPending(log));
+    } catch {
+      // intentional-swallow: a kept requirement can only ask for one more diagnosis later.
+    }
+  }
+  report(state);
+}
+if (import.meta.main) {
+  try {
+    await runRefresh(process.argv.slice(2), lookupLogin);
+  } catch {
+    // intentional-swallow: never print CLI output, paths, account IDs or parser diagnostics.
+    console.error("Claude refresh unavailable");
+    process.exitCode = 1;
+  }
+}

@@ -19,42 +19,40 @@ is consulted.
 
 ## Why it is not the untaken-action guard
 
-`turn-end-untaken-action-scan` (mt#3179) keys on the **surface phrase** in
-`last_assistant_message` — a turn that _names_ a next action and doesn't take it. That is the
-loud shape, and its position argument is sound: at `Stop` time anything in the final message had
-no tool call after it by construction.
+`turn-end-untaken-action-scan` keys on the **surface phrase** in `last_assistant_message` — a
+turn that _names_ a next action and doesn't take it. That is the loud shape, and its position
+argument is sound: at `Stop` time anything in the final message had no tool call after it by
+construction.
 
-The originating incident here was the quiet shape. The agent diagnosed a live operator-reported
-problem, filed mt#3534 with a full spec, and ended the turn **naming no next action at all**.
-There was no phrase, so the phrase-keyed guard had nothing to match and correctly stayed silent.
+This guard targets the quiet shape. An agent diagnoses a live operator-reported problem, files a
+task with a full spec, and ends the turn **naming no next action at all**. There is no phrase,
+so the phrase-keyed guard has nothing to match and correctly stays silent.
 
 The two are siblings, not duplicates, and they should not be merged: one keys on message text,
 one on tool-call state. Folding them together would reintroduce exactly the phrase-dependence
-this guard exists to escape. `mem#799` records the announced-but-untaken shape; this is its
+this guard exists to escape. The announced-but-untaken shape is recorded in memory; this is its
 unspoken twin.
 
 ## Why a hook, and not more prose
 
-Fourth recurrence of the `stop-at-handoff` family:
+The `stop-at-handoff` failure mode appears on every surface that enforces the chain-walk in prose:
+the `/plan-task` hand-off (a rule plus a Step 4 amendment) and the `/create-task` exit (a SKILL.md
+§5 amendment) both depend on the agent routing through the skill. The `/create-task` enforcement
+lives inside that skill's exit step, so it only fires when the agent routes _through the skill_;
+a direct `mcp__minsky__tasks_create` call routes around it. This guard sits on the tool boundary,
+which no prose layer can be routed past.
 
-| R     | Date       | Surface                    | Fix                                         | Held? |
-| ----- | ---------- | -------------------------- | ------------------------------------------- | ----- |
-| R1    | 2026-05-11 | `/plan-task` hand-offs     | mt#1478 — CLAUDE.md rule + Step 4 amendment | no    |
-| R2/R3 | 2026-07-08 | `/create-task` exit        | mt#2689 — SKILL.md §5 amendment             | no    |
-| R4    | 2026-08-01 | direct `tasks_create` call | this guard                                  | —     |
-
-mt#2689 went DONE the same day it was filed and the pattern recurred 24 days later. Its
-enforcement lives inside `/create-task`'s exit step, so it only fires when the agent routes
-_through the skill_; R4 called `mcp__minsky__tasks_create` directly and routed around it.
-
-The generalizable lesson, and the reason this is hook-tier: **a fix scoped to a skill's exit step
+The generalizable point, and the reason this is hook-tier: **a fix scoped to a skill's exit step
 is only as strong as that skill's invocation rate.** When the wrapped tool is directly callable,
 the enforcement belongs on the tool boundary, not in the wrapper's prose.
 
-`mem#610`'s own escalation budget named this mechanism on 2026-07-08 — "PostToolUse detector on
-tasks_create followed by turn-end without session_start". It was never built, because the budget's
-clock was keyed on mt#2689 being TODO and mt#2689 went DONE immediately. A budget keyed on task
-STATUS silently retires when the weaker fix ships.
+The hook guards the `family:stop-at-handoff` failure family. Two prose fixes for that family did
+not contain it: the auto-mode skill-chaining rule text, and the `/create-task` exit step, which a
+direct `tasks_create` call bypasses. Enforcement at the `Stop` event is path-independent. The
+hook dedups per task id.
+
+An escalation budget keyed on a task's STATUS silently retires when a weaker fix ships, so the
+budget for this mechanism is keyed on the failure itself.
 
 ## Legitimate non-fires
 
@@ -75,10 +73,11 @@ decomposition, or a parallel-work probe shows another actor holds it.
 **Transcript lag.** Claude Code's hooks reference states that `transcript_path` "is written
 asynchronously and may lag the in-memory conversation." If the minting call has not been flushed
 when `Stop` fires, this guard sees nothing and stays silent — a false negative, and the same
-silently-dead class as mt#3019 / mt#3046. It is not masked: the guard writes a `live` calibration
-record on every fire, so a guard that stops firing is visible to the coverage-receipt check
-(`scripts/check-coverage-receipts.ts`) rather than quietly dead. Conversely, a walk call sitting
-only in an unflushed tail produces one redundant reminder, bounded by the per-task dedup.
+silently-dead class as a detector whose dependency fails into an empty result. It is not masked:
+the guard writes a `live` calibration record on every fire, so a guard that stops firing is
+visible to the coverage-receipt check (`scripts/check-coverage-receipts.ts`) rather than quietly
+dead. Conversely, a walk call sitting only in an unflushed tail produces one redundant reminder,
+bounded by the per-task dedup.
 
 **Cross-turn walks.** A turn that files a task and walks it in the _next_ turn fires once here.
 That is intended — the chain-walk default is same-turn — but it means a deliberate two-turn split
@@ -86,7 +85,5 @@ costs one advisory beat.
 
 ## Cross-references
 
-- `.minsky/hooks/turn-end-untaken-action-scan.ts` — phrase-keyed sibling (mt#3179)
+- `.minsky/hooks/turn-end-untaken-action-scan.ts` — phrase-keyed sibling
 - `.minsky/hooks/turn-end-retro-scan.ts` — the other `Stop` guard, same shape
-- `mem#610` — the family record (R1–R4); `mem#799` — the announced-but-untaken sibling
-- mt#3536 — this guard; mt#1478 / mt#2689 — the two prose fixes that did not hold

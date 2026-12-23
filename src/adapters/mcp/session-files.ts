@@ -8,7 +8,7 @@ import type { CommandMapper } from "../../mcp/command-mapper";
 import { SessionPathResolver } from "@minsky/domain/session/session-path-resolver";
 export { SessionPathResolver };
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getErrorMessage, getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
   FileMoveSchema,
   FileRenameSchema,
@@ -24,7 +24,7 @@ import { createSuccessResponse, createErrorResponse } from "@minsky/domain/schem
  * container.initialize() runs, so the provider isn't bound at registration
  * time but is bound by the time any handler dispatches (mt#1799).
  */
-function createPathResolver(
+export function createPathResolver(
   container?: import("@minsky/domain/composition/types").AppContainerInterface
 ): SessionPathResolver {
   return new SessionPathResolver(() =>
@@ -128,7 +128,7 @@ export function registerSessionFileTools(
           session: typedArgs.sessionId,
           sourcePath: typedArgs.sourcePath,
           targetPath: typedArgs.targetPath,
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
 
         return createErrorResponse(getErrorMessage(error), undefined, {
@@ -222,7 +222,7 @@ export function registerSessionFileTools(
           session: typedArgs.sessionId,
           path: typedArgs.path,
           newName: typedArgs.newName,
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
 
         return createErrorResponse(getErrorMessage(error), undefined, {

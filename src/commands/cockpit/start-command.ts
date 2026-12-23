@@ -4,7 +4,13 @@ import { fileURLToPath } from "url";
 import { Command } from "commander";
 import type { Server } from "http";
 import type express from "express";
-import { createCockpitServer, getResolvedAllowedHosts } from "../../cockpit/server";
+import {
+  createCockpitServer,
+  getResolvedAllowedHosts,
+  getResolvedTrustedHttpsOrigins,
+  getResolvedTailscaleIdentityApproval,
+} from "../../cockpit/server";
+import { listenForTailscaleIdentity } from "../../cockpit/tailscale-identity-approval";
 import { startSseBrokerWarmup } from "../../cockpit/routes/events";
 import {
   startAskAdvancementSweeper,
@@ -16,7 +22,6 @@ import {
   startConversationSummarySweeper,
   startTopologySweeper,
   startGuardEventsSweepBackstop,
-  startInterceptorAggregatesSweeper,
   startDispatchWatchdogSweeper,
   startTaskSupervisionSweeper,
   startDeploySmokeSweeper,
@@ -53,6 +58,9 @@ import {
   getSharedProvider,
   PersistenceInitTimeoutError,
 } from "../../cockpit/shared-persistence";
+import { DriverTransportFailure } from "../../cockpit/driver-transport";
+import { markDrivenSessionCrashedByPid } from "../../cockpit/driven-session-host";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import {
   isDbConditionSqlStateClass,
   sqlStateClass,
@@ -68,8 +76,10 @@ import {
 } from "../../cockpit/port-recovery";
 import { removeCurrentCockpitState, writeCurrentCockpitState } from "../../cockpit/lifecycle";
 import { startTranscriptWatcher } from "../../cockpit/transcript-watcher";
+import { ChatTails } from "@minsky/domain/transcripts/chat-tails";
 import { ensureDevChromiumRunning } from "../../cockpit/dev-chromium";
 import { cockpitIndexHtml } from "../../cockpit/web-dist";
+import { getNativeAssetRoot } from "@minsky/shared/native-distribution";
 import { getCockpitTokenPath, isLoopbackHost, getOrCreateCockpitToken } from "../../cockpit/auth";
 import { resolveCockpitPort, COCKPIT_PORT_FLAG_DESCRIPTION } from "./port";
 import { attachDrivenSessionWebSocket } from "../../cockpit/driven-session-ws";
@@ -146,7 +156,7 @@ async function recordPortDisplacement(
     });
   } catch (err) {
     log.warn("cockpit.port_displaced: could not record the displacement", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   }
 }
@@ -182,7 +192,7 @@ async function recordPortConflictExit(
     ]);
   } catch (err) {
     log.warn("cockpit.port_displaced: could not record the conflict refusal", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   }
 }
@@ -281,7 +291,16 @@ function readErrorCode(reason: unknown): string | undefined {
  * Decides whether an unhandled rejection should degrade the DB, be survived
  * silently, or terminate the daemon.
  *
- * Two code spaces reach this, and they are matched separately:
+ * A `DriverTransportFailure` (mt#4943 SC2) always survives — it is a typed,
+ * transport-attributed failure of ONE drive (an ACP session/child-process
+ * failure that escaped the transport's own defenses), never a defect in
+ * daemon state, so it should no more kill the daemon than a survivable DB
+ * condition would. This is a narrow, scoped exception to "everything else
+ * exits" below: the classifier still exits on any UNattributed rejection,
+ * and this class is checked FIRST only because it needs no code-based
+ * matching, not because it takes priority over the DB classification.
+ *
+ * Two code spaces reach the DB classification, and they are matched separately:
  *
  *   - **Client-side** — postgres-js's own codes (`CLIENT_SIDE_DEGRADATION_CODES`)
  *     plus `PersistenceInitTimeoutError`. All connection-level → `"degrade"`.
@@ -301,6 +320,7 @@ function readErrorCode(reason: unknown): string | undefined {
  * @internal Exported for unit testing only.
  */
 export function classifyUnhandledRejection(reason: unknown): UnhandledRejectionDisposition {
+  if (reason instanceof DriverTransportFailure) return "survive";
   if (reason instanceof PersistenceInitTimeoutError) return "degrade";
 
   const code = readErrorCode(reason);
@@ -345,6 +365,13 @@ export interface UnhandledRejectionEffects {
   startRetryBackoff: () => () => void;
   cleanup: () => void;
   exit: () => void;
+  /**
+   * Attributes a `DriverTransportFailure` to its drive record (mt#4943 SC2)
+   * — called from the survive branch ONLY for that class, alongside (never
+   * instead of) `logSurvived`, so the survived-exception tally on
+   * `/api/health` still counts it.
+   */
+  markDriveCrashed: (failure: DriverTransportFailure) => void;
 }
 
 /**
@@ -362,6 +389,9 @@ export function createUnhandledRejectionHandler(
     switch (classifyUnhandledRejection(reason)) {
       case "survive":
         effects.logSurvived(reason);
+        if (reason instanceof DriverTransportFailure) {
+          effects.markDriveCrashed(reason);
+        }
         return;
       case "degrade": {
         const message = reason instanceof Error ? reason.message : String(reason);
@@ -441,7 +471,7 @@ export function createStartCommand(): Command {
       try {
         port = resolveCockpitPort(options.port);
       } catch (error) {
-        console.error(error instanceof Error ? error.message : String(error));
+        console.error(getLoggableErrorSummary(error));
         process.exit(1);
       }
 
@@ -462,10 +492,21 @@ export function createStartCommand(): Command {
       }
 
       const isDev = !!options.dev;
+      const nativeAssets = getNativeAssetRoot();
+      if (isDev && nativeAssets) {
+        console.error(
+          "Native Minsky does not support Cockpit --dev. Use the JS CLI in a source checkout or omit --dev."
+        );
+        process.exit(1);
+      }
 
       // Check that the frontend bundle has been built (skip in dev mode)
       if (!isDev && !fs.existsSync(cockpitIndexHtml(__dirname))) {
-        console.error("Cockpit bundle not built. Run `bun run cockpit:build` first.");
+        console.error(
+          nativeAssets
+            ? `Native Cockpit assets missing at ${cockpitIndexHtml(__dirname)}. This executable was built without its embedded Cockpit; rebuild with bun run build:aot.`
+            : "Cockpit bundle not built. Run `bun run cockpit:build` first."
+        );
         process.exit(1);
       }
 
@@ -607,6 +648,30 @@ export function createStartCommand(): Command {
 
       const server = attempt.server;
 
+      // Optional dedicated loopback listener for Tailscale Serve identity
+      // approval (mt#5618, default OFF). Only the approved HTTPS Serve
+      // listener should target it; identity is honored only on requests that
+      // server instance accepted, never on the main server. A collision with
+      // the main port or a bind failure leaves the feature unavailable, never
+      // the daemon down.
+      let identityServer: Server | null = null;
+      const identityPolicy = getResolvedTailscaleIdentityApproval(app);
+      if (identityPolicy) {
+        try {
+          identityServer = await listenForTailscaleIdentity(app, identityPolicy, port);
+          log.info(
+            `Tailscale identity approval listener on http://127.0.0.1:${identityPolicy.backendPort} (resolve-only)`
+          );
+        } catch (err) {
+          log.error(
+            "[cockpit] could not bind the Tailscale identity listener; feature unavailable",
+            {
+              error: getLoggableErrorSummary(err),
+            }
+          );
+        }
+      }
+
       if (displaced !== null) {
         // Fire-and-forget: the port is already bound and the daemon must not
         // wait on the DB to finish booting. Best-effort by contract — a failed
@@ -630,10 +695,17 @@ export function createStartCommand(): Command {
       // `app.locals` via `getResolvedAllowedHosts` rather than re-derived —
       // createCockpitServer is the only place that resolves it, and this
       // call site consumes that exact Set instance (mt#3641 PR #2721 R1).
-      attachDrivenSessionWebSocket(server, {
+      const wsOptions = {
         token: getOrCreateCockpitToken(),
         allowedHosts: getResolvedAllowedHosts(app),
-      });
+        trustedHttpsOrigins: getResolvedTrustedHttpsOrigins(app),
+      };
+      attachDrivenSessionWebSocket(server, wsOptions);
+      // The HTTPS Serve listener is retargeted at the identity listener
+      // (mt#5618), so it must keep the SAME token/cookie-authenticated WS
+      // path the main port has. Identity never authenticates an upgrade —
+      // the WS handler does not consult it.
+      if (identityServer) attachDrivenSessionWebSocket(identityServer, wsOptions);
 
       // mt#3038 (RFC "Conversation-first drive" Phase 1) boot reconciliation
       // — the "minimal first slice" step 2: load every non-terminal
@@ -725,9 +797,9 @@ export function createStartCommand(): Command {
           console.warn(`Warning: principal channel failed to start: ${message}`);
         });
       // Stale-suspended-ask close sweep (mt#3001): recurring reconciliation
-      // over `suspended` asks — close parent-terminal authz/review asks,
-      // close failed-commit orphans superseded by a later landed commit,
-      // expire abandoned commit-auth asks past the TTL. 15-minute cadence.
+      // over `suspended` asks — close review asks whose parent task is over.
+      // The same tick resolves credential and App-grant requests. 15-minute
+      // cadence.
       const stopStaleAskCloseSweeper = startStaleAskCloseSweeper();
       // wake_pending retention sweep (mt#4537): nothing deleted from that table
       // until this shipped, and the growth was undelivered rows addressed to
@@ -759,7 +831,8 @@ export function createStartCommand(): Command {
       // Transcript watcher (mt#2320): the PRIMARY transcript-capture path from
       // ADR-017 — FS-watch ~/.claude/projects and ingest-on-append so in-flight
       // sessions become searchable without an exit/manual ingest/reboot.
-      const stopTranscriptWatcher = startTranscriptWatcher();
+      const chatTails = new ChatTails();
+      const stopTranscriptWatcher = startTranscriptWatcher({ tails: chatTails });
       // Transcript sweep backstop (mt#2321): BACKSTOP half of ADR-017 — periodic
       // full-discovery ingest + embedding backfill to cover dropped FS events,
       // sessions missed while the daemon was down, and stale embeddings.
@@ -768,7 +841,8 @@ export function createStartCommand(): Command {
       // deliberately has no default (ADR-026 rule 3), so this is the only place
       // the real file-backed store is named.
       const stopTranscriptSweep = startTranscriptSweepBackstop(
-        new TranscriptSweepJournalRecorder(createFileJournalStore(), INGEST_SWEEP_LABEL)
+        new TranscriptSweepJournalRecorder(createFileJournalStore(), INGEST_SWEEP_LABEL),
+        { tails: chatTails }
       );
       // Embedding backfill (mt#4601): its OWN sweep, no longer Phase 2 of the
       // tick above. A ~45s job was queued behind a ~12-minute ingest inside a
@@ -780,7 +854,7 @@ export function createStartCommand(): Command {
           createFileJournalStore(getTranscriptBackfillJournalPath()),
           BACKFILL_SWEEP_LABEL
         ),
-        { resolveDeps: buildRealSweepDeps }
+        { resolveDeps: () => buildRealSweepDeps() }
       );
       // Guard-events sweep backstop (mt#4035, mt#3334 phase 3): THE
       // CORRECTNESS LAYER for the guard/calibration exhaust ingest — the
@@ -788,10 +862,6 @@ export function createStartCommand(): Command {
       // reliably fire, per ADR-017/mt#2313); this periodic sweep is what
       // guarantees completeness regardless of how a conversation ended.
       const stopGuardEventsSweep = startGuardEventsSweepBackstop();
-      // Interceptor-aggregates refresh (mt#4009): computes the catalog-wide
-      // guard_events rollup + canary/health/calibration joins off the request
-      // path; the interceptor-aggregates widget serves only this snapshot.
-      const stopInterceptorAggregatesSweeper = startInterceptorAggregatesSweeper();
       // Conversation-title generation (mt#3321): fill `agent_transcripts.title`
       // for conversations that don't have one, so the cockpit labels a run by
       // what it's ABOUT instead of the first 60 characters of the opening
@@ -878,7 +948,6 @@ export function createStartCommand(): Command {
         stopTranscriptSweep();
         stopTranscriptBackfill();
         stopGuardEventsSweep();
-        stopInterceptorAggregatesSweeper();
         stopConversationTitleSweeper();
         stopConversationSummarySweeper();
         stopDispatchWatchdogSweeper();
@@ -895,6 +964,7 @@ export function createStartCommand(): Command {
       };
       const cleanupAndExit = () => {
         cleanupSync();
+        identityServer?.close();
         server.close(() => process.exit(0));
         // Force-exit if server.close() hangs on long-lived SSE clients.
         setTimeout(() => process.exit(0), 1000).unref();
@@ -928,6 +998,7 @@ export function createStartCommand(): Command {
       // cockpit daemon out from under the tray is a different decision with a
       // different blast radius, and it is not this task's to make.
       const { wireMemoryCaptureWatcher } = await import("../../mcp/memory-capture");
+      const { describeCockpitMemory } = await import("../../cockpit/memory-diagnostics");
       const { getCurrentProcessMemoryBytes, getCurrentProcessUptimeSeconds } = await import(
         "../../mcp/orphan-exit"
       );
@@ -936,9 +1007,13 @@ export function createStartCommand(): Command {
         // No self-terminate on this class — say so, rather than inventing a
         // bound the arm-check would then compare against.
         ceilingBytes: Number.POSITIVE_INFINITY,
-        // Above the 1.31 GB measured baseline, so this fires on genuine growth
-        // rather than on every cockpit start.
-        defaultWatermarkMb: 2048,
+        // Three quarters of the 2048 MB at which the tray kills this process
+        // (`MEMORY_CEILING_BYTES`). At 2048 MB the tray nearly always came first:
+        // of eleven kills on 2026-12-21 and 22, one left a capture (mt#5909).
+        defaultWatermarkMb: 1536,
+        // Growth was seen at 30 MB/s, so the default 30 s would miss it as well.
+        defaultPollIntervalMs: 10_000,
+        getDiagnostics: () => ({ ...describeCockpitMemory() }),
         getResidentBytes: getCurrentProcessMemoryBytes,
         getUptimeSeconds: getCurrentProcessUptimeSeconds,
       });
@@ -989,6 +1064,11 @@ export function createStartCommand(): Command {
           startRetryBackoff: () => startDbRetryBackoff(),
           cleanup: cleanupSync,
           exit: () => process.exit(1),
+          // mt#4943 SC2 — the pid is the only identifying information a
+          // DriverTransportFailure carries; markDrivenSessionCrashedByPid is
+          // a no-op if no record's pid matches or it is already terminal.
+          markDriveCrashed: (failure) =>
+            markDrivenSessionCrashedByPid(failure.pid, getLoggableErrorSummary(failure)),
         })
       );
 

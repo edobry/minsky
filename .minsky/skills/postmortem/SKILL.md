@@ -348,7 +348,7 @@ Keep the agent-facing summary short; the doc is the long-form artifact.
 - `/incident-memo` — end-of-session cross-incident synthesis (Notion).
 - Documentation Taxonomy (CLAUDE.md) — incident memos live at
   `docs/incidents/<date>-<topic>.md`.
-- `docs/incidents/2026-05-20-reviewer-triple-failure.md` — format precedent
+- https://app.notion.com/p/439937f03cb481788a61f52b74ed7201 — format precedent
   (layered root causes, UTC timeline, evidence disclaimer).
-- `docs/incidents/2026-06-28-supabase-connectivity-breaker.md` — first
+- https://app.notion.com/p/439937f03cb4810d80f9ddcf2fef7537 — first
   application of this skill.

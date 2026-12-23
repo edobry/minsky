@@ -1,0 +1,19 @@
+{
+  "name": "minsky-vercel-hooks-feasibility",
+  "private": true,
+  "type": "module",
+  "description": "mt#5495 native Minsky hook and MCP parity through @ai-sdk/harness adapters (offline)",
+  "scripts": {
+    "stage": "bun stage.ts",
+    "probe": "bun probe.ts",
+    "unit": "bun test --timeout=15000 ./unit.test.ts",
+    "test": "bun test --timeout=15000 ./unit.test.ts && bun probe.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/harness": "2.0.8",
+    "@ai-sdk/harness-claude-code": "2.0.8",
+    "@ai-sdk/harness-codex": "2.0.8",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.1.12"
+  }
+}

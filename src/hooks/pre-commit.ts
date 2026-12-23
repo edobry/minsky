@@ -16,7 +16,7 @@
  * avoidable without restructuring the file, which is out of mt#3613's scope. Tracked at
  * mt#3645 — remove this disable once that task gives the file headroom again. */
 
-import { execAsync, safeShellQuote } from "@minsky/shared/exec";
+import { classifyExecFailure, execAsync, safeShellQuote } from "@minsky/shared/exec";
 import { regenerateStagedClaudeHooks } from "./claude-hooks-compile-regen";
 import { regenerateDockerfileBunBuild, checkBunBuildSync } from "./bun-build-sync-regen";
 import { regenerateInterceptorCatalog } from "./interceptor-catalog-regen";
@@ -25,7 +25,11 @@ import { resolveTsgoBinary } from "../utils/tsgo-binary";
 import { stat, readdir, readFile } from "fs/promises";
 import { join } from "path";
 import { ProjectConfigReader } from "@minsky/domain/project/config-reader";
+// Type-only: the VALUE is loaded lazily in `monolithicOwnershipForCheck` below,
+// so this adds nothing to the hook's runtime import graph.
+import type { MonolithicOwnership } from "@minsky/domain/compile/monolithic-ownership";
 import { log } from "@minsky/shared/logger";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import {
   detectNulByteViolations,
   isPathAllowlisted,
@@ -71,7 +75,12 @@ import {
   runAdrNumberingCollisionCheck as runAdrNumberingCollisionCheckImpl,
   ADR_NUMBERING_COLLISION_CHECK_OVERRIDE_ENV,
 } from "./adr-numbering-collision-detector";
+import {
+  runDocTaskIdCheck as runDocTaskIdCheckImpl,
+  DOC_TASK_ID_CHECK_OVERRIDE_ENV,
+} from "./doc-task-id-detector";
 import { runRelatedTestsCheck } from "./related-tests-check";
+import { runNodeShimCheck as runNodeShimCheckImpl } from "./node-shim-detector";
 import {
   recordPreCommitFireLogEntry,
   classifyOverride as classifyPreCommitOverride,
@@ -86,15 +95,17 @@ import {
   describeSubprocessFailure,
   ESLINT_TIMEOUT_MS,
   FORMATTER_TIMEOUT_MS,
-  TYPECHECK_TIMEOUT_MS,
 } from "./pre-commit-subprocess-failure";
+import { runTypecheckTargets, selectTypecheckTargets } from "./pre-commit-typecheck";
+import { allTargetsUpToDate, commitCanChangeOutputs } from "./compile-check-scope";
 
 /**
  * Env var that, when truthy (`1`, `true`, `yes`), skips a size-budget-exceeded
- * failure from `runRulesCompileCheck` (mt#2802). Scoped narrowly to the
- * "budget-exceeded" failure class — a genuinely STALE target still blocks
- * the commit even with this override set (see the `errorKind` branch in
- * `runRulesCompileCheck`). Registered in `HOOK_ONLY_ENV_VARS` at
+ * failure from `runCompileCheck` (mt#2802; carried over from the legacy check by
+ * mt#3058, which retired that check, and mt#2993, which deleted it). Scoped
+ * narrowly to the "budget-exceeded" failure class — a genuinely STALE target
+ * still blocks the commit even with this override set (see the `errorKind`
+ * branch in `runCompileCheck`). Registered in `HOOK_ONLY_ENV_VARS` at
  * packages/domain/src/configuration/sources/environment.ts per the mt#1788
  * ESLint rule contract. Follows the same override-with-audit pattern as
  * `NUL_BYTE_CHECK_OVERRIDE_ENV` etc. (`isOverrideTruthy`, imported above).
@@ -216,6 +227,13 @@ export function runInstrumentedStep(
   });
 }
 
+// mt#5732: macOS background scheduling stretched a successful 1.55s generation to
+// 38.49s at 9% CPU. Allow roughly 50% headroom within the 10-minute commit phase.
+const MANIFEST_TIMEOUT_MS = 60_000;
+
+/** For one `compile --check` process, whether it checks one target or all of them. */
+const COMPILE_CHECK_TIMEOUT_MS = 30_000;
+
 export interface HookResult {
   success: boolean;
   message: string;
@@ -305,7 +323,7 @@ export class PreCommitHook {
       }
 
       // Step 1b: Completion-manifest regeneration (mt#2622). Unlike the
-      // "compile --check" family below (Step 9 / 9b), which BLOCK the commit
+      // "compile --check" step below (Step 9), which BLOCKS the commit
       // and tell the operator to re-run a generator by hand, this step
       // auto-regenerates the shell-completion manifest and re-stages it —
       // the same auto-fix-and-restage shape as Step 1's lint-staged, not the
@@ -373,9 +391,9 @@ export class PreCommitHook {
         return sqlCapabilityResult;
       }
 
-      // Step 3a: Node shim detection — ban node shebangs, npm run, npx in source files (~0s)
+      // Step 3a: Node shim detection — ban node shebangs, npm run, npx on added lines (~0s)
       const nodeShimResult = await this.instrumented("node-shim-check", () =>
-        this.runNodeShimCheck()
+        runNodeShimCheckImpl(this.projectRoot)
       );
       if (!nodeShimResult.success) {
         return nodeShimResult;
@@ -538,6 +556,16 @@ export class PreCommitHook {
       );
       if (!adrNumberingCollisionResult.success) return adrNumberingCollisionResult;
 
+      // Step 3i (mt#5268): doc-task-id — a staged line ADDING a task-ID
+      // citation (mt#NNNN) to a README, DEPLOY.md or docs/ file. Reads only
+      // the added lines of the staged diff.
+      const docTaskIdResult = await this.instrumented(
+        "doc-task-id-check",
+        () => runDocTaskIdCheckImpl(this.projectRoot),
+        DOC_TASK_ID_CHECK_OVERRIDE_ENV
+      );
+      if (!docTaskIdResult.success) return docTaskIdResult;
+
       // Step 3e: Deploy-domain ownership check (mt#2208, live successor to
       // mt#2193). Verify every domain ASSERTED as a deployment target in
       // deploy/site config (infra/index.ts SITE_URL, services/*/deploy.config.ts,
@@ -556,7 +584,7 @@ export class PreCommitHook {
       }
 
       // Step 3f: claude-hooks compile auto-regeneration (mt#2977). Unlike the
-      // block-on-drift Step 9b compile-check, this REGENERATES + re-stages the
+      // block-on-drift Step 9 compile-check, this REGENERATES + re-stages the
       // .claude/hooks/ outputs when this commit touches hooks sources — no
       // manual `compile --target claude-hooks` + re-commit needed. Same
       // auto-fix-and-restage shape as Step 1b / Step 3c; no override (a
@@ -570,7 +598,7 @@ export class PreCommitHook {
 
       // ── Medium-weight static analysis (~5s each) ──
 
-      // Step 4: TypeScript type checking (~5s)
+      // Step 4: TypeScript type checking (~4s, more when scripts, hooks or packages change)
       const typeCheckResult = await this.instrumented("type-check", () => this.runTypeCheck());
       if (!typeCheckResult.success) {
         return typeCheckResult;
@@ -600,8 +628,8 @@ export class PreCommitHook {
       // ~8300 tests (~4.3 min) on every commit is the documented "slow hook →
       // developers --no-verify it → worse than no hook" anti-pattern; it also
       // never actually worked here (the old 120s execAsync timeout was shorter
-      // than the honest suite, and `bun test` 1.2.21 silently truncated it —
-      // mt#2665). The truncation-safe, fail-closed full-suite gate now lives in
+      // than the honest suite, and a test in src/mcp ended the run early with
+      // exit 0 — mt#5856). The fail-closed full-suite gate now lives in
       // .husky/pre-push (scripts/run-tests-gated.ts, "before you share") + CI
       // (authoritative). See docs/testing-patterns.md + mt#2716.
       //
@@ -632,20 +660,11 @@ export class PreCommitHook {
         return ruleTestsResult;
       }
 
-      // Step 9: Rules compile staleness check (legacy `rules compile` system)
-      const rulesCheckResult = await this.instrumented(
-        "rules-compile-check",
-        () => this.runRulesCompileCheck(),
-        SIZE_BUDGET_CHECK_OVERRIDE_ENV
-      );
-      if (!rulesCheckResult.success) {
-        return rulesCheckResult;
-      }
-
-      // Step 9b: Compile staleness check (new `compile` system — mt#2252).
-      // mt#3058: now also carries the monolithic (claude.md/agents.md) +
-      // claude-rules targets and their size-budget override, so the override
-      // env is threaded here exactly as on Step 9.
+      // Step 9: Compile staleness check (`compile --check`, mt#2252). The ONLY
+      // compile-staleness step: mt#3058 moved the monolithic (claude.md /
+      // agents.md) + claude-rules targets and their size-budget override here
+      // from the legacy `rules compile` check, and mt#2993 deleted that check's
+      // no-op remainder (formerly Step 9, with this one as 9b).
       const compileCheckResult = await this.instrumented(
         "compile-check",
         () => this.runCompileCheck(),
@@ -952,148 +971,6 @@ export class PreCommitHook {
         "💡 Run 'bun run scripts/check-sql-capability-messages.ts' — it names each site and the two ways to satisfy it (route through describePersistenceUnavailability(), or annotate with '// sql-capability-message: <reason>')."
       );
       return { success: false, message: "Cause-free SQL-capability message found", exitCode: 1 };
-    }
-  }
-
-  /**
-   * Grep staged source files for Node.js shims that should be Bun idioms.
-   *
-   * Flags:
-   *   - `#!/usr/bin/env node` shebangs (any staged file)
-   *   - `npm run ` usage in source files (excludes README/docs/package.json)
-   *   - `npx ` usage in source files (same exclusions)
-   *
-   * Files excluded from the npm/npx checks:
-   *   README*, *.md, docs/**, package.json, *.lock, *.yaml, *.yml, *.toml
-   *
-   * These are caught early (before heavy static analysis) because they are
-   * instant to detect and never acceptable in new Bun-first code.
-   */
-  private async runNodeShimCheck(): Promise<HookResult> {
-    log.cli("🚫 Checking for Node.js shims in staged files...");
-
-    try {
-      const result = await execGitWithTimeout(
-        "diff",
-        "diff --cached --name-only --diff-filter=ACM",
-        { workdir: this.projectRoot, timeout: 5000 }
-      );
-
-      const stagedFiles = result.stdout.toString().trim().split("\n").filter(Boolean);
-
-      if (stagedFiles.length === 0) {
-        log.cli("✅ No staged files — skipping Node shim check.");
-        return { success: true, message: "No staged files to check", exitCode: 0 };
-      }
-
-      // Files exempt from npm/npx checks (documentation and config)
-      const isDocOrConfig = (f: string): boolean => {
-        const lower = f.toLowerCase();
-        return (
-          lower.endsWith(".md") ||
-          lower.startsWith("readme") ||
-          lower.startsWith("docs/") ||
-          lower === "package.json" ||
-          lower.endsWith(".lock") ||
-          lower.endsWith(".yaml") ||
-          lower.endsWith(".yml") ||
-          lower.endsWith(".toml") ||
-          // mt#2726: the reviewer benchmark corpus is verbatim-mined PR data
-          // (findings + code context windows) that legitimately quotes idioms
-          // like `npx`/`npm run`; it is data, not source, so exempt the dir.
-          lower.startsWith("services/reviewer/eval/corpus/") ||
-          // The bun-over-node enforcement check itself contains "npm run"/"npx" in
-          // help-message string literals; exempt the file that runs this check.
-          lower === "src/hooks/pre-commit.ts"
-        );
-      };
-
-      const violations: string[] = [];
-
-      for (const file of stagedFiles) {
-        // Read the staged content (index version, not working tree).
-        // Use `gitShowStagedBytes` (argv-based, no shell) for the same
-        // safety reasons documented on `runNulByteCheck`: file names with
-        // shell metacharacters cannot break the command or enable
-        // injection. Raw bytes are decoded to utf-8 string for the
-        // shebang / `npm run` / `npx` regex scans (this check operates
-        // on text content, not byte content). Class-not-instance sweep
-        // alongside PR #1110 R1 BLOCKING #1.
-        let content: string;
-        try {
-          const bytes = await this.gitShowStagedBytes(file);
-          // TextDecoder rather than Buffer.toString("utf8") because the
-          // project's Buffer stub doesn't accept encoding args; the runtime
-          // result is equivalent. fatal: false keeps the lossy-decode
-          // behavior that this check expects (it scans for ASCII patterns).
-          content = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-        } catch {
-          // File may be binary, gitlink, or unavailable — skip
-          continue;
-        }
-
-        // Check 1: node shebang (applies to every staged file)
-        if (
-          content.startsWith("#!/usr/bin/env node\n") ||
-          content.startsWith("#!/usr/bin/env node\r")
-        ) {
-          violations.push(
-            `${file}: has '#!/usr/bin/env node' shebang — use '#!/usr/bin/env bun' instead`
-          );
-        }
-
-        // Checks 2 & 3: npm run / npx in source text (exempt docs/config)
-        if (!isDocOrConfig(file)) {
-          const lines = content.split("\n");
-          for (let i = 0; i < lines.length; i++) {
-            const line = lines[i] ?? "";
-            const lineNum = i + 1;
-
-            // Skip comment lines that explain what NOT to do (e.g. rule documentation)
-            const stripped = line.trimStart();
-            if (stripped.startsWith("//") || stripped.startsWith("*") || stripped.startsWith("#")) {
-              continue;
-            }
-
-            if (/npm run /.test(line)) {
-              violations.push(`${file}:${lineNum}: contains 'npm run' — use 'bun run' instead`);
-            }
-            if (/\bnpx /.test(line)) {
-              violations.push(`${file}:${lineNum}: contains 'npx' — use 'bunx' instead`);
-            }
-          }
-        }
-      }
-
-      if (violations.length > 0) {
-        log.cli("❌ Node.js shims detected in staged files! Commit blocked.");
-        log.cli("");
-        for (const v of violations) {
-          log.cli(`   🚫 ${v}`);
-        }
-        log.cli("");
-        log.cli("💡 Replace Node.js idioms with Bun equivalents:");
-        log.cli("   • Shebang:  #!/usr/bin/env node  →  #!/usr/bin/env bun");
-        log.cli("   • Runner:   npm run <script>     →  bun run <script>");
-        log.cli("   • Executor: npx <pkg>            →  bunx <pkg>");
-        log.cli("📖 See bun_over_node.mdc for details.");
-        return {
-          success: false,
-          message: `Node.js shims found in ${violations.length} location(s)`,
-          exitCode: 1,
-        };
-      }
-
-      log.cli("✅ No Node.js shims in staged files.");
-      return { success: true, message: "Node shim check passed", exitCode: 0 };
-    } catch (error) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      log.error(`❌ Node shim check failed: ${errorMsg}`);
-      return {
-        success: false,
-        message: `Node shim check failed: ${errorMsg}`,
-        exitCode: 1,
-      };
     }
   }
 
@@ -2022,16 +1899,11 @@ export class PreCommitHook {
   }
 
   /**
-   * Run TypeScript type checking.
+   * Type-check the commit. Which projects run, and why, is in ./pre-commit-typecheck.ts.
    *
-   * Covers TWO projects: the root tsconfig.json AND src/cockpit/web/tsconfig.json
-   * (mt#2424). The root tsconfig's own `exclude` list excludes src/cockpit/web —
-   * browser-only lib/DOM settings would otherwise leak into the root Bun/Node
-   * program — and `vite build` transpiles it via esbuild WITHOUT type-checking, so
-   * without this second target the cockpit frontend has no static type coverage
-   * at all. See mt#2424 for the two production escapes this closed (an unimported
-   * `UseQueryResult` type and a missing `KIND_ICONS` union key, both of which
-   * shipped past this same pre-commit hook before this project existed).
+   * `src/cockpit/web` is checked on every commit (mt#2424): the root tsconfig excludes it and
+   * `vite build` transpiles it without type-checking, which is how two type errors once shipped
+   * past this hook.
    */
   private async runTypeCheck(): Promise<HookResult> {
     log.cli("🔎 Running TypeScript type check...");
@@ -2046,59 +1918,44 @@ export class PreCommitHook {
       log.cli(`❌ TypeScript type check skipped — ${resolution.message} Commit blocked.`);
       return { success: false, message: resolution.message, exitCode: 1 };
     }
-    const tsgo = resolution.binaryPath;
 
-    const targets: Array<{ label: string; command: string }> = [
-      { label: "root", command: `${tsgo} --noEmit` },
-      {
-        label: "cockpit-web",
-        command: `${tsgo} --noEmit -p src/cockpit/web/tsconfig.json`,
-      },
-    ];
-
-    for (const target of targets) {
-      try {
-        await this.exec(target.command, {
-          cwd: this.projectRoot,
-          timeout: TYPECHECK_TIMEOUT_MS,
-        });
-      } catch (error: unknown) {
-        const err = error as { stdout?: string; stderr?: string; message?: string };
-        // Include BOTH streams — tsgo's real type errors print to stdout, but a runner
-        // crash (missing tsconfig, spawn failure) often puts the actionable diagnostic on
-        // stderr instead; dropping it silently would hide exactly the failure this hook
-        // exists to surface (reviewer finding, PR #2057 R1).
-        const output =
-          [err.stdout, err.stderr].filter((s) => s && s.trim().length > 0).join("\n") ||
-          err.message ||
-          String(error);
-        // mt#3406: "type errors found" is a claim this catch cannot make. It
-        // was reached during mt#3406's own implementation by a tsgo child the
-        // KERNEL killed (SIGKILL, both streams empty) on a loaded host, while
-        // `validate_typecheck` reported 0 errors on the same tree minutes
-        // earlier. describeSubprocessFailure only relabels when the process
-        // demonstrably did not finish; a real type error still reads as one.
-        const label = describeSubprocessFailure(error, {
-          step: `TypeScript type check (${target.label})`,
-          timeoutMs: TYPECHECK_TIMEOUT_MS,
-        });
-        log.cli(`❌ ${label} Commit blocked.`);
-        // PR #2480 R1 (non-blocking): when the child produced no diagnostics,
-        // `output` falls back to `err.message`, which the label already quotes
-        // as its `(underlying: …)` clause — printing it again just repeats the
-        // same sentence under a heading that implies new information.
-        if (!label.includes(output)) {
-          log.cli(output);
-        }
-        return {
-          success: false,
-          message: label,
-          exitCode: 1,
-        };
-      }
+    let stagedFiles: string[] | null = null;
+    try {
+      // No --diff-filter and no rename detection: a deleted or moved file breaks its importers.
+      const names = await this.runGitArgv([
+        "diff",
+        "--cached",
+        "--name-only",
+        "--no-renames",
+        "-z",
+      ]);
+      stagedFiles = names.split("\0").filter((name) => name.length > 0);
+    } catch (error) {
+      log.cli(`ℹ️ Could not read the staged files (${String(error)}); checking every project.`);
     }
 
-    log.cli("✅ TypeScript compilation passed — no type errors (root + cockpit-web).");
+    const targets = await selectTypecheckTargets(this.projectRoot, stagedFiles);
+    const failures = await runTypecheckTargets(
+      targets,
+      resolution.binaryPath,
+      this.projectRoot,
+      this.exec
+    );
+
+    for (const { label, output } of failures) {
+      log.cli(`❌ ${label} Commit blocked.`);
+      // PR #2480 R1 (non-blocking): when the child produced no diagnostics, `output` falls
+      // back to `err.message`, which the label already quotes — do not print it twice.
+      if (!label.includes(output)) {
+        log.cli(output);
+      }
+    }
+    if (failures.length > 0) {
+      return { success: false, message: failures.map((f) => f.label).join("\n"), exitCode: 1 };
+    }
+
+    const checked = targets.map((t) => t.label).join(", ");
+    log.cli(`✅ TypeScript compilation passed — no type errors (${checked}).`);
     return { success: true, message: "Type check passed", exitCode: 0 };
   }
 
@@ -2226,28 +2083,22 @@ export class PreCommitHook {
    * Regenerate the shell-completion manifest and re-stage it if it changed
    * (mt#2622). Unconditional — the generator is a pure function of the
    * current CLI source tree (Commander tree walk + Zod enum extraction, no
-   * DB/network access) and completes in well under a second, so there is no
-   * benefit to gating on which files are staged: any narrower heuristic
-   * (e.g., "only run if src/adapters/shared/commands/** changed") risks
-   * silently missing a CLI-shape change made through a path it didn't
-   * anticipate, reintroducing exactly the staleness this step exists to
-   * prevent. This mirrors the "compile --check" family's unconditional,
-   * repo-wide scope (Step 9 / 9b) rather than lint-staged's staged-file
-   * scoping (Step 1) — but AUTO-FIXES and re-stages instead of blocking, per
-   * the Step 1b rationale above.
+   * DB/network access). Path filters risk missing changes to the CLI tree.
    */
-  private async runCompletionManifestRegen(): Promise<HookResult> {
+  async runCompletionManifestRegen(
+    runGit: (args: string[]) => Promise<string> = (args) => this.runGitArgv(args)
+  ): Promise<HookResult> {
     log.cli("🔧 Regenerating shell-completion manifest...");
 
     const manifestPath = "src/generated/completion-manifest.json";
-
+    const start = performance.now();
     try {
       // Reuses the same `build:completion-manifest` package.json script that
       // `bun run build` invokes, so there is exactly one place that names the
       // generator's invocation path.
-      await execAsync("bun run build:completion-manifest", {
+      await this.exec("bun run build:completion-manifest", {
         cwd: this.projectRoot,
-        timeout: 15000,
+        timeout: MANIFEST_TIMEOUT_MS,
       });
     } catch (error) {
       const result = classifyCompletionManifestRegenError(error);
@@ -2256,6 +2107,8 @@ export class PreCommitHook {
       }
       return { success: false, message: result.message, exitCode: 1 };
     }
+
+    log.cli(`Completion manifest generated in ${Math.round(performance.now() - start)}ms.`);
 
     // The generator (scripts/build-completion-manifest.ts) now formats its own
     // output with the project's Prettier config, so the regenerated manifest is
@@ -2276,7 +2129,7 @@ export class PreCommitHook {
     // string is a bad precedent even though the path is a hardcoded constant.
     let changed = false;
     try {
-      const diffStdout = await this.runGitArgv(["diff", "--name-only", "--", manifestPath]);
+      const diffStdout = await runGit(["diff", "--name-only", "--", manifestPath]);
       changed = manifestDiffIndicatesChange(diffStdout);
     } catch (error) {
       // A failure here is a git-plumbing problem, not a generator problem —
@@ -2296,7 +2149,7 @@ export class PreCommitHook {
     }
 
     try {
-      await this.runGitArgv(["add", "--", manifestPath]);
+      await runGit(["add", "--", manifestPath]);
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
       log.cli(`❌ Could not stage the regenerated completion manifest: ${errMsg}`);
@@ -2336,35 +2189,10 @@ export class PreCommitHook {
   }
 
   /**
-   * Legacy `rules compile` staleness check — RETIRED by the mt#3058 cutover.
-   *
-   * Its three targets — agents.md, claude.md, and claude-rules — moved to the
-   * new-pipeline `runCompileCheck` (below), which now regenerates and
-   * staleness-checks CLAUDE.md / AGENTS.md / .claude/rules (and carries their
-   * MINSKY_SKIP_SIZE_BUDGET override). Banner-based detection could not be used
-   * to "turn this off" because the new pipeline emits the identical generation
-   * banner during coexistence — so the method is reduced to a no-op rather than
-   * left detecting targets it must no longer own.
-   *
-   * This is a no-op SHELL, not a full removal: deleting the method, its Step-9
-   * registration, and its tests is mt#2993's scope (the epic's phase-4
-   * cleanup). Retained here so this cutover PR stays a focused wiring flip.
-   */
-  private async runRulesCompileCheck(): Promise<HookResult> {
-    log.cli(
-      "✅ Legacy rules-compile check retired (mt#3058) — CLAUDE.md / AGENTS.md / .claude/rules are now covered by the new compile check."
-    );
-    return {
-      success: true,
-      message: "Legacy rules compile check retired (mt#3058)",
-      exitCode: 0,
-    };
-  }
-
-  /**
-   * Run `compile --check` for the NEW definition-compile system's targets
-   * (distinct from the legacy `rules compile` system handled by
-   * runRulesCompileCheck). This closes the mt#2182 gap: the `claude-skills`
+   * Run `compile --check` for the definition-compile system's targets — the
+   * only compile-staleness check since mt#2993 deleted the legacy `rules
+   * compile` check's no-op remainder (mt#3058 had already moved its three
+   * targets here). This closes the mt#2182 gap: the `claude-skills`
    * target silently skipped all sources for weeks with no staleness guard.
    *
    * Targets checked (opted in when their `.minsky/` source dir exists):
@@ -2379,6 +2207,11 @@ export class PreCommitHook {
    *   tracking task mt#1654 ("Reconcile agent source-of-truth split").
    */
   private async runCompileCheck(): Promise<HookResult> {
+    if (!(await commitCanChangeOutputs((args) => this.runGitArgv(args)))) {
+      log.cli("✅ No compile source, output or compiler code staged — skipping compile check.");
+      return { success: true, message: "Compile check inputs not staged", exitCode: 0 };
+    }
+
     log.cli(
       "📋 Checking compile outputs are up-to-date (claude-skills, cursor-rules-ts, claude-agents, claude-hooks, claude.md, agents.md, claude-rules)..."
     );
@@ -2392,7 +2225,7 @@ export class PreCommitHook {
         return false;
       }
     };
-    const targetsToCheck = compileCheckTargets({
+    const { targets: targetsToCheck, gatedOut } = compileCheckTargetsWithGateReport({
       skills: await dirExists(`${this.projectRoot}/.minsky/skills`),
       rules: await dirExists(`${this.projectRoot}/.minsky/rules`),
       agents: await dirExists(`${this.projectRoot}/.minsky/agents`),
@@ -2403,16 +2236,73 @@ export class PreCommitHook {
       // review). For a hooks-source commit Step 3f already regenerated the
       // output, so this check then passes on the fresh output.
       hooks: await dirExists(`${this.projectRoot}/.minsky/hooks`),
+      // mt#3854: the OUTPUT tree, not a source dir — this asks whether the
+      // workspace has opted in to the Codex harness, so a clone that never
+      // adopted it is never asked to keep a `.codex/` fresh.
+      codex: await dirExists(`${this.projectRoot}/.codex`),
+      // mt#4866 SC3 — mirrors probeMinskyCompileTargets so this check verifies
+      // exactly the targets a bare `minsky compile` would regenerate. In this
+      // repository both outputs exist, so nothing changes here.
+      harness: await readRecordedHarnessForCheck(this.projectRoot),
+      existingOutputs: {
+        cursorRules: await dirExists(`${this.projectRoot}/.cursor/rules`),
+        agentsMd: await dirExists(`${this.projectRoot}/AGENTS.md`),
+      },
+      // mt#4986 SC3 / mt#5003 — mirrors the probe's ownership read for the same
+      // lockstep reason the harness gate above is mirrored: a target the compile
+      // will not write must not be a target this check demands be fresh, or a
+      // project with its own CLAUDE.md is told it is stale forever with no
+      // invocation able to refresh it. No-op in Minsky's own repository, whose
+      // CLAUDE.md and AGENTS.md both carry the banner.
+      ownership: {
+        claudeMd: await monolithicOwnershipForCheck(`${this.projectRoot}/CLAUDE.md`),
+        agentsMd: await monolithicOwnershipForCheck(`${this.projectRoot}/AGENTS.md`),
+      },
     });
+
+    // PR #3623 R1: say so when the gate narrowed the set. Without this a
+    // gated-out target is indistinguishable from one that was never applicable,
+    // so a project reads "outputs are up-to-date" while two of them are not being
+    // maintained at all and nothing has said why.
+    if (gatedOut.length > 0) {
+      // Two different gates can land a target here and they have opposite
+      // remedies, so the message names both rather than asserting the harness
+      // one (mt#4986): opting in with `--target` is right for a harness skip and
+      // exactly wrong for a file that is the user's, where it would overwrite
+      // the thing the gate is protecting.
+      log.cli(
+        `ℹ️  Not checking ${gatedOut.join(", ")} — either this project records ` +
+          `workspace.harness: claude-code and does not have those outputs on disk (mt#4866), ` +
+          `or the output exists without Minsky's generated-file banner and is treated as ` +
+          `yours (mt#4986). A bare \`minsky compile\` does not produce them either. For the ` +
+          `first case, \`minsky compile --target <name>\` opts in; for the second, move the ` +
+          `file aside first.`
+      );
+    }
 
     if (targetsToCheck.length === 0) {
       log.cli("✅ No new-compile-system outputs detected — skipping compile check.");
       return { success: true, message: "No compile targets to check", exitCode: 0 };
     }
 
+    // One process for all targets (mt#5934). Every process loads the whole CLI, which is most
+    // of the cost. A refusal is never decided here: the loop below repeats the check target by
+    // target, so the messages, the per-rule scoping and the override stay as they were.
+    if (
+      await allTargetsUpToDate(
+        targetsToCheck,
+        this.projectRoot,
+        this.exec,
+        COMPILE_CHECK_TIMEOUT_MS
+      )
+    ) {
+      log.cli(`✅ All compile outputs are up-to-date (${targetsToCheck.join(", ")}).`);
+      return { success: true, message: "Compile check passed", exitCode: 0 };
+    }
+
     // mt#3058: the size-budget-bearing targets (claude.md/agents.md) moved onto
     // this check at cutover, so MINSKY_SKIP_SIZE_BUDGET must be honored HERE now,
-    // exactly as it was on the legacy runRulesCompileCheck. Tracks whether THIS
+    // exactly as it was on the legacy check mt#2993 deleted. Tracks whether THIS
     // invocation actually took the skip branch so the success return reports
     // `overridden: true` only then (never from a blanket env-presence check).
     let overrodeSizeBudget = false;
@@ -2424,13 +2314,13 @@ export class PreCommitHook {
         // "cursor-rules-ts", "claude-agents", "claude-hooks", "claude.md",
         // "agents.md", and "claude-rules". Bounded enum, no shell
         // metacharacters — no safeShellQuote needed (mirrors
-        // runRulesCompileCheck / mt#1829).
-        await execAsync(`bun run src/cli.ts compile --check --target ${target}`, {
+        // the legacy check / mt#1829).
+        await this.exec(`bun run src/cli.ts compile --check --target ${target}`, {
           cwd: this.projectRoot,
-          timeout: 30000,
+          timeout: COMPILE_CHECK_TIMEOUT_MS,
         });
       } catch (error) {
-        const result = classifyCompileCheckError(error, target, "compile");
+        const result = classifyCompileCheckError(error, target);
 
         // mt#3676: a PER-RULE ceiling breach is priced to the author. If this
         // commit stages none of the offending rules, it did not cause the
@@ -2466,7 +2356,7 @@ export class PreCommitHook {
 
         // mt#2802/mt#3058: MINSKY_SKIP_SIZE_BUDGET overrides ONLY the
         // size-budget failure class — a genuinely stale target still blocks the
-        // commit even with the override set. Mirrors runRulesCompileCheck.
+        // commit even with the override set (the legacy check's rule, kept).
         if (
           result.errorKind === "budget-exceeded" &&
           isOverrideTruthy(process.env[SIZE_BUDGET_CHECK_OVERRIDE_ENV])
@@ -2509,12 +2399,8 @@ export function manifestDiffIndicatesChange(diffStdout: string): boolean {
 }
 
 /**
- * Build the failure result for a completion-manifest regeneration error.
- * Unlike {@link classifyCompileCheckError}, there is no STALE-vs-broken
- * distinction to make here: `runCompletionManifestRegen` always regenerates
- * (never `--check`s), so ANY thrown error means the generator itself failed —
- * re-running the commit will not help until the generator is fixed. Pure +
- * exported for unit testing (mt#2622).
+ * Only the exec wrapper can attribute a kill to this hook's deadline.
+ * An outer cancellation can also produce SIGTERM.
  */
 export function classifyCompletionManifestRegenError(error: unknown): {
   logLines: string[];
@@ -2526,6 +2412,21 @@ export function classifyCompletionManifestRegenError(error: unknown): {
   // would treat `""` as "present" and never reach stdout.
   const detail = (execError.stderr ?? "").trim() || (execError.stdout ?? "").trim();
   const errorDetail = detail || (error instanceof Error ? error.message : String(error));
+  const failure = classifyExecFailure(error);
+  if (failure.kind === "maxbuffer") {
+    const message =
+      "Completion-manifest regeneration exceeded the subprocess output limit. " +
+      "Run bun run build:completion-manifest directly to inspect the output.";
+    return { message, logLines: [message] };
+  }
+  if (failure.kind === "timeout" || failure.kind === "signal" || failure.kind === "killed") {
+    const cause =
+      failure.kind === "timeout"
+        ? `timed out after ${MANIFEST_TIMEOUT_MS / 1000}s in pre-commit`
+        : `was interrupted (${failure.signal ?? failure.kind})`;
+    const message = `Completion-manifest regeneration ${cause}. Check system load and retry.`;
+    return { message, logLines: [message, errorDetail] };
+  }
   const logLines = [
     "❌ Completion-manifest regeneration failed:",
     ...errorDetail.split("\n").map((line) => `   ${line}`),
@@ -2580,27 +2481,164 @@ export function classifyDockerfileWorkspaceCopyRegenError(error: unknown): {
  * exported for unit testing (mt#2497).
  *
  * mt#3058 cutover: `claude.md`, `agents.md`, and `claude-rules` moved here from
- * the legacy `runRulesCompileCheck`. All three are sourced from `.minsky/rules/`,
+ * the legacy `rules compile` check (deleted by mt#2993). All three are sourced from `.minsky/rules/`,
  * so they gate on `present.rules` alongside `cursor-rules-ts`. Kept in sync with
  * `minskyCompileTargetsFromPresence` (packages/domain/src/compile/compile.ts).
+ *
+ * mt#4866 SC3: that sibling now gates `cursor-rules-ts` and `agents.md` on the
+ * recorded harness, so this mirror gates them the same way. Keeping only one side
+ * would make the pre-commit check demand outputs the compile no longer produces —
+ * a claude-code project would be told its `.cursor/rules/` and `AGENTS.md` are
+ * stale forever, with no invocation able to refresh them.
+ *
+ * This is a NO-OP in Minsky's own repository, which has both `.cursor/rules/` and
+ * `AGENTS.md` on disk and therefore takes the already-exists escape.
  */
+/**
+ * The project's recorded `workspace.harness`, or `undefined`.
+ *
+ * Duplicated from `readRecordedHarness` (packages/domain/src/compile/compile.ts)
+ * for the same reason `compileCheckTargets` duplicates its sibling mapping: the
+ * domain module pulls in `createMinskyCompileService` and every compile target,
+ * which is a large import graph to drag into a hook that runs on every commit.
+ * The read itself is ten lines and has no behaviour to drift — but if the LOCATION
+ * of the harness field ever moves, both copies change.
+ *
+ * Fails open (returns `undefined`), matching the sibling: an unreadable config
+ * must not silently drop targets from the staleness check.
+ */
+export async function readRecordedHarnessForCheck(
+  projectRoot: string
+): Promise<string | undefined> {
+  const fsp = await import("fs/promises");
+  const { parse: parseYaml } = await import("yaml");
+
+  for (const fileName of ["config.local.yaml", "config.yaml"]) {
+    try {
+      const raw = String(await fsp.readFile(`${projectRoot}/.minsky/${fileName}`, "utf-8"));
+      const parsed = parseYaml(raw) as { workspace?: { harness?: unknown } } | null;
+      const harness = parsed?.workspace?.harness;
+      if (typeof harness === "string" && harness.length > 0) return harness;
+    } catch {
+      // intentional-swallow: a missing or unparseable config is the common case,
+      // and `undefined` — "gate nothing" — is the safe direction. The next
+      // candidate file is still tried.
+    }
+  }
+  return undefined;
+}
+
 export function compileCheckTargets(present: {
   skills: boolean;
   rules: boolean;
   agents: boolean;
   hooks: boolean;
+  /**
+   * Whether `.codex/` exists (mt#3854). Gated on the OUTPUT tree rather than a
+   * `.minsky/` source dir, because it asks whether this workspace has opted in
+   * to the Codex harness — see the matching field on
+   * `minskyCompileTargetsFromPresence`, which carries the full rationale.
+   */
+  codex?: boolean;
+  /** Recorded `workspace.harness`; absent means "gate nothing" (pre-mt#4866). */
+  harness?: string;
+  /** Whether each harness-specific output already exists on disk. */
+  existingOutputs?: { cursorRules: boolean; agentsMd: boolean };
+  /** Who owns each monolithic output on disk (mt#4986 SC3, mt#5003). */
+  ownership?: { claudeMd: MonolithicOwnership; agentsMd: MonolithicOwnership };
 }): string[] {
+  return compileCheckTargetsWithGateReport(present).targets;
+}
+
+/**
+ * Who owns the monolithic output at `filePath` (mt#4986 SC3, mt#5003).
+ *
+ * Returns the domain tri-state rather than a boolean, because this check now
+ * needs to tell "the user's" from "absent": the first leaves the file alone, the
+ * second means Minsky never creates it and the rules go to `.claude/rules/`.
+ *
+ * **Delegates to the domain predicate rather than re-implementing it**
+ * (PR #3643 R1). An earlier revision copied the banner scan here, citing the
+ * same import-graph argument that justifies duplicating
+ * `readRecordedHarnessForCheck` above — and that argument does not transfer:
+ * `readRecordedHarness` lives in `compile/compile.ts`, which pulls
+ * `createMinskyCompileService` and every compile target, whereas
+ * `compile/monolithic-ownership.ts` imports only `fs/promises`, a type-only
+ * module, and the banner constants this file already loads. There was nothing
+ * heavy to avoid, and the copy carried its own five-line window that could
+ * silently drift from `BANNER_SCAN_LINES`.
+ */
+async function monolithicOwnershipForCheck(filePath: string): Promise<MonolithicOwnership> {
+  const { readMonolithicOwnership } = await import(
+    "../../packages/domain/src/compile/monolithic-ownership"
+  );
+  return readMonolithicOwnership(filePath);
+}
+
+/**
+ * As {@link compileCheckTargets}, plus which targets the harness gate SKIPPED.
+ *
+ * Added for PR #3623 R1. A gated-out target simply vanishes from the checked set,
+ * which reads identically to a target that was never applicable — so a project
+ * could be silently told its outputs are current while two of them are not being
+ * maintained at all. `runCompileCheck` logs this so the narrowing is visible.
+ *
+ * Mirrors `minskyCompileTargetsWithGateReport`
+ * (packages/domain/src/compile/compile.ts), for the same import-graph reason
+ * `compileCheckTargets` mirrors its sibling rather than importing it.
+ */
+export function compileCheckTargetsWithGateReport(present: {
+  skills: boolean;
+  rules: boolean;
+  agents: boolean;
+  hooks: boolean;
+  /** Whether `.codex/` exists — the Codex opt-in (mt#3854). See `compileCheckTargets`. */
+  codex?: boolean;
+  harness?: string;
+  existingOutputs?: { cursorRules: boolean; agentsMd: boolean };
+  /** Who owns each monolithic output on disk (mt#4986 SC3, mt#5003). */
+  ownership?: { claudeMd: MonolithicOwnership; agentsMd: MonolithicOwnership };
+}): { targets: string[]; gatedOut: string[] } {
+  const claudeCodeOnly = present.harness === "claude-code";
+  const cursorRulesExists = present.existingOutputs?.cursorRules ?? false;
+  const agentsMdExists = present.existingOutputs?.agentsMd ?? false;
+  const claudeMd = present.ownership?.claudeMd ?? "absent";
+  const agentsMd = present.ownership?.agentsMd ?? "absent";
+  const notOurs = (o: MonolithicOwnership): boolean => o === "foreign" || o === "unreadable";
+
   const targets: string[] = [];
+  const gatedOut: string[] = [];
+
   if (present.skills) targets.push("claude-skills");
   if (present.rules) {
-    targets.push("cursor-rules-ts");
-    targets.push("claude.md");
-    targets.push("agents.md");
+    if (!claudeCodeOnly || cursorRulesExists) targets.push("cursor-rules-ts");
+    else gatedOut.push("cursor-rules-ts");
+
+    // mt#5003: check the target only when a CLAUDE.md we generated exists.
+    // Demanding freshness for a file the compile no longer creates would tell
+    // every fresh project it is permanently stale. No-op here — this repo's
+    // CLAUDE.md carries the banner.
+    if (claudeMd === "generated") targets.push("claude.md");
+    else gatedOut.push("claude.md");
+
+    if (notOurs(agentsMd)) {
+      gatedOut.push("agents.md");
+    } else if (!claudeCodeOnly || agentsMdExists) {
+      targets.push("agents.md");
+    } else {
+      gatedOut.push("agents.md");
+    }
+
     targets.push("claude-rules");
   }
   if (present.agents) targets.push("claude-agents");
   if (present.hooks) targets.push("claude-hooks");
-  return targets;
+  if (present.codex) {
+    if (present.hooks) targets.push("codex-hooks");
+    if (present.agents) targets.push("codex-agents");
+  }
+
+  return { targets, gatedOut };
 }
 
 // The claude-hooks compile auto-regen helpers live in
@@ -2614,12 +2652,12 @@ export {
 
 /**
  * Classify a failed compile-check subprocess error as either genuine staleness
- * or an unrelated compile-command error (e.g., setup-incomplete). Serves BOTH
- * compile systems via `kind`: the legacy `rules compile --check` (kind="rules")
- * and the new `compile --check` (kind="compile"). All user-facing hints derive
- * the command name from `kind` so they never name the wrong system.
+ * or an unrelated compile-command error (e.g., setup-incomplete). Reads the
+ * `compile --check` markers only: until mt#2993 this took a `kind` parameter
+ * that also matched the legacy `rules compile --check` prefix, for a legacy
+ * check mt#3058 had already reduced to a no-op.
  *
- * When the CLI detects stale output it prints a `[<cmd> --check] ... is STALE`
+ * When the CLI detects stale output it prints a `[compile --check] ... is STALE`
  * marker to stdout before throwing. Any other non-zero exit means the compile
  * command itself failed — telling the operator to "regenerate" would be
  * misleading because the same error will recur.
@@ -2643,7 +2681,7 @@ export {
  *
  * Each of the three ordered pairs (stale-vs-aggregate, stale-vs-per-rule,
  * aggregate-vs-per-rule) has a direct unit test in
- * `src/hooks/rules-compile-check.test.ts` asserting the correct marker wins
+ * `src/hooks/compile-check.test.ts` asserting the correct marker wins
  * when BOTH are present in the same stdout (a scenario that should not occur
  * in practice — the CLI's own `reportSingleTargetCompile` returns on the
  * first failure it finds in this same order — but the classifier's
@@ -2689,8 +2727,8 @@ export function extractPerRuleViolationIds(stdout: string): string[] {
  * A rule source file, captured to its rule id (PR #2652 R1).
  *
  * The id segment is `[^/]+`, NOT `.+`: the rules directory is read by a
- * NON-RECURSIVE `readdir` filtered on `.endsWith(".mdc")`
- * (`packages/domain/src/rules/operations/file-operations.ts`), so a nested
+ * NON-RECURSIVE `readdir` (the compiler reader `compile --check` uses:
+ * `packages/domain/src/compile/rule-sources.ts`, `discoverRuleSourcesUnfiltered`), so a nested
  * `.minsky/rules/sub/foo.mdc` is never loaded as a rule and can never appear in
  * `perRuleViolations`. Treating it as one would invent an id (`sub/foo`) that
  * matches no violation — silently failing to bill a real offender, or billing
@@ -2726,19 +2764,14 @@ export function perRuleBreachIsStaged(
 
 export function classifyCompileCheckError(
   error: unknown,
-  target: string,
-  // Which compile system emitted the check: the legacy `rules compile` command
-  // or the new `compile` command. Determines both the STALE-marker prefix to
-  // match and the regenerate hint to print. Defaults to "rules" for backward
-  // compatibility with existing callers/tests.
-  kind: "rules" | "compile" = "rules"
+  target: string
 ): {
   logLines: string[];
   message: string;
   /**
-   * Discriminates the failure class (mt#2802 adds "budget-exceeded" for the
-   * legacy `rules compile` size-budget check). Callers (e.g.
-   * `runRulesCompileCheck`) use this to decide whether an override env var
+   * Discriminates the failure class (mt#2802 added "budget-exceeded" for the
+   * size-budget check, which mt#3058 moved onto `compile --check`). Callers
+   * (`runCompileCheck`) use this to decide whether an override env var
    * applies — overrides are keyed to a specific failure class, not to "any
    * compile --check failure".
    */
@@ -2770,14 +2803,13 @@ export function classifyCompileCheckError(
   const stdout = execError.stdout ?? "";
   const stderr = execError.stderr ?? "";
 
-  // The two CLIs emit a marker line of the exact form:
-  //   [rules compile --check] Target "<target>" is STALE   (legacy)
-  //   [compile --check] Target "<target>" is STALE          (new)
+  // The CLI emits a marker line of the exact form:
+  //   [compile --check] Target "<target>" is STALE
   // to stdout only when output is verified out-of-date. Match this with a
   // per-target line-anchored regex so near-misses (a STALE marker for a
   // different target, or incidental prose) do not count.
-  const cmd = kind === "rules" ? "rules compile" : "compile";
-  const escapedTarget = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const cmd = "compile";
+  const escapedTarget = escapeRegExp(target);
   const staleLineRe = new RegExp(`\\[${cmd} --check\\] Target "${escapedTarget}" is STALE`, "m");
   const isGenuinelyStale = staleLineRe.test(stdout);
 
@@ -2785,16 +2817,21 @@ export function classifyCompileCheckError(
     return {
       logLines: [
         `❌ Compile output for target "${target}" is stale.`,
-        `💡 Run "bun run minsky ${cmd} --target ${target}" to regenerate.`,
+        // Same shape as the compile CLI's own hint (compile-commands.ts) and the
+        // setup hint below: the `minsky` executable, not `bun run minsky` — which
+        // works only inside this repo, through package.json's `minsky` script
+        // (PR #3738 R1).
+        `💡 Run "minsky ${cmd} --target ${target}" to regenerate.`,
       ],
       message: `Compile output for target "${target}" is stale`,
       errorKind: "stale",
     };
   }
 
-  // mt#2802: size-budget-exceeded classification. Legacy `rules compile` only —
-  // the new `compile` system's targets don't enforce a size budget, so this
-  // marker never appears in "compile"-kind stdout.
+  // mt#2802: size-budget-exceeded classification. Emitted by
+  // `packages/domain/src/compile/size-budget-report.ts` for the monolithic
+  // targets since mt#3058 moved the budget onto `compile --check` (this comment
+  // said "legacy only" until mt#2993, which was true before that cutover).
   const budgetExceededLineRe = new RegExp(
     `\\[${cmd} --check\\] Target "${escapedTarget}" EXCEEDS SIZE BUDGET`,
     "m"

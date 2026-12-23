@@ -27,13 +27,13 @@
 import "reflect-metadata";
 import { createHash } from "node:crypto";
 
-import type { MemoryServiceSurface, MemoryServiceDb } from "@minsky/domain/memory/memory-service";
 import { extractTrackingTaskRefs } from "@minsky/domain/memory/staleness";
 import {
   TRACKS_TASK_ASSOCIATION,
   planAssociationsUpdate,
 } from "@minsky/domain/memory/associations";
 import { listEveryMemory } from "./lib/list-every-memory";
+import { buildMemoryService } from "./lib/memory-service";
 
 // ── Pure core ───────────────────────────────────────────────────────────────────────────────
 
@@ -194,48 +194,6 @@ export function planToken(entries: PlanEntry[]): string {
 
 // ── Imperative shell ────────────────────────────────────────────────────────────────────────
 
-async function buildMemoryService(): Promise<MemoryServiceSurface> {
-  const { initializeConfiguration, CustomConfigFactory } = await import(
-    "@minsky/domain/configuration"
-  );
-  const { createCliContainer } = await import("../src/composition/cli");
-  const { PersistenceProvider } = await import("@minsky/domain/persistence/types");
-  const { createEmbeddingServiceFromConfig } = await import(
-    "@minsky/domain/ai/embedding-service-factory"
-  );
-  const { createVectorStorageForDomain } = await import(
-    "@minsky/domain/storage/vector/vector-storage-factory"
-  );
-  const { MemoryService } = await import("@minsky/domain/memory");
-
-  await initializeConfiguration(new CustomConfigFactory(), { workingDirectory: process.cwd() });
-
-  const container = await createCliContainer();
-  await container.initialize();
-
-  const persistence = container.has("persistence") ? container.get("persistence") : undefined;
-  if (!persistence || !(persistence instanceof PersistenceProvider)) {
-    throw new Error("Re-derivation requires a SQL-capable persistence provider (Postgres).");
-  }
-  if (!persistence.capabilities.sql || typeof persistence.getDatabaseConnection !== "function") {
-    throw new Error("Re-derivation requires a SQL-capable persistence provider (Postgres).");
-  }
-
-  const connection = await persistence.getDatabaseConnection();
-  if (!connection) {
-    throw new Error("Re-derivation requires an initialized Postgres database connection.");
-  }
-
-  const embeddingService = await createEmbeddingServiceFromConfig();
-  const vectorStorage = await createVectorStorageForDomain("memory", 1536, persistence);
-
-  return new MemoryService({
-    db: connection as MemoryServiceDb,
-    vectorStorage,
-    embeddingService,
-  });
-}
-
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const execute = argv.includes("--execute");
@@ -246,7 +204,7 @@ async function main(): Promise<void> {
   const tokenIdx = argv.indexOf("--token");
   const suppliedToken = tokenIdx >= 0 ? argv[tokenIdx + 1] : undefined;
 
-  const memoryService = await buildMemoryService();
+  const memoryService = await buildMemoryService("Re-derivation", "embedding-first");
   const all = await listEveryMemory(memoryService);
 
   const withTracks = all.filter((m) => {

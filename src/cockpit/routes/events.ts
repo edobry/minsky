@@ -11,6 +11,7 @@
  * warmup waits for channel subscriptions instead of missing them.
  */
 import { hasListenCapableSqlConnection } from "@minsky/domain/persistence/types";
+import { assertTestEnv } from "@minsky/domain/utils/test-only-seam";
 import { randomUUID } from "crypto";
 import type express from "express";
 import { log } from "@minsky/shared/logger";
@@ -49,6 +50,7 @@ const CHANNEL_CREDENTIAL_INVALIDATED = "minsky.credential.invalidated";
 // the channels above, this one's producer is in-process (the cockpit sweep
 // itself), so the constant is imported from the producer rather than mirrored.
 import { CHANNEL_CONVERSATION_PRESENCE_CHANGED } from "../conversation-presence-sweep";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Canonical list of all Postgres NOTIFY channels this cockpit-server process
@@ -144,9 +146,9 @@ function dropSseBrokerOnEpochChange(): void {
   if (stale) {
     void stale.close().catch((err: unknown) => {
       log.warn(
-        `SseBroker: error closing broker from a previous persistence epoch: ${
-          err instanceof Error ? err.message : String(err)
-        }`
+        `SseBroker: error closing broker from a previous persistence epoch: ${getLoggableErrorSummary(
+          err
+        )}`
       );
     });
   }
@@ -159,13 +161,6 @@ function dropSseBrokerOnEpochChange(): void {
  * Null = use the real `getCachedPersistenceProvider`.
  */
 let _providerFactoryOverride: (() => Promise<unknown>) | null = null;
-
-/** Throw when a test-only seam is called outside bun:test (PR #1860 R1). */
-function assertTestEnv(seam: string): void {
-  if (process.env.NODE_ENV !== "test") {
-    throw new Error(`${seam} is test-only (NODE_ENV=${process.env.NODE_ENV ?? "unset"})`);
-  }
-}
 
 /** Test-only: override the persistence-provider factory. Never call outside tests. */
 export function __setSseBrokerProviderFactoryForTests(

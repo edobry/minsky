@@ -19,6 +19,7 @@ import {
   REINIT_FAILURE_THRESHOLD,
   runProdStateRefreshTick,
   runAskStateRefreshTick,
+  type SweeperTimers,
 } from "./sweepers";
 
 /** Poll `condition` until it's true, or throw after `timeoutMs`. */
@@ -30,6 +31,67 @@ async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void
     if (Date.now() > deadline) throw new Error("waitFor timed out");
     await new Promise((r) => setTimeout(r, 5));
   }
+}
+
+/**
+ * Virtual clock and timers (mt#5763). Time moves only when the test moves it,
+ * and overdue callbacks run one at a time, earliest due first. Host load can
+ * therefore neither reorder two callbacks nor stretch the gap between them.
+ */
+function createVirtualTime() {
+  let now = 0;
+  let nextHandle = 1;
+  const pending = new Map<number, { fn: () => void; dueMs: number; everyMs: number | null }>();
+
+  const schedule = (fn: () => void, delayMs: number, everyMs: number | null) => {
+    const handle = nextHandle++;
+    pending.set(handle, { fn, dueMs: now + delayMs, everyMs });
+    return handle as unknown as ReturnType<typeof setInterval>;
+  };
+  const cancel = (handle: ReturnType<typeof setInterval>) => {
+    pending.delete(handle as unknown as number);
+  };
+  const timers: SweeperTimers = {
+    setInterval: (fn, ms) => schedule(fn, ms, ms),
+    clearInterval: cancel,
+    setTimeout: (fn, ms) => schedule(fn, ms, null),
+    clearTimeout: cancel,
+  };
+
+  const earliest = () => [...pending].sort(([, a], [, b]) => a.dueMs - b.dueMs)[0];
+  // Drains promise continuations; no timer ordering is involved.
+  const settle = () => new Promise<void>((r) => setImmediate(r));
+
+  /** Run the earliest pending callback, moving the clock forward to it if it is not yet due. */
+  const runNext = async (): Promise<void> => {
+    const next = earliest();
+    if (!next) throw new Error("no pending timer");
+    const [handle, timer] = next;
+    now = Math.max(now, timer.dueMs);
+    if (timer.everyMs === null) pending.delete(handle);
+    else timer.dueMs = now + timer.everyMs;
+    timer.fn();
+    await settle();
+  };
+
+  return {
+    timers,
+    nowMs: () => now,
+    runNext,
+    /** Move the clock without running anything, as a blocked event loop does. */
+    stall: (ms: number) => {
+      now += ms;
+    },
+    /** Move the clock, running every callback on time. */
+    advanceBy: async (ms: number): Promise<void> => {
+      const targetMs = now + ms;
+      await settle();
+      for (let next = earliest(); next && next[1].dueMs <= targetMs; next = earliest()) {
+        await runNext();
+      }
+      now = targetMs;
+    },
+  };
 }
 
 describe("createIntervalSweeper", () => {
@@ -170,25 +232,81 @@ describe("createIntervalSweeper", () => {
     let maxInFlight = 0;
     let starts = 0;
 
-    // Timings matter here and are chosen against the two deadlines, not picked
-    // round. The first tick must overrun `tickTimeoutMs` (so it IS abandoned)
-    // while settling comfortably before
-    // `tickTimeoutMs * ABANDONED_TICK_HARD_RELEASE_MULTIPLIER` (so the
-    // watchdog's ceiling does NOT fire and this test exercises the settle path
-    // rather than the force-release path). 50 / 100 / 150 gives 50ms of margin
-    // on both sides.
-    const TICK_TIMEOUT_MS = 50;
-    const FIRST_TICK_MS = 100; // > timeout, < 150ms ceiling
+    // mt#4906: both timers are dispatched by hand, so the order the defect
+    // needs (an overdue interval BEFORE the timeout callback, then another
+    // interval AFTER abandonment while the body is still running) is fixed by
+    // the test rather than by how a loaded event loop orders two real timers.
+    // The guard clock stays between the timeout and the hard ceiling
+    // throughout, so the only thing allowed to release the guard is the body
+    // settling.
+    const tickTimeoutMs = 50;
+    const heldForMs = tickTimeoutMs * 1.5;
+    let attemptedBeforeAbort = false;
+    let attemptedAfterAbort = false;
+    let firstSignal: AbortSignal | undefined;
+
+    const intervals = new Map<number, () => void>();
+    const timeouts = new Map<number, () => void>();
+    let nextHandle = 1;
+    const toHandle = (n: number) => n as unknown as ReturnType<typeof setInterval>;
+    const fromHandle = (h: ReturnType<typeof setInterval>) => h as unknown as number;
+    const timers: SweeperTimers = {
+      setInterval: (fn) => {
+        const h = nextHandle++;
+        intervals.set(h, fn);
+        return toHandle(h);
+      },
+      clearInterval: (h) => {
+        intervals.delete(fromHandle(h));
+      },
+      setTimeout: (fn) => {
+        const h = nextHandle++;
+        timeouts.set(h, fn);
+        return toHandle(h);
+      },
+      clearTimeout: (h) => {
+        timeouts.delete(fromHandle(h));
+      },
+    };
+    const fireInterval = () => {
+      expect(intervals.size).toBe(1);
+      for (const fn of intervals.values()) fn();
+    };
+    const fireTimeout = () => {
+      const pending = [...timeouts.entries()];
+      expect(pending.length).toBe(1);
+      for (const [h, fn] of pending) {
+        timeouts.delete(h);
+        fn();
+      }
+    };
+    // Drains promise continuations; no timer ordering is involved.
+    const drain = () => new Promise<void>((r) => setImmediate(r));
+
+    let releaseFirstBody: () => void = () => {};
+    const firstBodyGate = new Promise<void>((r) => {
+      releaseFirstBody = r;
+    });
+
     const stop = createIntervalSweeper({
       name: "test-abandoned-no-overlap",
       intervalMs: 20,
-      tickTimeoutMs: TICK_TIMEOUT_MS,
-      tick: async () => {
+      tickTimeoutMs,
+      timers,
+      guardNowMs: () => {
+        if (firstSignal?.aborted) attemptedAfterAbort = true;
+        else if (firstSignal) attemptedBeforeAbort = true;
+        return firstSignal ? heldForMs : 0;
+      },
+      tick: async (signal) => {
         starts++;
         inFlight++;
         if (inFlight > maxInFlight) maxInFlight = inFlight;
         try {
-          if (starts === 1) await new Promise((r) => setTimeout(r, FIRST_TICK_MS));
+          if (starts === 1) {
+            firstSignal = signal;
+            await firstBodyGate;
+          }
         } finally {
           inFlight--;
         }
@@ -197,20 +315,44 @@ describe("createIntervalSweeper", () => {
     });
 
     try {
-      // Wait past the first tick's settle plus several further intervals, so a
-      // regression has ample opportunity to start a second tick alongside it.
-      await waitFor(() => starts >= 2, 2000);
-      await new Promise((r) => setTimeout(r, 60));
+      await drain();
+      expect(starts).toBe(1);
+
+      // 1. An overdue interval dispatched before the timeout callback.
+      fireInterval();
+      await drain();
+      expect(attemptedBeforeAbort).toBe(true);
+      expect(firstSignal?.aborted).toBe(false);
+
+      // 2. The timeout callback abandons the first tick; its body stays gated.
+      fireTimeout();
+      await drain();
+      expect(firstSignal?.aborted).toBe(true);
+
+      // 3. Another interval after abandonment, body still running.
+      fireInterval();
+      await drain();
+      expect(attemptedAfterAbort).toBe(true);
+      expect(starts).toBe(1);
+
+      // 4. The body settles and releases the guard; the next attempt runs.
+      releaseFirstBody();
+      await drain();
+      fireInterval();
+      await drain();
+      expect(starts).toBe(2);
+
       expect(maxInFlight).toBe(1);
       // The abandonment DID happen — otherwise this test would also pass on a
       // build where the tick simply never overran, proving nothing (mem#704).
       const snap = getSweepLivenessSnapshot().find((s) => s.name === "test-abandoned-no-overlap");
-      expect(snap?.abandonedTicks).toBeGreaterThanOrEqual(1);
+      expect(snap?.abandonedTicks).toBe(1);
       // It settled on its own, so nothing is left outstanding and the ceiling
       // never had to fire.
       expect(snap?.abandonedTicksOutstanding).toBe(0);
       expect(snap?.abandonedTickHardReleases).toBe(0);
     } finally {
+      releaseFirstBody();
       stop();
     }
   });
@@ -220,6 +362,11 @@ describe("createIntervalSweeper", () => {
     // holding the guard until settle would starve the sweep forever if the
     // tick never settles, which is precisely the mt#2625 bug. The ceiling
     // bounds the wait instead of removing it.
+    //
+    // mt#5763: on virtual time. With real timers a stalled event loop decided
+    // whether the interval or the timeout callback ran first, and so which of
+    // the counters below had moved when they were read.
+    const time = createVirtualTime();
     let starts = 0;
     const neverResolves = new Promise<void>(() => {
       /* deliberately never settles */
@@ -229,25 +376,130 @@ describe("createIntervalSweeper", () => {
       name: "test-abandoned-hard-release",
       intervalMs: 10,
       tickTimeoutMs: 20, // ceiling = 60ms
+      timers: time.timers,
+      guardNowMs: time.nowMs,
       tick: async () => {
         starts++;
         if (starts === 1) await neverResolves;
         return { ok: true };
       },
     });
+    const snapshot = () =>
+      getSweepLivenessSnapshot().find((s) => s.name === "test-abandoned-hard-release");
 
     try {
-      await waitFor(() => starts >= 2, 2000);
-      expect(starts).toBeGreaterThanOrEqual(2);
-      const snap = getSweepLivenessSnapshot().find((s) => s.name === "test-abandoned-hard-release");
+      // Up to the ceiling the abandoned tick still holds the guard, so every
+      // attempt from 10ms to 60ms is skipped.
+      await time.advanceBy(60);
+      expect(starts).toBe(1);
+      expect(snapshot()?.abandonedTicks).toBe(1);
+      expect(snapshot()?.abandonedTickHardReleases).toBe(0);
+
+      // The first attempt past the ceiling runs a second tick.
+      await time.advanceBy(10);
+      expect(starts).toBe(2);
       // The distinguishing counter: this one never settled, so it was released
       // by the ceiling rather than by its own completion.
-      expect(snap?.abandonedTickHardReleases).toBeGreaterThanOrEqual(1);
-      expect(snap?.abandonedTicksOutstanding).toBeGreaterThanOrEqual(1);
+      expect(snapshot()?.abandonedTickHardReleases).toBe(1);
+      expect(snapshot()?.abandonedTicksOutstanding).toBe(1);
     } finally {
       stop();
     }
   });
+
+  test("a hard release that runs before the overdue timeout callback is still counted (mt#5763)", async () => {
+    // After a stall longer than the ceiling, the interval (due at 10ms) runs
+    // before the timeout callback (due at 20ms). The release is real either
+    // way, so it must be counted without waiting for the abandonment.
+    const time = createVirtualTime();
+    let starts = 0;
+    const neverResolves = new Promise<void>(() => {
+      /* deliberately never settles */
+    });
+
+    const stop = createIntervalSweeper({
+      name: "test-hard-release-after-stall",
+      intervalMs: 10,
+      tickTimeoutMs: 20, // ceiling = 60ms
+      timers: time.timers,
+      guardNowMs: time.nowMs,
+      tick: async () => {
+        starts++;
+        if (starts === 1) await neverResolves;
+        return { ok: true };
+      },
+    });
+    const snapshot = () =>
+      getSweepLivenessSnapshot().find((s) => s.name === "test-hard-release-after-stall");
+
+    try {
+      time.stall(70);
+
+      await time.runNext(); // the overdue interval
+      expect(snapshot()?.abandonedTicks).toBe(0); // the timeout has not run yet
+      expect(starts).toBe(2);
+      expect(snapshot()?.abandonedTickHardReleases).toBe(1);
+
+      await time.runNext(); // the overdue timeout callback
+      expect(snapshot()?.abandonedTicks).toBe(1);
+      expect(snapshot()?.abandonedTicksOutstanding).toBe(1);
+      expect(snapshot()?.abandonedTickHardReleases).toBe(1);
+    } finally {
+      stop();
+    }
+  });
+
+  // A hard release hands the guard to a successor while the first body still
+  // runs. However that first body ends, it must not free the successor's guard.
+  test.each([
+    ["before its own timeout callback ran", false],
+    ["after its own timeout abandoned it", true],
+  ])(
+    "a released tick that settles %s leaves the successor's guard alone",
+    async (_when, abandonedFirst) => {
+      const time = createVirtualTime();
+      const name = `test-successor-guard-${abandonedFirst ? "abandoned" : "completed"}`;
+      let starts = 0;
+      let settleFirst: () => void = () => {};
+      const firstBody = new Promise<void>((r) => {
+        settleFirst = r;
+      });
+      const neverResolves = new Promise<void>(() => {
+        /* the successor stays in flight */
+      });
+
+      const stop = createIntervalSweeper({
+        name,
+        intervalMs: 10,
+        tickTimeoutMs: 20, // ceiling = 60ms
+        timers: time.timers,
+        guardNowMs: time.nowMs,
+        tick: async () => {
+          starts++;
+          await (starts === 1 ? firstBody : neverResolves);
+          return { ok: true };
+        },
+      });
+
+      try {
+        time.stall(70);
+        await time.runNext(); // the overdue interval: hard release, second tick
+        expect(starts).toBe(2);
+        if (abandonedFirst) await time.runNext(); // the first tick's overdue timeout
+
+        settleFirst();
+        await new Promise<void>((r) => setImmediate(r));
+        await time.advanceBy(10); // one more interval, well inside the ceiling
+
+        expect(starts).toBe(2);
+        const snap = getSweepLivenessSnapshot().find((s) => s.name === name);
+        expect(snap?.abandonedTicks).toBe(abandonedFirst ? 1 : 0);
+        expect(snap?.abandonedTickHardReleases).toBe(1);
+      } finally {
+        stop();
+      }
+    }
+  );
 
   test("an unexpected throw from the tick callback does not crash the sweeper — next tick still runs", async () => {
     let callCount = 0;
@@ -570,23 +822,47 @@ describe("sweep meta-watchdog (mt#2894)", () => {
   });
 
   test("does not restart a healthy sweep that is still attempting ticks on schedule", async () => {
+    // mt#5763: on virtual time, because "on schedule" is the premise. With real
+    // timers a stalled event loop broke it: a scan due before the next tick ran
+    // first, saw a last attempt over 30ms old, and correctly restarted the sweep.
+    const time = createVirtualTime();
     let callCount = 0;
+    let scans = 0;
     const stop = createIntervalSweeper({
       name: "test-meta-watchdog-healthy",
       intervalMs: 15,
       tickTimeoutMs: 5_000,
+      timers: time.timers,
+      guardNowMs: time.nowMs,
+      watchdogNowMs: time.nowMs,
       tick: async () => {
         callCount++;
         return { ok: true };
       },
     });
-    const stopWatchdog = startSweepMetaWatchdog(20);
+    const stopWatchdog = startSweepMetaWatchdog(20, {
+      nowMs: time.nowMs,
+      timers: {
+        ...time.timers,
+        setTimeout: (fn, ms) =>
+          time.timers.setTimeout(() => {
+            scans++;
+            fn();
+          }, ms),
+      },
+    });
     try {
-      await waitFor(() => callCount >= 2);
       // Let the watchdog scan several times while the sweep keeps ticking normally.
-      await new Promise((r) => setTimeout(r, 100));
+      await time.advanceBy(120);
       const entry = getSweepLivenessSnapshot().find((e) => e.name === "test-meta-watchdog-healthy");
-      expect(entry?.metaRestarts ?? 0).toBe(0);
+      expect(entry?.metaRestarts).toBe(0);
+      // The zero above only means something if both loops really ran and the
+      // stamps the watchdog reads are on its clock. A stamp from the real clock
+      // would look like the future to it, and no age would ever reach the threshold.
+      expect(scans).toBe(6); // every 20ms
+      expect(callCount).toBe(9); // boot, then every 15ms
+      expect(entry?.lastAttemptAt).toBe(new Date(120).toISOString());
+      expect(entry?.registeredAt).toBe(new Date(0).toISOString());
     } finally {
       stopWatchdog();
       stop();
@@ -1219,33 +1495,53 @@ describe("self-scheduling registrants (mt#4185)", () => {
   });
 
   test("AT3: a registrant reporting progress inside its budget is never restarted", async () => {
+    // mt#5826: on virtual time, because "reports in time" is the premise, and a
+    // pause in the process broke it on real timers.
+    const time = createVirtualTime();
     let restarts = 0;
+    let reports = 0;
+    let scans = 0;
     const handle = registerSelfSchedulingSweep({
       name: "test-self-scheduling-healthy",
       progressBudgetMs: 200,
+      watchdogNowMs: time.nowMs,
       restart: () => {
         restarts++;
       },
     });
-    const stopWatchdog = startSweepMetaWatchdog(10);
-    // Report every 15ms against a 200ms budget (400ms threshold) — the ratio a
-    // healthy poller runs at, where a 25s long poll sits inside a 420s budget.
-    //
-    // Headroom widened from 60ms at PR #3065 R1: a NO-restart assertion whose
-    // margin is a small multiple of the reporting interval can fail on
-    // event-loop jitter rather than on the behaviour under test. Same class the
-    // reviewer flagged in that PR's AT2; fixed here too rather than only there.
-    const reporting = setInterval(() => handle.noteProgress(), 15);
+    const stopWatchdog = startSweepMetaWatchdog(100, {
+      nowMs: time.nowMs,
+      timers: {
+        ...time.timers,
+        setTimeout: (fn, ms) =>
+          time.timers.setTimeout(() => {
+            scans++;
+            fn();
+          }, ms),
+      },
+    });
+    // Every 150ms against a 200ms budget, which the watchdog doubles to 400ms.
+    const reporting = time.timers.setInterval(() => {
+      reports++;
+      handle.noteProgress();
+    }, 150);
     try {
       handle.noteProgress();
-      await new Promise((r) => setTimeout(r, 250));
+      // Well past the 400ms threshold, so only the reports keep it from being stalled.
+      await time.advanceBy(1000);
       expect(restarts).toBe(0);
       const entry = getSweepLivenessSnapshot().find(
         (e) => e.name === "test-self-scheduling-healthy"
       );
       expect(entry?.metaRestarts).toBe(0);
+      // The zeros above only mean something if both loops really ran and the
+      // stamps are on the watchdog's clock.
+      expect(scans).toBe(10); // every 100ms
+      expect(reports).toBe(6); // every 150ms
+      expect(entry?.lastAttemptAt).toBe(new Date(900).toISOString());
+      expect(entry?.registeredAt).toBe(new Date(0).toISOString());
     } finally {
-      clearInterval(reporting);
+      time.timers.clearInterval(reporting);
       stopWatchdog();
       handle.stop();
     }

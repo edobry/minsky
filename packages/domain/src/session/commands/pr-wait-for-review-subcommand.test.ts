@@ -495,10 +495,10 @@ describe("sessionPrWaitForReview", () => {
     );
 
     expect(result.matched).toBe(true);
-    // 3 polls, 2 of which found no match and therefore slept (and reported
-    // progress) — the poll that matched returns immediately without a final
-    // progress call, mirroring the existing sleepCalls assertion above.
-    expect(progressMessages).toHaveLength(2);
+    // One ping before setup (mt#4021), then one per sleep: 3 polls, 2 of which
+    // found no match. The poll that matched returns without a final ping,
+    // mirroring the existing sleepCalls assertion above.
+    expect(progressMessages).toHaveLength(3);
   });
 
   test("returns matched=false on timeout with no review", async () => {

@@ -1,0 +1,34 @@
+[
+  {
+    "name": "LunaStock",
+    "patch": "f5faa49b435d7dda03dec4cf360d2cbe691c1f2727f4e6944672eb1ddb29d2e6",
+    "raw": "src/@types/global.d.ts(19,8): error TS6137: Cannot import type declaration files. Consider importing 'css-font-loading-module' instead of '@types/css-font-loading-module'.\nsrc/@types/global.d.ts(20,8): error TS6137: Cannot import type declaration files. Consider importing 'modernizr' instead of '@types/modernizr'.\n",
+    "raw_rc": 2,
+    "new": "",
+    "rc": 0
+  },
+  {
+    "name": "HaikuMinsky",
+    "patch": "18f485299b3835ed43f08b336fc2f1db4544ad2442b14cc29ba78427604ba029",
+    "raw": "src/@types/global.d.ts(19,8): error TS6137: Cannot import type declaration files. Consider importing 'css-font-loading-module' instead of '@types/css-font-loading-module'.\nsrc/@types/global.d.ts(20,8): error TS6137: Cannot import type declaration files. Consider importing 'modernizr' instead of '@types/modernizr'.\n",
+    "raw_rc": 2,
+    "new": "",
+    "rc": 0
+  },
+  {
+    "name": "LunaMinsky",
+    "patch": "b3fe41f82f2f97ea83bdcecce375d75da2d90e3e78f10bdf430cbc5e9a5a6353",
+    "raw": "src/@types/global.d.ts(19,8): error TS6137: Cannot import type declaration files. Consider importing 'css-font-loading-module' instead of '@types/css-font-loading-module'.\nsrc/@types/global.d.ts(20,8): error TS6137: Cannot import type declaration files. Consider importing 'modernizr' instead of '@types/modernizr'.\n",
+    "raw_rc": 2,
+    "new": "",
+    "rc": 0
+  },
+  {
+    "name": "HaikuStock",
+    "patch": "0b41d8dd90a86e3049ca19971c5f6627aa73634e3c40027a7612cdaa379be316",
+    "raw": "src/@types/global.d.ts(19,8): error TS6137: Cannot import type declaration files. Consider importing 'css-font-loading-module' instead of '@types/css-font-loading-module'.\nsrc/@types/global.d.ts(20,8): error TS6137: Cannot import type declaration files. Consider importing 'modernizr' instead of '@types/modernizr'.\n",
+    "raw_rc": 2,
+    "new": "",
+    "rc": 0
+  }
+]

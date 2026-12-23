@@ -51,6 +51,8 @@ fn display_name_for(id: DaemonId) -> &'static str {
     match id {
         DaemonId::Cockpit => crate::supervisor::COCKPIT_LABELS.display_name,
         DaemonId::Mcp => registry::MCP_LABELS.display_name,
+        DaemonId::Reviewer => registry::REVIEWER_LABELS.display_name,
+        DaemonId::Ops => registry::OPS_LABELS.display_name,
     }
 }
 
@@ -149,6 +151,42 @@ pub(crate) fn init_zoom_state(app: &tauri::App<Wry>) {
     app.manage(ZoomLevel(Mutex::new(1.0)));
 }
 
+/// One position in the tray dropdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuSlot {
+    OpenWindow,
+    OpenBrowser,
+    Separator,
+    Status(DaemonId),
+    /// The cockpit's Last build line.
+    Build,
+    Uptime(DaemonId),
+    /// The daemon's Start/Stop/Restart submenu.
+    Lifecycle(DaemonId),
+    Quit,
+}
+
+/// The dropdown's order. Each daemon's status and uptime lines sit directly
+/// above its own Start/Stop/Restart submenu, one group per daemon (mt#5422):
+/// with every status line in one block and every submenu in another, acting
+/// on a daemon meant reading its state in one place and finding its controls
+/// in another.
+fn menu_layout(ownership: registry::Ownership) -> Vec<MenuSlot> {
+    let mut slots = vec![MenuSlot::OpenWindow, MenuSlot::OpenBrowser];
+    for id in ownership.daemons() {
+        slots.push(MenuSlot::Separator);
+        slots.push(MenuSlot::Status(id));
+        if id == DaemonId::Cockpit {
+            slots.push(MenuSlot::Build);
+        }
+        slots.push(MenuSlot::Uptime(id));
+        slots.push(MenuSlot::Lifecycle(id));
+    }
+    slots.push(MenuSlot::Separator);
+    slots.push(MenuSlot::Quit);
+    slots
+}
+
 /// Build the tray dropdown menu + macOS application menu and wire their event
 /// handlers. Registers `StatusMenuItem`, `BuildMenuItem`, and `UptimeMenuItem`
 /// as managed state so the supervisor loop (which runs on a separate OS
@@ -159,14 +197,17 @@ pub(crate) fn init_zoom_state(app: &tauri::App<Wry>) {
 /// can advertise the shortcut only when it will actually fire (PR #2051
 /// review R1: a label advertising a hotkey that silently failed to register
 /// would mislead users).
-pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Result<()> {
+pub(crate) fn build(
+    app: &tauri::App<Wry>,
+    hotkey_registered: bool,
+    ownership: registry::Ownership,
+) -> tauri::Result<()> {
     // One status + uptime line PER REGISTERED DAEMON (mt#3815), built from
-    // `DaemonId::ALL` so the dropdown cannot silently omit an entry the
+    // the same snapshot so the dropdown cannot silently omit an entry the
     // supervisor is actually watching.
     let mut status_items = Vec::new();
     let mut uptime_items = Vec::new();
-    let mut status_lines = Vec::new();
-    for id in DaemonId::ALL {
+    for id in ownership.daemons() {
         let name = display_name_for(id);
         let status_item =
             MenuItemBuilder::with_id(status_menu_id(id), format!("{name}: checking..."))
@@ -175,21 +216,18 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
         let uptime_item = MenuItemBuilder::with_id(uptime_menu_id(id), format!("{name} uptime: —"))
             .enabled(false)
             .build(app)?;
-        status_lines.push(status_item.clone());
-        status_lines.push(uptime_item.clone());
         status_items.push((id, status_item));
         uptime_items.push((id, uptime_item));
     }
     // The build line is cockpit-only and sits with the cockpit's own lines —
-    // between its status and uptime rows, where it has always been.
+    // between its status and uptime rows (see `menu_layout`).
     let build_item = MenuItemBuilder::with_id(BUILD_MENU_ID, "Last build: never")
         .enabled(false)
         .build(app)?;
     app.manage(BuildMenuItem(build_item.clone()));
-    status_lines.insert(1, build_item.clone());
     app.manage(DaemonMenuItems {
-        status: status_items,
-        uptime: uptime_items,
+        status: status_items.clone(),
+        uptime: uptime_items.clone(),
     });
     // Best-effort: request notification permission so build-failure
     // toasts can appear (mt#2306). Ignored if denied/unavailable.
@@ -201,13 +239,12 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
     };
     let open_window_item = MenuItemBuilder::with_id("open_window", open_window_label).build(app)?;
     let open_item = MenuItemBuilder::with_id("open", "Open in Browser").build(app)?;
-    let separator1 = tauri::menu::PredefinedMenuItem::separator(app)?;
     // Start/Stop/Restart PER DAEMON, grouped in a submenu named for it
     // (mt#3815). A flat list of six verbs would not say which daemon each
     // one acts on, and the ids the handler parses carry the daemon
     // (`start:cockpit`) rather than relying on menu position.
     let mut lifecycle_submenus = Vec::new();
-    for id in DaemonId::ALL {
+    for id in ownership.daemons() {
         let name = display_name_for(id);
         let start_item =
             MenuItemBuilder::with_id(lifecycle_menu_id("start", id), "Start").build(app)?;
@@ -215,29 +252,44 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
             MenuItemBuilder::with_id(lifecycle_menu_id("stop", id), "Stop").build(app)?;
         let restart_item =
             MenuItemBuilder::with_id(lifecycle_menu_id("restart", id), "Restart").build(app)?;
-        lifecycle_submenus.push(
+        lifecycle_submenus.push((
+            id,
             SubmenuBuilder::new(app, name)
                 .item(&start_item)
                 .item(&stop_item)
                 .item(&restart_item)
                 .build()?,
-        );
+        ));
     }
-    let separator2 = tauri::menu::PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "Quit Cockpit Tray").build(app)?;
 
+    fn for_daemon<T>(items: &[(DaemonId, T)], id: DaemonId) -> &T {
+        &items
+            .iter()
+            .find(|(d, _)| *d == id)
+            .expect("every DaemonId::ALL entry has its menu items")
+            .1
+    }
     let mut menu_builder = MenuBuilder::new(app);
-    for item in &status_lines {
-        menu_builder = menu_builder.item(item);
+    if let Some(text) = ownership.notice() {
+        let notice = MenuItemBuilder::with_id("ownership", text)
+            .enabled(false)
+            .build(app)?;
+        menu_builder = menu_builder.item(&notice);
     }
-    menu_builder = menu_builder
-        .item(&separator1)
-        .item(&open_window_item)
-        .item(&open_item);
-    for submenu in &lifecycle_submenus {
-        menu_builder = menu_builder.item(submenu);
+    for slot in menu_layout(ownership) {
+        menu_builder = match slot {
+            MenuSlot::OpenWindow => menu_builder.item(&open_window_item),
+            MenuSlot::OpenBrowser => menu_builder.item(&open_item),
+            MenuSlot::Separator => menu_builder.separator(),
+            MenuSlot::Status(id) => menu_builder.item(for_daemon(&status_items, id)),
+            MenuSlot::Build => menu_builder.item(&build_item),
+            MenuSlot::Uptime(id) => menu_builder.item(for_daemon(&uptime_items, id)),
+            MenuSlot::Lifecycle(id) => menu_builder.item(for_daemon(&lifecycle_submenus, id)),
+            MenuSlot::Quit => menu_builder.item(&quit_item),
+        };
     }
-    let menu = menu_builder.item(&separator2).item(&quit_item).build()?;
+    let menu = menu_builder.build()?;
 
     let _tray = TrayIconBuilder::with_id("main")
         .tooltip("Minsky Cockpit")
@@ -247,7 +299,7 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
         .icon_as_template(true)
         .menu(&menu)
         .on_menu_event(move |app, event| {
-            handle_menu_event(app, event.id().as_ref());
+            handle_menu_event(app, event.id().as_ref(), ownership);
         })
         .build(app)?;
 
@@ -376,7 +428,7 @@ pub(crate) fn build(app: &tauri::App<Wry>, hotkey_registered: bool) -> tauri::Re
     app.on_menu_event(move |app, event| match event.id().as_ref() {
         "reload" | "quit" | "zoom_in" | "zoom_out" | "zoom_reset" | "history_back"
         | "history_forward" | "close_tab" | "close_window" => {
-            handle_menu_event(app, event.id().as_ref())
+            handle_menu_event(app, event.id().as_ref(), ownership)
         }
         _ => {}
     });
@@ -421,7 +473,7 @@ pub(crate) fn eval_history_nav(app: &AppHandle, forward: bool, guard_editable: b
     };
     let script = format!("(function () {{\n  {guard}window.history.{method}();\n}})()");
     if let Err(e) = window.eval(&script) {
-        eprintln!("[cockpit-tray] failed to run history.{method}() on cockpit window: {e}");
+        tray_error!("failed to run history.{method}() on cockpit window: {e}");
     }
 }
 
@@ -447,17 +499,17 @@ pub(crate) fn eval_close_active_tab(app: &AppHandle) {
          if (typeof window.__minskyCloseActiveTab === 'function') { window.__minskyCloseActiveTab(); }\n\
          })()";
     if let Err(e) = window.eval(script) {
-        eprintln!("[cockpit-tray] failed to close the active cockpit tab: {e}");
+        tray_error!("failed to close the active cockpit tab: {e}");
     }
 }
 
-fn handle_menu_event(app: &AppHandle, id: &str) {
+fn handle_menu_event(app: &AppHandle, id: &str, ownership: registry::Ownership) {
     match id {
         "open_window" => open_cockpit_window(app),
         "reload" => {
             if let Some(window) = app.get_webview_window(COCKPIT_WINDOW_LABEL) {
                 if let Err(e) = window.eval("window.location.reload()") {
-                    eprintln!("[cockpit-tray] failed to reload cockpit window: {e}");
+                    tray_error!("failed to reload cockpit window: {e}");
                 }
             }
         }
@@ -476,7 +528,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                     // "requested" because the request is what failed: a
                     // successful close() is intercepted and becomes a hide, so
                     // this line means the window neither closed NOR hid.
-                    eprintln!("[cockpit-tray] failed to request cockpit window close (hide-on-close): {e}");
+                    tray_error!("failed to request cockpit window close (hide-on-close): {e}");
                 }
             }
         }
@@ -494,7 +546,7 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                     _ => (*zoom + 0.1).min(3.0), // zoom_in
                 };
                 if let Err(e) = window.set_zoom(*zoom) {
-                    eprintln!("[cockpit-tray] failed to set cockpit window zoom: {e}");
+                    tray_error!("failed to set cockpit window zoom: {e}");
                 }
             }
         }
@@ -502,17 +554,18 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
             let _ = open::that(cockpit_url());
         }
         "quit" => {
-            // Ask the supervisor to stop the daemon, then exit. The
-            // RunEvent::Exit handler tears the daemon down synchronously as the
-            // reliable path (the process may exit before the supervisor reacts).
+            // The supervisor requests exit after it has drained its services.
+            // Immediate app.exit races RunEvent::Exit group teardown against TERM.
             send_cmd(app, SupervisorCmd::Shutdown);
-            app.exit(0);
         }
         // Per-daemon lifecycle (mt#3815): `start:cockpit`, `stop:mcp`, &c. The
         // daemon comes out of the id rather than out of menu position, so a
         // reordered dropdown cannot send Stop to the wrong daemon.
         other => {
             if let Some((action, daemon)) = parse_lifecycle_menu_id(other) {
+                if !ownership.daemons().any(|id| id == daemon) {
+                    return;
+                }
                 match action {
                     "start" => send_cmd(app, SupervisorCmd::Start(daemon)),
                     "stop" => send_cmd(app, SupervisorCmd::Stop(daemon)),
@@ -552,7 +605,7 @@ pub(crate) fn set_dock_presence(app: &AppHandle, present: bool) {
             tauri::ActivationPolicy::Accessory
         };
         if let Err(e) = app.set_activation_policy(policy) {
-            eprintln!("[cockpit-tray] failed to set activation policy (present={present}): {e}");
+            tray_error!("failed to set activation policy (present={present}): {e}");
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -571,10 +624,10 @@ pub(crate) fn ensure_cockpit_window_visible(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(COCKPIT_WINDOW_LABEL) {
         set_dock_presence(app, true);
         if let Err(e) = window.show() {
-            eprintln!("[cockpit-tray] deep-link: failed to show cockpit window: {e}");
+            tray_error!("deep-link: failed to show cockpit window: {e}");
         }
         if let Err(e) = window.set_focus() {
-            eprintln!("[cockpit-tray] deep-link: failed to focus cockpit window: {e}");
+            tray_error!("deep-link: failed to focus cockpit window: {e}");
         }
         return;
     }
@@ -592,7 +645,7 @@ pub(crate) fn ensure_cockpit_window_visible(app: &AppHandle) {
 pub(crate) fn hide_cockpit_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(COCKPIT_WINDOW_LABEL) {
         if let Err(e) = window.hide() {
-            eprintln!("[cockpit-tray] failed to hide cockpit window: {e}");
+            tray_error!("failed to hide cockpit window: {e}");
         }
     }
     set_dock_presence(app, false);
@@ -608,10 +661,10 @@ pub(crate) fn open_cockpit_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(COCKPIT_WINDOW_LABEL) {
         set_dock_presence(app, true);
         if let Err(e) = window.show() {
-            eprintln!("[cockpit-tray] failed to show cockpit window: {e}");
+            tray_error!("failed to show cockpit window: {e}");
         }
         if let Err(e) = window.set_focus() {
-            eprintln!("[cockpit-tray] failed to focus cockpit window: {e}");
+            tray_error!("failed to focus cockpit window: {e}");
         }
         // Heal or refresh (mt#2688): a LIVE document is reloaded (the daemon
         // Start/Restart recovery this branch has always done); a dead
@@ -642,7 +695,7 @@ fn create_cockpit_window(app: &AppHandle) {
     let url: tauri::Url = match cockpit.parse() {
         Ok(url) => url,
         Err(e) => {
-            eprintln!("[cockpit-tray] invalid cockpit URL {cockpit:?}: {e}");
+            tray_error!("invalid cockpit URL {cockpit:?}: {e}");
             return;
         }
     };
@@ -682,9 +735,7 @@ fn create_cockpit_window(app: &AppHandle) {
                     // cancel -- navigating the webview to the external site
                     // would lose the cockpit, which is worse than a no-op.
                     if let Err(e) = open::that(url.as_str()) {
-                        eprintln!(
-                            "[cockpit-tray] failed to open external URL {url} in browser: {e}"
-                        );
+                        tray_error!("failed to open external URL {url} in browser: {e}");
                     }
                     false
                 }
@@ -713,7 +764,7 @@ fn create_cockpit_window(app: &AppHandle) {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     if let Err(e) = window_for_events.hide() {
-                        eprintln!("[cockpit-tray] failed to hide cockpit window on close: {e}");
+                        tray_error!("failed to hide cockpit window on close: {e}");
                     }
                     set_dock_presence(&handle, false);
                 }
@@ -730,12 +781,12 @@ fn create_cockpit_window(app: &AppHandle) {
                 let factor = *zoom_state.0.lock().unwrap();
                 if (factor - 1.0).abs() > f64::EPSILON {
                     if let Err(e) = window.set_zoom(factor) {
-                        eprintln!("[cockpit-tray] failed to apply saved cockpit zoom: {e}");
+                        tray_error!("failed to apply saved cockpit zoom: {e}");
                     }
                 }
             }
         }
-        Err(e) => eprintln!("[cockpit-tray] failed to create cockpit window: {e}"),
+        Err(e) => tray_error!("failed to create cockpit window: {e}"),
     }
 }
 
@@ -772,6 +823,40 @@ mod tests {
         }
     }
 
+    /// The whole dropdown, slot for slot, built independently of `menu_layout`
+    /// from `DaemonId::ALL` order: the Open items, one separated group per
+    /// daemon in registry order, then a separator and Quit (mt#5422). Asserting
+    /// the full sequence, rather than finding each group on its own, also
+    /// catches groups emitted out of registry order and a dropped header,
+    /// footer or separator.
+    #[test]
+    fn each_daemon_has_its_lines_and_controls_together() {
+        let mut expected = vec![MenuSlot::OpenWindow, MenuSlot::OpenBrowser];
+        for id in DaemonId::ALL {
+            expected.push(MenuSlot::Separator);
+            expected.push(MenuSlot::Status(id));
+            if id == DaemonId::Cockpit {
+                expected.push(MenuSlot::Build);
+            }
+            expected.push(MenuSlot::Uptime(id));
+            expected.push(MenuSlot::Lifecycle(id));
+        }
+        expected.push(MenuSlot::Separator);
+        expected.push(MenuSlot::Quit);
+        assert_eq!(menu_layout(registry::Ownership::NATIVE), expected);
+        // The registry order itself, so the expectation above cannot drift with
+        // a reorder of `DaemonId::ALL` that nobody meant.
+        assert_eq!(
+            DaemonId::ALL,
+            [
+                DaemonId::Cockpit,
+                DaemonId::Mcp,
+                DaemonId::Reviewer,
+                DaemonId::Ops
+            ]
+        );
+    }
+
     /// The exact names the operator picked — ask#9153, answered 2026-08-22:
     /// "Cockpit daemon / MCP daemon", no role gloss. Pinned separately from the
     /// property above, which on its own would happily accept "Daemon A" and
@@ -780,6 +865,8 @@ mod tests {
     fn the_lifecycle_entry_names_are_pinned() {
         assert_eq!(display_name_for(DaemonId::Cockpit), "Cockpit daemon");
         assert_eq!(display_name_for(DaemonId::Mcp), "MCP daemon");
+        assert_eq!(display_name_for(DaemonId::Reviewer), "Reviewer daemon");
+        assert_eq!(display_name_for(DaemonId::Ops), "Ops daemon");
     }
 
     fn url(s: &str) -> tauri::Url {
@@ -879,5 +966,24 @@ mod tests {
             is_cockpit_origin(&parsed, crate::port::cockpit_port()),
             "the origin the window loads ({rendered}) must pass its own same-origin check"
         );
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    #[test]
+    fn external_reviewer_removes_only_its_group() {
+        let selection = registry::Ownership::Selected {
+            reviewer: registry::Owner::External,
+            package: registry::Owner::External,
+        };
+        let slots = menu_layout(selection);
+        assert!(!slots.contains(&MenuSlot::Lifecycle(DaemonId::Reviewer)));
+        assert!(!slots.contains(&MenuSlot::Status(DaemonId::Reviewer)));
+        for id in [DaemonId::Cockpit, DaemonId::Mcp, DaemonId::Ops] {
+            assert!(slots.contains(&MenuSlot::Lifecycle(id)));
+        }
+        assert!(slots.contains(&MenuSlot::Quit));
     }
 }

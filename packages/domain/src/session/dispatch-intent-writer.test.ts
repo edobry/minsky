@@ -158,6 +158,28 @@ describe("appendDispatchIntentDeclaration", () => {
     expect(written.declarations[0]?.sessionId).toBe("new-session");
   });
 
+  test("drops a stored zero-TTL declaration dated ahead of the clock, and keeps a 1ms one", () => {
+    // Dated ahead of NOW so that expiry alone would not prune either record.
+    const stored = (sessionId: string, ttlMs: number): DispatchIntentDeclaration => ({
+      sessionId,
+      intent: "read-only",
+      issuedAt: new Date(NOW + 1000).toISOString(),
+      ttlMs,
+    });
+    const fakeFs = makeFakeFs({
+      [getDispatchIntentStorePath()]: JSON.stringify({
+        declarations: [stored("zero-ttl", 0), stored("one-ms-ttl", 1)],
+      }),
+    });
+
+    appendDispatchIntentDeclaration(stored("new-session", 1000), NOW, fakeFs, passthroughLock);
+
+    expect(readStore(fakeFs).declarations.map((d) => d.sessionId)).toEqual([
+      "one-ms-ttl",
+      "new-session",
+    ]);
+  });
+
   test("sanitizes reason at write time — strips newlines and caps length regardless of caller input", () => {
     const fakeFs = makeFakeFs();
     const longReason = `line one\nline two\r\nline three ${"x".repeat(400)}`;

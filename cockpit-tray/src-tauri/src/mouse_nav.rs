@@ -166,7 +166,7 @@ pub(crate) fn install(app: &tauri::AppHandle) {
     let registration =
         unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &block) };
     if registration.is_none() {
-        eprintln!("[cockpit-tray] mouse back/forward monitor was not installed");
+        tray_error!("mouse back/forward monitor was not installed");
     }
     // The monitor must outlive this function for the life of the app; there is
     // no teardown path (the app owns it until exit).

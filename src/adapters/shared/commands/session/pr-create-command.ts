@@ -13,12 +13,14 @@ import {
   SessionConflictError,
   ValidationError,
   getErrorMessage,
+  getLoggableErrorSummary,
 } from "@minsky/domain/errors/index";
 import { GitHubApiError } from "@minsky/domain/repository/index";
 import { McpErrorCode } from "@minsky/domain/errors/mcp-error-codes";
 import { mcpStructuredError } from "@minsky/domain/errors/mcp-structured-errors";
 import { log } from "@minsky/shared/logger";
 import { type SessionCommandDependencies, type LazySessionDeps } from "./types";
+import { resolveMcpWorkingDirectory } from "./pr-shared-helpers";
 import { sessionPrCreateCommandParams } from "./session-parameters";
 import { sessionPrCreate } from "@minsky/domain/session/commands/pr-subcommands";
 import type { SessionPrCreateDependencies } from "@minsky/domain/session/commands/pr-create-subcommand";
@@ -299,14 +301,95 @@ export function handlePrError(error: unknown, params: SessionPrCreateParams): Er
 }
 
 /**
+ * Refuse a draft nobody gave a reason for (mt#5793). The reviewer skips drafts,
+ * so a draft sits unreviewed. Runs before anything is pushed or sent to GitHub.
+ */
+function assertDraftRequestAllowed(params: SessionPrCreateParams): void {
+  if (params.draft && !params.draftReason?.trim()) {
+    throw new ValidationError(
+      "Draft pull request refused: the reviewer skips drafts, so a draft sits unreviewed.\n" +
+        "Open a normal PR, which is the default: leave out `draft` (CLI: --draft).\n" +
+        "Only if the user asked for a draft, also pass `draftReason` (CLI: --draft-reason) " +
+        "saying so. It is written into the PR body."
+    );
+  }
+  if (!params.draft && params.draftReason !== undefined) {
+    throw new ValidationError(
+      "`draftReason` was passed without `draft: true`. Leave it out to open a normal PR, or " +
+        "add `draft: true` if the user asked for a draft."
+    );
+  }
+}
+
+/**
+ * Compose the PR title, scoped to the session's task. A failed session lookup is
+ * logged and does not stop the command: the title then takes the caller's `task`,
+ * or carries none. A title the helper refuses,
+ * such as one prefixed with another task, must reach the caller (mt#5897).
+ */
+async function composePrTitle(
+  deps: SessionCommandDependencies,
+  params: SessionPrCreateParams,
+  title: string,
+  logger: Pick<typeof log, "warn">
+): Promise<string> {
+  if (!params.type) {
+    throw new ValidationError(
+      `--type is required for session pr create. Provide one of: ${CONVENTIONAL_COMMIT_TYPES_DISPLAY}`
+    );
+  }
+
+  // The caller's own `task` needs no lookup to be known, so a failed lookup
+  // must not drop it, and with it the check of the title's prefix (mt#6055).
+  let resolvedTaskId: string | undefined;
+  let sessionWithoutTask: string | undefined;
+  try {
+    const { resolveSessionContextWithFeedback } = await import(
+      "@minsky/domain/session/session-context-resolver"
+    );
+    const resolved = await resolveSessionContextWithFeedback({
+      sessionId: params.sessionId,
+      task: params.task,
+      repo: params.repo,
+      sessionProvider: deps.sessionProvider,
+      allowAutoDetection: true,
+    });
+    resolvedTaskId = resolved.taskId;
+    if (!resolvedTaskId) sessionWithoutTask = resolved.sessionId;
+  } catch (error) {
+    logger.warn("The session could not be resolved for the PR title", {
+      task: params.task,
+      error: getLoggableErrorSummary(error),
+    });
+  }
+  const taskId = resolvedTaskId || params.task;
+  if (!taskId && sessionWithoutTask) {
+    logger.warn("PR title built without a task: the session has none", {
+      sessionId: sessionWithoutTask,
+    });
+  }
+
+  const { formatTaskIdForDisplay } = await import("@minsky/domain/tasks/task-id-utils");
+  return composeConventionalTitle({
+    type: params.type,
+    title,
+    taskId: taskId ? formatTaskIdForDisplay(taskId) : undefined,
+  });
+}
+
+/**
  * Core execute logic for session.pr.create. Exported for tests that want to
  * exercise the command body with a mocked composition root.
  */
 export async function executeSessionPrCreate(
   deps: SessionCommandDependencies,
   params: SessionPrCreateParams,
-  context: CommandExecutionContext
+  context: CommandExecutionContext,
+  createPr: typeof sessionPrCreate = sessionPrCreate,
+  logger: Pick<typeof log, "warn"> = log
 ): Promise<Record<string, unknown>> {
+  assertDraftRequestAllowed(params);
+
   if (!params.title) {
     throw new ValidationError(
       'Title is required for pull request creation.\nPlease provide:\n  --title <text>       PR title (description only; do not include "feat:")\n\nExample:\n  minsky session pr create --type feat --title "Add new feature"'
@@ -321,63 +404,12 @@ export async function executeSessionPrCreate(
 
   await validateNoPrExists(deps, params);
 
+  // Outside the `try` below, so a refused title stays a ValidationError.
+  const finalTitle = await composePrTitle(deps, params, params.title, logger);
+
   try {
-    let workingDirectory = process.cwd();
+    const workingDirectory = await resolveMcpWorkingDirectory(deps, params, context);
     const interfaceType = context.interface as "cli" | "mcp";
-
-    if (interfaceType === "mcp") {
-      let sessionId = params.sessionId;
-      if (!sessionId && params.task) {
-        const { resolveSessionContextWithFeedback } = await import(
-          "@minsky/domain/session/session-context-resolver"
-        );
-        const resolvedContext = await resolveSessionContextWithFeedback({
-          task: params.task,
-          repo: params.repo,
-          sessionProvider: deps.sessionProvider,
-          allowAutoDetection: false,
-        });
-        sessionId = resolvedContext.sessionId;
-      }
-
-      if (sessionId) {
-        const sessionRecord = await deps.sessionProvider.getSession(sessionId);
-        if (sessionRecord) {
-          workingDirectory = await deps.sessionProvider.getRepoPath(sessionRecord);
-        }
-      }
-    }
-
-    let finalTitle: string = params.title;
-    if (params.type) {
-      try {
-        const { resolveSessionContextWithFeedback } = await import(
-          "@minsky/domain/session/session-context-resolver"
-        );
-        const { formatTaskIdForDisplay } = await import("@minsky/domain/tasks/task-id-utils");
-
-        const resolved = await resolveSessionContextWithFeedback({
-          sessionId: params.sessionId,
-          task: params.task,
-          repo: params.repo,
-          sessionProvider: deps.sessionProvider,
-          allowAutoDetection: true,
-        });
-
-        const taskId: string | undefined = resolved.taskId || params.task;
-        finalTitle = composeConventionalTitle({
-          type: params.type,
-          title: params.title,
-          taskId: taskId ? formatTaskIdForDisplay(taskId) : undefined,
-        });
-      } catch {
-        finalTitle = composeConventionalTitle({ type: params.type, title: params.title });
-      }
-    } else {
-      throw new ValidationError(
-        `--type is required for session pr create. Provide one of: ${CONVENTIONAL_COMMIT_TYPES_DISPLAY}`
-      );
-    }
 
     // Build an AskRepository from the persistence provider's DB connection (best-effort).
     let askRepository: DrizzleAskRepository | undefined;
@@ -398,7 +430,7 @@ export async function executeSessionPrCreate(
       }
     }
 
-    const result = await sessionPrCreate(
+    const result = await createPr(
       {
         title: finalTitle,
         body: params.body,
@@ -411,6 +443,7 @@ export async function executeSessionPrCreate(
         autoResolveDeleteConflicts: params.autoResolveDeleteConflicts,
         skipConflictCheck: params.skipConflictCheck,
         draft: params.draft,
+        draftReason: params.draftReason,
         // mt#3480: this object is built field-by-field, so a parameter absent
         // HERE is accepted by the command and silently dropped before the
         // domain ever sees it. Forwarded to the pre-PR session update's push.
@@ -425,6 +458,7 @@ export async function executeSessionPrCreate(
       {
         interface: interfaceType,
         workingDirectory,
+        callSignal: context.callSignal,
       }
     );
 
@@ -452,7 +486,7 @@ export function createSessionPrCreateCommand(
       } catch (error) {
         log.debug(`Error in session.pr.create`, {
           params,
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
           stack: error instanceof Error ? error.stack : undefined,
         });
         throw error;

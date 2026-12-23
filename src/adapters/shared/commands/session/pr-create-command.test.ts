@@ -19,6 +19,7 @@ import {
 } from "./pr-create-command";
 import { handleOctokitError } from "@minsky/domain/repository/github-error-handler";
 import { GitHubApiError } from "@minsky/domain/repository/index";
+import { ValidationError } from "@minsky/domain/errors/index";
 import type { CommandExecutionContext } from "../../command-registry";
 import type { SessionProviderInterface } from "@minsky/domain/session/types";
 import type { SessionCommandDependencies } from "./types";
@@ -261,5 +262,152 @@ describe("Session PR Create Command - Task Parameter Bug Fix", () => {
       expect(detail).toContain("http status: 500");
       expect(detail).toContain("<unserializable>");
     });
+  });
+});
+
+// mt#5897: the title helper refuses a prefix naming another task, but the call
+// stood in the same `try` as the session lookup, so a bare `catch` swallowed the
+// refusal and built the title again without the task.
+describe("title and task of the session (mt#5897)", () => {
+  const SESSION_ID = "title-test-session";
+  const LOOKUP_FAILURE = "database unavailable";
+  const mcpContext = { interface: "mcp" } as CommandExecutionContext;
+  const cliContext = { interface: "cli" } as CommandExecutionContext;
+
+  function params(title: string): SessionPrCreateParams {
+    return {
+      sessionId: SESSION_ID,
+      title,
+      type: "feat",
+      body: "test body",
+    } as SessionPrCreateParams;
+  }
+
+  function depsWithSession(getSession: () => Promise<unknown>): SessionCommandDependencies {
+    return {
+      sessionProvider: {
+        getSession,
+        getRepoPath: async () => "/mock/sessions/title-test-session",
+      },
+    } as unknown as SessionCommandDependencies;
+  }
+
+  function recorder() {
+    const titles: unknown[] = [];
+    const warnings: unknown[][] = [];
+    return {
+      titles,
+      warnings,
+      createPr: (async (input: { title: string }) => {
+        titles.push(input.title);
+        return {};
+      }) as unknown as Parameters<typeof executeSessionPrCreate>[3],
+      logger: {
+        warn: (...args: unknown[]) => {
+          warnings.push(args);
+        },
+      },
+    };
+  }
+
+  const ofTask1 = async () => ({ sessionId: SESSION_ID, taskId: "mt#1" });
+
+  for (const prefix of ["md#409:", "mt#2:"]) {
+    test(`refuses a title prefixed ${prefix} in a session of mt#1`, async () => {
+      const { titles, createPr, logger } = recorder();
+
+      const run = executeSessionPrCreate(
+        depsWithSession(ofTask1),
+        params(`${prefix} foo`),
+        mcpContext,
+        createPr,
+        logger
+      );
+
+      await expect(run).rejects.toBeInstanceOf(ValidationError);
+      await expect(run).rejects.toThrow(
+        `Title task-ID prefix \`${prefix}\` does not match supplied taskId (mt#1)`
+      );
+      expect(titles).toEqual([]);
+    });
+  }
+
+  for (const title of ["foo", "mt#1: foo"]) {
+    test(`titles "${title}" with the session's task and logs nothing`, async () => {
+      const { titles, warnings, createPr, logger } = recorder();
+
+      await executeSessionPrCreate(
+        depsWithSession(ofTask1),
+        params(title),
+        mcpContext,
+        createPr,
+        logger
+      );
+
+      expect(titles).toEqual(["feat(mt#1): foo"]);
+      expect(warnings).toEqual([]);
+    });
+  }
+
+  test("builds the title without a task and logs why when the session cannot be resolved", async () => {
+    const { titles, warnings, createPr, logger } = recorder();
+    const deps = depsWithSession(async () => {
+      throw new Error(LOOKUP_FAILURE);
+    });
+
+    await executeSessionPrCreate(deps, params("foo"), cliContext, createPr, logger);
+
+    expect(titles).toEqual(["feat: foo"]);
+    expect(warnings).toHaveLength(1);
+    expect(JSON.stringify(warnings[0])).toContain(LOOKUP_FAILURE);
+  });
+
+  const unreachable = () =>
+    depsWithSession(async () => {
+      throw new Error(LOOKUP_FAILURE);
+    });
+
+  test("keeps the caller's task when the session cannot be resolved (mt#6055)", async () => {
+    const { titles, createPr, logger } = recorder();
+    const withTask = { ...params("foo"), task: "mt#1" };
+
+    await executeSessionPrCreate(unreachable(), withTask, cliContext, createPr, logger);
+
+    expect(titles).toEqual(["feat(mt#1): foo"]);
+  });
+
+  test("logs a failed lookup also when the caller named the task (mt#6144)", async () => {
+    const { warnings, createPr, logger } = recorder();
+    const withTask = { ...params("foo"), task: "mt#1" };
+
+    await executeSessionPrCreate(unreachable(), withTask, cliContext, createPr, logger);
+
+    expect(warnings).toHaveLength(1);
+    expect(JSON.stringify(warnings[0])).toContain(LOOKUP_FAILURE);
+  });
+
+  test("still refuses another task's prefix when the lookup fails (mt#6055)", async () => {
+    const { titles, createPr, logger } = recorder();
+    const withTask = { ...params("md#409: foo"), task: "mt#1" };
+
+    const run = executeSessionPrCreate(unreachable(), withTask, cliContext, createPr, logger);
+
+    await expect(run).rejects.toBeInstanceOf(ValidationError);
+    expect(titles).toEqual([]);
+  });
+
+  test("builds the title without a task and logs why when the session has no task", async () => {
+    const { titles, warnings, createPr, logger } = recorder();
+
+    await executeSessionPrCreate(
+      depsWithSession(async () => ({ sessionId: SESSION_ID })),
+      params("foo"),
+      mcpContext,
+      createPr,
+      logger
+    );
+
+    expect(titles).toEqual(["feat: foo"]);
+    expect(warnings).toHaveLength(1);
   });
 });

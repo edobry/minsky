@@ -1,5 +1,6 @@
 import { validateProcess } from "../schemas/runtime";
 import { runGitCommandWithLockHandling, type LockDependencies } from "./lock-operations";
+import { safeShellQuote } from "@minsky/shared/exec";
 
 /**
  * Options for status operations.
@@ -51,11 +52,6 @@ export interface StatusResult {
  * Dependencies for status operations
  */
 export type StatusDependencies = LockDependencies;
-
-// POSIX shell single-quote escape
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, "'\\''")}'`;
-}
 
 /**
  * Parse `git status --porcelain=v2 --branch -z` output into a structured result.
@@ -243,7 +239,7 @@ export async function statusImpl(
   deps: StatusDependencies
 ): Promise<StatusResult> {
   const workdir = options.repoPath ?? validateProcess(process).cwd();
-  const qWorkdir = shellQuote(workdir);
+  const qWorkdir = safeShellQuote(workdir);
 
   const { stdout } = await runGitCommandWithLockHandling(
     `git -C ${qWorkdir} status --porcelain=v2 --branch -z`,

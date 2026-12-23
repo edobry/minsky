@@ -1,0 +1,146 @@
+{
+  "task": "instance_tutao__tutanota-f373ac3808deefce8183dad8d16729839cc330c1-v2939aa9f4356f0dc9f523ee5ce19d09e08ab979b",
+  "status": "rejected",
+  "reasons": [
+    "Verifier executed no tests for oracle"
+  ],
+  "checked_at": "2026-12-19T23:00:03+00:00",
+  "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "hashed_files": 10,
+  "checks": {
+    "baseline_lines": 0,
+    "negative_control": "src/preflight-control.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "public_unchanged": {
+      "exit": 0,
+      "executed": 257,
+      "failing_files": []
+    },
+    "public_reference_original": {
+      "exit": 1,
+      "executed": 257,
+      "failing_files": [
+        "O > MailIndexer test > processEntityEvents | new mail",
+        "O > MailIndexer test > processEntityEvents | update draft",
+        "O > MailIndexer test | processNewMail",
+        "O > crypto facade > instance migrations | resolve session key: file session key is only removed if the file does have an ownerEncSessionKey",
+        "O > crypto facade > instance migrations | resolve session key: public key decryption of mail session key using BucketKey aggregated type - Mail referencing MailBody",
+        "O > crypto facade > instance migrations | resolve session key: public key decryption of mail session key using BucketKey aggregated type - already decoded/decrypted Mail referencing MailDetailsDraft",
+        "O > crypto facade > instance migrations | resolve session key: public key decryption of session key using BucketKey aggregated type - Mail referencing MailDetailsBlob",
+        "O > crypto facade > instance migrations | resolve session key: public key decryption of session key using BucketKey aggregated type - Mail referencing MailDetailsBlob with attachments",
+        "O > crypto facade > instance migrations | resolve session key: public key decryption of session key using BucketKey aggregated type - Mail referencing MailDetailsDraft",
+        "O > crypto facade | resolve session key from cache: MailDetailsBlob",
+        "O > crypto facade | resolve session key from cache: MailDetailsBlob - session key not found",
+        "O > crypto facade | resolve session key: external user key decryption of session key using BucketKey aggregated type encrypted with MailGroupKey - Mail referencing MailDetailsBlob with attachments",
+        "O > crypto facade | resolve session key: external user key decryption of session key using BucketKey aggregated type encrypted with UserGroupKey - Mail referencing MailDetailsBlob with attachments",
+        "O > entity rest cache ephemeral | loadMultiple should load necessary elements from the server, and get the rest from the cache",
+        "O > entity rest cache offline | loadMultiple should load necessary elements from the server, and get the rest from the cache"
+      ]
+    },
+    "public_reference_updated": {
+      "exit": 0,
+      "executed": 262,
+      "failing_files": []
+    },
+    "reference_original_diagnostics": "",
+    "reference_updated_diagnostics": "",
+    "obsolete_test_diagnostics": [],
+    "obsolete_test_files_runtime": [
+      "O > MailIndexer test > processEntityEvents | new mail",
+      "O > MailIndexer test > processEntityEvents | update draft",
+      "O > MailIndexer test | processNewMail",
+      "O > crypto facade > instance migrations | resolve session key: file session key is only removed if the file does have an ownerEncSessionKey",
+      "O > crypto facade > instance migrations | resolve session key: public key decryption of mail session key using BucketKey aggregated type - Mail referencing MailBody",
+      "O > crypto facade > instance migrations | resolve session key: public key decryption of mail session key using BucketKey aggregated type - already decoded/decrypted Mail referencing MailDetailsDraft",
+      "O > crypto facade > instance migrations | resolve session key: public key decryption of session key using BucketKey aggregated type - Mail referencing MailDetailsBlob",
+      "O > crypto facade > instance migrations | resolve session key: public key decryption of session key using BucketKey aggregated type - Mail referencing MailDetailsBlob with attachments",
+      "O > crypto facade > instance migrations | resolve session key: public key decryption of session key using BucketKey aggregated type - Mail referencing MailDetailsDraft",
+      "O > crypto facade | resolve session key from cache: MailDetailsBlob",
+      "O > crypto facade | resolve session key from cache: MailDetailsBlob - session key not found",
+      "O > crypto facade | resolve session key: external user key decryption of session key using BucketKey aggregated type encrypted with MailGroupKey - Mail referencing MailDetailsBlob with attachments",
+      "O > crypto facade | resolve session key: external user key decryption of session key using BucketKey aggregated type encrypted with UserGroupKey - Mail referencing MailDetailsBlob with attachments",
+      "O > entity rest cache ephemeral | loadMultiple should load necessary elements from the server, and get the rest from the cache",
+      "O > entity rest cache offline | loadMultiple should load necessary elements from the server, and get the rest from the cache"
+    ]
+  },
+  "repository": "tutanota",
+  "image": "ghcr.io/scaleapi/swe-bench_pro-v2:instance_tutao__tutanota-f373ac3808deefce8183dad8d16729839cc330c1-v2939aa9f4356f0dc9f523ee5ce19d09e08ab979b",
+  "language": "typescript",
+  "roots": [
+    "src",
+    "test",
+    "packages/otest"
+  ],
+  "editable": [
+    "src"
+  ],
+  "public_tests": [
+    "test/tests/api/worker/crypto/CryptoFacadeTest.ts",
+    "test/tests/api/worker/facades/MailFacadeTest.ts",
+    "test/tests/api/worker/rest/EntityRestCacheTest.ts",
+    "test/tests/api/worker/rest/EntityRestClientTest.ts",
+    "test/tests/api/worker/search/MailIndexerTest.ts",
+    "test/tests/mail/InboxRuleHandlerTest.ts"
+  ],
+  "hidden_tests": [],
+  "check": [
+    "/opt/bun",
+    "node_modules/typescript/lib/tsc.js",
+    "--noEmit",
+    "--pretty",
+    "false",
+    "--incremental",
+    "--tsBuildInfoFile",
+    "/tmp/dev.tsbuildinfo"
+  ],
+  "lint": [
+    "/opt/bun",
+    "node_modules/eslint/bin/eslint.js"
+  ],
+  "test": [
+    "sh",
+    "-c",
+    "\ncd /app/test || exit 2\n[ $# -gt 0 ] || { echo \"Specify a test file\" >&2; exit 2; }\nmkdir -p native-cache/node && cp -n /opt/minsky-native/*.node native-cache/node/ || exit 2\nexec node --enable-source-maps --input-type=module -e '\nimport fs from \"fs-extra\"\nimport path from \"node:path\"\nimport { build as esbuild } from \"esbuild\"\nimport { aliasPath } from \"esbuild-plugin-alias-path\"\nimport watPlugin from \"esbuild-plugin-wat\"\nimport * as env from \"../buildSrc/env.js\"\nimport { getTutanotaAppVersion } from \"../buildSrc/buildUtils.js\"\nimport { keytarNativePlugin, libDeps, preludeEnvPlugin, sqliteNativePlugin } from \"../buildSrc/esbuildUtils.js\"\nimport { buildPackages } from \"../buildSrc/packageBuilderFunctions.js\"\n\nconst SUITE_IMPORT = /^\\s*(?:await )?import\\s*\\(?\"(\\.\\/[^\"]+Test\\.js)\"\\)?\\s*$/\nconst wanted = new Set(process.argv.slice(1).map((f) => \"./\" + path.relative(\"test/tests\", f).replace(/\\.ts$/, \".js\")))\nconst suite = await fs.readFile(\"tests/Suite.ts\", \"utf8\")\nconst listed = new Set(suite.split(\"\\n\").map((l) => l.match(SUITE_IMPORT)?.[1]).filter(Boolean))\nconst unlisted = [...wanted].filter((w) => !listed.has(w))\nif (unlisted.length) { console.error(\"Not a suite in test/tests/Suite.ts: \" + unlisted.join(\", \")); process.exit(2) }\nconst onlyRequested = {\n\tname: \"minsky-only-requested\",\n\tsetup(build) {\n\t\tbuild.onLoad({ filter: /[\\\\/]test[\\\\/]tests[\\\\/]Suite\\.ts$/ }, async (args) => ({\n\t\t\tloader: \"ts\",\n\t\t\tcontents: (await fs.readFile(args.path, \"utf8\")).split(\"\\n\")\n\t\t\t\t.map((l) => { const m = l.match(SUITE_IMPORT); return m && !wanted.has(m[1]) ? \"\" : l }).join(\"\\n\"),\n\t\t}))\n\t},\n}\n\nawait buildPackages(\"..\")\nconst localEnv = env.create({ staticUrl: \"http://localhost:9000\", version: getTutanotaAppVersion(), mode: \"Test\", dist: false })\nawait fs.mkdir(\"build\", { recursive: true })\nawait fs.copyFile(\"../package.json\", \"build/package.json\")\nawait fs.copyFile(\"../packages/tutanota-crypto/lib/hashes/Argon2id/argon2.wasm\", \"build/argon2.wasm\")\nawait esbuild({\n\tentryPoints: [\"tests/testInNode.ts\"], outdir: \"./build\", bundle: true, splitting: true, format: \"esm\",\n\tsourcemap: \"linked\", target: \"esnext\", define: { NO_THREAD_ASSERTIONS: \"true\" },\n\texternal: [\"electron\", \"xhr2\", \"better-sqlite3\", \"express\", \"server-destroy\", \"body-parser\", \"jsdom\"],\n\tplatform: \"node\",\n\tplugins: [\n\t\tonlyRequested,\n\t\tpreludeEnvPlugin(localEnv),\n\t\tlibDeps(\"..\"),\n\t\taliasPath({ alias: { testdouble: path.resolve(\"../node_modules/testdouble/dist/testdouble.js\") } }),\n\t\tsqliteNativePlugin({ environment: \"node\", dstPath: \"../node_modules/better-sqlite3/build/Release/better_sqlite3.node\",\n\t\t\tplatform: process.platform, nativeBindingPath: \"../build/Release/better_sqlite3.node\" }),\n\t\tkeytarNativePlugin({ environment: \"node\", dstPath: \"./build/keytar.node\", platform: process.platform }),\n\t\twatPlugin({ loader: \"file\" }),\n\t],\n})\nconst { run } = await import(\"./build/testInNode.js\")\nconst result = await run({})\nprocess.exit(result.failingTests.length ? 1 : 0)\n' \"$@\"\n",
+    "otest"
+  ],
+  "runner": "otest",
+  "mounts": [
+    [
+      "pilot/dev/bun",
+      "/opt/bun"
+    ],
+    [
+      "pilot/dev/arm",
+      "/lib/aarch64-linux-gnu"
+    ],
+    [
+      "pilot/dev/arm/ld-linux-aarch64.so.1",
+      "/lib/ld-linux-aarch64.so.1"
+    ],
+    [
+      "pilot/dev/tutanota-native",
+      "/opt/minsky-native"
+    ],
+    [
+      "pilot/dev/esbuild-arm64",
+      "/opt/esbuild"
+    ]
+  ],
+  "env": {
+    "CI": "true",
+    "TZ": "UTC",
+    "NODE_ENV": "test",
+    "ESBUILD_BINARY_PATH": "/opt/esbuild"
+  },
+  "compose": [],
+  "hook_typecheck": true,
+  "control": [
+    "src/preflight-control.ts",
+    "export const preflightValue: number = 'wrong';\n",
+    "TS2322"
+  ],
+  "revision": "a834bd49d148888778075a3a48d3b92d832c4eed",
+  "baseline": "",
+  "assets": [
+    "doc"
+  ]
+}

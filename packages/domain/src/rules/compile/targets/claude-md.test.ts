@@ -171,7 +171,7 @@ describe("claude-md target: buildClaudeMdContent()", () => {
 // "compileRules --check size budget" suite. `./size-budget.test.ts` covers
 // the evaluation logic itself in isolation.
 describe("claude-md target: DEFAULT_CLAUDE_MD_SIZE_BUDGET (mt#2802)", () => {
-  it("current-corpus defaults are grounded: warn=135000, fail=145000", () => {
+  it("current-corpus defaults are grounded: warn=136000, fail=138500", () => {
     // fail raised 140k -> 145k on 2026-07-22 (mt#3061, operator-decided) after
     // the corpus hit 141,178 and the gate began blocking every rule commit,
     // including size-REDUCING ones.
@@ -182,8 +182,11 @@ describe("claude-md target: DEFAULT_CLAUDE_MD_SIZE_BUDGET (mt#2802)", () => {
     // reverse to the top-5 always-apply contributors, bringing the corpus
     // from 142,835 to 133,159 chars; what remained was overwhelmingly genuine
     // per-turn directive that fails the mt#1876 removal test if cut further.
+    //
+    // mt#5571, after trimming the hook catalog: fail lowered 145k -> 138.5k,
+    // warn raised 135k -> 136k to sit just above the trimmed size.
     // See DEFAULT_CLAUDE_MD_SIZE_BUDGET's docblock for the full rationale.
-    expect(DEFAULT_CLAUDE_MD_SIZE_BUDGET).toEqual({ warnChars: 135_000, failChars: 145_000 });
+    expect(DEFAULT_CLAUDE_MD_SIZE_BUDGET).toEqual({ warnChars: 136_000, failChars: 138_500 });
   });
 
   it("fail stays under the ~150k harness advisory ceiling", () => {

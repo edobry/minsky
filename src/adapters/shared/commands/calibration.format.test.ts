@@ -160,6 +160,8 @@ describe("formatResult — watermark-stranded rendering (mt#4904)", () => {
           firesSinceLastReview: 0,
           injectedFiresSinceLastReview: 0,
           suppressedSinceLastReview: 0,
+          logOnlyFamilySinceLastReview: 0,
+          undeterminedSinceLastReview: 0,
           totalFires: 121,
           distinctPhrases: 0,
           reason: "watermark-stranded",
@@ -170,5 +172,86 @@ describe("formatResult — watermark-stranded rendering (mt#4904)", () => {
 
     expect(text).toContain("watermark 424 exceeds 121 record(s)");
     expect(text).not.toContain("0 new / 121 total fires");
+  });
+});
+
+describe("formatResult — all-suppressed records are printed (mt#4049, PR #3630 R1)", () => {
+  /**
+   * An all-suppressed log has `atCountThreshold === false` by construction —
+   * that flag reads the injected count, which this leg requires to be zero. The
+   * producer widened its own gate to `atCountThreshold || allSuppressed`; this
+   * renderer was left on `atCountThreshold` alone, so the sweep surfaced the
+   * records and the text output silently dropped them. Reviewer-caught.
+   */
+  function allSuppressedResult(overrides: Partial<CalibrationLogResult> = {}) {
+    return {
+      entry: {
+        name: "knowledge-acquisition",
+        path: ".minsky/knowledge-acquisition-calibration.jsonl",
+      },
+      exists: true,
+      totalFires: 15,
+      watermarkCount: 0,
+      firesSinceLastReview: 15,
+      suppressedSinceLastReview: 13,
+      injectedFiresSinceLastReview: 0,
+      evaluatedOnlySinceLastReview: 0,
+      distinctPhrases: 13,
+      lowDiversity: false,
+      // Both false, as production computes them for this leg — that pairing is
+      // the whole point of the regression.
+      atCountThreshold: false,
+      pastThreshold: false,
+      allSuppressed: true,
+      // mt#5047: `allWithheld` added because this fixture encoded a state
+      // production CANNOT produce. The two are computed as
+      //   allSuppressed = injected === 0 && suppressed >= FIRES_THRESHOLD
+      //   allWithheld   = injected === 0 && (suppressed + logOnlyFamily) >= FIRES_THRESHOLD
+      // and `logOnlyFamily >= 0`, so `allSuppressed` IMPLIES `allWithheld` —
+      // always, for every real result. The fixture predates mt#4970, which added
+      // the wider column, and was never updated; it kept passing only because
+      // the renderer still read the narrower boolean.
+      //
+      // This is a fixture correction, not a weakened assertion: the leg under
+      // test (an all-suppressed log below the count bar still prints its
+      // records) is unchanged and still asserted below.
+      allWithheld: true,
+      newRecords: [
+        { timestamp: "2026-09-04T17:31:35.763Z", outcome: "suppressed", reason: "propagation" },
+      ],
+      classifiability: {
+        verdict: "classifiable",
+        evidenceFields: ["suppressionReasons"],
+        recordsAssessed: 15,
+        judgedText: {
+          recoverability: "unrecoverable",
+          capturedRecords: 0,
+          recoverableRecords: 0,
+          recordsAssessed: 15,
+        },
+      },
+      ...overrides,
+    } as unknown as CalibrationLogResult;
+  }
+
+  test("prints the New records block even though atCountThreshold is false", () => {
+    const out = formatResult([allSuppressedResult()], []);
+    expect(out).toContain("New records (1)");
+  });
+
+  test("still withholds records for a below-bar log that is NOT all-suppressed", () => {
+    // The negative control on the widening: this is the ordinary
+    // below-the-count-bar case, which must stay exactly as quiet as it was.
+    //
+    // mt#5047: BOTH booleans are cleared, not just `allSuppressed`. "Not
+    // all-suppressed" in production means neither column carries the volume —
+    // clearing only the narrower one leaves `allWithheld: true`, which is a log
+    // that SHOULD surface, so the control would be asserting quiet on a case
+    // that is meant to be loud.
+    const out = formatResult(
+      [allSuppressedResult({ allSuppressed: false, allWithheld: false })],
+      []
+    );
+    expect(out).not.toContain("New records (");
   });
 });

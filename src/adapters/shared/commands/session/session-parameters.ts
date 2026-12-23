@@ -70,7 +70,18 @@ export const commonSessionParams = {
  * Session list command parameters
  */
 export const sessionListCommandParams = {
-  repo: commonSessionParams.repo,
+  repo: {
+    schema: z.string().optional(),
+    description:
+      "Project whose sessions to list: an absolute (or ~/ or ./) repository path, or an owner/name slug (mt#5155). Defaults to the current directory's project.",
+    required: false,
+  },
+  workspace: {
+    schema: z.string().optional(),
+    description:
+      "Workspace path whose project's sessions to list; outranks `repo` (mt#5155). Defaults to the current directory.",
+    required: false,
+  },
   json: commonSessionParams.json,
   task: {
     schema: z.string(),
@@ -199,6 +210,23 @@ export const sessionStartCommandParams = {
       "Recover abandoned session: if existing session for this task is stale/orphaned, delete it and create a fresh one",
     required: false,
     defaultValue: false,
+  },
+  // mt#5086: the `session.started` event carries the creating process's actor id, so
+  // `warn-peer-task-activity` can say "another process" instead of leaving the reader to
+  // infer it from timing. Same shape as `tasks.claims.release`'s parameter: server-injected
+  // from the resolved MCP identity (`CALLER_ACTOR_ID_TOOL_NAMES` in src/mcp/server.ts),
+  // hidden from both advertised surfaces, and never hand-passable.
+  callerActorId: {
+    schema: z.string(),
+    description:
+      "The caller's resolved agentId (ADR-006), stamped as `actor` on the `session.started` " +
+      "event so the task event ledger records WHICH process created the session. " +
+      "Server-injected from the resolved MCP identity (src/mcp/server.ts) — not supplied by " +
+      "hand, and any hand-supplied value is overwritten there. Absent on the CLI path, which " +
+      "resolves identity from the harness environment instead.",
+    required: false,
+    cliHidden: true,
+    mcpHidden: true,
   },
 };
 
@@ -373,27 +401,14 @@ export const sessionMergeCommandParams = {
     required: false,
     defaultValue: false,
   },
-  acceptStaleReviewerSilence: {
-    schema: z.boolean(),
-    description:
-      "Operator-override waiver: allow merge when the reviewer bot (reviewer.botLogin, default minsky-reviewer[bot]) is absent (webhook-miss class). " +
-      "All five constraints must hold: (1) PR author must be the configured bot identity (github.botIdentityLogin, default minsky-ai[bot]) -- waiver never applies to human-authored PRs; " +
-      "(2) at least one COMMENTED review from the same identity as the PR author must exist; " +
-      "(3) no non-DISMISSED CHANGES_REQUESTED review may exist (DISMISSED reviews are excluded from this check); " +
-      "(4) no review from the configured reviewer bot may exist -- waiver is inapplicable when the reviewer bot has already acted; " +
-      "(5) no other merge blockers (draft PR, merge conflicts, PR not open) may be active -- the waiver only bypasses the approval gate, not other mergeability requirements. " +
-      "Emits an audit log entry at INFO level when the waiver is applied. Default: false.",
-    required: false,
-    defaultValue: false,
-  },
   forceBypass: {
     schema: z.boolean(),
     description:
       "Audited reviewer-convergence-failure bypass (mt#2215): merge a self-authored bot PR " +
       "blocked by a CHANGES_REQUESTED review that is a VERIFIED false-positive (per mt#2211), " +
-      "or by reviewer CoT-leakage / self-reversal / >5min webhook silence (per " +
-      "feedback_self_authored_pr_merge_constraints). Distinct from acceptStaleReviewerSilence, " +
-      "which only covers reviewer ABSENCE and refuses when CHANGES_REQUESTED exists. forceBypass " +
+      "or by reviewer CoT-leakage / self-reversal (per " +
+      "feedback_self_authored_pr_merge_constraints). NEEDS AN APPROVED GRANT FROM EUGENE. " +
+      "A silent reviewer is not waived. forceBypass " +
       "requires a non-empty bypassReason, requires at least one prior review round to have " +
       "occurred, refuses when a required status check is failing (CI-not-green, where " +
       "status-check data is available) and when any " +
@@ -560,9 +575,18 @@ export const sessionPrCreateCommandParams = {
   },
   draft: {
     schema: z.boolean(),
-    description: "Create draft PR (GitHub only, skips session update)",
+    description:
+      "Create a draft PR (GitHub only). Refused without draftReason: the reviewer skips drafts, " +
+      "so open a normal PR unless the user asked for a draft.",
     required: false,
     defaultValue: false,
+  },
+  draftReason: {
+    schema: z.string(),
+    description:
+      "Why the user asked for a draft. Required with draft, refused without it, and written into " +
+      "the PR body.",
+    required: false,
   },
   // mt#3480: this command performs a session update (and therefore a PUSH)
   // before opening the PR, but exposed no way to bound it — so a slow push made
@@ -573,7 +597,7 @@ export const sessionPrCreateCommandParams = {
     schema: z.number().int().positive(),
     description:
       "Override the push-phase wall-clock bound in milliseconds for the session update this " +
-      "command performs before opening the PR. Defaults to 10 minutes (mt#3480: sized to clear the pre-push test gate). Raise it when pushes from " +
+      "command performs before opening the PR. Defaults to 15 minutes, sized to clear the pre-push tests on a busy machine. Raise it when pushes from " +
       "this workspace are legitimately slow — see the pushTimedOut/elapsedMs fields (mt#3480).",
     required: false,
   },
@@ -855,9 +879,9 @@ export const sessionPrWaitForReviewCommandParams = {
   },
   intervalSeconds: {
     schema: z.number().int().min(5).max(60),
-    description: "Polling interval in seconds (default: 15, min: 5, max: 60)",
+    description: "Polling interval in seconds (default: 30, min: 5, max: 60)",
     required: false,
-    defaultValue: 15,
+    defaultValue: 30,
   },
   reviewer: {
     schema: z.string(),
@@ -891,6 +915,14 @@ export const sessionPrWaitForReviewCommandParams = {
       "counts as a match, so a stale review of a superseded commit no longer resolves a " +
       "re-review wait (mt#2586). Set false to accept any review regardless of commit " +
       "(pre-mt#2586 behavior). Ignored on backends without HEAD-sha support. " +
+      "On GitHub a review submitted before the latest push that made this commit the HEAD " +
+      "is skipped as well, even when GitHub lists it under the HEAD commit: GitHub moves a " +
+      "review's commit_id to a new head whose diff is unchanged (a merge of main, an empty " +
+      "commit). On timeout such a review appears in lastSeenReviews with a predates-head " +
+      "reason. Two limits: when the push record cannot be read the commit's committer date " +
+      "is used instead, which does not catch a review submitted between the commit's " +
+      "creation and its push; and a backend that resolves the HEAD sha but not that time " +
+      "still matches on the sha alone. " +
       "NOTE (mt#3555): this bounds a review to the current CODE — it does NOT by itself " +
       "mean the returned review is the reviewer's STANDING VERDICT. Several reviews from " +
       "one reviewer can sit on the same HEAD, in which case this filter admits all of " +
@@ -914,11 +946,16 @@ export const sessionPrWaitForReviewCommandParams = {
       "the filter meant to exclude it. The window is routine — session_commit regularly " +
       "exceeds the 120s tool timeout, is backgrounded, and finishes its push a minute later. " +
       "On timeout the result carries expectedHeadShaUnreached naming the sha the remote " +
-      "never reached. Ignored on backends without HEAD-sha support, or with " +
-      "requireCurrentHead: false. ABBREVIATED shas are matched as a prefix (mt#4039), so " +
-      "session_commit's short commitHash can be passed through verbatim; values under 7 " +
-      "characters, or non-hex values, are rejected with an error rather than silently " +
-      "matching nothing.",
+      "never reached, plus a classification field saying which of the two causes it is " +
+      "(mt#4995): push-pending, where the commit may still arrive and the wait polls on as " +
+      "before; or divergent-prefix, where the value shares a 7+-character prefix with the " +
+      "observed head and then diverges — the signature of an abbreviated sha padded out to " +
+      "look full. That one names no commit, so the wait RETURNS EARLY rather than spending " +
+      "the rest of timeoutSeconds on it. Ignored on backends without HEAD-sha support, or " +
+      "with requireCurrentHead: false. ABBREVIATED shas are matched as a prefix (mt#4039), " +
+      "so session_commit's short commitHash can be passed through verbatim and must NOT be " +
+      "extended by hand; values under 7 characters, or non-hex values, are rejected with an " +
+      "error rather than silently matching nothing.",
     required: false,
   },
   fullBody: {
@@ -1002,9 +1039,9 @@ export const sessionPrDriveCommandParams = {
   },
   reviewIntervalSeconds: {
     schema: z.number().int().min(5).max(60),
-    description: "Review polling interval in seconds (default 15, min 5, max 60).",
+    description: "Review polling interval in seconds (default 30, min 5, max 60).",
     required: false,
-    defaultValue: 15,
+    defaultValue: 30,
   },
   checksTimeoutSeconds: {
     schema: z.number(),

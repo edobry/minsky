@@ -5,13 +5,10 @@
  */
 
 import { describe, test, expect, mock } from "bun:test";
-import { setupTestMocks } from "../../../../../src/utils/test-utils/mocking";
 import { provisionGithubApp } from "./provision";
 import type { CredentialStore } from "./credential-store";
 import type { AppProvisioner } from "./provisioner";
 import type { AppManifestSpec, AppCredentials } from "./types";
-
-setupTestMocks();
 
 const SAMPLE_SPEC: AppManifestSpec = {
   name: "my-app",

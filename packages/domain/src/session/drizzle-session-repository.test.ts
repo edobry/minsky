@@ -8,6 +8,7 @@
  * factory wiring + the connection-independent methods, which need no DB.
  */
 import { describe, test, expect, mock } from "bun:test";
+import { PgDialect } from "drizzle-orm/pg-core";
 import {
   createSessionProvider,
   DrizzleSessionRepository,
@@ -186,5 +187,97 @@ describe("DrizzleSessionRepository", () => {
       // teardown failure — attachment tracking is best-effort.
       expect(deleted).toBe(true);
     });
+  });
+});
+
+describe("DrizzleSessionRepository short-id lookup (mt#2967)", () => {
+  const row = {
+    sessionId: "6f9a3b10-1111-4a22-8888-abcdefabcdef",
+    shortId: "ws#7",
+    repoName: "r",
+    repoUrl: "u",
+    createdAt: new Date(0),
+  };
+  const dialect = new PgDialect();
+
+  /**
+   * A one-row db that honours each WHERE clause, so a read by the wrong id
+   * finds nothing. `limit()` serves the two reads by session id; awaiting the
+   * query directly serves the short-id candidate lookup.
+   */
+  const filteringDb = {
+    select: () => ({
+      from: () => ({
+        where: (condition: unknown) => {
+          const { params } = dialect.sqlToQuery(condition as never);
+          return {
+            limit: () => Promise.resolve(params.includes(row.sessionId) ? [row] : []),
+            then: (resolve: (rows: unknown[]) => void) =>
+              resolve(params.includes(row.shortId) ? [{ id: row.sessionId }] : []),
+          };
+        },
+      }),
+    }),
+  };
+
+  test("a short id that no session is named after resolves to the session carrying it", async () => {
+    const repo = new DrizzleSessionRepository(filteringDb as never);
+
+    const session = await repo.getSession(row.shortId);
+
+    expect(session?.sessionId).toBe(row.sessionId);
+  });
+});
+
+// mt#5650: preservation-flag write semantics, observed at the SQL layer via a
+// capturing db stub (no live database). Proves the race fix structurally:
+// the full-row updateSession never writes preserve_workspace unless the caller
+// supplied it, and setPreserveWorkspace writes ONLY that column.
+describe("DrizzleSessionRepository preserve_workspace writes (mt#5650)", () => {
+  function makeCapturingRepo(existing: Record<string, unknown>) {
+    const sets: Array<Record<string, unknown>> = [];
+    const db = {
+      update: () => ({
+        set: (payload: Record<string, unknown>) => {
+          sets.push(payload);
+          return {
+            where: () => ({
+              returning: () => Promise.resolve([{ sessionId: "s1" }]),
+              then: (resolve: (v: unknown) => void) => resolve(undefined),
+            }),
+          };
+        },
+      }),
+    };
+    const repo = new DrizzleSessionRepository(db as never);
+    const internals = repo as unknown as Record<string, unknown>;
+    internals.resolveToCanonicalSessionId = async (id: string) => id;
+    internals.getSessionInternal = async () => ({
+      sessionId: "s1",
+      repoName: "r",
+      repoUrl: "u",
+      createdAt: "2026-12-21T00:00:00.000Z",
+      ...existing,
+    });
+    return { repo, sets };
+  }
+
+  test("full-row updateSession does not write preserve_workspace (a stale read cannot erase it)", async () => {
+    const { repo, sets } = makeCapturingRepo({});
+    await repo.updateSession("s1", { lastActivityAt: "2026-12-21T01:00:00.000Z" });
+    expect(sets).toHaveLength(1);
+    expect("preserveWorkspace" in (sets[0] as object)).toBe(false);
+  });
+
+  test("updateSession writes preserve_workspace only when the caller supplies it", async () => {
+    const { repo, sets } = makeCapturingRepo({});
+    await repo.updateSession("s1", { preserveWorkspace: true });
+    expect((sets[0] as { preserveWorkspace?: boolean }).preserveWorkspace).toBe(true);
+  });
+
+  test("setPreserveWorkspace is a single-column write", async () => {
+    const { repo, sets } = makeCapturingRepo({});
+    await repo.setPreserveWorkspace("s1", true);
+    expect(sets).toEqual([{ preserveWorkspace: true }]);
   });
 });

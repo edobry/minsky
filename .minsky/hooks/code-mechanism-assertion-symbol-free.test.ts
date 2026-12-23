@@ -14,6 +14,7 @@
 // `scripts/verify-symbol-free-nomination.ts` and recorded in the PR body.
 
 import { describe, test, expect } from "bun:test";
+import { withEnv } from "./test-support/with-env";
 import {
   detectCodeMechanismAssertion,
   augmentWithIdentityNomination,
@@ -75,28 +76,6 @@ const NEGATIVE_CONTROL = "The `transcripts spawns-extract --all` command runs th
 /** Nominates every fixture sentence it is handed, tagged with that class's family. */
 function nominatorFor(family: string): IdentityClaimNominator {
   return async (prose) => ({ kind: "nominated", segments: [{ family, segment: prose }] });
-}
-
-/**
- * Run `fn` with one env var set, restoring whatever was there before.
- *
- * Extracted per PR #3178 R1 (non-blocking): three call sites across two files
- * were each hand-rolling save/set/finally-restore, and a later early return or
- * an added assertion above the `finally` would silently leak the mutation into
- * every test that ran after it. Exported so the identity tests use the same one
- * rather than keeping their own copy — the point of the nit was the duplication,
- * so fixing it in one file only would have missed it.
- */
-export function withEnv<T>(name: string, value: string | undefined, fn: () => T): T {
-  const prior = process.env[name];
-  if (value === undefined) delete process.env[name];
-  else process.env[name] = value;
-  try {
-    return fn();
-  } finally {
-    if (prior === undefined) delete process.env[name];
-    else process.env[name] = prior;
-  }
 }
 
 describe("symbol-free claim cohort (mt#3726)", () => {

@@ -83,6 +83,7 @@ import {
   normalizeScope,
 } from "../.minsky/hooks/guard-grant-store";
 import type { GuardGrant } from "../.minsky/hooks/guard-grant-store";
+import { parseArgs } from "./lib/long-flag-args";
 
 const DEFAULT_TTL_MINUTES = 30;
 
@@ -93,23 +94,6 @@ const DEFAULT_TTL_MINUTES = 30;
  * be un-verifiable and is refused at issuance.
  */
 const ASK_REQUIRED_GUARDS = new Set(["require-review-before-merge"]);
-
-function parseArgs(argv: string[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i] as string;
-    if (!arg.startsWith("--")) continue;
-    const key = arg.slice(2);
-    const next = argv[i + 1];
-    if (next !== undefined && !next.startsWith("--")) {
-      out[key] = next;
-      i++;
-    } else {
-      out[key] = "true";
-    }
-  }
-  return out;
-}
 
 function printUsage(): void {
   console.error(

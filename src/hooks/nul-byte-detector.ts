@@ -11,6 +11,8 @@
  * feedback_json_tool_writes_interpret_unicode_escapes (id b7e2f8ef).
  */
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+
 /**
  * File extensions whose contents legitimately contain NUL bytes.
  *
@@ -90,9 +92,7 @@ export const NUL_BYTE_CHECK_OVERRIDE_ENV = "MINSKY_SKIP_NUL_CHECK";
  * the override. Matches the same casing rules other hook overrides use.
  */
 export function isOverrideTruthy(envValue: string | undefined): boolean {
-  if (!envValue) return false;
-  const v = envValue.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(envValue);
 }
 
 /**

@@ -5,7 +5,6 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import { join } from "path";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { REPO_URIS } from "../../../src/utils/test-utils/test-constants";
 import {
   parseRepositoryURI,
@@ -17,9 +16,6 @@ import {
   expandGitHubShorthand,
   RepositoryURIType,
 } from "./repository-uri";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 /**
  * Create a unique temporary directory for testing

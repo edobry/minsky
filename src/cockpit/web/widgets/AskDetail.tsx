@@ -8,10 +8,13 @@
  * Ask types, the /api/asks fetch/mutate helpers, the kind styling, and the
  * detail panel component.
  */
+import { useEffect } from "react";
 import { Card, CardContent } from "../components/ui/card";
 import { Button } from "../components/ui/button";
 import { PendingButton } from "../components/PendingButton";
+import { AnswerChoice, useAnswerChoices } from "../components/AnswerChoice";
 import { ErrorState } from "../components/ErrorState";
+import { cn } from "../lib/utils";
 import { Prose } from "../components/Prose";
 import { CopyId } from "../components/CopyId";
 import { EntityRef } from "../components/EntityRef";
@@ -22,10 +25,12 @@ import { Link } from "react-router-dom";
 import { entityToPath, type RoutableEntityType } from "../lib/entity-codec";
 import { stripOptionLetterPrefix } from "@minsky/shared/ask-option-label";
 import { resolveChosenOption } from "../lib/ask-response";
+import { defaultOptionLabels } from "../lib/ask-groups";
 import { readCredentialRequest } from "@minsky/shared/credential-request";
 import { CredentialRequestForm } from "./CredentialRequestForm";
 import { readAppGrantRequest } from "@minsky/shared/app-grant-request";
 import { AppGrantRequestPanel } from "./AppGrantRequestPanel";
+import { formatDeadlineRemaining, formatRelative } from "../lib/format";
 
 // ---------------------------------------------------------------------------
 // Types — mirrors of server Ask shape (no server imports on frontend)
@@ -247,7 +252,8 @@ export async function fetchAskById(id: string): Promise<AskItem> {
  * Compose the operator resolve payload for an option letter (mt#2882 R3 —
  * ONE definition shared by AskPage and the AsksPage inline actions so the
  * two surfaces cannot drift): explicit options map letter → option value;
- * optionless asks map A → approved. `resolvedIn` names the invoking surface.
+ * optionless asks map A → approved. `resolvedIn` names the invoking surface in
+ * the request body only: the server records "inbox" whatever the page sends.
  */
 export function composeResolvePayload(
   ask: Pick<AskItem, "options">,
@@ -286,37 +292,95 @@ export function composeResolvePayload(
   };
 }
 
-export async function resolveAsk(id: string, payload: unknown): Promise<void> {
-  const res = await fetch(`/api/asks/${id}/resolve`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    throw new Error(`resolve failed (${res.status}): ${await readErrorBody(res)}`);
+/** The three things an operator can do to an open ask. */
+export type AskActionKind = "resolve" | "defer" | "escalate";
+
+/**
+ * An action on an ask that did not succeed (mt#6051). It carries which action it
+ * was and the HTTP status the server answered with. No status means no reply
+ * came back, so the server may or may not have acted.
+ */
+export class AskActionError extends Error {
+  constructor(
+    readonly action: AskActionKind,
+    message: string,
+    readonly status?: number
+  ) {
+    super(message);
+    this.name = "AskActionError";
   }
+}
+
+/** True when the request got no reply, so its outcome is not known. */
+export function isReplyLost(error: unknown): boolean {
+  return error instanceof AskActionError && error.status === undefined;
+}
+
+/**
+ * True when the ask should be read again: no reply came back, or the server
+ * says it is no longer open (409), which is also what a repeat of an answer
+ * that was recorded gets.
+ */
+export function mayHaveBeenRecorded(error: unknown): boolean {
+  return isReplyLost(error) || (error instanceof AskActionError && error.status === 409);
+}
+
+const FAILURE_WORDS: Record<AskActionKind, { refused: string; noReply: string }> = {
+  resolve: {
+    refused: "Your response was not saved",
+    noReply: "It is not known whether your response was saved",
+  },
+  defer: {
+    refused: "The question was not deferred",
+    noReply: "It is not known whether the question was deferred",
+  },
+  escalate: {
+    refused: "The question was not escalated",
+    noReply: "It is not known whether the question was escalated",
+  },
+};
+
+/** A failed action in words, one wording for the detail page and the list. */
+export function AskActionFailure({ error, className }: { error: unknown; className?: string }) {
+  const words = FAILURE_WORDS[error instanceof AskActionError ? error.action : "resolve"];
+  return (
+    <ErrorState
+      prefix={isReplyLost(error) ? words.noReply : words.refused}
+      error={error}
+      className={cn("[overflow-wrap:anywhere]", className)}
+    />
+  );
+}
+
+async function postAction(action: AskActionKind, id: string, body: unknown = {}): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/asks/${id}/${action}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new AskActionError(action, `no reply from the server (${detail})`);
+  }
+  if (!res.ok) {
+    // The connection can drop after the status arrives. The status still counts.
+    const detail = await readErrorBody(res).catch(() => "the error text did not arrive");
+    throw new AskActionError(action, `${action} failed (${res.status}): ${detail}`, res.status);
+  }
+}
+
+export async function resolveAsk(id: string, payload: unknown): Promise<void> {
+  await postAction("resolve", id, payload);
 }
 
 export async function deferAsk(id: string): Promise<void> {
-  const res = await fetch(`/api/asks/${id}/defer`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({}),
-  });
-  if (!res.ok) {
-    throw new Error(`defer failed (${res.status}): ${await readErrorBody(res)}`);
-  }
+  await postAction("defer", id);
 }
 
 export async function escalateAsk(id: string): Promise<void> {
-  const res = await fetch(`/api/asks/${id}/escalate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({}),
-  });
-  if (!res.ok) {
-    throw new Error(`escalate failed (${res.status}): ${await readErrorBody(res)}`);
-  }
+  await postAction("escalate", id);
 }
 
 /**
@@ -351,35 +415,6 @@ async function readErrorBody(res: Response): Promise<string> {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-export function formatRelative(isoTimestamp: string): string {
-  const now = Date.now();
-  const then = new Date(isoTimestamp).getTime();
-  if (isNaN(then)) return "unknown";
-  const diffMs = now - then;
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d ago`;
-}
-
-export function formatDeadlineRemaining(isoDeadline: string | undefined): string | null {
-  if (!isoDeadline) return null;
-  const deadline = new Date(isoDeadline).getTime();
-  const now = Date.now();
-  const diffMs = deadline - now;
-  if (diffMs <= 0) return "overdue";
-  const diffMin = Math.floor(diffMs / 60_000);
-  if (diffMin < 60) return `${diffMin}m left`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h left`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}d left`;
-}
 
 export interface KindStyle {
   badge: string;
@@ -583,7 +618,7 @@ function AskActionStatus({ acting, error }: { acting: AskActionInFlight | null; 
     // (its `role="alert"`, its `text-destructive` token) untouched.
     return (
       <div data-testid="ask-action-error">
-        <ErrorState prefix="Your response was not saved" error={error} className="pt-1.5 text-xs" />
+        <AskActionFailure error={error} className="pt-1.5 text-xs" />
       </div>
     );
   }
@@ -594,6 +629,12 @@ export function AskDetail(props: AskDetailProps) {
   const { ask, onClose } = props;
   /** Non-null exactly when the action row should render; carries its handlers. */
   const actions = props.readOnly === true ? null : props;
+  // The option chosen but not yet sent (mt#5804). Dropped if the panel moves to
+  // another ask or this one's options change.
+  const choices = useAnswerChoices();
+  const pruneChoices = choices.prune;
+  useEffect(() => pruneChoices([ask]), [ask, pruneChoices]);
+  const pendingChoice = choices.chosen(ask);
   const ks = kindStyle(ask.kind);
   const deadlineStr = formatDeadlineRemaining(ask.deadline);
   const isOverdue = deadlineStr === "overdue";
@@ -624,6 +665,7 @@ export function AskDetail(props: AskDetailProps) {
     ask.kind === "quality.review";
 
   const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const defaultLabels = defaultOptionLabels(ask.kind);
   // A credential request has no letter options: the form owns Save, and Decline
   // is rendered there rather than as a bare "B) Deny". Zeroing the count here
   // rather than gating the button map keeps one source of truth for "how many
@@ -767,7 +809,7 @@ export function AskDetail(props: AskDetailProps) {
                       >
                         {letter})
                       </span>
-                      <div>
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
                         <span className="text-foreground font-medium">
                           {/* The letter is rendered above by this surface, so a
                               producer-supplied "B — " / "[b] " prefix would
@@ -803,7 +845,9 @@ export function AskDetail(props: AskDetailProps) {
 
             {!ask.options && ask.kind === "authorization.approve" && !credentialRequest && (
               <div className="text-sm text-muted-foreground">
-                <p>A) Approve &nbsp; B) Deny</p>
+                <p>
+                  A) {defaultLabels[0]} &nbsp; B) {defaultLabels[1]}
+                </p>
               </div>
             )}
 
@@ -839,53 +883,62 @@ export function AskDetail(props: AskDetailProps) {
             )}
             {!ask.options && ask.kind === "quality.review" && (
               <div className="text-sm text-muted-foreground">
-                <p>A) Approve &nbsp; B) Request changes</p>
+                <p>
+                  A) {defaultLabels[0]} &nbsp; B) {defaultLabels[1]}
+                </p>
               </div>
             )}
 
             {actions && (
-              <>
-                <div className="flex flex-wrap gap-2 pt-2">
-                  {Array.from({ length: optionCount }, (_, i) => {
-                    const letter = letters[i] ?? "?";
-                    const rawLabel = ask.options?.[i]?.label ?? (i === 0 ? "Approve" : "Deny");
-                    const optLabel = stripOptionLetterPrefix(rawLabel);
-                    return (
-                      <PendingButton
-                        key={letter}
-                        variant="outline"
-                        size="sm"
-                        pending={isResolvingOption(actions.acting, letter)}
-                        disabled={actions.acting !== null}
-                        onClick={() => actions.onResolve(ask, letter)}
-                      >
-                        {letter}) {optLabel}
-                      </PendingButton>
-                    );
-                  })}
-                  <PendingButton
-                    variant="outline"
-                    size="sm"
-                    pending={actions.acting?.kind === "defer"}
-                    disabled={actions.acting !== null}
-                    onClick={() => actions.onDefer(ask)}
-                    className="text-muted-foreground"
-                  >
-                    Defer
-                  </PendingButton>
-                  <PendingButton
-                    variant="outline"
-                    size="sm"
-                    pending={actions.acting?.kind === "escalate"}
-                    disabled={actions.acting !== null}
-                    onClick={() => actions.onEscalate(ask)}
-                    className="text-muted-foreground"
-                  >
-                    Escalate
-                  </PendingButton>
-                </div>
-                <AskActionStatus acting={actions.acting} error={actions.actionError} />
-              </>
+              <AnswerChoice
+                options={Array.from({ length: optionCount }, (_, i) => {
+                  const letter = letters[i] ?? "?";
+                  const rawLabel = ask.options?.[i]?.label ?? defaultLabels[i] ?? "";
+                  const name = `${letter}) ${stripOptionLetterPrefix(rawLabel)}`;
+                  return {
+                    letter,
+                    name,
+                    content: <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>,
+                  };
+                })}
+                question={ask.title}
+                chosen={pendingChoice}
+                onChoose={(letter) => choices.choose(ask, letter)}
+                onCancel={() => choices.clear(ask.id)}
+                onSend={(letter) => actions.onResolve(ask, letter)}
+                busy={actions.acting !== null}
+                sending={pendingChoice !== null && isResolvingOption(actions.acting, pendingChoice)}
+                sendClassName="pt-1"
+                layout={(group) => (
+                  <div className="flex flex-wrap items-center gap-2 pt-2">
+                    {optionCount > 0 && group}
+                    <PendingButton
+                      variant="outline"
+                      size="sm"
+                      pending={actions.acting?.kind === "defer"}
+                      disabled={actions.acting !== null}
+                      onClick={() => actions.onDefer(ask)}
+                      className="text-muted-foreground"
+                    >
+                      Defer
+                    </PendingButton>
+                    <PendingButton
+                      variant="outline"
+                      size="sm"
+                      pending={actions.acting?.kind === "escalate"}
+                      disabled={actions.acting !== null}
+                      onClick={() => actions.onEscalate(ask)}
+                      className="text-muted-foreground"
+                    >
+                      Escalate
+                    </PendingButton>
+                  </div>
+                )}
+              >
+                {(actions.acting !== null || actions.actionError != null) && (
+                  <AskActionStatus acting={actions.acting} error={actions.actionError} />
+                )}
+              </AnswerChoice>
             )}
           </div>
         )}

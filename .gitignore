@@ -4,6 +4,11 @@ node_modules
 # output
 out
 dist/
+# Builds in progress, and which one is in place (scripts/lib/publish-build.ts)
+dist.new*
+dist-native/
+.minsky-native-assets-*/
+.minsky-aot-*/
 # mt#1740: measurement output from scripts/measure-cold-start.ts (per-run results, not committed)
 scripts/cold-start-results.json
 # mt#2968: machine-specific benchmark output from scripts/benchmark-cold-boot.ts

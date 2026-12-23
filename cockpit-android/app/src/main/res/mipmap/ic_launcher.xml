@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Legacy launcher icon for Android 7.x (mt#5465), which has no adaptive icons:
+     a near-black rounded square with the cyan mark. Android 8+ uses
+     mipmap-anydpi-v26/ic_launcher.xml instead. Mark scale 0.0625 puts its
+     enclosing circle (r=224 around 256,246) at r=14 in this 48-unit viewport,
+     the same proportion as the adaptive icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="@color/ic_launcher_background"
+        android:pathData="M 10,2 H 38 A 8,8 0 0 1 46,10 V 38 A 8,8 0 0 1 38,46 H 10 A 8,8 0 0 1 2,38 V 10 A 8,8 0 0 1 10,2 Z" />
+    <group
+        android:scaleX="0.0625"
+        android:scaleY="0.0625"
+        android:translateX="8"
+        android:translateY="8.625">
+        <path
+            android:fillColor="#00BFD8"
+            android:fillType="evenOdd"
+            android:pathData="M 155,445 C 30,360 16,105 256,22 C 496,105 482,360 357,445 C 362,410 387,300 360,200 Q 345,268 256,350 Q 167,268 152,200 C 125,300 150,410 155,445 Z M 256,71 Q 391,175 256,279 Q 121,175 256,71 Z M 225,175 a 31,31 0 1,0 62,0 a 31,31 0 1,0 -62,0 Z" />
+    </group>
+</vector>

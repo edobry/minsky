@@ -68,7 +68,8 @@
  * lookup table keeps every branch statically greppable AND lint-visible.
  */
 
-import { sep as pathSep } from "node:path";
+// eslint-disable-next-line no-restricted-imports -- ESLint loads rule modules through Node's ESM loader, which requires the explicit .js extension; extensionless breaks `eslint` itself (same as logger-detection.js, verified mt#4632)
+import { toPosix } from "./rule-helpers.js";
 
 const DEFAULT_BLESSED_HUES = ["emerald", "green", "amber"];
 
@@ -128,10 +129,6 @@ const PALETTE_CLASS_RE = new RegExp(
   "g"
 );
 
-function normalizePath(filename) {
-  return filename.split(pathSep).join("/");
-}
-
 export default {
   meta: {
     type: "problem",
@@ -179,7 +176,7 @@ export default {
     const statusFileSuffixes = options.statusFiles || [];
     const paletteExemptSuffixes = options.paletteExemptFiles || [];
 
-    const filename = normalizePath(context.filename ?? context.getFilename());
+    const filename = toPosix(context.filename ?? context.getFilename());
     const isStatusFile = statusFileSuffixes.some((suffix) => filename.endsWith(suffix));
     const isPaletteExempt = paletteExemptSuffixes.some((suffix) => filename.endsWith(suffix));
 

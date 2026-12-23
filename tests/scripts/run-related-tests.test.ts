@@ -5,13 +5,14 @@ import {
   toBunTestPath,
   type BunTestRunResult,
 } from "../../scripts/run-related-tests";
+import type { BunRunReport } from "../../scripts/run-tests-gated";
 import type { FsLike } from "../../scripts/find-related-tests";
 
 // mt#2932: these tests exercise the ORCHESTRATION logic (related-test lookup
-// -> mcp-isolation split -> evaluateBunTestSummary gating) with
+// -> partitions -> evaluateReportedRun gating) with
 // an injected `runBunTest` (no real `bun test` subprocess spawned) AND an
 // injected in-memory mock filesystem (no real disk I/O) -- mirrors how
-// tests/scripts/run-tests-gated.test.ts tests evaluateBunTestSummary directly
+// tests/scripts/run-tests-gated.test.ts tests evaluateReportedRun directly
 // rather than shelling out. The fail-closed gate itself (what counts as
 // "passed") is REUSED from scripts/run-tests-gated.ts, not reimplemented here
 // -- these tests confirm this script actually calls that shared gate.
@@ -21,8 +22,9 @@ const repoRoot = "/repo";
 // mt#3776 fixture: a source file whose related test lives inside a service
 // workspace (the partition that must NOT run under the root cwd).
 const SERVICE_SOURCE_FILE = "services/reviewer/src/alert-sink.ts";
-/** Fixture source whose sibling test runs in its own isolated partition (mt#2665). */
 const MCP_SOURCE_FILE = "src/mcp/server.ts";
+/** The test of src/foo.ts as bun gets it: with "./", so that it reads a path and not a name. */
+const ANCHORED_FOO = "./src/foo.test.ts";
 /** Fixture source under a DOT-directory, where bun needs a `./` anchor to read the arg as a path. */
 const HOOK_SOURCE_FILE = ".minsky/hooks/guard.ts";
 const HOOK_TEST_FILE = ".minsky/hooks/guard.test.ts";
@@ -40,7 +42,23 @@ type SyncFake = (
   preload?: string,
   ignore?: string,
   cwd?: string
-) => { exitCode: number; combined: string };
+) => { exitCode: number; combined: string; report?: BunRunReport };
+
+/**
+ * The report bun writes about `files` when it gets to the end, with the counts of the summary it
+ * printed. Output without a summary is a run that stopped early, which leaves no report.
+ */
+function reportFor(files: string[], combined: string): BunRunReport | undefined {
+  const [, tests] = /Ran (\d+) tests? across/.exec(combined) ?? [];
+  if (tests === undefined) return undefined;
+  const [, failures = "0"] = /^ *(\d+) fail$/m.exec(combined) ?? [];
+  return {
+    tests: Number(tests),
+    skipped: 0,
+    failures: Number(failures),
+    files: files.map((file) => file.slice("./".length)),
+  };
+}
 
 const adapt =
   (fake: SyncFake) =>
@@ -49,17 +67,22 @@ const adapt =
     preload?: string,
     ignore?: string,
     cwd?: string
-  ): Promise<BunTestRunResult> => ({
-    ...fake(files, preload, ignore, cwd),
-    timedOut: false,
-    elapsedMs: 10,
-    budgetMs: 60_000,
-  });
+  ): Promise<BunTestRunResult> => {
+    const out = fake(files, preload, ignore, cwd);
+    return {
+      ...out,
+      report: "report" in out ? out.report : reportFor(files, out.combined),
+      timedOut: false,
+      elapsedMs: 10,
+      budgetMs: 60_000,
+    };
+  };
 
 /** A fake whose partition exceeded the wall-clock watchdog (mt#3765). */
 const timedOutFake = async (): Promise<BunTestRunResult> => ({
   exitCode: 1, // spawnWithWatchdog is fail-closed on exit code even when timing out
   combined: "bun test v1.3.14\n(pass) foo > partial [0.5ms]", // no completion summary
+  report: undefined, // bun writes it at the end, which a stopped run does not reach
   timedOut: true,
   elapsedMs: 60_123,
   budgetMs: 60_000,
@@ -100,7 +123,7 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
     expect(result.reason).toContain("nothing to run locally");
   });
 
-  test("a passing related test set is reported ok:true via evaluateBunTestSummary reuse", async () => {
+  test("a passing related test set is reported ok:true via evaluateReportedRun reuse", async () => {
     const fs = buildFixtureFs() as unknown as FsLike;
     const result = await runFastRelatedTestGate(["src/foo.ts"], repoRoot, {
       fs,
@@ -140,20 +163,62 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
     expect(result.reason).toContain("no completion summary");
   });
 
-  test("a related test under src/mcp/ runs isolated (its own runBunTest invocation, single file)", async () => {
+  test("a passing summary in the output of a run that left no report FAILS the gate", async () => {
+    const fs = buildFixtureFs() as unknown as FsLike;
+    const result = await runFastRelatedTestGate(["src/foo.ts"], repoRoot, {
+      fs,
+      runBunTest: adapt(() => ({
+        exitCode: 0,
+        combined: [" 1 pass", " 0 fail", ranLine(1, 1)].join("\n"),
+        report: undefined,
+      })),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain("left no complete JUnit report");
+  });
+
+  test("a report that lacks a file the partition was given FAILS the gate", async () => {
+    const fs = buildFixtureFs() as unknown as FsLike;
+    const result = await runFastRelatedTestGate(["src/foo.ts", MCP_SOURCE_FILE], repoRoot, {
+      fs,
+      runBunTest: adapt((files) => {
+        const combined = [" 1 pass", " 0 fail", ranLine(1, 1)].join("\n");
+        return { exitCode: 0, combined, report: reportFor(files.slice(0, 1), combined) };
+      }),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toContain("no result for 1 file(s) it was given: src/mcp/server.test.ts");
+  });
+
+  test("a related test under src/mcp/ runs in one process with the others (mt#5868)", async () => {
     const fs = buildFixtureFs() as unknown as FsLike;
     const calls: string[][] = [];
-    const result = await runFastRelatedTestGate([MCP_SOURCE_FILE], repoRoot, {
+    const result = await runFastRelatedTestGate(["src/foo.ts", MCP_SOURCE_FILE], repoRoot, {
+      fs,
+      runBunTest: adapt((files) => {
+        calls.push(files);
+        return { exitCode: 0, combined: [" 2 pass", " 0 fail", ranLine(2, 2)].join("\n") };
+      }),
+    });
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual([[ANCHORED_FOO, "./src/mcp/server.test.ts"]]);
+  });
+
+  test("a change selects the src/mcp tests that import it from another directory (mt#5868)", async () => {
+    const fs = createMockFilesystem({
+      [`${repoRoot}/src/domain/port.ts`]: "export const port = 1;\n",
+      [`${repoRoot}/src/mcp/client.test.ts`]:
+        'import { port } from "../domain/port";\ntest("client", () => port);\n',
+    }) as unknown as FsLike;
+    const calls: string[][] = [];
+    await runFastRelatedTestGate(["src/domain/port.ts"], repoRoot, {
       fs,
       runBunTest: adapt((files) => {
         calls.push(files);
         return { exitCode: 0, combined: [" 1 pass", " 0 fail", ranLine(1, 1)].join("\n") };
       }),
     });
-    expect(result.ok).toBe(true);
-    // Updated expectation: paths handed to bun test now carry the "./" prefix
-    // (toBunTestPath) so bun treats them as paths, not name filters.
-    expect(calls).toEqual([["./src/mcp/server.test.ts"]]);
+    expect(calls).toEqual([["./src/mcp/client.test.ts"]]);
   });
 
   test("a related test under src/cockpit/web/ runs with the dom-setup preload (mt#2967)", async () => {
@@ -250,7 +315,7 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
     });
     expect(result.ok).toBe(true);
     expect(calls).toEqual([
-      { files: ["./src/foo.test.ts"], cwd: undefined },
+      { files: [ANCHORED_FOO], cwd: undefined },
       { files: ["./src/alert-sink.test.ts"], cwd: `${repoRoot}/services/reviewer` },
     ]);
   });
@@ -315,9 +380,9 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
       runBunTest: adapt(() => ({ exitCode: 0, combined: "bun test v1.3.14\n" })),
     });
 
-    expect(timedOut.reason).not.toContain("truncated");
+    expect(timedOut.reason).not.toContain("truncat");
     expect(timedOut.reason).toContain("wall-clock budget");
-    expect(truncated.reason).toContain("truncated");
+    expect(truncated.reason).toContain("silent-truncation");
     expect(truncated.reason).not.toContain("TIMED OUT");
     // And they disagree on the thing that matters to the operator:
     expect(timedOut.ok).toBe(true);
@@ -372,9 +437,7 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
     // so the tail is directly usable as an argument list rather than needing
     // the commas stripped first.
     const fs = buildFixtureFs() as unknown as FsLike;
-    // Two files so the join has something to join. `src/mcp/server.ts` runs in
-    // its own partition, which does not matter here: `describeSelection`
-    // renders the whole `related` set, not the failing partition's slice.
+    // Two files so the join has something to join.
     const result = await runFastRelatedTestGate(["src/foo.ts", MCP_SOURCE_FILE], repoRoot, {
       fs,
       runBunTest: adapt((files) => ({
@@ -444,6 +507,7 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
           return {
             exitCode: 1,
             combined: "bun test v1.3.14\n",
+            report: undefined,
             timedOut: true,
             elapsedMs: budgetMs ?? 0,
             budgetMs: budgetMs ?? 0,
@@ -517,7 +581,6 @@ describe("runFastRelatedTestGate (mt#2932)", () => {
 });
 
 describe("toBunTestPath (mt#2446 dot-directory fix)", () => {
-  const ANCHORED_FOO = "./src/foo.test.ts";
   const ANCHORED_GUARD = `./${HOOK_TEST_FILE}`;
 
   test("prefixes bare repo-relative paths", () => {

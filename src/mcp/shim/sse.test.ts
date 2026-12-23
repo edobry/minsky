@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { parseSseEventData } from "./sse";
+import { parseSseEventData, SseEventReader } from "./sse";
 
 describe("parseSseEventData", () => {
   test("parses a single event with one data: line (the common MCP case)", () => {
@@ -59,5 +59,45 @@ describe("parseSseEventData", () => {
 
   test("returns an empty array for whitespace-only body", () => {
     expect(parseSseEventData("\n\n\n")).toEqual([]);
+  });
+});
+
+describe("SseEventReader — a body that is still arriving (mt#5880)", () => {
+  /** Every line ending, a two-line event, a comment, an event without data, and text beyond ASCII. */
+  const BODY =
+    'event: message\ndata: {"a":1}\n\n' +
+    ": keepalive\n\n" +
+    "data: one\r\ndata: two\r\n\r\n" +
+    "event: ping\n\n" +
+    "data: three\r\r" +
+    "\n\ndata: \u00e9\u{1f600}\n\n";
+
+  function readInChunks(chunks: string[]): string[] {
+    const reader = new SseEventReader();
+    return chunks.flatMap((chunk) => reader.push(chunk));
+  }
+
+  test("returns the same events as the whole body, wherever it is split", () => {
+    const whole = parseSseEventData(BODY);
+    expect(whole).toEqual(['{"a":1}', "one\ntwo", "three", "\u00e9\u{1f600}"]);
+
+    for (let at = 0; at <= BODY.length; at++) {
+      // eslint-disable-next-line custom/no-unsafe-string-truncation -- a split at every position is the test
+      expect(readInChunks([BODY.slice(0, at), BODY.slice(at)])).toEqual(whole);
+    }
+    expect(readInChunks(BODY.split(""))).toEqual(whole);
+  });
+
+  test("returns each event as soon as it is complete, and several from one chunk", () => {
+    const reader = new SseEventReader();
+
+    expect(reader.push("data: one\n")).toEqual([]);
+    expect(reader.push("\ndata: two\n\ndata: three\n\ndata: fo")).toEqual(["one", "two", "three"]);
+    expect(reader.push("ur\n\n")).toEqual(["four"]);
+  });
+
+  test("does not return an event that the end of the body cut off", () => {
+    expect(readInChunks(["data: one\n\ndata: tw"])).toEqual(["one"]);
+    expect(readInChunks(["data: one\n\ndata: two\n"])).toEqual(["one"]);
   });
 });

@@ -11,6 +11,7 @@
  *   bun test --preload ./tests/dom-setup.ts src/cockpit/web/pages/ChangesetDetailPage.test.tsx
  */
 
+import { createTestQueryClient } from "../test-utils/query-client";
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
 import { render, screen, waitFor, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -22,21 +23,12 @@ import type { ChangesetDetailPayload } from "../widgets/ChangesetDetail";
 // Test helpers
 // ---------------------------------------------------------------------------
 
-function createTestQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
-      mutations: { retry: false },
-    },
-  });
-}
-
 /**
  * Render ChangesetDetailPage at the given changesetId (URL param).
  * Wraps in MemoryRouter at /changeset/:id and provides a QueryClient.
  */
 function renderChangesetPage(changesetId: string) {
-  const queryClient = createTestQueryClient();
+  const queryClient = createTestQueryClient({ gcTime: 0, disableMutationRetry: true });
   return render(
     <MemoryRouter initialEntries={[`/changeset/${changesetId}`]}>
       <QueryClientProvider client={queryClient}>
@@ -127,10 +119,7 @@ const FOUND_PAYLOAD: ChangesetDetailPayload = {
 // Fetch mocks
 // ---------------------------------------------------------------------------
 
-function mockChangesetFetch(
-  id: string,
-  response: { status: number; body: unknown }
-) {
+function mockChangesetFetch(id: string, response: { status: number; body: unknown }) {
   globalThis.fetch = mock((url: string) => {
     const pathname = typeof url === "string" ? new URL(url, "http://localhost").pathname : "";
     if (pathname === `/api/changeset/${id}`) {
@@ -213,9 +202,7 @@ describe("ChangesetDetailPage — found state", () => {
     mockChangesetFetch("1234", { status: 200, body: FOUND_PAYLOAD });
     renderChangesetPage("1234");
     await waitFor(() => {
-      expect(
-        screen.getByText("feat(mt#2535): partial: add changeset detail widget")
-      ).toBeDefined();
+      expect(screen.getByText("feat(mt#2535): partial: add changeset detail widget")).toBeDefined();
     });
   });
 
@@ -577,5 +564,52 @@ describe("ChangesetDetailPage — needs-you strip and CI (mt#3097)", () => {
     await waitFor(() => {
       expect(screen.getByText("3/3")).toBeDefined();
     });
+  });
+
+  test("names an unfinished workflow run and does not offer the merge (mt#5852)", async () => {
+    const waiting: ChangesetDetailPayload = {
+      ...FOUND_PAYLOAD,
+      pr: { ...FOUND_PAYLOAD.pr, approved: true },
+      checks: {
+        allPassed: false,
+        total: 16,
+        passed: 15,
+        failed: 0,
+        pending: 1,
+        checks: [],
+        unfinishedRuns: [
+          { name: "Docker Build Smoke", status: "waiting", url: "https://example.test/runs/2" },
+        ],
+      },
+    };
+    mockChangesetFetch("1234", { status: 200, body: waiting });
+    renderChangesetPage("1234");
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Docker Build Smoke (workflow run)" })).toBeDefined();
+    });
+    expect(screen.getByText(/unfinished: Docker Build Smoke/)).toBeDefined();
+    expect(screen.queryByText("Awaiting your merge")).toBeNull();
+  });
+
+  test("says CI is not confirmed when something could not be read (mt#5852)", async () => {
+    const unread: ChangesetDetailPayload = {
+      ...FOUND_PAYLOAD,
+      pr: { ...FOUND_PAYLOAD.pr, approved: true },
+      checks: {
+        allPassed: false,
+        total: 3,
+        passed: 3,
+        failed: 0,
+        pending: 0,
+        checks: [],
+        notConfirmed: "Could not read the workflow runs of this commit: Forbidden",
+      },
+    };
+    mockChangesetFetch("1234", { status: 200, body: unread });
+    renderChangesetPage("1234");
+    await waitFor(() => {
+      expect(screen.getByText(/CI not confirmed/)).toBeDefined();
+    });
+    expect(screen.getByText("CI state unknown")).toBeDefined();
   });
 });

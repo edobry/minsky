@@ -1,27 +1,23 @@
-import { ResourceNotFoundError, ValidationError, getErrorMessage } from "../errors/index";
+import {
+  ResourceNotFoundError,
+  ValidationError,
+  getErrorMessage,
+  getLoggableErrorSummary,
+} from "../errors/index";
 import { taskIdSchema as TaskIdSchema } from "../schemas/common";
 import { log } from "@minsky/shared/logger";
 import { type GitServiceInterface } from "../git";
 import { createRepositoryBackend, RepositoryBackendType } from "../repository/index";
 import { type TaskServiceInterface } from "../tasks";
 import { type WorkspaceUtilsInterface } from "../workspace";
-import { type SessionProviderInterface } from "./types";
+import type { SessionProviderInterface, SessionReviewParams } from "./types";
 
 // Import changeset abstraction for enhanced review capabilities
 import { createChangesetService } from "../changeset/changeset-service";
 import type { ChangesetDetails } from "../changeset/adapter-interface";
 
-/**
- * Interface for session review parameters
- */
-export interface SessionReviewParams {
-  sessionId?: string;
-  task?: string;
-  repo?: string;
-  output?: string;
-  json?: boolean;
-  prBranch?: string;
-}
+// Declared in ./types; re-exported for importers of this module
+export type { SessionReviewParams };
 
 /**
  * Interface for session review result
@@ -96,7 +92,7 @@ export async function sessionReviewImpl(
     } catch (error) {
       // Just log and continue - session detection is optional
       log.debug("Failed to detect session from repo path", {
-        error: getErrorMessage(error),
+        error: getLoggableErrorSummary(error),
         repoPath: params.repo,
       });
     }
@@ -113,7 +109,7 @@ export async function sessionReviewImpl(
     } catch (error) {
       // Just log and continue - session detection is optional
       log.debug("Failed to detect session from current directory", {
-        error: getErrorMessage(error),
+        error: getLoggableErrorSummary(error),
         currentDir: process.cwd(),
       });
     }
@@ -200,7 +196,7 @@ export async function sessionReviewImpl(
         }
       } catch (error) {
         // Continue trying other IDs
-        log.debug(`Changeset not found with ID: ${id}`, { error: getErrorMessage(error) });
+        log.debug(`Changeset not found with ID: ${id}`, { error: getLoggableErrorSummary(error) });
       }
     }
 
@@ -323,7 +319,7 @@ export async function sessionReviewImpl(
           }
         } catch (error) {
           log.debug("Git fallback strategy A (origin remote refs) failed", {
-            error: getErrorMessage(error),
+            error: getLoggableErrorSummary(error),
           });
         }
       }
@@ -346,7 +342,7 @@ export async function sessionReviewImpl(
           }
         } catch (error) {
           log.debug("Git fallback strategy B (local refs) failed", {
-            error: getErrorMessage(error),
+            error: getLoggableErrorSummary(error),
           });
         }
       }
@@ -369,7 +365,7 @@ export async function sessionReviewImpl(
           }
         } catch (error) {
           log.debug("Git fallback strategy C (baseBranch...HEAD) failed", {
-            error: getErrorMessage(error),
+            error: getLoggableErrorSummary(error),
           });
         }
       }

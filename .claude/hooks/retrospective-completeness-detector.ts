@@ -44,6 +44,8 @@
 // @see mem#598 — family root `retrospective-under-run`
 // @see mt#3602 — the sibling tooling gap (memory_patch) from the same incident
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import type { ClaudeHookInput } from "./types";
 import { extractLastAssistantTurn, extractAssistantText } from "./transcript";
 import type { TranscriptLine } from "./transcript";
@@ -165,7 +167,7 @@ export function statedFamilyCount(text: string): number {
 
 /** A `### <Name>` heading is present (matched on the heading, not a prose mention). */
 export function hasSection(text: string, name: string): boolean {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escaped = escapeRegExp(name);
   return new RegExp(`^${HEADING_DEPTH}\\s+${escaped}\\b`, "im").test(text);
 }
 
@@ -306,10 +308,7 @@ export async function run(
   storeDir?: string
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {

@@ -12,6 +12,7 @@
  */
 
 import { pemToPkcs8ArrayBuffer } from "./pem-utils";
+import { arrayBufferToBase64Url } from "./base64url";
 
 /**
  * Build a short-lived RS256 JWT for GitHub App authentication.
@@ -44,11 +45,4 @@ export async function buildAppJwt(appId: number, pem: string): Promise<string> {
 
 function toBase64Url(input: string): string {
   return btoa(input).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
-}
-
-function arrayBufferToBase64Url(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 }

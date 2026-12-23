@@ -3,15 +3,9 @@
  * attempt (ADR-035 rule 1: "a failed initializer must not be memoized as a
  * value").
  *
- * Values intentionally MIRROR the composition-layer precedent shipped by
- * mt#3635 (`packages/domain/src/composition/container.ts`'s
- * `RETRY_MIN_INTERVAL_MS` / `RETRY_MAX_INTERVAL_MS`) rather than inventing a
- * second convention (mt#3751 Planning Audit, "Implementation direction").
- * This module lives in `persistence/` (a layer `composition/` depends ON,
- * not the reverse), so `container.ts` cannot import FROM here without
- * inverting that dependency — the values are kept numerically identical by
- * convention instead, and this comment is the cross-check a future reader
- * (or a diff) should verify against.
+ * Values originated with the composition-layer gate shipped by mt#3635
+ * (`packages/domain/src/composition/container.ts`), which imports them from
+ * here (mt#5324) so the two gates on the persistence key share one schedule.
  *
  * Adds one extension beyond the mt#3635 shape: JITTER. `container.ts`'s
  * per-key backoff is pure exponential doubling with no jitter, which is fine
@@ -28,8 +22,19 @@
 /** Floor between re-initialization attempts — see container.ts's precedent. */
 export const RETRY_MIN_INTERVAL_MS = 10_000;
 
-/** Ceiling for the exponential backoff — see container.ts's precedent. */
-export const RETRY_MAX_INTERVAL_MS = 5 * 60_000;
+/**
+ * Ceiling for the exponential backoff — see container.ts's precedent.
+ *
+ * 20 s, lowered from 5 min by mt#5324. A configured persistence key passes
+ * through two gates in series — the container's per-key backoff and
+ * `PersistenceService.getProviderWithRetry`'s (this module, jittered) — and
+ * the cap bounds how long a recovered database can go unused.
+ * `composition/persistence-recovery-bound.test.ts` measures that composition:
+ * worst case 20 s at this cap (300 s at the old one), inside mt#5324's
+ * one-minute bound. Cost: at most 3 failed attempts per minute per process
+ * while the database stays down.
+ */
+export const RETRY_MAX_INTERVAL_MS = 20_000;
 
 const JITTER_FLOOR = 0.8;
 const JITTER_SPREAD = 0.4;

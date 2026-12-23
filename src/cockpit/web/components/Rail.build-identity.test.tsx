@@ -99,7 +99,7 @@ describe("readBundleCommit", () => {
     expect(typeof readBundleCommit()).toBe("string");
   });
 
-  test("reports \"unknown\" when the define is absent, so the badge degrades", () => {
+  test('reports "unknown" when the define is absent, so the badge degrades', () => {
     // No vite here, so the define cannot have been substituted. Anything other
     // than "unknown" would mean the guard is reading something it shouldn't.
     expect(readBundleCommit()).toBe("unknown");

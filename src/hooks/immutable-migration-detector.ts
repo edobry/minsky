@@ -19,6 +19,8 @@
  * the data it reads from disk and git.
  */
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+
 /**
  * Env var that, when truthy (`1`, `true`, `yes`), skips the immutable
  * migration check. Audit-logged to stdout when set.
@@ -77,9 +79,7 @@ export function extractTagFromFilename(filename: string): string | null {
  * the override. Matches the same casing rules other hook overrides use.
  */
 export function isImmutableMigrationOverrideTruthy(envValue: string | undefined): boolean {
-  if (!envValue) return false;
-  const v = envValue.toLowerCase();
-  return v === "1" || v === "true" || v === "yes";
+  return isTruthyEnvValue(envValue);
 }
 
 /**

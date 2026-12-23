@@ -39,7 +39,10 @@ describe("TaskGraph SelectedPanel — Shape 3: node.id (mt#3175)", () => {
   test("node.id renders as a link; title and status are NOT duplicated", async () => {
     global.fetch = mock(async (url: string) => {
       if (url.startsWith("/api/tasks/meta")) {
-        return { ok: true, json: async () => ({ tasks: [{ id: "mt#42", title: "Fix the bug", status: "READY" }] }) } as Response;
+        return {
+          ok: true,
+          json: async () => ({ tasks: [{ id: "mt#42", title: "Fix the bug", status: "READY" }] }),
+        } as Response;
       }
       return { ok: false, json: async () => ({}) } as Response;
     }) as unknown as typeof fetch;

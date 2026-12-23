@@ -107,14 +107,15 @@ export function redactString(value: string): string {
 
 /**
  * Walk a log-context object and redact known-sensitive keys in-place on a
- * shallow copy. Sensitive keys: mcpToken, privateKey, authorization,
- * Authorization, providerApiKey.
+ * shallow copy. Sensitive keys: mcpToken, retriggerToken, privateKey,
+ * authorization, Authorization, providerApiKey.
  *
  * Returns a new shallow-copy object — never mutates the caller's object.
  */
 export function redactContext(ctx: LogContext): LogContext {
   const SENSITIVE_KEYS = new Set([
     "mcpToken",
+    "retriggerToken",
     "privateKey",
     "authorization",
     "Authorization",

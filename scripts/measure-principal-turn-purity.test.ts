@@ -73,13 +73,25 @@ async function runScript(args: string[]): Promise<RunResult> {
 
 /** A `user`-role transcript line carrying plain typed prose (no marker, under the size ceiling). */
 function typedLine(text: string): string {
-  return JSON.stringify({ message: { role: "user", content: [{ type: "text", text }] } });
+  return JSON.stringify({
+    type: "user",
+    message: { role: "user", content: [{ type: "text", text }] },
+  });
 }
 
 /** A `user`-role transcript line carrying an injected marker. */
 function injectedLine(marker: string): string {
   return JSON.stringify({
+    type: "user",
     message: { role: "user", content: [{ type: "text", text: `${marker} filler content` }] },
+  });
+}
+
+/** A copy of a message sent to the API: the same role and content on another line type. */
+function requestCopyLine(text: string): string {
+  return JSON.stringify({
+    type: "api-request-blob",
+    message: { role: "user", content: [{ type: "text", text }] },
   });
 }
 
@@ -215,8 +227,10 @@ describe("CLI: a valid run still succeeds and prints the purity breakdown (count
     const dir = mkdtempSync(join(tmpdir(), "mt4264-valid-"));
     const projectDir = join(dir, "some-project");
     mkdirSync(projectDir);
+    const typed = "hello, this is some ordinary typed text from the principal";
     const lines = [
-      typedLine("hello, this is some ordinary typed text from the principal"),
+      typedLine(typed),
+      requestCopyLine(typed), // must not count as a second typed turn
       injectedLine(SAMPLE_MARKER),
       injectedLine("minsky:prompt:v1"),
     ];

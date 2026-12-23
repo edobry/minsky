@@ -11,6 +11,7 @@ import { enumSchemas } from "../configuration/schemas/base";
 import { z } from "zod";
 import { log } from "@minsky/shared/logger";
 import { processCwd } from "@minsky/shared/process";
+import { getAIErrorLogContext } from "./completion-transforms";
 
 // Properly typed AI provider using existing enum
 type AIProvider = z.infer<typeof enumSchemas.aiProvider>;
@@ -44,7 +45,7 @@ export class DefaultAIConfigurationService implements AIConfigurationService {
       ).getConfig();
       return await this.parseProviderConfig(provider, config);
     } catch (error) {
-      log.debug(`Failed to get provider config for ${provider}`, { error });
+      log.debug("Failed to get provider config", getAIErrorLogContext(error, provider));
       return null;
     }
   }
@@ -86,7 +87,7 @@ export class DefaultAIConfigurationService implements AIConfigurationService {
       // In a real implementation, this would make a test API call
       return this.validateAPIKeyFormat(provider, apiKey);
     } catch (error) {
-      log.debug(`Failed to validate API key for ${provider}`, { error });
+      log.debug("Failed to validate API key", getAIErrorLogContext(error, provider));
       return false;
     }
   }

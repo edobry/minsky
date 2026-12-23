@@ -71,6 +71,13 @@ describe("classifyGateWalk — the four outcomes (mt#1880 AT1-AT4)", () => {
     expect(result.reason).toContain("no task id resolved");
   });
 
+  test("AT4 sibling: a refused call is skipped for its own reason, not for a missing task id", () => {
+    const result = classifyMerge({ taskId: null, facts: facts(), refused: true });
+    expect(result.outcome).toBe("skipped");
+    expect(result.reason).toContain("not known to match");
+    expect(result.reason).not.toContain("no task id resolved");
+  });
+
   test("AT4 sibling: a resolved task id delegates to the fact-based classifier", () => {
     expect(
       classifyMerge({ taskId: "mt#4320", facts: facts({ readyEventAt: HORIZON }) }).outcome
@@ -384,14 +391,25 @@ describe("buildCalibrationRecord", () => {
     expect(current.result.liveFireCount).toBe(1);
     expect(current.result.state).toBe("covered");
 
-    // Negative control — the pre-mt#4390 shape, reconstructed by renaming the
-    // field back. It is dropped by the PARSER, so it never reaches the
-    // evaluator at all: `entries` is empty, not merely uncounted.
+    // The pre-mt#4390 shape, reconstructed by renaming the field back. Until
+    // mt#4984 this was the negative control: the parser dropped a `ts`-only
+    // record before the evaluator ever saw it (`entries` empty), which is how
+    // this guard's own records went uncounted. The reader now accepts either
+    // spelling (`normalizeEntryTimestamp`) — 17 live logs still write `ts` and
+    // ~46,000 such records are on disk — so the legacy record is counted too,
+    // under the canonical key. The writer-side fix mt#4390 made stands on its
+    // own merits (ADR-028 §D4's schema); it is no longer what keeps this guard
+    // counted.
     const { timestamp, ...rest } = record as Record<string, unknown>;
     const legacy = evaluate([{ ...rest, ts: timestamp }]);
-    expect(legacy.entries).toEqual([]);
-    expect(legacy.result.liveFireCount).toBe(0);
-    expect(legacy.result.state).toBe("no-liveness-evidence");
+    expect(legacy.entries.length).toBe(1);
+    expect(legacy.entries[0]?.timestamp).toBe(String(timestamp));
+    expect(legacy.result.liveFireCount).toBe(1);
+    expect(legacy.result.state).toBe("covered");
+    // What the parser still drops: a record with NEITHER spelling.
+    const undated = evaluate([rest]);
+    expect(undated.entries).toEqual([]);
+    expect(undated.result.state).toBe("no-liveness-evidence");
   });
 
   test("the calibration log is namespaced to this guard", () => {

@@ -5,14 +5,12 @@
  * (oauth_clients, oauth_authorization_codes, oauth_access_tokens,
  *  oauth_refresh_tokens).
  *
- * Gate: `RUN_INTEGRATION_TESTS=1` — requires a live Postgres instance.
- * Set `TEST_DATABASE_URL` (or uses the main `DATABASE_URL`) for connection.
+ * Use a disposable Postgres database. Tables exist only on the test connection.
+ *   RUN_INTEGRATION_TESTS=1 TEST_DATABASE_URL=postgres:///oauth_test \
+ *     bun --no-env-file test --preload ./tests/setup.ts --timeout=30000 \
+ *     packages/domain/src/oauth/providers/in-process.test.ts
  *
- * Run:
- *   RUN_INTEGRATION_TESTS=1 bun test --preload ./tests/setup.ts --timeout=30000 \
- *     src/domain/oauth/providers/in-process.test.ts
- *
- * Without the gate all tests are skipped gracefully.
+ * Without the gate only the adapter unit tests run.
  *
  * Coverage:
  *   1. registerClient persists to oauth_clients
@@ -21,12 +19,14 @@
  *   4. refresh-token rotation issues new pair and marks old token replaced
  *   5. non-PKCE authorize attempt rejected (plain rejected, missing challenge rejected)
  *   6. RFC 8707 audience binding enforced via validateToken
+ *   7. Overlapping sign-ins on two addresses, each over HTTP from consent to refresh
  */
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from "bun:test";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { createHash } from "crypto";
+import express from "express";
 import {
   oauthClientsTable,
   oauthAuthorizationCodesTable,
@@ -41,7 +41,7 @@ import { eq } from "drizzle-orm";
 // Integration test gate
 // ---------------------------------------------------------------------------
 
-const RUN = !!process.env.RUN_INTEGRATION_TESTS;
+const RUN = process.env.RUN_INTEGRATION_TESTS === "1";
 
 const testIf = (condition: boolean) => (condition ? test : test.skip);
 
@@ -57,11 +57,11 @@ function getDb(): PostgresJsDatabase {
   return db;
 }
 
-/** Create the test tables if they don't exist (subset of the migration). */
+/** Mirror the OAuth columns used by the adapter on an empty database. */
 async function ensureTestTables(): Promise<void> {
   if (!sql) return;
   await sql`
-    CREATE TABLE IF NOT EXISTS oauth_clients (
+    CREATE TEMP TABLE oauth_clients (
       client_id text PRIMARY KEY,
       client_secret_hash text,
       client_name text,
@@ -73,9 +73,10 @@ async function ensureTestTables(): Promise<void> {
     )
   `;
   await sql`
-    CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
+    CREATE TEMP TABLE oauth_authorization_codes (
       code_hash text PRIMARY KEY,
       client_id text NOT NULL REFERENCES oauth_clients(client_id),
+      payload jsonb NOT NULL,
       sub text NOT NULL,
       redirect_uri text NOT NULL,
       scopes text NOT NULL,
@@ -87,9 +88,10 @@ async function ensureTestTables(): Promise<void> {
     )
   `;
   await sql`
-    CREATE TABLE IF NOT EXISTS oauth_access_tokens (
+    CREATE TEMP TABLE oauth_access_tokens (
       token_hash text PRIMARY KEY,
       client_id text NOT NULL REFERENCES oauth_clients(client_id),
+      payload jsonb NOT NULL,
       sub text NOT NULL,
       scopes text NOT NULL,
       audience text,
@@ -98,9 +100,10 @@ async function ensureTestTables(): Promise<void> {
     )
   `;
   await sql`
-    CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
+    CREATE TEMP TABLE oauth_refresh_tokens (
       token_hash text PRIMARY KEY,
       client_id text NOT NULL REFERENCES oauth_clients(client_id),
+      payload jsonb NOT NULL,
       sub text NOT NULL,
       scopes text NOT NULL,
       audience text,
@@ -114,27 +117,25 @@ async function ensureTestTables(): Promise<void> {
 /** Wipe test data between tests. */
 async function cleanTestTables(): Promise<void> {
   if (!sql) return;
-  await sql`DELETE FROM oauth_authorization_codes`;
-  await sql`DELETE FROM oauth_access_tokens`;
-  await sql`DELETE FROM oauth_refresh_tokens`;
-  await sql`DELETE FROM oauth_clients`;
+  await sql`DELETE FROM pg_temp.oauth_authorization_codes`;
+  await sql`DELETE FROM pg_temp.oauth_access_tokens`;
+  await sql`DELETE FROM pg_temp.oauth_refresh_tokens`;
+  await sql`DELETE FROM pg_temp.oauth_clients`;
 }
 
 if (RUN) {
   beforeAll(async () => {
-    const connectionString = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL ?? "";
+    const connectionString = process.env.TEST_DATABASE_URL?.trim();
     if (!connectionString) {
-      throw new Error(
-        "RUN_INTEGRATION_TESTS=1 requires TEST_DATABASE_URL or DATABASE_URL to be set"
-      );
+      throw new Error("RUN_INTEGRATION_TESTS=1 requires TEST_DATABASE_URL");
     }
-    sql = postgres(connectionString, { max: 2 });
+    // Keep all queries on one connection and exclude permanent tables even on reconnect.
+    sql = postgres(connectionString, { max: 1, connection: { search_path: "pg_temp" } });
     db = drizzle(sql);
     await ensureTestTables();
   });
 
   afterAll(async () => {
-    await cleanTestTables();
     await sql?.end();
   });
 
@@ -148,6 +149,8 @@ if (RUN) {
 // ---------------------------------------------------------------------------
 
 const FULL_SCOPES = "openid mcp offline_access";
+const AUTHORIZATION_CODE = "authorization_code";
+const DISCOVERY_PATH = "/.well-known/oauth-authorization-server";
 
 // ---------------------------------------------------------------------------
 // Helper factories
@@ -195,6 +198,120 @@ function mockRes() {
   } as unknown as import("express").Response;
 }
 
+/** Serve the provider on the paths that `mcp start --http` mounts it on. */
+async function serveProvider(provider: InProcessOAuthProvider) {
+  const app = express();
+  app.set("trust proxy", 1);
+  app.use(express.json());
+  app.get("/.well-known/oauth-protected-resource", async (req, res) => {
+    res.json(await provider.protectedResourceMetadata(req));
+  });
+  app.get(DISCOVERY_PATH, async (req, res) => {
+    res.json(await provider.discoveryMetadata(req));
+  });
+  app.get("/oauth/authorize", (req, res) => provider.authorize(req, res));
+  app.post("/oauth/token", (req, res) => provider.token(req, res));
+  app.all(/^\/(interaction|auth)\/[^/]+/, (req, res) => provider.forwardInteraction(req, res));
+
+  const server = await new Promise<import("http").Server>((resolve) => {
+    const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No port was assigned");
+  return {
+    port: address.port,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** One browser that reaches the server on `origin`, through a proxy in front of it. */
+class Browser {
+  private readonly cookies = new Map<string, { path: string; pair: string }>();
+
+  constructor(
+    private readonly port: number,
+    readonly origin: string
+  ) {}
+
+  /** Request `url` without following a redirect. A form is sent as a POST. */
+  async open(url: string, form?: Record<string, string>): Promise<Response> {
+    const { origin, pathname, search, protocol, host } = new URL(url, this.origin);
+    if (origin !== this.origin) throw new Error(`Sent from ${this.origin} to ${origin}`);
+    const cookies = [...this.cookies.values()].filter(({ path }) => pathname.startsWith(path));
+    const response = await fetch(`http://127.0.0.1:${this.port}${pathname}${search}`, {
+      method: form ? "POST" : "GET",
+      body: form && new URLSearchParams(form),
+      redirect: "manual",
+      headers: {
+        "X-Forwarded-Proto": protocol.replace(":", ""),
+        "X-Forwarded-Host": host,
+        Cookie: cookies.map(({ pair }) => pair).join("; "),
+      },
+    });
+    for (const line of response.headers.getSetCookie()) {
+      const [pair = ""] = line.split(";");
+      const path = /path=([^;]+)/i.exec(line)?.[1] ?? "/";
+      this.cookies.set(`${pair.split("=")[0]} ${path}`, { path, pair });
+    }
+    return response;
+  }
+
+  /** Request `url` and return where it redirects to. */
+  async redirect(url: string, form?: Record<string, string>): Promise<string> {
+    const response = await this.open(url, form);
+    const location = response.headers.get("location");
+    if (!location) throw new Error(`${url} answered ${response.status}: ${await response.text()}`);
+    return location;
+  }
+
+  async json(url: string, form?: Record<string, string>): Promise<Record<string, unknown>> {
+    return (await (await this.open(url, form)).json()) as Record<string, unknown>;
+  }
+}
+
+/** A whole sign-in, from discovery to tokens. It stops after every step, so two can overlap. */
+async function* signIn(browser: Browser, clientId: string, redirectUri: string) {
+  const { resource } = await browser.json("/.well-known/oauth-protected-resource");
+  const { issuer } = await browser.json(DISCOVERY_PATH);
+  yield;
+
+  const verifier = sha256(`verifier for ${browser.origin}`);
+  const request = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    scope: FULL_SCOPES,
+    prompt: "consent",
+    resource: String(resource),
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+  });
+  let next = await browser.redirect(`/oauth/authorize?${request}`);
+  yield;
+
+  const answers: Record<string, string>[] = [
+    { prompt: "login", login: "someone" },
+    { prompt: "consent" },
+  ];
+  for (const answer of answers) {
+    const resume = await browser.redirect(next, answer);
+    yield;
+    next = await browser.redirect(resume);
+    yield;
+  }
+
+  const returned = new URL(next).searchParams;
+  const tokens = await browser.json("/oauth/token", {
+    grant_type: AUTHORIZATION_CODE,
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    code: returned.get("code") ?? "",
+    code_verifier: verifier,
+    resource: String(resource),
+  });
+  return { discovered: issuer, resource, iss: returned.get("iss"), tokens };
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -203,39 +320,58 @@ describe("InProcessOAuthProvider integration", () => {
   // -------------------------------------------------------------------------
   // Test 1: registerClient persists to oauth_clients
   // -------------------------------------------------------------------------
-  testIf(RUN)(
-    "registerClient returns client_id + client_secret and persists to oauth_clients",
-    async () => {
+  const callback = "https://client.example.com/callback";
+  const clientName = "Test Client";
+
+  for (const method of [undefined, "none"] as const) {
+    testIf(RUN)(
+      `registerClient persists a public client (auth: ${method ?? "default"})`,
+      async () => {
+        const provider = makeProvider();
+        const result = await provider.registerClient({
+          redirect_uris: [callback],
+          grant_types: [AUTHORIZATION_CODE, "refresh_token"],
+          client_name: clientName,
+          ...(method ? { token_endpoint_auth_method: method } : {}),
+        });
+
+        expect(result.client_id).toBeTruthy();
+        expect(result).not.toHaveProperty("client_secret");
+        expect(result.client_name).toBe(clientName);
+        expect(result.redirect_uris).toEqual([callback]);
+        expect(result.token_endpoint_auth_method).toBe("none");
+
+        const rows = await getDb()
+          .select()
+          .from(oauthClientsTable)
+          .where(eq(oauthClientsTable.clientId, result.client_id));
+
+        expect(rows).toHaveLength(1);
+        const row = rows[0];
+        if (!row) throw new Error("Row not found");
+
+        expect(row.clientId).toBe(result.client_id);
+        expect(row.clientSecretHash).toBeNull();
+        expect(row.clientName).toBe(clientName);
+        expect(JSON.parse(row.redirectUris)).toEqual([callback]);
+        expect(row.tokenEndpointAuthMethod).toBe("none");
+      }
+    );
+  }
+
+  for (const method of ["client_secret_basic", "client_secret_post"] as const) {
+    testIf(RUN)(`registerClient rejects ${method} without persisting a client`, async () => {
       const provider = makeProvider();
-      const result = await provider.registerClient({
-        redirect_uris: ["https://client.example.com/callback"],
-        grant_types: ["authorization_code", "refresh_token"],
-        client_name: "Test Client",
-      });
+      await expect(
+        provider.registerClient({
+          redirect_uris: [callback],
+          token_endpoint_auth_method: method,
+        })
+      ).rejects.toThrow(`received '${method}'`);
 
-      expect(result.client_id).toBeTruthy();
-      expect(result.client_secret).toBeTruthy();
-      expect(result.client_name).toBe("Test Client");
-      expect(result.redirect_uris).toEqual(["https://client.example.com/callback"]);
-
-      // Verify persisted in DB
-      const rows = await getDb()
-        .select()
-        .from(oauthClientsTable)
-        .where(eq(oauthClientsTable.clientId, result.client_id))
-        .limit(1);
-
-      expect(rows.length).toBe(1);
-      const row = rows[0];
-      if (!row) throw new Error("Row not found");
-
-      expect(row.clientId).toBe(result.client_id);
-      // Secret is stored as hash, not plaintext
-      expect(row.clientSecretHash).toBe(sha256(result.client_secret ?? ""));
-      expect(row.clientName).toBe("Test Client");
-      expect(JSON.parse(row.redirectUris)).toEqual(["https://client.example.com/callback"]);
-    }
-  );
+      expect(await getDb().select().from(oauthClientsTable)).toEqual([]);
+    });
+  }
 
   // -------------------------------------------------------------------------
   // Test 2: authorize (PKCE) creates authorization code
@@ -542,7 +678,7 @@ describe("InProcessOAuthProvider integration", () => {
     expect(metadata.token_endpoint).toBeTruthy();
     expect(metadata.response_types_supported).toContain("code");
     expect(metadata.code_challenge_methods_supported).toEqual(["S256"]);
-    expect(metadata.grant_types_supported).toContain("authorization_code");
+    expect(metadata.grant_types_supported).toContain(AUTHORIZATION_CODE);
     expect(metadata.grant_types_supported).toContain("refresh_token");
   });
 
@@ -556,6 +692,60 @@ describe("InProcessOAuthProvider integration", () => {
     expect(metadata.resource).toBeTruthy();
     expect(metadata.authorization_servers).toContain("https://mcp.example.com");
     expect(metadata.bearer_methods_supported).toContain("header");
+  });
+
+  // -------------------------------------------------------------------------
+  // Test 11: overlapping sign-ins on two addresses (mt#5866)
+  // -------------------------------------------------------------------------
+  testIf(RUN)("two overlapping sign-ins each keep the issuer of their own address", async () => {
+    const provider = new InProcessOAuthProvider({ db: getDb() });
+    const { client_id: clientId } = await provider.registerClient({ redirect_uris: [callback] });
+    const { port, close } = await serveProvider(provider);
+    try {
+      const browsers = ["https://one.example.com", "http://127.0.0.1"].map(
+        (origin) => new Browser(port, origin)
+      );
+      const stranger = new Browser(port, "https://stranger.example.com");
+      const running = browsers.map((browser) => signIn(browser, clientId, callback));
+
+      // Step by step in turn, with someone on a third address in between.
+      const results: Awaited<ReturnType<(typeof running)[number]["next"]>>[] = [];
+      do {
+        for (const [index, flow] of running.entries()) {
+          if (!results[index]?.done) results[index] = await flow.next();
+          await stranger.open(DISCOVERY_PATH);
+        }
+      } while (results.some(({ done }) => !done));
+
+      for (const [index, browser] of browsers.entries()) {
+        const { origin } = browser;
+        const result = results[index]?.value;
+        if (!result) throw new Error(`The sign-in on ${origin} did not finish`);
+        expect(result).toMatchObject({
+          discovered: origin,
+          iss: origin,
+          resource: `${origin}/mcp`,
+          tokens: { access_token: expect.any(String), refresh_token: expect.any(String) },
+        });
+
+        const refreshed = await browser.json("/oauth/token", {
+          grant_type: "refresh_token",
+          client_id: clientId,
+          refresh_token: String(result.tokens.refresh_token),
+          resource: `${origin}/mcp`,
+        });
+        for (const token of [result.tokens.access_token, refreshed.access_token]) {
+          expect(await provider.validateToken(String(token))).toMatchObject({ valid: true });
+          const [row] = await getDb()
+            .select()
+            .from(oauthAccessTokensTable)
+            .where(eq(oauthAccessTokensTable.tokenHash, sha256(String(token))));
+          expect(row?.payload).toMatchObject({ aud: `${origin}/mcp` });
+        }
+      }
+    } finally {
+      await close();
+    }
   });
 });
 

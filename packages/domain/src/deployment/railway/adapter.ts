@@ -10,6 +10,7 @@
  * Tracking task: mt#1730.
  */
 
+import { sleep } from "@minsky/shared/sleep";
 import { injectable } from "tsyringe";
 
 import { log } from "@minsky/shared/logger";
@@ -39,6 +40,7 @@ import {
   type RailwayMetricSeries,
   SERVICE_METRIC_MEASUREMENTS,
 } from "./graphql-client";
+import { getLoggableErrorSummary } from "../../errors/index";
 
 const DEFAULT_TIMEOUT_SECONDS = 600;
 const DEFAULT_POLL_INTERVAL_SECONDS = 10;
@@ -441,10 +443,6 @@ export class RailwayDeploymentAdapter implements DeploymentPlatformAdapter {
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 /**
  * Best-effort invocation of `WaitForLatestOptions.onStatusObserved` (mt#2599).
  * The callback is caller-supplied (crosses a trust boundary from this
@@ -462,7 +460,7 @@ export async function notifyStatusObserved(
     await onStatusObserved(record);
   } catch (err) {
     log.warn("railway adapter: onStatusObserved callback threw (swallowed, best-effort)", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
       status: record.status,
     });
   }
@@ -487,7 +485,7 @@ export function notifyProgress(
     onProgress(message);
   } catch (err) {
     log.warn("railway adapter: onProgress callback threw (swallowed, best-effort)", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
   }
 }

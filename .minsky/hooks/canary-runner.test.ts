@@ -27,7 +27,7 @@
    .minsky/*.jsonl — mirrors dispatcher.test.ts's identical isolation
    pattern (mt#2597/mt#2876 class). */
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, rmSync, mkdirSync, appendFileSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, appendFileSync, existsSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import {
@@ -573,6 +573,40 @@ describe("runGuardCanary — write isolation (mt#4127)", () => {
     // evidence the guard was — and its absence afterward is the teardown.
     expect(observed.wroteTo).toBeDefined();
     expect(existsSync(String(observed.wroteTo))).toBe(false);
+  });
+
+  test("the folders that canary setups make are in the sandbox and gone afterwards (mt#5853)", async () => {
+    const made: Record<string, string[]> = {};
+    const tempDirs: string[] = [];
+    const observed = GUARD_REGISTRY.flatMap((reg) => {
+      const { canary } = reg;
+      const setup = canary?.setup;
+      if (!canary || !setup) return [];
+      const recording: typeof setup = async (mod, ctx, tempDir) => {
+        const patch = await setup(mod, ctx, tempDir);
+        made[reg.name] = readdirSync(tempDir)
+          .map((name) => name.replace(/-[^-]+$/, ""))
+          .sort();
+        tempDirs.push(tempDir);
+        return patch;
+      };
+      return [{ ...reg, canary: { ...canary, setup: recording } }];
+    });
+    const results = await runAllRegistryCanaries(observed);
+
+    expect(results.filter((r) => !r.passed)).toEqual([]);
+    // A setup that used `tmpdir()` instead of the folder it is given would show up as empty here.
+    expect(made).toMatchObject({
+      "inject-git-state": ["mt2889-git-state-canary"],
+      "memory-search": ["mt3004-memory-search-canary"],
+      "skill-staleness-detector": ["mt2889-skill-staleness-canary"],
+      "mcp-daemon-staleness-detector": [
+        "mt3004-daemon-staleness-canary-home",
+        "mt3004-daemon-staleness-canary-repo",
+      ],
+      "calibration-review-cadence-detector": ["mt2889-cadence-canary"],
+    });
+    expect(tempDirs.filter((dir) => existsSync(dir))).toEqual([]);
   });
 
   test("a canary that throws still releases its slot (PR #2995 R2)", async () => {

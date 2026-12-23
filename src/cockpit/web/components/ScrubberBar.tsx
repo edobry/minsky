@@ -21,13 +21,7 @@ import {
   type ReplaySpeed,
   type ReplayWindow,
 } from "../lib/plant-replay";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "./ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 
 export interface ScrubberBarProps {
   mode: PlantMode;
@@ -145,10 +139,20 @@ export function ScrubberBar({
               ))}
             </SelectContent>
           </Select>
-          <button type="button" onClick={onPlayPause} className={buttonClass} aria-label={playing ? "Pause replay" : "Play replay"}>
+          <button
+            type="button"
+            onClick={onPlayPause}
+            className={buttonClass}
+            aria-label={playing ? "Pause replay" : "Play replay"}
+          >
             {playing ? "⏸ pause" : "▶ play"}
           </button>
-          <button type="button" onClick={onExitReplay} className={buttonClass} aria-label="Exit replay">
+          <button
+            type="button"
+            onClick={onExitReplay}
+            className={buttonClass}
+            aria-label="Exit replay"
+          >
             ✕ exit
           </button>
         </>

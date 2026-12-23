@@ -378,6 +378,19 @@ describe("mt#4122 — readTranscriptMetrics reads the `message` envelope", () =>
     expect(metrics.totalTokens).toBe(10);
   });
 
+  test("a copy of the agent's message on another line type is not counted", async () => {
+    // Claude Code writes each message it sends to the API a second time, as an
+    // `api-request-blob` line that carries the same agent id.
+    const content = [{ type: "tool_use" }, { type: "tool_use" }];
+    const path = writeTranscript([
+      { type: "assistant", agentId: "abc123", message: { role: "assistant", content } },
+      { type: "api-request-blob", agentId: "abc123", message: { role: "assistant", content } },
+    ]);
+
+    const metrics = await readTranscriptMetrics(path, "abc123");
+    expect(metrics.toolUseCount).toBe(2);
+  });
+
   test("attribution still applies to the nested shape", async () => {
     const path = writeTranscript([
       realShapeLine({

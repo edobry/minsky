@@ -393,7 +393,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "duplicate-check-search-provenance",
     {
       description:
-        "Records whether the search a `Duplicate check:` line claims to have run was actually run in the turn, and injects when it was not.",
+        "Records whether the search a `Duplicate check:` line claims to have run was actually run in the turn, and injects when it was not. When the record NAMES its query, that query is compared against the session's actual search arguments (mt#4975); when it only claims a search without quoting one, any search discharges it.",
       failureClasses: ["duplicate-work", "unfounded-claim"],
       provenance: [hook("duplicate-check-search-provenance")],
       stratum: "registry",
@@ -463,7 +463,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "record-agent-dispatch",
     {
       description:
-        "On a raw `Agent` spawn, writes the pending `subagent_invocations` row and stamps the harness `(session_id, tool_use_id)` into the prompt via `updatedInput` — the join the Stop side needs, since PreToolUse has no `agent_id` and SubagentStop has no `tool_use_id`. Mutates as well as records; never denies.",
+        "On a raw `Agent` spawn, writes the pending `subagent_invocations` row under the harness `(session_id, tool_use_id)`, before the worker exists. Records only: it never denies and never changes the call, because auto mode voids its review of a call a hook rewrites.",
       failureClasses: ["blind-enforcement"],
       provenance: [hook("record-agent-dispatch"), REGISTRY],
       stratum: "registry",
@@ -506,7 +506,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "auto-session-title",
     {
       description:
-        "Emits a derived title for the conversation. Outputs a scalar rather than a decision about the trajectory.",
+        "Emits a derived title for the conversation, at most once per conversation and only from a turn that started a single workspace. Outputs a scalar rather than a decision about the trajectory.",
       failureClasses: ["lost-signal"],
       provenance: [hook("auto-session-title")],
       stratum: "registry",
@@ -548,6 +548,16 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
       description: "Injects a memory-capture prompt surface into the turn.",
       failureClasses: ["stale-context", "unrecorded-learning"],
       provenance: [hook("inject-memory-capture")],
+      stratum: "registry",
+    },
+  ],
+  [
+    "inject-turn-starter",
+    {
+      description:
+        "Tells the agent that its turn was not started by the principal, or that the principal is back, once at least three closing messages are waiting unread.",
+      failureClasses: ["stale-context"],
+      provenance: [hook("inject-turn-starter")],
       stratum: "registry",
     },
   ],
@@ -799,6 +809,16 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     },
   ],
   [
+    "handoff-at-work-boundary",
+    {
+      description:
+        "Records context fill at a WORK BOUNDARY — a merge, a PR landing, a status_set to DONE — and whether a trigger at the pre-registered 650K threshold would have fired. Auto-compaction is resource-triggered, so it fires at the point of maximum re-upload and lands mid-narrative; a boundary is where a handoff would be cheap. Adds the boundary conjunction to context-fill-gauge's reading, which forces a LOWER threshold because boundaries are sparse. Log-only: it records and acts on nothing.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("handoff-at-work-boundary"), HOOK_OBSERVERS_RULE],
+      stratum: "standalone",
+    },
+  ],
+  [
     "build-claim-injection-detector",
     {
       description:
@@ -864,22 +884,22 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     },
   ],
   [
+    "turn-end-own-work-check",
+    {
+      description:
+        "Records a chat that stops with nothing running while it owns startable tasks, or that leaves the principal a question with no ask filed. Log-only.",
+      failureClasses: ["lost-signal"],
+      provenance: [hook("turn-end-own-work-check"), HOOK_OBSERVERS_RULE],
+      stratum: "registry",
+    },
+  ],
+  [
     "turn-end-unescalated-incident-scan",
     {
       description:
         'Injects when the final message reports an incident and names the remediation as the principal\'s, with no ask carrying `severity: "incident"`.',
       failureClasses: ["lost-signal"],
       provenance: [hook("turn-end-unescalated-incident-scan"), HOOK_OBSERVERS_RULE],
-      stratum: "registry",
-    },
-  ],
-  [
-    "stop-at-decision-scan",
-    {
-      description:
-        "Records the silent stop at a ripe decision: a turn whose mutations are all evidence-writes, ending having minted nothing and said nothing. Log-only.",
-      failureClasses: ["lost-signal"],
-      provenance: [hook("stop-at-decision-scan"), HOOK_OBSERVERS_RULE],
       stratum: "registry",
     },
   ],
@@ -1240,9 +1260,9 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "node-shim-check",
     {
       description:
-        "Blocks a commit reintroducing a Node shim where the project's Bun-native path is required.",
+        "Blocks a commit that adds a Node shim (a node shebang, npm run, npx) where the project's Bun-native path is required. Reads only the lines a commit adds, against both parents in a merge, so a line main already carries does not block a merge of main; a line whose subject is the command itself carries a 'node-shim-allow: <reason>' marker.",
       failureClasses: ["broken-main"],
-      provenance: [PRECOMMIT],
+      provenance: [PRECOMMIT, "src/hooks/node-shim-detector.ts"],
       stratum: "precommit",
     },
   ],
@@ -1300,7 +1320,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "claude-hooks-compile-regen",
     {
       description:
-        "Recompiles `.claude/hooks/*` from their `.minsky/hooks/*` sources and re-stages them, so the hooks that actually run are never older than the sources under review.",
+        "Recompiles `.claude/hooks/*` (and `.codex/hooks/*`, when the repo has a `.codex/` directory) from their `.minsky/hooks/*` sources and re-stages only the files the compile wrote, so the hooks that actually run are never older than the sources under review. The Codex copy is scripts only: nothing registers it with Codex yet.",
       failureClasses: ["broken-main", "blind-enforcement"],
       provenance: [PRECOMMIT, "src/hooks/claude-hooks-compile-regen.ts"],
       stratum: "precommit",
@@ -1320,7 +1340,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "type-check",
     {
       description:
-        "Blocks a commit that does not typecheck. Covers the root tsconfig plus every workspace and standalone project a `typecheck:*` script names, so `scripts/**` and the hook trees are included.",
+        "Blocks a commit that does not typecheck. Checks the root and Cockpit web projects, and `scripts`, the hook trees or a package when the commit stages a file of theirs. A change elsewhere that breaks one of those, and `services/`, `infra` and `deploy`, are left to CI.",
       failureClasses: ["broken-main"],
       provenance: [PRECOMMIT],
       stratum: "precommit",
@@ -1415,6 +1435,16 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     },
   ],
   [
+    "doc-task-id-check",
+    {
+      description:
+        "Blocks a commit that adds a task-ID citation to a README, DEPLOY.md or docs/ file, which should describe current behavior rather than point at the task that produced it.",
+      failureClasses: ["corrupt-record"],
+      provenance: [PRECOMMIT, "src/hooks/doc-task-id-detector.ts"],
+      stratum: "precommit",
+    },
+  ],
+  [
     "deploy-domain-check",
     {
       description:
@@ -1435,22 +1465,17 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     },
   ],
   [
-    "rules-compile-check",
-    {
-      description:
-        "Blocks a commit where a `.minsky/rules/*.mdc` source changed but its generated outputs did not — the exact gap that ships a rule edit no agent ever reads.",
-      failureClasses: ["broken-main"],
-      provenance: [PRECOMMIT, "src/hooks/rules-compile-check.test.ts"],
-      stratum: "precommit",
-    },
-  ],
-  [
     "compile-check",
     {
       description:
-        "Blocks a commit where any compile target's generated output is out of sync with its source.",
+        "Blocks a commit where any compile target's generated output is out of sync with its source — including a `.minsky/rules/*.mdc` edit whose CLAUDE.md / AGENTS.md / .claude/rules outputs did not follow, the gap the retired `rules-compile-check` step guarded until mt#3058 moved those targets here (mt#2993 deleted its no-op remainder). Skipped when the commit stages no source, no output and no compiler code.",
       failureClasses: ["broken-main"],
-      provenance: [PRECOMMIT, "src/hooks/compile-check-targets.test.ts"],
+      provenance: [
+        PRECOMMIT,
+        "src/hooks/compile-check-targets.test.ts",
+        "src/hooks/compile-check.test.ts",
+        "src/hooks/compile-check-scope.test.ts",
+      ],
       stratum: "precommit",
     },
   ],
@@ -1492,6 +1517,18 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
       provenanceStatus: "declaration-only",
       stratum: "retired",
       note: "Last seen 2026-07-29. No source module exists — the step was split into its two successors, so the oracle's declaration is the only honest pointer.",
+    },
+  ],
+  [
+    "rules-compile-check",
+    {
+      description:
+        "Retired pre-commit step (Step 9) that ran the legacy `rules compile --check` over CLAUDE.md / AGENTS.md / .claude/rules; those targets moved to `compile-check` at the mt#3058 cutover, which left this a no-op, and mt#2993 deleted the remainder.",
+      failureClasses: ["broken-main"],
+      provenance: [KNOWN_NAMES],
+      provenanceStatus: "declaration-only",
+      stratum: "retired",
+      note: "Last seen 2026-09-11. Every record after the 2026-07-23 cutover is the no-op shell's unconditional success. No source module exists — the oracle's declaration is the only honest pointer; the fire log is append-only history, so its records persist under this name permanently.",
     },
   ],
 
@@ -1542,10 +1579,154 @@ export interface RegistryFacts {
 export interface ResolveCatalogInput {
   /** `guardName` -> facts, for names that HAVE a `GuardRegistration`. */
   readonly registryFacts: ReadonlyMap<string, RegistryFacts>;
+  /**
+   * Guards whose canary is declared OUTSIDE `GUARD_REGISTRY` (mt#5072).
+   *
+   * A canary has two declaration surfaces. A registry-declared guard carries
+   * `canary` on its `GuardRegistration`; a STANDALONE guard has no registration
+   * at all and declares its canary in `STANDALONE_GUARD_CANARIES`
+   * (`scripts/lib/standalone-guard-canaries.ts`). `registryFacts` can only ever
+   * describe the first, so before this existed `hasCanary` was false for every
+   * standalone guard BY CONSTRUCTION — the catalog reported a `canary` gap for
+   * 12 guards with working, passing canaries.
+   *
+   * Passed as DATA rather than imported, deliberately: `.minsky/hooks/**` must
+   * not import `scripts/**` (mt#4010 §Data-access decision), so the builder —
+   * which already lives in `scripts/` — reads the module and hands the names in,
+   * exactly as it does for `registryFacts`.
+   *
+   * Optional so every existing caller and test keeps compiling; absent means
+   * "no standalone canaries known", which is the pre-mt#5072 behaviour.
+   */
+  readonly standaloneCanaryNames?: ReadonlySet<string>;
+  /**
+   * Authored canary rulings for entities that have no canary (mt#5079).
+   *
+   * Passed as DATA for the same reason as `standaloneCanaryNames` above: the
+   * records live in `.minsky/hooks/canary-dispositions.ts`, and this module is
+   * a dependency-free leaf that may not import it. The builder in `scripts/`
+   * reads both and hands them in.
+   *
+   * Optional so every existing caller and test keeps compiling; absent means
+   * "no rulings known", which resolves every gapped entity to `null` — the
+   * pre-mt#5079 behaviour.
+   */
+  readonly canaryDispositions?: CanaryDispositionInput;
 }
 
 /** The per-registry-field metadata a catalog entry can be missing. */
 export type CoverageGap = "tuningOwnership" | "attentionCost" | "canary";
+
+/**
+ * The three verdicts an entity's canary coverage can carry (mt#5079, mt#4606 SC2).
+ *
+ * `canary-declared` is DERIVED, never authored — see {@link resolveCanaryDisposition}.
+ * The other two are recorded in `.minsky/hooks/canary-dispositions.ts`.
+ */
+export type CanaryDispositionKind = "canary-declared" | "canary-infeasible" | "canary-pending";
+
+/**
+ * An entity ruled out of canary coverage — the reason is REQUIRED.
+ *
+ * `owner?: never` is deliberate: an infeasible ruling has nothing to own, and
+ * setting one would read as pending work that nobody is actually tracking.
+ */
+export interface CanaryInfeasibleRecord {
+  readonly disposition: "canary-infeasible";
+  /** Why a synthetic invocation cannot exercise this entity. */
+  readonly reason: string;
+  readonly owner?: never;
+}
+
+/** An entity that should have a canary and does not — the owner is REQUIRED. */
+export interface CanaryPendingRecord {
+  readonly disposition: "canary-pending";
+  /** The task that owns declaring the canary. */
+  readonly owner: string;
+  /** Optional note on what the declaration needs, or why it is not trivial. */
+  readonly reason?: string;
+}
+
+/**
+ * An AUTHORED ruling about an entity with no canary.
+ *
+ * A DISCRIMINATED UNION rather than one interface with two optional fields
+ * (PR #3712 R1). The obligations differ by verdict — infeasible carries WHY,
+ * pending carries WHO — and with both optional the compiler accepted a ruling
+ * that carried neither, leaving the contract enforced only by a test. Making
+ * the type carry it moves the failure from a suite run to the edit.
+ *
+ * `canary-declared` is absent from the union by construction: that value is
+ * computed from an actual declaration, and allowing it to be authored would
+ * create a second source of truth that goes stale the moment a canary is
+ * removed.
+ */
+export type CanaryDispositionRecord = CanaryInfeasibleRecord | CanaryPendingRecord;
+
+/** A ruling as it appears on a catalog entry, carrying where it came from. */
+export interface ResolvedCanaryDisposition {
+  readonly disposition: CanaryDispositionKind;
+  readonly reason?: string;
+  readonly owner?: string;
+  /**
+   * `"derived"` — computed from a real canary declaration.
+   * `"entity"` — this entity's own authored ruling.
+   * `"stratum"` — inherited from its stratum's ruling (mt#4606 SC4).
+   */
+  readonly source: "derived" | "entity" | "stratum";
+}
+
+/** The authored disposition data, passed in as DATA — see `canary-dispositions.ts`. */
+export interface CanaryDispositionInput {
+  readonly byGuard: ReadonlyMap<string, CanaryDispositionRecord>;
+  readonly byStratum: ReadonlyMap<Stratum, CanaryDispositionRecord>;
+}
+
+/**
+ * Rule on one entity's canary coverage.
+ *
+ * Exported and pure so the precedence order is testable without building a
+ * catalog: a canary in hand beats every authored ruling, an entity's own ruling
+ * beats its stratum's, and `null` — the census-gate failure — means nobody has
+ * ruled at all.
+ */
+export function resolveCanaryDisposition(
+  guardName: string,
+  stratum: Stratum | null,
+  hasCanary: boolean,
+  dispositions: CanaryDispositionInput | undefined
+): ResolvedCanaryDisposition | null {
+  if (hasCanary) return { disposition: "canary-declared", source: "derived" };
+
+  const own = dispositions?.byGuard.get(guardName);
+  if (own !== undefined) return withSource(own, "entity");
+
+  const byStratum = stratum === null ? undefined : dispositions?.byStratum.get(stratum);
+  if (byStratum !== undefined) return withSource(byStratum, "stratum");
+
+  return null;
+}
+
+/**
+ * Widen an authored record into a resolved one.
+ *
+ * Spreads conditionally rather than `{ ...record, source }` so an absent
+ * `reason`/`owner` stays absent instead of becoming an explicit `undefined`
+ * property — the difference matters to `exactOptionalPropertyTypes` and to the
+ * generated JSON, where an explicit `undefined` would serialize as a missing
+ * key on some paths and a `null` on others.
+ */
+function withSource(
+  record: CanaryDispositionRecord,
+  source: "entity" | "stratum"
+): ResolvedCanaryDisposition {
+  return {
+    disposition: record.disposition,
+    ...(record.reason === undefined ? {} : { reason: record.reason }),
+    ...(record.disposition === "canary-pending" ? { owner: record.owner } : {}),
+    source,
+  };
+}
 
 export interface CatalogEntry {
   readonly guardName: string;
@@ -1570,6 +1751,14 @@ export interface CatalogEntry {
    * every field, and `registered` is false.
    */
   readonly coverageGaps: readonly CoverageGap[];
+  /**
+   * The recorded verdict on this entity's canary coverage (mt#5079, mt#4606 SC2).
+   *
+   * `null` means NOBODY HAS RULED — the state mt#4606 exists to eliminate, and
+   * the one the census test fails on. It is distinct from `canary-infeasible`,
+   * which is a ruling that happens to close the gap permanently.
+   */
+  readonly canaryDisposition: ResolvedCanaryDisposition | null;
   readonly registered: boolean;
   /** True when no authored description exists — the explicit AT2 marker. */
   readonly undescribed: boolean;
@@ -1588,26 +1777,54 @@ export function resolveCatalogEntry(guardName: string, input: ResolveCatalogInpu
   const described = INTERCEPTOR_DESCRIPTIONS.get(guardName);
   const facts = input.registryFacts.get(guardName);
 
+  // mt#5072: a canary counts from EITHER declaration surface. Registry-declared
+  // guards carry it on `GuardRegistration`; standalone guards have no
+  // registration and declare it in `STANDALONE_GUARD_CANARIES`.
+  //
+  // Note this deliberately does NOT inject standalone guards into
+  // `registryFacts`. That would clear the canary gap and ALSO flip `registered`
+  // to true below, which is false for a guard with no `GuardRegistration` — a
+  // silent corruption of a different axis, since nothing compares that field.
+  const hasStandaloneCanary = input.standaloneCanaryNames?.has(guardName) ?? false;
+
   const coverageGaps: CoverageGap[] = facts
     ? [
         ...(facts.tuningOwnership ? [] : (["tuningOwnership"] as const)),
         ...(facts.hasAttentionCost ? [] : (["attentionCost"] as const)),
-        ...(facts.hasCanary ? [] : (["canary"] as const)),
+        ...(facts.hasCanary || hasStandaloneCanary ? [] : (["canary"] as const)),
       ]
-    : [...ALL_GAPS];
+    : // Unregistered: every registry field is genuinely missing, EXCEPT that a
+      // standalone canary is real coverage even with no registration at all.
+      // Filtered from `ALL_GAPS` rather than rebuilt, so gap ORDER stays stable
+      // and a future gap kind is picked up here automatically.
+      ALL_GAPS.filter((gap) => !(gap === "canary" && hasStandaloneCanary));
+
+  const stratum = described?.stratum ?? null;
+
+  // mt#5079: rule on the canary gap rather than merely reporting it. The
+  // has-a-canary input is read back off `coverageGaps` instead of recomputing
+  // `facts?.hasCanary || hasStandaloneCanary`, so the disposition can never
+  // disagree with the gap it is about — one derivation, not two.
+  const canaryDisposition = resolveCanaryDisposition(
+    guardName,
+    stratum,
+    !coverageGaps.includes("canary"),
+    input.canaryDispositions
+  );
 
   return {
     guardName,
     description: described?.description ?? null,
     failureClasses: described?.failureClasses ?? [],
     provenance: described?.provenance ?? [],
-    stratum: described?.stratum ?? null,
+    stratum,
     subject: described?.subject === "system" ? "system" : "trajectory",
     filenameNote: described?.filenameNote,
     note: described?.note,
     provenanceStatus:
       described === undefined ? "none" : (described.provenanceStatus ?? "implementation"),
     coverageGaps,
+    canaryDisposition,
     registered: facts !== undefined,
     undescribed: described === undefined,
   };

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import { GoogleDocsKnowledgeProvider } from "./google-docs-provider";
-import type { FetchFn, GoogleDocsProviderOptions } from "./google-docs-provider";
+import type { GoogleDocsProviderOptions } from "./google-docs-provider";
+import type { FetchFn } from "./provider-common";
 import { IntelligentRetryService } from "../../ai/intelligent-retry-service";
 import { generateKeyPairSync } from "crypto";
 

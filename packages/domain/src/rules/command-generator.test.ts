@@ -7,7 +7,7 @@ import {
 
 // Helper to generate expected MCP syntax for testing
 function generateMockMcpSyntax(commandId: string, parameters: CommandParameter[]): string {
-  const mcpCommandName = `mcp_minsky-server_${commandId.replace(/\./g, "_")}`;
+  const mcpCommandName = `mcp_minsky_${commandId.replace(/\./g, "_")}`;
 
   if (parameters.length === 0) {
     return `<function_calls>
@@ -38,7 +38,7 @@ describe("CommandGenerator XML Format Tests", () => {
       const parameters: CommandParameter[] = [];
 
       const expectedXml = `<function_calls>
-<invoke name="mcp_minsky-server_tasks_list">
+<invoke name="mcp_minsky_tasks_list">
 </invoke>
 </function_calls>`;
 
@@ -62,7 +62,7 @@ describe("CommandGenerator XML Format Tests", () => {
       ];
 
       const expectedXml = `<function_calls>
-<invoke name="mcp_minsky-server_tasks_list">
+<invoke name="mcp_minsky_tasks_list">
 <parameter name="filter">optional filter value</parameter>
 <parameter name="limit">optional limit value</parameter>
 </invoke>
@@ -83,7 +83,7 @@ describe("CommandGenerator XML Format Tests", () => {
       ];
 
       const expectedXml = `<function_calls>
-<invoke name="mcp_minsky-server_tasks_get">
+<invoke name="mcp_minsky_tasks_get">
 <parameter name="taskId">required taskId value</parameter>
 </invoke>
 </function_calls>`;
@@ -113,7 +113,7 @@ describe("CommandGenerator XML Format Tests", () => {
       ];
 
       const expectedXml = `<function_calls>
-<invoke name="mcp_minsky-server_session_start">
+<invoke name="mcp_minsky_session_start">
 <parameter name="task">required task value</parameter>
 <parameter name="description">optional description value</parameter>
 <parameter name="branch">optional branch value</parameter>
@@ -135,7 +135,7 @@ describe("CommandGenerator XML Format Tests", () => {
       ];
 
       const expectedXml = `<function_calls>
-<invoke name="mcp_minsky-server_tasks_status_get">
+<invoke name="mcp_minsky_tasks_status_get">
 <parameter name="taskId">required taskId value</parameter>
 </invoke>
 </function_calls>`;
@@ -160,7 +160,7 @@ describe("CommandGenerator XML Format Tests", () => {
       ];
 
       const expectedXml = `<function_calls>
-<invoke name="mcp_minsky-server_test_command">
+<invoke name="mcp_minsky_test_command">
 <parameter name="param-with-dash">required param-with-dash value</parameter>
 <parameter name="param_with_underscore">optional param_with_underscore value</parameter>
 </invoke>
@@ -207,7 +207,7 @@ describe("CommandGenerator XML Format Tests", () => {
       // Check XML structure
       expect(xml).toMatch(/^<function_calls>/);
       expect(xml).toMatch(/<\/function_calls>$/);
-      expect(xml).toContain('<invoke name="mcp_minsky-server_tasks_list">');
+      expect(xml).toContain('<invoke name="mcp_minsky_tasks_list">');
       expect(xml).toContain("</invoke>");
       expect(xml).toContain('<parameter name="filter">');
       expect(xml).toContain("</parameter>");
@@ -235,17 +235,17 @@ describe("CommandGenerator XML Format Tests", () => {
   describe("Command ID to MCP Name Conversion", () => {
     test("should convert single dot correctly", () => {
       const xml = generateMockMcpSyntax("tasks.list", []);
-      expect(xml).toContain('name="mcp_minsky-server_tasks_list"');
+      expect(xml).toContain('name="mcp_minsky_tasks_list"');
     });
 
     test("should convert multiple dots correctly", () => {
       const xml = generateMockMcpSyntax("tasks.status.get", []);
-      expect(xml).toContain('name="mcp_minsky-server_tasks_status_get"');
+      expect(xml).toContain('name="mcp_minsky_tasks_status_get"');
     });
 
     test("should handle no dots correctly", () => {
       const xml = generateMockMcpSyntax("list", []);
-      expect(xml).toContain('name="mcp_minsky-server_list"');
+      expect(xml).toContain('name="mcp_minsky_list"');
     });
   });
 });

@@ -159,6 +159,20 @@ describe("identifyFilesystemOrphanDirs (mt#1941 — orphan detection)", () => {
     expect(orphans[0]?.sessionId).toBe(ORPHAN_UUID);
   });
 
+  it("finds what an interrupted delete left, also while the DB record exists (mt#5905)", async () => {
+    mkdirSync(join(sessionsDir, KNOWN_UUID), { recursive: true });
+    const remains = join(sessionsDir, `${KNOWN_UUID}.deleting`);
+    mkdirSync(remains, { recursive: true });
+
+    const sessionProvider = new FakeSessionProvider({
+      initialSessions: [makeSessionRecord({ sessionId: KNOWN_UUID })],
+    });
+
+    expect(await identifyFilesystemOrphanDirs(sessionProvider)).toEqual([
+      { sessionId: KNOWN_UUID, dirPath: remains },
+    ]);
+  });
+
   it("skips non-directory entries (files) in sessions dir", async () => {
     // Create a file (not a dir) — should be skipped
     writeFileSync(join(sessionsDir, ".gitkeep"), "");

@@ -5,6 +5,10 @@
 // advisory-text authoring standard (`.minsky/rules/guard-feedback-authoring.mdc`)
 // against each guard's REAL rendered output.
 //
+// Before this check, 14 of 26 registrations understated their size
+// (`inject-dispatch-watchdog` declared 450 against a measured 1668), and the merged budget
+// inherited it: it bound on ordinary turns and silently dropped lower-priority reminders.
+//
 // Why this has to run the canaries rather than read the source: a guard's
 // feedback is assembled at runtime from a template plus matched evidence, so the
 // only honest measurement is what `run()` actually produces. Reading string
@@ -91,6 +95,19 @@ const PRIOR_ENV: Record<string, string | undefined> = {
   MINSKY_CANARY_MODE: process.env["MINSKY_CANARY_MODE"],
 };
 
+/**
+ * The pre-mutation values, restored in `afterAll` (mt#5235). Each process of `test:hooks` runs
+ * many files, so an env var set here and never restored leaks into every file that this process
+ * runs afterwards. That leak turned CI red: on Linux this file happened to run before
+ * `require-execution-evidence-before-merge.test.ts`, whose calibration writer resolves its
+ * project key with `CLAUDE_PROJECT_DIR` ranked above the `fallbackCwd` the test hands it — so
+ * the record landed under this file's (already-deleted) sandbox key, not the one the test read.
+ * Locally the file order is reversed, which is why it only failed in CI.
+ */
+const ISOLATED_ENV_VARS = ["MINSKY_STATE_DIR", "CLAUDE_PROJECT_DIR", "MINSKY_CANARY_MODE"] as const;
+const PRIOR_ENV: Record<string, string | undefined> = Object.fromEntries(
+  ISOLATED_ENV_VARS.map((name) => [name, process.env[name]])
+);
 process.env["MINSKY_STATE_DIR"] = CANARY_STATE_DIR;
 process.env["CLAUDE_PROJECT_DIR"] = CANARY_STATE_DIR;
 process.env["MINSKY_CANARY_MODE"] = "1";
@@ -262,6 +279,10 @@ afterAll(() => {
   for (const [key, prior] of Object.entries(PRIOR_ENV)) {
     if (prior === undefined) delete process.env[key];
     else process.env[key] = prior;
+  for (const name of ISOLATED_ENV_VARS) {
+    const prior = PRIOR_ENV[name];
+    if (prior === undefined) delete process.env[name];
+    else process.env[name] = prior;
   }
 });
 
@@ -330,6 +351,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "inject-git-state",
         "inject-memory-capture",
         "inject-prod-state",
+        "inject-turn-starter",
         "knowledge-acquisition-detector",
         "mcp-daemon-staleness-detector",
         "negative-existence-claim-detector",
@@ -349,6 +371,7 @@ describe("guard feedback — coverage receipt (mt#3479)", () => {
         "spec-criterion-claim-detector",
         "substrate-bypass-detector",
         "turn-end-bare-ref-scan",
+        "turn-end-own-work-check",
         "turn-end-retro-scan",
         "turn-end-unescalated-incident-scan",
         "turn-end-untaken-action-scan",
@@ -448,6 +471,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   // owed before any INJECTION_ENABLED flip, and the registration says so too.
   "cross-turn-hedge-detector": RENDER_PROBE_SAMPLE,
   "knowledge-acquisition-detector": RENDER_PROBE_SAMPLE, // researchTools joined, uncapped
+  "turn-end-own-work-check": "capped", // at most 3 tasks, titles and question clipped
   "operator-deferral-detector": "capped", // <=3 matches x 240-char contexts
   "operator-deferral-ask-surface": "capped", // same module, same renderer
   "operator-deferral-artifact-surface-pr": "capped", // same module, same renderer
@@ -499,6 +523,7 @@ const FEEDBACK_SHAPE: Record<string, FeedbackShape> = {
   "inject-git-state": "fixed",
   "inject-memory-capture": "capped", // MAX_DESCRIBED_CAPTURES x MAX_DESCRIBED_TOOL_CALLS (mt#3997)
   "inject-prod-state": "fixed",
+  "inject-turn-starter": "fixed",
   "mcp-daemon-staleness-detector": "capped", // MAX_PATHS_LISTED
   "memory-search": "capped", // bounded by its own token budget
   // mt#3918: the CLAIM axis is bounded (NEGATIVE_EXISTENCE_PATTERNS.length) and

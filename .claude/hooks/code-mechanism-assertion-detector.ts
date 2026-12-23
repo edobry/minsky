@@ -137,6 +137,8 @@ import type {
 } from "../../packages/domain/src/detectors/embedding-nomination";
 import { resolveNominationDeps } from "../../packages/domain/src/detectors/embedding-nomination-factory";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Calibration gate — v1 is log-only, no injection
@@ -839,7 +841,7 @@ function collectStrings(value: unknown, out: string[]): void {
  * read-backed. Re-audit this list as part of that decision, not before.
  */
 const WRITE_CLASS_TOOL_RE =
-  /(?:^|_)(?:Write|Edit|MultiEdit|NotebookEdit)$|(?:session_write_file|session_search_replace|session_edit_file|session_move_file|session_rename_file|session_delete_file|session_create_directory|session_commit|session_pr_create|session_pr_edit|tasks_create|tasks_edit|tasks_spec_patch|tasks_spec_search_replace|memory_create|memory_update|asks_create|asks_respond|asks_edit)$/i;
+  /(?:^|_)(?:Write|Edit|MultiEdit|NotebookEdit)$|(?:session_write_file|session_search_replace|session_edit_file|session_edit-file|session_move_file|session_rename_file|session_delete_file|session_create_directory|session_commit|session_pr_create|session_pr_edit|tasks_create|tasks_edit|tasks_spec_patch|tasks_spec_search_replace|memory_create|memory_update|asks_create|asks_respond|asks_edit)$/i;
 
 /**
  * Map `tool_use.id` -> tool name across a turn.
@@ -2054,7 +2056,7 @@ export const SYMBOL_FREE_SKIP_ENV_VAR = "MINSKY_SKIP_SYMBOL_FREE_CLAIMS";
 /** True when the operator has turned the symbol-free cohort off. */
 export function isSymbolFreeCohortDisabled(): boolean {
   const raw = process.env[SYMBOL_FREE_SKIP_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 /** The exemplar sets a nomination pass should score this turn. */
@@ -2081,7 +2083,7 @@ export const RUNG2_NOMINATION_ENV_VAR = "MINSKY_CMA_RUNG2_NOMINATION";
 /** True when the operator has opted into the Rung-2 nomination path. */
 export function isRung2NominationEnabled(): boolean {
   const raw = process.env[RUNG2_NOMINATION_ENV_VAR];
-  return raw === "1" || raw?.toLowerCase() === "true" || raw?.toLowerCase() === "yes";
+  return isTruthyEnvValue(raw);
 }
 
 /**
@@ -2301,28 +2303,37 @@ export function dedupeSymbolFreeClaims(
  * verdict — the silent skip ADR-024 forbids — instead of degrading visibly.
  */
 export function createIdentityClaimNominator(): IdentityClaimNominator {
-  let deps: NominationDeps | null | undefined;
+  let deps: NominationDeps | undefined;
   let latchedFailure: string | undefined;
 
   return async (prose: string): Promise<IdentityNominationOutcome> => {
     if (latchedFailure !== undefined) return { kind: "degraded", reason: latchedFailure };
 
     if (deps === undefined) {
+      let resolution: Awaited<ReturnType<typeof resolveNominationDeps>>;
       try {
         const bootstrap = await ensureHookDomainBootstrap();
         if (!bootstrap.ok) {
           latchedFailure = "bootstrap-failed";
           return { kind: "degraded", reason: latchedFailure };
         }
-        deps = await resolveNominationDeps();
+        resolution = await resolveNominationDeps();
       } catch (err) {
         latchedFailure = `resolve-threw: ${err instanceof Error ? err.message : String(err)}`;
         return { kind: "degraded", reason: latchedFailure };
       }
-    }
-    if (deps === null) {
-      latchedFailure = "provider-unconfigured";
-      return { kind: "degraded", reason: latchedFailure };
+      // mt#5051: `provider-unconfigured` is the healthy no-key state;
+      // `provider-unavailable` is a fault carrying the provider and the
+      // resolver's already-scrubbed cause. Distinct labels per ADR-035 rule 3.
+      if (resolution.kind === "unconfigured") {
+        latchedFailure = "provider-unconfigured";
+        return { kind: "degraded", reason: latchedFailure };
+      }
+      if (resolution.kind === "unavailable") {
+        latchedFailure = `provider-unavailable: ${resolution.provider}: ${resolution.reason}`;
+        return { kind: "degraded", reason: latchedFailure };
+      }
+      deps = resolution.deps;
     }
 
     // mt#3726: every ACTIVE family in one call, not just the identity set.
@@ -2595,10 +2606,7 @@ export async function run(
   deps: RunDeps = {}
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -2860,10 +2868,7 @@ export async function main(): Promise<void> {
   const overallDeadline = Date.now() + budgets.overallBudgetMs;
 
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -2983,7 +2988,7 @@ export async function main(): Promise<void> {
     }
   } catch (err) {
     console.error(
-      `[code-mechanism-assertion-detector] detection error: ${err instanceof Error ? err.message : String(err)}`
+      `[code-mechanism-assertion-detector] detection error: ${getLoggableErrorSummary(err)}`
     );
     process.exit(0);
   }

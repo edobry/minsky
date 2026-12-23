@@ -51,8 +51,8 @@
 // @see mem#672 — why this store deliberately touches no database
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
+import { getMinskyStateDirWithOverride } from "@minsky/shared/paths";
 
 /** Cache filename under the Minsky state dir. */
 export const ASK_CONVERSATION_MAP_FILENAME = "ask-conversation-map.json";
@@ -105,13 +105,7 @@ export interface AskConversationMap {
 }
 
 /** Resolve the Minsky state dir: MINSKY_STATE_DIR, else XDG_STATE_HOME/minsky, else ~/.local/state/minsky. */
-function getStateDir(): string {
-  const override = process.env["MINSKY_STATE_DIR"];
-  if (override) return override;
-  const xdgStateHome =
-    process.env["XDG_STATE_HOME"] || path.join(process.env["HOME"] || os.homedir(), ".local/state");
-  return path.join(xdgStateHome, "minsky");
-}
+const getStateDir = getMinskyStateDirWithOverride;
 
 /** Absolute path to the attribution map. */
 export function getAskConversationMapPath(): string {

@@ -55,7 +55,12 @@ import type { DispatchContext, GuardOutcome } from "./registry";
 import type { StopHookInput } from "./turn-end-retro-scan";
 import { flagKey, readFlagged, writeFlagged } from "./turn-end-scan-store";
 import { elideQuotedAndCodeContexts } from "./elision";
+import { safeDecode } from "./types";
 import { ensureHookDomainBootstrap, describeProviderResolutionFailure } from "./domain-bootstrap";
+// mt#5000 / PR #3700 R1: the sanctioned credential-shape list, reused rather
+// than re-derived. The module has ZERO imports of its own, so this pulls no
+// domain tree into the hook process.
+import { scrubText } from "../../packages/domain/src/transcripts/credential-scrubber";
 import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/persistence/types";
 // From @minsky/shared, a dependency-free leaf package — the lightest place to
 // share this helper. (The former reason given here, that hooks must avoid `src/`
@@ -66,6 +71,7 @@ import type { SqlCapablePersistenceProvider } from "../../packages/domain/src/pe
 // — path resolution and declaration emit see it, and it breaks if the symbol
 // moves or is renamed.)
 import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { escapeRegExp } from "@minsky/shared/escape-regexp";
 import {
   nominate,
   type ExemplarSet,
@@ -77,6 +83,8 @@ import {
   readTaskEvents,
 } from "./warn-peer-task-activity";
 import { extractFinalTurn, parseTranscript, type TranscriptLine } from "./transcript";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { findEntityWebLinks } from "../../src/adapters/shared/entity-links";
 
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_STALE_STATE_ASSERTION_SCAN";
 
@@ -364,27 +372,6 @@ export interface ResolvedClaim extends PendingClaim {
 }
 
 /**
- * Percent-decode a link target, or `null` when it is malformed.
- *
- * `decodeURIComponent` THROWS a `URIError` on a bad escape (`%ZZ`, a truncated
- * `%2`), and the ref regex admits `%` — so `minsky://task/mt%2`, a mistyped or
- * truncated deeplink, would throw out of a Stop guard on an ordinary message
- * (PR #3061 R3). A scanner reading arbitrary prose must treat that prose as
- * untrusted input: an unparseable target is not a ref, and skipping it is the
- * whole correct behaviour.
- */
-function safeDecode(raw: string): string | null {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    // intentional-swallow: a malformed target is not a ref. The throw carries
-    // no information the caller can act on, and letting it escape would turn a
-    // typo in a link into a guard failure.
-    return null;
-  }
-}
-
-/**
  * Collect entity refs the substrate can resolve.
  *
  * The UNION of two forms, which is the refinement mt#4199's planning audit
@@ -428,6 +415,15 @@ export function collectEntityRefs(text: string): EntityRef[] {
     const raw = safeDecode(m[2] ?? "");
     if (raw === null) continue;
     push(kind, m[0], raw, kind === "ask" ? "uuid" : "short", m.index ?? 0);
+  }
+  // mt#5919: the same targets as web addresses, which a Claude app chat writes.
+  // No configured origin is needed here: a full UUID or task id that is not ours
+  // resolves to nothing.
+  for (const link of findEntityWebLinks(text)) {
+    if (link.type !== "ask" && link.type !== "task") continue;
+    const id = safeDecode(link.rawId);
+    if (id === null) continue;
+    push(link.type, link.url, id, link.type === "ask" ? "uuid" : "short", link.index);
   }
 
   return out;
@@ -522,6 +518,19 @@ export const NOMINATION_TIMEOUT_MS = 2000;
  * than taken on the finding's word. The two budgets are deliberately equal and
  * separate — together they bound the stage at ~4s worst case, which is inside
  * what a Stop hook can absorb.
+ *
+ * mt#5000 put `ensureHookDomainBootstrap()` INSIDE this same bound rather than
+ * giving it a second one, so that ~4s figure still holds. `LOOKUP_TIMEOUT_MS`
+ * above needs 6s for "a cold hook domain bootstrap + connect", which reads like
+ * it should force this number up too — it does not, and the difference is the
+ * `+ connect`. That is a cold Postgres handshake, which `resolvePersistenceProvider`
+ * needs and this path never touches: `resolveNominationDeps` calls only
+ * `getConfiguration()` and `createEmbeddingServiceFromConfig()`. Measured cold in
+ * three fresh hook-shaped processes: bootstrap 33-44ms, resolve 3-6ms, total
+ * 36-49ms, and a second bootstrap call in the same process costs 0ms (the
+ * per-process cache its docblock claims). So this bound sits ~40x above the
+ * stage it covers. Re-measure before moving it; do not derive a new value from
+ * the 6s sibling, whose population is not this one's.
  */
 export const DEPS_RESOLVE_TIMEOUT_MS = 2000;
 
@@ -552,9 +561,139 @@ async function withDeadline<T>(
   }
 }
 
+/**
+ * Longest error detail a degraded reason may carry into the calibration record.
+ *
+ * Sized to hold the message this actually exists for — "Configuration not
+ * initialized. Call initializeConfiguration() first." is 62 chars — while
+ * bounding a stack-carrying or otherwise unbounded message. A reason string is
+ * read in a review table, not a log viewer.
+ */
+const DEGRADED_DETAIL_MAX_CHARS = 200;
+
+/**
+ * Make an error message safe to persist into the calibration stream
+ * (PR #3700 R1, NON-BLOCKING).
+ *
+ * Calibration records are written to disk AND ingested into the transcripts DB,
+ * so a bootstrap failure's raw text is a durable surface, not scratch output. A
+ * config-init failure can carry a connection string or a provider URL.
+ *
+ * The scrub uses the SANCTIONED shape list rather than a pattern written here:
+ * per `terminal-command-best-practices.mdc`, a hand-rolled filter is a hypothesis
+ * about the text, and this project has broken it in both directions — mem#808
+ * (a `postgres://`-only pattern passed a `postgresql://` credential unchanged)
+ * and mem#972 (a pattern that also matched the masking it was checking). Reusing
+ * `credential-scrubber.ts` means this path inherits every future shape added
+ * there instead of drifting behind it.
+ *
+ * Truncation is applied AFTER scrubbing, deliberately. Cutting first can split a
+ * credential mid-token so no shape matches, which turns a redaction into a
+ * partial leak — `${K:0:4}` is a partial leak, and so is this.
+ *
+ * The cut itself goes through `safeTruncate` rather than a bare `slice`, which
+ * `custom/no-unsafe-string-truncation` flagged and was right to: a raw slice can
+ * land mid-surrogate-pair and emit a lone half, corrupting the record for every
+ * downstream reader. The helper this file already imports handles it.
+ */
+function safeDegradedDetail(raw: string): string {
+  const { text } = scrubText(raw);
+  if (text.length <= DEGRADED_DETAIL_MAX_CHARS) return text;
+  return `${safeTruncate(text, DEGRADED_DETAIL_MAX_CHARS, "head")}… (truncated)`;
+}
+
+/** The deps `resolveNominationDeps` hands back on its `resolved` arm. */
+type ResolvedNominationDeps = Extract<
+  Awaited<ReturnType<typeof resolveNominationDeps>>,
+  { kind: "resolved" }
+>["deps"];
+
+/**
+ * What the dependency stage produced — bootstrap and resolve as ONE outcome.
+ *
+ * Four cases, deliberately not two (mt#5000, then mt#5051). `bootstrap-failed`
+ * and the resolver's failures all used to arrive as `null` and render as one
+ * `nomination-deps-unavailable` record, which is the collapse ADR-035
+ * §Decision rule 3 forbids: *"'Configured but failing' MUST be distinguishable
+ * from 'not configured.'"* mt#5000 split the bootstrap failure out here;
+ * mt#5051 made the resolver itself say which of its two remaining states it is
+ * in, so `deps-unconfigured` (healthy: no key for the chosen provider) and
+ * `deps-unavailable` (a fault, with its cause) are now distinct records too.
+ */
+type DepsStageOutcome =
+  | { kind: "resolved"; deps: ResolvedNominationDeps }
+  | { kind: "deps-unconfigured"; provider: string }
+  | { kind: "deps-unavailable"; provider: string; reason: string }
+  | { kind: "bootstrap-failed"; error: string };
+
+/**
+ * Make the domain layer usable, then read the provider out of it.
+ *
+ * Extracted as a function returning a VALUE rather than inlined, so both
+ * failure branches are observable in a test without patching a module the hook
+ * reaches itself (`testing-standards.mdc §Testable Design`).
+ *
+ * `bootstrap` is `undefined` when a caller injected its own resolver and did not
+ * ask for one — that is how every pre-mt#5000 unit test stays hermetic.
+ */
+export async function runDepsStage(
+  resolve: typeof resolveNominationDeps,
+  bootstrap: typeof ensureHookDomainBootstrap | undefined
+): Promise<DepsStageOutcome> {
+  if (bootstrap !== undefined) {
+    const boot = await bootstrap();
+    if (!boot.ok) return { kind: "bootstrap-failed", error: boot.error };
+  }
+  const resolution = await resolve();
+  switch (resolution.kind) {
+    case "resolved":
+      return { kind: "resolved", deps: resolution.deps };
+    case "unconfigured":
+      return { kind: "deps-unconfigured", provider: resolution.provider };
+    case "unavailable":
+      return {
+        kind: "deps-unavailable",
+        provider: resolution.provider,
+        reason: resolution.reason,
+      };
+  }
+}
+
+/** The `deps` bag {@link nominatePendingClaims} accepts, named so the selector can take it. */
+type NominationInjection = {
+  resolve: typeof resolveNominationDeps;
+  run: typeof nominate;
+  bootstrap?: typeof ensureHookDomainBootstrap;
+};
+
+/**
+ * Decide whether this call bootstraps the domain, and with what.
+ *
+ * Pure and exported so the PRODUCTION answer is directly assertable (mt#5000).
+ * That matters more than it looks: the defect this fixes was not a wrong value
+ * anywhere, it was the production path taking the `undefined` branch — and every
+ * unit test injected a resolver, so no test could observe which branch it took.
+ * A test that cannot see the production branch is why 214 of 388 records
+ * degraded while the suite stayed green.
+ */
+export function selectBootstrap(
+  deps: NominationInjection | undefined
+): typeof ensureHookDomainBootstrap | undefined {
+  return deps?.resolve === undefined ? ensureHookDomainBootstrap : deps.bootstrap;
+}
+
 export async function nominatePendingClaims(
   finalMessage: string,
-  deps?: { resolve: typeof resolveNominationDeps; run: typeof nominate }
+  deps?: {
+    resolve: typeof resolveNominationDeps;
+    run: typeof nominate;
+    /**
+     * Injected only to cover the bootstrap-failure branch. Omitting it alongside
+     * an injected `resolve` opts OUT of the bootstrap entirely, which is what
+     * keeps the pre-existing unit tests free of real configuration IO.
+     */
+    bootstrap?: typeof ensureHookDomainBootstrap;
+  }
 ): Promise<NominationOutcome> {
   const tail = finalMessage.slice(-TAIL_WINDOW_CHARS);
   const prose = elideQuotedAndCodeContexts(tail);
@@ -566,22 +705,52 @@ export async function nominatePendingClaims(
   const resolve = deps?.resolve ?? resolveNominationDeps;
   const run = deps?.run ?? nominate;
 
-  // A SYNCHRONOUS throw from `resolve` happens at the CALL SITE, outside the
-  // race, so it bypasses the deadline entirely (PR #3544 R2). The try/catch is
-  // what contains it — and containing it matters because the shipped
-  // `resolveNominationDeps` has its own try/catch but the parameter is
-  // injectable and the type does not forbid throwing. This stage exists to
-  // degrade rather than crash the Stop hook.
+  // mt#5000: a hook is its own entry point, so it inherits neither the reflect
+  // polyfill nor the process-global configuration that `cli.ts` and the MCP
+  // server install at boot. `resolveNominationDeps` reaches the embedding
+  // factory, whose first statement is `await getConfiguration()` — so with no
+  // bootstrap it throws "Configuration not initialized", its own catch reports
+  // that as `unavailable` (a bare `null` until mt#5051), and this stage records
+  // `nomination-deps-unavailable` on
+  // every cold turn while every unit test passes (the `deps` parameter below is
+  // injectable, so tests never traverse the resolver). That is the mt#3019
+  // dead-path shape, and `domain-bootstrap`'s docblock already names the
+  // embedding-factory call as one of the three this must precede.
+  //
+  // It was the sole outlier: `retrospective-trigger-scanner`,
+  // `ask-routing-deferral-detector`, `code-mechanism-assertion-detector` and
+  // `knowledge-acquisition-detector` all bootstrap within a few lines of their
+  // resolve, and this hook's only call sat downstream in `runLookup`. Measured
+  // on its own log at 388 records: 214 `nomination-deps-unavailable` against 151
+  // rung-2 records that DID resolve — the 151 being turns where a
+  // bootstrap-calling sibling guard happened to run earlier in the same
+  // dispatcher process, since the bootstrap is idempotent and per-process. That
+  // accident is what made the defect read as intermittent.
+  //
+  // Skipped when a caller injected its own resolver and no bootstrap, which
+  // keeps the pre-existing tests hermetic.
+  const bootstrap = selectBootstrap(deps);
+
+  // A SYNCHRONOUS throw from `resolve` used to happen at the CALL SITE, outside
+  // the race, and this try/catch was what contained it (PR #3544 R2). mt#5000
+  // moved the call inside `runDepsStage`, an async function, so such a throw now
+  // surfaces as a REJECTION instead — still caught here, and now also bounded by
+  // the deadline rather than bypassing it. Containing it still matters for the
+  // same reason: the shipped `resolveNominationDeps` has its own try/catch, but
+  // the parameter is injectable and the type does not forbid throwing, and this
+  // stage exists to degrade rather than crash the Stop hook.
   //
   // An earlier revision ALSO deferred through `Promise.resolve().then(...)` to
   // convert the sync throw into a rejection. The negative control removed it:
   // with the defer reverted, the sync-throw test still passed, because the call
   // site is already inside this try block. Two mechanisms, one of them doing
   // nothing and untestable — so the defer is gone. That is the control earning
-  // its keep, not a cosmetic simplification.
-  let nominationDeps: Awaited<ReturnType<typeof resolveNominationDeps>> | typeof RESOLVE_TIMED_OUT;
+  // its keep, not a cosmetic simplification. The async boundary now does that
+  // conversion as a side effect of the extraction, which is why the defer stays
+  // gone rather than coming back.
+  let stage: DepsStageOutcome | typeof RESOLVE_TIMED_OUT;
   try {
-    nominationDeps = await withDeadline(resolve(), DEPS_RESOLVE_TIMEOUT_MS);
+    stage = await withDeadline(runDepsStage(resolve, bootstrap), DEPS_RESOLVE_TIMEOUT_MS);
   } catch (err) {
     return {
       claims: [],
@@ -589,15 +758,50 @@ export async function nominatePendingClaims(
       scores: [],
     };
   }
-  if (nominationDeps === RESOLVE_TIMED_OUT) {
+  if (stage === RESOLVE_TIMED_OUT) {
     // Distinct from `unavailable`: nothing is misconfigured, the resolve simply
     // did not return. Kept separate so the calibration stream can tell a
     // provider that is absent from one that is wedged — different remedies.
     return { claims: [], degradedReason: "nomination-deps-timeout", scores: [] };
   }
-  if (nominationDeps === null) {
-    return { claims: [], degradedReason: "nomination-deps-unavailable", scores: [] };
+  if (stage.kind === "bootstrap-failed") {
+    // NOT folded into `nomination-deps-unavailable`, which is the whole point of
+    // mt#5000's second half: "the process cannot read configuration" and "no
+    // provider is configured" have different remedies, and `ensureHookDomainBootstrap`
+    // hands back the actual message, so the record can carry the cause rather
+    // than a fixed label. `describeProviderResolutionFailure` in the same module
+    // is the precedent — it exists because a fixed string cost three days of
+    // misdiagnosis (mt#3750).
+    return {
+      claims: [],
+      degradedReason: `domain-bootstrap-failed: ${safeDegradedDetail(stage.error)}`,
+      scores: [],
+    };
   }
+  if (stage.kind === "deps-unconfigured") {
+    // The healthy local/dev state: the chosen provider simply has no key. A NEW
+    // label rather than a suffix on the old one, so the sweep can tell a turn
+    // that could not check because nothing was configured from one that could
+    // not check because something broke (mt#5051; ADR-035 rule 3).
+    return {
+      claims: [],
+      degradedReason: `nomination-deps-unconfigured: ${stage.provider}`,
+      scores: [],
+    };
+  }
+  if (stage.kind === "deps-unavailable") {
+    // A fault. Keeps the `nomination-deps-unavailable` prefix the sweep and
+    // `verify-stale-state-nomination-bootstrap.ts` already key on, and carries
+    // the provider plus the scrubbed cause in `describeProviderResolutionFailure`'s
+    // `<what>: <class>: <detail>` shape — the provider name plays `errorClass`'s
+    // role, discriminating at a glance even when the reason scrubs to nothing.
+    return {
+      claims: [],
+      degradedReason: `nomination-deps-unavailable: ${stage.provider}: ${safeDegradedDetail(stage.reason)}`,
+      scores: [],
+    };
+  }
+  const nominationDeps = stage.deps;
 
   const result = await run(prose, NOMINATION_EXEMPLARS, nominationDeps, {
     timeoutMs: NOMINATION_TIMEOUT_MS,
@@ -618,9 +822,37 @@ export async function nominatePendingClaims(
   // concerns is routinely in an adjacent sentence ("2. Start mt#4556 — its arms
   // are unmeasurable without it"). Proximity is what Rung 1 uses to bound a
   // phrase's reach; the semantic stage already bounds itself by meaning.
+  //
+  // mt#5008: with ONE exception, which is not a proximity rule and does not
+  // reopen the case above. When the nominated segment NAMES entity refs itself,
+  // it has identified its own subject — and a claim charged against some OTHER
+  // ref in the tail is then a misattribution the segment itself contradicts.
+  // The adjacent-sentence case the paragraph above protects is exactly the case
+  // where the segment names NOTHING, and that falls through unchanged.
+  //
+  // The measured effect on this detector's own corpus is recorded in mt#5008's
+  // `## Findings` rather than inlined here — it is a point-in-time number and
+  // this comment is not where it should go stale.
+  //
+  // Joined on `EntityRef.id`, not the raw ref text, because `collectEntityRefs`
+  // normalises `mt#N` and a `minsky://task/mt%23N` link target to the same id.
+  //
+  // PR #3648 R1 (BLOCKING, adopted): the narrowing FALLS BACK when it would
+  // select nothing. A segment's refs are drawn from the same elided prose as
+  // `refs`, so the intersection is non-empty for every fire in the corpus — but
+  // that is a measurement, not a guarantee: it holds only while the nominator
+  // returns verbatim substrings, which is its business and not ours. Without
+  // the fallback, a segmentation change that mangled a ref would silently
+  // convert a firing detection into no claims at all — the one outcome
+  // ADR-032 forbids ("a move may never silence a fire the operator acted on").
+  // Falling back to the prior all-refs pairing makes "no detection is silenced"
+  // structural instead of empirical.
   const claims: PendingClaim[] = [];
   for (const nomination of result.nominations) {
-    for (const entity of refs) {
+    const namedIds = new Set(collectEntityRefs(nomination.segment).map((e) => e.id));
+    const narrowed = refs.filter((entity) => namedIds.has(entity.id));
+    const scoped = narrowed.length > 0 ? narrowed : refs;
+    for (const entity of scoped) {
       claims.push({
         entity,
         assertion: {
@@ -783,7 +1015,7 @@ export function toolInputHaystack(turnLines: TranscriptLine[]): string {
  */
 function idIsBacked(haystack: string, id: string): boolean {
   // Escape first: an id carries `#`, and a future id form could carry more.
-  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escaped = escapeRegExp(id);
   // Trailing digit-boundary only. A LEADING boundary would be wrong: the ids
   // appear inside JSON strings (`"taskId":"mt#4555"`), where the preceding
   // character is a quote, not a word boundary.
@@ -1084,10 +1316,7 @@ export async function run(
   storeDir?: string
 ): Promise<GuardOutcome | null> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
   if (isOverride) {
     return {
       auditLines: [

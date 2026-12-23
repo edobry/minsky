@@ -85,7 +85,9 @@ describe("appendAskFormLintCalibrationRecord", () => {
 
   beforeEach(() => {
     priorStateHome = process.env[XDG_STATE_HOME];
-    process.env[XDG_STATE_HOME] = mkdtempSync(join(tmpdir(), "ask-form-lint-state-"));
+    const stateHome = mkdtempSync(join(tmpdir(), "ask-form-lint-state-"));
+    tempDirs.push(stateHome);
+    process.env[XDG_STATE_HOME] = stateHome;
   });
 
   afterEach(() => {

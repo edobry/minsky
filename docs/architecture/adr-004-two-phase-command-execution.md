@@ -82,7 +82,7 @@ Mandating it for all commands would create unnecessary ceremony for simple comma
 
 ### Alternative 1: Comments and code review only
 
-**Rejected because**: the mt#937 bug existed for weeks. Comments don't prevent; they inform.
+**Rejected because**: the validate-after-mutate bug in `session_start` (orphaned records) persisted despite comments. Comments don't prevent; they inform.
 
 ### Alternative 2: Full Effect-TS adoption
 
@@ -104,7 +104,7 @@ Mandating it for all commands would create unnecessary ceremony for simple comma
 - [Functional Core, Imperative Shell (Kenneth Lange)](https://kennethlange.com/functional-core-imperative-shell/)
 - [Domain Command Patterns: Validation (Jimmy Bogard)](https://www.jimmybogard.com/domain-command-patterns-validation/)
 - [The Typestate Pattern in Rust](https://cliffle.com/blog/rust-typestate/)
-- PR #606: Initial implementation in `session_start`
+- Initial implementation: `session_start`
 - Notion retrospective: "session_start orphaned records (validate-after-mutate bug)"
 
 ---

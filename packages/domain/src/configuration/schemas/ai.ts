@@ -79,7 +79,29 @@ export const openaiConfigSchema = aiProviderConfigSchema.extend({
  * Anthropic-specific configuration
  */
 export const anthropicConfigSchema = aiProviderConfigSchema.extend({
-  // Anthropic-specific settings can be added here
+  /**
+   * A long-lived subscription token from `claude setup-token`, distinct from
+   * `apiKey` in the one way that matters: **billing**. `apiKey` is metered
+   * against API credits; this authenticates against a Claude subscription.
+   *
+   * The distinction is carried in the key NAMES on purpose. Nothing else in
+   * the config vocabulary separates "already paid for" from "new spend", and
+   * an agent choosing between them can only see that difference if the schema
+   * shows it (mt#5019).
+   *
+   * Consumed by a headless `claude` run whose config dir is relocated, where
+   * the OAuth session does not follow. The consumption path is the
+   * **`CLAUDE_CODE_OAUTH_TOKEN`** environment variable, which is what
+   * `claude setup-token` mints this value for.
+   *
+   * An earlier version of this docblock named `apiKeyHelper via --settings`,
+   * read off `claude --help`'s `--bare` text. That text is about `--bare`'s
+   * auth restrictions and is not the documented path for a setup-token; the
+   * error mattered because mt#5018's harness design was written against it
+   * (mt#5023). Format: `sk-ant-oat01-…`, distinct from `apiKey`'s
+   * `sk-ant-api03-…`.
+   */
+  authToken: baseSchemas.optionalNonEmptyString,
 });
 
 /**

@@ -62,6 +62,7 @@
 // @see .minsky/hooks/negative-existence-claim-detector.ts — sibling adapter shape
 
 import { readInput, readHostCap, deriveBudgets } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
   resolveParentTranscriptLinesForPath,
@@ -149,9 +150,7 @@ export { MAX_EXCERPT_CHARS };
 
 function isOverridden(): string | undefined {
   const raw = process.env[OVERRIDE_ENV_VAR];
-  if (!raw) return undefined;
-  const v = raw.toLowerCase();
-  return v === "1" || v === "true" || v === "yes" ? raw : undefined;
+  return isTruthyEnvValue(raw) ? raw : undefined;
 }
 
 /**

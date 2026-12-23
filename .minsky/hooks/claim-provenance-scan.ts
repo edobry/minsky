@@ -64,10 +64,11 @@
 // @see ADR-042 — why this sits at the write seam rather than at READY or merge
 
 import { readInput } from "./types";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 import { findToolCallsWithResults, extractToolUseNames } from "./transcript";
-import { readAuthoredSpecText } from "./authored-spec-text";
+import { readAuthoredSpecText, targetTaskId } from "./authored-spec-text";
 import type { SpecTextRead } from "./authored-spec-text";
 // Spec prose is not known-ASCII — em dashes and backticked identifiers are
 // routine — so the calibration excerpt cannot use a bare `.slice`, which may
@@ -82,6 +83,9 @@ import {
   taskIdsWithSpecRead,
   taskIdsWithStatusRead,
 } from "./evidence-provenance-table";
+
+// `targetTaskId` lives in `authored-spec-text.ts`; `scripts/replay-claim-provenance.ts` imports it from here.
+export { targetTaskId };
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -616,17 +620,6 @@ export function claimsRemainingWork(specText: string, ownTaskId: string | null):
   );
 }
 
-/**
- * The task id this write is targeting, which is the referent of "this task".
- *
- * `tasks_create` carries none, and that is correct rather than a gap — see
- * {@link remainingWorkSubjects}.
- */
-export function targetTaskId(toolInput: Record<string, unknown> | undefined): string | null {
-  const raw = toolInput?.["taskId"];
-  return typeof raw === "string" && raw.trim() !== "" ? raw : null;
-}
-
 // ---------------------------------------------------------------------------
 // Claim recognition — a CAUSAL ATTRIBUTION to another task (mt#4876)
 // ---------------------------------------------------------------------------
@@ -805,11 +798,7 @@ export function claimsCausalTaskAttribution(specText: string, ownTaskId: string 
 
 export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  if (
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes"
-  ) {
+  if (isTruthyEnvValue(overrideVal)) {
     return {
       auditLines: [
         `[claim-provenance-scan] OVERRIDE: ack=${overrideVal} session=${
@@ -820,7 +809,7 @@ export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | 
   }
 
   const base = {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
     toolName: input.tool_name ?? null,
   };

@@ -21,6 +21,7 @@ import { readTextFileSync } from "@minsky/shared/fs";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
+import { renderScopedRulesSection, type ScopedRuleLoader } from "./scoped-rules";
 
 export type PromptType = "implementation" | "refactor" | "review" | "cleanup" | "audit";
 
@@ -99,6 +100,11 @@ export interface GeneratePromptParams {
    */
   harness?: AgentHarness;
   /**
+   * Name the type's skills in a Claude Code prompt too (mt#5989). For a caller
+   * that may start the worker some other way than as that agent type.
+   */
+  nameSkills?: boolean;
+  /**
    * Workspace root used to resolve `.claude/agents/<type>.md` and
    * `.claude/skills/<name>/SKILL.md` on the standalone path. Defaults to
    * `process.cwd()`.
@@ -110,6 +116,11 @@ export interface GeneratePromptParams {
    * `<workspacePath>/.claude/skills`.
    */
   skillLoader?: SkillLoader;
+  /**
+   * Inject a custom scoped-rule loader (test seam, mt#5784). Defaults to the
+   * filesystem-backed one, which reads `<sessionDir>/.claude/rules`.
+   */
+  scopedRuleLoader?: ScopedRuleLoader;
   /**
    * Dispatch intent (mt#2865). Defaults to `"implementation"` — omitting
    * this param produces byte-identical output to before this field existed.
@@ -230,7 +241,7 @@ const SKILL_REFERENCES: Record<PromptType, string[]> = {
   implementation: ["implement-task", "prepare-pr", "testing-guide", "error-handling"],
   refactor: ["code-organization", "testing-guide"],
   review: ["review-pr"],
-  cleanup: ["code-organization", "fix-skipped-tests"],
+  cleanup: ["code-organization", "testing-guide"],
   audit: [],
 };
 
@@ -391,7 +402,7 @@ ${scopeNotes.trim()}`;
  *   - bare hash (`"#1524"`)            → `"mt#1524"` (no project hint → default)
  *   - chained prefixes (`"mt#mt#1524"`)→ `"mt#1524"` (last project wins; PR #938 R4)
  *
- * Mirrors `TASK_ID_PREFIX_RE` in `pr-conventional-title.ts` which accepts
+ * Like `TASK_ID_PREFIX_RE` in `pr-conventional-title.ts`, matches
  * `<letters>[#-]` for the project prefix.
  *
  * The default project (`"mt"`) is used only when the input has no project
@@ -447,8 +458,9 @@ Do NOT merge the PR.`;
 }
 
 /**
- * Read-only-bound section (mt#2865). Explicitly names the gated tool
- * family and points the agent at the sanctioned alternative (report back;
+ * Read-only-bound section (mt#2865). Says in words what the write gate
+ * refuses, since a list of tools here goes out of date, and points the
+ * agent at the sanctioned alternative (report back;
  * the parent decides) — the originating incident's fork ran for ~70
  * minutes past its bounded directive despite the harness's OWN
  * fork-boilerplate prompt already saying "execute ONE directive, then
@@ -459,7 +471,7 @@ function renderReadOnlyBoundSection(): string {
   return `
 ## Read-Only Dispatch Bound
 
-${READ_ONLY_DECLARATION} (mt#2865). A structural write-gate DENIES \`session_commit\`, \`session_edit_file\`, \`session_write_file\`, \`session_search_replace\`, \`session_pr_create\`, and \`session_pr_edit\` for this session while the declaration is live — do not attempt them; the denial will not go away on retry.
+${READ_ONLY_DECLARATION} (mt#2865). A structural write-gate DENIES every session tool that changes files, commits, this session or its pull request while the declaration is live — do not attempt them; the denial will not go away on retry. Posting a review with \`session_pr_review_submit\` stays allowed.
 
 Execute the instructions above, then report your findings back. Do not continue past them into implementation work, even if the surrounding session context makes further work seem natural — a prior incident (mt#2865) traced a ~70-minute, ~197-tool-call scope violation to exactly that pattern (a bounded read-only dispatch that inherited an active implementation context and kept going). If your directive turns out to genuinely require a write, stop and report that back instead of working around the gate.`;
 }
@@ -478,6 +490,7 @@ function renderSubagentOperatingEnvelope(
 ): string {
   const displayId = normalizeTaskIdForDisplay(taskId);
   if (readOnly) {
+    // No handoff file: the write gate refuses the session tools that would write one (mt#5870).
     return `
 ${ENVELOPE_HEADER}
 
@@ -486,14 +499,12 @@ You have a bounded tool-call budget per dispatch. Recent dispatches have cut off
 **Budget awareness.** Hand off *before* you run out, not after. Don't save the summary for the end.
 
 **Graceful exit.** When you sense pressure (output feels constrained, compaction warnings, budget near exhaustion), stop investigating new areas:
-1. Write a handoff note to \`.minsky/sessions/${sessionId}/handoff.md\` with four fields:
+1. Put a handoff into your final message, with four fields:
    - **Done:** findings produced this dispatch
    - **In progress:** partial investigation, with file paths and line ranges
    - **Remaining:** what still needs reviewing
    - **Known issues:** concerns or blockers encountered
-2. Exit early with a brief summary citing the handoff path
-
-**Handoff path convention.** The canonical handoff location is \`.minsky/sessions/${sessionId}/handoff.md\`. Main-agent recovery reads this first — leaving it unwritten forces expensive re-investigation.`;
+2. Exit early. Your final message is what the main agent reads, so it has to stand on its own.`;
   }
 
   return `
@@ -536,7 +547,8 @@ interface SkillSectionPlan {
  * Decide what skill content (if any) to inject into the prompt for this
  * harness, and produce both the rendered string and the metadata list.
  *
- * - native harness → no inline skill section; harness preloads via agent def
+ * - native harness → no inline skill section; harness preloads via agent def.
+ *   With `nameSkills`, the `/skill-name` references, but still nothing embedded
  * - standalone harness with agent def found → embed skill bodies inline
  * - standalone harness without agent def → fall back to legacy `/skill-name`
  *   references (also empty `skillsEmbedded` since nothing is actually embedded)
@@ -545,10 +557,12 @@ function planSkillSection(
   type: PromptType,
   harness: AgentHarness,
   workspacePath: string,
-  loader: SkillLoader
+  loader: SkillLoader,
+  nameSkills: boolean = false
 ): SkillSectionPlan {
   if (harness === "claude-code") {
-    return { skillsEmbedded: [], rendered: "" };
+    const rendered = nameSkills ? renderSkillReferences(SKILL_REFERENCES[type]) : "";
+    return { skillsEmbedded: [], rendered };
   }
 
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[type];
@@ -606,6 +620,21 @@ function generateSinglePrompt(
   // dispatch carries the same scope prose in every batch.
   if (params.scopeNotes && params.scopeNotes.trim().length > 0) {
     sections.push(renderScopeNotesSection(params.scopeNotes));
+  }
+
+  // mt#5784: per batch, so each batch lists only the rules for its own files.
+  // Claude Code only: `.claude/rules` and CLAUDE.md are its conventions.
+  const scopedRules =
+    params.harness === "claude-code"
+      ? renderScopedRulesSection(
+          params.sessionDir,
+          effectiveScope,
+          readOnlyIntent || type === "review" || type === "audit",
+          params.scopedRuleLoader
+        )
+      : "";
+  if (scopedRules) {
+    sections.push(scopedRules);
   }
 
   if (type === "review") {
@@ -691,7 +720,9 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
   const skillLoader = params.skillLoader ?? defaultSkillLoader;
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[type];
 
-  const skillPlan = planSkillSection(type, harness, workspacePath, skillLoader);
+  const { nameSkills } = params;
+  const skillPlan = planSkillSection(type, harness, workspacePath, skillLoader, nameSkills);
+  const resolvedParams = { ...params, harness };
 
   const needsBatching = scope && scope.length > SCOPE_WARNING_THRESHOLD;
 
@@ -709,7 +740,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
     const batches: GeneratePromptResult[] = chunks.map((chunk, idx) => {
       const batchIndex = idx + 1;
       const prompt = generateSinglePrompt(
-        params,
+        resolvedParams,
         skillPlan.rendered,
         chunk,
         batchIndex,
@@ -741,7 +772,7 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
     };
   }
 
-  const prompt = generateSinglePrompt(params, skillPlan.rendered);
+  const prompt = generateSinglePrompt(resolvedParams, skillPlan.rendered);
 
   return {
     prompt,

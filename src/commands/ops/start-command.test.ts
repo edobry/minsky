@@ -3,25 +3,27 @@
  *
  * Covers:
  * - Command registers correctly and is discoverable
- * - Health endpoint responds to GET /health with 200
- * - SIGTERM shuts down cleanly within 5s
+ * - Hosted shutdown ordering and deadlines
  * - parsePositiveIntEnv utility function
  *
  * @see mt#2101 — implementation task
  */
 
 import { describe, expect, test, mock } from "bun:test";
-import { spawn } from "child_process";
 import path from "path";
 import { gzipSync } from "node:zlib";
 import {
+  createOpsStartCommand,
+  startHostedOps,
   parsePositiveIntEnv,
   adoptionSweeperTick,
   adoptionSweeperPositiveControlCanary,
   ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME,
   classifyCallsiteCheckUnavailable,
   classifyDryRunProposedFiling,
+  OPS_LOOP_DEFINITIONS,
   type EmitEventFn,
+  type ExecAsyncFn,
   type CallsiteCheckResult,
 } from "./start-command";
 import {
@@ -102,80 +104,215 @@ describe("parsePositiveIntEnv", () => {
   });
 });
 
+describe("hosted Ops shutdown", () => {
+  const signal = "SIGTERM";
+  const budget = 2000;
+  function fixture(
+    options: {
+      tick?: () => Promise<void>;
+      cancel?: () => void;
+      stop?: () => Promise<void>;
+      close?: () => Promise<void>;
+    } = {}
+  ) {
+    const events: string[] = [];
+    let now = 0;
+    const timers = new Map<() => void, number>();
+    const stopping = Promise.withResolvers<void>();
+    let run!: () => Promise<void>;
+    const container = {
+      async close() {
+        events.push("close");
+        await options.close?.();
+      },
+    } as unknown as AppContainerInterface;
+    let shutdown!: (reason: string) => Promise<void>;
+    withEnv("__TEST_HOSTED_ENABLED", "true", () => {
+      shutdown = startHostedOps({
+        container,
+        timeoutMs: budget,
+        clock: {
+          now: () => now,
+          schedule(callback, ms) {
+            timers.set(callback, now + ms);
+            return () => timers.delete(callback);
+          },
+        },
+        definitions: (options.cancel ? ["first", "second"] : ["fixture"]).map((name) => ({
+          name,
+          envPrefix: "__TEST_HOSTED",
+          defaultIntervalMs: 1000,
+          executeFlag: null,
+          tick() {
+            events.push("tick");
+            return options.tick?.() ?? Promise.resolve();
+          },
+        })),
+        schedule(callback) {
+          run = callback;
+          return () => {
+            events.push("cancel");
+            options.cancel?.();
+          };
+        },
+        serve: () => ({
+          async stop() {
+            events.push("stop");
+            stopping.resolve();
+            await options.stop?.();
+          },
+        }),
+        exit: (code) => events.push(`exit ${code}`),
+      });
+    });
+    function advance(ms: number) {
+      now += ms;
+      for (const [callback, due] of [...timers]) {
+        if (due <= now && timers.delete(callback)) callback();
+      }
+    }
+    return { events, run, shutdown, advance, stopping: stopping.promise };
+  }
+
+  test("signals join one drain, reject queued callbacks and await server stop before close", async () => {
+    const tick = Promise.withResolvers<void>();
+    const stop = Promise.withResolvers<void>();
+
+    const { events, run, shutdown, advance, stopping } = fixture({
+      tick: () => tick.promise,
+      stop: () => stop.promise,
+    });
+    const active = run();
+    const first = shutdown(signal);
+    const second = shutdown("SIGINT");
+    expect(second).toBe(first);
+    expect(events).toEqual(["tick", "cancel"]);
+    tick.resolve();
+    await active;
+    await stopping;
+    await run();
+    expect(events).toEqual(["tick", "cancel", "stop"]);
+    advance(budget - 1);
+    stop.resolve();
+    await Promise.all([first, second]);
+    expect(events).toEqual(["tick", "cancel", "stop", "close", "exit 0"]);
+  });
+
+  test("a tick finishing just before the deadline can close immediately", async () => {
+    const tick = Promise.withResolvers<void>();
+    const { run, shutdown, events, advance } = fixture({ tick: () => tick.promise });
+    const active = run();
+    const done = shutdown(signal);
+    await Bun.sleep(0);
+    advance(budget - 2);
+    await Bun.sleep(0);
+    tick.resolve();
+    await active;
+    await Bun.sleep(0);
+    advance(2);
+    await done;
+    expect(events).toEqual(["tick", "cancel", "stop", "close", "exit 0"]);
+  });
+
+  test("cancels all intervals even when the first throws", async () => {
+    let count = 0;
+    const { events, run, shutdown } = fixture({
+      cancel() {
+        if (++count === 1) throw new Error("cancel failed");
+      },
+    });
+    await shutdown(signal);
+    await run();
+    expect(events).toEqual(["cancel", "cancel", "stop", "close", "exit 1"]);
+  });
+
+  test("a synchronous tick error releases the slot for another tick and shutdown", async () => {
+    const { events, run, shutdown } = fixture({
+      tick() {
+        throw new Error("tick failed");
+      },
+    });
+    await run();
+    await run();
+    await shutdown(signal);
+    expect(events).toEqual(["tick", "tick", "cancel", "stop", "close", "exit 0"]);
+  });
+
+  for (const phase of ["tick", "stop", "close"] as const) {
+    test(`exits unsuccessfully when ${phase} stalls`, async () => {
+      const entered = Promise.withResolvers<void>();
+      const { events, run, shutdown, advance } = fixture({
+        [phase]: () => {
+          entered.resolve();
+          return new Promise<void>(() => {});
+        },
+      });
+      if (phase === "tick") void run();
+      const done = shutdown(signal);
+      await entered.promise;
+      advance(budget);
+      await done;
+      expect(events.filter((event) => event.startsWith("exit"))).toEqual(["exit 1"]);
+    });
+  }
+
+  test("reports a rejected container close as unsuccessful", async () => {
+    const { events, shutdown } = fixture({
+      close: async () => {
+        throw new Error("close failed");
+      },
+    });
+    await shutdown(signal);
+    expect(events).toEqual(["cancel", "stop", "close", "exit 1"]);
+  });
+
+  for (const mode of [[], ["--local-daemon"]]) {
+    test(`rejects invalid drain configuration before initialization in ${mode[0] ?? "hosted mode"}`, async () => {
+      const key = "OPS_DRAIN_TIMEOUT_MS";
+      const original = process.env[key];
+      let initialized = false;
+      const container = {
+        async initialize() {
+          initialized = true;
+          throw new Error("unexpected initialization");
+        },
+      } as unknown as AppContainerInterface;
+      try {
+        process.env[key] = "0";
+        await expect(
+          createOpsStartCommand(container).parseAsync(mode, { from: "user" })
+        ).rejects.toThrow(key);
+        expect(initialized).toBe(false);
+      } finally {
+        if (original === undefined) delete process.env[key];
+        else process.env[key] = original;
+      }
+    });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Integration tests: ops start command boot + health endpoint
 // ---------------------------------------------------------------------------
 
-const CLI_PATH = path.resolve(__dirname, "../../cli.ts");
+// Live health and signal checks run via bun run test:ops (tests/ops/start-command.test.ts).
 
-/**
- * Spawn `bun <CLI_PATH> ops start` with a random port (0 = OS-assigned).
- */
-function spawnOpsStart(env?: Record<string, string>) {
-  return spawn("bun", [CLI_PATH, "ops", "start", "--port", "0"], {
-    stdio: ["pipe", "pipe", "pipe"],
-    env: { ...process.env, ...env },
+describe("OPS_LOOP_DEFINITIONS", () => {
+  test("each loop declares its execute flag; only the toil miner has no dry-run", () => {
+    // The flag is what makes a loop live, and a loop without a dry-run must
+    // not run before something says live.
+    expect(OPS_LOOP_DEFINITIONS.map((loop) => [loop.name, loop.executeFlag])).toEqual([
+      ["adoption-sweeper", "ADOPTION_SWEEPER_EXECUTE"],
+      ["toil-miner", "TOIL_MINER_EXECUTE"],
+      ["remainder-expiry", "REMAINDER_EXPIRY_EXECUTE"],
+      ["package-lifecycle", "PACKAGE_LIFECYCLE_EXECUTE"],
+      ["table-writes", "TABLE_WRITES_EXECUTE"],
+    ]);
+    expect(OPS_LOOP_DEFINITIONS.filter((loop) => loop.hasDryRun === false)).toEqual([
+      expect.objectContaining({ name: "toil-miner" }),
+    ]);
   });
-}
-
-/** Result returned from waitForExit: exit code + accumulated output. */
-interface ExitResult {
-  code: number | null;
-  output: string;
-}
-
-/**
- * Wait for a child process to exit, resolving with exit code + accumulated output.
- * Rejects after `timeoutMs` if the process has not exited.
- */
-function waitForExit(proc: ReturnType<typeof spawn>, timeoutMs: number): Promise<ExitResult> {
-  return new Promise((resolve, reject) => {
-    let output = "";
-    proc.stdout?.on("data", (chunk: Buffer) => {
-      output += chunk.toString();
-    });
-    proc.stderr?.on("data", (chunk: Buffer) => {
-      output += chunk.toString();
-    });
-    const timer = setTimeout(() => {
-      proc.kill("SIGKILL");
-      reject(new Error(`Process did not exit within ${timeoutMs}ms. Output: ${output}`));
-    }, timeoutMs);
-    proc.on("exit", (code) => {
-      clearTimeout(timer);
-      resolve({ code, output });
-    });
-  });
-}
-
-/**
- * Wait for a specific marker string to appear in the child's output.
- * Rejects after `timeoutMs` if the marker never appears.
- */
-function waitForOutput(
-  proc: ReturnType<typeof spawn>,
-  marker: string,
-  timeoutMs: number
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let output = "";
-    const timer = setTimeout(() => {
-      proc.kill("SIGKILL");
-      reject(new Error(`Marker "${marker}" not seen within ${timeoutMs}ms. Output: ${output}`));
-    }, timeoutMs);
-
-    const handler = (chunk: Buffer) => {
-      output += chunk.toString();
-      if (output.includes(marker)) {
-        clearTimeout(timer);
-        resolve(output);
-      }
-    };
-
-    proc.stdout?.on("data", handler);
-    proc.stderr?.on("data", handler);
-  });
-}
+});
 
 describe("ops start command", () => {
   test("createOpsStartCommand returns a Command named 'start'", async () => {
@@ -195,70 +332,6 @@ describe("ops start command", () => {
     const subNames = cmd.commands.map((c) => c.name());
     expect(subNames).toContain("start");
   });
-
-  test("GET /health returns 200 with loop status", async () => {
-    // Skip if no DB config — can't initialize the domain container
-    if (!process.env["DATABASE_URL"] && !process.env["MINSKY_PERSISTENCE_POSTGRES_URL"]) {
-      console.log("SKIP: no database URL configured, skipping integration test");
-      return;
-    }
-
-    const proc = spawnOpsStart();
-
-    // Wait for the server to log that it's listening.
-    const output = await waitForOutput(proc, "ops_server.listening", 30_000);
-
-    // Extract the port from the log output (Bun assigns a random port for port 0).
-    // Log line example: "port":12345
-    const portMatch = output.match(/"port"\s*:\s*(\d+)/);
-    expect(portMatch).not.toBeNull();
-    const portStr = portMatch?.[1] ?? "";
-    expect(portStr).not.toBe("");
-    const assignedPort = parseInt(portStr, 10);
-
-    // Probe the health endpoint.
-    const resp = await fetch(`http://127.0.0.1:${assignedPort}/health`);
-    expect(resp.status).toBe(200);
-
-    const body = (await resp.json()) as {
-      service: string;
-      status: string;
-      loops: Array<{ name: string; enabled: boolean }>;
-    };
-    expect(body.service).toBe("minsky-ops");
-    expect(body.status).toBe("ok");
-    expect(Array.isArray(body.loops)).toBe(true);
-
-    // Verify adoption-sweeper loop is registered (disabled by default).
-    const sweeper = body.loops.find((l) => l.name === "adoption-sweeper");
-    expect(sweeper).toBeDefined();
-    expect(sweeper?.enabled).toBe(false);
-
-    // Send SIGTERM and verify clean shutdown within 5s.
-    proc.kill("SIGTERM");
-    const exitResult = await waitForExit(proc, 5_000);
-    expect(exitResult.code).toBe(0);
-  }, 35_000);
-
-  test("SIGTERM shuts down cleanly within 5s", async () => {
-    // Skip if no DB config
-    if (!process.env["DATABASE_URL"] && !process.env["MINSKY_PERSISTENCE_POSTGRES_URL"]) {
-      console.log("SKIP: no database URL configured, skipping integration test");
-      return;
-    }
-
-    const proc = spawnOpsStart();
-
-    // Wait for initialization log.
-    await waitForOutput(proc, "ops_service.started", 30_000);
-
-    // Send SIGTERM.
-    proc.kill("SIGTERM");
-
-    // Expect clean exit (code 0) within 5s.
-    const result = await waitForExit(proc, 5_000);
-    expect(result.code).toBe(0);
-  }, 35_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -289,6 +362,130 @@ const REPO_ROOT = path.resolve(__dirname, "../../..");
 const CALLSITE_CHECK_UNAVAILABLE_EVENT = "adoption_sweeper.callsite_check_unavailable";
 const DRY_RUN_PROPOSED_FILING_EVENT = "adoption_sweeper.dry_run_proposed_filing";
 const POSITIVE_CONTROL_SOURCE = "positive_control";
+
+describe("adoptionSweeperTick follow-up lookup", () => {
+  const taskId = "mt#5544";
+  const signalName = "firstExport";
+  const title = `${taskId} adoption: ${signalName}`;
+  const unavailable = "adoption_sweeper.follow_up_lookup_unavailable";
+  const failure = /follow-up lookup unavailable for 1 signal/;
+
+  function fixture(execAsyncFn?: ExecAsyncFn) {
+    const tasks: Array<{ id: string; title: string; status: string }> = [];
+    const events: Parameters<typeof collectingEmitEvent>[0] = [];
+    let failNextLookup = false;
+    let signals = [signalName];
+    const container = makeFakeContainer({
+      getWorkspacePath: () => REPO_ROOT,
+      async listTasks(opts?: { status?: string }) {
+        if (opts?.status === "DONE") return [{ id: taskId, status: "DONE" }];
+        if (failNextLookup) {
+          failNextLookup = false;
+          throw new Error("private backend detail");
+        }
+        return tasks;
+      },
+      getTaskSpecContent: () => ({
+        content: signals.map((name) => `export function ${name}() {}`).join("\n"),
+      }),
+      createTaskFromTitleAndSpec(name: string, _spec: string, opts: { status: string }) {
+        const task = { id: `mt#${tasks.length + 1}`, title: name, status: opts.status };
+        tasks.push(task);
+        return task;
+      },
+    });
+    return {
+      tasks,
+      events,
+      run({ failLookup = false, execute = true, secondSignal = false } = {}) {
+        failNextLookup = failLookup;
+        signals = secondSignal ? [signalName, "secondExport"] : [signalName];
+        return adoptionSweeperTick(container, {
+          executeOverride: execute,
+          execAsyncFn,
+          hasLocalRepoOverride: execAsyncFn !== undefined,
+          fetchRepoSourceSnapshotFn: async () => ({
+            status: "ok",
+            snapshot: {
+              files: new Map([
+                ["src/canary.ts", `function ${ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME}() {}`],
+              ]),
+            },
+          }),
+          emitEvent: collectingEmitEvent(events),
+        });
+      },
+    };
+  }
+
+  test("failed replay lookup preserves the committed TODO and reports only signal context", async () => {
+    // mt#5544: the first create committed, but replay cannot see whether it did.
+    const { tasks, events, run } = fixture();
+    await run();
+    const committed = [{ id: "mt#1", title, status: "TODO" }];
+    expect(tasks).toEqual(committed);
+
+    const result = await run({ failLookup: true }).catch((error: unknown) => error);
+    expect(tasks).toEqual(committed);
+    expect(result).toBeInstanceOf(Error);
+    expect(result).toMatchObject({ message: expect.stringMatching(failure) });
+    expect(events).toEqual([
+      {
+        level: "error",
+        event: unavailable,
+        payload: { event: unavailable, taskId, signalKind: "function", signalName },
+      },
+    ]);
+  });
+
+  test("files a genuine miss and skips a visible exact match ignoring case", async () => {
+    const { tasks, run } = fixture();
+    tasks.push({ id: "mt#9", title: `${title} extra`, status: "TODO" });
+    await run();
+    expect(tasks.map((task) => task.title)).toEqual([`${title} extra`, title]);
+    tasks[1] = { id: "mt#2", title: title.toUpperCase(), status: "TODO" };
+    await run();
+    expect(tasks).toHaveLength(2);
+  });
+
+  test("files the second signal before rejecting for the first lookup", async () => {
+    const { tasks, run } = fixture();
+    await expect(run({ failLookup: true, secondSignal: true })).rejects.toThrow(failure);
+    expect(tasks.map((task) => task.title)).toEqual([`${taskId} adoption: secondExport`]);
+  });
+
+  test("reports both unavailable checks in the same tick error", async () => {
+    const { run, tasks } = fixture(async (command) => {
+      if (command.includes("secondExport")) throw new Error("private grep detail");
+      const canary = command.includes(ADOPTION_SWEEPER_POSITIVE_CONTROL_SIGNAL_NAME);
+      return { stdout: canary ? "src/canary.ts" : "", stderr: "" };
+    });
+
+    const error = await run({ failLookup: true, secondSignal: true }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toMatch(failure);
+    expect(message).toContain(unavailable);
+    expect(message).toContain("callsite check unavailable for 1 signal");
+    expect(message).toContain(CALLSITE_CHECK_UNAVAILABLE_EVENT);
+    expect(message).not.toContain("private");
+    expect(tasks).toHaveLength(0);
+  });
+
+  test("dry-run proposes a confirmed miss without writing", async () => {
+    const { tasks, events, run } = fixture();
+    await run({ execute: false });
+    expect(tasks).toHaveLength(0);
+    expect(events.map((entry) => entry.event)).toEqual([DRY_RUN_PROPOSED_FILING_EVENT]);
+  });
+
+  test("dry-run rejects an unavailable lookup without proposing or writing", async () => {
+    const { tasks, events, run } = fixture();
+    await expect(run({ execute: false, failLookup: true })).rejects.toThrow(failure);
+    expect(tasks).toHaveLength(0);
+    expect(events.map((entry) => entry.event)).toEqual([unavailable]);
+  });
+});
 
 describe("adoptionSweeperTick", () => {
   test("local git-grep command failure hard-skips: distinct log event, no task creation, tick rejects", async () => {
@@ -897,4 +1094,48 @@ describe("classifyDryRunProposedFiling (pure core)", () => {
       proposedTitle: "mt#123 adoption: foo",
     });
   });
+});
+
+describe("required Ops handoff startup", () => {
+  const file = ["--state-file", "/state/ops/loops.json"];
+  const daemon = ["--local-daemon"];
+  const complete = [...daemon, ...file];
+  const modes = [
+    { args: [] },
+    { args: file },
+    { args: daemon },
+    { args: complete, adoption: "true" },
+    { args: complete, adoption: "false", lifecycle: "false" },
+  ];
+  for (const { args, adoption, lifecycle } of modes) {
+    test(`rejects incompatible handoff before initialization ${JSON.stringify({ args, adoption, lifecycle })}`, async () => {
+      const key = "OPS_REQUIRED_STATE_SHA256";
+      const settings: Record<string, string> = {
+        OPS_EXCLUSIVE_STATE: "true",
+        [key]: "a".repeat(64),
+        ADOPTION_SWEEPER_ENABLED: adoption ?? "false",
+        PACKAGE_LIFECYCLE_ENABLED: lifecycle ?? "true",
+      };
+      const saved = new Map(Object.keys(settings).map((name) => [name, process.env[name]]));
+      let calls = 0;
+      const container = {
+        initialize: async () => {
+          calls++;
+          throw new Error("unexpected initialization");
+        },
+      } as unknown as AppContainerInterface;
+      try {
+        Object.assign(process.env, settings);
+        await expect(
+          createOpsStartCommand(container).parseAsync(args, { from: "user" })
+        ).rejects.toThrow(key);
+        expect(calls).toBe(0);
+      } finally {
+        for (const [name, value] of saved) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+    });
+  }
 });

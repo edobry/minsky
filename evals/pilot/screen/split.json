@@ -1,0 +1,1055 @@
+{
+  "seed": "mt5456-stock-screen-2026-12-19",
+  "rule": {
+    "min_production_files": 2,
+    "family_depth": 4,
+    "order": "sha256(seed|repository|family) for families, sha256(seed|task) within a split",
+    "replacement": "a task failing task preflight is excluded and the next task in order is taken"
+  },
+  "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "splits": {
+    "discovery": [
+      {
+        "task": "instance_NodeBB__NodeBB-0f788b8eaa4bba3c142d171fd941d015c53b65fc-v0ec6d6c2baf3cb4797482ce4829bc25cd5716649",
+        "repository": "NodeBB",
+        "family": "src/topics",
+        "production_files": 2,
+        "reference_lines": 61,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 3195,
+        "hard51": false,
+        "split": "discovery",
+        "order": 1
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-04998908ba6721d64eba79ae3b65a351dcfbc5b5-vnan",
+        "repository": "NodeBB",
+        "family": "src/user",
+        "production_files": 11,
+        "reference_lines": 151,
+        "public_tests": 2,
+        "hidden_tests": 0,
+        "instruction_chars": 3254,
+        "hard51": false,
+        "split": "discovery",
+        "order": 2
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-f083cd559d69c16481376868c8da65172729c0ca-vnan",
+        "repository": "NodeBB",
+        "family": "src/database",
+        "production_files": 4,
+        "reference_lines": 102,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 3434,
+        "hard51": false,
+        "split": "discovery",
+        "order": 3
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-b1f9ad5534bb3a44dab5364f659876a4b7fe34c1-vnan",
+        "repository": "NodeBB",
+        "family": "public/openapi/read/topic",
+        "production_files": 7,
+        "reference_lines": 106,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2018,
+        "hard51": false,
+        "split": "discovery",
+        "order": 4
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-4327a09d76f10a79109da9d91c22120428d3bdb9-vnan",
+        "repository": "NodeBB",
+        "family": "src/categories",
+        "production_files": 8,
+        "reference_lines": 42,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2001,
+        "hard51": false,
+        "split": "discovery",
+        "order": 5
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-f48ed3658aab7be0f1165d4c1f89af48d7865189-v0495b863a912fbff5749c67e860612b91825407c",
+        "repository": "NodeBB",
+        "family": "src/messaging",
+        "production_files": 7,
+        "reference_lines": 50,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 4147,
+        "hard51": false,
+        "split": "discovery",
+        "order": 6
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-397835a05a8e2897324e566b41c5e616e172b4af-v89631a1cdb318276acb48860c5d78077211397c6",
+        "repository": "NodeBB",
+        "family": "src/database/mongo",
+        "production_files": 3,
+        "reference_lines": 29,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2030,
+        "hard51": false,
+        "split": "discovery",
+        "order": 7
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-445b70deda20201b7d9a68f7224da751b3db728c-v4fbcfae8b15e4ce5d132c408bca69ebb9cf146ed",
+        "repository": "NodeBB",
+        "family": "src/api",
+        "production_files": 2,
+        "reference_lines": 30,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 3924,
+        "hard51": false,
+        "split": "discovery",
+        "order": 8
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-767973717be700f46f06f3e7f4fc550c63509046-vnan",
+        "repository": "NodeBB",
+        "family": "src/user",
+        "production_files": 9,
+        "reference_lines": 324,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 3223,
+        "hard51": false,
+        "split": "discovery",
+        "order": 9
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-f2082d7de85eb62a70819f4f3396dd85626a0c0a-vd59a5728dfc977f44533186ace531248c2917516",
+        "repository": "NodeBB",
+        "family": "public/src/client",
+        "production_files": 6,
+        "reference_lines": 120,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2727,
+        "hard51": false,
+        "split": "discovery",
+        "order": 10
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-82562bec444940608052f3e4149e0c61ec80bf3f-vd59a5728dfc977f44533186ace531248c2917516",
+        "repository": "NodeBB",
+        "family": "public/src/client/topic",
+        "production_files": 2,
+        "reference_lines": 49,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 1871,
+        "hard51": false,
+        "split": "discovery",
+        "order": 11
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-b398321a5eb913666f903a794219833926881a8f-vd59a5728dfc977f44533186ace531248c2917516",
+        "repository": "NodeBB",
+        "family": "src/messaging",
+        "production_files": 11,
+        "reference_lines": 76,
+        "public_tests": 3,
+        "hidden_tests": 0,
+        "instruction_chars": 3685,
+        "hard51": false,
+        "split": "discovery",
+        "order": 12
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-087e6020e490b4a1759f38c1ad03869511928263-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+        "repository": "NodeBB",
+        "family": "src/user",
+        "production_files": 4,
+        "reference_lines": 36,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2901,
+        "hard51": false,
+        "split": "discovery",
+        "order": 13
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-6ea3b51f128dd270281db576a1b59270d5e45db0-vnan",
+        "repository": "NodeBB",
+        "family": "src/database/mongo",
+        "production_files": 3,
+        "reference_lines": 37,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 3010,
+        "hard51": false,
+        "split": "discovery",
+        "order": 14
+      },
+      {
+        "task": "instance_element-hq__element-web-880428ab94c6ea98d3d18dcaeb17e8767adcb461-vnan",
+        "repository": "element-web",
+        "family": "src/components/views/settings",
+        "production_files": 6,
+        "reference_lines": 238,
+        "public_tests": 1,
+        "hidden_tests": 2,
+        "instruction_chars": 4723,
+        "hard51": false,
+        "split": "discovery",
+        "order": 1
+      },
+      {
+        "task": "instance_element-hq__element-web-b007ea81b2ccd001b00f332bee65070aa7fc00f9-vnan",
+        "repository": "element-web",
+        "family": "src/utils",
+        "production_files": 2,
+        "reference_lines": 82,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 4439,
+        "hard51": false,
+        "split": "discovery",
+        "order": 2
+      },
+      {
+        "task": "instance_element-hq__element-web-fe14847bb9bb07cab1b9c6c54335ff22ca5e516a-vnan",
+        "repository": "element-web",
+        "family": "src/voice-broadcast/models",
+        "production_files": 9,
+        "reference_lines": 340,
+        "public_tests": 2,
+        "hidden_tests": 3,
+        "instruction_chars": 9122,
+        "hard51": false,
+        "split": "discovery",
+        "order": 3
+      },
+      {
+        "task": "instance_element-hq__element-web-d06cf09bf0b3d4a0fbe6bd32e4115caea2083168-vnan",
+        "repository": "element-web",
+        "family": "src/utils",
+        "production_files": 7,
+        "reference_lines": 209,
+        "public_tests": 6,
+        "hidden_tests": 0,
+        "instruction_chars": 5625,
+        "hard51": false,
+        "split": "discovery",
+        "order": 4
+      },
+      {
+        "task": "instance_element-hq__element-web-6205c70462e0ce2e1e77afb3a70b55d0fdfe1b31-vnan",
+        "repository": "element-web",
+        "family": "src/voice-broadcast/models",
+        "production_files": 2,
+        "reference_lines": 59,
+        "public_tests": 1,
+        "hidden_tests": 1,
+        "instruction_chars": 2584,
+        "hard51": false,
+        "split": "discovery",
+        "order": 5
+      },
+      {
+        "task": "instance_element-hq__element-web-41dfec20bfe9b62cddbbbf621bef2e9aa9685157-vnan",
+        "repository": "element-web",
+        "family": "src/utils",
+        "production_files": 2,
+        "reference_lines": 22,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 3947,
+        "hard51": false,
+        "split": "discovery",
+        "order": 6
+      },
+      {
+        "task": "instance_element-hq__element-web-a692fe21811f88d92e8f7047fc615e4f1f986b0f-vnan",
+        "repository": "element-web",
+        "family": "src/utils",
+        "production_files": 5,
+        "reference_lines": 112,
+        "public_tests": 2,
+        "hidden_tests": 2,
+        "instruction_chars": 7527,
+        "hard51": false,
+        "split": "discovery",
+        "order": 7
+      },
+      {
+        "task": "instance_element-hq__element-web-9a31cd0fa849da810b4fac6c6c015145e850b282-vnan",
+        "repository": "element-web",
+        "family": "src/components/views/dialogs",
+        "production_files": 3,
+        "reference_lines": 212,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 5140,
+        "hard51": false,
+        "split": "discovery",
+        "order": 8
+      },
+      {
+        "task": "instance_element-hq__element-web-aec454dd6feeb93000380523cbb0b3681c0275fd-vnan",
+        "repository": "element-web",
+        "family": "src/components/structures",
+        "production_files": 5,
+        "reference_lines": 488,
+        "public_tests": 2,
+        "hidden_tests": 2,
+        "instruction_chars": 10307,
+        "hard51": false,
+        "split": "discovery",
+        "order": 9
+      },
+      {
+        "task": "instance_element-hq__element-web-f0359a5c180b8fec4329c77adcf967c8d3b7b787-vnan",
+        "repository": "element-web",
+        "family": "src/components/views/settings",
+        "production_files": 5,
+        "reference_lines": 32,
+        "public_tests": 4,
+        "hidden_tests": 0,
+        "instruction_chars": 2933,
+        "hard51": false,
+        "split": "discovery",
+        "order": 10
+      },
+      {
+        "task": "instance_element-hq__element-web-494d9de6f0a94ffb491e74744d2735bce02dc0ab-vnan",
+        "repository": "element-web",
+        "family": "src/components/structures",
+        "production_files": 3,
+        "reference_lines": 29,
+        "public_tests": 2,
+        "hidden_tests": 0,
+        "instruction_chars": 2235,
+        "hard51": false,
+        "split": "discovery",
+        "order": 11
+      }
+    ],
+    "heldout": [
+      {
+        "task": "instance_NodeBB__NodeBB-8ca65b0c78c67c1653487c02d1135e1b702185e1-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+        "repository": "NodeBB",
+        "family": "public/src/modules",
+        "production_files": 3,
+        "reference_lines": 109,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2768,
+        "hard51": false,
+        "split": "heldout",
+        "order": 1
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-84dfda59e6a0e8a77240f939a7cb8757e6eaf945-v2c59007b1005cd5cd14cbb523ca5229db1fd2dd8",
+        "repository": "NodeBB",
+        "family": "public/language/en-GB/admin",
+        "production_files": 3,
+        "reference_lines": 43,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2440,
+        "hard51": false,
+        "split": "heldout",
+        "order": 2
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-f1a80d48cc45877fcbadf34c2345dd9709722c7f-v4fbcfae8b15e4ce5d132c408bca69ebb9cf146ed",
+        "repository": "NodeBB",
+        "family": "src/privileges",
+        "production_files": 14,
+        "reference_lines": 983,
+        "public_tests": 1,
+        "hidden_tests": 1,
+        "instruction_chars": 5441,
+        "hard51": false,
+        "split": "heldout",
+        "order": 3
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-84e065752f6d7fbe5c08cbf50cb173ffb866b8fa-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+        "repository": "NodeBB",
+        "family": "public/language/en-GB",
+        "production_files": 4,
+        "reference_lines": 27,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2826,
+        "hard51": false,
+        "split": "heldout",
+        "order": 4
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-da0211b1a001d45d73b4c84c6417a4f1b0312575-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+        "repository": "NodeBB",
+        "family": "src/controllers",
+        "production_files": 2,
+        "reference_lines": 35,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 3122,
+        "hard51": false,
+        "split": "heldout",
+        "order": 5
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-1ea9481af6125ffd6da0592ed439aa62af0bca11-vd59a5728dfc977f44533186ace531248c2917516",
+        "repository": "NodeBB",
+        "family": "public/language/en-GB",
+        "production_files": 2,
+        "reference_lines": 36,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2332,
+        "hard51": false,
+        "split": "heldout",
+        "order": 6
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-0c81642997ea1d827dbd02c311db9d4976112cd4-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+        "repository": "NodeBB",
+        "family": "src/posts",
+        "production_files": 3,
+        "reference_lines": 32,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2506,
+        "hard51": false,
+        "split": "heldout",
+        "order": 7
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-6489e9fd9ed16ea743cc5627f4d86c72fbdb3a8a-v2c59007b1005cd5cd14cbb523ca5229db1fd2dd8",
+        "repository": "NodeBB",
+        "family": "src/controllers",
+        "production_files": 5,
+        "reference_lines": 97,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2146,
+        "hard51": false,
+        "split": "heldout",
+        "order": 8
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-97c8569a798075c50e93e585ac741ab55cb7c28b-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+        "repository": "NodeBB",
+        "family": "src/controllers/write",
+        "production_files": 2,
+        "reference_lines": 25,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2272,
+        "hard51": false,
+        "split": "heldout",
+        "order": 9
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-bad15643013ca15affe408b75eba9e47cc604bb2-vd59a5728dfc977f44533186ace531248c2917516",
+        "repository": "NodeBB",
+        "family": "src/meta",
+        "production_files": 2,
+        "reference_lines": 28,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 3628,
+        "hard51": false,
+        "split": "heldout",
+        "order": 10
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-70b4a0e2aebebe8f2f559de6680093d96a697b2f-vnan",
+        "repository": "NodeBB",
+        "family": "src/controllers/accounts",
+        "production_files": 4,
+        "reference_lines": 79,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2816,
+        "hard51": false,
+        "split": "heldout",
+        "order": 11
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-2657804c1fb6b84dc76ad3b18ecf061aaab5f29f-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+        "repository": "NodeBB",
+        "family": "public/src/client/category",
+        "production_files": 3,
+        "reference_lines": 53,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2237,
+        "hard51": false,
+        "split": "heldout",
+        "order": 12
+      },
+      {
+        "task": "instance_NodeBB__NodeBB-00c70ce7b0541cfc94afe567921d7668cdc8f4ac-vnan",
+        "repository": "NodeBB",
+        "family": "src/posts",
+        "production_files": 8,
+        "reference_lines": 89,
+        "public_tests": 3,
+        "hidden_tests": 0,
+        "instruction_chars": 3620,
+        "hard51": false,
+        "split": "heldout",
+        "order": 13
+      },
+      {
+        "task": "instance_element-hq__element-web-ca58617cee8aa91c93553449bfdf9b3465a5119b-vnan",
+        "repository": "element-web",
+        "family": "src",
+        "production_files": 2,
+        "reference_lines": 101,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2319,
+        "hard51": false,
+        "split": "heldout",
+        "order": 1
+      },
+      {
+        "task": "instance_element-hq__element-web-53b42e321777a598aaf2bb3eab22d710569f83a8-vnan",
+        "repository": "element-web",
+        "family": "src/components/views/rooms",
+        "production_files": 4,
+        "reference_lines": 39,
+        "public_tests": 2,
+        "hidden_tests": 1,
+        "instruction_chars": 1852,
+        "hard51": false,
+        "split": "heldout",
+        "order": 2
+      },
+      {
+        "task": "instance_element-hq__element-web-d405160080bbe804f7e9294067d004a7d4dad9d6-vnan",
+        "repository": "element-web",
+        "family": "src/async-components/views/dialogs",
+        "production_files": 2,
+        "reference_lines": 80,
+        "public_tests": 1,
+        "hidden_tests": 2,
+        "instruction_chars": 5857,
+        "hard51": false,
+        "split": "heldout",
+        "order": 3
+      },
+      {
+        "task": "instance_element-hq__element-web-f3534b42df3dcfe36dc48bddbf14034085af6d30-vnan",
+        "repository": "element-web",
+        "family": "src",
+        "production_files": 2,
+        "reference_lines": 52,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 1543,
+        "hard51": false,
+        "split": "heldout",
+        "order": 4
+      },
+      {
+        "task": "instance_element-hq__element-web-71fe08ea0f159ccb707904d87f0a4aef205a167c-vnan",
+        "repository": "element-web",
+        "family": "src/components/views/avatars",
+        "production_files": 8,
+        "reference_lines": 52,
+        "public_tests": 6,
+        "hidden_tests": 0,
+        "instruction_chars": 3536,
+        "hard51": false,
+        "split": "heldout",
+        "order": 5
+      },
+      {
+        "task": "instance_element-hq__element-web-582a1b093fc0b77538052f45cbb9c7295f991b51-vnan",
+        "repository": "element-web",
+        "family": "src",
+        "production_files": 3,
+        "reference_lines": 163,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 4745,
+        "hard51": false,
+        "split": "heldout",
+        "order": 6
+      },
+      {
+        "task": "instance_element-hq__element-web-459df4583e01e4744a52d45446e34183385442d6-vnan",
+        "repository": "element-web",
+        "family": "src/voice-broadcast/utils",
+        "production_files": 5,
+        "reference_lines": 27,
+        "public_tests": 6,
+        "hidden_tests": 0,
+        "instruction_chars": 2631,
+        "hard51": false,
+        "split": "heldout",
+        "order": 7
+      },
+      {
+        "task": "instance_element-hq__element-web-ad26925bb6628260cfe0fcf90ec0a8cba381f4a4-vnan",
+        "repository": "element-web",
+        "family": "src/components/views/elements",
+        "production_files": 5,
+        "reference_lines": 516,
+        "public_tests": 3,
+        "hidden_tests": 2,
+        "instruction_chars": 7212,
+        "hard51": false,
+        "split": "heldout",
+        "order": 8
+      },
+      {
+        "task": "instance_element-hq__element-web-f63160f38459fb552d00fcc60d4064977a9095a6-vnan",
+        "repository": "element-web",
+        "family": "src/components/views/messages",
+        "production_files": 3,
+        "reference_lines": 238,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 4286,
+        "hard51": false,
+        "split": "heldout",
+        "order": 9
+      },
+      {
+        "task": "instance_element-hq__element-web-8f3c8b35153d2227af45f32e46bd1e15bd60b71f-vnan",
+        "repository": "element-web",
+        "family": "src/components/views/rooms",
+        "production_files": 9,
+        "reference_lines": 116,
+        "public_tests": 3,
+        "hidden_tests": 0,
+        "instruction_chars": 3662,
+        "hard51": false,
+        "split": "heldout",
+        "order": 10
+      },
+      {
+        "task": "instance_element-hq__element-web-27139ca68eb075a4438c18fca184887002a4ffbc-vnan",
+        "repository": "element-web",
+        "family": "src/components/views/rooms",
+        "production_files": 2,
+        "reference_lines": 40,
+        "public_tests": 1,
+        "hidden_tests": 0,
+        "instruction_chars": 2291,
+        "hard51": false,
+        "split": "heldout",
+        "order": 11
+      }
+    ]
+  },
+  "excluded": [
+    {
+      "task": "instance_NodeBB__NodeBB-05f2236193f407cf8e2072757fbd6bb170bc13f0-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "reason": "single-file reference patch (1 production file)"
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-0e07f3c9bace416cbab078a30eae972868c0a8a3-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "reason": "unsupported: Reference patch edits outside the editable roots: install/data/defaults.json"
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-3c85b944e30a0ba8b3ec9e1f441c74f383625a15-v4fbcfae8b15e4ce5d132c408bca69ebb9cf146ed",
+      "reason": "unsupported: Reference patch edits outside the editable roots: install/data/defaults.json"
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-76c6e30282906ac664f2c9278fc90999b27b1f48-vd59a5728dfc977f44533186ace531248c2917516",
+      "reason": "unsupported: Reference patch edits outside the editable roots: install/data/defaults.json, install/package.json"
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-7b8bffd763e2155cf88f3ebc258fa68ebe18188d-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "reason": "unsupported: No public test file: the grading patch modifies no existing test"
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "reason": "control: NodeBB image cleanup control (December 18 screen, mt#5445 matched run)"
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-9c576a0758690f45a6ca03b5884c601e473bf2c1-vd59a5728dfc977f44533186ace531248c2917516",
+      "reason": "unsupported: Reference patch edits outside the editable roots: install/data/defaults.json"
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-a5afad27e52fd336163063ba40dcadc80233ae10-vd59a5728dfc977f44533186ace531248c2917516",
+      "reason": "unsupported: Reference patch edits outside the editable roots: install/package.json"
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-bd80d36e0dcf78cd4360791a82966078b3a07712-v4fbcfae8b15e4ce5d132c408bca69ebb9cf146ed",
+      "reason": "unsupported: Reference patch edits outside the editable roots: CHANGELOG.md, install/package.json"
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-be43cd25974681c9743d424238b7536c357dc8d3-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "reason": "unsupported: Reference patch edits outside the editable roots: install/data/defaults.json"
+    },
+    {
+      "task": "instance_NodeBB__NodeBB-f9ce92df988db7c1ae55d9ef96d247d27478bc70-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+      "reason": "single-file reference patch (1 production file)"
+    },
+    {
+      "task": "instance_element-hq__element-web-1077729a19c0ce902e713cf6fab42c91fb7907f1-vnan",
+      "reason": "control: Element Web room list control (mt#5445 matched run)"
+    },
+    {
+      "task": "instance_element-hq__element-web-1216285ed2e82e62f8780b6702aa0f9abdda0b34-vnan",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/_components.scss, res/css/views/settings/_ProfileSettings.scss, res/css/views/elements/_ExternalLink.scss"
+    },
+    {
+      "task": "instance_element-hq__element-web-18c03daa865d3c5b10e52b669cd50be34c67b2e5-vnan",
+      "reason": "single-file reference patch (1 production file)"
+    },
+    {
+      "task": "instance_element-hq__element-web-2760bfc8369f1bee640d6d7a7e910783143d4c5f-vnan",
+      "reason": "single-file reference patch (1 production file)"
+    },
+    {
+      "task": "instance_element-hq__element-web-33e8edb3d508d6eefb354819ca693b7accc695e7",
+      "reason": "unsupported: No public test file: the grading patch modifies no existing test"
+    },
+    {
+      "task": "instance_element-hq__element-web-404c412bcb694f04ba0c4d5479541203d701bca0-vnan",
+      "reason": "already attempted by a model: IndexedDB: December 18 screen"
+    },
+    {
+      "task": "instance_element-hq__element-web-44b98896a79ede48f5ad7ff22619a39d5f6ff03c-vnan",
+      "reason": "unsupported: Grading test patch touches paths outside the synced roots: playwright/e2e/settings/general-user-settings-tab.spec.ts, playwright/e2e/settings/security-user-settings-tab.spec.ts"
+    },
+    {
+      "task": "instance_element-hq__element-web-4c6b0d35add7ae8d58f71ea1711587e31081444b-vnan",
+      "reason": "single-file reference patch (1 production file)"
+    },
+    {
+      "task": "instance_element-hq__element-web-4fec436883b601a3cac2d4a58067e597f737b817-vnan",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/_components.pcss, res/css/components/views/settings/devices/_DeviceDetails.pcss, res/css/components/views/settings/devices/_DeviceDetailHeading.pcss"
+    },
+    {
+      "task": "instance_element-hq__element-web-53a9b6447bd7e6110ee4a63e2ec0322c250f08d1-vnan",
+      "reason": "unsupported: No public test file: the grading patch modifies no existing test"
+    },
+    {
+      "task": "instance_element-hq__element-web-56c7fc1948923b4b3f3507799e725ac16bcf8018-vnan",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/_components.pcss, res/css/views/settings/encryption/_ResetIdentityPanel.pcss"
+    },
+    {
+      "task": "instance_element-hq__element-web-5dfde12c1c1c0b6e48f17e3405468593e39d9492-vnan",
+      "reason": "already attempted by a model: device state: December 18 screen"
+    },
+    {
+      "task": "instance_element-hq__element-web-5e8488c2838ff4268f39db4a8cca7d74eecf5a7e-vnan",
+      "reason": "single-file reference patch (1 production file)"
+    },
+    {
+      "task": "instance_element-hq__element-web-66d0b318bc6fee0d17b54c1781d6ab5d5d323135-vnan",
+      "reason": "already attempted by a model: voice seekbar: December 18 screen"
+    },
+    {
+      "task": "instance_element-hq__element-web-6961c256035bed0b7640a6e5907652c806968478-vnan",
+      "reason": "unsupported: No public test file: the grading patch modifies no existing test"
+    },
+    {
+      "task": "instance_element-hq__element-web-72a8f8f03b1a01bb70ef8a5bb61759416991b32c-vnan",
+      "reason": "unsupported: Grading test patch touches paths outside the synced roots: playwright/e2e/settings/general-user-settings-tab.spec.ts"
+    },
+    {
+      "task": "instance_element-hq__element-web-772df3021201d9c73835a626df8dcb6334ad9a3e-vnan",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/components/views/settings/devices/_FilteredDeviceList.pcss, res/css/components/views/settings/devices/_FilteredDeviceListHeader.pcss, res/css/views/elements/_AccessibleButton.pcss"
+    },
+    {
+      "task": "instance_element-hq__element-web-776ffa47641c7ec6d142ab4a47691c30ebf83c2e",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/_components.pcss, res/css/views/context_menus/_IconizedContextMenu.pcss, res/css/components/views/context_menus/_KebabContextMenu.pcss"
+    },
+    {
+      "task": "instance_element-hq__element-web-7c63d52500e145d6fff6de41dd717f61ab88d02f-vnan",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/views/rooms/wysiwyg_composer/components/_Editor.pcss"
+    },
+    {
+      "task": "instance_element-hq__element-web-923ad4323b2006b2b180544429455ffe7d4a6cc3-vnan",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/views/right_panel/_RoomSummaryCard.pcss"
+    },
+    {
+      "task": "instance_element-hq__element-web-9bf77963ee5e036d54b2a3ca202fbf6378464a5e-vnan",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/components/views/settings/devices/_DeviceSecurityCard.pcss"
+    },
+    {
+      "task": "instance_element-hq__element-web-aeabf3b18896ac1eb7ae9757e66ce886120f8309-vnan",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/_components.pcss, res/css/views/rooms/_PinnedMessageBanner.pcss, res/css/views/rooms/_EventPreview.pcss"
+    },
+    {
+      "task": "instance_element-hq__element-web-b7fea97bb68c6628a644580076f840109132f074-vnan",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/views/settings/encryption/_ChangeRecoveryKey.pcss, res/css/views/settings/encryption/_EncryptionCard.pcss, res/css/views/settings/encryption/_ResetIdentityPanel.pcss"
+    },
+    {
+      "task": "instance_element-hq__element-web-ce554276db97b9969073369fefa4950ca8e54f84-vnan",
+      "reason": "single-file reference patch (1 production file)"
+    },
+    {
+      "task": "instance_element-hq__element-web-cf3c899dd1f221aa1a1f4c5a80dffc05b9c21c85-vnan",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/voice-broadcast/atoms/_LiveBadge.pcss"
+    },
+    {
+      "task": "instance_element-hq__element-web-dae13ac8522fc6d41e64d1ac6e3174486fdcce0c-vnan",
+      "reason": "single-file reference patch (1 production file)"
+    },
+    {
+      "task": "instance_element-hq__element-web-ec0f940ef0e8e3b61078f145f34dc40d1938e6c5-vnan",
+      "reason": "unsupported: No public test file: the grading patch modifies no existing test"
+    },
+    {
+      "task": "instance_element-hq__element-web-ecfd1736e5dd9808e87911fc264e6c816653e1a9-vnan",
+      "reason": "already attempted by a model: search grouping: mt#5428 paired pilot"
+    },
+    {
+      "task": "instance_element-hq__element-web-ee13e23b156fbad9369d6a656c827b6444343d4f-vnan",
+      "reason": "single-file reference patch (1 production file)"
+    },
+    {
+      "task": "instance_element-hq__element-web-f14374a51c153f64f313243f2df6ea4971db4e15",
+      "reason": "unsupported: Reference patch edits outside the editable roots: res/css/_components.scss, res/css/structures/_RoomView.scss, res/css/views/rooms/_MessageComposer.scss, res/css/views/rooms/_ReplyPreview.scss, res/css/views/rooms/_SendMessageComposer.scss, res/img/cancel.svg, res/img/element-icons/room/message-bar/reply.svg, res/img/element-icons/room/room-summary.svg, res/img/element-icons/x-8px.svg, res/css/views/buttons/_Cancel.scss"
+    },
+    {
+      "task": "instance_protonmail__webclients-01b519cd49e6a24d9a05d2eb97f54e420740072e",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-01b519cd49e6a24d9a05d2eb97f54e420740072e"
+    },
+    {
+      "task": "instance_protonmail__webclients-01ea5214d11e0df8b7170d91bafd34f23cb0f2b1",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-01ea5214d11e0df8b7170d91bafd34f23cb0f2b1"
+    },
+    {
+      "task": "instance_protonmail__webclients-0200ce0fc1d4dbd35178c10d440a284c82ecc858",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-0200ce0fc1d4dbd35178c10d440a284c82ecc858"
+    },
+    {
+      "task": "instance_protonmail__webclients-08bb09914d0d37b0cd6376d4cab5b77728a43e7b",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-08bb09914d0d37b0cd6376d4cab5b77728a43e7b"
+    },
+    {
+      "task": "instance_protonmail__webclients-09fcf0dbdb87fa4f4a27700800ee4a3caed8b413",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-09fcf0dbdb87fa4f4a27700800ee4a3caed8b413"
+    },
+    {
+      "task": "instance_protonmail__webclients-0d0267c4438cf378bda90bc85eed3a3615871ac4",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-0d0267c4438cf378bda90bc85eed3a3615871ac4"
+    },
+    {
+      "task": "instance_protonmail__webclients-0ec14e36ceb01ba45602a563e12352af8171ed39",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-0ec14e36ceb01ba45602a563e12352af8171ed39"
+    },
+    {
+      "task": "instance_protonmail__webclients-1501eb765873b2884b6f1944fd242ecfc9d6b103",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-1501eb765873b2884b6f1944fd242ecfc9d6b103"
+    },
+    {
+      "task": "instance_protonmail__webclients-1917e37f5d9941a3459ce4b0177e201e2d94a622",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-1917e37f5d9941a3459ce4b0177e201e2d94a622"
+    },
+    {
+      "task": "instance_protonmail__webclients-2dce79ea4451ad88d6bfe94da22e7f2f988efa60",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-2dce79ea4451ad88d6bfe94da22e7f2f988efa60"
+    },
+    {
+      "task": "instance_protonmail__webclients-2f2f6c311c6128fe86976950d3c0c2db07b03921",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-2f2f6c311c6128fe86976950d3c0c2db07b03921"
+    },
+    {
+      "task": "instance_protonmail__webclients-2f66db85455f4b22a47ffd853738f679b439593c",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-2f66db85455f4b22a47ffd853738f679b439593c"
+    },
+    {
+      "task": "instance_protonmail__webclients-32ff10999a06455cb2147f6873d627456924ae13",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-32ff10999a06455cb2147f6873d627456924ae13"
+    },
+    {
+      "task": "instance_protonmail__webclients-3a6790f480309130b5d6332dce6c9d5ccca13ee3",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-3a6790f480309130b5d6332dce6c9d5ccca13ee3"
+    },
+    {
+      "task": "instance_protonmail__webclients-3f22e2172cbdfd7b9abb2b1d8fd80c16d38b4bbe",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-3f22e2172cbdfd7b9abb2b1d8fd80c16d38b4bbe"
+    },
+    {
+      "task": "instance_protonmail__webclients-4feccbc9990980aee26ea29035f8f931d6089895",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-4feccbc9990980aee26ea29035f8f931d6089895"
+    },
+    {
+      "task": "instance_protonmail__webclients-51742625834d3bd0d10fe0c7e76b8739a59c6b9f",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-51742625834d3bd0d10fe0c7e76b8739a59c6b9f"
+    },
+    {
+      "task": "instance_protonmail__webclients-5d2576632037d655c3b6a28e98cd157f7e9a5ce1",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-5d2576632037d655c3b6a28e98cd157f7e9a5ce1"
+    },
+    {
+      "task": "instance_protonmail__webclients-5e815cfa518b223a088fa9bb232a5fc90ab15691",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-5e815cfa518b223a088fa9bb232a5fc90ab15691"
+    },
+    {
+      "task": "instance_protonmail__webclients-5f0745dd6993bb1430a951c62a49807c6635cd77",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-5f0745dd6993bb1430a951c62a49807c6635cd77"
+    },
+    {
+      "task": "instance_protonmail__webclients-6dcf0d0b0f7965ad94be3f84971afeb437f25b02",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-6dcf0d0b0f7965ad94be3f84971afeb437f25b02"
+    },
+    {
+      "task": "instance_protonmail__webclients-6e1873b06df6529a469599aa1d69d3b18f7d9d37",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-6e1873b06df6529a469599aa1d69d3b18f7d9d37"
+    },
+    {
+      "task": "instance_protonmail__webclients-6f8916fbadf1d1f4a26640f53b5cf7f55e8bedb7",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-6f8916fbadf1d1f4a26640f53b5cf7f55e8bedb7"
+    },
+    {
+      "task": "instance_protonmail__webclients-708ed4a299711f0fa79a907cc5847cfd39c0fc71",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-708ed4a299711f0fa79a907cc5847cfd39c0fc71"
+    },
+    {
+      "task": "instance_protonmail__webclients-715dbd4e6999499cd2a576a532d8214f75189116",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-715dbd4e6999499cd2a576a532d8214f75189116"
+    },
+    {
+      "task": "instance_protonmail__webclients-7b833df125859e5eb98a826e5b83efe0f93a347b",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-7b833df125859e5eb98a826e5b83efe0f93a347b"
+    },
+    {
+      "task": "instance_protonmail__webclients-7e54526774e577c0ebb58ced7ba8bef349a69fec",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-7e54526774e577c0ebb58ced7ba8bef349a69fec"
+    },
+    {
+      "task": "instance_protonmail__webclients-8142704f447df6e108d53cab25451c8a94976b92",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-8142704f447df6e108d53cab25451c8a94976b92"
+    },
+    {
+      "task": "instance_protonmail__webclients-815695401137dac2975400fc610149a16db8214b",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-815695401137dac2975400fc610149a16db8214b"
+    },
+    {
+      "task": "instance_protonmail__webclients-863d524b5717b9d33ce08a0f0535e3fd8e8d1ed8",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-863d524b5717b9d33ce08a0f0535e3fd8e8d1ed8"
+    },
+    {
+      "task": "instance_protonmail__webclients-8afd9ce04c8dde9e150e1c2b50d32e7ee2efa3e7",
+      "reason": "unsupported: No development toolchain for repository webclients"
+    },
+    {
+      "task": "instance_protonmail__webclients-8be4f6cb9380fcd2e67bcb18cef931ae0d4b869c",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-8be4f6cb9380fcd2e67bcb18cef931ae0d4b869c"
+    },
+    {
+      "task": "instance_protonmail__webclients-944adbfe06644be0789f59b78395bdd8567d8547",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-944adbfe06644be0789f59b78395bdd8567d8547"
+    },
+    {
+      "task": "instance_protonmail__webclients-ac23d1efa1a6ab7e62724779317ba44c28d78cfd",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-ac23d1efa1a6ab7e62724779317ba44c28d78cfd"
+    },
+    {
+      "task": "instance_protonmail__webclients-b530a3db50cb33e5064464addbcbef1465856ce6",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-b530a3db50cb33e5064464addbcbef1465856ce6"
+    },
+    {
+      "task": "instance_protonmail__webclients-b9387af4cdf79c2cb2a221dea33d665ef789512e",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-b9387af4cdf79c2cb2a221dea33d665ef789512e"
+    },
+    {
+      "task": "instance_protonmail__webclients-bf2e89c0c488ae1a87d503e5b09fe9dd2f2a635f",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-bf2e89c0c488ae1a87d503e5b09fe9dd2f2a635f"
+    },
+    {
+      "task": "instance_protonmail__webclients-c5a2089ca2bfe9aa1d85a664b8ad87ef843a1c9c",
+      "reason": "unsupported: No development toolchain for repository webclients"
+    },
+    {
+      "task": "instance_protonmail__webclients-c6f65d205c401350a226bb005f42fac1754b0b5b",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-c6f65d205c401350a226bb005f42fac1754b0b5b"
+    },
+    {
+      "task": "instance_protonmail__webclients-c8117f446c3d1d7e117adc6e0e46b0ece9b0b90e",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-c8117f446c3d1d7e117adc6e0e46b0ece9b0b90e"
+    },
+    {
+      "task": "instance_protonmail__webclients-caf10ba9ab2677761c88522d1ba8ad025779c492",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-caf10ba9ab2677761c88522d1ba8ad025779c492"
+    },
+    {
+      "task": "instance_protonmail__webclients-cb8cc309c6968b0a2a5fe4288d0ae0a969ff31e1",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-cb8cc309c6968b0a2a5fe4288d0ae0a969ff31e1"
+    },
+    {
+      "task": "instance_protonmail__webclients-cba6ebbd0707caa524ffee51c62b197f6122c902",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-cba6ebbd0707caa524ffee51c62b197f6122c902"
+    },
+    {
+      "task": "instance_protonmail__webclients-cfd7571485186049c10c822f214d474f1edde8d1",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-cfd7571485186049c10c822f214d474f1edde8d1"
+    },
+    {
+      "task": "instance_protonmail__webclients-d3e513044d299d04e509bf8c0f4e73d812030246",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-d3e513044d299d04e509bf8c0f4e73d812030246"
+    },
+    {
+      "task": "instance_protonmail__webclients-d494a66038112b239a381f49b3914caf8d2ef3b4",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-d494a66038112b239a381f49b3914caf8d2ef3b4"
+    },
+    {
+      "task": "instance_protonmail__webclients-d8ff92b414775565f496b830c9eb6cc5fa9620e6",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-d8ff92b414775565f496b830c9eb6cc5fa9620e6"
+    },
+    {
+      "task": "instance_protonmail__webclients-da91f084c0f532d9cc8ca385a701274d598057b8",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-da91f084c0f532d9cc8ca385a701274d598057b8"
+    },
+    {
+      "task": "instance_protonmail__webclients-dfe5604193d63bfcb91ce60d62db2f805c43bf11",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-dfe5604193d63bfcb91ce60d62db2f805c43bf11"
+    },
+    {
+      "task": "instance_protonmail__webclients-e65cc5f33719e02e1c378146fb981d27bc24bdf4",
+      "reason": "unsupported: No development toolchain for repository webclients"
+    },
+    {
+      "task": "instance_protonmail__webclients-e7f3f20c8ad86089967498632ace73c1157a9d51",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-e7f3f20c8ad86089967498632ace73c1157a9d51"
+    },
+    {
+      "task": "instance_protonmail__webclients-e9677f6c46d5ea7d277a4532a4bf90074f125f31",
+      "reason": "unsupported: No development toolchain for repository webclients"
+    },
+    {
+      "task": "instance_protonmail__webclients-f080ffc38e2ad7bddf2e93e5193e82c20c7a11e7",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-f080ffc38e2ad7bddf2e93e5193e82c20c7a11e7"
+    },
+    {
+      "task": "instance_protonmail__webclients-f161c10cf7d31abf82e8d64d7a99c9fac5acfa18",
+      "reason": "unsupported: No development toolchain for repository webclients"
+    },
+    {
+      "task": "instance_protonmail__webclients-fc9d535e9beb3ae30a52a7146398cadfd6e30606",
+      "reason": "unsupported: No task directory for instance_protonmail__webclients-fc9d535e9beb3ae30a52a7146398cadfd6e30606"
+    },
+    {
+      "task": "instance_tutao__tutanota-51818218c6ae33de00cbea3a4d30daac8c34142e-vc4e41fd0029957297843cb9dec4a25c7c756f029",
+      "reason": "unsupported: No development toolchain for repository tutanota"
+    },
+    {
+      "task": "instance_tutao__tutanota-de49d486feef842101506adf040a0f00ded59519-v10a26bfb45a064b93f4fc044a0254925037b88f1",
+      "reason": "unsupported: No task directory for instance_tutao__tutanota-de49d486feef842101506adf040a0f00ded59519-v10a26bfb45a064b93f4fc044a0254925037b88f1"
+    },
+    {
+      "task": "instance_tutao__tutanota-f373ac3808deefce8183dad8d16729839cc330c1-v2939aa9f4356f0dc9f523ee5ce19d09e08ab979b",
+      "reason": "unsupported: No task directory for instance_tutao__tutanota-f373ac3808deefce8183dad8d16729839cc330c1-v2939aa9f4356f0dc9f523ee5ce19d09e08ab979b"
+    },
+    {
+      "task": "instance_tutao__tutanota-f3ffe17af6e8ab007e8d461355057ad237846d9d-vbc0d9ba8f0071fbe982809910959a6ff8884dbbf",
+      "reason": "unsupported: No task directory for instance_tutao__tutanota-f3ffe17af6e8ab007e8d461355057ad237846d9d-vbc0d9ba8f0071fbe982809910959a6ff8884dbbf"
+    }
+  ]
+}

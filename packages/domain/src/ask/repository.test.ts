@@ -811,6 +811,8 @@ describe("close", () => {
 // ---------------------------------------------------------------------------
 
 describe("respondAndCloseAsk", () => {
+  const FROM_COCKPIT = { responder: "operator", answeredVia: "cockpit-local" } as const;
+
   /** Walk a freshly-created Ask to "suspended" via valid transitions. */
   async function seedSuspended(overrides: Partial<CreateAskInput> = {}): Promise<Ask> {
     const ask = await repo.create(makeInput(overrides));
@@ -823,6 +825,7 @@ describe("respondAndCloseAsk", () => {
     const ask = await seedSuspended();
 
     const result = await respondAndCloseAsk(repo, {
+      ...FROM_COCKPIT,
       id: ask.id,
       payload: { option: "yes", chosen: true },
       attentionCost: { transport: "inbox", resolvedIn: "inbox" },
@@ -842,6 +845,7 @@ describe("respondAndCloseAsk", () => {
     const ask = await seedSuspended();
 
     const result = await respondAndCloseAsk(repo, {
+      ...FROM_COCKPIT,
       id: ask.id,
       responder: "  operator  ",
       payload: { approved: true },
@@ -850,47 +854,42 @@ describe("respondAndCloseAsk", () => {
     expect(result.ask.response?.responder).toBe("operator");
   });
 
-  it("defaults responder to 'operator' when omitted", async () => {
+  it("rejects a blank responder instead of calling it the operator (mt#2898)", async () => {
     const ask = await seedSuspended();
 
-    const result = await respondAndCloseAsk(repo, {
-      id: ask.id,
-      payload: { approved: true },
-    });
-
-    expect(result.ask.response?.responder).toBe("operator");
+    await expect(
+      respondAndCloseAsk(repo, { ...FROM_COCKPIT, id: ask.id, responder: "   ", payload: {} })
+    ).rejects.toThrow(/responder must not be empty/);
+    expect((await repo.getById(ask.id))?.state).toBe("suspended");
   });
 
-  it("defaults responder to 'operator' when responder is empty after trim", async () => {
+  it("stores which way the answer came in, on both stages (mt#2898)", async () => {
     const ask = await seedSuspended();
 
-    const result = await respondAndCloseAsk(repo, {
-      id: ask.id,
-      responder: "   ",
-      payload: { approved: true },
-    });
+    const result = await respondAndCloseAsk(repo, { ...FROM_COCKPIT, id: ask.id, payload: {} });
 
-    expect(result.ask.response?.responder).toBe("operator");
+    expect(result.ask.response?.answeredVia).toBe("cockpit-local");
+    expect((await repo.getById(ask.id))?.response?.answeredVia).toBe("cockpit-local");
   });
 
   it("throws when the Ask does not exist", async () => {
-    await expect(respondAndCloseAsk(repo, { id: "no-such-ask", payload: {} })).rejects.toThrow(
-      /Ask not found/
-    );
+    await expect(
+      respondAndCloseAsk(repo, { ...FROM_COCKPIT, id: "no-such-ask", payload: {} })
+    ).rejects.toThrow(/Ask not found/);
   });
 
   it("rejects an empty id", async () => {
-    await expect(respondAndCloseAsk(repo, { id: "", payload: {} })).rejects.toThrow(
-      /id is required/
-    );
+    await expect(
+      respondAndCloseAsk(repo, { ...FROM_COCKPIT, id: "", payload: {} })
+    ).rejects.toThrow(/id is required/);
   });
 
   it("rejects an Ask in a pre-suspended state ('detected')", async () => {
     const ask = await repo.create(makeInput());
 
-    await expect(respondAndCloseAsk(repo, { id: ask.id, payload: {} })).rejects.toThrow(
-      /only "suspended" Asks can be responded to/
-    );
+    await expect(
+      respondAndCloseAsk(repo, { ...FROM_COCKPIT, id: ask.id, payload: {} })
+    ).rejects.toThrow(/only "suspended" Asks can be responded to/);
   });
 
   it("rejects a terminal Ask ('closed')", async () => {
@@ -898,9 +897,9 @@ describe("respondAndCloseAsk", () => {
     await repo.transition(ask.id, "responded");
     await repo.transition(ask.id, "closed");
 
-    await expect(respondAndCloseAsk(repo, { id: ask.id, payload: {} })).rejects.toThrow(
-      /only "suspended" Asks can be responded to/
-    );
+    await expect(
+      respondAndCloseAsk(repo, { ...FROM_COCKPIT, id: ask.id, payload: {} })
+    ).rejects.toThrow(/only "suspended" Asks can be responded to/);
   });
 
   it("normalizes a concurrent transition into the same not-suspended error shape", async () => {
@@ -919,9 +918,9 @@ describe("respondAndCloseAsk", () => {
       return result;
     };
 
-    await expect(respondAndCloseAsk(repo, { id: ask.id, payload: {} })).rejects.toThrow(
-      /Ask is in "cancelled" state.*only "suspended" Asks can be responded to/s
-    );
+    await expect(
+      respondAndCloseAsk(repo, { ...FROM_COCKPIT, id: ask.id, payload: {} })
+    ).rejects.toThrow(/Ask is in "cancelled" state.*only "suspended" Asks can be responded to/s);
 
     const persisted = await originalGetById(ask.id);
     expect(persisted?.state).toBe("cancelled");
@@ -941,6 +940,7 @@ describe("respondAndCloseAsk", () => {
 
     const ask = await seedSuspended();
     await respondAndCloseAsk(repo, {
+      ...FROM_COCKPIT,
       id: ask.id,
       payload: { approved: true },
       attentionCost: { transport: "inbox", resolvedIn: "inbox" },

@@ -1,11 +1,14 @@
 /**
  * mt#3119 AT3: "Unit test fails if the emission is routed back through a mode-gated channel."
+ * Retargeted by mt#5323: the run-level notice TEXT is now built once, by
+ * `formatCompileRunNotices` in `render-run-notices.ts`, and each compile renderer prints the
+ * returned lines itself. The channel choice therefore still lives in each renderer, and that is
+ * what this test checks.
  *
- * This asserts the SHAPE of the two renderers rather than their runtime output, deliberately.
+ * This asserts the SHAPE of the source rather than runtime output, deliberately.
  * The alternative — driving the command and capturing logger output — requires patching the
  * `log` module import, which `testing-standards.mdc §Testable Design` names as design feedback
- * rather than a test technique, and the renderers are a `for` loop inside a command handler with
- * no seam to inject.
+ * rather than a test technique.
  *
  * What makes a source-shape check the right instrument HERE: the defect being guarded is
  * precisely a choice of channel identifier at a known site. `log.warn` and `log.cli` are
@@ -22,6 +25,10 @@ import { describe, test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+const HELPER = join(
+  import.meta.dir,
+  "../../adapters/shared/commands/compile/render-run-notices.ts"
+);
 const RENDERERS = [
   join(import.meta.dir, "index.ts"),
   join(import.meta.dir, "../../adapters/shared/commands/compile/compile-commands.ts"),
@@ -30,26 +37,27 @@ const RENDERERS = [
 /** The mode-gated sinks — any of these swallows output for a one-shot CLI command. */
 const GATED_SINKS = ["log.warn", "log.debug", "log.info"];
 
-describe("compile skip-reason rendering (mt#3119)", () => {
+const PRINT_LOOP = "for (const line of formatCompileRunNotices(result))";
+
+describe("compile skip-reason rendering (mt#3119, mt#5323)", () => {
+  test("formatCompileRunNotices covers skipReasons", () => {
+    const source = readFileSync(HELPER, "utf8");
+    expect(source).toContain("result.skipReasons");
+  });
+
   for (const rendererPath of RENDERERS) {
     const name = rendererPath.split("/").slice(-3).join("/");
 
-    test(`${name} renders skipReasons`, () => {
-      const source = readFileSync(rendererPath, "utf8");
-      expect(source).toContain("skipReasons");
-    });
-
-    test(`${name} renders skipReasons through an UNGATED channel, not a mode-gated one`, () => {
+    test(`${name} prints the run-level notices through an UNGATED channel`, () => {
       const source = readFileSync(rendererPath, "utf8") as string;
 
-      // Isolate the statement that consumes skipReasons: the loop body between the `for`
-      // that names it and the closing of that block. Cheap and sufficient — the renderer is
-      // a three-line loop, and widening the window would only weaken the assertion.
-      const loopStart = source.indexOf("for (const reason of");
+      // Isolate the loop that prints the helper's lines. Cheap and sufficient — it is a
+      // three-line loop, and widening the window would only weaken the assertion.
+      const loopStart = source.indexOf(PRINT_LOOP);
       expect(loopStart).toBeGreaterThan(-1);
-      const loopBody = source.slice(loopStart, loopStart + 200);
+      const loopBody = source.slice(loopStart, loopStart + PRINT_LOOP.length + 40);
 
-      expect(loopBody).toContain("log.cli");
+      expect(loopBody).toContain("log.cli(line)");
       for (const gated of GATED_SINKS) {
         expect(loopBody).not.toContain(gated);
       }

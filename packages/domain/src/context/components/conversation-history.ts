@@ -1,6 +1,6 @@
 import { ContextComponent, ComponentInput, ComponentInputs, ComponentOutput } from "./types";
 import { log } from "@minsky/shared/logger";
-import { safeTruncate } from "@minsky/shared/safe-truncate";
+import { truncateContent } from "./truncate-content";
 
 export interface ConversationHistoryInputs extends ComponentInputs {
   history: {
@@ -453,14 +453,6 @@ function getTimeAgo(timestamp: string): string {
   if (diffHours > 0) return `${diffHours}h ago`;
   if (diffMinutes > 0) return `${diffMinutes}m ago`;
   return `${diffSeconds}s ago`;
-}
-
-function truncateContent(content: string, maxLength: number): string {
-  if (content.length <= maxLength) {
-    return content;
-  }
-
-  return `${safeTruncate(content, maxLength - 3, "head")}...`;
 }
 
 function generateContinuityInsights(

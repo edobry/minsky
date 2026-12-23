@@ -10,15 +10,33 @@
  * Sibling: `src/cockpit/health-contract.test.ts` for the cockpit's own route.
  */
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, beforeEach } from "bun:test";
+import type { SchemaStatus } from "@minsky/domain/persistence/schema-status";
 import type { PersistenceHealthStatus } from "@minsky/domain/persistence/health";
 import type { ReadinessResult } from "@minsky/domain/persistence/readiness-probe";
 // Static JSON import (resolveJsonModule) — the checked-in golden fixture IS the
 // contract under test, so no fs access is needed (and the
 // custom/no-real-fs-in-tests rule stays satisfied without an exception).
 // Mirrors src/cockpit/health-contract.test.ts.
+import { setProcessStalenessDetector, StalenessDetector } from "./staleness-detector";
 import healthShapeFixtureJson from "../../contract/mcp-health-shape.json";
-import { buildMcpHealthResponse, MCP_HEALTH_SERVICE } from "./health-payload";
+import type { PriorityReading } from "@minsky/shared/process-priority";
+import {
+  buildMcpHealthResponse,
+  MCP_HEALTH_SERVICE,
+  buildRuntimeIdentity,
+  isLoopbackBindHost,
+  type McpRuntimeIdentity,
+} from "./health-payload";
+
+/** What the production route passes: the process's boot-time identity (mt#5336). */
+const IDENTITY: McpRuntimeIdentity = {
+  commit: "30a23ef217b986466c942a11543817d3be2e4f56",
+  startedAt: "2026-08-22T00:50:00.000Z",
+  pid: 4242,
+};
+
+const SCHEMA_CURRENT: SchemaStatus = { state: "current", checkedAt: "2026-08-22T00:59:00.000Z" };
 
 interface HealthContract {
   fields: Record<string, string>;
@@ -43,6 +61,14 @@ function typeOf(value: unknown): string {
 
 const NOW = "2026-08-22T00:58:00.000Z";
 
+const priorityOf = (commandPriority: number): PriorityReading => ({
+  state: commandPriority < 31 ? "low" : "normal",
+  ownPriority: commandPriority,
+  commandPriority,
+  normalPriority: 31,
+  checkedAt: NOW,
+});
+
 const CONNECTED: PersistenceHealthStatus = { healthy: true, mode: "connected" };
 const UNCONFIGURED: PersistenceHealthStatus = { healthy: true, mode: "unconfigured" };
 /** The `unavailable` assessment's own reason, asserted in more than one place. */
@@ -53,6 +79,10 @@ const UNAVAILABLE: PersistenceHealthStatus = {
   mode: "unavailable",
   reason: UNAVAILABLE_REASON,
 };
+
+// The builder reads the running server's detector by default, and another test
+// file in this process may have constructed a server.
+beforeEach(() => setProcessStalenessDetector(null));
 
 describe("MCP /health golden contract (mt#4322)", () => {
   test("every contract field is present, with the declared type", () => {
@@ -280,8 +310,17 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
     // counters supplied. The contract's key set describes what a deployed
     // daemon emits, so a fixture that omits an argument production always
     // passes would be asserting a body no one ever receives.
-    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS)
-      .body as unknown as Record<string, unknown>;
+    const body = buildMcpHealthResponse(
+      CONNECTED,
+      NOW,
+      PROBE_OK,
+      RETRY_COUNTERS,
+      IDENTITY,
+      [{ site: "knowledge-scheduler", state: "failed", reason: "x" }],
+      SCHEMA_CURRENT,
+      { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: null },
+      priorityOf(31)
+    ).body as unknown as Record<string, unknown>;
 
     for (const [field, declaredType] of Object.entries(contract.conditionalFields)) {
       expect(body).toHaveProperty(field);
@@ -294,8 +333,17 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
 
   test("the emitted key set is base + conditional, in both directions", () => {
     const contract = loadContract();
-    const body = buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, RETRY_COUNTERS)
-      .body as unknown as Record<string, unknown>;
+    const body = buildMcpHealthResponse(
+      CONNECTED,
+      NOW,
+      PROBE_OK,
+      RETRY_COUNTERS,
+      IDENTITY,
+      [{ site: "knowledge-scheduler", state: "failed", reason: "x" }],
+      SCHEMA_CURRENT,
+      { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: null },
+      priorityOf(31)
+    ).body as unknown as Record<string, unknown>;
     const expected = [
       ...Object.keys(contract.fields),
       ...Object.keys(contract.conditionalFields),
@@ -349,5 +397,178 @@ describe("db / dbCheck — the machine-readable rendering (mt#4479)", () => {
       const { body } = buildMcpHealthResponse(CONNECTED, NOW, probe);
       expect(["ok", "degraded"]).toContain(body.db);
     }
+  });
+});
+
+describe("MCP /health runtime identity (mt#5336)", () => {
+  test("reports the boot-time commit and start time it was given", () => {
+    const { body } = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, IDENTITY);
+    expect(body.commit).toBe(IDENTITY.commit ?? "");
+    expect(body.startedAt).toBe(IDENTITY.startedAt);
+  });
+
+  test("omits `commit` when git could not answer at boot, keeps `startedAt`", () => {
+    const body = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, {
+      commit: null,
+      startedAt: IDENTITY.startedAt,
+    }).body as unknown as Record<string, unknown>;
+    expect("commit" in body).toBe(false);
+    expect(body.startedAt).toBe(IDENTITY.startedAt);
+  });
+
+  test("reports the process id when the identity carries one, and omits it otherwise", () => {
+    const withPid = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, IDENTITY)
+      .body as unknown as Record<string, unknown>;
+    expect(withPid.pid).toBe(4242);
+
+    const without = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, {
+      commit: IDENTITY.commit,
+      startedAt: IDENTITY.startedAt,
+    }).body as unknown as Record<string, unknown>;
+    expect("pid" in without).toBe(false);
+  });
+
+  test("a caller that supplies no identity gets neither field", () => {
+    const body = buildMcpHealthResponse(UNCONFIGURED, NOW).body as unknown as Record<
+      string,
+      unknown
+    >;
+    expect("commit" in body).toBe(false);
+    expect("startedAt" in body).toBe(false);
+  });
+});
+
+describe("MCP /health process id is reported on a loopback listener only", () => {
+  const BOOT = { commit: IDENTITY.commit, startedAt: IDENTITY.startedAt, pid: 4242 };
+
+  test("a loopback bind address includes the pid in the identity and the body", () => {
+    for (const host of ["127.0.0.1", "localhost", "::1", "[::1]", "127.0.0.2", " LOCALHOST "]) {
+      const identity = buildRuntimeIdentity({ ...BOOT, host });
+      expect(identity.pid).toBe(4242);
+      const body = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, identity)
+        .body as unknown as Record<string, unknown>;
+      expect(body.pid).toBe(4242);
+    }
+  });
+
+  test("any other bind address omits it, from the identity and from the body", () => {
+    for (const host of [
+      "0.0.0.0",
+      "::",
+      "192.168.1.20",
+      "10.0.0.5",
+      "example.com",
+      "",
+      "1127.0.0.1",
+    ]) {
+      const identity = buildRuntimeIdentity({ ...BOOT, host });
+      expect("pid" in identity).toBe(false);
+      const body = buildMcpHealthResponse(CONNECTED, NOW, undefined, undefined, identity)
+        .body as unknown as Record<string, unknown>;
+      expect("pid" in body).toBe(false);
+      // The fields deploy verification reads are unaffected by the bind address.
+      expect(body.startedAt).toBe(IDENTITY.startedAt);
+      expect(body.commit).toBe(IDENTITY.commit ?? "");
+    }
+  });
+
+  test("isLoopbackBindHost accepts loopback names and nothing that merely contains one", () => {
+    expect(isLoopbackBindHost("127.0.0.1")).toBe(true);
+    expect(isLoopbackBindHost("127.0.0.1.example.com")).toBe(false);
+    expect(isLoopbackBindHost("localhost.example.com")).toBe(false);
+  });
+});
+
+describe("MCP /health schema status (mt#5388)", () => {
+  const BEHIND: SchemaStatus = {
+    state: "behind",
+    pending: 1,
+    pendingTags: ["0122_new_table"],
+    apply: "minsky persistence migrate --execute",
+    checkedAt: "2026-08-22T00:59:00.000Z",
+  };
+  const PROBE_OK: ReadinessResult = { ok: true, checkedAt: NOW, durationMs: 3 };
+  const withSchema = (schema?: SchemaStatus) =>
+    buildMcpHealthResponse(CONNECTED, NOW, PROBE_OK, undefined, undefined, undefined, schema);
+
+  test("renders the status it was given, unchanged", () => {
+    expect(withSchema(BEHIND).body.schema).toEqual(BEHIND);
+  });
+
+  test("a schema that is behind changes neither the status code nor `ready`", () => {
+    const without = withSchema();
+    const behind = withSchema(BEHIND);
+    expect(behind.statusCode).toBe(without.statusCode);
+    expect(behind.body.status).toBe(without.body.status);
+    expect(behind.body.ready).toBe(true);
+  });
+
+  test("a caller that supplies no status gets no field", () => {
+    expect("schema" in (withSchema().body as unknown as Record<string, unknown>)).toBe(false);
+  });
+});
+
+describe("the restart wait on /health (mt#5830)", () => {
+  test("a supplied wait is rendered as it is", () => {
+    const wait = { waitsFor: "request", checkIntervalSeconds: 60, secondsSinceCheck: 4 } as const;
+    const { body } = buildMcpHealthResponse(
+      { mode: "unconfigured", healthy: true },
+      "2026-12-22T00:00:00.000Z",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      wait
+    );
+    expect(body.restartWait).toEqual(wait);
+  });
+
+  test("the route, which passes none, gets the running server's", () => {
+    const build = () =>
+      buildMcpHealthResponse({ mode: "unconfigured", healthy: true }, "2026-12-22T00:00:00.000Z")
+        .body;
+    expect(build()).not.toHaveProperty("restartWait");
+
+    setProcessStalenessDetector(new StalenessDetector("/fake/path", () => "abc123\n"));
+    expect(build().restartWait).toEqual({
+      waitsFor: "request",
+      checkIntervalSeconds: 60,
+      secondsSinceCheck: null,
+    });
+    setProcessStalenessDetector(null);
+  });
+});
+
+describe("the priority on /health (mt#5965)", () => {
+  const build = (priority?: PriorityReading) =>
+    buildMcpHealthResponse(
+      CONNECTED,
+      NOW,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      priority
+    );
+
+  test("the state of 2026-12-22 14:20 is visible, with a sentence that says what it means", () => {
+    const { body } = build(priorityOf(20));
+    expect(body.priority).toMatchObject({ state: "low", commandPriority: 20 });
+    expect(body.priority?.hint).toContain("priority 20");
+  });
+
+  test("a low priority changes neither the status code, `status` nor `ready`", () => {
+    const low = build(priorityOf(20));
+    const none = build();
+    expect(low.statusCode).toBe(none.statusCode);
+    expect(low.body.status).toBe(none.body.status);
+    expect(low.body.ready).toBe(none.body.ready);
+  });
+
+  test("an unknown priority is no field, and not a normal one", () => {
+    expect(build().body).not.toHaveProperty("priority");
   });
 });

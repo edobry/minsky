@@ -33,7 +33,11 @@ import { sessionCommit } from "./session-commands";
 import { sessionPrImpl } from "./session-pr-operations";
 import type { SessionPrDependencies } from "./session-pr-operations";
 import { mergeSessionPr } from "./session-merge-operations";
-import type { SessionMergeParams, SessionMergeResult } from "./session-merge-operations";
+import type {
+  SessionMergeDependencies,
+  SessionMergeParams,
+  SessionMergeResult,
+} from "./session-merge-operations";
 import { scanSessionConflicts } from "./session-conflicts-operations";
 import type {
   SessionConflictParams,
@@ -52,7 +56,10 @@ import type {
 // mt#3212: the `SessionUpdateParameters` type import is gone with the cast it
 // existed for — `updateSessionImpl`'s own parameter type does that checking now.
 import type { SessionPRParameters } from "../schemas";
-import type { SessionStartParametersWithIntent } from "./start-session-operations";
+import type {
+  SessionStartParametersWithIntent,
+  SessionStartResult,
+} from "./start-session-operations";
 import type { SessionLaunchIntent } from "./session-startability";
 
 /**
@@ -136,7 +143,7 @@ export interface ApproveResult {
  * cast below is the part worth being uncomfortable about — not the spread.
  */
 export function buildSessionStartParams(
-  params: SessionStartParams & { launchIntent?: SessionLaunchIntent }
+  params: SessionStartParams & { launchIntent?: SessionLaunchIntent; callerDir?: string }
 ): SessionStartParametersWithIntent {
   // `satisfies`, not `as` (mt#3212). PR #2823 R1 asked for this and it did not
   // compile at the time, because `SessionStartParametersSchema` marked
@@ -195,8 +202,10 @@ export class SessionService {
     params: SessionStartParams & {
       /** mt#2986: domain-only launch intent — not part of the MCP-facing schema. */
       launchIntent?: SessionLaunchIntent;
+      /** mt#5417: the caller's directory, supplied by the CLI adapter only. */
+      callerDir?: string;
     }
-  ): Promise<Session> {
+  ): Promise<SessionStartResult> {
     const sessionStartParams = buildSessionStartParams(params);
 
     return startSessionImpl(sessionStartParams, {
@@ -238,7 +247,10 @@ export class SessionService {
   /**
    * Update a session (fetch/merge latest from base branch).
    */
-  async update(params: SessionUpdateParams): Promise<SessionUpdateResult> {
+  async update(
+    params: SessionUpdateParams,
+    callSignal?: AbortSignal
+  ): Promise<SessionUpdateResult> {
     // No cast (mt#3212). `SessionUpdateParams` (schemas/session.ts) is assignable
     // to the `SessionUpdateParameters` (schemas/session-schemas.ts) that
     // `updateSessionImpl` takes, so the parameter type does the checking — which
@@ -250,6 +262,7 @@ export class SessionService {
       sessionDB: this.deps.sessionProvider,
       getCurrentSession: async (repoPath?: string) =>
         (await this.deps.getCurrentSession(repoPath ?? process.cwd())) ?? undefined,
+      callSignal,
     });
   }
 
@@ -374,11 +387,15 @@ export class SessionService {
   /**
    * Merge an approved session pull request.
    */
-  async mergePr(params: SessionMergeParams): Promise<SessionMergeResult> {
+  async mergePr(
+    params: SessionMergeParams,
+    mergeTurn: SessionMergeDependencies["mergeTurn"]
+  ): Promise<SessionMergeResult> {
     return mergeSessionPr(params, {
       sessionDB: this.deps.sessionProvider,
       taskService: this.deps.taskService,
       gitService: this.deps.gitService,
+      mergeTurn,
     });
   }
 

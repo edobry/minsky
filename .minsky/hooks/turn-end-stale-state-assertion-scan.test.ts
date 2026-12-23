@@ -31,7 +31,25 @@ import {
   nominatePendingClaims,
   NOMINATION_EXEMPLARS,
   toolInputHaystack,
+  // mt#5000 — the domain bootstrap on the Rung-2 nomination path
+  runDepsStage,
+  selectBootstrap,
 } from "./turn-end-stale-state-assertion-scan";
+// Imported for identity comparison only. `domain-bootstrap`'s sole static import
+// is the reflect polyfill; its config work is behind a dynamic import that runs
+// only when the function is CALLED, so this pulls in no domain tree and no IO.
+import { ensureHookDomainBootstrap } from "./domain-bootstrap";
+
+/**
+ * mt#5051: the resolver's two non-resolved arms, as this hook's tests inject
+ * them. `UNCONFIGURED` stands in wherever a test only needs "no provider"; the
+ * arms are asserted apart in the mt#5000/mt#5051 block below.
+ */
+const UNCONFIGURED = { kind: "unconfigured", provider: "openai" } as const;
+const UNAVAILABLE = { kind: "unavailable", provider: "openai", reason: "boom" } as const;
+/** The labels the stage renders for each, pinned once so a drift shows in one place. */
+const UNCONFIGURED_LABEL = "nomination-deps-unconfigured: openai";
+const UNAVAILABLE_LABEL = "nomination-deps-unavailable: openai: boom";
 
 /** The literal shape of mem#669 R17's closing message — the originating case. */
 const R17_MESSAGE =
@@ -493,7 +511,7 @@ describe("mt#4580 — cost discipline: no ref means no IO", () => {
     const out = await nominatePendingClaims("All done here, nothing outstanding.", {
       resolve: async () => {
         resolveCalls += 1;
-        return null;
+        return UNCONFIGURED;
       },
       run: async () => {
         throw new Error("nominate must not be reached without a ref");
@@ -504,15 +522,251 @@ describe("mt#4580 — cost discipline: no ref means no IO", () => {
     expect(out.degradedReason).toBeUndefined();
   });
 
-  test("an unavailable embedding provider degrades rather than firing", async () => {
+  test("an unconfigured embedding provider degrades rather than firing", async () => {
     const out = await nominatePendingClaims(TAIL_WITH_REF, {
-      resolve: async () => null,
+      resolve: async () => UNCONFIGURED,
       run: async () => {
         throw new Error("must not run without deps");
       },
     });
     expect(out.claims).toEqual([]);
-    expect(out.degradedReason).toBe("nomination-deps-unavailable");
+    expect(out.degradedReason).toBe(UNCONFIGURED_LABEL);
+  });
+
+  test("mt#5051: an UNAVAILABLE provider degrades under its own label, carrying the cause", async () => {
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => UNAVAILABLE,
+      run: async () => {
+        throw new Error("must not run without deps");
+      },
+    });
+    expect(out.claims).toEqual([]);
+    expect(out.degradedReason).toBe(UNAVAILABLE_LABEL);
+  });
+});
+
+describe("mt#5000 — the nomination path bootstraps the domain before resolving", () => {
+  /** A resolver that succeeds, so a degraded outcome can only come from the bootstrap. */
+  const resolveOkDeps = async () =>
+    ({ kind: "resolved", deps: { embeddingService: {}, semantic: true } }) as never;
+  const bootstrapOk = async () => ({ ok: true }) as const;
+
+  // ── SC1: the production path bootstraps at all ─────────────────────────────
+  //
+  // This is the assertion that would have failed before the fix, and the reason
+  // it is written against `selectBootstrap` rather than through
+  // `nominatePendingClaims`: the defect lived in a branch that every existing
+  // test injected its way past.
+
+  test("with NOTHING injected — the production shape — a bootstrap is selected", () => {
+    expect(selectBootstrap(undefined)).toBe(ensureHookDomainBootstrap);
+  });
+
+  test("an injected resolver with no bootstrap opts out, keeping unit tests hermetic", () => {
+    expect(
+      selectBootstrap({
+        resolve: async () => UNCONFIGURED,
+        run: async () => {
+          throw new Error(UNREACHABLE);
+        },
+      })
+    ).toBeUndefined();
+  });
+
+  test("an explicitly injected bootstrap is the one used", () => {
+    const injected = async () => ({ ok: true }) as const;
+    expect(
+      selectBootstrap({
+        resolve: async () => UNCONFIGURED,
+        run: async () => {
+          throw new Error(UNREACHABLE);
+        },
+        bootstrap: injected,
+      })
+    ).toBe(injected);
+  });
+
+  // ── SC2: the two failure states are DISTINGUISHABLE ────────────────────────
+  //
+  // ADR-035 rule 3. Asserting each reason on its own would pass even if both
+  // rendered identically, so the discriminating assertion is the inequality at
+  // the end — that is the collapse this task exists to remove.
+
+  test("a bootstrap failure names the cause instead of the provider", async () => {
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => {
+        throw new Error("resolve must not be reached when the bootstrap failed");
+      },
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () => ({ ok: false, error: "Configuration not initialized." }) as const,
+    });
+    expect(out.claims).toEqual([]);
+    expect(out.degradedReason).toBe("domain-bootstrap-failed: Configuration not initialized.");
+  });
+
+  test("a bootstrap failure and an unconfigured provider do NOT render the same", async () => {
+    const bootstrapFailed = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: resolveOkDeps,
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () => ({ ok: false, error: "boom" }) as const,
+    });
+    const providerUnconfigured = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => UNCONFIGURED,
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: bootstrapOk,
+    });
+
+    expect(bootstrapFailed.degradedReason).toBe("domain-bootstrap-failed: boom");
+    expect(providerUnconfigured.degradedReason).toBe(UNCONFIGURED_LABEL);
+    expect(bootstrapFailed.degradedReason).not.toBe(providerUnconfigured.degradedReason);
+  });
+
+  test("mt#5051: an unconfigured and an unavailable provider do NOT render the same either", async () => {
+    const unconfigured = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => UNCONFIGURED,
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: bootstrapOk,
+    });
+    const unavailable = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => UNAVAILABLE,
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: bootstrapOk,
+    });
+
+    // The collapse ADR-035 rule 3 forbids: both used to arrive as `null` and
+    // render as one `nomination-deps-unavailable` line.
+    expect(unconfigured.degradedReason).toBe(UNCONFIGURED_LABEL);
+    expect(unavailable.degradedReason).toBe(UNAVAILABLE_LABEL);
+    expect(unconfigured.degradedReason).not.toBe(unavailable.degradedReason);
+  });
+
+  // ── The stage function, covered exhaustively over its three outcomes ───────
+
+  test("runDepsStage: a failing bootstrap short-circuits before the resolver runs", async () => {
+    let resolveCalls = 0;
+    const outcome = await runDepsStage(
+      async () => {
+        resolveCalls += 1;
+        return UNCONFIGURED;
+      },
+      async () => ({ ok: false, error: "no config" }) as const
+    );
+    // Short-circuiting is what keeps the two states separable: a resolver that
+    // ran after a failed bootstrap would return null and re-collapse them.
+    expect(resolveCalls).toBe(0);
+    expect(outcome).toEqual({ kind: "bootstrap-failed", error: "no config" });
+  });
+
+  test("runDepsStage: bootstrap ok + an unconfigured resolver is deps-unconfigured, not a bootstrap failure", async () => {
+    const outcome = await runDepsStage(async () => UNCONFIGURED, bootstrapOk);
+    expect(outcome).toEqual({ kind: "deps-unconfigured", provider: "openai" });
+  });
+
+  test("runDepsStage: bootstrap ok + an unavailable resolver carries the provider and the cause", async () => {
+    const outcome = await runDepsStage(async () => UNAVAILABLE, bootstrapOk);
+    expect(outcome).toEqual({ kind: "deps-unavailable", provider: "openai", reason: "boom" });
+  });
+
+  test("runDepsStage: bootstrap ok + a real provider resolves", async () => {
+    const outcome = await runDepsStage(resolveOkDeps, bootstrapOk);
+    expect(outcome.kind).toBe("resolved");
+  });
+
+  test("runDepsStage: an undefined bootstrap resolves without one", async () => {
+    const outcome = await runDepsStage(resolveOkDeps, undefined);
+    expect(outcome.kind).toBe("resolved");
+  });
+
+  // ── PR #3700 R1 (NON-BLOCKING): the error text is a DURABLE surface ───────
+  //
+  // Calibration records are written to disk and ingested into the transcripts
+  // DB, so a raw bootstrap message is persisted, not scratch output.
+
+  test("a credential in the bootstrap error is scrubbed before it reaches the record", async () => {
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () =>
+        ({
+          ok: false,
+          error: "connect failed: postgresql://admin:hunter2@db.example.com:5432/minsky",
+        }) as const,
+    });
+
+    // Asserted on the OUTPUT, not on the scrubber: a test that exercised
+    // `scrubText` directly would pass even if this path never called it.
+    expect(out.degradedReason).toContain("domain-bootstrap-failed:");
+    expect(out.degradedReason).not.toContain("hunter2");
+  });
+
+  test("an ordinary bootstrap message survives scrubbing intact", async () => {
+    // The negative half. Without it, a scrubber that redacted EVERYTHING would
+    // pass the test above while destroying the diagnostic this feature exists
+    // to deliver.
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () => ({ ok: false, error: "Configuration not initialized." }) as const,
+    });
+    expect(out.degradedReason).toBe("domain-bootstrap-failed: Configuration not initialized.");
+  });
+
+  test("an unbounded message is truncated, and truncation happens AFTER scrubbing", async () => {
+    // Order matters: cutting first could split a credential mid-token so no
+    // shape matches, turning a redaction into a partial leak. The secret is
+    // placed past the cap so only scrub-then-truncate can remove it.
+    const out = await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () =>
+        ({
+          ok: false,
+          error: `${"x".repeat(400)} postgresql://admin:hunter2@db.example.com:5432/minsky`,
+        }) as const,
+    });
+    expect(out.degradedReason).not.toContain("hunter2");
+    expect(out.degradedReason).toContain("(truncated)");
+    expect(out.degradedReason?.length).toBeLessThan(300);
+  });
+
+  test("the bootstrap runs BEFORE the resolver, which is the whole defect", async () => {
+    const order: string[] = [];
+    await nominatePendingClaims(TAIL_WITH_REF, {
+      resolve: async () => {
+        order.push("resolve");
+        return UNCONFIGURED;
+      },
+      run: async () => {
+        throw new Error(UNREACHABLE);
+      },
+      bootstrap: async () => {
+        order.push("bootstrap");
+        return { ok: true } as const;
+      },
+    });
+    expect(order).toEqual(["bootstrap", "resolve"]);
   });
 });
 
@@ -616,7 +870,7 @@ describe("mt#4580 AT5 — elision holds on the Rung-2 path too", () => {
     const out = await nominatePendingClaims(fenced, {
       resolve: async () => {
         resolveCalls += 1;
-        return null;
+        return UNCONFIGURED;
       },
       run: async () => {
         throw new Error("nominate must not run on an elided ref");
@@ -633,7 +887,7 @@ describe("mt#4580 AT5 — elision holds on the Rung-2 path too", () => {
     await nominatePendingClaims("Start mt#4556 next.", {
       resolve: async () => {
         resolveCalls += 1;
-        return null;
+        return UNCONFIGURED;
       },
       run: async () => {
         throw new Error("unreachable — resolve returns null");
@@ -739,5 +993,116 @@ describe("mt#4580 PR #3544 R1 — the three review findings", () => {
     });
     // Two refs failed -> two entries, countable. Not one joined string.
     expect(out.degradedReasons.length).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// mt#5008 — a nominated segment that NAMES its own refs is not charged against
+// every other ref in the tail.
+//
+// Measured before shipping, over this detector's own calibration corpus (295
+// records, 119 fires, 599 claims): 301 claims had a segment naming at least one
+// ref, and 221 of those (73%) were charged against a ref the segment does not
+// name while naming a different one. The rule drops exactly those: 599 → 378
+// claims, with ZERO fires losing all their claims.
+// ---------------------------------------------------------------------------
+
+describe("mt#5008 — segment-named refs bound the attribution", () => {
+  /**
+   * A `run` seam returning one nomination with the given segment. Cast to the
+   * parameter's own type, mirroring the `resolve` seam's cast above — the
+   * fixture supplies only the fields the pairing loop reads.
+   */
+  const runWith = (segment: string) =>
+    (async () => ({
+      nominations: [{ family: FAMILY_PAST_TENSE, segment, score: 0.5 }],
+    })) as unknown as NonNullable<Parameters<typeof nominatePendingClaims>[1]>["run"];
+  // Any resolved value: `run` is injected, so the deps are never dereferenced.
+  const resolveOk = async () => ({ kind: "resolved", deps: {} }) as never;
+
+  const idsFrom = (claims: readonly { entity: { id: string } }[]) =>
+    claims.map((c) => c.entity.id).sort();
+
+  test("a segment naming ONE ref is charged only against that ref", async () => {
+    const tail = "Shipped mt#4993 — the marker now leases. Also touched mt#1897 and mt#4988.";
+    const out = await nominatePendingClaims(tail, {
+      resolve: resolveOk,
+      run: runWith("Shipped mt#4993 — the marker now leases."),
+    });
+
+    // NEGATIVE CONTROL for this assertion lives in the PR body: on the
+    // pre-change build this returns all three ids, because the loop paired
+    // every nomination with every ref in the tail unconditionally.
+    expect(idsFrom(out.claims)).toEqual(["mt#4993"]);
+  });
+
+  test("a segment naming NO ref still pairs with every tail ref — mt#4580's case, unchanged", async () => {
+    const tail = "Start mt#4556 next. Its arms are unmeasurable without it, and so are mt#4557's.";
+    const out = await nominatePendingClaims(tail, {
+      resolve: resolveOk,
+      run: runWith("Its arms are unmeasurable without it."),
+    });
+
+    // This is the adjacent-sentence case mt#4580 deliberately protects: the
+    // segment identifies no subject, so proximity-free pairing is still right.
+    expect(idsFrom(out.claims)).toEqual(["mt#4556", "mt#4557"]);
+  });
+
+  test("a segment naming SEVERAL refs is charged against exactly those", async () => {
+    const tail = "Both mt#4993 and mt#4998 shipped. Unrelated: mt#1897, mt#5004.";
+    const out = await nominatePendingClaims(tail, {
+      resolve: resolveOk,
+      run: runWith("Both mt#4993 and mt#4998 shipped."),
+    });
+
+    // A genuinely multi-ref sentence keeps every ref it names — the rule bounds
+    // attribution, it does not force it to one.
+    expect(idsFrom(out.claims)).toEqual(["mt#4993", "mt#4998"]);
+  });
+
+  test("PR #3648 R1: a segment naming ONLY refs absent from the tail falls back, it does not silence", async () => {
+    const tail = "Shipped mt#4993 today. Separately mt#1897 is still open.";
+    const out = await nominatePendingClaims(tail, {
+      resolve: resolveOk,
+      // Names a ref that is NOT among the tail's refs. Cannot arise while the
+      // nominator returns verbatim substrings of the same prose, which is why
+      // the corpus shows zero such fires — but that is its invariant to keep,
+      // not ours to depend on.
+      run: runWith("Shipped mt#9999 today."),
+    });
+
+    // The narrowing selects nothing, so it yields to the prior all-refs pairing
+    // rather than dropping the fire's claims entirely (ADR-032: a move may
+    // never silence a fire the operator acted on).
+    expect(idsFrom(out.claims)).toEqual(["mt#1897", "mt#4993"]);
+  });
+
+  test("the join is on the normalised id, so a minsky:// link form matches a short ref", async () => {
+    const tail = "Shipped mt#4993 today. Separately mt#1897 is still open.";
+    const out = await nominatePendingClaims(tail, {
+      resolve: resolveOk,
+      // The same task, written as a deeplink rather than a short ref.
+      run: runWith("Shipped [it](minsky://task/mt%234993) today."),
+    });
+
+    // Joining on raw ref TEXT would drop this to zero claims; collectEntityRefs
+    // decodes the link target back to `mt#4993`, which is the id the tail ref
+    // also carries.
+    expect(idsFrom(out.claims)).toEqual(["mt#4993"]);
+  });
+});
+
+describe("collectEntityRefs with web links (mt#5919)", () => {
+  const ORIGIN = "https://node.tail0000.ts.net:9443";
+  const UUID = "5b0c9a2e-1d34-4f6a-8b7c-90e1f2a3b4c5";
+
+  test("collects ask and task web link targets, as for minsky:// ones", () => {
+    const refs = collectEntityRefs(
+      `[the approval](${ORIGIN}/ask/${UUID}) for [this](${ORIGIN}/tasks/mt%232430).`
+    );
+    expect(refs.map((r) => `${r.kind}:${r.idForm}:${r.id}`)).toEqual([
+      `ask:uuid:${UUID}`,
+      "task:short:mt#2430",
+    ]);
   });
 });

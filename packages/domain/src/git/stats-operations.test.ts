@@ -169,6 +169,15 @@ describe("gitStatsImpl", () => {
     expect(result.files[0]?.path).toBe("src/hot.ts");
   });
 
+  test("a limit of zero returns no files and still counts the commits", async () => {
+    const output = [NUL + HASH_A, "", `1\t1\t${FOO_PATH}`, ""].join("\n");
+
+    const result = await gitStatsImpl({ repoPath: WORKDIR, limit: 0 }, makeDeps(output));
+
+    expect(result.files).toEqual([]);
+    expect(result.totalCommits).toBe(1);
+  });
+
   test("returns empty result when no commits touched the window", async () => {
     const result = await gitStatsImpl({ repoPath: WORKDIR }, makeDeps(""));
 

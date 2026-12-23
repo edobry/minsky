@@ -35,10 +35,13 @@ import requireHookDomainBootstrap from "./eslint-rules/require-hook-domain-boots
 import requireGuardOutcomeInFireLog from "./eslint-rules/require-guard-outcome-in-fire-log.js";
 import noNodeImportInCockpitWeb from "./eslint-rules/no-node-import-in-cockpit-web.js";
 import requireRegisteredCockpitLoop from "./eslint-rules/require-registered-cockpit-loop.js";
+import requireIsolatedServiceStart from "./eslint-rules/require-isolated-service-start.js";
 import noSilentCatch from "./eslint-rules/no-silent-catch.js";
 import preferLoggableErrorSummary from "./eslint-rules/prefer-loggable-error-summary.js";
 import requireSubprocessNetworkTimeout from "./eslint-rules/require-subprocess-network-timeout.js";
 import noSpyPatching from "./eslint-rules/no-spy-patching.js";
+import noDbCallInLoop from "./eslint-rules/no-db-call-in-loop.js";
+import noUnguardedBulkUpsert from "./eslint-rules/no-unguarded-bulk-upsert.js";
 
 // === RAW COLOR ENFORCEMENT IN COCKPIT (mt#2916) — declared coverage ===
 // The blessed healthy/warning raw-Tailwind-palette exception from
@@ -47,20 +50,25 @@ import noSpyPatching from "./eslint-rules/no-spy-patching.js";
 // palette classes rather than a dedicated success/warning design token.
 // Adding a widget here is a design decision (a new status-indicator surface
 // adopting the blessed pattern), not a lint-config tweak — cite
-// docs/design-system.md §5.2 when extending this list.
+// docs/design-system.md §5.2 when extending this list. Shared pieces extracted
+// from status widgets (components/AnomalyBanner.tsx, lib/status-dot.ts; mt#5406)
+// are listed too: the amber/emerald classes moved with the code, unchanged.
 const COCKPIT_STATUS_FILES = [
   "src/cockpit/web/widgets/Agents.tsx",
   "src/cockpit/web/widgets/ConversationSearchPanel.tsx",
   "src/cockpit/web/components/DrivenSessionStatusBar.tsx",
   "src/cockpit/web/widgets/Credentials.tsx",
+  "src/cockpit/web/widgets/DaemonStatus.tsx",
   "src/cockpit/web/widgets/EmbeddingsHealth.tsx",
   "src/cockpit/web/pages/EmbeddingsPage.tsx",
   "src/cockpit/web/widgets/McpServerStatus.tsx",
+  "src/cockpit/web/components/AnomalyBanner.tsx",
+  "src/cockpit/web/components/ServiceRuntimeRows.tsx",
+  "src/cockpit/web/lib/status-dot.ts",
   "src/cockpit/web/widgets/MemoriesHealth.tsx",
+  "src/cockpit/web/components/MemoryTypeBadge.tsx",
   "src/cockpit/web/widgets/MemoriesList.tsx",
-  "src/cockpit/web/widgets/MemoryDetail.tsx",
   "src/cockpit/web/widgets/MemorySearch.tsx",
-  "src/cockpit/web/widgets/MemoryStats.tsx",
   "src/cockpit/web/widgets/ReviewerBotStatus.tsx",
   "src/cockpit/web/widgets/RunDetail.tsx",
 ];
@@ -206,10 +214,12 @@ const COCKPIT_NODE_IMPORT_GUARD_OPTIONS = {
 // block having registered the rule first) without tripping that error.
 const TSX_CUSTOM_PLUGIN = {
   rules: {
+    "no-non-ascii-identifiers": noNonAsciiIdentifiers,
     "no-raw-console": noRawConsole,
     "no-raw-colors-in-cockpit": noRawColorsInCockpit,
     "no-node-import-in-cockpit-web": noNodeImportInCockpitWeb,
     "no-spy-patching": noSpyPatching,
+    "no-skipped-tests": noSkippedTests,
   },
 };
 
@@ -228,11 +238,19 @@ export default [
       "node_modules/**",
       "build/**",
       "dist/**",
+      "dist-native/**",
       "**/dist/**",
       // Rust/Cargo build output — `cargo doc` generates target/doc/**/*.js (rustdoc)
       // that `eslint .` would otherwise lint, blocking every commit (mt#2541). No
       // legitimate `target` source dir is tracked, so the broad glob is safe.
       "**/target/**",
+      // Gradle output for the Android app — its unit-test HTML report ships a
+      // report.js that `eslint .` would otherwise lint (gitignored, local only).
+      "cockpit-android/**/build/**",
+      "cockpit-android/.gradle/**",
+      // The Harbor benchmark harness is a Python project; its one Bun report script
+      // (evals/pilot/summary.ts) is not part of Minsky's TypeScript build.
+      "evals/**",
       // Generated Slidev talk-deck build snapshot (committed for Railway serving;
       // regenerate via `cd services/site && bun run build:talks`)
       "services/site/public/talks/**",
@@ -341,10 +359,13 @@ export default [
           "require-guard-outcome-in-fire-log": requireGuardOutcomeInFireLog,
           "no-node-import-in-cockpit-web": noNodeImportInCockpitWeb,
           "require-registered-cockpit-loop": requireRegisteredCockpitLoop,
+          "require-isolated-service-start": requireIsolatedServiceStart,
           "no-silent-catch": noSilentCatch,
           "prefer-loggable-error-summary": preferLoggableErrorSummary,
           "require-subprocess-network-timeout": requireSubprocessNetworkTimeout,
           "no-spy-patching": noSpyPatching,
+          "no-db-call-in-loop": noDbCallInLoop,
+          "no-unguarded-bulk-upsert": noUnguardedBulkUpsert,
         },
       },
     },
@@ -622,18 +643,22 @@ export default [
       //     the rule's definition. Every one was a caught error going into a
       //     `log.*` / `console.*` call.
       //
-      // "off" for the same zero-tolerance-warning-gate reason as
-      // no-silent-catch above (mt#1097, no override): 590 violations cannot
-      // ship at "warn". Bulk cleanup + flip tracked at mt#4639, on the
-      // mt#3312 / mt#3313 model.
+      // "error" as of mt#4639, which converted the population this rule was
+      // registered "off" for. The figure above (590) was measured over
+      // src/packages/services/scripts only; the gate that has to pass is
+      // `lint:strict` (`eslint .`), which saw 642 — the extra 49 being
+      // .minsky/hooks (18) plus its generated .claude/hooks mirror (18),
+      // tests/ (12), and one site in eslint-rules/ itself.
       //
-      // One sub-category the cleanup should decide rather than mass-rewrite:
-      // ~4 of the 30 sampled were CLI user-facing `console.error` in scripts/
-      // (e.g. status-command.ts:20), where the terse message is arguably the
-      // right output for a human at a terminal, not a diagnostic log. Those
-      // are correctly flagged by the definition and may still want to stay as
-      // they are.
-      "custom/prefer-loggable-error-summary": "off",
+      // The CLI-facing `console.*` sub-category the "off" comment flagged for
+      // a decision was CONVERTED, not exempted, on a measurement rather than a
+      // preference: getLoggableErrorSummary returns a byte-identical string to
+      // `err.message` for a plain Error and to `String(err)` for a non-Error.
+      // It differs only when the error carries a `.cause` (which the human at
+      // the terminal wants) or when the message exceeds 2000 chars (where
+      // truncating helps a terminal). So "terse for a human" was not a real
+      // cost at those 85 sites. Two carve-outs remain, both below.
+      "custom/prefer-loggable-error-summary": "error",
 
       // mt#3299 — flag execSync/spawnSync/fetch call sites lacking a
       // timeout/AbortSignal argument (mechanizable slice of the
@@ -973,6 +998,8 @@ export default [
       // to the `no-raw-console` migration intent.
       "no-undef": "off",
       "no-unused-vars": "off",
+      // The ensure-ascii-code-symbols rule no longer loads by path, so lint holds it here too.
+      "custom/no-non-ascii-identifiers": "error",
     },
   },
   // === custom/no-raw-console — additional CLI / test-utility excludes (mt#1960) ===
@@ -990,8 +1017,18 @@ export default [
       // Claude Code hooks emit to stdout to inject additionalContext / audit lines.
       // The console-output pattern IS the public interface of a hook, not a debug
       // smell. .minsky/hooks/ is the canonical source (mt#2304); .claude/hooks/
-      // is the compiled output. Both share the same console-usage pattern.
+      // and .codex/hooks/ are compiled outputs. All three share the same
+      // console-usage pattern — the exemption follows the CONTENT, so any
+      // harness copy of the same sources inherits it (mt#3854).
+      //
+      // .codex/hooks/ was the measured cost of NOT being listed here: while it
+      // was an untracked hand-made copy, a main-workspace lint reported 27
+      // `no-raw-console` errors across 16 of its files and zero from tracked
+      // source. In a repo with a zero-tolerance lint gate that reads as "main
+      // is red", and it cost one agent a diagnostic detour before the paths
+      // were read.
       ".claude/hooks/**",
+      ".codex/hooks/**",
       ".minsky/hooks/**",
       // ESLint rule files themselves use `console.warn` for diagnostic-time messages
       // that the rule emits to the developer (e.g., misconfiguration warnings). The
@@ -1105,7 +1142,7 @@ export default [
   },
   // === SKIPPED TEST ENFORCEMENT (test files only) ===
   {
-    files: ["**/*.test.ts", "**/*.spec.ts"],
+    files: ["**/*.{test,spec}.{js,jsx,ts,tsx}"],
     rules: {
       "custom/no-skipped-tests": "error", // Prevent .skip() and .todo() in test files (mt#1151)
     },
@@ -1212,6 +1249,16 @@ export default [
       "custom/require-hook-domain-bootstrap": "error",
     },
   },
+  // === SERVICES STARTED BY SCRIPTS AND TESTS (mt#5971) ===
+  // A Minsky service started with the inherited environment connects to the configured database,
+  // which on the principal's Mac is the live one. The helper that prevents it, and what the rule
+  // accepts instead, are described in the rule.
+  {
+    files: ["scripts/**/*.ts", "tests/**/*.ts", "services/*/scripts/**/*.ts"],
+    rules: {
+      "custom/require-isolated-service-start": "error",
+    },
+  },
   // === GUARD-OUTCOME MARKER ON FIRE-LOG WRITERS (mt#3920) ===
   // A hook that writes fire-log records must set `guardOutcome` somewhere.
   // mt#3892 made the field guard-health's ONLY clean-run evidence and added it
@@ -1265,6 +1312,23 @@ export default [
       "custom/require-registered-cockpit-loop": "error",
     },
   },
+  // mt#5949 — wasteful database access gives the right result, so nothing else notices it.
+  // Service code only. A script under `scripts/` is started by hand and may go row by row,
+  // and tests seed their data that way.
+  {
+    files: [
+      "packages/*/src/**/*.ts",
+      "src/**/*.ts",
+      "services/*/src/**/*.ts",
+      // The generated copies too: they carry the disable comments of their source.
+      "{.minsky,.claude,.codex}/hooks/**/*.ts",
+    ],
+    ignores: ["src/cockpit/web/**", "**/*.test.ts", "**/__fixtures__/**"],
+    rules: {
+      "custom/no-db-call-in-loop": "error",
+      "custom/no-unguarded-bulk-upsert": "error",
+    },
+  },
   {
     files: ["src/cockpit/web/**/*.ts"],
     ignores: ["**/*.test.ts"],
@@ -1306,6 +1370,39 @@ export default [
         { statusFiles: COCKPIT_STATUS_FILES, paletteExemptFiles: COCKPIT_PALETTE_EXEMPT_FILES },
       ],
       "custom/no-node-import-in-cockpit-web": ["error", COCKPIT_NODE_IMPORT_GUARD_OPTIONS],
+    },
+  },
+  // === prefer-loggable-error-summary CARVE-OUTS (mt#4639) ===
+  //
+  // Both use ESLint's own documented mechanism for scoping a rule's severity to
+  // a subset — "To disable rules inside of a configuration file for a group of
+  // files, use a subsequent config object with a `files` key"
+  // (https://eslint.org/docs/latest/use/configure/rules). A bespoke exemption
+  // OPTION on the rule was considered and rejected: the vendor documents this,
+  // and ADR-036 records the same convention for this repo.
+  //
+  // (1) Test fixtures are filler by construction. `tests/fixtures/typescript/
+  // large-service.ts` exists to be a LARGE FILE for the edit-operation
+  // integration tests (`tests/integration/helpers/edit-test-helpers.ts:380`
+  // names it); its 9 flagged sites are not log sites and there is no error
+  // whose cause could survive. Converting them would also make a fixture
+  // depend on @minsky/domain, which nothing else under tests/fixtures does.
+  {
+    files: ["tests/fixtures/**"],
+    rules: {
+      "custom/prefer-loggable-error-summary": "off",
+    },
+  },
+  // (2) A lint rule module must not import the application it lints. ESLint
+  // loads these through Node's ESM loader (see the extension-suffix comment in
+  // prefer-loggable-error-summary.js, verified mt#4632), and they must resolve
+  // standalone — `eslint-rules/no-unregistered-minsky-env-var.js:107` warns
+  // when it cannot read the env-var registry, which is exactly the path that
+  // must not itself depend on a package resolving.
+  {
+    files: ["eslint-rules/**"],
+    rules: {
+      "custom/prefer-loggable-error-summary": "off",
     },
   },
 ];

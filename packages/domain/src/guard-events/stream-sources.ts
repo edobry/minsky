@@ -163,6 +163,13 @@ const CALIBRATION_STREAMS: GuardEventStreamSource[] = [
   { stream: "retrospective-completeness", guardName: "retrospective-completeness" },
   { stream: "retrospective-trigger" }, // two guards share this log (scanner + turn-end-retro-scan)
   { stream: "silent-stretch", guardName: "silent-stretch" },
+  // Producer RETIRED 2026-09-04 (mt#4978, per ask#11629): `stop-at-decision-scan` is deleted, so
+  // this stream gains no new records. The row stays for the same reason `policy-coverage`'s does
+  // above — the log is deliberately retained on disk as the retirement's evidence (three
+  // calibration windows measuring 82% -> 92% -> ~85% false ARE the justification), and
+  // `getDeclaredCalibrationLogNames()` deliberately counts a retired producer as a DECLARATION
+  // (mt#4204), so removing the row makes the stream declared-but-unmanifested and fails
+  // `stream-manifest-coverage`. Ingest of the historical tail is unaffected.
   { stream: "stop-at-decision", guardName: "stop-at-decision" },
   { stream: "unescalated-incident", guardName: "turn-end-unescalated-incident-scan" },
   { stream: "untaken-action", guardName: "untaken-action" },
@@ -201,8 +208,10 @@ const CALIBRATION_STREAMS: GuardEventStreamSource[] = [
   { stream: "evidence-record-provenance", guardName: "evidence-record-provenance" },
   { stream: "flakiness-control", guardName: "flakiness-control-detector" },
   { stream: "gate-walk-provenance", guardName: "gate-walk-provenance" },
+  { stream: "handoff-at-work-boundary", guardName: "handoff-at-work-boundary" },
   { stream: "new-surface-design-pass", guardName: "new-surface-design-pass" },
   { stream: "nonexistent-search-path", guardName: "nonexistent-search-path" },
+  { stream: "own-work", guardName: "turn-end-own-work-check" },
   { stream: "secret-request-in-chat", guardName: "secret-request-in-chat-detector" },
   { stream: "spec-criterion-claim", guardName: "spec-criterion-claim-detector" },
   { stream: "spec-scope-execution", guardName: "spec-scope-execution-check" },
@@ -242,7 +251,6 @@ const EVALUATION_STREAMS: GuardEventStreamSource[] = [
   { stream: "operator-deferral-evaluations" },
   { stream: "retrospective-trigger-evaluations" },
   { stream: "silent-stretch-evaluations", guardName: "silent-stretch" },
-  { stream: "stop-at-decision-evaluations", guardName: "stop-at-decision" },
   // mt#4804: the five below were the evaluation half of the same gap.
   //
   // They were harder to find than their calibration siblings, and the reason is
@@ -269,6 +277,12 @@ const EVALUATION_STREAMS: GuardEventStreamSource[] = [
     guardName: "criterion-reconciliation-scan",
   },
   { stream: "cross-turn-hedge-evaluations", guardName: "cross-turn-hedge-detector" },
+  // mt#5042: the boundary trigger records EVERY work boundary here, not only the
+  // ones over threshold — the non-firing rows ARE the fill-at-boundary
+  // distribution the 650K hypothesis has to be re-derived from, so a fire-only
+  // stream would leave the calibration with nothing to price.
+  { stream: "handoff-at-work-boundary-evaluations", guardName: "handoff-at-work-boundary" },
+  { stream: "own-work-evaluations", guardName: "turn-end-own-work-check" },
   {
     stream: "secret-request-in-chat-evaluations",
     guardName: "secret-request-in-chat-detector",

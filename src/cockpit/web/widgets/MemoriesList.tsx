@@ -31,9 +31,11 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery, keepPreviousData, type UseQueryResult } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { cn } from "../lib/utils";
+import { isRowActivationClick, isRowActivationKey } from "../lib/row-events";
+import { TypeBadge } from "../components/MemoryTypeBadge";
 import type {
   MemoryRecord,
   MemoryType,
@@ -44,6 +46,7 @@ import type {
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { useEntityIndex } from "../lib/use-entity-index";
 import { LinkifiedText } from "../components/LinkifiedText";
+import type { MemoriesSearchPayload } from "./MemorySearch";
 import { useProject } from "../lib/project-context";
 import { useListControls, readListControlsState, type SortDir } from "../lib/useListControls";
 import { SortIndicator } from "../components/SortIndicator";
@@ -56,6 +59,7 @@ import {
 } from "../components/ui/select";
 import { Checkbox } from "../components/ui/checkbox";
 import { Button } from "../components/ui/button";
+import { PaginationBar } from "../components/PaginationBar";
 import {
   Dialog,
   DialogContent,
@@ -70,6 +74,8 @@ import {
   type BulkRetagPreview,
   type BulkDeletePreview,
 } from "../lib/memory-mutations";
+import { relativeTime } from "../lib/format";
+import { PROVENANCE_TAG_NAMESPACES } from "@minsky/shared/memory-tag-namespaces";
 
 // ---------------------------------------------------------------------------
 // Payload shapes (mirror the `memories-list` / `memories-search` widgets —
@@ -84,18 +90,6 @@ type MemoriesListRow = MemorySummaryRecord & { shortId?: string };
 interface MemoriesListPayload {
   records: MemoriesListRow[];
   total: number;
-}
-
-interface MemorySearchResult {
-  record: MemoryRecord;
-  score: number;
-}
-
-interface MemoriesSearchPayload {
-  results: MemorySearchResult[];
-  backend: "embeddings" | "lexical" | "none";
-  degraded: boolean;
-  query: string;
 }
 
 /** The union `memories-list` accepts for `sort` (mt#4761) — re-exported under
@@ -161,7 +155,7 @@ function toDisplayRowFromRecord(r: MemoryRecord): DisplayRow {
 // not show). Provenance tags always count toward the "+N" overflow.
 // ---------------------------------------------------------------------------
 
-const PROVENANCE_TAG_NAMESPACES = new Set(["imported-from", "content-hash"]);
+const PROVENANCE_TAG_NAMESPACE_SET = new Set<string>(PROVENANCE_TAG_NAMESPACES);
 const VISIBLE_TAG_SLOTS = 3;
 /**
  * Reserved width for the tags column — shared by the header spacer and each
@@ -172,7 +166,7 @@ const VISIBLE_TAG_SLOTS = 3;
  * second line of defense, so nothing here can bleed into the Created cell
  * immediately to its left again regardless of how long a tag's name is.
  */
-const TAGS_COLUMN_WIDTH_CLASS = "w-32 flex-shrink-0";
+const TAGS_COLUMN_WIDTH_CLASS = "[@container_(min-width:56rem)]:w-32 flex-shrink-0";
 
 function tagNamespace(tag: string): string | null {
   const idx = tag.indexOf(":");
@@ -181,7 +175,7 @@ function tagNamespace(tag: string): string | null {
 
 function isProvenanceTag(tag: string): boolean {
   const ns = tagNamespace(tag);
-  return ns !== null && PROVENANCE_TAG_NAMESPACES.has(ns);
+  return ns !== null && PROVENANCE_TAG_NAMESPACE_SET.has(ns);
 }
 
 // ---------------------------------------------------------------------------
@@ -228,19 +222,6 @@ export function formatMemoryDisplayName(name: string, tags: string[]): string {
 // Relative time + absolute ISO title
 // ---------------------------------------------------------------------------
 
-function relativeTime(date: Date | string): string {
-  const d = date instanceof Date ? date : new Date(date);
-  const diffMs = Date.now() - d.getTime();
-  if (isNaN(diffMs)) return "—";
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
-}
-
 function absoluteIso(date: Date | string): string {
   const d = date instanceof Date ? date : new Date(date);
   return isNaN(d.getTime()) ? "" : d.toISOString();
@@ -250,24 +231,8 @@ function absoluteIso(date: Date | string): string {
 // Type badge
 // ---------------------------------------------------------------------------
 
-const TYPE_BADGE: Record<MemoryType, string> = {
-  user: "bg-primary/20 text-primary",
-  feedback: "bg-amber-500/20 text-amber-500",
-  project: "bg-emerald-500/20 text-emerald-500",
-  reference: "bg-muted text-muted-foreground",
-};
-
-function TypeBadge({ type }: { type: MemoryType }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center px-1.5 py-0.5 rounded text-xs capitalize flex-shrink-0",
-        TYPE_BADGE[type]
-      )}
-    >
-      {type}
-    </span>
-  );
+function RowTypeBadge({ type }: { type: MemoryType }) {
+  return <TypeBadge type={type} className="inline-flex items-center flex-shrink-0" />;
 }
 
 // ---------------------------------------------------------------------------
@@ -301,14 +266,28 @@ interface MemoriesFilters extends Record<string, string> {
   /** ISO date lower bound — drives the "Recent" cohort preset (mt#4763). */
   since: string;
   /**
-   * `"true"` to show only stale records — drives the cohort preset mt#4763
-   * shipped as "Stale" and mt#4767 relabels to "Cold".
+   * `"true"` for the never-read-OR-cold UNION — drives the cohort preset
+   * mt#4763 shipped as "Stale" and mt#4767 relabelled to "Cold".
    *
-   * The FIELD keeps its name while the LABEL changes: renaming
-   * `MemoryListFilter.stale` is a tracked follow-up, and doing it here would
-   * break every already-shared `?mem_f_stale=true` URL for a cosmetic win.
+   * Renamed from `stale` by mt#4799, matching `MemoryListFilter.unreadOrCold`.
+   * The legacy `mem_f_stale` URL key is still READ (see `readFilters`), so
+   * already-shared links keep working; only the name in code changed.
    * New work should reach for `cold` below, which is the disjoint filter;
    * this one unions never-read in and cannot separate the two.
+   */
+  unreadOrCold: "true" | "false";
+  /**
+   * LEGACY read-only alias for {@link unreadOrCold} (mt#4799 back-compat shim).
+   *
+   * It has to stay a FIELD, not just a name the page recognises: the URL→state
+   * reader is driven by {@link DEFAULT_FILTERS}'s key set, so a key absent
+   * there is never read off the query string at all. Dropping it would leave
+   * `?mem_f_stale=true` lighting the Cold chip (`MemoriesPage` still reads the
+   * old key) while the TABLE below silently ignored the filter — worse than
+   * either keeping it or breaking it cleanly.
+   *
+   * Nothing WRITES this key any more. `buildListParams` folds it into
+   * `unreadOrCold`, so the domain surface never sees the old name.
    */
   stale: "true" | "false";
   /** `"true"` for records with no tags — mt#4767's Untagged worklist. */
@@ -332,6 +311,8 @@ export const DEFAULT_FILTERS: MemoriesFilters = {
   q: "",
   tags: "",
   since: "",
+  unreadOrCold: "false",
+  // Legacy alias, read-only (mt#4799) — see MemoriesFilters.stale.
   stale: "false",
   untagged: "false",
   neverAccessed: "false",
@@ -351,10 +332,28 @@ interface SortColumn {
 }
 
 const SORT_COLUMNS: SortColumn[] = [
-  { key: "shortId", label: "ID", className: "w-16 flex-shrink-0" },
-  { key: "name", label: "Name", className: "flex-1 min-w-0" },
-  { key: "accessCount", label: "Accesses", className: "w-20 flex-shrink-0 hidden md:block", align: "right" },
-  { key: "created", label: "Created", className: "w-24 flex-shrink-0", align: "right" },
+  {
+    key: "shortId",
+    label: "ID",
+    className: "[@container_(min-width:56rem)]:w-16 [@container_(min-width:56rem)]:flex-shrink-0",
+  },
+  {
+    key: "name",
+    label: "Name",
+    className: "[@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:min-w-0",
+  },
+  {
+    key: "accessCount",
+    label: "Accesses",
+    className: "[@container_(min-width:56rem)]:w-20 [@container_(min-width:56rem)]:flex-shrink-0",
+    align: "right",
+  },
+  {
+    key: "created",
+    label: "Created",
+    className: "[@container_(min-width:56rem)]:w-24 [@container_(min-width:56rem)]:flex-shrink-0",
+    align: "right",
+  },
 ];
 
 // ---------------------------------------------------------------------------
@@ -425,7 +424,11 @@ export function buildListParams(
   if (state.filters.excludeSuperseded === "true") params.excludeSuperseded = "true";
   if (state.filters.tags) params.tags = state.filters.tags;
   if (state.filters.since) params.since = state.filters.since;
-  if (state.filters.stale === "true") params.stale = "true";
+  // mt#4799: either the current key or the legacy `mem_f_stale` alias sends the
+  // current param, so a bookmarked link produces the same request it always did.
+  if (state.filters.unreadOrCold === "true" || state.filters.stale === "true") {
+    params.unreadOrCold = "true";
+  }
   // mt#4767 curation worklists. Each is sent only when active, so an
   // untouched view sends nothing new and the request shape is unchanged for
   // every existing caller.
@@ -458,6 +461,15 @@ function buildSearchParams(
   const params: Record<string, string> = { q: state.filters.q.trim() };
   if (projectParam) params.project = projectParam.project;
   return params;
+}
+
+/**
+ * Keep the previous rows while a new sort, page or filter loads, but never
+ * another project's (mt#5937). Both list and search keys end with the project.
+ */
+function keepRowsOfProject(selectedSlug: string | null) {
+  return (rows: WidgetData | undefined, previous?: { queryKey: readonly unknown[] }) =>
+    previous?.queryKey.at(-1) === selectedSlug ? rows : undefined;
 }
 
 /** "51–100 of 1,326" (mt#4762 success criterion — true total, not a rendered-page count). */
@@ -702,7 +714,11 @@ function BulkRetagDialog({
               {mutation.isPending ? "Applying…" : `Apply to ${ids.length}`}
             </Button>
           ) : (
-            <Button size="sm" disabled={mutation.isPending || tags.length === 0} onClick={runPreview}>
+            <Button
+              size="sm"
+              disabled={mutation.isPending || tags.length === 0}
+              onClick={runPreview}
+            >
               {mutation.isPending ? "Loading…" : "Preview"}
             </Button>
           )}
@@ -774,11 +790,21 @@ function BulkDeleteDialog({
             Cancel
           </Button>
           {preview ? (
-            <Button size="sm" variant="destructive" disabled={mutation.isPending} onClick={runExecute}>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={mutation.isPending}
+              onClick={runExecute}
+            >
               {mutation.isPending ? "Deleting…" : `Delete ${ids.length}`}
             </Button>
           ) : (
-            <Button size="sm" variant="destructive" disabled={mutation.isPending} onClick={runPreview}>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={mutation.isPending}
+              onClick={runPreview}
+            >
               {mutation.isPending ? "Loading…" : "Preview"}
             </Button>
           )}
@@ -788,13 +814,7 @@ function BulkDeleteDialog({
   );
 }
 
-function BulkActionsBar({
-  selectedIds,
-  onClear,
-}: {
-  selectedIds: string[];
-  onClear: () => void;
-}) {
+function BulkActionsBar({ selectedIds, onClear }: { selectedIds: string[]; onClear: () => void }) {
   const [dialog, setDialog] = useState<"retag" | "delete" | null>(null);
 
   return (
@@ -859,7 +879,9 @@ function MemoriesTableHeader({
   onToggleAll: (checked: boolean) => void;
 }) {
   return (
-    <div className="flex items-center gap-3 py-1.5 mb-0.5 border-b border-border">
+    // A narrow list stacks each row, so there are no columns to label: the
+    // header is then a wrapping line of select-all and the sort controls.
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 mb-0.5 border-b border-border [@container_(min-width:56rem)]:flex-nowrap">
       <Checkbox
         checked={allOnPageSelected}
         onCheckedChange={(v) => onToggleAll(v === true)}
@@ -871,9 +893,9 @@ function MemoriesTableHeader({
           key={col.key}
           onClick={() => onSort(col.key)}
           className={cn(
-            "text-eyebrow font-mono uppercase text-muted-foreground hover:text-foreground transition-colors",
+            "py-1 text-eyebrow font-mono uppercase text-muted-foreground hover:text-foreground transition-colors [@container_(min-width:56rem)]:py-0",
             col.className,
-            col.align === "right" ? "text-right" : "text-left"
+            col.align === "right" ? "[@container_(min-width:56rem)]:text-right" : "text-left"
           )}
         >
           {col.label}
@@ -889,7 +911,7 @@ function MemoriesTableHeader({
       <span
         className={cn(
           TAGS_COLUMN_WIDTH_CLASS,
-          "hidden lg:block text-eyebrow font-mono uppercase text-muted-foreground text-right"
+          "hidden [@container_(min-width:56rem)]:block text-eyebrow font-mono uppercase text-muted-foreground text-right"
         )}
       >
         Tags
@@ -922,135 +944,100 @@ function MemoriesRowItem({
   const visibleTags = semanticTags.slice(0, VISIBLE_TAG_SLOTS);
   const overflow = row.tags.length - visibleTags.length;
   const displayName = formatMemoryDisplayName(row.name, row.tags);
+  const hasAccesses = row.accessCount !== undefined && row.accessCount > 0;
 
   return (
     <div
-      onClick={() => onRowClick(row.id)}
+      onClick={(e) => {
+        if (isRowActivationClick(e)) onRowClick(row.id);
+      }}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onRowClick(row.id);
-        }
+        if (!isRowActivationKey(e)) return;
+        e.preventDefault();
+        onRowClick(row.id);
       }}
       role="button"
       tabIndex={0}
       aria-label={`View details for ${row.name}`}
       data-testid="memories-row"
-      className="flex items-center gap-3 py-1.5 border-b border-border/50 last:border-0 cursor-pointer hover:bg-muted/30 transition-colors rounded-sm"
+      // Below 56rem of list width the full name sits first with the details
+      // under it; wider, the wrappers dissolve into one line of columns.
+      className="flex items-start gap-3 py-1.5 border-b border-border/50 last:border-0 cursor-pointer hover:bg-muted/30 transition-colors rounded-sm [@container_(min-width:56rem)]:items-center"
     >
       <Checkbox
         checked={selected}
         onCheckedChange={(v) => onToggleSelected(row.id, v === true)}
         onClick={(e) => e.stopPropagation()}
         aria-label={`Select ${row.name}`}
-        className="flex-shrink-0"
+        className="mt-0.5 flex-shrink-0 [@container_(min-width:56rem)]:mt-0"
       />
-      <span className="w-16 flex-shrink-0 font-mono text-small text-foreground">
-        {row.shortId ?? "—"}
-      </span>
-      <div className="flex-1 min-w-0 flex items-center gap-2">
-        <TypeBadge type={row.type} />
-        <div className="min-w-0 flex-1">
-          <div className="text-body truncate" title={row.name}>
-            {displayName}
-          </div>
-          {row.description && (
-            <div className="text-small text-muted-foreground truncate" title={row.description}>
-              <LinkifiedText text={row.description} index={entityIndex} />
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 [@container_(min-width:56rem)]:contents">
+        <span className="flex-shrink-0 font-mono text-small text-foreground [@container_(min-width:56rem)]:w-16">
+          {row.shortId ?? "—"}
+        </span>
+        <div className="contents [@container_(min-width:56rem)]:flex [@container_(min-width:56rem)]:min-w-0 [@container_(min-width:56rem)]:flex-1 [@container_(min-width:56rem)]:items-center [@container_(min-width:56rem)]:gap-2">
+          <RowTypeBadge type={row.type} />
+          <div className="order-first min-w-0 basis-full [@container_(min-width:56rem)]:order-none [@container_(min-width:56rem)]:basis-auto [@container_(min-width:56rem)]:flex-1">
+            <div
+              className="text-body [overflow-wrap:anywhere] [@container_(min-width:56rem)]:truncate"
+              title={row.name}
+            >
+              {displayName}
             </div>
+            {row.description && (
+              <div
+                className="text-small text-muted-foreground [overflow-wrap:anywhere] [@container_(max-width:55.99rem)]:line-clamp-2 [@container_(min-width:56rem)]:truncate"
+                title={row.description}
+              >
+                <LinkifiedText text={row.description} index={entityIndex} />
+              </div>
+            )}
+          </div>
+        </div>
+        {/* Stacked, the number needs its unit and a zero is left out; in
+            columns the header names it and an empty cell holds the width. */}
+        <span
+          className={cn(
+            "flex-shrink-0 tabular-nums text-small text-muted-foreground [@container_(min-width:56rem)]:w-20 [@container_(min-width:56rem)]:text-right",
+            !hasAccesses && "hidden [@container_(min-width:56rem)]:block"
           )}
+        >
+          {hasAccesses ? row.accessCount : "—"}
+          {hasAccesses && <span className="[@container_(min-width:56rem)]:hidden"> accesses</span>}
+        </span>
+        <span
+          data-col="created"
+          className="flex-shrink-0 tabular-nums text-small text-muted-foreground [@container_(min-width:56rem)]:w-24 [@container_(min-width:56rem)]:text-right"
+          title={absoluteIso(row.createdAt)}
+        >
+          {relativeTime(row.createdAt)}
+        </span>
+        <div
+          data-col="tags"
+          className={cn(
+            TAGS_COLUMN_WIDTH_CLASS,
+            // Columns follow the list's width, as the header does; stacked, `lg` still decides.
+            "hidden lg:flex [@container_(min-width:56rem)]:flex flex-wrap content-center gap-0.5 overflow-hidden [@container_(min-width:56rem)]:justify-end"
+          )}
+        >
+          {visibleTags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              title={tag}
+              aria-label={`Filter by ${tag}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTagClick(tag);
+              }}
+              className="max-w-[64px] truncate px-1 py-0.5 rounded bg-muted text-muted-foreground text-[10px] whitespace-nowrap hover:bg-primary/20 hover:text-primary transition-colors"
+            >
+              {tag}
+            </button>
+          ))}
+          {overflow > 0 && <span className="text-muted-foreground text-[10px]">+{overflow}</span>}
         </div>
       </div>
-      <span className="w-20 flex-shrink-0 text-right tabular-nums text-small text-muted-foreground hidden md:block">
-        {row.accessCount !== undefined && row.accessCount > 0 ? row.accessCount : "—"}
-      </span>
-      <span
-        data-col="created"
-        className="w-24 flex-shrink-0 text-right tabular-nums text-small text-muted-foreground"
-        title={absoluteIso(row.createdAt)}
-      >
-        {relativeTime(row.createdAt)}
-      </span>
-      <div
-        data-col="tags"
-        className={cn(
-          TAGS_COLUMN_WIDTH_CLASS,
-          "hidden lg:flex flex-wrap content-center justify-end gap-0.5 overflow-hidden"
-        )}
-      >
-        {visibleTags.map((tag) => (
-          <button
-            key={tag}
-            type="button"
-            title={tag}
-            aria-label={`Filter by ${tag}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onTagClick(tag);
-            }}
-            className="max-w-[64px] truncate px-1 py-0.5 rounded bg-muted text-muted-foreground text-[10px] whitespace-nowrap hover:bg-primary/20 hover:text-primary transition-colors"
-          >
-            {tag}
-          </button>
-        ))}
-        {overflow > 0 && <span className="text-muted-foreground text-[10px]">+{overflow}</span>}
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Pagination
-// ---------------------------------------------------------------------------
-
-function MemoriesPaginationBar({
-  page,
-  pageCount,
-  pageSize,
-  filteredCount,
-  disabled,
-  onPage,
-}: {
-  page: number;
-  pageCount: number;
-  pageSize: number;
-  filteredCount: number;
-  /** True while search mode is active — server-mode paging is list-only. */
-  disabled: boolean;
-  onPage: (p: number) => void;
-}) {
-  return (
-    <div className="flex items-center justify-between pt-2 mt-1 border-t border-border">
-      <span className="text-small text-muted-foreground tabular-nums">
-        {formatRange(page, pageSize, filteredCount)}
-      </span>
-      {!disabled && pageCount > 1 && (
-        <div className="flex items-center gap-1">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page - 1)}
-            disabled={page <= 1}
-            className="h-6 px-2 text-xs"
-            aria-label="Previous page"
-          >
-            ←
-          </Button>
-          <span className="text-small text-muted-foreground px-1 tabular-nums">
-            {page} / {pageCount}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onPage(page + 1)}
-            disabled={page >= pageCount}
-            className="h-6 px-2 text-xs"
-            aria-label="Next page"
-          >
-            →
-          </Button>
-        </div>
-      )}
     </div>
   );
 }
@@ -1115,6 +1102,13 @@ function MemoriesListInner({
   // view the operator would want to bookmark or share (unlike every other
   // piece of state on this page, which round-trips through the URL).
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  // It belongs to one project's rows (mt#5985). Cleared while rendering, not in
+  // an effect, so the bulk bar and its dialogs never see it beside another's.
+  const [selectionProject, setSelectionProject] = useState(selectedSlug);
+  if (selectionProject !== selectedSlug) {
+    setSelectionProject(selectedSlug);
+    setSelectedIds(new Set());
+  }
   const toggleSelected = (id: string, checked: boolean) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -1155,6 +1149,9 @@ function MemoriesListInner({
       urlState.filters.excludeSuperseded,
       urlState.filters.tags,
       urlState.filters.since,
+      urlState.filters.unreadOrCold,
+      // The legacy alias reaches buildListParams too, so it belongs here for
+      // the same reason the comment below gives (mt#4799).
       urlState.filters.stale,
       // mt#4767: every filter that reaches buildListParams must appear here,
       // or switching worklists re-serves the previous worklist's cached page
@@ -1164,6 +1161,7 @@ function MemoriesListInner({
       urlState.filters.cold,
       urlState.filters.coldDays,
       urlState.filters.onlySuperseded,
+      // Last: keepRowsOfProject reads it from here.
       selectedSlug,
     ],
     queryFn: () => fetchWidgetData("memories-list", buildListParams(urlState, projectParam)),
@@ -1174,7 +1172,7 @@ function MemoriesListInner({
     // click would blank the table to "Loading…" while the new page fetches
     // (mt#4762 — caught by AT2's second click, which clicked a header
     // button that had just been unmounted by the loading flash).
-    placeholderData: keepPreviousData,
+    placeholderData: keepRowsOfProject(selectedSlug),
   });
 
   const searchQuery = useQuery<WidgetData, Error>({
@@ -1182,7 +1180,7 @@ function MemoriesListInner({
     queryFn: () => fetchWidgetData("memories-search", buildSearchParams(urlState, projectParam)),
     enabled: isSearching,
     staleTime: 20_000,
-    placeholderData: keepPreviousData,
+    placeholderData: keepRowsOfProject(selectedSlug),
   });
 
   const activeQuery: UseQueryResult<WidgetData, Error> = isSearching ? searchQuery : listQuery;
@@ -1263,23 +1261,23 @@ function MemoriesListInner({
         </div>
       )}
       {selectedIds.size > 0 && (
-        <BulkActionsBar
-          selectedIds={[...selectedIds]}
-          onClear={() => setSelectedIds(new Set())}
-        />
+        <BulkActionsBar selectedIds={[...selectedIds]} onClear={() => setSelectedIds(new Set())} />
       )}
       {controls.pageItems.length === 0 ? (
         <p className="text-xs text-muted-foreground text-center py-8 px-4">
-          {isSearching ? `No memories match "${urlState.filters.q}".` : "No memories match the current filters."}
+          {isSearching
+            ? `No memories match "${urlState.filters.q}".`
+            : "No memories match the current filters."}
         </p>
       ) : (
-        <div className="overflow-x-auto -mx-6 px-6">
+        <div className="overflow-x-auto -mx-6 px-6 [container-type:inline-size]">
           <MemoriesTableHeader
             sortKey={controls.sortKey}
             sortDir={controls.sortDir}
             onSort={controls.setSort}
             allOnPageSelected={
-              controls.pageItems.length > 0 && controls.pageItems.every((r) => selectedIds.has(r.id))
+              controls.pageItems.length > 0 &&
+              controls.pageItems.every((r) => selectedIds.has(r.id))
             }
             onToggleAll={(checked) => {
               setSelectedIds((prev) => {
@@ -1302,13 +1300,16 @@ function MemoriesListInner({
               onToggleSelected={toggleSelected}
             />
           ))}
-          <MemoriesPaginationBar
+          <PaginationBar
             page={controls.page}
             pageCount={controls.pageCount}
-            pageSize={controls.pageSize}
-            filteredCount={controls.filteredCount}
-            disabled={isSearching}
             onPage={controls.setPage}
+            label={formatRange(controls.page, controls.pageSize, controls.filteredCount)}
+            spacingClassName="pt-2 mt-1"
+            textClassName="text-small"
+            labelClassName="tabular-nums"
+            // Server-mode paging is list-only: hide the controls while search is active.
+            controlsHidden={isSearching}
           />
         </div>
       )}
@@ -1339,7 +1340,11 @@ interface MemoriesListProps {
   title?: string;
 }
 
-export function MemoriesList({ onRowClick, variant = "card", title = "Memories" }: MemoriesListProps) {
+export function MemoriesList({
+  onRowClick,
+  variant = "card",
+  title = "Memories",
+}: MemoriesListProps) {
   const { selectedSlug, queryParam: projectParam } = useProject();
   const navigate = useNavigate();
   const navigateToMemory = (id: string) => {

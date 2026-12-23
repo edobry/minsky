@@ -22,6 +22,7 @@ import { useQuery } from "@tanstack/react-query";
 import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { useProject } from "../lib/project-context";
 import { cn } from "../lib/utils";
+import { DegradedBanner } from "../components/DegradedBanner";
 import {
   applyWorklist,
   isWorklistActive,
@@ -61,13 +62,7 @@ const WORKLIST_META: Record<WorklistId, { label: string; hint: string }> = {
   superseded: { label: "Superseded", hint: "already replaced — kept for lineage" },
 };
 
-const WORKLIST_ORDER: WorklistId[] = [
-  "untagged",
-  "neverRead",
-  "cold",
-  "duplicates",
-  "superseded",
-];
+const WORKLIST_ORDER: WorklistId[] = ["untagged", "neverRead", "cold", "duplicates", "superseded"];
 
 function WorklistTile({
   id,
@@ -146,7 +141,11 @@ function GrowthPanel({ buckets }: { buckets: GrowthBucket[] }) {
           handoff / retrospective / other
         </span>
       </div>
-      <div className="flex items-end gap-1 h-20" role="img" aria-label="Memories created per week, split by cohort">
+      <div
+        className="flex items-end gap-1 h-20"
+        role="img"
+        aria-label="Memories created per week, split by cohort"
+      >
         {buckets.map((b) => {
           const pct = (n: number) => `${(n / max) * 100}%`;
           return (
@@ -220,18 +219,9 @@ export function MemoriesCuration() {
   // underneath was failing). A curation panel is exactly the surface where a
   // zero reads as good news, so it must never be the error state.
   if (query.isError || query.data.state === "degraded") {
-    const reason = query.isError
-      ? query.error.message
-      : (query.data as { reason: string }).reason;
+    const reason = query.isError ? query.error.message : (query.data as { reason: string }).reason;
     return (
-      <div
-        role="alert"
-        data-testid="curation-error"
-        className="rounded-md border border-warn-red/40 bg-warn-red/10 px-2.5 py-2 text-xs"
-      >
-        <span className="font-medium text-warn-red">Corpus health unavailable</span>
-        <span className="text-muted-foreground"> — {reason}</span>
-      </div>
+      <DegradedBanner testId="curation-error" title="Corpus health unavailable" reason={reason} />
     );
   }
 

@@ -10,7 +10,7 @@
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
 import type { KnowledgeSyncScheduler } from "@minsky/domain/knowledge/ingestion/scheduler";
 import { log } from "@minsky/shared/logger";
-import { getErrorMessage } from "@minsky/domain/errors/index";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Build and start a `KnowledgeSyncScheduler` from configured knowledge sources.
@@ -24,6 +24,44 @@ import { getErrorMessage } from "@minsky/domain/errors/index";
  * crashing the MCP server — the scheduler is best-effort.
  */
 export async function buildAndStartScheduler(
+  container?: AppContainerInterface
+): Promise<KnowledgeSyncScheduler | null> {
+  const scheduler = await buildScheduler(container);
+  if (scheduler && startScheduler(scheduler)) return scheduler;
+  return null;
+}
+
+/**
+ * Start a scheduler from {@link buildScheduler}. Best-effort, like the build:
+ * `start()` can throw (a valid cron with no match inside the lookahead window),
+ * possibly after some sources were already scheduled, so a failure stops the
+ * instance to clear those timers and returns false.
+ */
+export function startScheduler(scheduler: Pick<KnowledgeSyncScheduler, "start" | "stop">): boolean {
+  try {
+    scheduler.start();
+  } catch (err) {
+    log.warn(
+      `[scheduler] Failed to start knowledge sync scheduler: ${getLoggableErrorSummary(err)}`
+    );
+    scheduler.stop().catch((stopErr: unknown) => {
+      log.warn(
+        `[scheduler] Failed to stop partially started scheduler: ${getLoggableErrorSummary(stopErr)}`
+      );
+    });
+    return false;
+  }
+  log.cli("[scheduler] Knowledge sync scheduler started");
+  return true;
+}
+
+/**
+ * Build the scheduler without starting it, so a caller can decide at the last
+ * moment whether to start it (mt#5325: the daemon may have begun shutting down
+ * while the build was in flight). Same null and error contract as
+ * {@link buildAndStartScheduler}.
+ */
+export async function buildScheduler(
   container?: AppContainerInterface
 ): Promise<KnowledgeSyncScheduler | null> {
   try {
@@ -91,7 +129,7 @@ export async function buildAndStartScheduler(
         });
       } catch (err) {
         log.warn(
-          `[scheduler] Could not build provider for source "${src.name}": ${getErrorMessage(err)}`
+          `[scheduler] Could not build provider for source "${src.name}": ${getLoggableErrorSummary(err)}`
         );
         // Exclude this source from the scheduler but continue with others.
       }
@@ -109,17 +147,17 @@ export async function buildAndStartScheduler(
       deps,
       onError: (sourceName, error) => {
         log.error(`[scheduler] Sync error for source "${sourceName}"`, {
-          error: getErrorMessage(error),
+          error: getLoggableErrorSummary(error),
         });
       },
     });
 
-    scheduler.start();
-    log.cli(`[scheduler] Knowledge sync scheduler started (${sources.length} source(s))`);
-
+    log.debug(`[scheduler] Knowledge sync scheduler built (${sources.length} source(s))`);
     return scheduler;
   } catch (err) {
-    log.warn(`[scheduler] Failed to start knowledge sync scheduler: ${getErrorMessage(err)}`);
+    log.warn(
+      `[scheduler] Failed to start knowledge sync scheduler: ${getLoggableErrorSummary(err)}`
+    );
     return null;
   }
 }

@@ -12,7 +12,7 @@
  * §4's "No shared Badge/chip primitive" gap note: this does not attempt to
  * fill that gap, it is one more per-call-site chip following the same
  * `text-small px-1.5 py-0.5 rounded-full` shape already used by
- * `TaskList.tsx`'s `StatusBadge` and `Attention.tsx`'s kind badge.
+ * `TaskStatusBadge` and `Attention.tsx`'s kind badge.
  *
  * Semantic tokens only (`bg-secondary`/`text-secondary-foreground`) — this is
  * classification, not a health/status signal, so it does not qualify for the

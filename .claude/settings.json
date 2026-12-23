@@ -15,7 +15,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__session_pr_merge",
+        "matcher": "^mcp__.+__session_pr_merge$",
         "hooks": [
           {
             "type": "command",
@@ -67,7 +67,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/check-prompt-watermark.ts",
-            "timeout": 5,
+            "timeout": 30,
             "statusMessage": "Checking prompt provenance..."
           },
           {
@@ -92,12 +92,12 @@
         ]
       },
       {
-        "matcher": "Bash|mcp__minsky__session_exec",
+        "matcher": "^(?:Bash|mcp__.+__session_exec)$",
         "hooks": [
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-subagent-bypass-merge.ts",
-            "timeout": 5,
+            "timeout": 30,
             "statusMessage": "Checking for subagent bypass-merge..."
           },
           {
@@ -115,7 +115,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-git-gh-cli.ts",
-            "timeout": 5,
+            "timeout": 30,
             "statusMessage": "Checking for git/gh CLI..."
           },
           {
@@ -134,7 +134,7 @@
         ]
       },
       {
-        "_comment": "mt#2823 approved-Ask permission bridge. Deliberately STANDALONE (not GUARD_REGISTRY/dispatcher): it emits permissionDecision ALLOW, which the dispatcher's deny-aggregation contract does not carry — mirrors parallel-work-guard's standalone precedent. Harness deny-precedence means any sibling hook's deny still outranks this hook's allow.",
+        "_comment": "mt#2823 approved-Ask permission bridge. Deliberately STANDALONE (not GUARD_REGISTRY/dispatcher): it emits permissionDecision ALLOW, which the dispatcher's deny-aggregation contract does not carry — mirrors parallel-work-guard's standalone precedent. Harness deny-precedence means any sibling hook's deny still outranks this hook's allow. The matcher names the server `minsky` on purpose, unlike the other matchers for Minsky tools: a server name does not prove that the server is Minsky, so under any other name the permission prompt stays.",
         "matcher": "Bash|mcp__minsky__session_exec",
         "hooks": [
           {
@@ -151,7 +151,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-github-mcp-pr-writes.ts",
-            "timeout": 5,
+            "timeout": 30,
             "statusMessage": "Checking GitHub MCP PR-write ban..."
           }
         ]
@@ -162,13 +162,24 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/require-session-for-main-workspace-edits.ts",
-            "timeout": 5,
+            "timeout": 30,
             "statusMessage": "Checking main-workspace edit guard..."
           }
         ]
       },
       {
-        "matcher": "mcp__minsky__session_start|mcp__minsky__tasks_dispatch",
+        "matcher": "^(?:mcp__.+__tasks_dispatch|mcp__.+__tasks_dispatch-recover|mcp__.+__tasks_dispatch_recover)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-connector-call.ts",
+            "timeout": 10,
+            "statusMessage": "Recording a connector call..."
+          }
+        ]
+      },
+      {
+        "matcher": "^(?:mcp__.+__session_start|mcp__.+__tasks_dispatch)$",
         "hooks": [
           {
             "type": "command",
@@ -179,7 +190,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__tasks_create",
+        "matcher": "^mcp__.+__tasks_create$",
         "hooks": [
           {
             "type": "command",
@@ -190,7 +201,7 @@
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/validate-task-spec.ts",
-            "timeout": 5,
+            "timeout": 30,
             "statusMessage": "Validating task spec structure..."
           },
           {
@@ -204,7 +215,7 @@
       },
       {
         "_comment": "mt#4168: the spec-WRITE seam. These three tools rewrite an EXISTING task spec and carried NO PreToolUse guard of any kind before claim-provenance-scan — which is exactly where both of that guard's originating incidents wrote, since /implement-task §0a and /plan-task both operate on a task that already exists. Timeout is DERIVED (mt#3981) from the THREE guards routed here (claim-provenance-scan 5s, spec-criterion-claim-detector 10s per mt#4153, warn-unwired-task-relationship 12s per mt#2264) plus the 5s margin — see .minsky/hooks/dispatch-timeout-budget.ts and registry.test.ts's dispatcher-parity block. mt#2264's budget dominates because it is the only guard here that reads the live task graph; it consumes that budget ONLY when the spec actually states a relationship, and returns before any IO otherwise.",
-        "matcher": "mcp__minsky__tasks_spec_patch",
+        "matcher": "^mcp__.+__tasks_spec_patch$",
         "hooks": [
           {
             "type": "command",
@@ -215,7 +226,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__tasks_spec_patch|mcp__minsky__tasks_edit|mcp__minsky__tasks_spec_search_replace",
+        "matcher": "^(?:mcp__.+__tasks_spec_patch|mcp__.+__tasks_edit|mcp__.+__tasks_spec_search_replace)$",
         "hooks": [
           {
             "_comment": "Timeout is DERIVED (mt#3981): sum of the routed guards' budgets + DISPATCH_TIMEOUT_MARGIN_MS, asserted for equality by registry.test.ts's parity block. It moved 42 -> 47 when mt#4769 added operator-deferral-artifact-surface-spec (5s: two regex sets over the already-in-memory `content` string plus the turn's probe check, no subprocess and no domain code). Re-derive rather than guess — the parity block prints the full per-guard sum in its failure message.",
@@ -238,6 +249,17 @@
         ]
       },
       {
+        "matcher": "^Read$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-pretooluse.ts",
+            "timeout": 10,
+            "statusMessage": "Checking for a read of a key file..."
+          }
+        ]
+      },
+      {
         "matcher": "AskUserQuestion",
         "hooks": [
           {
@@ -249,7 +271,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__tasks_status_set",
+        "matcher": "^mcp__.+__tasks_status_set$",
         "hooks": [
           {
             "type": "command",
@@ -273,7 +295,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__tasks_status_set|mcp__minsky__session_start|mcp__minsky__tasks_dispatch|mcp__minsky__asks_create|mcp__minsky__asks_edit",
+        "matcher": "^(?:mcp__.+__tasks_status_set|mcp__.+__session_start|mcp__.+__tasks_dispatch|mcp__.+__asks_create|mcp__.+__asks_edit)$",
         "hooks": [
           {
             "type": "command",
@@ -284,7 +306,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__session_commit|mcp__minsky__session_pr_create|mcp__minsky__session_pr_edit",
+        "matcher": "^(?:mcp__.+__session_commit|mcp__.+__session_pr_create|mcp__.+__session_pr_edit)$",
         "hooks": [
           {
             "type": "command",
@@ -302,14 +324,19 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__session_search_replace|mcp__minsky__session_edit_file|mcp__minsky__session_write_file|Edit|Write",
+        "matcher": "^(?:mcp__.+__session_search_replace|mcp__.+__session_edit_file|mcp__.+__session_edit-file|mcp__.+__session_write_file|mcp__.+__session_move_file|mcp__.+__session_rename_file|mcp__.+__session_delete_file|Edit|Write)$",
         "hooks": [
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/check-generated-file-edit.ts",
             "timeout": 10,
             "statusMessage": "Checking for generated file edit..."
-          },
+          }
+        ]
+      },
+      {
+        "matcher": "^(?:mcp__.+__session_search_replace|mcp__.+__session_edit_file|mcp__.+__session_write_file|Edit|Write)$",
+        "hooks": [
           {
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/coverage-claim-path-detector.ts",
@@ -319,8 +346,8 @@
         ]
       },
       {
-        "_comment": "mt#2865 dispatch-intent write gate. Deliberately STANDALONE, not GUARD_REGISTRY/dispatcher: dispatch-pretooluse.ts is registered only under the 'Bash|mcp__minsky__session_exec' matcher block above — the session_commit/session_edit_file/session_write_file/session_search_replace/session_pr_create/session_pr_edit tool family this guard gates is NOT among the tool names that already spawn the dispatcher process, so migrating would require widening THAT block's matcher (extra dispatcher spawns for every guard already registered there, for zero benefit — none of them match this tool family). A standalone registration is the cheaper correct choice here, mirroring block-subagent-merge-without-grant.ts's precedent for the sibling D5 merge guard. session_pr_merge is deliberately excluded — already D5-covered by block-subagent-merge-without-grant.ts above. Timeout=30 (PR #2033 R1 NON-BLOCKING #4): matched to parallel-work-guard.ts's timeout (also 30, below) rather than invented — both are standalone PreToolUse guards reacting to session/dispatch-lifecycle tool calls, a closer shape match than ask-permission-bridge.ts's 60 (that guard does live Ask server verification, a heavier network-bound workload this guard never does — it only reads a local JSON file, plus this PR's new exclusive-create lock retry loop, which itself caps at ~1s well inside 30).",
-        "matcher": "mcp__minsky__session_commit|mcp__minsky__session_edit_file|mcp__minsky__session_write_file|mcp__minsky__session_search_replace|mcp__minsky__session_pr_create|mcp__minsky__session_pr_edit",
+        "_comment": "mt#2865 dispatch-intent write gate. The matcher lists every session tool that packages/shared/src/tool-effect.ts marks as \"mutates\", without the exceptions in the guard (READ_ONLY_EXCEPTIONS). .minsky/hooks/session-tool-coverage.test.ts fails when one is missing. Deliberately STANDALONE, not GUARD_REGISTRY/dispatcher: only a few of these tools start the dispatcher, and widening its matchers would start it for guards that match none of the others. This mirrors block-subagent-merge-without-grant.ts, the sibling D5 merge guard. Timeout=30 (PR #2033 R1 NON-BLOCKING #4): matched to parallel-work-guard.ts's timeout (also 30, below) rather than invented — both are standalone PreToolUse guards reacting to session/dispatch-lifecycle tool calls, a closer shape match than ask-permission-bridge.ts's 60 (that guard does live Ask server verification, a heavier network-bound workload this guard never does — it only reads a local JSON file, plus this PR's new exclusive-create lock retry loop, which itself caps at ~1s well inside 30).",
+        "matcher": "^(?:mcp__.+__session_apply_post_merge_state_sync|mcp__.+__session_cleanup|mcp__.+__session_commit|mcp__.+__session_delete|mcp__.+__session_edit-file|mcp__.+__session_migrate|mcp__.+__session_migrate-backend|mcp__.+__session_repair|mcp__.+__session_start|mcp__.+__session_update|mcp__.+__session_pr_approve|mcp__.+__session_pr_check_run_submit|mcp__.+__session_pr_close|mcp__.+__session_pr_create|mcp__.+__session_pr_edit|mcp__.+__session_pr_review_dismiss|mcp__.+__session_pr_review_thread_resolve|mcp__.+__session_write_file|mcp__.+__session_delete_file|mcp__.+__session_create_directory|mcp__.+__session_edit_file|mcp__.+__session_search_replace|mcp__.+__session_move_file|mcp__.+__session_rename_file)$",
         "hooks": [
           {
             "type": "command",
@@ -332,7 +359,7 @@
       },
       {
         "_comment": "mt#3350 success-criteria injection. Surfaces the bound task's `## Success Criteria` verbatim at PR-creation time, so they are confronted at the moment of shipping rather than recalled from having written them (mem#736 R2; the prose tier for this class — /implement-task §7 item 5 — has a measured 14x recurrence across 13 PRs). Matcher is session_pr_create ALONE, deliberately: the two PreToolUse blocks above that mention the tool are multi-tool matchers that also cover session_commit, and injecting the criteria on every commit would be noise that trains the reader to skip them. Not migrated into the dispatcher/GUARD_REGISTRY for the same reason recorded on the dispatch-intent gate above — session_pr_create is not among the tool names that already spawn the dispatcher. Timeout=20: one `minsky tasks spec get` CLI call (budgeted 15s internally) plus process spawn; matched to the sibling stamp-pr-author-link.ts registration on the same tool rather than invented. Fail-open and silent — no task id, no spec, or no criteria section all exit 0 with no output.",
-        "matcher": "mcp__minsky__session_pr_create",
+        "matcher": "^mcp__.+__session_pr_create$",
         "hooks": [
           {
             "type": "command",
@@ -384,7 +411,7 @@
             "_comment": "ADR-028 guard-dispatcher Stop entrypoint (mt#2357): the SOLE settings.json entry for every Stop-event guard registered in .minsky/hooks/registry.ts's GUARD_REGISTRY. Do not add new individual Stop hook commands here; register them in GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) from .minsky/hooks/dispatch-timeout-budget.ts's deriveDispatchTimeoutMs over the registered Stop guards' timeoutMs — see .minsky/hooks/registry.test.ts's dispatcher-parity block for the check that keeps this value honest; it replaces the hand-recomputed-comment convention that let this entry sit stale at 49 against a live 58s sum (mt#3536/mt#3593 pattern) until this task's negative control caught it. typecheck-on-stop.ts above stays deliberately standalone (predates the framework; emits its own block decisions on its own 60s budget).",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-stop.ts",
-            "timeout": 71,
+            "timeout": 66,
             "statusMessage": "Running guard dispatcher (Stop)..."
           }
         ]
@@ -430,7 +457,7 @@
         ]
       },
       {
-        "_comment": "mt#4035 — guard/calibration exhaust ingest, latency-optimization half; the cockpit sweep is the correctness layer (SessionEnd does not reliably fire, per ADR-017/mt#2313).",
+        "_comment": "mt#4035 — guard/calibration exhaust ingest, latency-optimization half; the cockpit sweep is the correctness layer (SessionEnd never fires on a crash/SIGKILL and a tab-close SIGHUP can kill the hook mid-run, per ADR-017; it DOES fire on /clear — 340 measured, mt#2313).",
         "hooks": [
           {
             "type": "command",
@@ -441,7 +468,7 @@
         ]
       },
       {
-        "_comment": "mt#3161 run-state writer — records a SessionEnd HINT only. Per ADR-017, /exit and /clear do NOT fire SessionEnd, so its absence proves nothing; authoritative end/stall detection is the Phase 2 absence sweep.",
+        "_comment": "mt#3161 run-state writer — records a SessionEnd HINT only. SessionEnd never fires on a crash/SIGKILL and /exit is unmeasured (it DOES fire on /clear — 340 rows measured 2026-09-13, mt#2313 corrected ADR-017 on that point), so its absence proves nothing; authoritative end/stall detection is the Phase 2 absence sweep.",
         "hooks": [
           {
             "type": "command",
@@ -449,11 +476,33 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "_comment": "mt#5132 work-package claim release — one `minsky tasks release-conversation <session_id> --reason <reason>` call, releasing the packages claimed under this conversation's `conv:` identity; the hook forwards `reason` verbatim and the COMMAND releases nothing under clear/resume. Latency half only: SessionEnd DOES fire on /clear today (340 `clear` rows measured 2026-09-13; the sibling _comment above predates that), but never on a crash, so the correctness layer is the minsky-ops package-lifecycle sweep's 24h presence-staleness backstop. Never blocks (SessionEnd cannot). Override: MINSKY_HOOK_OVERRIDE=release-work-package-claims-on-session-end.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/release-work-package-claims-on-session-end.ts",
+            "timeout": 25,
+            "statusMessage": "Releasing this conversation's work-package claims..."
+          }
+        ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "Write|Edit|mcp__minsky__session_write_file|mcp__minsky__session_edit_file|mcp__minsky__session_search_replace",
+        "_comment": "mt#5042 handoff-at-work-boundary — LOG-ONLY observer, never blocks and never injects. Records the session's context fill at a WORK BOUNDARY (a merge, a PR landing, a tasks_status_set to DONE) and marks whether a trigger at the pre-registered 650K threshold WOULD have fired. Auto-compaction is resource-triggered, so it fires at the point of maximum re-upload and lands mid-narrative; a boundary is where a handoff would be cheap and lossless. Measured over 2,644 boundary events (successful calls only, matching what the hook fires on): 650K fires at 32.1% of boundaries and catches 75 of the 135 that preceded a compaction, a median 95 requests earlier. The threshold is a HYPOTHESIS the calibration stream exists to price, not a derived value. An ESTIMATED fill reading (unknown model -> assumed window, mt#4968) is recorded but can never fire. Timeout 10: the hook parses one local transcript and appends one JSONL row — no subprocess, no network, no DB. Override: MINSKY_HOOK_OVERRIDE=handoff-at-work-boundary (no bespoke MINSKY_SKIP_* name, per ADR-028 D3).",
+        "matcher": "^(?:mcp__.+__session_pr_merge|mcp__github__merge_pull_request|mcp__.+__session_pr_create|mcp__.+__tasks_status_set)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/handoff-at-work-boundary.ts",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "^(?:Write|Edit|mcp__.+__session_write_file|mcp__.+__session_edit_file|mcp__.+__session_search_replace)$",
         "hooks": [
           {
             "type": "command",
@@ -476,6 +525,18 @@
         ]
       },
       {
+        "_comment": "mt#5792 launch join. Stores which Agent call launched which worker, from the one event that names both. Timeout 30, as for record-subagent-invocation: a background launch writes one small local file, but a foreground launch reports after its worker has stopped, and then this hook also closes the dispatch row through that hook's 8s-bounded path.",
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/record-agent-launch.ts",
+            "timeout": 30,
+            "statusMessage": "Recording subagent launch..."
+          }
+        ]
+      },
+      {
         "_comment": "mt#2358 main-workspace mutation observer — advisory, never blocks. Reads the MAIN workspace's git status after a Bash call and names tracked files that became modified during it. Outcome-based rather than syntax-based on purpose: the recurrence that reopened mt#2358 used sed -i, cat >> and a python3 heredoc, none of which a destructive-verb list contains. The channel is uncovered because require-session-for-main-workspace-edits.ts matches only Edit/Write/NotebookEdit (FILE_EDITING_TOOLS, line 99) while the harness's auto mode instructs agents to make file changes with sed and heredocs. The reported set is a DIFF against the last observation, so the tree's pre-existing modified files never flag and each file flags at most once. Timeout 10: one git status (measured 0.03-0.04s in this repo) plus two local file touches — no subprocess chain, no network, no DB. NO override var, deliberately: this injects text and records a fire — there is no decision to bypass, and minting a name is what ADR-028 D3 is retiring.",
         "matcher": "Bash",
         "hooks": [
@@ -488,7 +549,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__session_pr_merge|mcp__github__merge_pull_request",
+        "matcher": "^(?:mcp__.+__session_pr_merge|mcp__github__merge_pull_request)$",
         "hooks": [
           {
             "type": "command",
@@ -518,7 +579,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__session_start",
+        "matcher": "^mcp__.+__session_start$",
         "hooks": [
           {
             "type": "command",
@@ -535,7 +596,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__session_pr_create",
+        "matcher": "^mcp__.+__session_pr_create$",
         "hooks": [
           {
             "type": "command",
@@ -552,7 +613,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__asks_create",
+        "matcher": "^mcp__.+__asks_create$",
         "hooks": [
           {
             "_comment": "mt#3564 ask->conversation attribution. Records which conversation filed an ask, so `inject-ask-responses` can tell that conversation when the ask is answered. Registered here rather than in GUARD_REGISTRY for the same reason the two sibling stamp hooks above are: `asks_create` is not among the tool names that already spawn the dispatcher, so a registry entry would need a new settings.json dispatcher slot anyway. Timeout=5 (not the siblings' 20): unlike them this hook touches no database — it reads the payload and writes one small local JSON file — so it has no connect cost to budget for. Fail-open and silent on every path.",
@@ -564,7 +625,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__session_pr_merge|mcp__minsky__tasks_status_set",
+        "matcher": "^(?:mcp__.+__session_pr_merge|mcp__.+__tasks_status_set)$",
         "hooks": [
           {
             "type": "command",
@@ -575,7 +636,7 @@
         ]
       },
       {
-        "matcher": "mcp__minsky__tasks_status_set",
+        "matcher": "^mcp__.+__tasks_status_set$",
         "hooks": [
           {
             "type": "command",
@@ -621,7 +682,7 @@
             "_comment": "ADR-028 D1 guard-dispatcher UserPromptSubmit entrypoint: the SOLE settings.json entry for EVERY UserPromptSubmit guard registered in .minsky/hooks/registry.ts's GUARD_REGISTRY. Do not add new individual hook commands here; register them in GUARD_REGISTRY instead. Timeout is DERIVED (mt#3981, absorbing mt#3675) from .minsky/hooks/dispatch-timeout-budget.ts's deriveDispatchTimeoutMs over the registered UserPromptSubmit guards' timeoutMs — see .minsky/hooks/registry.test.ts's dispatcher-parity block, which fails naming this entry if a guard's budget changes without this value following. This replaces the hand-recomputed-comment convention (prior history: mem#746 found the comment's own prose disagreeing with its own arithmetic) with a checked derivation.",
             "type": "command",
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/dispatch-userpromptsubmit.ts",
-            "timeout": 240,
+            "timeout": 245,
             "statusMessage": "Running guard dispatcher (UserPromptSubmit)..."
           }
         ]
@@ -700,7 +761,7 @@
     ],
     "MessageDisplay": [
       {
-        "_comment": "mt#2565: linkifies bare mt#NNNN / PR #N refs in assistant output as it is displayed; the stored transcript keeps the bare ref. This event fires per BATCH OF COMPLETED LINES while a message streams, synchronously in the display path — far hotter than any other event here — so it deliberately does NOT go through the guard dispatcher (ADR-028 D7(5): keep per-invocation IO out of a hot path) and the hook itself loads no domain code. Timeout=5 is a ceiling, not a budget: the measured per-invocation cost is process startup plus a small state-file read. If a SECOND MessageDisplay consumer ever appears, add a dispatch-messagedisplay.ts entrypoint with a transform-shaped outcome rather than a second command here.",
+        "_comment": "mt#2565: linkifies bare mt#NNNN / PR #N refs in assistant output as it is displayed; the stored transcript keeps the bare ref. This event fires per BATCH OF COMPLETED LINES while a message streams, synchronously in the display path — far hotter than any other event here — so it deliberately does NOT go through the guard dispatcher (ADR-028 D7(5): keep per-invocation IO out of a hot path) and in a terminal the hook itself loads no domain code. In Claude app chats it does (mt#5964): it loads configuration for the web link address and caches it for 10 minutes. Timeout=5 is a ceiling, not a budget. If a SECOND MessageDisplay consumer ever appears, add a dispatch-messagedisplay.ts entrypoint with a transform-shaped outcome rather than a second command here.",
         "hooks": [
           {
             "type": "command",

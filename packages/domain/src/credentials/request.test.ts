@@ -299,6 +299,13 @@ describe("classifyCredentialRequest", () => {
     expect((result as { reason?: string }).reason).toBeUndefined();
   });
 
+  it("an empty decline reason is omitted rather than reported", () => {
+    const result = classifyCredentialRequest(
+      requestAsk({ state: "closed", response: { responder: "operator", payload: { reason: "" } } })
+    );
+    expect(result).toStrictEqual({ status: "declined", provider: PROVIDER_ID });
+  });
+
   it("cancelled and expired read as unanswered, NOT as declined", () => {
     for (const state of ["cancelled", "expired"] as const) {
       const result = classifyCredentialRequest(requestAsk({ state }));

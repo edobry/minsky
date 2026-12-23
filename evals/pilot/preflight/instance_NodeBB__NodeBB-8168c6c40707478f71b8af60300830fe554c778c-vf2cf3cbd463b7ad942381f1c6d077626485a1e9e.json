@@ -1,0 +1,114 @@
+{
+  "task": "instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+  "status": "supported",
+  "reasons": [],
+  "checked_at": "2026-12-18T21:45:07+00:00",
+  "suite_commit": "66f92766bba642462d4bbe5479e83f91f9211862",
+  "hashed_files": 10,
+  "checks": {
+    "baseline_lines": 0,
+    "negative_control": "/app/src/preflight-control.js:3:18: 'preflightUndefined' is not defined. [Error/no-undef]\n\n1 problem",
+    "public_unchanged": {
+      "exit": 0,
+      "executed": 334,
+      "failing_files": []
+    },
+    "public_reference_original": {
+      "exit": 0,
+      "executed": 334,
+      "failing_files": []
+    },
+    "public_reference_updated": {
+      "exit": 0,
+      "executed": 335,
+      "failing_files": []
+    },
+    "reference_original_diagnostics": "",
+    "reference_updated_diagnostics": "",
+    "obsolete_test_diagnostics": [],
+    "obsolete_test_files_runtime": []
+  },
+  "controls": {
+    "job": "jobs/preflight-NodeBB-e42b05cf-20261218T214957Z",
+    "oracle": {
+      "reward": "1",
+      "executed": 311,
+      "passed": 311
+    },
+    "nop": {
+      "reward": "0",
+      "executed": 311,
+      "passed": 307
+    }
+  },
+  "flags": [],
+  "repository": "NodeBB",
+  "image": "ghcr.io/scaleapi/swe-bench_pro-v2:instance_NodeBB__NodeBB-8168c6c40707478f71b8af60300830fe554c778c-vf2cf3cbd463b7ad942381f1c6d077626485a1e9e",
+  "language": "javascript",
+  "roots": [
+    "src",
+    "public",
+    "test"
+  ],
+  "editable": [
+    "src",
+    "public"
+  ],
+  "public_tests": [
+    "test/groups.js",
+    "test/user.js"
+  ],
+  "hidden_tests": [],
+  "check": [
+    "/opt/bun",
+    "node_modules/eslint/bin/eslint.js",
+    "--format",
+    "unix",
+    "src",
+    "public/src"
+  ],
+  "lint": [
+    "/opt/bun",
+    "node_modules/eslint/bin/eslint.js"
+  ],
+  "test": [
+    "sh",
+    "-c",
+    "(redis-cli ping >/dev/null 2>&1 || redis-server --daemonize yes --protected-mode no --appendonly yes >/dev/null) && until redis-cli ping >/dev/null 2>&1; do sleep 1; done; mkdir -p logs && touch logs/output.log && NODE_ENV=test TEST_ENV=development npx mocha --reporter=json --bail=false --timeout=10000 \"$@\"",
+    "mocha"
+  ],
+  "runner": "mocha",
+  "mounts": [
+    [
+      "pilot/dev/bun",
+      "/opt/bun"
+    ],
+    [
+      "pilot/dev/arm",
+      "/lib/aarch64-linux-gnu"
+    ],
+    [
+      "pilot/dev/arm/ld-linux-aarch64.so.1",
+      "/lib/ld-linux-aarch64.so.1"
+    ],
+    [
+      "pilot/allocator/libjemalloc.so.2",
+      "/opt/minsky-compat/libjemalloc.so.2"
+    ]
+  ],
+  "env": {
+    "CI": "true",
+    "LD_LIBRARY_PATH": "/opt/minsky-compat"
+  },
+  "compose": [
+    "pilot/allocator/compose.yaml"
+  ],
+  "hook_typecheck": false,
+  "control": [
+    "src/preflight-control.js",
+    "'use strict';\n\nmodule.exports = preflightUndefined;\n",
+    "no-undef"
+  ],
+  "revision": "ab5e2a416324ec56cea44b79067ba798f8394de1",
+  "baseline": ""
+}

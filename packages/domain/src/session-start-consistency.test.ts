@@ -384,4 +384,67 @@ describe("Session Start Consistency Tests", () => {
       );
     });
   });
+
+  describe("caller location for the inside-a-session refusal (mt#5417)", () => {
+    const SESSION_DIR = "/fixture/state/sessions/s1/cockpit-tray";
+    const MAIN_DIR = "/fixture/Projects/minsky";
+
+    function deps() {
+      mockWorkspaceUtils.isSessionWorkspace = mock((dir: string) =>
+        dir.includes("/sessions/")
+      ) as unknown as WorkspaceUtilsInterface["isSessionWorkspace"];
+      return {
+        sessionDB: mockSessionDB,
+        gitService: mockGitService,
+        taskService: mockTaskService,
+        workspaceUtils: mockWorkspaceUtils,
+        getRepositoryBackend: makeGetRepositoryBackend(),
+        fs: { exists: () => false, rm: async () => {} },
+      };
+    }
+
+    it("a daemon whose own PWD is a session dir still starts a session for a caller with no location", async () => {
+      const saved = process.env.PWD;
+      process.env.PWD = SESSION_DIR;
+      try {
+        await startSessionImpl(
+          { task: "md#160", repo: TEST_REPO_URL } as unknown as SessionStartParameters,
+          deps()
+        );
+      } finally {
+        if (saved === undefined) delete process.env.PWD;
+        else process.env.PWD = saved;
+      }
+      expect(gitCloneSpy).toHaveBeenCalledTimes(1);
+      expect(sessionAddSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("a caller located inside a session workspace is refused, naming that location", async () => {
+      await expect(
+        startSessionImpl(
+          {
+            task: "md#160",
+            repo: TEST_REPO_URL,
+            callerDir: SESSION_DIR,
+          } as unknown as SessionStartParameters,
+          deps()
+        )
+      ).rejects.toThrow(`Cannot start session from within another session.
+
+Current location: ${SESSION_DIR}`);
+      expect(gitCloneSpy).not.toHaveBeenCalled();
+    });
+
+    it("a caller located in the main workspace starts a session", async () => {
+      await startSessionImpl(
+        {
+          task: "md#160",
+          repo: TEST_REPO_URL,
+          callerDir: MAIN_DIR,
+        } as unknown as SessionStartParameters,
+        deps()
+      );
+      expect(gitCloneSpy).toHaveBeenCalledTimes(1);
+    });
+  });
 });

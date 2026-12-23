@@ -5,15 +5,18 @@ import {
   extractAssistantText,
   extractToolUseNames,
   extractLastUserMessage,
+  findCreatedResourceIds,
   findRealPromptIndices,
   extractFinalTurn,
   resolveCompletedTurn,
   resolveParentTranscriptLines,
   resolveParentTranscriptLinesForPath,
+  resolveWriterTranscriptLines,
   readLogTailText,
   sessionHasLoggedKey,
   collectShortIdBindings,
   windowSlice,
+  parseTranscript,
   DEFAULT_MAX_DEDUPE_READ_BYTES,
   type TranscriptLine,
 } from "./transcript";
@@ -133,6 +136,17 @@ describe("isRealUserPrompt", () => {
   test("assistant line is NOT a user prompt", () => {
     expect(isRealUserPrompt(assistantText("hi"))).toBe(false);
   });
+
+  // The type decides, not the role: some scripts hand over lines they parsed
+  // themselves, so the reader's own filter has not run on those.
+  test.each(["api-request-blob", "made-up-new-type"])(
+    "a line of type %s is NOT a prompt, although its role is user",
+    (type) => {
+      const line: TranscriptLine = { type, message: { role: "user", content: "do X" } };
+
+      expect(isRealUserPrompt(line)).toBe(false);
+    }
+  );
 
   // mt#2824: discovered while replaying the two originating silent-stretch
   // incident transcripts — this exact harness marker landed ~20ms before the
@@ -703,6 +717,97 @@ describe("resolveParentTranscriptLinesForPath", () => {
 });
 
 // ---------------------------------------------------------------------------
+// resolveWriterTranscriptLines (mt#5108) — the writer's lines, not the parent's
+// ---------------------------------------------------------------------------
+//
+// The provenance guards judge a claim against the runs that back it, and the
+// runs backing a SUBAGENT's write live in its own agent-<id>.jsonl — the file
+// `resolveParentTranscriptLines` above deliberately excludes. Same candidate
+// list, opposite selection.
+
+describe("resolveWriterTranscriptLines", () => {
+  const PARENT_PATH = "/tmp/session-1.jsonl";
+  const WRITER_ID = "a37322f8fd759001b";
+  const WRITER_PATH = `/tmp/session-1/subagents/agent-${WRITER_ID}.jsonl`;
+  const SIBLING_PATH = "/tmp/session-1/subagents/agent-ad6f00096d8a7a4d7.jsonl";
+  const parentLines = [userPrompt("orchestrate"), assistantText("dispatching")];
+  const writerLines = [userPrompt("implement mt#4029"), assistantText("ran format:check")];
+
+  test("no agent id -> the parent's lines, untouched, and nothing is parsed", () => {
+    const poisoned = (): TranscriptLine[] => {
+      throw new Error("parseTranscriptFn must not be called for a main-thread write");
+    };
+    const resolved = resolveWriterTranscriptLines(
+      undefined,
+      [PARENT_PATH, WRITER_PATH],
+      parentLines,
+      poisoned
+    );
+    expect(resolved.source).toBe("parent");
+    // The SAME array, not a copy — SC2's byte-identical main-thread behaviour.
+    expect(resolved.lines).toBe(parentLines);
+  });
+
+  test("agent id present -> ITS per-agent file, parsed alone, never a sibling's", () => {
+    const parseTranscriptFn = (path: string): TranscriptLine[] => {
+      expect(path).toBe(WRITER_PATH);
+      return writerLines;
+    };
+    const resolved = resolveWriterTranscriptLines(
+      WRITER_ID,
+      [PARENT_PATH, SIBLING_PATH, WRITER_PATH],
+      parentLines,
+      parseTranscriptFn
+    );
+    expect(resolved.source).toBe("writer");
+    expect(resolved.lines).toBe(writerLines);
+  });
+
+  test("agent id present but no matching candidate -> writer-missing, NOT the parent", () => {
+    // The fallback that must not exist: judging a subagent's write against the
+    // parent is the pre-mt#5108 miss, and returning the parent here would put
+    // it back under a verdict. The caller records `skipped` instead.
+    const poisoned = (): TranscriptLine[] => {
+      throw new Error("nothing to parse when the writer's file is absent");
+    };
+    const resolved = resolveWriterTranscriptLines(
+      WRITER_ID,
+      [PARENT_PATH, SIBLING_PATH],
+      parentLines,
+      poisoned
+    );
+    expect(resolved.source).toBe("writer-missing");
+    expect(resolved.lines).toEqual([]);
+  });
+
+  test("the match is directory-qualified — a same-named file outside subagents/ is not the writer", () => {
+    const poisoned = (): TranscriptLine[] => {
+      throw new Error("a bare-basename match must not be parsed");
+    };
+    const resolved = resolveWriterTranscriptLines(
+      WRITER_ID,
+      [PARENT_PATH, "/elsewhere/agent-a37322f8fd759001b.jsonl"],
+      parentLines,
+      poisoned
+    );
+    expect(resolved.source).toBe("writer-missing");
+  });
+
+  test("an agent id that is a PREFIX of another's does not match the longer file", () => {
+    const poisoned = (): TranscriptLine[] => {
+      throw new Error("a prefix must not select a different agent's file");
+    };
+    const resolved = resolveWriterTranscriptLines(
+      "a37322f8",
+      [PARENT_PATH, WRITER_PATH],
+      parentLines,
+      poisoned
+    );
+    expect(resolved.source).toBe("writer-missing");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // readLogTailText / sessionHasLoggedKey (mt#3003) — shared dedup helpers
 // ---------------------------------------------------------------------------
 
@@ -806,6 +911,133 @@ describe("readLogTailText", () => {
     const explicit = readLogTailText(logPath, DEFAULT_MAX_DEDUPE_READ_BYTES);
     expect(explicit).toBeDefined();
     expect(readLogTailText(logPath)).toBe(explicit as string);
+  });
+});
+
+describe("parseTranscript", () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "transcript-parse-test-"));
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("a call of a Minsky tool has the same name, whatever the server is called", () => {
+    const path = join(tmpDir, "transcript.jsonl");
+    const lines = [
+      null,
+      assistantToolUse("mcp__446a1d19-081a-48fd-8fd8-f4c89a5a1c9d__tasks_spec_get"),
+      { type: "tool_use", name: "mcp__minsky-server__session_commit", input: {} },
+      { type: "tool_use", tool_name: "mcp__minsky-server__session_exec", input: {} },
+      assistantToolUse("mcp__minsky__tasks_get"),
+      assistantToolUse("mcp__github__push_files"),
+      assistantText("mcp__minsky-server__tasks_get"),
+    ];
+    writeFileSync(path, lines.map((line) => JSON.stringify(line)).join("\n"));
+
+    const [first, ...parsed] = parseTranscript(path);
+
+    expect(first).toBeNull();
+    expect(extractToolUseNames(parsed)).toEqual([
+      "mcp__minsky__tasks_spec_get",
+      "mcp__minsky__session_commit",
+      "mcp__minsky__session_exec",
+      "mcp__minsky__tasks_get",
+      "mcp__github__push_files",
+    ]);
+    expect(extractAssistantText(parsed)).toBe("mcp__minsky-server__tasks_get");
+  });
+
+  // Claude Code also writes copies of the messages it sends to the API, as lines of
+  // type `api-request-blob`. They hold a role and the full content, and no uuid or
+  // timestamp. Everything below is made up, in the shape of the real lines.
+  describe("copied request lines", () => {
+    const CREATE_TOOL = "mcp__minsky__tasks_create";
+    const callContent = [
+      { type: "text", text: "Filing it." },
+      { type: "tool_use", id: "call-1", name: CREATE_TOOL, input: { title: "made up" } },
+    ];
+    const resultContent = [
+      { type: "tool_result", tool_use_id: "call-1", content: '{"success":true,"taskId":"mt#1"}' },
+    ];
+
+    const typedPrompt: TranscriptLine = {
+      ...userPrompt("file a task for this"),
+      uuid: "typed-prompt",
+      timestamp: "2026-01-01T00:00:00.000Z",
+    };
+    const turn: TranscriptLine[] = [
+      { type: "assistant", message: { role: "assistant", content: callContent } },
+      { type: "user", message: { role: "user", content: resultContent } },
+      assistantText("Filed."),
+    ];
+
+    const requestCopy = (role: "user" | "assistant" | "system", content: unknown) => ({
+      type: "api-request-blob",
+      hash: "made-up-hash",
+      sessionId: "made-up-session",
+      message: { role, content },
+    });
+
+    const parseLines = (lines: unknown[]): TranscriptLine[] => {
+      const path = join(tmpDir, "transcript.jsonl");
+      writeFileSync(path, lines.map((line) => JSON.stringify(line)).join("\n"));
+      return parseTranscript(path);
+    };
+
+    const parseWithCopies = (): TranscriptLine[] =>
+      parseLines([
+        typedPrompt,
+        requestCopy("user", "file a task for this"),
+        requestCopy("system", [{ type: "text", text: "made-up system text" }]),
+        ...turn,
+        requestCopy("assistant", callContent),
+        requestCopy("user", [...resultContent, { type: "text", text: "made-up reminder" }]),
+        requestCopy("system", "made-up system text"),
+      ]);
+
+    test("only the typed prompt counts as a prompt", () => {
+      expect(findRealPromptIndices(parseWithCopies())).toEqual([0]);
+    });
+
+    test("the final turn starts right after the typed prompt and holds no copy", () => {
+      const { openingPrompt, turnLines } = extractFinalTurn(parseWithCopies());
+
+      expect(openingPrompt?.uuid).toBe("typed-prompt");
+      expect(turnLines).toEqual(turn);
+    });
+
+    test("tool calls and assistant text are counted once", () => {
+      const lines = parseWithCopies();
+
+      expect(extractToolUseNames(lines)).toEqual([CREATE_TOOL]);
+      expect(extractAssistantText(lines)).toBe("Filing it.\nFiled.");
+    });
+
+    test("a call's result is not joined to its own copy, so its JSON still parses", () => {
+      const created = findCreatedResourceIds(parseWithCopies(), CREATE_TOOL, "taskId");
+
+      // Strict: `toEqual` would let a second, id-less call pass.
+      expect(created.map((call) => call.createdId)).toStrictEqual(["mt#1"]);
+    });
+
+    test("a message on a line type nobody has seen before is ignored", () => {
+      const unknown = { type: "made-up-new-type", message: { role: "user", content: "not typed" } };
+
+      expect(parseLines([typedPrompt, unknown])).toEqual([typedPrompt]);
+    });
+
+    test("a line without a message is kept, whatever its type", () => {
+      const others = [
+        { type: "attachment", attachment: { type: "made_up" } },
+        { type: "response_item", payload: { type: "function_call", name: "made_up" } },
+      ];
+
+      expect(parseLines(others) as unknown[]).toEqual(others);
+    });
   });
 });
 /* eslint-enable custom/no-real-fs-in-tests */

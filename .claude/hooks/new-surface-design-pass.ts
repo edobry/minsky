@@ -121,6 +121,7 @@
 // @see mem#704 — a probe that cannot fail carries no information
 // @see mt#4123 — the styling defect that got through
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { isRenderPathFile } from "./render-path-evidence";
 import { normalizeToolName } from "./evidence-provenance-table";
 import type { TranscriptLine } from "./transcript";
@@ -522,7 +523,7 @@ export function buildDesignPassWarning(
 
 function isOverridden(): boolean {
   const v = process.env[OVERRIDE_ENV_VAR];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(v);
 }
 
 /**
@@ -537,7 +538,7 @@ export async function run(
 ): Promise<GuardOutcome | null> {
   if (isOverridden()) return null;
 
-  const base = { ts: new Date().toISOString(), sessionId: input.session_id ?? null };
+  const base = { timestamp: new Date().toISOString(), sessionId: input.session_id ?? null };
 
   // Canary isolation (mt#3824 R2): a canary must never depend on the state of a
   // real working tree or a real transcript, neither of which this module controls.

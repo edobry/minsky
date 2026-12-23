@@ -14,6 +14,7 @@ import { fetchWidgetData, type WidgetData } from "../lib/widget-client";
 import { useOptionalProject, projectLabelById } from "../lib/project-context";
 import { cn } from "../lib/utils";
 import { Prose } from "../components/Prose";
+import { TypeBadge } from "../components/MemoryTypeBadge";
 import { EntityRef } from "../components/EntityRef";
 import { useEntityIndex } from "../lib/use-entity-index";
 import type { MemoryRecord, MemoryType, MemoryScope } from "@minsky/domain/memory/types";
@@ -42,6 +43,8 @@ import {
   useDeleteMemory,
   type MemorySupersedeInput,
 } from "../lib/memory-mutations";
+import { relativeTime, shortenId } from "../lib/format";
+import type { MemorySearchResult } from "./MemorySearch";
 
 /**
  * ADR-012's association vocabulary, declared LOCALLY rather than imported
@@ -117,24 +120,12 @@ function entityReferenceTag(tag: string): { type: RoutableEntityType; id: string
   return null;
 }
 
-interface MemorySearchResult {
-  record: MemoryRecord;
-  score: number;
-}
-
 export interface MemoriesDetailPayload {
   record: MemoryRecord;
   lineage: MemoryRecord[];
   lineageTruncated: boolean;
   similar: MemorySearchResult[];
 }
-
-const TYPE_BADGE: Record<MemoryType, string> = {
-  user: "bg-primary/20 text-primary",
-  feedback: "bg-amber-500/20 text-amber-500",
-  project: "bg-emerald-500/20 text-emerald-500",
-  reference: "bg-muted text-muted-foreground",
-};
 
 /**
  * Declared LOCALLY rather than importing `MEMORY_TYPES`/`MEMORY_SCOPES` as
@@ -145,19 +136,6 @@ const TYPE_BADGE: Record<MemoryType, string> = {
  */
 const MEMORY_TYPE_OPTIONS: MemoryType[] = ["user", "feedback", "project", "reference"];
 const MEMORY_SCOPE_OPTIONS: MemoryScope[] = ["project", "user", "cross_project"];
-
-function relativeTime(date: Date | string): string {
-  const d = date instanceof Date ? date : new Date(date);
-  const diffMs = Date.now() - d.getTime();
-  if (isNaN(diffMs)) return "—";
-  const diffSec = Math.floor(diffMs / 1000);
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
-}
 
 function MetaRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (
@@ -192,16 +170,7 @@ export function MemoryDetailContent({
           Metadata
         </h3>
         <dl className="space-y-0">
-          <MetaRow
-            label="Type"
-            value={
-              <span
-                className={cn("px-1.5 py-0.5 rounded text-xs capitalize", TYPE_BADGE[record.type])}
-              >
-                {record.type}
-              </span>
-            }
-          />
+          <MetaRow label="Type" value={<TypeBadge type={record.type} />} />
           <MetaRow label="Scope" value={record.scope} />
           {record.projectId && (
             <MetaRow
@@ -220,7 +189,7 @@ export function MemoryDetailContent({
               label="Source session"
               value={
                 <EntityRef type="session" id={record.sourceSessionId} className="text-[10px]">
-                  {record.sourceSessionId.slice(0, 8)}…
+                  {shortenId(record.sourceSessionId)}
                 </EntityRef>
               }
             />
@@ -234,10 +203,10 @@ export function MemoryDetailContent({
                     onClick={() => onNavigate(record.supersededBy!)}
                     className="font-mono text-[10px] text-primary hover:underline"
                   >
-                    {record.supersededBy.slice(0, 8)}…
+                    {shortenId(record.supersededBy)}
                   </button>
                 ) : (
-                  <span className="font-mono text-[10px]">{record.supersededBy.slice(0, 8)}…</span>
+                  <span className="font-mono text-[10px]">{shortenId(record.supersededBy)}</span>
                 )
               }
             />

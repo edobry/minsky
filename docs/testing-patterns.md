@@ -7,27 +7,27 @@ re-investigate from scratch.
 
 ## mt#2662: local `bun test` red, CI `bun run test` green, identical commit, same day
 
-### Observation (PR #1817, 2026-07-07)
+### Observation
 
-While implementing mt#2654, a local run of `src/mcp/subagent-dispatch-tracker.test.ts`
+A local run of `src/mcp/subagent-dispatch-tracker.test.ts`
 against the exact content of main's HEAD (commit `05547b401`) reproduced 6 failing
 tests. CI's required `build` job — which runs `bun run test` over (among other paths)
-`./src`, the same file — reported `success` on that same commit, same day. mt#2654 made
-the test file date-independent (mooting the specific 6 failures going forward), but the
+`./src`, the same file — reported `success` on that same commit, same day. The test file has since been made
+date-independent (mooting the specific 6 failures), but the
 divergence mechanism itself — how CI and a local run of ostensibly the same command over
 identical content could disagree — was left undiagnosed and is the subject of this entry.
 
 ### What the 6 failures actually were
 
-`subagent-dispatch-tracker.test.ts` (pre-mt#2654) hardcoded `BASE_DATE = new
+`subagent-dispatch-tracker.test.ts` (before the fix) hardcoded `BASE_DATE = new
 Date("2026-05-11T12:00:00.000Z")` and built fixtures relative to it (`hoursAgo(n)`).
 Several assertions depend on the tracker's `getCadence()` / `getEscalation()` methods,
 which queried "last 24 hours" against the real wall clock (`new Date()`) at call time —
-not an injected clock. By 2026-07-07/08, `BASE_DATE` was **~57 days** stale relative to
+not an injected clock. At the time of the observation, `BASE_DATE` was **~57 days** stale relative to
 real "now". Every fixture built from it sat far outside any 24-hour (or 26-hour) window
 used by the assertions. This is a **static, deterministic** drift, not a time-of-day
 boundary effect — it fails identically at any hour of any day past
-`BASE_DATE + threshold`. mt#2654 fixed it by threading an optional `now: Date` parameter
+`BASE_DATE + threshold`. The fix threads an optional `now: Date` parameter
 through `getCadence()`/`getEscalation()` and pinning every test call site to `BASE_DATE`.
 
 Reproduction (still valid — checks out the pre-fix pair of files against current
@@ -53,7 +53,7 @@ git restore src/mcp/subagent-dispatch-tracker.ts src/mcp/subagent-dispatch-track
 ### What was ruled out
 
 Investigation compared CI's exact invocation against local invocations along every axis
-named in the mt#2662 spec:
+named in the investigation spec:
 
 - **Preload.** Both `bare bun test` (via `bunfig.toml`'s `[test] preload =
 ["./tests/setup.ts"]`) and `bun run test` (package.json script, which passes
@@ -79,7 +79,7 @@ named in the mt#2662 spec:
   returned `[DEFLATE entry could not be inflated (unexpected end of file)]`. The
   unauthenticated GitHub REST API (`.../check-runs` and `.../annotations`, both used
   above) was the working fallback and is what all API-derived claims in this doc are
-  sourced from. **Fixed in mt#2678** — GitHub writes run-log ZIP entries in streaming
+  sourced from. **Since fixed** — GitHub writes run-log ZIP entries in streaming
   mode (general-purpose bit 3 set, local-header sizes zeroed; true sizes only in the
   central directory), which the tool's ZIP parser didn't handle. The tool now reads
   authoritative sizes from the central directory and decodes step logs correctly; the
@@ -127,7 +127,7 @@ bun test --preload ./tests/setup.ts --timeout=15000 src/cockpit/cockpit-credenti
 ```
 
 Same file, same assertion, same message the CI annotation recorded — this test is
-genuinely broken on main right now (tracked separately in mt#2664; it is a pre-existing
+genuinely broken on main right now (tracked separately; it is a pre-existing
 gap in the `ConfigWriter` / Zod strictObject schema, unrelated to the tracker's
 date-drift bug).
 
@@ -142,297 +142,92 @@ invocation. This was verified as a live phenomenon, not conjecture: two independ
 files, both provably broken by direct local reproduction, both present in the exact CI
 run whose `build` job nonetheless reported `success`.
 
-### Root cause, pinned: full-suite `bun test` silently truncates with exit 0 when an MCP-server-lifecycle test file is in the file set
+### Root cause, pinned: a test reached the MCP server's own exit
 
-The indirect signal above (an annotated failure coexisting with a `success` conclusion)
-motivated a direct, fresh, at-scale local reproduction of CI's _exact_ invocation —
-`bun run test`, i.e. `bun test --preload ./tests/setup.ts --timeout=15000 ./src
-./tests/adapters ./tests/domain ./tests/scripts ./tests/unit ./tests/mcp
-./tests/dev-tooling ./tests/architecture ./packages/domain ./packages/shared/src` (the
-literal `package.json` `"test"` script, run via `bun run test` exactly as CI's `Test`
-step does — not a narrower `bun test <file>` invocation). Two consecutive runs, same
-machine, same bun `1.2.21`:
+`bun test ./src` used to stop after about a tenth of its files, with exit code 0 and no summary.
+This section blamed Bun for months. The cause was our own code.
 
-```bash
-bun run test > /tmp/full-run.log 2>&1; echo "EXIT_CODE=$?" >> /tmp/full-run.log
-wc -l /tmp/full-run.log        # 659 lines, both runs, byte-identical structure
-grep "Ran .* tests" /tmp/full-run.log   # <no match> — no completion summary, either run
-tail -3 /tmp/full-run.log
-# ...(JSON test-fixture noise from src/mcp/disconnect-tracker.test.ts)...
-# EXIT_CODE=0
-```
+When the MCP server notices that its code is out of date, it waits until no request is open and
+calls `process.exit(0)` 200 ms later. One test in `src/mcp/drift-gate.test.ts` makes a server
+notice this, and it did not replace the exit. So the whole `bun test` process ended a moment after
+that test, normally and with exit code 0, while a later file was running.
 
-Both runs: **no `(fail)` lines, no `X pass / Y fail` summary, no `Ran N tests across M
-files` line — nothing past a burst of JSON fixture output from one early test file —
-yet exit code 0.** `time` on the second run: `2.750s total`. A 147-file, 9-directory
-suite cannot have genuinely executed in 2.75 seconds; this is a truncated run reporting
-false success, not a fast comprehensive one.
+This fits everything the first investigation saw:
 
-**Isolating the trigger.** The JSON noise (`"message":"mcp_disconnect"` /
-`"mcp_process_start"` / `"mcp_reconnect"`, `"serverName":"srv"`) is
-`src/mcp/disconnect-tracker.test.ts`'s own intentional test fixture output (it validates the
-MCP-disconnect-cadence JSONL log shape documented in this repo's `CLAUDE.md`). Run
-**alone**, that file is completely healthy:
+- The last file in the log was not the one at fault. It was the file that happened to be running
+  when the timer fired, often `server.test.ts`.
+- Each `src/mcp` file passed alone, because `drift-gate.test.ts` finishes before the timer fires.
+- A group of files stopped only when it contained `drift-gate.test.ts` and ran long enough after it.
+- No stack showed a caller. A timer starts a new stack and the engine drops the frames of tail
+  calls, so a stack taken inside `process.exit` was empty.
 
-```bash
-bun test --preload ./tests/setup.ts --timeout=15000 src/mcp/disconnect-tracker.test.ts
-# 57 pass, 0 fail, 163 expect() calls
-# Ran 57 tests across 1 file. [545.00ms]
-# exit code 0
-```
+It also explains the green `build` above: the run ended early with exit code 0, and nothing checked
+for the missing summary.
 
-Excluding it from the full-suite run (temporarily moved out of the tree, full `bun run
-test` re-run, then restored) did **not** fix the truncation — it recurred, at the same
-~2.4s / 54-line shape, this time on a **different** MCP-server-lifecycle file
-(`"serverName":"Test Server"`, matching `src/mcp/presence-write-path.test.ts` and
-`src/mcp/server.test.ts`). Both of those, run together in isolation, are also
-completely healthy (39 pass, 0 fail, `Ran 39 tests across 2 files. [1345.00ms]`, exit
-0).
+What found it was a preload that keeps a stack from the moment each timer is created and prints it
+when `process.exit` is called inside that timer. `tests/setup.ts` now does this in every test run.
 
-**Conclusion.** This is not one broken file — it is a **class**: any test file in
-`src/mcp/` that spawns/tracks real MCP server subprocess lifecycle events (real PIDs,
-disconnect/reconnect JSONL fixtures) is healthy in isolation but, when it is part of
-`bun run test`'s full ~147-file / 9-directory invocation, the entire `bun test` process
-silently stops after that file's output — before printing that file's own summary, let
-alone the aggregate one — while still exiting 0. This satisfies the "genuinely
-Bun-internal" bar: the failure is not in this repo's test _logic_ (every implicated file
-passes cleanly alone and in small combinations up to at least 2 files); it is in how
-`bun test` 1.2.21 handles a large multi-directory file set that includes a real-subprocess-
-spawning MCP test file. The exact internal fault (worker-thread crash on child-process
-teardown, an fd/pipe interaction with Bun's own test reporter, or something else
-Bun-side) was not further isolated — that remains for mt#2665 — but the _trigger class_
-and the _externally observable shape_ (silent truncation, exit 0, no summary) are now
-pinned with a same-day, twice-independently-reproduced local repro, not just the
-indirect CI-annotation signal above.
+**What prevents it now:**
 
-This fully explains both original observations:
-`src/cockpit/cockpit-credential-integration.test.ts` sorts alphabetically before
-`src/mcp/` (`c` < `m`), so it ran and its failure was captured as a check-run annotation
-before the truncation point; `src/mcp/subagent-dispatch-tracker.test.ts` sorts after
-`src/mcp/disconnect-tracker.test.ts` (`d` < `s`) within the same directory, so on the CI
-run in question it most likely never ran at all — its 6 failures were never reached,
-never annotated, and never affected the exit code.
+- Tests build a server with `createTestServer` (`src/mcp/test-support/create-test-server.ts`), whose
+  exit does nothing. A test about the exit passes its own `exit`. Without that option the server
+  still ends its process, as it does in production.
+- A `process.exit` inside a test process fails the run: exit code 0 becomes 1, and other codes stay
+  as they are. Processes that a test starts are not affected. The message says where the call came
+  from:
 
-**Task-spec disposition (per mt#2662's Outcome note, `mcp__minsky__tasks_spec_patch`):**
-this is the evidence-backed **Arm 3** split — root cause pinned as genuinely Bun-internal
-at the observable-behavior level, deep internal fault isolation deferred to mt#2665
-(re-scoped narrower: reproduce with a minimal 2-file repro — one MCP-lifecycle file +
-enough padding files to cross whatever file-count/worker threshold triggers it — instead
-of the full 147-file suite, then either file an upstream Bun issue or land the
-`bun test`-summary-line CI hardening described below).
+  ```
+  ::error::process.exit(0) was called inside the test process while src/mcp/server.test.ts ran.
+  It ends the run without a summary, so the run fails with exit code 1.
+  Called in a timer created while src/mcp/disconnect-log-segments.test.ts ran:
+      at scheduleExit (src/mcp/server.ts:2715:7)
+      at poll (src/mcp/server.ts:2721:9)
+  The first timer in that chain was a timer created while src/mcp/drift-gate.test.ts ran:
+      ...
+      at <anonymous> (src/mcp/drift-gate.test.ts:370:13)
+  ```
 
-### mt#2665: minimal 4-file repro, refined trigger condition, CI hardening landed
+  The first line names only the file that was running. The last block leads to the file at fault.
+  If a promise or event callback made the call, the message may not know the caller and says so. An
+  earlier file can then be at fault: run each of them together with the file that was running.
 
-mt#2665 picked up the deep-fault-isolation follow-through this doc deferred above. The
-narrowed goal: shrink the 147+/552-file full-suite repro to something small enough to
-iterate on in seconds instead of minutes, then either isolate the internal Bun fault or
-land the CI-hardening step regardless.
+- The runners fail every run that ends without a complete report, whatever ended it (see
+  [A printed summary is not a result](#a-printed-summary-is-not-a-result)).
 
-**A single MCP-lifecycle file is not sufficient to trigger truncation, even at
-near-full scale.** This refines the "trigger class" framing above. Explicitly tested:
+The workaround was a separate runner that gave each `src/mcp` file a process of its own. It is gone:
+these files are part of the main list, like the rest of `src`. To reproduce a failure in one of them,
+run that file alone first, then together with the files before it in the shard's log.
 
-- `./src/mcp` alone (11 files, either as a directory arg or as an explicit
-  shell-glob-expanded file list — both forms reproduce identically, so directory-arg
-  vs. explicit-file-list is NOT the differentiator it initially looked like) —
-  **truncates**.
-- All 152 `src/*.test.ts` files, all other 8 test-script directories (338 more files,
-  552 total), or any combination up to 537 files that excludes `src/mcp` entirely, or
-  includes exactly ONE `src/mcp` file mixed into a large unrelated set — **all healthy**,
-  full `Ran N tests across M files` summaries every time (verified at 90, 490, and 537
-  files).
-- The literal, unmodified `bun run test` (the full `package.json` `"test"` script, all 9
-  directories, ~552 files) — **truncates**, reproduced 2/2, matching the original
-  finding above.
-
-**Minimal repro, bisected down from the 11-file `src/mcp` directory:**
-
-```bash
-bun test --preload ./tests/setup.ts --timeout=15000 \
-  src/mcp/disconnect-tracker.test.ts \
-  src/mcp/drift-gate.test.ts \
-  src/mcp/presence-write-path.test.ts \
-  src/mcp/server.test.ts
-# exit 0, no "Ran N tests across M files" line — truncates mid-fixture-output,
-# same shape as the full-suite run (JSON fixture burst from disconnect-tracker.test.ts
-# cuts off abruptly, no per-file or aggregate summary after it)
-```
-
-Reproduced repeatedly (this exact 4-file set, and the 11-file `src/mcp` superset).
-Bisection notes:
-
-- Any 3 of these 4 files, in any combination tried (`disconnect-tracker` +
-  `presence-write-path` + `server`; `agent-identity-integration` +
-  `client-capabilities` + `command-mapper` + `disconnect-event-sweep` + `server`, i.e.
-  the first 4 files + `server` with `disconnect-tracker` excluded), are healthy.
-  `disconnect-tracker.test.ts` + `server.test.ts` alone (2 files) is healthy (93 tests,
-  proper summary). So the fault needs at least this specific 4-file combination, not
-  just "any 2 real-subprocess files" or "any file count `>= N`" — reinforcing that the
-  earlier "one MCP-lifecycle file in a large file set" framing was too broad;
-  `subagent-dispatch-tracker.test.ts` alone (the file that motivated mt#2662) was never
-  actually confirmed as a required OR sufficient trigger — it just happened to sort
-  after `disconnect-tracker.test.ts` in the one real CI run that was directly
-  investigated.
-- Swapping `server.test.ts` for `source-freshness.test.ts` in an equivalent 9-file
-  `src/mcp` subset (`agent-identity-integration` .. `presence-write-path` +
-  `source-freshness`, i.e. skipping `server.test.ts`) is healthy — `server.test.ts`'s
-  presence specifically matters, not just reaching 9 files.
-- No further isolation of the exact internal mechanism was completed within this task's
-  budget (see below for what was ruled out and what remains open).
-
-**What this rules out about the mechanism:**
-
-- **Not a native crash / segfault.** `~/Library/Logs/DiagnosticReports/` has no `bun`
-  crash report timestamped during any of the truncating runs (newest entry pre-dates
-  this investigation). Bun's own process is exiting via a normal `exit(0)` path, not
-  being killed by a signal.
-- **Not reporter-specific.** `--reporter=junit --reporter-outfile=...` truncates
-  identically (no output file even gets written), so the fault is upstream of the
-  configurable-reporter layer, in the core test-runner/worker path itself.
-- **Not fixable by an exposed CLI flag.** `bun test --help` (1.2.21) exposes no
-  worker-count / concurrency flag and no verbose/debug flag to probe further from the
-  CLI surface alone; isolating the exact fault would need Bun's own source (worker-pool
-  / child-process-teardown / stdout-pipe handling) or a native debugger, which was out of
-  reach within this task's scope.
-- **Consistent with (not proof of) an stdout-pipe race.** Every truncating run stops
-  mid-write, inside a rapid loop of synchronous `console.log` calls from
-  `disconnect-tracker.test.ts`'s own fixture generation (real PIDs, JSONL disconnect
-  events per this repo's `CLAUDE.md` §MCP disconnect cadence) — never at a clean
-  test-file or test-case boundary. That shape (abrupt mid-line-burst stop, not
-  "next file's summary line never appeared") is consistent with a lost/errored `write()`
-  on a shared stdout fd racing against Bun's own internal test-file-transition or
-  worker-teardown logic when multiple files are independently spawning and reaping real
-  child processes concurrently — but this was not confirmed against Bun's source, so it
-  remains a hypothesis, not a pinned mechanism.
-
-**Task-spec disposition:** per the spec's Arm 3b, the CI hardening was landed
-independent of upstream disposition — see `.github/workflows/ci.yml`'s `Test` step,
-which now fails the step whenever `bun run test`'s own completion summary
-(`Ran N tests across M files`) is absent, or its own `N fail` summary line reports
-`N > 0`, regardless of the process exit code. Filing an upstream Bun issue with the
-4-file minimal repro above is still open (Arm 3a) — flagged here for whoever picks that
-up next; the repro is self-contained to this repo's `src/mcp/*.test.ts` files and does
-not require the full checkout to reproduce once those 4 files are extracted, but was not
-independently verified against a minimal _non-Minsky_ Bun reproduction (e.g. synthetic
-files using only `Bun.spawn` without this repo's disconnect-tracker logic) within this
-task's scope.
-
-**Detection alone was not sufficient — the full suite truncates near-deterministically,
-so a fix (not just a gate) was required.** Repeated local runs (3/3) and the first live
-CI run (1/1, see below) of the literal, unmodified `bun run test` ALL truncated — no
-observed passing run of the full ~552-file invocation as originally composed. Landing
-detection-only hardening on top of a near-100%-failure-rate step would have made the
-`build` check permanently red, blocking every future merge to `main` regardless of code
-correctness — an unacceptable regression discovered mid-implementation. `git status`
-being clean was necessary but not sufficient here; the actual fix required avoiding the
-trigger condition, not just detecting it.
-
-**The fix: explicit file enumeration instead of directory-arg scanning, plus per-file
-isolation for `src/mcp`.** Two more findings from mt#2665, on top of the pinned trigger
-class above:
-
-- **`bunfig.toml`'s `pathIgnorePatterns` does not reliably exclude a subdirectory once a
-  CLI arg explicitly targets its parent.** `bun test ./src` still recurses into
-  `src/mcp` even with `"src/mcp/**"` (and several other pattern variants —
-  `"src/mcp/*"`, `"src/mcp"`, `"**/src/mcp/**"` — all tried) listed in
-  `pathIgnorePatterns`. This contradicts the working `src/cockpit/web/**` exclusion,
-  which turned out to hold only because nothing explicitly targets `src/cockpit/web` or
-  `src/cockpit` as a bare directory arg elsewhere in this repo's scripts — passing
-  `src/cockpit` explicitly (as tried during this investigation) also leaked `web/**`
-  through, recursing past the ignore pattern the same way `src/mcp` did. Directory-arg
-  scanning's interaction with `pathIgnorePatterns` should be treated as unreliable
-  in general, not just for this one case.
-- **An EXPLICIT FILE LIST does reliably respect an exclusion**, in every combination
-  tried (verified up to 537 files). This is the mechanism `scripts/run-tests-main.ts`
-  (mt#2665) uses instead of bun's own directory/glob exclusion: it walks the same 9
-  target directories itself, in-process, and excludes `src/mcp/**` (plus
-  `src/cockpit/web/**` and `services/**`, mirroring `bunfig.toml`) before handing bun an
-  explicit file list. `package.json`'s `"test"` script now runs this wrapper
-  (`bun scripts/run-tests-main.ts`) instead of `bun test <9 directory args>` directly.
-- **`src/mcp/**.test.ts`truncates even entirely on its own** (all 11 files, nothing
-else) — so simply moving it into its own CI step (mirroring the existing`test:hooks`/`test:components`/`test:eslint-rules`pattern) would not have avoided
-the bug, only relocated it.`scripts/run-tests-mcp-isolated.ts`(mt#2665,`bun run test:mcp-isolated`) instead runs each `src/mcp/\*.test.ts`file in its own
-separate`bun test`process — every single-file combination tried during this
-investigation was healthy — and applies the same completion-summary hardening
-per-file internally (a single-file run always prints singular`"1 file"`, not
-`"1 files"`— the regex needs`files?`, a bug this script's own first run caught).
-`.github/workflows/ci.yml`gained a new`Test (src/mcp, isolated per file)` step
-(`if: ${{ always() }}`, matching the existing sibling steps) that runs it.
-
-**This surfaced genuine, previously-hidden test failures.** Once the full suite
-actually ran to completion for probably the first time in a while, several tests outside
-`src/mcp` and outside the already-tracked `cockpit-credential-integration.test.ts`
-(mt#2664) failed for real — `createDomainContainer`'s architectural-boundary check,
-`detectAgentHarness`/`hasNativeSubagentSupport` (two divergent copies of this test exist,
-one under `tests/domain/runtime/` and one under `packages/domain/src/runtime/` — likely a
-residual duplicate from the mt#2108 extraction), `generateSubagentPrompt`'s operating-
-envelope checkpoint-cadence assertions, and an `Asks — FakeAskRepository` projectScope
-case. These were never actually passing; the truncation bug just prevented CI from ever
-reporting them. Tracked in mt#2712 rather than fixed here — mt#2665's scope is the CI
-infrastructure, not these specific pre-existing test bugs, and fixing them is a
-substantively separate, non-trivial body of work.
-
-**Live confirmation on GitHub's hosted `ubuntu-latest` runner (not just local macOS).**
-The acceptance-test demonstration run for this task ([run
-28975783280](https://github.com/edobry/minsky/actions/runs/28975783280), job
-[85982472493](https://github.com/edobry/minsky/actions/runs/28975783280/job/85982472493),
-commit `c61c8b035` — a scratch commit carrying one deliberately-failing test, reverted
-immediately after in the next commit, never merged) failed with exactly the
-"no completion summary" branch of the new hardening — `bun run test` truncated silently
-on the hosted runner itself, before ever reaching the deliberately-broken test file. This
-is stronger evidence than originally planned: it confirms the truncation bug is not
-macOS-local-machine-specific, it reproduces on Linux `ubuntu-latest` too, and it shows
-the hardening catching the REAL bug live, not just a synthetic broken-assertion case
-(the `FAIL_COUNT > 0` branch was never exercised in this run because the "no summary"
-branch fired first). Pre-hardening, this exact run would have reported `success` — the
-`bun run test` step's own exit code was 0.
-
-### Practical takeaway (updated post-mt#2665)
+### Practical takeaway
 
 **A green `build` check on this repo's CI is now hardened against the silent-truncation
 class described above** (see `.github/workflows/ci.yml`'s `Test` step) — a truncated run
-now fails the step instead of reporting `success`. Before this hardening landed, a green
-`build` check was not proof that `bun run test` found zero failures or even ran to
-completion; if you're looking at CI history from before this PR merged, apply that
-caveat. Going forward, if a PR's local test run is red on a file also touched by CI and
+now fails the step instead of reporting `success`. A green
+`build` check in CI history that predates this hardening was not proof that `bun run test`
+found zero failures or even ran to completion. Going forward, if a PR's local test run is red on a file also touched by CI and
 CI is somehow still green, treat that as a bug in the hardening itself (file a task) — it
 should no longer be possible for the two to silently disagree the way they did in the
-mt#2662 incident.
+original incident.
 
 ### Cross-references
 
-- mt#2662 — the original investigation (parent task) that pinned the trigger class and
-  the indirect CI-annotation evidence
-- mt#2665 — this follow-up: minimal 4-file repro, refined trigger condition (multiple
-  specific `src/mcp` files required, not "any one"), CI-hardening landed, and (once
-  detection alone proved insufficient — the full suite truncates near-deterministically)
-  an actual fix via explicit-file-enumeration + per-file `src/mcp` isolation
-- mt#2712 — fix (or triage) the genuine pre-existing test failures mt#2665's fix
-  unmasked (`createDomainContainer`, `detectAgentHarness`/`hasNativeSubagentSupport`,
-  `generateSubagentPrompt` operating-envelope checks, `Asks — FakeAskRepository`)
-- mt#2654 — the `subagent-dispatch-tracker.test.ts` date-drift fix (injected-clock seam)
-- mt#2664 — the concrete broken test (`cockpit-credential-integration.test.ts`) this same
-  CI run failed to catch
-- mt#2608 — CI blind-spot closure (parent class this is a residual member of)
-- mt#2678 — parallel investigation into `forge_ci_run_view_log`'s DEFLATE decode failure
-  (the same tooling gap noted above under "Note on tooling"); unrelated to this bug but
-  discovered via the same CI-log-fetching path
-- `.github/workflows/ci.yml` — the `build` job, `Test` step (hardened) and the new
-  `Test (src/mcp, isolated per file)` step (both mt#2665)
-- mt#2716 — moved the full-suite gate from pre-commit to `.husky/pre-push` + CI
-  (`scripts/run-tests-gated.ts`), reusing this investigation's fail-closed
-  `evaluateBunTestSummary` completion-summary check
-- mt#2932 — the fast changed-file-scoped pre-commit gate
-  (`scripts/run-related-tests.ts`) that REUSES mt#2716's `evaluateBunTestSummary`
-  for its own fail-closed gating, per `docs/architecture/hooks/fast-related-test-gate.md`
-- `package.json` — the `"test"` script now runs `scripts/run-tests-main.ts`; the new
-  `"test:mcp-isolated"` script runs `scripts/run-tests-mcp-isolated.ts` (mt#2665)
-- `scripts/run-tests-main.ts` / `scripts/run-tests-mcp-isolated.ts` — the mt#2665
-  explicit-file-enumeration mitigation (see above)
+- The `subagent-dispatch-tracker.test.ts` date-drift fix uses an injected-clock seam.
+- `cockpit-credential-integration.test.ts` is the concrete broken test this same CI run
+  failed to catch.
+- `forge_ci_run_view_log`'s DEFLATE decode failure (the same tooling gap noted above under
+  "Note on tooling") is unrelated to this bug but surfaced via the same CI-log-fetching path.
+- `.github/workflows/ci.yml` — the `Test` step (hardened) of the `test-unit-part` job. `build` is the
+  gate that requires every leg to have succeeded.
+- The full-suite gate runs in `.husky/pre-push` + CI (`scripts/run-tests-gated.ts`), which
+  fails closed on the run's own JUnit report (`evaluateReportedRun`).
+- The fast changed-file-scoped pre-commit gate (`scripts/run-related-tests.ts`) judges each of its
+  partitions by the same check, per `docs/architecture/hooks/fast-related-test-gate.md`.
+- `package.json` — the `"test"` script runs `scripts/run-tests-main.ts`.
 - `bunfig.toml` — `[test]` defaults (`preload`, `randomize`, `pathIgnorePatterns`) used by
-  bare `bun test`; see the note in the file itself on why `src/mcp` is excluded via the
-  wrapper scripts rather than `pathIgnorePatterns`
+  bare `bun test`
 
 ## Test order IS randomized (mt#3575)
+## Test order is NOT randomized right now (temporary)
 
 `bunfig.toml` sets `randomize = true`, so every run — yours, the pre-push gate's, and CI's —
 executes in a different order and prints the seed it used.
@@ -449,6 +244,15 @@ population and turned it back on.
 `[test] randomize` is `false`, and the `--randomize` CLI flag does NOT override the config —
 measured on 1.3.14. So a seed loop over a tree with the flag off is a probe that cannot fail: it
 reports a clean sweep having shuffled nothing.
+On Bun 1.2.21 a `true` setting was a **no-op** — that version prints
+no seed and exposes neither `--seed` nor `--randomize`, so the suite ran in declaration order while
+declaring otherwise. Bun 1.3.14 makes the setting real, which surfaces roughly **nine clusters** of
+order-dependent tests. They were fixed one at a time and a different cluster appeared each run, so
+the setting is off deliberately rather than blocking the Bun upgrade on an open-ended sweep.
+
+Not handled yet: fixing the order-dependent population, restoring `true`, and adding a CI seed
+rotation so the next order-dependence fails loudly instead of lying dormant. Escalate if this is
+still open 10 days after the Bun 1.3.14 upgrade merged.
 
 **Reproducing an order-dependent failure.** Read the seed off the failing run's output and pass it
 back: `bun test --preload ./tests/setup.ts --seed=<N> <files>`. If the failure only appears in a
@@ -496,14 +300,84 @@ To check a file is genuinely order-independent, run it across a range of seeds:
 meaningful while `[test] randomize` is `true` in `bunfig.toml` — the `--randomize` CLI flag does not
 force it on, so with the key off the loop shuffles nothing and passes regardless.
 
-## mt#2990: opt-in parallel-sharded test runner (`bun run test:sharded`)
+## Parallel-sharded test runner (`bun run test:sharded`)
 
 The main suite (`bun run test` / `scripts/run-tests-main.ts`) runs strictly sequentially in
-one `bun test` process (~130s wall-clock for ~655 files, per mt#2933/mt#2981's measurements).
-`scripts/run-tests-main-sharded.ts` is an ADDITIVE, OPT-IN alternative that splits the same
-file set across N concurrently-spawned `bun test` processes and reports one aggregated
-pass/fail result — **not** a replacement for `bun run test`, `.husky/pre-push`, or
-`src/hooks/pre-commit.ts`, all of which are unchanged and still use the sequential path.
+one `bun test` process (~130s wall-clock for ~655 files, as measured).
+`scripts/run-tests-main-sharded.ts` splits the same file set across N concurrently-spawned
+`bun test` processes and reports one aggregated pass/fail result.
+
+**Where each runner is used.** CI's `test-unit-part` and `test-forced-tz-part` jobs run
+`bun run test:sharded`. `bun run test`, `.husky/pre-push` and
+`src/hooks/pre-commit.ts` are unchanged and still use the sequential path.
+
+**CI can split each run over several machines.** `--part=1/2` runs the first of two parts, and
+`--part=1/1` the whole suite as one part, which is what CI does now: a second part ends a run sooner
+only while GitHub has machines free. The files
+are divided over the parts first, then over the worker processes of each machine. The hook suite
+of the second time zone is divided the same way, in the same jobs. The checks `test-unit` and
+`test-forced-tz` are small jobs that wait for the parts. They are red when a part failed, was
+cancelled or skipped, and also when green parts do not add up to the whole suite. For that, every
+part reports the split it worked out and the files it ran, and all reports must agree (`describePart`
+in `scripts/run-tests-main-sharded.ts`, compared in `ci.yml`). `build` checks the same for the
+parts of `test-unit`. To change the number of parts, change the `part` list in the matrix of
+`test-unit-part`, which both jobs use: `["1/1"]` or `["1/2", "2/2"]`. More than two parts also need
+more `outputs` in both jobs. `tests/architecture/ci-gates.test.ts` runs the comparison for one and two
+parts, with missing, repeated and wrongly numbered ones.
+
+**CI assigns files deterministically.** Both jobs use eight workers on four cores to
+overlap waits for timers and subprocesses. The `--ci-shards` flag uses a fixed table in
+`scripts/ci/test-shard-weights.json` and leaves the local duration cache untouched. `--part` needs
+it, because every machine must work out the same split.
+The runner assigns the longest files first to the least loaded worker, then distributes
+the rest round-robin in sorted order. Test discovery decides which files run. An obsolete
+weight cannot add a file, and a new test needs no entry.
+
+To refresh the table, use a clean checkout and set aside the original
+`scripts/test-duration-cache.json` if it exists. Take three successful runs of
+`TEST_SHARD_COUNT=8 bun run test:sharded` at the same revision. Start **each** run
+with no cache file. Move each fresh output to its own sample file before starting
+the next run. Discard any failed run's output. Restore the original cache when done,
+even if sampling stops early.
+
+Keep only files present in all three samples with at least one second in each.
+Use the median milliseconds for each. Missing JUnit measurements can otherwise carry
+over from a previous run. Compare the slowest worker in both time zones before
+committing a new snapshot. Timing drift affects balance, never test selection.
+
+A single clearly wrong entry can be corrected from the hosted logs instead: take the file's
+time from the "slowest files" tables of both jobs (see Slow cases below). A file outside its
+shard's ten does not show there.
+
+To reproduce the grouping of a CI job, run
+`TEST_SHARD_COUNT=8 bun run test:sharded --ci-shards --part=1/1` with the part from the job's name.
+Without `--part`, the command runs the whole suite. For the second time zone, also set
+`TZ=Pacific/Kiritimati`. That job runs the same part of the hook suite
+(`bun run test:hooks --part=1/1 --shards=2`) alongside the main suite. The `test-suites` job runs
+all of it (also `--shards=2`) alongside `bun run test:components --shards=2`. Only the component
+suite's processes load the DOM preload. Both jobs wait for both suites and fail if either exits
+unsuccessfully.
+
+**Hook and component tests.** `bun run test:hooks` (`scripts/run-tests-hooks.ts`) runs the tests of
+`.minsky/hooks`, and `bun run test:components` (`scripts/run-tests-components.ts`) those of
+`src/cockpit/web`. Both use up to four processes, started and judged like the shards of the main
+suite. Give either command part of a file name to run only the files that match, or `--shards=N` for
+another number of processes. They always use the fixed weights in
+`scripts/ci/test-shard-weights.json` and have no local cache, so their groups are the same
+everywhere for the same N. To refresh the weights, take the median of three hosted `test-suites`
+runs for every file of at least half a second in the "slowest files" tables. If one process still
+ends last in all three, raise the weight of its slowest file. Two tests that use the same file
+outside their own temporary folder, or of which one imports the other, must run in one process:
+list them in `runTogether` in the suite's script.
+
+**Slow cases.** After the shard output, on passing and failing runs, the runner prints each
+shard's ten slowest cases and ten slowest files, read from that shard's JUnit report. `!`
+marks a case that used more than half of its own time limit, including one outside the ten.
+The report does not record limits. The runner reads a case's own
+from its declaration and labels it `own`. Otherwise it compares against the run's `--timeout`,
+labelled `default`; `own limit not read` means a shorter one could not be ruled out (a computed
+test name, or an imported or reused constant name). A shard with no readable timings says so, and its result
+does not change.
 
 ### Usage
 
@@ -520,24 +394,25 @@ runner logs the shard count and per-shard timing on every invocation.
 - **`TEST_SHARD_COUNT`** — overrides the auto-detected shard count (default:
   `os.cpus().length`, capped to the file count). Must be a positive integer.
 - **`TEST_SHARD_TIMEOUT_MS`** — overrides the per-shard timeout (default: 5 minutes,
-  grounded in the ~130s sequential baseline). A shard exceeding this is killed and treated
-  as FAILED; every other still-running shard is aborted too, since the overall run has
-  already failed at that point.
+  grounded in the ~130s sequential baseline). A shard exceeding this is killed, together with
+  the processes its tests started, and treated as FAILED; every other still-running shard is
+  killed too, since the overall run has already failed at that point.
 
 ### How it works (brief)
 
 - **Shard-splitting:** greedy LPT (longest-processing-time-first) bin-packing by historical
   per-file duration, round-robin fallback for files with no timing history yet (cold start).
 - **Duration cache:** `scripts/test-duration-cache.json` (gitignored, local/machine-specific)
-  — a flat `{ file: durationMs }` map self-updated from each run's own per-shard
-  `--reporter=junit` output. Delete it any time to reset to cold-start round-robin.
+  — a flat `{ file: durationMs }` map. Local runs merge fresh per-shard JUnit timings
+  into it and retain earlier entries for files without a new measurement.
+  `--ci-shards` still produces JUnit reports for scope checks and leaves the local
+  cache untouched. Remove the local cache to reset local grouping to round-robin.
   Corrupt or unreadable, it is silently ignored (falls back to round-robin), never a
   hard failure.
-- **Aggregation contract:** preserves this doc's mt#2665 fail-closed discipline per shard
-  (a shard exiting 0 with no "Ran N tests across M files" line is FAILED regardless of exit
-  code) plus fail-closed `<N> fail` parsing, then synthesizes a single unified summary line
-  in bun's own exact textual shape so a future wiring into `ci.yml`/`.husky/pre-push` would
-  need no gate rewrite.
+- **Aggregation contract:** each shard is judged by the JUnit report its own process writes
+  when it finishes (see [below](#a-printed-summary-is-not-a-result)), then the runner prints
+  one unified summary line and one `<N> fail` line in bun's own exact textual shape, which is
+  what `ci.yml` greps for.
 - **Cross-shard file-targeting:** `bun test <path>` matches positional args as SUBSTRINGS
   against its own default repo-wide discovery, not as exact single-file targets — confirmed
   empirically: `packages/domain/src/**` mirrors several `src/**` paths one-for-one (e.g. both
@@ -548,22 +423,49 @@ runner logs the shard count and per-shard timing on every invocation.
   defense-in-depth backstop (`detectShardScopeViolations`) that fails a shard closed if
   anything still leaks in.
 
+### A printed summary is not a result
+
+Some tests start a nested `bun test`, whose own `0 fail` and `Ran 1 test across 1 file` land
+in the same output as the run that contains them. Text therefore cannot show that the outer
+run finished: when a run stops early with exit 0, a nested summary is the only one left.
+
+`run-tests-main-sharded.ts`, `run-tests-gated.ts`, `run-related-tests.ts` and
+`run-tests-clock-shifted.ts` pass each `bun test` process a private `--reporter-outfile` path and
+read the result from there (`evaluateReportedRun` in `scripts/run-tests-gated.ts`). Bun writes that JUnit report after
+its last test file, and a process that stops early leaves none. A run passes only when:
+
+- the report exists, is complete and counts 0 failures;
+- the output contains a completion summary whose test, file and failure counts all match the
+  report (with a `-t` filter bun prints only the matching tests, so that count may be lower);
+- the process exits 0; and
+- the report lists every file the run was given, and for a shard no others. (Bun leaves out a file
+  that it cannot match or that `bunfig.toml` ignores, and still exits 0. A change-scoped gated run
+  has no such list, because bun picks its files.)
+
+The report lists every file bun loaded, including files with no tests or only skipped tests.
+Because each process needs its own report, `test:sharded` refuses `--reporter` and
+`--reporter-outfile`. To get a report of your own, run
+`bun scripts/run-tests-main.ts --reporter=junit --reporter-outfile=<path>`.
+
+It also refuses `--changed` and `--shard`, which make bun leave out files: the run could then not
+show that every file ran. Use `bun scripts/run-tests-gated.ts` for what the branch changed, or pass
+the flag to `bun scripts/run-tests-main.ts`. A `-t` filter is accepted. A `--path-ignore-patterns`
+that matches a file of the suite fails the run, which names the file.
+
+`run-tests-gated.ts` reads one case from output: `--changed` selecting no test file, for which
+bun writes no report. It accepts that only when the whole output is bun's "nothing to run"
+message, which cannot happen once any test file has loaded and run the preload.
+
 ### Cross-references
 
-- mt#2981 — the design/investigation pass this implements (full rationale, wall-clock
-  estimate, rejected alternatives, community-practice citations for the bin-packing
-  strategy).
-- mt#2990 — this production implementation; its PR body has the measured wall-clock
-  comparison and the empirical repro for the cross-shard collision above.
-- mt#3014 / mt#3016 — follow-up investigations into two things mt#2990's own live
-  verification surfaced: the cross-shard file-targeting collision's full prevention
-  (beyond the `./`-prefix fix already shipped) and an unrelated test-isolation flake
-  observed only under sharded concurrent execution.
-- `scripts/run-tests-sharded-prototype.ts` — the merged prototype (mt#2981) this production
+- Not handled yet: full prevention of the cross-shard file-targeting collision (beyond the
+  `./`-prefix fix), and an unrelated test-isolation flake observed only under sharded
+  concurrent execution.
+- `scripts/run-tests-sharded-prototype.ts` — the merged prototype this production
   runner hardens; its own file docstring explains why it stays as a historical reference
   rather than being extended in place.
 
-## mt#3156: test-runner wall-clock watchdog (`MINSKY_TEST_WATCHDOG_MS`)
+## Test-runner wall-clock watchdog (`MINSKY_TEST_WATCHDOG_MS`)
 
 ### What it does
 
@@ -571,17 +473,16 @@ Every `bun test` child spawned by the runner chain now runs under a wall-clock b
 expiry the runner sends `SIGTERM`, waits a grace period, then escalates to `SIGKILL`, and the
 run **fails closed** — a timed-out run always exits non-zero and can never be counted as a pass.
 
-Implementation: `scripts/spawn-with-watchdog.ts`. Wired into `run-tests-gated.ts`,
-`run-tests-main.ts`, and `run-tests-mcp-isolated.ts`. `run-tests-main-sharded.ts` already spawns
-with `killSignal: "SIGKILL"` and needs nothing.
+Implementation: `scripts/spawn-with-watchdog.ts`. Wired into `run-tests-gated.ts` and
+`run-tests-main.ts`. `run-tests-main-sharded.ts` has its own limit (`TEST_SHARD_TIMEOUT_MS`) and
+sends `SIGKILL` at once. All of them also end the processes that the tests started.
 
 ### Why it exists
 
 `--timeout=15000` is bun's **per-test** timer. A test that blocks the event loop synchronously
-never lets that timer fire, so the whole run hangs with no upper bound. Three occurrences
-(2026-07-24, 2026-07-30 x2) left `bun test` processes spinning at 100% CPU indefinitely — the
-worst pair ran 2h20m each, and in the third occurrence four such processes were burning ~400% of
-a 16-core host at once. Killing them dropped the load average from 85 to 7.3.
+never lets that timer fire, so the whole run hangs with no upper bound. Such hangs have left `bun test` processes spinning at 100% CPU indefinitely — the
+worst ran 2h20m each, and four such processes once burned ~400% of
+a 16-core host at once (killing them dropped the load average from 85 to 7.3).
 
 ### Why the budget is not just `Bun.spawnSync({ timeout })`
 
@@ -604,8 +505,7 @@ two-stage kill.
 | Runner                                    | Budget | Observed normal runtime |
 | ----------------------------------------- | ------ | ----------------------- |
 | `run-tests-gated.ts` -> one runner script | 20 min | — (outermost)           |
-| `run-tests-main.ts` -> `bun test`         | 15 min | ~103s (mt#3122)         |
-| `run-tests-mcp-isolated.ts` -> one file   | 5 min  | seconds                 |
+| `run-tests-main.ts` -> `bun test`         | 15 min | ~103s                   |
 
 Budgets are ordered **outer > inner** deliberately. The inner watchdog must fire first so the
 actual `bun test` leaf is killed by its own runner; if the outer fired first it would kill the
@@ -626,7 +526,7 @@ cannot be used to disable the watchdog.
 
 ```
 ::error::run-tests-main.ts exceeded its 900s wall-clock watchdog (ran 901s) and was terminated
-with SIGKILL after ignoring SIGTERM. This is a HANG, not a test failure — see mt#3156.
+with SIGKILL after ignoring SIGTERM. This is a HANG, not a test failure — see mt#NNNN.
 Raise the budget with MINSKY_TEST_WATCHDOG_MS=<ms> if the run is legitimately slow.
 ```
 
@@ -634,7 +534,7 @@ Read it as a **hang**, not a failing assertion: no test reported failure, the ru
 because it exceeded its budget. `SIGKILL after ignoring SIGTERM` additionally means the child
 did not respond to a polite termination request. If the run was legitimately slow (a cold cache,
 a heavily loaded host), raise the budget; if it was not, you have found a hang worth
-investigating — see mt#3156 for the reproduction history.
+investigating.
 
 ### Known limitation
 
@@ -644,9 +544,10 @@ group kill would signal the runner's own group. The leaf-first budget ordering a
 observed chain instead. A grandchild spawned by something other than these runners is not
 covered.
 
-## mt#3496: the `./` in `test:components` is load-bearing — do not tidy it away
+## A path given to `bun test` needs its leading `./`
 
-`package.json`'s `test:components` selects `./src/cockpit/web`. **The leading `./` is not style.**
+The runners start `bun test` with `./<path>` for every file. **The leading `./` is not style**, and
+a command typed by hand needs it too.
 
 Bun's positional filters are substrings, per its own docs: _"Any test file with a path that matches
 one of the filters runs. Filters are commonly file or directory names; glob patterns are not yet
@@ -665,17 +566,16 @@ lives in `src/cockpit/`, not the web tree, and is already covered by the main su
 A trailing slash (`src/cockpit/web/`) measures identically clean today, but it is still a substring
 filter — it works only because no other path happens to contain that string. The `./` form is bun's
 documented switch to literal-path semantics, so it is correct by specification rather than by
-accident of current filenames. `scripts/run-tests-main.ts`'s `toBunTestArgs` prefixes every path
-the same way for the same reason (mt#3014).
-
-`package.json` cannot carry a comment, which is why this note exists. The standing guard against
-the hole reopening is mt#3935 (assert every test file is reachable by some suite).
+accident of current filenames. `scripts/run-tests-main.ts`'s `toBunTestArgs` and
+`runShardedSuite` prefix every path for this reason, and a process that still runs a file it was
+not given fails the run.
 
 ### `--path-ignore-patterns` does NOT take a comma-separated list — repeat the flag
 
-The script also ignores `src/cockpit/web/dist/**`, a gitignored build output the widened selection
-would otherwise scan. Getting that right needed a control, because the wrong form **fails
-silently**:
+The flag replaces the list in `bunfig.toml`, which leaves `src/cockpit/web` out of plain `bun test`
+runs. `scripts/run-tests-components.ts` therefore passes it, and lists only
+`src/cockpit/web/dist/**`, a gitignored build output. Two patterns need the flag twice. The other
+form **fails silently**:
 
 ```bash
 # WRONG — the second pattern is dropped, with no error and no change in the test count
@@ -688,15 +588,15 @@ silently**:
 Measured by planting a test-shaped file at `src/cockpit/web/dist/__bundled.test.ts`: the comma form
 picked it up **exactly as if no ignore had been passed at all**, while the repeated form excluded
 it. Both forms report the same `Ran 2781 tests across 209 files`, so the run count cannot tell them
-apart — only a file the pattern is supposed to exclude can (mem#704: a probe that returns the same
+apart — only a file the pattern is supposed to exclude can (a probe that returns the same
 result when the thing is broken is not verification).
 
-## mt#4726: the clock-shifted nightly (`bun run test:clock-shifted`)
+## The clock-shifted nightly (`bun run test:clock-shifted`)
 
 A test pinned to an absolute instant and compared against a real-clock window passes until the
-wall clock crosses it, then reddens CI with no warning. Three have done exactly that — mt#2491
-(a 1-day fuse), mt#3818 (14 days), mt#4721 (7 days, which took `main` red for every PR). The
-defect is undetectable when introduced: mt#4721's fixture was harmless when written and was
+wall clock crosses it, then reddens CI with no warning. Three have done exactly that — a 1-day
+fuse, a 14-day fuse, and a 7-day fuse that took `main` red for every PR. The
+defect is undetectable when introduced: the 7-day fixture was harmless when written and was
 armed months later by an unrelated production change that never touched the test.
 
 The remedy is temporal rather than static: **run the suite in the future.** A scheduled job
@@ -715,7 +615,7 @@ bun run test:clock-shifted -- --days=-30  # backward, for a fixture valid only a
 ```
 
 Covers `ROOTS` **plus `./.minsky/hooks`** — the hooks tree is outside the pre-push runner's scope
-for latency, but it is where mt#4721's bomb actually lived.
+for latency, but it is where one of those bombs actually lived.
 
 ### Reading the exit code — three values, deliberately
 
@@ -727,7 +627,7 @@ for latency, but it is where mt#4721's bomb actually lived.
 
 Collapsing `2` into `0` would defeat the whole mechanism. This is a **default-empty probe**: its
 output is a list of failures, so a shim that silently stopped working produces an empty list,
-byte-identical to a clean corpus (mem#704). Hence the runner PROVES the shift is in effect before
+byte-identical to a clean corpus. Hence the runner PROVES the shift is in effect before
 every suite invocation, via a probe subprocess, and refuses to continue if it is not.
 
 ### Why the horizon is 30 days
@@ -773,25 +673,25 @@ Each of these is a real coverage bound, and a shifted-run failure in one of them
 Keeping them separate is the point: one undifferentiated list would let shim defects accumulate
 inside what reads as a record of deliberate choices.
 
-## mt#3935: the test-reachability invariant (`bun run check:test-reachability`)
+## The test-reachability invariant (`bun run check:test-reachability`)
 
 A test file can be committed, reviewed and merged while running in **no suite at all**. Four such
-holes were found before this check existed, and every one of them was found by a person who
+holes existed before this check, and every one of them was found by a person who
 happened to look while doing something else:
 
-| Hole                                             | Found by                                  | Closed by |
-| ------------------------------------------------ | ----------------------------------------- | --------- |
-| `src/cockpit/web/*.test.tsx` top level           | mt#3470, mid-implementation               | mt#3496   |
-| `scripts/**/*.test.ts` (20 files, 246 tests)     | mt#3871, placing a test beside its module | mt#1084   |
-| `tests/utils/` (2 files — **2 of them failing**) | mt#1084's planning audit                  | mt#3934   |
-| `tests/*.test.ts` top level (4 files)            | mt#4726, choosing where to put a new test | mt#4882   |
+| Hole                                             | Found by                                  | Closed by                             |
+| ------------------------------------------------ | ----------------------------------------- | ------------------------------------- |
+| `src/cockpit/web/*.test.tsx` top level           | a person, mid-implementation              | selecting the whole folder            |
+| `scripts/**/*.test.ts` (20 files, 246 tests)     | a person placing a test beside its module | adding `scripts/` to the runner roots |
+| `tests/utils/` (2 files — **2 of them failing**) | a planning audit                          | a follow-up change                    |
+| `tests/*.test.ts` top level (4 files)            | a person choosing where to put a new test | a follow-up change                    |
 
 Silent non-execution is worse than a failure: the file READS as coverage and provides none. The
 `tests/utils` case shows the end state — two `generateDiffSummary` assertions drifted out of
 agreement with the implementation and nothing noticed, because nothing ran them.
 
 `scripts/test-reachability.ts` is the execution-side sibling of `scripts/typecheck-coverage.ts`
-(mt#3780), and deliberately mirrors its shape: a pure comparison core, an allowlist where every
+and deliberately mirrors its shape: a pure comparison core, an allowlist where every
 entry must record a reason, and its own CI step.
 
 ### Reached by WHAT
@@ -810,32 +710,34 @@ Two exclusions follow from that and look like bugs otherwise:
   everything. Counting it would mark almost every file covered and make the check vacuous, and a
   suite that runs only at release time cannot stop a bad merge anyway.
 
-`scripts/check-test-changed-line-coverage.ts` (mt#4779) is recorded in `CHANGE_SCOPED_RUNNERS`
+`scripts/check-test-changed-line-coverage.ts` is recorded in `CHANGE_SCOPED_RUNNERS`
 rather than skipped: it genuinely runs tests, but only the ones a PR ADDS, so it keeps no file
 covered from one PR to the next.
 
 ### A workflow triggering on a PR is not the same as its jobs RUNNING on one
 
 The check parses job and step `if:` conditions and classifies each into three verdicts, because
-crediting a job that does not run is the same failure this invariant exists to catch, one level up
-(PR #3556 R1, BLOCKING):
+crediting a job that does not run is the same failure this invariant exists to catch, one level up:
 
-- **`runs-on-pr`** — no condition, `always()`, `success()`, or `github.event_name != 'schedule'`
-  (which is TRUE on a pull_request). Counted as coverage.
+- **`runs-on-pr`** — no condition, `always()`, `success()`, `!cancelled()` (what `ci.yml`'s steps
+  use — identical to `always()` on a run that is not cancelled),
+  `github.event_name != 'schedule'` (which is TRUE on a pull_request), `strategy.job-index == 0`
+  (every matrix has a first job), or `matrix.<key> == '<value>'` where the job's matrix lists that
+  value on one line. Counted as coverage.
 - **`never-on-pr`** — an expression requiring some other event and never naming `pull_request`,
-  like the docker suite's `github.event_name == 'schedule' || (workflow_dispatch && ...)`.
-  Contributes nothing.
+  like the docker suite's `github.event_name == 'schedule' || (workflow_dispatch && ...)`;
+  `github.event_name != 'pull_request'`; or `matrix.<key> == '<value>'` for a value the listed
+  matrix does not have. Contributes nothing.
 - **`conditional`** — anything undecidable statically: a secret probe, a `needs.*` output, an
   input. **Fails closed.** Such a suite is real coverage sometimes and none other times, so it
   never satisfies the invariant alone; a file reached only this way is reported under
   `REACHED ONLY BY A CONDITIONAL JOB`, naming the guard.
 
-This was not hypothetical when it was added. `integration-tests.yml`'s `github-api` and `supabase`
-jobs are gated on secrets and both concluded **`skipped`** on the very PR that introduced this
-check, while their three test files were being counted as covered. Honouring conditions also
-revealed that the nine `*.testcontainer.integration.test.ts` files run on **no** PR at all — the
-job that runs them is nightly-and-manual only. Twelve files were being credited to jobs that had
-not run.
+This is not hypothetical. `integration-tests.yml` once gated its GitHub API and Supabase suites on
+secrets, and both could conclude **`skipped`** on a PR while their three test files would be counted
+as covered. The Supabase job still works that way. Honouring conditions also reveals that the nine
+`*.testcontainer.integration.test.ts` files run on **no** PR at all — the job that runs them is
+nightly-and-manual only. Twelve files would otherwise be credited to jobs that had not run.
 
 ### The allowlist, and why stale entries fail the build
 
@@ -850,8 +752,7 @@ architecture test asserts the distinction:
   premise. There is no task to file for these, and inventing one would be worse.
 
 **A prefix matching no unreached file fails the check as STALE.** This is deliberate and stricter
-than the sibling `typecheck-coverage` invariant, which reports stale entries without gating (PR
-#3556 R1, non-blocking). The reason: an exemption that outlives its hole is exactly how a closed
+than the sibling `typecheck-coverage` invariant, which reports stale entries without gating. The reason: an exemption that outlives its hole is exactly how a closed
 gap keeps a live licence to reopen silently — the entry is still there, still matching nothing,
 and the day a file lands under that prefix it is exempt for a reason that stopped being true
 months earlier. Deleting a stale entry is a one-line change, and it is the same kind of bookkeeping
@@ -863,8 +764,8 @@ nightly testcontainer suite be one entry instead of nine that go stale on the te
 
 ### Three parsing traps, all of which made it green for the wrong reason
 
-Every one of these was hit during implementation, and each produced a clean report while real
-holes were open. They are the reason the unit tests exist:
+Each of these produces a clean report while real
+holes are open. They are the reason the unit tests exist:
 
 - **Prose is not a command.** `ci.yml`'s own error string reads `bun test did not print a
 completion summary line ("Ran N tests across M files")`. Parsed as an invocation, its word

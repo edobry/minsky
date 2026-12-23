@@ -10,12 +10,8 @@
 import { describe, test, expect } from "bun:test";
 import { updateSessionImpl } from "./session/session-update-operations";
 import { ValidationError, ResourceNotFoundError } from "./errors/index";
-import { setupTestMocks } from "../../../src/utils/test-utils/mocking";
 import { FakeGitService } from "./git/fake-git-service";
 import { FakeSessionProvider } from "./session/fake-session-provider";
-
-// Set up automatic mock cleanup
-setupTestMocks();
 
 describe("updateSessionImpl - Basic Validation", () => {
   test("throws ValidationError when sessionId is not provided", async () => {

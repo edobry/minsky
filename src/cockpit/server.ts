@@ -36,6 +36,9 @@
  *   ANY  /api/*                — 404 JSON for any unmatched /api route (mt#3111;
  *                               registered after every route module above, so it
  *                               only fires when nothing else matched — never the SPA)
+ *   GET /opened-in-app/:type/:id — the short page shown after an item page loaded
+ *                               in the Claude app on this Mac was opened in the
+ *                               Cockpit app instead (local-only, mt#5963)
  *   GET /assets/*             — static files from web/dist/assets
  *   GET /                     — serves web/dist/index.html
  *
@@ -57,6 +60,7 @@ import express from "express";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import { getNativeAssetRoot } from "@minsky/shared/native-distribution";
 import { cockpitWebDistDir, cockpitIndexHtml } from "./web-dist";
 import { WIDGET_REGISTRY } from "./widget-registry";
 import type { WidgetRegistry } from "./widget-registry";
@@ -64,6 +68,14 @@ import { createProjectScopeMiddleware } from "./project-scope";
 import { setLoadedWidgetCount } from "./widgets/basic-health";
 import type { WidgetModule } from "./types";
 import { SseBroker } from "./sse-broker";
+import type { ProviderAssessment } from "@minsky/domain/capacity/provider-assessment";
+import { liveCodexReading } from "./conductor-codex-reading";
+import {
+  evaluateConductorAccess,
+  CONDUCTOR_CODEX_READING_PATH,
+  CONDUCTOR_CLAUDE_READING_PATH,
+  mountConductorClaudeReadingRoute,
+} from "./conductor-claude-reading";
 import type { AskRepository } from "@minsky/domain/ask/repository";
 import type { CredentialModuleOverride } from "./routes/credentials";
 import { mountHealthRoutes } from "./routes/health";
@@ -104,15 +116,27 @@ import {
   hostAllowlistMiddleware,
   isLoopbackHost,
   mutationAuthMiddleware,
+  buildTrustedHttpsOriginSet,
 } from "./auth";
+import {
+  buildTailscaleIdentityApprovalPolicy,
+  evaluateTailscaleIdentityApproval,
+  evaluateTailscaleOwnerForPath,
+  isTailscaleIdentityListenerRequest,
+  type TailscaleIdentityApprovalConfig,
+  type TailscaleIdentityApprovalPolicy,
+} from "./tailscale-identity-approval";
 import { createPasskeyAuthRouter, requirePasskeySession } from "./passkey-auth";
 import { createLazyDrizzlePasskeyStore } from "./passkey-store";
 import { createConversationShareRoutes } from "./conversation-shares";
 import { createLazyDrizzleShareStore } from "./conversation-shares-store";
 import { assertScrubGate } from "@minsky/domain/transcripts/gource-exporter";
 import { cspMiddleware } from "./csp";
+import { mountAssetLinksRoute, type AndroidAppConfig } from "./routes/asset-links";
+import { mountOpenInApp, type OpenInAppOptions } from "./open-in-app";
 import { getConfiguration } from "@minsky/domain/configuration/index";
 import { log } from "@minsky/shared/logger";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 export type { CredentialModuleOverride } from "./routes/credentials";
 
@@ -121,6 +145,37 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 /** Path to the built SPA assets — bundle-aware (cwd + module-dir walk, mt#2283). */
 const WEB_DIST_DIR = cockpitWebDistDir(__dirname);
 const INDEX_HTML = cockpitIndexHtml(__dirname);
+
+/**
+ * Bun 1.5 ordinary compiled executables can read embedded bytes but cannot
+ * open the fs.createReadStream used by express.static and sendFile. Use only
+ * paths found in the immutable bundle, never a path derived from a request.
+ */
+function mountWebFiles(
+  app: express.Express,
+  webDistDir: string,
+  folder: "assets" | "fonts",
+  embedded: boolean
+): void {
+  const dir = path.join(webDistDir, folder);
+  const prefix = `/${folder}`;
+  if (!embedded) {
+    // Also when the folder is not there yet: a build can bring it in later.
+    app.use(prefix, express.static(dir));
+    return;
+  }
+  if (!fs.existsSync(dir)) return;
+  const files = new Map<string, string>();
+  for (const name of fs.readdirSync(dir, { recursive: true, encoding: "utf8" })) {
+    const file = path.join(dir, name);
+    if (fs.statSync(file).isFile()) files.set(`/${name.split(path.sep).join("/")}`, file);
+  }
+  app.use(prefix, (req, res, next) => {
+    const file = files.get(req.path);
+    if (!file || (req.method !== "GET" && req.method !== "HEAD")) return next();
+    res.type(path.extname(file)).send(fs.readFileSync(file));
+  });
+}
 
 /**
  * Accepted JSON request-body ceiling (mt#3539). Sits above the run-state
@@ -147,9 +202,102 @@ function resolveExtraAllowedHosts(override?: readonly string[]): string[] {
     return [...(getConfiguration().cockpit?.allowedHosts ?? [])];
   } catch (err) {
     log.warn("[cockpit] could not read cockpit.allowedHosts config; no extra hosts allowed", {
-      error: err instanceof Error ? err.message : String(err),
+      error: getLoggableErrorSummary(err),
     });
     return [];
+  }
+}
+
+/**
+ * Resolve the operator-trusted HTTPS origins (mt#5617, `cockpit.trustedHttpsOrigins`).
+ * Fail-closed: unreadable config or ANY malformed entry grants no trust at all
+ * (logged as an error) — never a partial or widened set.
+ */
+function resolveTrustedHttpsOrigins(override?: readonly string[]): Set<string> {
+  try {
+    return buildTrustedHttpsOriginSet(override ?? getConfiguration().cockpit?.trustedHttpsOrigins);
+  } catch (err) {
+    log.error("[cockpit] invalid cockpit.trustedHttpsOrigins; no HTTPS origin is trusted", {
+      error: getLoggableErrorSummary(err),
+    });
+    return new Set();
+  }
+}
+
+/**
+ * Resolve `cockpit.tailscaleIdentityApproval` (mt#5618). Default OFF; any
+ * malformed or unreadable value disables it (logged) — never a partial policy.
+ * `override === null` means "explicitly none" (tests).
+ */
+function resolveTailscaleIdentityApproval(
+  trustedHttpsOrigins: ReadonlySet<string>,
+  isLoopbackBind: boolean,
+  override?: TailscaleIdentityApprovalConfig | null
+): TailscaleIdentityApprovalPolicy | null {
+  try {
+    const config: unknown =
+      override === undefined
+        ? getConfiguration().cockpit?.tailscaleIdentityApproval
+        : (override ?? undefined);
+    if (config === undefined || config === null) return null;
+    // A routable `--host` bind lets clients reach the listener directly, so
+    // identity headers could not be attributed to Serve. Refuse outright.
+    if (!isLoopbackBind) {
+      log.error(
+        "[cockpit] cockpit.tailscaleIdentityApproval requires a loopback bind; identity approval disabled"
+      );
+      return null;
+    }
+    return buildTailscaleIdentityApprovalPolicy(config, trustedHttpsOrigins);
+  } catch (err) {
+    log.error("[cockpit] invalid cockpit.tailscaleIdentityApproval; identity approval disabled", {
+      error: getLoggableErrorSummary(err),
+    });
+    return null;
+  }
+}
+
+/** `app.locals` key for the resolved Tailscale identity policy (mt#5618). */
+const TAILSCALE_IDENTITY_LOCALS_KEY = "cockpitTailscaleIdentityApproval";
+
+/**
+ * Read back the identity policy `createCockpitServer` resolved, so the daemon
+ * entrypoint opens the dedicated listener for exactly the policy the auth
+ * middleware enforces. `null` when disabled (the default) or not a local daemon.
+ */
+export function getResolvedTailscaleIdentityApproval(
+  app: express.Express
+): TailscaleIdentityApprovalPolicy | null {
+  const value: unknown = app.locals[TAILSCALE_IDENTITY_LOCALS_KEY];
+  return value && typeof value === "object" ? (value as TailscaleIdentityApprovalPolicy) : null;
+}
+
+/** `app.locals` key for the resolved trusted-HTTPS-origin set (single source for HTTP + WS). */
+const TRUSTED_HTTPS_ORIGINS_LOCALS_KEY = "cockpitTrustedHttpsOrigins";
+
+/** Read back the set `createCockpitServer` resolved (same instance the HTTP guard uses). */
+export function getResolvedTrustedHttpsOrigins(app: express.Express): Set<string> {
+  const value: unknown = app.locals[TRUSTED_HTTPS_ORIGINS_LOCALS_KEY];
+  if (!(value instanceof Set)) {
+    throw new Error("getResolvedTrustedHttpsOrigins: app was not built by createCockpitServer");
+  }
+  return value;
+}
+
+/**
+ * Resolve `cockpit.androidApp` (mt#5429). Same fail-open-to-restrictive
+ * posture as `resolveExtraAllowedHosts`: unreadable config means no paired
+ * app, so the asset-links route answers 404 and the daemon still boots.
+ */
+function resolveAndroidApp(override?: AndroidAppConfig | null): AndroidAppConfig | undefined {
+  if (override !== undefined) return override ?? undefined;
+  try {
+    return getConfiguration().cockpit?.androidApp;
+  } catch (err) {
+    log.warn("[cockpit] could not read cockpit.androidApp config; no Android app paired", {
+      error: getLoggableErrorSummary(err),
+    });
+    return undefined;
   }
 }
 
@@ -237,6 +385,19 @@ export interface CockpitServerOptions {
    * without writing a real config file. Never set in production.
    */
   extraAllowedHosts?: readonly string[];
+  /** Test-only override for `cockpit.trustedHttpsOrigins` (mt#5617). */
+  trustedHttpsOrigins?: readonly string[];
+  /**
+   * Test-only override for `cockpit.tailscaleIdentityApproval` (mt#5618).
+   * `null` means "explicitly none"; absent reads config. Never set in production.
+   */
+  tailscaleIdentityApproval?: TailscaleIdentityApprovalConfig | null;
+  /**
+   * Test-only override for `cockpit.androidApp` (mt#5429), the paired Android
+   * TWA published at `/.well-known/assetlinks.json`. `null` means "explicitly
+   * none"; absent reads config. Never set in production.
+   */
+  androidApp?: AndroidAppConfig | null;
   /**
    * Set ONLY by `services/cockpit/src/server.ts`, the Railway-deployed
    * entrypoint — a separate consumer of this shared factory that binds
@@ -335,6 +496,20 @@ export interface CockpitServerOptions {
    * production. See ./routes/conversation-presence.ts.
    */
   overrideConversationPresence?: ConversationPresenceRoutesOptions;
+  /**
+   * Test-only: replaces the host Claude assessment behind
+   * `POST /api/conductor/claude-reading`, so tests exercise the real route,
+   * mutation auth and listener marking without reading any local client
+   * state. Never set in production.
+   */
+  overrideConductorAssess?: () => Promise<ProviderAssessment>;
+  overrideConductorCodex?: typeof liveCodexReading;
+  /**
+   * Test-only: replaces the macOS `open` program and this machine's Tailscale
+   * addresses in `./open-in-app.ts` (mt#5963), so no test brings a window to the
+   * front. Never set in production.
+   */
+  overrideOpenInApp?: OpenInAppOptions;
 }
 
 /**
@@ -343,6 +518,12 @@ export interface CockpitServerOptions {
  * Call `app.listen(port)` on the returned app to start the server.
  */
 export function createCockpitServer(opts: CockpitServerOptions = {}): express.Express {
+  if (opts.overrideWebDistDir?.trim() === "") {
+    throw new Error("overrideWebDistDir must not be empty");
+  }
+  const webDistDir = opts.overrideWebDistDir ?? WEB_DIST_DIR;
+  const indexHtml =
+    opts.overrideWebDistDir === undefined ? INDEX_HTML : path.join(webDistDir, "index.html");
   // Resolve the effective registry (builtins + any test-injected widgets).
   // The registry is the single source of truth for which widgets exist; a
   // registered widget's data endpoint is always served. There is no per-widget
@@ -354,6 +535,8 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   };
 
   const askRepoOverride = opts.overrideAskRepository ?? null;
+  /** Requests that only the owner's Tailscale sign-in let through, not the daemon token. */
+  const admittedByOwnerSignIn = new WeakSet<object>();
   const sseBrokerOverride = opts.overrideSseBroker ?? null;
   const credModuleOverride = opts.overrideCredentialModule ?? null;
 
@@ -390,6 +573,8 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   // `getResolvedAllowedHosts` instead of re-deriving it, so the HTTP path
   // and the WS path are the same Set BY CONSTRUCTION, not by convention.
   app.locals[ALLOWED_HOSTS_LOCALS_KEY] = allowedHosts;
+  const trustedHttpsOrigins = resolveTrustedHttpsOrigins(opts.trustedHttpsOrigins);
+  app.locals[TRUSTED_HTTPS_ORIGINS_LOCALS_KEY] = trustedHttpsOrigins;
   // Loopback bind unless `--host` opted into a routable address. Gates the
   // plain-HTTP cookie bootstrap (mt#2538 R1): non-loopback binds require an
   // explicit Authorization header rather than a Secure-less cookie.
@@ -428,8 +613,17 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // once a tailnet name is allowlisted the daemon is reachable off-box by
     // construction, even while bound to loopback (Tailscale's own recommended
     // posture, see this file's docblock).
-    app.use(
-      cookieBootstrapMiddleware(cockpitToken, isLoopbackBind, buildOffBoxHostSet(extraAllowedHosts))
+    const bootstrap = cookieBootstrapMiddleware(
+      cockpitToken,
+      isLoopbackBind,
+      buildOffBoxHostSet(extraAllowedHosts)
+    );
+    // The Tailscale identity listener (mt#5618) is Serve-facing by
+    // construction and Serve passes the client's Host through, so the
+    // Host-based bootstrap must never mint the daemon cookie there — whatever
+    // Host the request claims.
+    app.use((req, res, next) =>
+      isTailscaleIdentityListenerRequest(req) ? next() : bootstrap(req, res, next)
     );
 
     // Mutation auth: every non-GET/HEAD/OPTIONS request needs the bearer
@@ -439,8 +633,67 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // health poll, dev canary, curl operators) is disproportionate at this
     // tier. The Rung 2A WS channel (mt#2750) will REQUIRE the token. See
     // ./auth.ts.
-    app.use(mutationAuthMiddleware(cockpitToken));
+    //
+    // Optional Tailscale Serve identity (mt#5618, default OFF): admits ONLY
+    // three exact POSTs from the configured owner login on the configured HTTPS
+    // Serve origin: `/api/asks/<id>/resolve`, and (mt#5628, read-only)
+    // `/api/conductor/claude-reading` and `/api/conductor/codex-reading` for host quota
+    // percentages. See ./tailscale-identity-approval.ts.
+    const identityPolicy = resolveTailscaleIdentityApproval(
+      trustedHttpsOrigins,
+      isLoopbackBind,
+      opts.tailscaleIdentityApproval
+    );
+    app.locals[TAILSCALE_IDENTITY_LOCALS_KEY] = identityPolicy;
+    const identityAuth = identityPolicy
+      ? (req: express.Request): boolean => {
+          // The two Conductor readings are the only other exact routes the
+          // verified owner may POST. Each handler re-verifies the owner itself.
+          const decision = evaluateTailscaleIdentityApproval(req, identityPolicy);
+          if (decision.allowed) {
+            admittedByOwnerSignIn.add(req);
+            log.info("[cockpit] ask resolution admitted via Tailscale Serve identity", {
+              path: req.path,
+            });
+            return true;
+          }
+          return [CONDUCTOR_CLAUDE_READING_PATH, CONDUCTOR_CODEX_READING_PATH].some(
+            (path) => evaluateTailscaleOwnerForPath(req, identityPolicy, path).allowed
+          );
+        }
+      : undefined;
+    app.use(mutationAuthMiddleware(cockpitToken, trustedHttpsOrigins, identityAuth));
+
+    // Read-only Claude and Codex limits for the Conductor page (mt#5628). Mounted only
+    // behind the mutation auth above, never on a public deployment.
+    if (!opts.isPublicDeployment) {
+      const readCodex = opts.overrideConductorCodex ?? liveCodexReading;
+      app.post(CONDUCTOR_CODEX_READING_PATH, async (req, res) => {
+        res.setHeader("Cache-Control", "no-store");
+        if (
+          !evaluateConductorAccess(req, { identityPolicy }, CONDUCTOR_CODEX_READING_PATH).allowed
+        ) {
+          res.status(403).json({ status: "denied" });
+          return;
+        }
+        const result = await readCodex();
+        res.status(result.status === "ok" ? 200 : 503).json(result);
+      });
+      mountConductorClaudeReadingRoute(app, {
+        identityPolicy,
+        ...(opts.overrideConductorAssess ? { assess: opts.overrideConductorAssess } : {}),
+      });
+    }
   }
+
+  // Digital Asset Links for the Android TWA (mt#5429). Registered BEFORE the
+  // passkey gate below: Chrome fetches it without credentials, so it must
+  // answer on a gated deployment too. It discloses only the paired app's
+  // package name and certificate fingerprint, both of which ship inside the
+  // APK anyway.
+  mountAssetLinksRoute(app, resolveAndroidApp(opts.androidApp), (reason) => {
+    log.warn(`[cockpit] /.well-known/assetlinks.json disabled: ${reason}`);
+  });
 
   if (opts.isPublicDeployment) {
     // Passkey gate for the publicly-reachable deployment (mt#4023).
@@ -610,7 +863,11 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   // request — e.g. a static path vs. a `:param` at the same position). Each
   // domain's OWN internal ordering constraints (e.g. `/api/tasks/ids` before
   // `/api/tasks/:id`) are preserved inside that domain's mount function.
-  mountHealthRoutes(app, { serverDirname: __dirname, availableWidgets });
+  mountHealthRoutes(app, {
+    serverDirname: __dirname,
+    availableWidgets,
+    indexHtml: opts.dev ? null : indexHtml,
+  });
   mountTaskRoutes(app);
   mountAgentRoutes(app);
   mountAgentFocusRoutes(app, opts.overrideAgentFocus ?? {});
@@ -625,7 +882,14 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   mountProjectRoutes(app, opts.overrideProjectRoutes ?? {}); // mt#2418 — GET /api/projects (shell project selector)
   mountEventsRoutes(app, { sseBrokerOverride });
   mountActivityRoutes(app);
-  mountAskRoutes(app, { askRepoOverride });
+  mountAskRoutes(app, {
+    askRepoOverride,
+    // The public deployment is reached only from elsewhere, behind its passkey.
+    answeredVia: (req) =>
+      opts.isPublicDeployment || admittedByOwnerSignIn.has(req)
+        ? "cockpit-remote"
+        : "cockpit-local",
+  });
   mountEngprodProposalRoutes(app); // mt#3331 — EngProd toil-miner proposal digest
   mountCredentialRoutes(app, { credModuleOverride });
   mountContextInspectorRoutes(app);
@@ -647,6 +911,9 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     // binary as the driven sessions above, so they carry the same
     // local-daemon-only constraint and share this guard.
     mountEntityThreadRoutes(app);
+    // mt#5963: stands in front of the item pages the SPA fallback serves below. It
+    // opens a window on this machine, so it has no place on a public host.
+    mountOpenInApp(app, opts.overrideOpenInApp);
   }
 
   /**
@@ -668,15 +935,10 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
   // --- Static SPA assets ---
 
   if (!opts.dev) {
-    const webDistDir = opts.overrideWebDistDir ?? WEB_DIST_DIR;
-    const indexHtml = opts.overrideWebDistDir
-      ? path.join(opts.overrideWebDistDir, "index.html")
-      : INDEX_HTML;
+    const embedded = opts.overrideWebDistDir === undefined && getNativeAssetRoot() !== undefined;
 
     /** GET /assets/* — served from web/dist/assets */
-    if (fs.existsSync(path.join(webDistDir, "assets"))) {
-      app.use("/assets", express.static(path.join(webDistDir, "assets")));
-    }
+    mountWebFiles(app, webDistDir, "assets", embedded);
 
     /**
      * A missing /assets file must 404 — NOT fall through to the SPA fallback.
@@ -703,9 +965,7 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
      * back to system fonts — exactly the defect this task set out to fix, and
      * the same failure shape mt#2674 fixed for content-hashed chunks.
      */
-    if (fs.existsSync(path.join(webDistDir, "fonts"))) {
-      app.use("/fonts", express.static(path.join(webDistDir, "fonts")));
-    }
+    mountWebFiles(app, webDistDir, "fonts", embedded);
 
     /**
      * A missing /fonts file must 404 — NOT fall through to the SPA fallback,
@@ -729,7 +989,8 @@ export function createCockpitServer(opts: CockpitServerOptions = {}): express.Ex
     app.get("*", (_req, res) => {
       if (fs.existsSync(indexHtml)) {
         res.setHeader("Cache-Control", "no-cache");
-        res.sendFile(indexHtml);
+        if (embedded) res.type("html").send(fs.readFileSync(indexHtml));
+        else res.sendFile(indexHtml);
       } else {
         res.status(404).json({
           error: "Cockpit bundle not built",

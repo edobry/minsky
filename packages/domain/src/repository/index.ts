@@ -8,15 +8,15 @@
 export * from "./RepositoryBackend";
 export * from "./approval-types";
 
-// Import RepositoryStatus and RepositoryBackendType from legacy-types (previously from ../repository)
-import type { RepositoryStatus } from "./legacy-types";
+// Import shared types and RepositoryBackendType from legacy-types (previously from ../repository)
+import type { RepositoryStatus, ValidationResult, CloneResult, BranchResult } from "./legacy-types";
 import { RepositoryBackendType } from "./legacy-types";
 
 import type { ApprovalInfo, ApprovalStatus } from "./approval-types";
 import type { SessionProviderInterface } from "../session/types";
 import type { ChecksResult } from "./github-pr-checks";
-// Re-export RepositoryStatus
-export type { RepositoryStatus };
+// Re-export types declared in legacy-types
+export type { RepositoryStatus, ValidationResult, CloneResult, BranchResult };
 
 // Re-export check types so consumers don't need to import from github-pr-checks directly
 export type { ChecksResult, CheckRunResult } from "./github-pr-checks";
@@ -50,15 +50,6 @@ export type {
   UpdateLabelParams,
   ListLabelsOptions,
 } from "./github-labels";
-
-// Define ValidationResult with compatibility for both interfaces
-export interface ValidationResult {
-  valid: boolean;
-  issues?: string[];
-  success?: boolean;
-  message?: string;
-  error?: Error;
-}
 
 // Define RepoStatus as extending RepositoryStatus for backward compatibility
 export interface RepoStatus extends RepositoryStatus {
@@ -157,36 +148,6 @@ export interface RepositoryBackendConfig {
 }
 
 /**
- * Repository clone result
- */
-export interface CloneResult {
-  /**
-   * Working directory where the repository was cloned
-   */
-  workdir: string;
-
-  /**
-   * Session identifier
-   */
-  session: string;
-}
-
-/**
- * Repository branch result
- */
-export interface BranchResult {
-  /**
-   * Working directory where the branch was created
-   */
-  workdir: string;
-
-  /**
-   * Branch name
-   */
-  branch: string;
-}
-
-/**
  * Pull Request information
  */
 export interface PRInfo {
@@ -271,7 +232,26 @@ export interface ClosePROptions {
   comment?: string;
 }
 
+/** A check performed by the workspace merge path, scoped to one PR and commit. */
+export interface ReviewPrecondition {
+  prNumber: number;
+  headSha: string;
+  /** Present only after the corresponding operator override passed its own validation. */
+  exception?: { kind: "forceBypass"; reviewIds: string[] };
+}
+
+/** What a merge would bring together: a pull request's head commit and its base branch, as of now. */
+export interface MergeTarget {
+  baseRef: string;
+  /** The newest commit of the base branch. */
+  baseSha: string;
+  headSha: string;
+}
+
 export interface MergePROptions {
+  reviewPrecondition?: ReviewPrecondition;
+  /** Merge exactly this head commit. If the pull request has another one by then, merge nothing. */
+  headSha?: string;
   /** Authorship tier from provenance — used to select the correct token and build trailers. */
   authorshipTier?: import("../provenance/types").AuthorshipTier;
   /** Git trailers string to append to the merge commit message (e.g. built by buildMergeTrailers). */
@@ -297,6 +277,8 @@ export interface PullRequestOperations {
     session?: string,
     options?: MergePROptions
   ): Promise<MergeInfo>;
+  /** Optional: a backend that cannot tell gets merges without a check of the combination. */
+  getMergeTarget?(prNumber: number): Promise<MergeTarget>;
   get(options: { prIdentifier?: string | number; session?: string }): Promise<{
     number?: number | string;
     url?: string;
@@ -492,6 +474,28 @@ export interface ReviewOperations {
   getPullRequestHeadSha?(prIdentifier: string | number): Promise<string>;
 
   /**
+   * Return when `headSha` most recently became the PR's head (see
+   * {@link PullRequestHeadSince}).
+   *
+   * `session_pr_wait_for_review` uses this beside `getPullRequestHeadSha`:
+   * GitHub moves a review's `commit_id` to a new head whose diff is unchanged
+   * (a merge of the base branch, an empty commit), so a `commit_id` equal to
+   * the head does not prove the review was written against it. A review
+   * submitted before the head existed as the head cannot be a review of it.
+   *
+   * The answer for one sha can change while a wait runs (the ref can leave a
+   * commit and be reset to it), so callers ask again on every read instead of
+   * caching by sha.
+   *
+   * Non-GitHub backends may not implement this; callers treat `undefined` as
+   * "not supported" and keep the `commit_id` comparison alone.
+   */
+  getPullRequestHeadSince?(
+    prIdentifier: string | number,
+    headSha: string
+  ): Promise<PullRequestHeadSince>;
+
+  /**
    * Mark a GitHub PR review thread as resolved.
    *
    * Requires a GraphQL `resolveReviewThread` mutation — no REST equivalent.
@@ -633,12 +637,34 @@ export interface ReviewListEntry {
   /** Web URL of the review, if the forge exposes one. */
   htmlUrl?: string;
   /**
-   * The commit SHA the review was submitted against (GitHub's `commit_id`).
+   * The commit SHA the forge reports for the review (GitHub's `commit_id`).
    * Undefined when the forge does not expose it. Used by
    * `session_pr_wait_for_review` to distinguish a review of the current HEAD
    * from a stale review of a superseded commit (mt#2586).
+   *
+   * NOT necessarily the commit the review was written against: GitHub moves
+   * this value to a new head whose diff is unchanged. Pair it with
+   * `ReviewOperations.getPullRequestHeadSince` before reading it as "this
+   * review is of that commit".
    */
   commitId?: string;
+}
+
+/**
+ * When a commit most recently became a pull request's head.
+ *
+ * `source` says how exact `at` is:
+ *   - `"push"` — the time of the latest push that set the PR's head ref to the
+ *     commit, on the forge's own clock. Exact.
+ *   - `"commit-date"` — the commit's committer date, used when the push
+ *     record cannot be read. A lower bound only: the commit was created then,
+ *     and pushed at or after that time, so a review submitted between the two
+ *     is not told apart from a review of the head.
+ */
+export interface PullRequestHeadSince {
+  /** ISO-8601 timestamp. */
+  at: string;
+  source: "push" | "commit-date";
 }
 
 // Completely rewritten repository backend interface with flexible types

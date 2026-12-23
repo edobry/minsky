@@ -4,7 +4,7 @@
 
 ## Status
 
-**Proposed** — 2026-08-13, under mt#3268. The code implementing it ships in the same PR.
+**Proposed** — 2026-08-13. The code implementing it ships with it.
 
 Ratification is pending rather than assumed. The posture decides what a deployed cockpit surface
 refuses to render, which is an architectural move affecting the product surface per
@@ -18,32 +18,32 @@ reversal.
 
 `assertScrubGate` (`packages/domain/src/transcripts/gource-exporter.ts`) refuses any conversation
 ingested before `CREDENTIAL_SCRUB_CUTOFF_ISO` (`2026-07-18T00:00:00.000Z`) unless the caller asserts
-`verifiedRescrubbed`. The cutoff is the date the mt#2864 sweep confirmed the stored corpus scrubbed
-to residue=0 — that sweep found all four live Minsky-config API keys in plaintext across 35
-conversations (mem#634), so the risk it addresses is real and measured, not hypothetical.
+`verifiedRescrubbed`. The cutoff is the date a sweep confirmed the stored corpus scrubbed to
+residue=0 — that sweep found all four live Minsky-config API keys in plaintext across 35
+conversations, so the risk it addresses is real and measured, not hypothetical.
 
 The gate was written for ONE caller: `exportGourceLog`, which writes a file. Later surfaces
-inherited it by proximity rather than by decision, and by 2026-08-13 the surfaces reading stored
-transcripts disagreed with each other:
+inherited it by proximity rather than by decision, and the surfaces reading stored transcripts
+disagreed with each other:
 
-| Surface                                                                                                    | Gate before this ADR             |
-| ---------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| `exportGourceLog` — writes a `.log` file                                                                   | gated                            |
-| `POST /api/shares` + `GET /api/shares/public/:token` — renders to an anonymous viewer                      | gated at mint AND read (mt#4024) |
-| `GET /api/cockpit/session-film/{events,content}` — renders to the authenticated operator                   | gated                            |
-| `GET /api/cockpit/context-inspector/snapshot` → `ConversationView` — renders to the authenticated operator | **ungated**                      |
+| Surface                                                                                                    | Gate before this ADR   |
+| ---------------------------------------------------------------------------------------------------------- | ---------------------- |
+| `exportGourceLog` — writes a `.log` file                                                                   | gated                  |
+| `POST /api/shares` + `GET /api/shares/public/:token` — renders to an anonymous viewer                      | gated at mint AND read |
+| `GET /api/cockpit/session-film/{events,content}` — renders to the authenticated operator                   | gated                  |
+| `GET /api/cockpit/context-inspector/snapshot` → `ConversationView` — renders to the authenticated operator | **ungated**            |
 
-mt#3268 was filed against the last two rows: the operator could not watch a pre-cutoff session as a
-film "because its stored transcript may contain unscrubbed credentials," but could read that same
+The disagreement is between the last two rows: the operator could not watch a pre-cutoff session as
+a film "because its stored transcript may contain unscrubbed credentials," but could read that same
 transcript's raw bytes in the conversation view one route over. Exactly one of those is right and
 nobody had recorded which.
 
-The task's original framing distinguished EXPORT (a file that leaves the machine) from LOCAL RENDER
-(both cockpit surfaces drawing to the operator's own browser on localhost). **That framing is no
-longer accurate**, which is what forced a decision rather than a cleanup. mt#4023 passkey-gated the
-`cockpit-preview` Railway deployment — the cockpit is a deployed service reachable over the
-internet, not a localhost-only tool. mt#4024 then added `/s/:token`, which renders a stored
-conversation to a fully anonymous viewer. "Local render" no longer names a category.
+An earlier framing distinguished EXPORT (a file that leaves the machine) from LOCAL RENDER (both
+cockpit surfaces drawing to the operator's own browser on localhost). **That framing is no longer
+accurate**, which is what forces a decision rather than a cleanup. The `cockpit-preview` Railway
+deployment is passkey-gated — the cockpit is a deployed service reachable over the internet, not a
+localhost-only tool — and `/s/:token` renders a stored conversation to a fully anonymous viewer.
+"Local render" no longer names a category.
 
 ## Decision
 
@@ -65,18 +65,18 @@ ingested before the cutoff, which for a tool whose purpose is reading conversati
 permanent loss. Refusing to hand those same bytes to an anonymous share recipient is precisely the
 case the gate was written for.
 
-This also promotes mt#4024's shipped behavior from a local choice to the general rule: the publish
-path already gated at both mint and read, and it stays exactly as it is.
+This also promotes the share-link path's shipped behavior from a local choice to the general rule:
+the publish path gates at both mint and read, and stays exactly as it is.
 
 ## Consequences
 
-- **`assertScrubGate` keeps two callers, both crossings.** Its doc comment now names them, so the
+- **`assertScrubGate` keeps two callers, both crossings.** Its doc comment names them, so the
   next consumer does not have to grep call sites to learn what the gate is for — and its thrown
-  message no longer opens `"Export refused:"`, which was reaching a publish dialog.
-- **The film stops carrying a gate it should never have had.** `scrubGateOk`, the picker's disabled
-  rows and refusal copy, the `verifiedRescrubbed` query param, and the `unscrubbed` error code all
-  go. Pre-cutoff conversations become filmable.
-- **The context-inspector snapshot's lack of a gate is now correct by decision rather than by
+  message is not export-specific, because it also surfaces in a publish dialog.
+- **The film carries no gate.** `scrubGateOk`, the picker's disabled rows and refusal copy, the
+  `verifiedRescrubbed` query param, and the `unscrubbed` error code are removed. Pre-cutoff
+  conversations are filmable.
+- **The context-inspector snapshot's lack of a gate is correct by decision rather than by
   omission**, and this ADR is the record a future reader will find if they go looking for why.
 - **This gate is a credential floor, not a privacy control — do not mistake it for one.** The
   scrubber matches CREDENTIAL patterns. ADR-025 §Security/access-control names three categories of
@@ -85,23 +85,23 @@ path already gated at both mint and read, and it stays exactly as it is.
   an agent read into a transcript. So passing the gate is NOT evidence that publishing a
   conversation is safe; it only means no known credential shape was matched. The real mitigation on
   the publish path is procedural: publishing is an explicit per-conversation act behind a
-  confirmation that states what becomes readable (mt#4024).
+  confirmation that states what becomes readable.
 - **Anyone widening the publish surface re-opens this.** Bulk publishing, a public index, or
   longer-lived links weaken the procedural mitigation the bullet above rests on, and this decision
   does not cover them.
-- **The trust boundary is "authenticated," which is currently a set of one.** mt#4023 enrolled the
-  operator and flipped `enrollmentOpen` to false. If enrollment reopens to other people, "the
-  operator reading their own data" stops describing every authenticated read, and the read half of
-  this decision should be re-read. The crossing half is unaffected.
+- **The trust boundary is "authenticated," which is currently a set of one.** Passkey enrollment is
+  closed (`enrollmentOpen` is false) with the operator enrolled. If enrollment reopens to other
+  people, "the operator reading their own data" stops describing every authenticated read, and the
+  read half of this decision should be re-read. The crossing half is unaffected.
 
 ## Alternative considered
 
 **Extend the gate to every read surface**, so the context-inspector snapshot refuses pre-cutoff
-conversations the way the film did. This satisfies mt#3268's SC2 equally well and is the more
-conservative-looking option. It was rejected because the protection is illusory — it withholds the
-operator's own credentials from the operator — while the cost is concrete: every conversation
-ingested before 2026-07-18 stops rendering in the cockpit. If this ADR is rejected, this is the
-branch to take; the reversal is mechanical.
+conversations the way the film did. This satisfies the requirement that the two surfaces agree
+equally well and is the more conservative-looking option. It was rejected because the protection is
+illusory — it withholds the operator's own credentials from the operator — while the cost is
+concrete: every conversation ingested before 2026-07-18 stops rendering in the cockpit. If this ADR
+is rejected, this is the branch to take; the reversal is mechanical.
 
 ## Cross-references
 
@@ -112,8 +112,6 @@ branch to take; the reversal is mechanical.
   the raw lines land in Postgres rather than a private bucket, so the content-risk surface moves
   inside the database and is reachable by ordinary query paths. That widens who must not leak it; it
   does not change where this gate binds.
-- mt#3268 (this decision) · mt#3262 (discovered the asymmetry) · mt#4023 (passkey gate) ·
-  mt#4024 (share links) · mt#2763 / mt#2864 (the scrubber and the sweep that set the cutoff).
-- mt#3850 (PLANNING) — live secrets still reaching transcripts via `ps` output. Upstream of this
-  gate: it is about what ENTERS the corpus, where this ADR is about what leaves it.
-- mem#634 — the mt#2864 triage that measured the leak this cutoff responds to.
+- The credential scrubber and the sweep that set the cutoff; the passkey gate; share links.
+- Live secrets reaching transcripts via `ps` output are upstream of this gate: that is about what
+  ENTERS the corpus, where this ADR is about what leaves it. Not handled yet.

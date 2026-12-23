@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-// PreToolUse hook: block session_pr_merge if no review exists on the PR,
+// PreToolUse hook: block session_pr_merge if the PR cannot be found (or GitHub
+// cannot be asked for it), no review exists on the PR,
 // the review lacks a spec verification or documentation impact section,
 // the review is stale (covers an older commit than PR HEAD),
 // no CI check_runs fired on the PR HEAD (mt#1309 webhook-miss regression detection),
@@ -17,7 +18,7 @@ import {
   type MergeGateOverrideFields,
   type RecordAndExit,
 } from "./merge-gate-fire-log";
-import { resolveMergeGateTaskId, unresolvedTaskWarning } from "./merge-gate-task-resolution";
+import { resolveMergeGateTaskId, unresolvedMergeOutcome } from "./merge-gate-task-resolution";
 import { classifyOverride } from "./fire-log";
 import {
   deriveRepoFromGit,
@@ -341,7 +342,9 @@ export function evaluateCheckRunsPresence(
 export const BUNDLE_BOOT_SMOKE_CHECK_NAME = "bundle-boot-smoke";
 
 // Override env var honored by the gate. Registered as hook-only in
-// src/domain/configuration/sources/environment.ts (mt#1788 rule).
+// packages/domain/src/configuration/sources/environment.ts (mt#1788 rule).
+// Path corrected mt#4950: this said `src/domain/...`, which has not existed
+// since the mt#2108 package extraction.
 export const BUNDLE_BOOT_SMOKE_OVERRIDE_ENV = "MINSKY_SKIP_BUNDLE_SMOKE";
 
 interface BundleBootCheckRun {
@@ -359,10 +362,11 @@ interface BundleBootCheckRun {
 // workflow-name compositions can produce "<workflow-name> / <job-name>".
 // Accept both shapes so future GitHub UX/API drift doesn't false-deny merges
 // for a workflow that actually fired and passed.
-function matchesBundleBootSmokeName(name: string): boolean {
-  return (
-    name === BUNDLE_BOOT_SMOKE_CHECK_NAME || name.endsWith(`/ ${BUNDLE_BOOT_SMOKE_CHECK_NAME}`)
-  );
+// mt#4950: parameterized by check name so a second gated check can reuse the
+// same match/parse/sort logic rather than copying it. Default preserves every
+// existing caller's behaviour.
+function matchesCheckName(name: string, checkName: string = BUNDLE_BOOT_SMOKE_CHECK_NAME): boolean {
+  return name === checkName || name.endsWith(`/ ${checkName}`);
 }
 
 export interface BundleBootSmokeParseSuccess {
@@ -389,6 +393,101 @@ export interface BundleBootSmokeEvalResult {
   reason?: string;
 }
 
+// ---------------------------------------------------------------------------
+// typecheck-infra gate (mt#4950) — exported for tests
+// ---------------------------------------------------------------------------
+
+// The check_run name produced by `.github/workflows/ci.yml`'s typecheck-infra job.
+export const TYPECHECK_INFRA_CHECK_NAME = "typecheck-infra";
+
+// Override env var honored by the gate. Registered as hook-only in
+// packages/domain/src/configuration/sources/environment.ts (mt#1788 rule).
+export const TYPECHECK_INFRA_OVERRIDE_ENV = "MINSKY_SKIP_TYPECHECK_INFRA";
+
+/**
+ * Deny a merge when `typecheck-infra` CONCLUDED non-success on the PR's HEAD.
+ *
+ * **Deliberately narrower than `evaluateBundleBootSmokePresence`, which denies on
+ * four classes (API failure, absent, pending, non-success).** This one denies on
+ * exactly the last: an explicit non-success conclusion. An absent check, a
+ * pending one, and an unparseable API response all PASS.
+ *
+ * The asymmetry is the finding mt#4950 was filed on, not an oversight. What was
+ * measured is that PRs #3603 and #3610 MERGED while this check was RED and
+ * nothing objected — `infra/` silently stopped being typechecked. Denying on RED
+ * closes exactly that. Denying on ABSENT would additionally make every webhook
+ * miss a merge-stopper, which is a different failure this task did not measure
+ * and does not own; `bundle-boot-smoke` takes that stricter posture because a
+ * bundle that never booted is a deploy-crash risk, and an `infra/` type error is
+ * not.
+ *
+ * Branch protection would be the more general home for this — the repo already
+ * has `evaluateRequiredChecksStatus` reading whatever the base branch marks
+ * required. It is NOT used here because that route is unavailable from agent
+ * context: `forge_branch_protection_get main` returns
+ * "Resource not accessible by integration" for the App token (probed
+ * 2026-09-04). Recorded so a later reader with a stronger token can move this
+ * to branch protection and delete the gate rather than re-deriving the choice.
+ */
+export function evaluateTypecheckInfraConclusion(
+  parseResult: BundleBootSmokeParseResult,
+  prNumber: string,
+  headSha: string
+): BundleBootSmokeEvalResult {
+  // Parse failure: do NOT deny. The bundle gate treats this as its own denial
+  // class because its absence is safety-critical; here an unreadable API
+  // response is not evidence the typecheck failed.
+  if (!parseResult.ok) return { deny: false };
+
+  // PR #3617 R3 (BLOCKING): read the latest COMPLETED run, not `runs[0]`.
+  //
+  // `runs[0]` is the most recent run of any status, so a red run followed by a
+  // rerun leaves an `in_progress` run in front — and passing on "not completed"
+  // then let a merge through over a known-red terminal verdict, triggerable by
+  // anyone with a rerun button. That is a bypass of exactly the failure this
+  // gate exists to stop, and the reviewer found it.
+  //
+  // Falling back to the latest COMPLETED run fixes it without adopting the
+  // bundle gate's deny-on-pending posture: a rerun in flight no longer hides
+  // the last real verdict, and a check that has genuinely never completed still
+  // passes (see the docblock — absence is not this gate's condition).
+  const latest = parseResult.runs.find((r) => r.status === "completed");
+  if (!latest) return { deny: false };
+
+  // `skipped` and `neutral` are not failures; GitHub uses them for jobs that
+  // deliberately did not run.
+  if (
+    latest.conclusion === null ||
+    latest.conclusion === "success" ||
+    latest.conclusion === "skipped" ||
+    latest.conclusion === "neutral"
+  ) {
+    return { deny: false };
+  }
+
+  const jobLink = latest.htmlUrl ? ` Job: ${latest.htmlUrl}` : "";
+  // Only `failure` means a step ran and failed. A cancelled or timed-out job was
+  // stopped, so it has diagnosed neither the types nor the setup.
+  const meaning =
+    latest.conclusion === "failure"
+      ? `A failure here is either a type error in \`infra/\`, or a setup step failed first and ` +
+        `\`infra/\` was not typechecked at all.${jobLink} Read the job log to tell which before ` +
+        `overriding: the type check is its own step, after \`pulumi install\`.`
+      : `The job did not finish, so it does not show whether \`infra/\` typechecks.${jobLink} ` +
+        `Read the job log or rerun the job before overriding.`;
+  return {
+    deny: true,
+    reason:
+      `"${TYPECHECK_INFRA_CHECK_NAME}" concluded ${latest.conclusion} for PR #${prNumber} ` +
+      `HEAD ${headSha.slice(0, 7)} (mt#4950). ${meaning}` +
+      ` If \`pulumi install\` hung, the per-attempt bound may need re-deriving ` +
+      `(mt#4950 sized it at 240s against a measured 109s cold install). ` +
+      `Override after confirming \`bun run typecheck:infra\` passes locally (run ` +
+      `\`pulumi install\` in \`infra/\` first): set ` +
+      `${TYPECHECK_INFRA_OVERRIDE_ENV}=1.`,
+  };
+}
+
 // Parse a `check-runs` response and filter it down to bundle-boot-smoke runs.
 // Distinguishes API/parse failure from "the workflow ran but conclusion is X"
 // so the gate can give an accurate, actionable diagnosis. As of mt#2617 the
@@ -398,12 +497,17 @@ export interface BundleBootSmokeEvalResult {
 // function already filters `check_runs[]` by name client-side (see
 // `matchesBundleBootSmokeName` below), so the server-side filter was never
 // load-bearing for correctness, only for response size.
-export function parseBundleBootSmokeResponse(result: {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  timedOut?: boolean;
-}): BundleBootSmokeParseResult {
+export function parseBundleBootSmokeResponse(
+  result: {
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+    timedOut?: boolean;
+  },
+  // mt#4950: which check to filter to. Defaults to bundle-boot-smoke so every
+  // pre-existing caller and test is unchanged.
+  checkName: string = BUNDLE_BOOT_SMOKE_CHECK_NAME
+): BundleBootSmokeParseResult {
   if (result.timedOut) {
     return {
       ok: false,
@@ -437,7 +541,7 @@ export function parseBundleBootSmokeResponse(result: {
     return { ok: false, error: "gh api response missing check_runs[]" };
   }
   const runs = (obj.check_runs as BundleBootCheckRun[])
-    .filter((r) => typeof r?.name === "string" && matchesBundleBootSmokeName(r.name))
+    .filter((r) => typeof r?.name === "string" && matchesCheckName(r.name, checkName))
     .map((r) => ({
       name: r.name as string,
       status: typeof r.status === "string" ? r.status : "unknown",
@@ -470,7 +574,7 @@ export function parseBundleBootSmokeResponse(result: {
 //      analogous to mt#1309).
 //   3. Latest run still in progress / queued — wait for completion.
 //   4. Latest run completed but conclusion !== "success" — the bundle
-//      didn't boot cleanly. Even if an earlier run succeeded, a later
+//      didn't boot cleanly, or a check sharing its build failed. Even if an earlier run succeeded, a later
 //      re-run failure overrides — the gate must reflect current state.
 //
 // Pass: the LATEST run (sorted by completedAt then startedAt descending in
@@ -534,7 +638,8 @@ export function evaluateBundleBootSmokePresence(
     deny: true,
     reason:
       `Latest bundle-boot-smoke check_run for PR #${prNumber} HEAD ${headSha.slice(0, 7)} concluded ${latest.conclusion ?? "(no conclusion)"} (mt#1787). ` +
-      `The deployed bundle did not boot cleanly — fix before merging.${urlSuffix} ` +
+      `Either the deployed bundle did not boot cleanly, or one of the install and migration checks ` +
+      `that share its build failed; the job summary names it. Fix before merging.${urlSuffix} ` +
       `Override after manual verification: set ${BUNDLE_BOOT_SMOKE_OVERRIDE_ENV}=1.`,
   };
 }
@@ -1077,11 +1182,20 @@ type ReviewEntry = {
   user_login?: string;
 };
 
+/** One name for every account of an app: `x`, `x[bot]` and gh's `app/x`. */
+function accountName(login: string): string {
+  return login
+    .toLowerCase()
+    .replace(/^app\//, "")
+    .replace(/\[bot\]$/, "");
+}
+
 export function validateReviewContent(
   reviews: ReviewEntry[],
   pr: string,
   headSha: string | undefined,
-  resolveRequestChangesOverride?: RequestChangesOverrideResolver
+  resolveRequestChangesOverride?: RequestChangesOverrideResolver,
+  prAuthor?: string
 ): ReviewContentResult {
   const sorted = [...reviews]
     .filter((r) => r.body)
@@ -1093,8 +1207,8 @@ export function validateReviewContent(
     const provenance = parseReviewProvenance(review.body);
     if (!provenance) continue;
 
-    // Enforce reviewer identity when available
-    if (review.user_login && review.user_login !== EXPECTED_REVIEWER_LOGIN) continue;
+    // Only the reviewer's own account counts; an unknown account is not it (mt#5972).
+    if (review.user_login !== EXPECTED_REVIEWER_LOGIN) continue;
 
     // Structured review found — check freshness
     if (headSha && review.commit_id !== headSha) {
@@ -1153,30 +1267,38 @@ export function validateReviewContent(
     return { deny: false };
   }
 
-  // Legacy fallback: no provenance block found in any review — use text-matching
-  const hasSpec = reviews.some((r) => r.body && /spec[- ]verification/i.test(r.body));
+  // Legacy fallback: no provenance block found in any review — use text-matching.
+  // mt#5972: the author cannot review their own change. When either account is
+  // unknown, the review does not count.
+  const independent = sorted.filter(
+    (r) => prAuthor && r.user_login && accountName(r.user_login) !== accountName(prAuthor)
+  );
+  const authorNote = prAuthor
+    ? "Reviews by the pull request's author do not count."
+    : "The pull request's author could not be read, so no unmarked review counts.";
+  const hasSpec = independent.some((r) => /spec[- ]verification/i.test(r.body));
   if (!hasSpec) {
     return {
       deny: true,
       reason:
         `Review on PR #${pr} lacks spec-verification section. ` +
-        `Ensure the reviewer bot posts a review with spec verification before merging.`,
+        `${authorNote} Ensure the reviewer bot posts a review with spec verification before merging.`,
     };
   }
 
-  const hasDocImpact = reviews.some((r) => r.body && /documentation[- ]impact/i.test(r.body));
+  const hasDocImpact = independent.some((r) => /documentation[- ]impact/i.test(r.body));
   if (!hasDocImpact) {
     return {
       deny: true,
       reason:
         `Review on PR #${pr} lacks documentation-impact section. ` +
-        `Ensure the reviewer bot posts a review with documentation-impact assessment before merging.`,
+        `${authorNote} Ensure the reviewer bot posts a review with documentation-impact assessment before merging.`,
     };
   }
 
   // Legacy staleness check
   if (headSha) {
-    const specReviews = sorted.filter((r) => r.body && /spec[- ]verification/i.test(r.body));
+    const specReviews = independent.filter((r) => /spec[- ]verification/i.test(r.body));
     const latestReview = specReviews[0];
     if (latestReview && latestReview.commit_id !== headSha) {
       return {
@@ -1251,6 +1373,46 @@ export function evaluateSmokeStatus(
   return { deny: false };
 }
 
+/** What is known about a merge whose pull request this gate could not find. */
+export interface MissingPullRequest {
+  headBranch: string;
+  /** `owner/repo`, or null when it could not be read from `repoDir`. */
+  repo: string | null;
+  repoDir: string;
+  /** Why GitHub could not be asked. Absent when it answered that there is none. */
+  failure?: string;
+  /** The call names `task` and no `sessionId`, so naming the workspace can help. */
+  onlyTask: boolean;
+}
+
+/** The refusal for a merge without a pull request to check. Pure. */
+export function buildMissingPullRequestReason(missing: MissingPullRequest): string {
+  const { headBranch, repo, repoDir, failure, onlyTask } = missing;
+  const lead = `[${GUARD_NAME}] Merge refused: this check could not`;
+  if (!repo) {
+    const wayOut = onlyTask
+      ? "With only `task`, the repository comes from the shell's folder. Name the workspace of the " +
+        "task as well, with its full `sessionId`."
+      : "Check the `origin` remote of that folder.";
+    return (
+      `${lead} read the GitHub repository from the \`origin\` of ${repoDir}, so it could not look ` +
+      `for the pull request on ${headBranch}. ${wayOut}`
+    );
+  }
+  const answer = failure
+    ? `GitHub could not be asked: ${failure}`
+    : "GitHub answered that there is none.";
+  const otherBranch = onlyTask
+    ? " If the pull request is on a branch with another name, such as a Codex branch, name its " +
+      "workspace as well, with its full `sessionId`."
+    : "";
+  return (
+    `${lead} find an open pull request on ${headBranch} in ${repo}. ${answer}\n\n` +
+    `Check the name of the task or workspace in the call, and whether GitHub answers ` +
+    `(\`gh auth status\`).${otherBranch}`
+  );
+}
+
 /**
  * Entrypoint body, wrapped in an `async function` (mirrors
  * `check-task-spec-read.ts`'s established convention for this exact class of
@@ -1294,60 +1456,58 @@ async function main(): Promise<void> {
   // which source produced the id, and WARN rather than allow when neither does.
   const resolution = resolveMergeGateTaskId(input);
   fireLogContext.taskResolutionSource = resolution.source;
-  const task = resolution.taskId;
-  if (!task) {
-    writeOutput({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: `⚠️ ${unresolvedTaskWarning(GUARD_NAME)}`,
-      },
-    });
-    // mt#3920: UNSET, deliberately — no task id resolved, so the gate never ran its
+  if (resolution.taskId === null) {
+    const { decision, output } = unresolvedMergeOutcome(GUARD_NAME, resolution);
+    writeOutput(output);
+    // mt#3920: UNSET, deliberately — no pull request resolved, so the gate never ran its
     // check. Neither a clean decision nor a crash: nothing broke, there was simply
     // nothing to check against.
-    return recordAndExit("warn");
+    return recordAndExit(decision);
   }
 
   // mt#2617 absorbed scope (mt#2653 item 5): derive owner/repo from the git
   // remote instead of hardcoding "edobry/minsky" (was hardcoded in 6 places
   // in this file).
   //
-  // mt#2810: this used to be a SILENT exit on failure — the one gate of the
-  // four that didn't surface a warning when repo derivation failed. That
-  // silence is exactly what made the git-ENOENT incident invisible: a
-  // crash-turned-fail-open and a clean "nothing to check here" looked
-  // identical from the outside. Now matches the other three gates
-  // (execution-evidence, deploy-verification, out-of-band): a loud,
-  // structured warning naming which check was skipped, instead of a silent
-  // allow.
-  const repo = deriveRepoFromGit(input.cwd);
-  if (!repo) {
+  // mt#5999: this gate refuses when it cannot find the pull request, whatever the
+  // reason. It is the one that requires a review, and it refuses already when the
+  // reviews or the required checks cannot be read. Letting the merge pass here was
+  // silent. The four sibling gates warn or allow; one refusal is enough.
+  const { headBranch, repoDir } = resolution;
+  const onlyTask = resolution.source === "tool_input" && !input.tool_input?.["sessionId"];
+  const refuseWithoutPullRequest = (repository: string | null, failure?: string) => {
+    const missing = { headBranch, repo: repository, repoDir, failure, onlyTask };
     writeOutput({
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        additionalContext:
-          "⚠️ [require-review-before-merge] Could not derive owner/repo from git remote — review-gate check skipped.",
+        permissionDecision: "deny",
+        permissionDecisionReason: buildMissingPullRequestReason(missing),
       },
     });
-    // mt#3920: `crashed` — repo derivation failed, so the gate could not run. The warn is
-    // a fail-open on a broken probe, not a verdict (same call as the sibling gates).
-    return recordAndExit("warn", undefined, "crashed");
+  };
+  const repo = deriveRepoFromGit(repoDir);
+  if (!repo) {
+    refuseWithoutPullRequest(null);
+    // mt#3920: `crashed` — the repository could not be read, so the gate could not run. The
+    // refusal is about a broken probe, not a verdict on a pull request.
+    return recordAndExit("deny", undefined, "crashed");
   }
-
-  const branch = `task/${task.replace("#", "-")}`;
 
   // mt#2617: ONE call resolves pr/headSha/baseBranch together (was a
   // number+headRefOid-only TSV query). baseBranch resolves the PR's actual
   // base branch dynamically instead of the prior hardcoded "main" (mt#2653
   // item 5), used below by the branch-protection fetch.
-  const ref = resolvePrRefByBranch(repo, branch, { cwd: input.cwd });
-  // mt#3920: UNSET — no PR on the branch, so the review check never ran. Not clean-run
-  // evidence, and not a crash either.
-  if (!ref) return recordAndExit("allow");
-  const { pr, headSha, baseBranch } = ref;
+  const ref = resolvePrRefByBranch(repo, headBranch, { cwd: repoDir });
+  if (ref.status !== "found") {
+    const failure = ref.status === "failed" ? ref.error : undefined;
+    refuseWithoutPullRequest(repo, failure);
+    // mt#3920: GitHub's answer that there is none is a verdict on real data. A failed call is not.
+    return recordAndExit("deny", undefined, failure === undefined ? "decided" : "crashed");
+  }
+  const { pr, headSha, baseBranch, author } = ref;
 
   // Get all reviews (include user.login for reviewer identity enforcement)
-  const reviewsJson = fetchReviewsRaw(repo, pr, { cwd: input.cwd });
+  const reviewsJson = fetchReviewsRaw(repo, pr, { cwd: repoDir });
   let reviews: Array<{
     body: string;
     commit_id: string;
@@ -1409,7 +1569,8 @@ async function main(): Promise<void> {
     reviews,
     pr,
     headSha,
-    makeRequestChangesOverrideResolver(repo)
+    makeRequestChangesOverrideResolver(repo),
+    author
   );
   if (provenanceResult.deny && provenanceResult.reason) {
     writeOutput({
@@ -1432,8 +1593,10 @@ async function main(): Promise<void> {
   // reason — none of which is a secret) and record the grant override in the
   // fire log. The other gates below (smoke, required-checks) STILL run — the
   // override forgives the false-positive review finding, not CI failures.
+  // Audit lines go to stderr. Stdout carries one JSON object or nothing: with anything else
+  // there, Claude Code drops the whole output, a later refusal included (mt#3625, mt#6007).
   if (!provenanceResult.deny && provenanceResult.overrideAuditReason) {
-    process.stdout.write(
+    process.stderr.write(
       "[require-review-before-merge] REQUEST_CHANGES overridden via operator-approved grant " +
         `channel — ${provenanceResult.overrideAuditReason}, ${new Date().toISOString()}\n`
     );
@@ -1447,11 +1610,11 @@ async function main(): Promise<void> {
   // mt#2060: Smoke-status enforcement — block on Smoke: fail in any review;
   // require Smoke field in non-bot reviews. Bot reviews legitimately lack
   // a Smoke field because the bot runs in a GitHub App container with no shell.
-  // Reviewer R1 BLOCKING #2 (mt#3084): value not echoed — hook stdout is
+  // Reviewer R1 BLOCKING #2 (mt#3084): value not echoed — hook output is
   // persisted to transcripts and ingested; presence/name only.
   const skipSmokeCheck = process.env[SMOKE_CHECK_OVERRIDE_ENV];
   if (skipSmokeCheck && /^(1|true|yes)$/i.test(skipSmokeCheck)) {
-    process.stdout.write(
+    process.stderr.write(
       `[require-review-before-merge] smoke check skipped via ${SMOKE_CHECK_OVERRIDE_ENV} set ` +
         `(PR #${pr}, HEAD ${headSha?.slice(0, 7) ?? "(unknown)"}, ${new Date().toISOString()}, value not echoed)\n`
     );
@@ -1489,13 +1652,13 @@ async function main(): Promise<void> {
     stderr: "not fetched",
   };
   if (headSha) {
-    checkRunsResp = fetchCheckRunsRaw(repo, headSha, { cwd: input.cwd });
+    checkRunsResp = fetchCheckRunsRaw(repo, headSha, { cwd: repoDir });
     // mt#2888: audit line whenever the check-runs read came from the
     // forge-CLI fallback rather than the primary `gh api` call — visible
     // regardless of the eventual allow/deny outcome, so the transport
     // degradation is on the record either way.
     if (checkRunsResp.viaFallback) {
-      process.stdout.write(
+      process.stderr.write(
         `[require-review-before-merge] gh check-runs transport failure — used minsky forge check_runs_list fallback ` +
           `(PR #${pr}, HEAD ${headSha.slice(0, 7)}, ${new Date().toISOString()})\n`
       );
@@ -1509,7 +1672,7 @@ async function main(): Promise<void> {
     // the zero-check_runs path — which is already a denial, so an ordinary
     // merge pays nothing for it.
     const checkRunsResult = evaluateCheckRunsPresence(parseResult, pr, headSha, () =>
-      readMergeState(repo, pr, input.cwd)
+      readMergeState(repo, pr, repoDir)
     );
     if (checkRunsResult.deny && checkRunsResult.reason) {
       writeOutput({
@@ -1531,7 +1694,7 @@ async function main(): Promise<void> {
   // override above for the rationale).
   const skipBundleSmoke = process.env[BUNDLE_BOOT_SMOKE_OVERRIDE_ENV];
   if (skipBundleSmoke && /^(1|true|yes)$/i.test(skipBundleSmoke)) {
-    process.stdout.write(
+    process.stderr.write(
       `[require-review-before-merge] bundle-boot smoke skipped via ${BUNDLE_BOOT_SMOKE_OVERRIDE_ENV} set ` +
         `(PR #${pr}, HEAD ${headSha?.slice(0, 7) ?? "(unknown)"}, ${new Date().toISOString()}, value not echoed)\n`
     );
@@ -1554,6 +1717,38 @@ async function main(): Promise<void> {
     }
   }
 
+  // mt#4950: typecheck-infra gate — deny only on an explicit non-success
+  // conclusion (see `evaluateTypecheckInfraConclusion`'s docblock for why this
+  // is narrower than the bundle gate above). Reuses the same shared
+  // `checkRunsResp`, filtered to a different check name; no extra API call.
+  const skipTypecheckInfra = process.env[TYPECHECK_INFRA_OVERRIDE_ENV];
+  if (skipTypecheckInfra && /^(1|true|yes)$/i.test(skipTypecheckInfra)) {
+    process.stderr.write(
+      `[require-review-before-merge] typecheck-infra gate skipped via ${TYPECHECK_INFRA_OVERRIDE_ENV} set ` +
+        `(PR #${pr}, HEAD ${headSha?.slice(0, 7) ?? "(unknown)"}, ${new Date().toISOString()}, value not echoed)\n`
+    );
+    overrideFields = {
+      overrideEnvVar: TYPECHECK_INFRA_OVERRIDE_ENV,
+      overrideClassification: classifyOverride(TYPECHECK_INFRA_OVERRIDE_ENV),
+    };
+  } else if (headSha) {
+    const infraParseResult = parseBundleBootSmokeResponse(
+      checkRunsResp,
+      TYPECHECK_INFRA_CHECK_NAME
+    );
+    const infraResult = evaluateTypecheckInfraConclusion(infraParseResult, pr, headSha);
+    if (infraResult.deny && infraResult.reason) {
+      writeOutput({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: infraResult.reason,
+        },
+      });
+      return recordAndExit("deny", overrideFields, "decided");
+    }
+  }
+
   // mt#1938: required-checks status enforcement — generalize bundle-boot-smoke's
   // conclusion-check to every branch-protection-required status check. Closes
   // the agent-driven merge-path leg of the main-red coverage holes. The
@@ -1564,7 +1759,7 @@ async function main(): Promise<void> {
   // override above for the rationale).
   const skipRequiredChecks = process.env[REQUIRED_CHECKS_OVERRIDE_ENV];
   if (skipRequiredChecks && /^(1|true|yes)$/i.test(skipRequiredChecks)) {
-    process.stdout.write(
+    process.stderr.write(
       `[require-review-before-merge] required-checks status check skipped via ${REQUIRED_CHECKS_OVERRIDE_ENV} set ` +
         `(PR #${pr}, HEAD ${headSha?.slice(0, 7) ?? "(unknown)"}, ${new Date().toISOString()}, value not echoed)\n`
     );
@@ -1575,7 +1770,7 @@ async function main(): Promise<void> {
   } else if (headSha) {
     // mt#2617 absorbed scope (mt#2653 item 5): target the PR's actual base
     // branch (resolved above) instead of a hardcoded "main".
-    const protectionResp = fetchBranchProtectionRaw(repo, baseBranch, { cwd: input.cwd });
+    const protectionResp = fetchBranchProtectionRaw(repo, baseBranch, { cwd: repoDir });
     const protectionParseResult = parseBranchProtectionResponse(protectionResp);
     // Reuses the SAME per_page=100 check-runs fetch from the mt#1309
     // presence check above — see the mt#2617 comment there.

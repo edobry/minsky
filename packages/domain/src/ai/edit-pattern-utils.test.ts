@@ -165,6 +165,16 @@ describe("detectSuspiciousCollapse", () => {
     });
   });
 
+  test("boundary: an original of exactly the floor is guarded, one line shorter is not", () => {
+    const floor = COLLAPSE_GUARD_MIN_ORIGINAL_LINES;
+
+    expect(detectSuspiciousCollapse(makeLines(floor), makeLines(10))).toEqual({
+      originalLines: floor,
+      finalLines: 10,
+    });
+    expect(detectSuspiciousCollapse(makeLines(floor - 1), makeLines(10))).toBeNull();
+  });
+
   test("trailing blank lines on either side do not move the verdict", () => {
     expect(detectSuspiciousCollapse(makeLines(100), `${makeLines(100)}\n\n\n\n\n`)).toBeNull();
     expect(detectSuspiciousCollapse(`${makeLines(100)}\n\n\n\n\n`, makeLines(100))).toBeNull();

@@ -49,6 +49,7 @@ import { z } from "zod";
 import { sharedCommandRegistry, CommandCategory } from "../command-registry";
 import type { SharedCommandRegistry } from "../command-registry";
 import type { AppContainerInterface } from "@minsky/domain/composition/types";
+import { requireSqlDatabase } from "./resolve-sql-database";
 
 /**
  * The reviewer's tool-loop cap, from `services/reviewer/src/providers.ts:430`
@@ -274,28 +275,9 @@ export function registerReviewerCostCommands(
       },
     },
     async execute(params, context): Promise<ReviewerCostReport | { success: true; text: string }> {
-      const persistenceProvider = context.container?.has("persistence")
-        ? (context.container.get(
-            "persistence"
-          ) as import("@minsky/domain/persistence/types").SqlCapablePersistenceProvider)
-        : null;
-
-      if (!persistenceProvider) {
-        throw new Error(
-          "DI container missing 'persistence'. Ensure the container was initialized before " +
-            "running this command."
-        );
-      }
-
-      const db = await persistenceProvider.getDatabaseConnection();
-      if (!db) {
-        // Deliberately does not name the connection target: a failure message
-        // is an output channel, and this one must never carry a URL.
-        throw new Error(
-          "getDatabaseConnection() returned null. observability.reviewer-cost requires a " +
-            "PostgreSQL backend with Drizzle ORM."
-        );
-      }
+      // The helper's failure messages deliberately name no connection target: a failure
+      // message is an output channel, and it must never carry a URL.
+      const db = await requireSqlDatabase(context, "observability.reviewer-cost");
 
       const since = (params.since as string | undefined) ?? null;
       const until = (params.until as string | undefined) ?? null;

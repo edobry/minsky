@@ -40,7 +40,12 @@
 
 import { join } from "node:path";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
+import { readMigrationFiles, type MigrationMeta } from "drizzle-orm/migrator";
 import { sql, type SQL } from "drizzle-orm";
+import {
+  refuseUnmergedMigrationsAtStart,
+  type MigrationTree,
+} from "@minsky/domain/persistence/unmerged-migration-guard";
 import type { ReviewerDb } from "./client";
 
 /** Dedicated migrations table for the reviewer service (mt#1967). */
@@ -58,6 +63,16 @@ export const REVIEWER_MIGRATIONS_SCHEMA = "drizzle";
  * (PR #1197 R1 fix).
  */
 export const REVIEWER_TABLES_SCHEMA = "public";
+
+// Resolved relative to this file so it holds regardless of the working
+// directory: services/reviewer/src/db -> services/reviewer/migrations/pg.
+const MIGRATIONS_FOLDER = join(import.meta.dir, "..", "..", "migrations", "pg");
+
+const REVIEWER_MIGRATIONS: MigrationTree = {
+  sourceDir: "services/reviewer/migrations/pg",
+  ledgerTable: REVIEWER_MIGRATIONS_TABLE,
+  applyCommand: "bun services/reviewer/scripts/migrate.ts",
+};
 
 /**
  * Tables the reviewer service expects to exist after applyMigrations() succeeds.
@@ -105,17 +120,19 @@ export function buildExpectedTablesQuery(
  * Apply all pending reviewer migrations and verify the resulting schema.
  *
  * Throws on any migration error — callers should catch, log, and exit
- * non-zero (fail-fast semantics).
+ * non-zero (fail-fast semantics). An unmerged migration on a live database is
+ * such an error, and nothing has been changed when it is thrown (mt#5911).
  *
  * @param db - Drizzle DB instance to run migrations against
+ * @param migrationsFolder - Where the migrations are; injected by tests
  */
-export async function applyMigrations(db: ReviewerDb): Promise<void> {
-  // Resolve migrations folder relative to this source file so the path is
-  // correct regardless of the process working directory. From
-  // services/reviewer/src/db/ (import.meta.dir), go up two levels to reach
-  // services/reviewer/, then descend into migrations/pg/.
+export async function applyMigrations(
+  db: ReviewerDb,
+  migrationsFolder: string = MIGRATIONS_FOLDER
+): Promise<void> {
+  await refuseUnmergedMigrationsAtStart(db.$client, migrationsFolder, REVIEWER_MIGRATIONS);
   await migrate(db, {
-    migrationsFolder: join(import.meta.dir, "..", "..", "migrations", "pg"),
+    migrationsFolder,
     migrationsTable: REVIEWER_MIGRATIONS_TABLE,
     migrationsSchema: REVIEWER_MIGRATIONS_SCHEMA,
   });
@@ -125,6 +142,144 @@ export async function applyMigrations(db: ReviewerDb): Promise<void> {
   // missing. Catches the silent-skip class (when migrate() returns without
   // applying migrations) and the manual-DROP class.
   await verifyExpectedTables(db);
+}
+
+/** Env var selecting how startup treats migrations. Unset applies them (default). */
+export const REVIEWER_MIGRATIONS_ENV_VAR = "MINSKY_REVIEWER_MIGRATIONS";
+
+/**
+ * `apply` changes the schema. `verify` refuses to start while a migration is pending. `report`
+ * only logs what is pending: it is for the trial start of a new version, which runs before
+ * the migrations are applied (`deploy/minikube/trial.ts`).
+ */
+export type MigrationsMode = "apply" | "verify" | "report";
+
+/**
+ * Parse MINSKY_REVIEWER_MIGRATIONS. Only `undefined` (unset) and the exact
+ * values `verify` and `report` are accepted; anything else, including the empty
+ * string, throws so a typo cannot silently fall back to applying DDL.
+ */
+export function parseMigrationsMode(raw: string | undefined): MigrationsMode {
+  if (raw === undefined) return "apply";
+  if (raw === "verify" || raw === "report") return raw;
+  throw new Error(
+    `Invalid ${REVIEWER_MIGRATIONS_ENV_VAR} value (length ${raw.length}): ` +
+      `expected "verify", "report" or unset.`
+  );
+}
+
+/** How far the database and this build are apart. */
+export interface LedgerDifference {
+  /** Migrations of this build that the database lacks. */
+  pending: number;
+  /** Entries in the database from a newer build. */
+  newer: number;
+}
+
+/** Read the bundled migration journal (hash + timestamp per migration, in order). */
+export function readBundledMigrations(): MigrationMeta[] {
+  return readMigrationFiles({ migrationsFolder: MIGRATIONS_FOLDER });
+}
+
+/**
+ * Verify, read-only, that the database was migrated out of band and has every
+ * bundled migration. The tracking-table rows, in id order, must start with the
+ * bundled migrations in order on both hash and timestamp: a shorter ledger is
+ * pending work, and any differing pair is an inconsistent ledger. More rows
+ * after them are accepted: they come from a newer version, and an older one has
+ * to start again when that version is taken back. The result counts both, for the
+ * caller to log. Only SELECTs are issued, so no privileged credential is needed.
+ * Error text never includes driver messages (which can echo connection strings).
+ *
+ * @param db - Drizzle DB instance
+ * @param expected - Bundled journal; injected by tests
+ * @param whenPending - `accept` counts pending migrations instead of refusing them
+ */
+export async function verifyMigrations(
+  db: ReviewerDb,
+  expected: readonly MigrationMeta[] = readBundledMigrations(),
+  whenPending: "refuse" | "accept" = "refuse"
+): Promise<LedgerDifference> {
+  if (expected.length === 0) throw new Error("Reviewer bundled migration journal is empty");
+  let rows: { hash: string; created_at: string | number }[];
+  try {
+    const result = await db.execute<{ hash: string; created_at: string | number }>(
+      sql`SELECT hash, created_at FROM ${sql.identifier(REVIEWER_MIGRATIONS_SCHEMA)}.${sql.identifier(REVIEWER_MIGRATIONS_TABLE)} ORDER BY id`
+    );
+    rows = Array.from(result);
+  } catch {
+    throw new Error(
+      `Reviewer migration verification FAILED: ledger ` +
+        `${REVIEWER_MIGRATIONS_SCHEMA}.${REVIEWER_MIGRATIONS_TABLE} is unreadable ` +
+        `(missing table or no SELECT permission). Migrate the database out of band first.`
+    );
+  }
+
+  const common = Math.min(rows.length, expected.length);
+  const mismatched: number[] = [];
+  for (let i = 0; i < common; i++) {
+    const row = rows[i];
+    if (
+      row === undefined ||
+      row.hash !== expected[i]?.hash ||
+      String(row.created_at) !== String(expected[i]?.folderMillis)
+    ) {
+      mismatched.push(i);
+    }
+  }
+  if (mismatched.length > 0) {
+    throw new Error(
+      `Reviewer migration verification FAILED: ledger mismatch with bundled journal ` +
+        `at position(s) ${mismatched.join(", ")} (hash or timestamp differs).`
+    );
+  }
+  const difference = {
+    pending: Math.max(0, expected.length - rows.length),
+    newer: Math.max(0, rows.length - expected.length),
+  };
+  // Their tables do not exist yet, so the check at the end would refuse them.
+  if (difference.pending > 0 && whenPending === "accept") return difference;
+  if (rows.length < expected.length) {
+    throw new Error(
+      `Reviewer migration verification FAILED: ${expected.length - rows.length} pending ` +
+        `migration(s); ledger has ${rows.length} of ${expected.length}.`
+    );
+  }
+
+  await verifyExpectedTables(db);
+  return difference;
+}
+
+export interface PrepareDatabaseDeps {
+  applyMigrations: (db: ReviewerDb) => Promise<void>;
+  verifyMigrations: (db: ReviewerDb) => Promise<LedgerDifference>;
+  reportMigrations: (db: ReviewerDb) => Promise<LedgerDifference>;
+}
+
+/**
+ * Startup entry point: parse the mode first (no DB access on an invalid
+ * value), then apply (default) or verify only.
+ */
+export async function prepareReviewerDatabase(
+  db: ReviewerDb,
+  rawMode: string | undefined,
+  deps: PrepareDatabaseDeps = {
+    applyMigrations,
+    verifyMigrations: (d) => verifyMigrations(d),
+    reportMigrations: (d) => verifyMigrations(d, undefined, "accept"),
+  },
+  sharedAutoMigrate?: string
+): Promise<{ mode: MigrationsMode } & LedgerDifference> {
+  const mode = parseMigrationsMode(rawMode);
+  if (mode === "apply") {
+    await deps.applyMigrations(db);
+    return { mode, pending: 0, newer: 0 };
+  }
+  if (/^(true|1|yes|on)$/i.test(sharedAutoMigrate?.trim() ?? "")) {
+    throw new Error(`MINSKY_AUTO_MIGRATE conflicts with Reviewer ${mode} mode`);
+  }
+  const check = mode === "report" ? deps.reportMigrations : deps.verifyMigrations;
+  return { mode, ...(await check(db)) };
 }
 
 /**

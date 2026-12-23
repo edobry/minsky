@@ -161,6 +161,13 @@ export class UnconfiguredPersistenceProvider extends PersistenceProvider {
   }
 
   private fail(): never {
+    // ADR-035 rule 3: a configured backend that failed to initialize must not
+    // be reported as missing configuration. Telling the caller to "set
+    // persistence.postgres.connectionString" when it IS set sends them to the
+    // wrong fix during an outage (mt#5324).
+    if (this.configuredButUnavailable) {
+      throw new PersistenceUnavailableError(describePersistenceUnavailability(this));
+    }
     throw new PersistenceUnavailableError(
       `Persistence is not configured: ${this.reason} ` +
         "This operation requires a Postgres connection. Set " +

@@ -71,3 +71,7 @@ describe("withDeadline (mt#2677)", () => {
     await new Promise((r) => setTimeout(r, 10));
   });
 });
+
+test("an expired deadline takes precedence over an already resolved value", async () => {
+  await expect(withDeadline(Promise.resolve(1), 0)).rejects.toBeInstanceOf(DeadlineExceededError);
+});

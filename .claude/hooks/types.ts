@@ -13,6 +13,12 @@ export interface ClaudeHookInput {
   cwd: string;
   permission_mode?: string;
   hook_event_name: string;
+  /**
+   * The prompt being submitted. Present on `UserPromptSubmit` only. It is the
+   * one reliable source for that prompt: the transcript is written
+   * asynchronously and usually does not hold it yet when the hook fires.
+   */
+  prompt?: string;
   agent_id?: string;
   /**
    * The subagent's TYPE name (e.g. "reviewer", "Explore"), documented as present
@@ -47,7 +53,8 @@ export interface ToolHookInput extends ClaudeHookInput {
    * guard must degrade rather than throw if a build stops sending it. Note the
    * asymmetry that motivates the mt#2292 stamp: this is present at PreToolUse
    * and ABSENT at SubagentStop, while `agent_id` is the reverse — so nothing in
-   * either payload alone joins a dispatch to its close.
+   * either payload alone joins a dispatch to its close. PostToolUse on `Agent`
+   * has both (mt#5792).
    */
   tool_use_id?: string;
   /**
@@ -76,8 +83,9 @@ export interface StopHookInput extends ClaudeHookInput {
    *
    * Observed on a real SubagentStop payload 2026-08-05 (mt#2292 Finding 3).
    * Load-bearing for the dispatch↔close join: the payload carries `agent_id`
-   * but NOT `tool_use_id`, so this file is where the Stop side recovers the
-   * dispatch key `record-agent-dispatch.ts` stamped into the prompt.
+   * but NOT `tool_use_id`. For a worker launched before mt#5792 this file is
+   * where the Stop side recovers the dispatch key from the stamped prompt; since
+   * then the key comes from `agent-launch-join.ts`.
    *
    * Optional because the payload's shape is the harness's, not ours — a build
    * that stops sending it must degrade the join, not throw.
@@ -529,11 +537,115 @@ export function execWithPath(cmd: string[], options?: ExecOptions): ExecResult {
   });
 }
 
+// ---------------------------------------------------------------------------
+// One name for each Minsky tool
+// ---------------------------------------------------------------------------
+
+/** Minsky's MCP tools. Generated: `bun scripts/generate-hook-tool-names.ts`. */
+const MINSKY_TOOL_NAME_LIST = `
+ai_cache_clear ai_chat ai_complete ai_fast-apply ai_models_available ai_models_list
+ai_models_refresh ai_providers_list ai_validate
+asks_cancel asks_create asks_edit asks_get asks_list asks_reconcile asks_repair asks_respond
+asks_wait-for-response
+attention_report
+authorship_get authorship_recompute
+capacity_assess capacity_plans capacity_promotion capacity_promotions capacity_recommend
+changeset_get changeset_info changeset_list changeset_search
+compile
+config_credentials_add config_credentials_list config_credentials_recheck config_credentials_remove
+config_doctor config_get config_list config_set config_show config_unset config_validate
+credentials_request credentials_request-status
+debug_echo debug_listMethods debug_systemInfo
+deployment_logs deployment_status deployment_wait-for-latest
+epic-decomposition_audit
+events_emit events_list
+forge_branch_protection_get forge_branch_protection_set forge_check_runs_list forge_ci_run_list
+forge_ci_run_rerun forge_ci_run_view_log forge_label_create forge_label_delete forge_label_list
+forge_label_update
+git_blame git_branch git_checkout git_clone git_commit git_conflicts git_diff git_log git_merge
+git_pull git_push git_rebase git_repair_lock git_repair_refs git_reset git_restore git_search
+git_stash git_stash_drop git_stash_list git_stash_pop git_stats git_status
+guard-events_ingest
+init
+knowledge_fetch knowledge_search knowledge_sources knowledge_sync
+mcp_register mcp_restart mcp_status
+memory_create memory_delete memory_get memory_lineage memory_list memory_patch memory_search
+memory_similar memory_supersede memory_update
+observability_calibration-review observability_reviewer-cost observability_reviewer-events
+observability_smoke-test
+persistence_check persistence_migrate
+pr_watch_cancel pr_watch_create pr_watch_list pr_watch_run
+principal_compose principal_corpus_index-embeddings principal_corpus_search principal_corpus_similar
+principal_notify
+provenance_get provenance_recompute
+refs_status
+repo_list_directory repo_read_file repo_search
+reviewer_retrigger reviewer_watch_run reviewer_watch_start
+rules_compile rules_config rules_create rules_disable rules_enable rules_get rules_list
+rules_migrate rules_presets rules_search rules_update
+security_check-credentials
+session_apply_post_merge_state_sync session_attached session_bindings_refresh session_cleanup
+session_commit session_conflicts session_create_directory session_delete session_delete_file
+session_diff session_dir session_edit-file session_edit_file session_exec session_file_exists
+session_focus session_generate_prompt session_get session_goto session_grep_search session_inspect
+session_list session_list_directory session_migrate session_migrate-backend session_move_file
+session_pr_approve session_pr_check_run_submit session_pr_checks session_pr_close session_pr_create
+session_pr_drive session_pr_edit session_pr_get session_pr_list session_pr_merge session_pr_open
+session_pr_review_context session_pr_review_dismiss session_pr_review_submit
+session_pr_review_thread_resolve session_pr_wait-for-review session_ps session_read_file
+session_rename_file session_repair session_review session_search session_search_replace
+session_start session_status session_update session_write_file
+setup setup_db setup_github-app setup_local-http
+tasks_analyze tasks_available tasks_bulk-edit tasks_children tasks_claim tasks_claims_list
+tasks_claims_release tasks_create tasks_decompose tasks_delete tasks_deps_add tasks_deps_graph
+tasks_deps_list tasks_deps_rm tasks_deps_tree tasks_dispatch tasks_dispatch-recover tasks_edit
+tasks_embeddings-repair tasks_embeddings-status tasks_estimate tasks_expire-remainder tasks_get
+tasks_index-embeddings tasks_list tasks_migrate-backend tasks_orchestrate tasks_package_succeed
+tasks_packages_refresh-transfers tasks_packages_sweep tasks_parent tasks_pointings_archive
+tasks_pointings_candidates tasks_pointings_declare tasks_pointings_list tasks_prepare-claude-handoff
+tasks_release tasks_release-conversation tasks_reparent tasks_route tasks_search tasks_similar
+tasks_spec_freshness tasks_spec_get tasks_spec_patch tasks_spec_search_replace tasks_status_get
+tasks_status_set tasks_supervise tasks_supervise-stop tasks_supervision-status
+tools_index-embeddings tools_search tools_similar
+transcripts_get transcripts_index-embeddings transcripts_ingest transcripts_list transcripts_search
+transcripts_search-text transcripts_similar transcripts_spawns-extract
+unasked-direction_list unasked-direction_mark-false-positive unasked-direction_mark-real
+validate_lint validate_typecheck
+window_close window_list window_open window_service window_status
+workspace_info
+`;
+
+const MINSKY_TOOL_NAMES: ReadonlySet<string> = new Set(MINSKY_TOOL_NAME_LIST.trim().split(/\s+/));
+
+/** The server part of an MCP tool name may itself contain `__`, so the tool is the last part. */
+const MCP_TOOL_NAME = /^mcp__.+__(.+)$/;
+
+/**
+ * The name under which the hooks know a Minsky tool: `mcp__minsky__<tool>`, with underscores.
+ *
+ * Claude Code names an MCP tool `mcp__<server>__<tool>`, and the server part is whatever the user's
+ * configuration calls it: `minsky`, the former `minsky-server`, or the id of a claude.ai connector.
+ * The matchers in `.claude/settings.json` accept any server name for the Minsky tools they list.
+ *
+ * A tool of another server that has exactly the name of a Minsky tool is taken for the Minsky one.
+ * The hook input does not say which service is behind a server name, and the two mistakes are not
+ * equal: a check too many can be overridden, while a merge that no gate looked at goes unnoticed.
+ * Every other name is returned as it is.
+ */
+export function canonicalMinskyToolName(toolName: string): string {
+  const tool = MCP_TOOL_NAME.exec(toolName)?.[1]?.replace(/\./g, "_");
+  return tool !== undefined && MINSKY_TOOL_NAMES.has(tool) ? `mcp__minsky__${tool}` : toolName;
+}
+
 // Read hook input from stdin
 export async function readInput<T = ClaudeHookInput>(): Promise<T> {
   const raw = await Bun.stdin.json();
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    normalizeToolResult(raw as Record<string, unknown>);
+    const payload = raw as Record<string, unknown>;
+    normalizeToolResult(payload);
+    if (typeof payload["tool_name"] === "string") {
+      payload["tool_name"] = canonicalMinskyToolName(payload["tool_name"]);
+    }
   }
   return raw as T;
 }
@@ -561,6 +673,43 @@ function assignParsedJsonResult(payload: Record<string, unknown>, text: string):
 }
 
 /**
+ * Codex's `apply_patch` result opens with this line (mt#4497 r1 capture). Anchored to the
+ * start of the string, not any line: the patch's own output follows and may quote one.
+ */
+const APPLY_PATCH_EXIT_CODE_LINE = /^Exit code: (-?\d+)[ \t]*(?:\r?\n|$)/;
+
+/**
+ * Normalize a STRING `tool_response` (mt#5442). Codex CLI sends a plain string for its
+ * native tools, so the string's meaning depends on which tool produced it:
+ *
+ *   - `mcp__*`: the tool's JSON result, stringified — parsed, as before.
+ *   - `apply_patch`: `Exit code: N\nWall time: …\nOutput:\n…` — the exit code becomes
+ *     `{is_error, exit_code, content}`, the shape `two-strikes-record`'s generic branch reads.
+ *   - Anything else, Codex `Bash` included: the command's raw output. Left as no
+ *     `tool_result`, because it carries no exit status — and JSON-parsing it would adopt a
+ *     command whose OUTPUT happens to be a JSON object as if it were the tool's own result.
+ */
+function normalizeStringToolResponse(payload: Record<string, unknown>, response: string): void {
+  const toolName = payload["tool_name"];
+  if (typeof toolName !== "string") return;
+
+  if (toolName.startsWith("mcp__")) {
+    assignParsedJsonResult(payload, response);
+    return;
+  }
+
+  if (toolName === "apply_patch") {
+    const match = APPLY_PATCH_EXIT_CODE_LINE.exec(response);
+    if (!match || match[1] === undefined) return;
+    const exitCode = Number(match[1]);
+    // `Wall time:` differs on every run; two-strikes keys a streak on the error text, so
+    // leaving it in would make two identical patch failures look different.
+    const content = response.replace(/^Wall time: [^\n]*\n?/m, "");
+    payload["tool_result"] = { is_error: exitCode !== 0, exit_code: exitCode, content };
+  }
+}
+
+/**
  * Normalize the measured PostToolUse payload shape onto the `tool_result` key this repo's
  * hooks read (mt#3308). Production sends `tool_response`, never `tool_result`:
  *
@@ -569,8 +718,8 @@ function assignParsedJsonResult(payload: Record<string, unknown>, text: string):
  *   - MCP tools (`mcp__*`): `tool_response` is the MCP content envelope
  *     `[{type:"text", text:"<json>"}]` with the tool's JSON result STRINGIFIED in the first
  *     text block — unwrapped and parsed.
- *   - A raw JSON-string `tool_response` (not observed in captures, but cheap to accept) is
- *     parsed the same way (PR #2402 R1).
+ *   - A STRING `tool_response` — what Codex CLI sends (mt#4497) — is interpreted per tool:
+ *     see {@link normalizeStringToolResponse}. Only an `mcp__*` string is JSON-parsed.
  *
  * Before this normalization, every PostToolUse reader gating on `tool_result` contents was
  * silently dead or degraded against production payloads (mt#3182's stamp hook wrote 0 rows in
@@ -589,7 +738,7 @@ export function normalizeToolResult(payload: Record<string, unknown>): void {
   if (!response) return;
 
   if (typeof response === "string") {
-    assignParsedJsonResult(payload, response);
+    normalizeStringToolResponse(payload, response);
     return;
   }
 
@@ -602,6 +751,151 @@ export function normalizeToolResult(payload: Record<string, unknown>): void {
     const textBlock = response.find(isTextContentBlock);
     if (!textBlock) return;
     assignParsedJsonResult(payload, textBlock.text);
+  }
+}
+
+// ── SessionEnd hand-off (mt#5442) ───────────────────────────────────────────
+
+/**
+ * argv flag marking a SessionEnd hook's detached worker invocation. The payload follows it
+ * as one JSON argument. Deliberately argv rather than a `MINSKY_*` env var: it is an internal
+ * parent→child hand-off, not configuration. argv is world-readable, which is acceptable
+ * because a SessionEnd payload carries ids and paths, never a credential.
+ */
+export const SESSION_END_WORKER_FLAG = "--session-end-worker";
+
+/** Options a SessionEnd hook hands to its detached-spawn impl. */
+export interface DetachedSpawnOptions {
+  detached: true;
+  stdin: "ignore";
+  stdout: "ignore";
+  stderr: "ignore";
+  env: SpawnEnv;
+}
+
+/** Injectable stand-in for `Bun.spawn` with `detached`; tests pass a fake. */
+export type DetachedSpawnImpl = (
+  cmd: string[],
+  options: DetachedSpawnOptions
+) => SpawnedProcessLike;
+
+/**
+ * `Bun.spawn` honours `detached` at runtime (Bun 1.4.2: the child gets its own process group
+ * and outlives the parent), but `bun-types` does not declare the option, so it is passed
+ * through a widened options type rather than dropped by the compiler.
+ */
+const realDetachedSpawn: DetachedSpawnImpl = (cmd, options) =>
+  Bun.spawn(cmd, options as Parameters<typeof Bun.spawn>[1]);
+
+/**
+ * Re-launch `scriptPath` as a detached worker carrying `payload`, and return without waiting.
+ *
+ * Why: Codex clamps a SessionEnd hook to 3s and kills it (mt#4497 run r5), and a tab-close
+ * SIGHUP can kill a Claude Code one mid-run (ADR-017). `detached` puts the worker in its own
+ * process group, so neither kill reaches it. A spawn that throws is returned as a failure
+ * carrying the error, never retried and never replaced by running the work in this process —
+ * that work can take far longer than the 3s the hook is allowed.
+ */
+export function detachSessionEndWork(
+  scriptPath: string,
+  payload: unknown,
+  spawnImpl: DetachedSpawnImpl = realDetachedSpawn,
+  // argv[0] is the running bun executable, so the worker runs under the same runtime.
+  execPath: string = process.argv[0] ?? "bun"
+): DetachResult {
+  try {
+    const cmd = [execPath, scriptPath, SESSION_END_WORKER_FLAG, JSON.stringify(payload)];
+    const child = spawnImpl(cmd, {
+      detached: true,
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      env: process.env,
+    });
+    child.unref();
+    return { detached: true };
+  } catch (err) {
+    return { detached: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Outcome of {@link detachSessionEndWork}. */
+export type DetachResult = { detached: true } | { detached: false; error: string };
+
+/** What {@link readSessionEndWorkerArgs} found on argv. */
+export type SessionEndWorkerArgs<T> = { isWorker: false } | { isWorker: true; payload: T | null };
+
+/**
+ * Detect the worker invocation {@link detachSessionEndWork} produces. `payload` is `null` when
+ * the flag is present but its argument is missing or is not a JSON object.
+ */
+export function readSessionEndWorkerArgs<T>(argv: readonly string[]): SessionEndWorkerArgs<T> {
+  const flagIndex = argv.indexOf(SESSION_END_WORKER_FLAG);
+  if (flagIndex === -1) return { isWorker: false };
+  const raw = argv[flagIndex + 1];
+  if (raw === undefined) return { isWorker: true, payload: null };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? { isWorker: true, payload: parsed as T }
+      : { isWorker: true, payload: null };
+  } catch {
+    // intentional-swallow: a malformed hand-off makes the worker a no-op, same as garbage stdin.
+    return { isWorker: true, payload: null };
+  }
+}
+
+/** Seams for {@link runSessionEndHook}; production uses the defaults. */
+export interface SessionEndHookDeps<T> {
+  argv: readonly string[];
+  readPayload: () => Promise<T>;
+  detach: (scriptPath: string, payload: T) => DetachResult;
+  reportHandoffFailure: (line: string) => void;
+}
+
+/**
+ * The shared SessionEnd entrypoint shape (mt#5442). Invoked by the harness, it reads the
+ * payload, hands it to a detached worker and returns at once. Invoked as that worker, it runs
+ * `work`.
+ *
+ * If detaching fails, the work is SKIPPED and one line naming the spawn error goes to stderr.
+ * Running it in this process instead would break the hook's 3s bound — each CLI call it makes
+ * is budgeted far past that. Skipping is safe because every SessionEnd hook here is a latency
+ * layer over a periodic sweep that does the same work: the transcript watcher and sweep, the
+ * cockpit's guard-events sweeper, and the work-package lifecycle sweep.
+ *
+ * Applies under every harness: a Codex SessionEnd payload is indistinguishable from a Claude
+ * Code one, so there is nothing to branch on. The worker writes its own log line.
+ */
+export async function runSessionEndHook<T>(
+  scriptPath: string,
+  work: (payload: T) => void,
+  deps: SessionEndHookDeps<T> = {
+    argv: process.argv,
+    readPayload: () => readInput<T>(),
+    detach: (path, payload) => detachSessionEndWork(path, payload),
+    reportHandoffFailure: (line) => void process.stderr.write(`${line}\n`),
+  }
+): Promise<void> {
+  const worker = readSessionEndWorkerArgs<T>(deps.argv);
+  if (worker.isWorker) {
+    if (worker.payload !== null) work(worker.payload);
+    return;
+  }
+
+  let payload: T;
+  try {
+    payload = await deps.readPayload();
+  } catch {
+    // intentional-swallow: garbage stdin is a no-op, as in every SessionEnd hook.
+    return;
+  }
+  const result = deps.detach(scriptPath, payload);
+  if (!result.detached) {
+    const hook = scriptPath.split("/").pop() ?? scriptPath;
+    deps.reportHandoffFailure(
+      `[${hook}] SessionEnd hand-off failed (${result.error}); work skipped, the periodic sweep covers it.`
+    );
   }
 }
 
@@ -654,6 +948,9 @@ export function writeOutput(output: HookOutput, deps?: WriteOutputInjection): vo
  * default the guard ships, so a future preference threshold gets a sane bound
  * for free rather than needing its own constant.
  */
+// Own copy by design: this file is in the self-containment closure (node stdlib only), so it
+// cannot import the shared one in the domain package's guard-events/fire-log-vocabulary module;
+// preference-override-multiple-agreement.test.ts holds the two equal.
 export const PREFERENCE_OVERRIDE_MAX_MULTIPLE = 10;
 
 /**
@@ -1357,4 +1654,106 @@ export function deriveHookRepoRoot(
   fs: MergeDetectFs = DEFAULT_FS
 ): string {
   return findRepoRoot(startDir, fs);
+}
+
+/**
+ * Encode a project directory path into a stable directory name. Mirrors the
+ * Claude Code harness convention (replace `/` with `-`) so multiple hooks
+ * keying off the same project share a consistent encoding.
+ */
+export function encodeProjectDir(absPath: string): string {
+  return absPath.replace(/[/\\]/g, "-").replace(/^-/, "");
+}
+
+/** Humanize a duration in ms to a compact "Nm" / "Nh" / "Nd" string (floored, min "0m"). */
+export function formatAge(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "unknown";
+  const mins = Math.floor(ms / 60000);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+/**
+ * The branch's diff against its merge-base with main.
+ *
+ * `main...HEAD` (three dots), not `main..HEAD`: the two-dot form re-reports
+ * every change main has made since the branch diverged, which would make a
+ * diff-reading scan fire on content this PR never touched.
+ */
+export function readBranchDiff(repoRoot: string): { text: string; failed?: string } {
+  const res = execWithPath(["git", "diff", "main...HEAD"], { cwd: repoRoot, timeout: 10_000 });
+  if (res.timedOut) return { text: "", failed: "git diff timed out" };
+  if (res.exitCode !== 0) {
+    // git's stderr on a failed `diff` is ASCII diagnostic text (ref names,
+    // "unknown revision"), and this only ever reaches a calibration record.
+    // eslint-disable-next-line custom/no-unsafe-string-truncation -- known-ASCII, see above
+    const detail = res.stderr.trim().slice(0, 200);
+    return { text: "", failed: `git diff exited ${res.exitCode}: ${detail}` };
+  }
+  return { text: res.stdout };
+}
+
+/**
+ * The /tmp file where `typecheck-on-edit` records project roots for
+ * `typecheck-on-stop` to check. Keyed by session id and (for a subagent) agent id.
+ */
+export function typecheckRootsStateFile(sessionId: string, agentId: string | undefined): string {
+  return agentId
+    ? `/tmp/claude-typecheck-roots-${sessionId}-${agentId}.txt`
+    : `/tmp/claude-typecheck-roots-${sessionId}-main.txt`;
+}
+
+/**
+ * True when the hook is running inside a subagent (Agent tool dispatch).
+ *
+ * The harness sets `agent_id` on every subagent invocation; it is absent when the
+ * main agent invokes the tool.
+ */
+export function isSubagentContext(input: ToolHookInput): boolean {
+  return typeof input.agent_id === "string" && input.agent_id.length > 0;
+}
+
+/** Collect all string values from a tool_input object (command + any string args). */
+export function collectStrings(toolInput: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  for (const v of Object.values(toolInput)) {
+    if (typeof v === "string") out.push(v);
+  }
+  return out;
+}
+
+/** Tools whose `command` input is a shell command string. */
+export const COMMAND_TOOL_NAMES = ["Bash", "mcp__minsky__session_exec"] as const;
+
+/** The line of `content` containing `token` (case-insensitive), capped at 200 chars; "" when absent. */
+export function excerptAround(content: string, token: string): string {
+  const idx = content.toLowerCase().indexOf(token.toLowerCase());
+  if (idx === -1) return "";
+  const lineStart = content.lastIndexOf("\n", idx) + 1;
+  const lineEndRaw = content.indexOf("\n", idx);
+  const lineEnd = lineEndRaw === -1 ? content.length : lineEndRaw;
+  const line = content.slice(lineStart, lineEnd).trim();
+  // The excerpt is advisory context read by an agent, never re-parsed; a split
+  // surrogate at the 197-char bound would at worst render one replacement char.
+  return line.length > 200 ? `${line.slice(0, 197)}...` : line;
+}
+
+/**
+ * `decodeURIComponent` that returns null instead of throwing.
+ *
+ * It throws a `URIError` on malformed percent-encoding (`%ZZ`, a truncated `%2`, a bare `%`).
+ * A scanner reading arbitrary prose must treat that prose as untrusted input: an undecodable
+ * link target is not a ref, and skipping it is the whole correct behaviour — letting the throw
+ * escape would turn a typo in a link into a guard failure.
+ */
+export function safeDecode(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    // intentional-swallow: a malformed target is not a ref; the throw carries nothing the
+    // caller can act on.
+    return null;
+  }
 }

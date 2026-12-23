@@ -15,15 +15,21 @@
  * from commit refs — Seam 1 (mt#2515, the bind/advance spec-read guard) covers it.
  */
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { getLoggableErrorSummary } from "../errors/index";
+
 /** Override env var: set to "1"/"true"/"yes" to skip the correspondence check. */
 export const TASK_HIJACK_OVERRIDE_ENV = "MINSKY_ACK_TASK_HIJACK";
 
+/** The task id prefixes of the backends Minsky knows. */
+export const KNOWN_TASK_ID_PREFIXES: readonly string[] = ["mt", "md", "gh"];
+
 /**
- * Task-reference pattern: a known backend prefix (`mt`/`md`/`gh`) + separator
- * (`#` or `-`) + digits. Restricting to known backends avoids false matches on
- * incidental `xx-1234` tokens (e.g. `co-2024`) in commit subjects.
+ * Task-reference pattern: a known backend prefix + separator (`#` or `-`) +
+ * digits. Restricting to known backends avoids false matches on incidental
+ * `xx-1234` tokens (e.g. `co-2024`) in commit subjects.
  */
-const TASK_REF_RE = /\b(mt|md|gh)[#-](\d+)\b/gi;
+const TASK_REF_RE = new RegExp(`\\b(${KNOWN_TASK_ID_PREFIXES.join("|")})[#-](\\d+)\\b`, "gi");
 
 /**
  * Normalise a task id for comparison: lowercase, strip every non-alphanumeric.
@@ -84,7 +90,7 @@ export function isTaskHijackOverride(
   env: Record<string, string | undefined> = process.env
 ): boolean {
   const v = env[TASK_HIJACK_OVERRIDE_ENV];
-  return v === "1" || v?.toLowerCase() === "true" || v?.toLowerCase() === "yes";
+  return isTruthyEnvValue(v);
 }
 
 /** Build the block message naming the bound task, the referenced task(s), and the override. */
@@ -141,9 +147,9 @@ export async function evaluateTaskCorrespondence(
     subjects = await deps.listCommitSubjects();
   } catch (err) {
     deps.log?.warn?.(
-      `task-correspondence: could not list PR commits (fail-open, allowing merge): ${
-        err instanceof Error ? err.message : String(err)
-      }`
+      `task-correspondence: could not list PR commits (fail-open, allowing merge): ${getLoggableErrorSummary(
+        err
+      )}`
     );
     return null;
   }

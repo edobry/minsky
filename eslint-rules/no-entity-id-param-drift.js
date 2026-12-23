@@ -48,7 +48,8 @@
  * (mt#1788).
  */
 
-import { sep as pathSep } from "node:path";
+// eslint-disable-next-line no-restricted-imports -- ESLint loads rule modules through Node's ESM loader, which requires the explicit .js extension; extensionless breaks `eslint` itself (same as logger-detection.js, verified mt#4632)
+import { toPosix } from "./rule-helpers.js";
 
 /**
  * family directory name → { canonical, aliases } (decision record: mt#2741).
@@ -63,7 +64,7 @@ const COMMANDS_ROOT_POSIX = "src/adapters/shared/commands";
 
 /** Extract the family directory name from the file path, or null. */
 function familyForFilename(filename) {
-  const normalized = filename.split(pathSep).join("/");
+  const normalized = toPosix(filename);
   const idx = normalized.indexOf(`${COMMANDS_ROOT_POSIX}/`);
   if (idx === -1) return null;
   const rest = normalized.slice(idx + COMMANDS_ROOT_POSIX.length + 1);

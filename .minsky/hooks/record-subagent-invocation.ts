@@ -24,6 +24,7 @@ import { readInput } from "./types";
 import type { StopHookInput } from "./types";
 import { resolveTranscriptCandidates } from "./transcript";
 import { findStampInTranscriptLines, type DispatchStamp } from "./agent-dispatch-stamp";
+import { readStoredLaunch } from "./agent-launch-join";
 // Type-only, so it erases at compile time and cannot load a domain module ahead of the
 // bootstrap below.
 import type { ObservedSubagentInvocationOutcome } from "../../packages/domain/src/storage/schemas/subagent-invocations-schema";
@@ -203,8 +204,8 @@ export type RecordingDecision =
   | { action: "record"; effectiveTaskId: string; warning?: string };
 
 /**
- * Recover the dispatch stamp `record-agent-dispatch.ts` wrote into the prompt,
- * by reading the subagent's OWN transcript.
+ * Recover the dispatch stamp `record-agent-dispatch.ts` wrote into the prompt until
+ * mt#5792, by reading the subagent's OWN transcript.
  *
  * `agent_transcript_path` is the child's file; `transcript_path` on the same
  * payload can point at the PARENT's (mt#2637), so this deliberately does not
@@ -230,6 +231,27 @@ export function recoverDispatchStamp(
     // the older keys. Not silent: the caller records which key it used.
     return null;
   }
+}
+
+/**
+ * Which `Agent` call launched this worker (mt#5792).
+ *
+ * The stored launch is asked first because it is what the harness reported for this worker.
+ * A stamp only says what the prompt says: a prompt sent again after a refusal carries the
+ * refused call's stamp, and closing by it closed the wrong row.
+ *
+ * Null for a worker the `Agent` tool did not launch, and for a foreground worker: its launch
+ * reports only after this event, and `record-agent-launch.ts` closes that row then.
+ */
+export function resolveDispatchJoin(
+  input: Pick<StopHookInput, "agent_id" | "agent_transcript_path">,
+  sources: {
+    stored: (agentId: string) => DispatchStamp | null;
+    stamped: (agentTranscriptPath: string | undefined) => DispatchStamp | null;
+  } = { stored: (id) => readStoredLaunch(id), stamped: (path) => recoverDispatchStamp(path) }
+): DispatchStamp | null {
+  const stored = input.agent_id ? sources.stored(input.agent_id) : null;
+  return stored ?? sources.stamped(input.agent_transcript_path);
 }
 
 /**
@@ -265,7 +287,7 @@ export function decideRecordingAction(
   if (!taskId && !subagentSessionId && !dispatchStamp) {
     return {
       action: "skip",
-      warning: `[record-subagent-invocation] warn: no taskId, no session correlation key and no dispatch stamp for cwd=${cwd} — skipping DB write\n`,
+      warning: `[record-subagent-invocation] warn: no taskId, no session correlation key, no stored launch and no dispatch stamp for cwd=${cwd} — skipping DB write\n`,
     };
   }
 
@@ -343,7 +365,10 @@ export async function resolveRecordedClassification(
 // Core logic
 // ---------------------------------------------------------------------------
 
-async function recordInvocation(input: StopHookInput): Promise<void> {
+async function recordInvocation(
+  input: StopHookInput,
+  knownLaunch: DispatchStamp | null
+): Promise<void> {
   const agentId = input.agent_id;
   const cwd = input.cwd;
   const transcriptPath = input.transcript_path;
@@ -377,13 +402,12 @@ async function recordInvocation(input: StopHookInput): Promise<void> {
   //    write land on the right row.
   const subagentSessionId = extractMinskySessionId(cwd);
 
-  //    mt#2292: the PREFERRED key. `record-agent-dispatch.ts` stamped the
-  //    harness `(session_id, tool_use_id)` of the dispatching `Agent` call into
-  //    the prompt, which lands verbatim in the child's own transcript — the one
-  //    artifact both sides of the boundary can address. Recovered before the
+  //    mt#2292: the PREFERRED key is the harness `(session_id, tool_use_id)` of
+  //    the `Agent` call that launched this worker. Resolved before the
   //    cwd-derived keys below because it is exact where those are structurally
-  //    unavailable on the raw spawn path (criterion 6).
-  const dispatchStamp = recoverDispatchStamp(input.agent_transcript_path);
+  //    unavailable on the raw spawn path (criterion 6). Where it comes from:
+  //    `resolveDispatchJoin`.
+  const dispatchStamp = knownLaunch ?? resolveDispatchJoin(input);
 
   //    Session directories are named after the session ID, not the task ID, so
   //    the task ID comes from the session record (or the git branch).
@@ -598,15 +622,12 @@ async function classifyAndRecord(params: {
   // same way for `task_id` (mt#3019).
   //
   // mt#2831 R1 BLOCKING #1: strong-binding read. When the current-invocation
-  // marker file names an exact row, pass it through as `id` — the tracker's
-  // strong-binding path then updates THAT row directly, immune to the
-  // late-Stop-event misattribution a subagentSessionId-only lookup can hit once
-  // a dispatch has been auto-resumed (see
-  // packages/domain/src/session/current-invocation-marker.ts and
-  // SubagentDispatchTracker.recordSubagentInvocation's docstring). Absent/
-  // unreadable marker (pre-mt#2831 session, or a write that never landed) falls
-  // through to `undefined`, and the tracker uses its heuristic fallback —
-  // unchanged behavior from before this mechanism existed.
+  // marker file names a row, pass it through as `id`. The marker can be out of
+  // date, because nothing clears it and only `tasks.dispatch` and
+  // `tasks.dispatch-recover` write it, so the launch key below goes first
+  // (mt#6144; see SubagentDispatchTracker.recordSubagentInvocation). An absent
+  // or unreadable marker falls through to `undefined`, and the tracker uses its
+  // other keys.
   let markerInvocationId: string | undefined;
   if (subagentSessionId) {
     const { readCurrentInvocationMarker } = await import(
@@ -628,12 +649,13 @@ async function classifyAndRecord(params: {
     id: markerInvocationId,
     taskId: effectiveTaskId,
     subagentSessionId,
-    // mt#2292: the dispatch key recovered from the child's transcript. The
-    // tracker resolves it AFTER the strong `id` binding and BEFORE the
-    // subagentSessionId heuristic, so a stamped dispatch closes the exact row
-    // `record-agent-dispatch.ts` opened. Passing them also BACKFILLS the pair on
-    // a row the marker resolved by id, which is what keeps `subagent_invocations`
-    // joinable to `agent_spawns` on the same key.
+    // mt#2292: the dispatch key of the launch. The tracker resolves it BEFORE
+    // the strong `id` binding (mt#6144, with one exception that its docblock
+    // names) and BEFORE the subagentSessionId heuristic, so a dispatch with a
+    // known key closes the exact row `record-agent-dispatch.ts` opened. When the
+    // key names no row, passing it also BACKFILLS the pair on the row the marker
+    // resolved by id, which is what keeps `subagent_invocations` joinable to
+    // `agent_spawns` on the same key.
     parentAgentSessionId: dispatchStamp?.parentAgentSessionId ?? null,
     parentToolUseId: dispatchStamp?.parentToolUseId ?? null,
     agentSessionId: agentId, // harness-native conversation UUID
@@ -773,22 +795,8 @@ function extractMinskySessionId(cwd: string | undefined): string | null {
 // Task ID resolution
 // ---------------------------------------------------------------------------
 
-/**
- * Derive a task ID from the subagent's cwd.
- *
- * Strategy:
- *   1. Check if the cwd path contains a session ID segment matching a known
- *      Minsky session. Query the DB to get the task ID for that session.
- *   2. Fall back to extracting the task ID from the cwd basename if it looks
- *      like a task-named directory (e.g., `task/mt-1737`).
- *
- * Returns null when the task ID cannot be determined.
- */
-async function resolveTaskId(cwd: string): Promise<string | null> {
-  if (!cwd) return null;
-
-  // Strategy 1: Try to load the session record by session directory path.
-  // Session workspaces are stored in ~/.local/state/minsky/sessions/<sessionId>.
+/** Strategy 1 of {@link resolveTaskId}: the task of the session whose directory holds `cwd`. */
+async function taskIdOfSessionDir(cwd: string): Promise<string | null> {
   try {
     // Deliberately still the `| null` resolve (mt#3869). A null provider here
     // is not a report-worthy degradation: this is one of several task-id
@@ -828,6 +836,31 @@ async function resolveTaskId(cwd: string): Promise<string | null> {
   } catch {
     // Fall through to heuristic
   }
+  return null;
+}
+
+/**
+ * Derive a task ID from the subagent's cwd.
+ *
+ * Strategy:
+ *   1. Check if the cwd path contains a session ID segment matching a known
+ *      Minsky session. Query the DB to get the task ID for that session.
+ *   2. Fall back to extracting the task ID from the cwd basename if it looks
+ *      like a task-named directory (e.g., `task/mt-1737`).
+ *
+ * Returns null when the task ID cannot be determined.
+ */
+async function resolveTaskId(cwd: string): Promise<string | null> {
+  if (!cwd) return null;
+
+  // Strategy 1: Try to load the session record by session directory path.
+  // Session workspaces are stored in ~/.local/state/minsky/sessions/<sessionId>.
+  // Only for a cwd under that directory: no other can match, and the lookup costs a full
+  // cold connect that a foreground worker's stop event would otherwise pay (mt#5792).
+  if (extractMinskySessionId(cwd) !== null) {
+    const taskId = await taskIdOfSessionDir(cwd);
+    if (taskId !== null) return taskId;
+  }
 
   // Strategy 2: Extract session ID from cwd and match to task via git remote.
   // Minsky session directories follow: ~/.local/state/minsky/sessions/<sessionId>
@@ -851,6 +884,47 @@ async function resolveTaskId(cwd: string): Promise<string | null> {
   }
 
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Bounded entry, shared with the after-launch hook
+// ---------------------------------------------------------------------------
+
+/**
+ * Record one finished worker within {@link RECORD_INVOCATION_TIMEOUT_MS}. Never throws.
+ *
+ * `launch` is passed by `record-agent-launch.ts`, which holds the join in its own payload
+ * (mt#5792). The stop event passes none and resolves it.
+ */
+export async function recordSubagentStop(
+  input: StopHookInput,
+  launch: DispatchStamp | null = null
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<typeof TIMED_OUT>((resolve) => {
+      timer = setTimeout(() => {
+        deadlineState.exceeded = true;
+        resolve(TIMED_OUT);
+      }, RECORD_INVOCATION_TIMEOUT_MS);
+    });
+    const outcome = await Promise.race([recordInvocation(input, launch), deadline]);
+    if (outcome === TIMED_OUT) {
+      process.stderr.write(
+        `[record-subagent-invocation] warn: exceeded the ${RECORD_INVOCATION_TIMEOUT_MS}ms deadline — invocation not recorded\n`
+      );
+      // The abandoned path's `finally` will never run before process.exit —
+      // close its provider here instead of leaking the connection.
+      await closeRegisteredProvider();
+    }
+  } catch (err) {
+    process.stderr.write(
+      `[record-subagent-invocation] warn: unexpected top-level error: ${err instanceof Error ? err.message : String(err)}\n`
+    );
+    await closeRegisteredProvider();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -885,7 +959,6 @@ async function resolveTaskId(cwd: string): Promise<string | null> {
 // both go away. This is the compatible intermediate step, not a competing one.
 
 if (import.meta.main) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     // Inside the try (PR #2178 R1): `readInput` is `Bun.stdin.json()`, which
     // THROWS on a malformed payload. Reading it outside the guard meant a
@@ -893,30 +966,11 @@ if (import.meta.main) {
     // violation of the fail-safe contract above, since a non-zero hook exit is
     // exactly what blocks the event it observes. Surfaced by this file's
     // "malformed payload still exits 0" test.
-    const input = await readInput<StopHookInput>();
-
-    const deadline = new Promise<typeof TIMED_OUT>((resolve) => {
-      timer = setTimeout(() => {
-        deadlineState.exceeded = true;
-        resolve(TIMED_OUT);
-      }, RECORD_INVOCATION_TIMEOUT_MS);
-    });
-    const outcome = await Promise.race([recordInvocation(input), deadline]);
-    if (outcome === TIMED_OUT) {
-      process.stderr.write(
-        `[record-subagent-invocation] warn: exceeded the ${RECORD_INVOCATION_TIMEOUT_MS}ms deadline — invocation not recorded\n`
-      );
-      // The abandoned path's `finally` will never run before process.exit —
-      // close its provider here instead of leaking the connection.
-      await closeRegisteredProvider();
-    }
+    await recordSubagentStop(await readInput<StopHookInput>());
   } catch (err) {
     process.stderr.write(
       `[record-subagent-invocation] warn: unexpected top-level error: ${err instanceof Error ? err.message : String(err)}\n`
     );
-    await closeRegisteredProvider();
-  } finally {
-    clearTimeout(timer);
   }
 
   process.exit(0);

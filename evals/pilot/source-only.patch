@@ -1,0 +1,250 @@
+diff --git a/src/components/structures/RoomSearchView.tsx b/src/components/structures/RoomSearchView.tsx
+index 81e76dd..7e80097 100644
+--- a/src/components/structures/RoomSearchView.tsx
++++ b/src/components/structures/RoomSearchView.tsx
+@@ -16,7 +16,8 @@ limitations under the License.
+ 
+ import React, { forwardRef, RefObject, useCallback, useContext, useEffect, useRef, useState } from "react";
+ import { ISearchResults } from "matrix-js-sdk/src/@types/search";
+-import { IThreadBundledRelationship } from "matrix-js-sdk/src/models/event";
++import { IThreadBundledRelationship, MatrixEvent } from "matrix-js-sdk/src/models/event";
++import { SearchResult } from "matrix-js-sdk/src/models/search-result";
+ import { THREAD_RELATION_TYPE } from "matrix-js-sdk/src/models/thread";
+ import { logger } from "matrix-js-sdk/src/logger";
+ 
+@@ -55,7 +56,67 @@ interface Props {
+     onUpdate(inProgress: boolean, results: ISearchResults | null): void;
+ }
+ 
+-// XXX: todo: merge overlapping results somehow?
++/**
++ * A run of consecutive search results rendered as a single tile.
++ */
++interface MergedSearchResult {
++    // the context timelines of the run, joined at the shared pivot events
++    timeline: MatrixEvent[];
++    // indices into timeline of each run member's direct query match
++    ourEventsIndexes: number[];
++}
++
++function hasDirectMatch(result: SearchResult): boolean {
++    const index = result.context.getOurEventIndex();
++    return index >= 0 && index < result.context.getTimeline().length;
++}
++
++/**
++ * Two consecutive results overlap when the last event of the first context timeline is the
++ * first event of the next one, and both results contain a direct query match.
++ */
++function resultsOverlap(current: SearchResult, next: SearchResult): boolean {
++    const currentTimeline = current.context.getTimeline();
++    const nextTimeline = next.context.getTimeline();
++    if (currentTimeline.length === 0 || nextTimeline.length === 0) return false;
++
++    const pivot = currentTimeline[currentTimeline.length - 1];
++    return pivot.getId() === nextTimeline[0].getId() && hasDirectMatch(current) && hasDirectMatch(next);
++}
++
++/**
++ * Greedily splits results into runs where each result overlaps the previous one.
++ * Order is preserved; results that overlap nothing form singleton runs.
++ */
++function groupOverlappingResults(results: SearchResult[]): SearchResult[][] {
++    const runs: SearchResult[][] = [];
++    for (const result of results) {
++        const run = runs[runs.length - 1];
++        if (run && resultsOverlap(run[run.length - 1], result)) {
++            run.push(result);
++        } else {
++            runs.push([result]);
++        }
++    }
++    return runs;
++}
++
++function mergeResultRun(run: SearchResult[]): MergedSearchResult {
++    const [first, ...rest] = run;
++    const timeline = [...first.context.getTimeline()];
++    const ourEventsIndexes = [first.context.getOurEventIndex()];
++
++    for (const next of rest) {
++        const offset = timeline.length;
++        const nextOurEventIndex = next.context.getOurEventIndex();
++        // Skip index 0: it is the pivot already present as the last merged event.
++        timeline.push(...next.context.getTimeline().slice(1));
++        ourEventsIndexes.push(offset + (nextOurEventIndex - 1));
++    }
++
++    return { timeline, ourEventsIndexes };
++}
++
+ // XXX: why doesn't searching on name work?
+ export const RoomSearchView = forwardRef<ScrollPanel, Props>(
+     (
+@@ -213,35 +274,40 @@ export const RoomSearchView = forwardRef<ScrollPanel, Props>(
+             scrollPanel?.checkScroll();
+         };
+ 
+-        let lastRoomId: string;
+-
+-        for (let i = (results?.results?.length || 0) - 1; i >= 0; i--) {
+-            const result = results.results[i];
+-
++        const renderableResults = (results?.results ?? []).filter((result) => {
+             const mxEv = result.context.getEvent();
+             const roomId = mxEv.getRoomId();
+-            const room = client.getRoom(roomId);
+-            if (!room) {
++            if (!client.getRoom(roomId)) {
+                 // if we do not have the room in js-sdk stores then hide it as we cannot easily show it
+                 // As per the spec, an all rooms search can create this condition,
+                 // it happens with Seshat but not Synapse.
+                 // It will make the result count not match the displayed count.
+                 logger.log("Hiding search result from an unknown room", roomId);
+-                continue;
++                return false;
+             }
+ 
+-            if (!haveRendererForEvent(mxEv, roomContext.showHiddenEvents)) {
+-                // XXX: can this ever happen? It will make the result count
+-                // not match the displayed count.
+-                continue;
+-            }
++            // XXX: can this ever happen? It will make the result count
++            // not match the displayed count.
++            return haveRendererForEvent(mxEv, roomContext.showHiddenEvents);
++        });
++
++        let lastRoomId: string;
++
++        // Runs are rendered last-to-first, matching the order results have always been shown in.
++        const runs = groupOverlappingResults(renderableResults);
++        for (let i = runs.length - 1; i >= 0; i--) {
++            const run = runs[i];
++            const merged = mergeResultRun(run);
++
++            const mxEv = run[0].context.getEvent();
++            const roomId = mxEv.getRoomId();
+ 
+             if (scope === SearchScope.All) {
+                 if (roomId !== lastRoomId) {
+                     ret.push(
+                         <li key={mxEv.getId() + "-room"}>
+                             <h2>
+-                                {_t("Room")}: {room.name}
++                                {_t("Room")}: {client.getRoom(roomId)?.name}
+                             </h2>
+                         </li>,
+                     );
+@@ -249,14 +315,12 @@ export const RoomSearchView = forwardRef<ScrollPanel, Props>(
+                 }
+             }
+ 
+-            const resultLink = "#/room/" + roomId + "/" + mxEv.getId();
+-
+             ret.push(
+                 <SearchResultTile
+                     key={mxEv.getId()}
+-                    searchResult={result}
++                    timeline={merged.timeline}
++                    ourEventsIndexes={merged.ourEventsIndexes}
+                     searchHighlights={highlights}
+-                    resultLink={resultLink}
+                     permalinkCreator={permalinkCreator}
+                     onHeightChanged={onHeightChanged}
+                 />,
+diff --git a/src/components/views/rooms/SearchResultTile.tsx b/src/components/views/rooms/SearchResultTile.tsx
+index ccab281..1d0e961 100644
+--- a/src/components/views/rooms/SearchResultTile.tsx
++++ b/src/components/views/rooms/SearchResultTile.tsx
+@@ -16,7 +16,6 @@ limitations under the License.
+ */
+ 
+ import React from "react";
+-import { SearchResult } from "matrix-js-sdk/src/models/search-result";
+ import { MatrixEvent } from "matrix-js-sdk/src/models/event";
+ 
+ import RoomContext, { TimelineRenderingType } from "../../../contexts/RoomContext";
+@@ -29,13 +28,34 @@ import { wantsDateSeparator } from "../../../DateUtils";
+ import LegacyCallEventGrouper, { buildLegacyCallEventGroupers } from "../../structures/LegacyCallEventGrouper";
+ import { haveRendererForEvent } from "../../../events/EventTileFactory";
+ 
++/**
++ * Permalink for each timeline position. A matched event links to itself; a contextual event
++ * links to the nearest match, so that every link and interaction targets a real search hit.
++ */
++function buildResultLinks(timeline: MatrixEvent[], ourEventsIndexes: number[]): (string | undefined)[] {
++    return timeline.map((mxEv, j) => {
++        let nearest: number | undefined;
++        for (const matchIndex of ourEventsIndexes) {
++            const candidate = timeline[matchIndex];
++            if (!candidate) continue;
++            if (nearest === undefined || Math.abs(matchIndex - j) < Math.abs(nearest - j)) {
++                nearest = matchIndex;
++            }
++        }
++        if (nearest === undefined) return undefined;
++        const target = timeline[nearest];
++        return `#/room/${target.getRoomId()}/${target.getId()}`;
++    });
++}
++
+ interface IProps {
+-    // a matrix-js-sdk SearchResult containing the details of this result
+-    searchResult: SearchResult;
++    // The events to render, in chronological order. When several search results were merged,
++    // this is their context timelines joined at the shared pivot event.
++    timeline: MatrixEvent[];
++    // Indices into timeline of the events directly matching the search; all others are contextual
++    ourEventsIndexes: number[];
+     // a list of strings to be highlighted in the results
+     searchHighlights?: string[];
+-    // href for the highlights in this result
+-    resultLink?: string;
+     onHeightChanged?: () => void;
+     permalinkCreator?: RoomPermalinkCreator;
+ }
+@@ -50,7 +70,7 @@ export default class SearchResultTile extends React.Component<IProps> {
+     public constructor(props, context) {
+         super(props, context);
+ 
+-        this.buildLegacyCallEventGroupers(this.props.searchResult.context.getTimeline());
++        this.buildLegacyCallEventGroupers(this.props.timeline);
+     }
+ 
+     private buildLegacyCallEventGroupers(events?: MatrixEvent[]): void {
+@@ -58,8 +78,9 @@ export default class SearchResultTile extends React.Component<IProps> {
+     }
+ 
+     public render() {
+-        const result = this.props.searchResult;
+-        const resultEvent = result.context.getEvent();
++        const timeline = this.props.timeline;
++        const matchIndexes = new Set(this.props.ourEventsIndexes);
++        const resultEvent = timeline[this.props.ourEventsIndexes[0]];
+         const eventId = resultEvent.getId();
+ 
+         const ts1 = resultEvent.getTs();
+@@ -69,11 +90,11 @@ export default class SearchResultTile extends React.Component<IProps> {
+         const alwaysShowTimestamps = SettingsStore.getValue("alwaysShowTimestamps");
+         const threadsEnabled = SettingsStore.getValue("feature_threadstable");
+ 
+-        const timeline = result.context.getTimeline();
++        const links = buildResultLinks(timeline, this.props.ourEventsIndexes);
+         for (let j = 0; j < timeline.length; j++) {
+             const mxEv = timeline[j];
+             let highlights;
+-            const contextual = j != result.context.getOurEventIndex();
++            const contextual = !matchIndexes.has(j);
+             if (!contextual) {
+                 highlights = this.props.searchHighlights;
+             }
+@@ -117,7 +138,7 @@ export default class SearchResultTile extends React.Component<IProps> {
+                         contextual={contextual}
+                         highlights={highlights}
+                         permalinkCreator={this.props.permalinkCreator}
+-                        highlightLink={this.props.resultLink}
++                        highlightLink={links[j]}
+                         onHeightChanged={this.props.onHeightChanged}
+                         isTwelveHour={isTwelveHour}
+                         alwaysShowTimestamps={alwaysShowTimestamps}

@@ -2,7 +2,7 @@
  * Session PR Open Subcommand
  */
 
-import { resolveSessionContextWithFeedback } from "../session-context-resolver";
+import { resolveSessionRecord } from "./resolve-session-record";
 import {
   MinskyError,
   ResourceNotFoundError,
@@ -36,20 +36,7 @@ export async function sessionPrOpen(
 
   try {
     // Resolve session context using existing resolver
-    const resolvedContext = await resolveSessionContextWithFeedback({
-      sessionId: params.sessionId,
-      task: params.task,
-      repo: params.repo,
-      sessionProvider: sessionDB,
-      allowAutoDetection: true,
-    });
-
-    // Get the session record
-    const sessionRecord = await sessionDB.getSession(resolvedContext.sessionId);
-
-    if (!sessionRecord) {
-      throw new ResourceNotFoundError(`Session '${resolvedContext.sessionId}' not found`);
-    }
+    const { resolvedContext, sessionRecord } = await resolveSessionRecord(params, sessionDB);
 
     // Check if this is a GitHub repository backend
     const repoUrl = sessionRecord.repoUrl || "";

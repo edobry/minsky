@@ -78,7 +78,12 @@ describe("SessionFilmStage — realm roots + entity nodes", () => {
     const { world, layout } = buildFixture([ev()]);
     const onSelectEntity = mock(() => {});
     render(
-      <SessionFilmStage layout={layout} world={world} reducedMotion={false} onSelectEntity={onSelectEntity} />
+      <SessionFilmStage
+        layout={layout}
+        world={world}
+        reducedMotion={false}
+        onSelectEntity={onSelectEntity}
+      />
     );
     const node = layout.nodes.find((n) => n.entityId === "file:workspace:foo.ts");
     fireEvent.click(screen.getByTestId(`session-film-node-${node?.id}`));
@@ -88,7 +93,9 @@ describe("SessionFilmStage — realm roots + entity nodes", () => {
 
 describe("SessionFilmStage — avatars + policy denial receipts (AT4)", () => {
   test("an agent avatar renders in the iso.pastel companion color", () => {
-    const { world, layout } = buildFixture([ev({ actor: { kind: "agent", agentSessionId: "a1" } })]);
+    const { world, layout } = buildFixture([
+      ev({ actor: { kind: "agent", agentSessionId: "a1" } }),
+    ]);
     render(<SessionFilmStage layout={layout} world={world} reducedMotion={false} />);
     const avatar = screen.getByTestId("session-film-avatar-agent:a1");
     expect(avatar.getAttribute("class")).toContain("fill-iso-pastel");
@@ -112,7 +119,9 @@ describe("SessionFilmStage — avatars + policy denial receipts (AT4)", () => {
     render(<SessionFilmStage layout={layout} world={world} reducedMotion={false} />);
     const avatar = screen.getByTestId("session-film-avatar-policy:bypass-merge");
     expect(avatar.getAttribute("class")).toContain("fill-warn-red");
-    expect(avatar.getAttribute("data-receipt-path")).toBe("docs/architecture/hooks/bypass-merge.md");
+    expect(avatar.getAttribute("data-receipt-path")).toBe(
+      "docs/architecture/hooks/bypass-merge.md"
+    );
   });
 });
 
@@ -273,7 +282,12 @@ describe("SessionFilmStage — aliveness pass (mt#3226 SC 4 / AT 5)", () => {
     const events: SemanticEvent[] = [ev({ batchId: "b1" })];
     const { world, layout } = buildFixture(events);
     const { container } = render(
-      <SessionFilmStage layout={layout} world={world} reducedMotion={true} nowIso={events[0]?.tStart} />
+      <SessionFilmStage
+        layout={layout}
+        world={world}
+        reducedMotion={true}
+        nowIso={events[0]?.tStart}
+      />
     );
     // No bloom filter defs, no glow-underlay circles, no avatar glow, no
     // ambient scene marker — "renders no ambient animation classes/elements."
@@ -289,16 +303,23 @@ describe("SessionFilmStage — aliveness pass (mt#3226 SC 4 / AT 5)", () => {
     const events: SemanticEvent[] = [ev({ batchId: "b1" })];
     const { world, layout } = buildFixture(events);
     const { container } = render(
-      <SessionFilmStage layout={layout} world={world} reducedMotion={false} nowIso={events[0]?.tStart} />
+      <SessionFilmStage
+        layout={layout}
+        world={world}
+        reducedMotion={false}
+        nowIso={events[0]?.tStart}
+      />
     );
-    expect(screen.getByTestId("session-film-stage-scene").getAttribute("data-ambient")).toBe("true");
+    expect(screen.getByTestId("session-film-stage-scene").getAttribute("data-ambient")).toBe(
+      "true"
+    );
     expect(container.querySelector("defs filter")).not.toBeNull();
     const agentKey = [...world.agents.keys()][0];
     if (!agentKey) throw new Error("fixture agent missing — test setup bug");
     expect(screen.getByTestId(`session-film-avatar-glow-${agentKey}`)).toBeDefined();
-    expect(
-      screen.getByTestId(`session-film-avatar-${agentKey}`).className
-    ).toContain("session-film-avatar-float");
+    expect(screen.getByTestId(`session-film-avatar-${agentKey}`).className).toContain(
+      "session-film-avatar-float"
+    );
   });
 
   test("a touched entity renders a glow-underlay circle whose opacity reflects recency (brighter = more recent)", () => {
@@ -311,7 +332,12 @@ describe("SessionFilmStage — aliveness pass (mt#3226 SC 4 / AT 5)", () => {
 
     // Fresh touch, playhead AT the touch moment — near-max brightness.
     const { container: freshContainer } = render(
-      <SessionFilmStage layout={layout} world={world} reducedMotion={false} nowIso="2026-07-24T00:00:00.000Z" />
+      <SessionFilmStage
+        layout={layout}
+        world={world}
+        reducedMotion={false}
+        nowIso="2026-07-24T00:00:00.000Z"
+      />
     );
     const freshGlow = freshContainer.querySelector(`[data-testid="session-film-glow-${node.id}"]`);
     expect(freshGlow).not.toBeNull();
@@ -321,7 +347,12 @@ describe("SessionFilmStage — aliveness pass (mt#3226 SC 4 / AT 5)", () => {
 
     // Same touch, playhead an hour later — cooled, dimmer halo.
     const { container: staleContainer } = render(
-      <SessionFilmStage layout={layout} world={world} reducedMotion={false} nowIso="2026-07-24T01:00:00.000Z" />
+      <SessionFilmStage
+        layout={layout}
+        world={world}
+        reducedMotion={false}
+        nowIso="2026-07-24T01:00:00.000Z"
+      />
     );
     const staleGlow = staleContainer.querySelector(`[data-testid="session-film-glow-${node.id}"]`);
     const staleOpacity = Number((staleGlow as SVGCircleElement).style.opacity);
@@ -336,7 +367,14 @@ describe("SessionFilmStage — aliveness pass (mt#3226 SC 4 / AT 5)", () => {
     const { world, layout } = buildFixture(events);
     const node = layout.nodes.find((n) => n.entityId === "file:ws:brand-new.ts");
     if (!node) throw new Error("fixture node missing — test setup bug");
-    render(<SessionFilmStage layout={layout} world={world} reducedMotion={false} nowIso={events[0]?.tStart} />);
+    render(
+      <SessionFilmStage
+        layout={layout}
+        world={world}
+        reducedMotion={false}
+        nowIso={events[0]?.tStart}
+      />
+    );
     const el = screen.getByTestId(`session-film-node-${node.id}`);
     const circle = el.querySelector("circle");
     expect(circle?.getAttribute("class")).toContain("session-film-arrival-settle");
@@ -407,7 +445,9 @@ describe("SessionFilmStage — beam on every action (mt#3231 SC 7 / AT 7)", () =
   });
 
   test("a conversational (think) event renders no beam — nothing to beam to", () => {
-    const events: SemanticEvent[] = [ev({ batchId: "b1", verb: "think", actor: { kind: "agent", agentSessionId: "a1" } })];
+    const events: SemanticEvent[] = [
+      ev({ batchId: "b1", verb: "think", actor: { kind: "agent", agentSessionId: "a1" } }),
+    ];
     const { world, layout } = buildRowAwareFixture(events);
     render(<SessionFilmStage layout={layout} world={world} reducedMotion={false} />);
     expect(screen.queryAllByTestId(/session-film-beam-/).length).toBe(0);
@@ -445,7 +485,12 @@ describe("SessionFilmStage — node labels + hover + working click (mt#3231 SC 6
     const { world, layout } = buildFixture([ev()]);
     const onSelectEntity = mock(() => {});
     render(
-      <SessionFilmStage layout={layout} world={world} reducedMotion={false} onSelectEntity={onSelectEntity} />
+      <SessionFilmStage
+        layout={layout}
+        world={world}
+        reducedMotion={false}
+        onSelectEntity={onSelectEntity}
+      />
     );
     const node = layout.nodes.find((n) => n.entityId === "file:workspace:foo.ts");
     if (!node) throw new Error("fixture node missing — test setup bug");
@@ -553,7 +598,11 @@ describe("SessionFilmStage — node labels + hover + working click (mt#3231 SC 6
 describe("SessionFilmStage — real IMMEDIATE hover tooltip (mt#3258 SC 2, TOP priority)", () => {
   test("hovering a leaf node shows an immediate styled tooltip with kind/label/outcome — no tooltip before hover", () => {
     const events: SemanticEvent[] = [
-      ev({ target: { realm: "minsky-substrate", id: "minsky:task:mt#2544" }, verb: "write", outcome: undefined }),
+      ev({
+        target: { realm: "minsky-substrate", id: "minsky:task:mt#2544" },
+        verb: "write",
+        outcome: undefined,
+      }),
     ];
     const { world, layout } = buildFixture(events);
     render(<SessionFilmStage layout={layout} world={world} reducedMotion={false} />);
@@ -561,7 +610,10 @@ describe("SessionFilmStage — real IMMEDIATE hover tooltip (mt#3258 SC 2, TOP p
     if (!node) throw new Error("fixture node missing — test setup bug");
 
     expect(screen.queryByTestId("session-film-hover-tooltip")).toBeNull();
-    fireEvent.mouseEnter(screen.getByTestId(`session-film-node-${node.id}`), { clientX: 100, clientY: 200 });
+    fireEvent.mouseEnter(screen.getByTestId(`session-film-node-${node.id}`), {
+      clientX: 100,
+      clientY: 200,
+    });
     const tooltip = screen.getByTestId("session-film-hover-tooltip");
     expect(tooltip.textContent).toContain("write");
     // mt#3795: an absent outcome reads "unresolved" — it never claims the event is still running.
@@ -583,12 +635,17 @@ describe("SessionFilmStage — real IMMEDIATE hover tooltip (mt#3258 SC 2, TOP p
   });
 
   test("a spawn-bud node also shows an immediate hover tooltip", () => {
-    const events: SemanticEvent[] = [ev({ verb: "spawn", target: { realm: "agents", id: "agents:Explore" } })];
+    const events: SemanticEvent[] = [
+      ev({ verb: "spawn", target: { realm: "agents", id: "agents:Explore" } }),
+    ];
     const { world, layout } = buildFixture(events);
     render(<SessionFilmStage layout={layout} world={world} reducedMotion={false} />);
     const node = layout.nodes.find((n) => n.entityId === "agents:Explore");
     if (!node) throw new Error("fixture node missing — test setup bug");
-    fireEvent.mouseEnter(screen.getByTestId(`session-film-node-${node.id}`), { clientX: 5, clientY: 5 });
+    fireEvent.mouseEnter(screen.getByTestId(`session-film-node-${node.id}`), {
+      clientX: 5,
+      clientY: 5,
+    });
     expect(screen.getByTestId("session-film-hover-tooltip")).toBeDefined();
   });
 });
@@ -600,7 +657,13 @@ describe("SessionFilmStage — persistent hot-label on recently-touched nodes (m
     const nowIso = "2026-07-24T00:00:00.000Z"; // elapsed = 0 -> brightness = 1
     const layout = computeStageLayout(world, nowIso, DEFAULT_SESSION_FILM_CONFIG);
     render(
-      <SessionFilmStage layout={layout} world={world} reducedMotion={false} nowIso={nowIso} config={DEFAULT_SESSION_FILM_CONFIG} />
+      <SessionFilmStage
+        layout={layout}
+        world={world}
+        reducedMotion={false}
+        nowIso={nowIso}
+        config={DEFAULT_SESSION_FILM_CONFIG}
+      />
     );
     const node = layout.nodes.find((n) => n.entityId === "file:workspace:foo.ts");
     if (!node) throw new Error("fixture node missing — test setup bug");
@@ -613,7 +676,13 @@ describe("SessionFilmStage — persistent hot-label on recently-touched nodes (m
     const nowIso = "2026-07-24T00:00:00.000Z";
     const layout = computeStageLayout(world, nowIso, DEFAULT_SESSION_FILM_CONFIG);
     render(
-      <SessionFilmStage layout={layout} world={world} reducedMotion={true} nowIso={nowIso} config={DEFAULT_SESSION_FILM_CONFIG} />
+      <SessionFilmStage
+        layout={layout}
+        world={world}
+        reducedMotion={true}
+        nowIso={nowIso}
+        config={DEFAULT_SESSION_FILM_CONFIG}
+      />
     );
     const node = layout.nodes.find((n) => n.entityId === "file:workspace:foo.ts");
     if (!node) throw new Error("fixture node missing — test setup bug");
@@ -626,7 +695,13 @@ describe("SessionFilmStage — persistent hot-label on recently-touched nodes (m
     const nowIso = "2026-07-24T02:00:00.000Z"; // 2 hours later -> brightness ~0
     const layout = computeStageLayout(world, nowIso, DEFAULT_SESSION_FILM_CONFIG);
     render(
-      <SessionFilmStage layout={layout} world={world} reducedMotion={false} nowIso={nowIso} config={DEFAULT_SESSION_FILM_CONFIG} />
+      <SessionFilmStage
+        layout={layout}
+        world={world}
+        reducedMotion={false}
+        nowIso={nowIso}
+        config={DEFAULT_SESSION_FILM_CONFIG}
+      />
     );
     const node = layout.nodes.find((n) => n.entityId === "file:workspace:foo.ts");
     if (!node) throw new Error("fixture node missing — test setup bug");
@@ -724,9 +799,7 @@ describe("SessionFilmStage — entity inspector panel (mt#3793)", () => {
   });
 
   test("a spawn target is named a subagent kind rather than linked to a conversation", () => {
-    const events = [
-      ev({ verb: "spawn", target: { realm: "agents", id: "agents:Explore" } }),
-    ];
+    const events = [ev({ verb: "spawn", target: { realm: "agents", id: "agents:Explore" } })];
     const panel = openPanelFor("agents:Explore", events);
 
     expect(panel.textContent).toContain("subagent kind");

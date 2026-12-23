@@ -13,6 +13,7 @@
 
 import type { Ask, AskKind, AttentionCost, TransportKind } from "../types";
 import type { AskRepository } from "../repository";
+import { ASK_KIND_VALUES, ASK_STATE_VALUES } from "../../storage/schemas/ask-schema";
 
 // ---------------------------------------------------------------------------
 // Responder → TransportKind mapping
@@ -221,16 +222,6 @@ function isPreRoutingCancelledOrExpired(ask: Ask): boolean {
 // getRollupForTask
 // ---------------------------------------------------------------------------
 
-const ALL_KINDS: AskKind[] = [
-  "capability.escalate",
-  "information.retrieve",
-  "authorization.approve",
-  "direction.decide",
-  "coordination.notify",
-  "quality.review",
-  "stuck.unblock",
-];
-
 const ORDINAL_WEIGHTS: Record<string, number> = {
   quick: 1,
   medium: 2,
@@ -251,7 +242,9 @@ export async function getRollupForTask(repo: AskRepository, taskId: string): Pro
   const included = all.filter((a) => !isPreRoutingCancelledOrExpired(a));
 
   // Per-kind counts
-  const kindCounts: KindCounts = Object.fromEntries(ALL_KINDS.map((k) => [k, 0])) as KindCounts;
+  const kindCounts: KindCounts = Object.fromEntries(
+    ASK_KIND_VALUES.map((k) => [k, 0])
+  ) as KindCounts;
   for (const ask of included) {
     if (ask.kind in kindCounts) {
       kindCounts[ask.kind]++;
@@ -297,19 +290,8 @@ export async function getRollupForTask(repo: AskRepository, taskId: string): Pro
  */
 export async function getRollupForKind(repo: AskRepository, kind: AskKind): Promise<KindRollup> {
   // Query all states and filter by kind.
-  const allStates = [
-    "detected",
-    "classified",
-    "routed",
-    "suspended",
-    "responded",
-    "closed",
-    "cancelled",
-    "expired",
-  ] as const;
-
   const allAsks: Ask[] = [];
-  for (const state of allStates) {
+  for (const state of ASK_STATE_VALUES) {
     const subset = await repo.listByState(state);
     allAsks.push(...subset.filter((a) => a.kind === kind));
   }

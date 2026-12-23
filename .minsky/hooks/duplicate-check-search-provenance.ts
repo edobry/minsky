@@ -42,13 +42,20 @@
 // @see .minsky/hooks/duplicate-signature-scan.ts — the verdict-correctness gate
 // @see mem#966 — the incident and the general rule
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput } from "./types";
 import type { ToolHookInput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
-import { extractToolUseNames } from "./transcript";
+import { extractToolUseNames, resolveWriterTranscriptLines } from "./transcript";
+import type { TranscriptLine } from "./transcript";
 // Imported for local use as well as re-exported below: `export … from` re-exports
 // without binding the name in this module's scope, and `run()` calls it.
-import { sessionRanASearch } from "./evidence-provenance-table";
+import {
+  extractNamedQueries,
+  namedQueryWasRun,
+  sessionRanASearch,
+  sessionSearchQueries,
+} from "./evidence-provenance-table";
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -155,17 +162,53 @@ export function buildProvenanceWarning(): string {
   );
 }
 
+/**
+ * The advisory for a record whose named query does not match any search this
+ * session actually ran (mt#4975).
+ *
+ * Distinct from {@link buildProvenanceWarning} because the situation is
+ * different and so is the fix: a search DID run here, so "run the search now"
+ * is not the whole instruction — the specific query the record names is the
+ * thing with no call behind it, and that is usually because the record was
+ * assembled from a SIBLING task's results and written up as if re-run.
+ */
+export function buildNamedQueryWarning(namedQueries: readonly string[]): string {
+  const quoted = namedQueries.map((q) => `  - "${q}"`).join("\n");
+  return (
+    `[duplicate-check-search-provenance] This spec's duplicate-check record names a ` +
+    `specific query, and no search in this session matches it:\n\n${quoted}\n\n` +
+    `Searches DID run this session — they just were not these. The usual cause is a ` +
+    `record assembled from an earlier task's results and written up as if re-run, which ` +
+    `reads exactly like a diligent record and is why nothing downstream catches it.\n\n` +
+    `Run the named query now and correct the record to match what it returned. If you ` +
+    `meant a query you actually ran, quote that one instead.\n\n` +
+    `This matters because the record's whole function is to be EVIDENCE that you looked, ` +
+    `and you are its only witness. mt#4975 was filed after exactly this cleared: the ` +
+    `named query, run afterwards, returned an open task owning half the new task's scope ` +
+    `as its top hit.\n` +
+    `Override: ${OVERRIDE_ENV_VAR}=1`
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Dispatcher entry point (ADR-028 D1/D2)
 // ---------------------------------------------------------------------------
 
-export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | null {
+/**
+ * Injectable seams for `run()`. The dispatcher passes none; tests pass a
+ * transcript reader so a subagent fixture is value-only rather than a real file.
+ */
+export interface RunDeps {
+  parseTranscript?: (path: string) => TranscriptLine[];
+}
+
+export function run(
+  input: ToolHookInput,
+  ctx: DispatchContext,
+  deps: RunDeps = {}
+): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  if (
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes"
-  ) {
+  if (isTruthyEnvValue(overrideVal)) {
     return {
       auditLines: [
         `[duplicate-check-search-provenance] OVERRIDE: ack=${overrideVal} session=${
@@ -178,10 +221,27 @@ export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | 
   const spec = input.tool_input?.["spec"];
   const record = extractDuplicateCheckRecord(typeof spec === "string" ? spec : undefined);
 
+  // WHICH transcript the claim is judged against (mt#5108). `transcriptLines`
+  // is the parent's by construction (mt#3293); a subagent that ran its own
+  // `tasks_search` and then filed the task has those calls in its own file, and
+  // judged against the parent its truthful record read as fabricated — 3 of the
+  // 4 fires on subagent creates in one 30-day window, each one injected at the
+  // subagent. Writer-only, same helper and same measurement as the sibling.
+  const writer = resolveWriterTranscriptLines(
+    input.agent_id,
+    ctx.transcriptCandidates,
+    ctx.transcriptLines,
+    deps.parseTranscript
+  );
+
   const base = {
-    ts: new Date().toISOString(),
+    timestamp: new Date().toISOString(),
     sessionId: input.session_id ?? null,
     title: typeof input.tool_input?.["title"] === "string" ? input.tool_input["title"] : null,
+    // Which agent filed the task, and which transcript the verdict rests on —
+    // so a reviewer can open the file the guard actually read.
+    writerAgentId: input.agent_id ?? null,
+    judgedTranscript: writer.source,
   };
 
   // No record, or a record that claims nothing: not this guard's concern. The
@@ -191,9 +251,23 @@ export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | 
     return { calibration: { ...base, outcome: "clean", reason: "no search claim in the record" } };
   }
 
+  if (writer.source === "writer-missing") {
+    // A subagent create whose transcript is not among the candidates. Judging
+    // it against the parent would reproduce the pre-mt#5108 miss under a
+    // verdict; `skipped` with the file named keeps the outage countable.
+    return {
+      calibration: {
+        ...base,
+        outcome: "skipped",
+        reason: `writer transcript agent-${input.agent_id}.jsonl not among candidates`,
+      },
+    };
+  }
+
   // Read the transcript the dispatcher already parsed (D6) rather than
   // re-parsing it — the same seam `constructed-identifier-batch-detector` uses.
-  const lines = ctx.transcriptLines;
+  // For a subagent write that is the writer's own file, parsed once here.
+  const lines = writer.lines;
   if (!lines || lines.length === 0) {
     // A claim we cannot adjudicate is recorded as skipped, never as clean. A
     // guard whose "no transcript" path returned a pass would report an outage
@@ -204,6 +278,38 @@ export function run(input: ToolHookInput, ctx: DispatchContext): GuardOutcome | 
     };
   }
 
+  // mt#4975: when the record NAMES its queries, compare THEM — not merely that
+  // some search occurred. Presence alone cleared a record naming two queries
+  // that were never issued (2026-09-04T19:02:20Z), because the session had run
+  // unrelated searches for a sibling task.
+  const namedQueries = extractNamedQueries(record ?? "");
+  if (namedQueries.length > 0) {
+    const actualQueries = sessionSearchQueries(lines);
+    if (namedQueryWasRun(namedQueries, actualQueries)) {
+      return {
+        calibration: { ...base, outcome: "clean", reason: "named query matched a call" },
+      };
+    }
+    return {
+      additionalContext: buildNamedQueryWarning(namedQueries),
+      calibration: {
+        ...base,
+        outcome: "matched",
+        reason: "named query not found among this session's searches",
+        record: record?.slice(0, 300) ?? null,
+        // Recorded so this branch can be replayed from the log alone. mt#4665
+        // is the sibling finding: a record that drops the per-search detail its
+        // own discharge depends on can never be re-measured.
+        namedQueries,
+        actualQueryCount: actualQueries.length,
+      },
+    };
+  }
+
+  // The record claims a search without quoting one ("Searched for calibration
+  // coverage."). There is nothing to compare, so this stays on the presence
+  // check — unchanged behavior, and the branch `refs_status` claims take, since
+  // a cross-reference names ids rather than a query.
   if (sessionRanASearch(extractToolUseNames(lines))) {
     return { calibration: { ...base, outcome: "clean", reason: "search claim matched a call" } };
   }

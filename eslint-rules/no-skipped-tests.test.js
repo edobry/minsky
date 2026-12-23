@@ -8,11 +8,43 @@
 
 // eslint-disable-next-line no-restricted-imports -- ESLint rule tests must use .js extension for direct rule loading
 import rule from "./no-skipped-tests.js";
-import { RuleTester } from "eslint";
+import { describe, expect, test } from "bun:test";
+import { ESLint, RuleTester } from "eslint";
 
 const TEST_FILENAME = "src/domain/example.test.ts";
 const SPEC_FILENAME = "src/domain/example.spec.ts";
 const NON_TEST_FILENAME = "src/domain/example.ts";
+
+describe("no-skipped-tests in the repository ESLint configuration", () => {
+  const eslint = new ESLint();
+  const ruleId = "custom/no-skipped-tests";
+  const testFiles = [
+    TEST_FILENAME,
+    SPEC_FILENAME,
+    "src/cockpit/web/App.test.tsx",
+    "src/cockpit/web/App.spec.tsx",
+    "src/domain/example.test.js",
+    "src/domain/example.spec.js",
+    "src/domain/example.test.jsx",
+    "src/domain/example.spec.jsx",
+  ];
+
+  for (const filePath of [...testFiles, NON_TEST_FILENAME]) {
+    for (const method of ["test.skip", "test.todo", "test"]) {
+      const forbidden = filePath !== NON_TEST_FILENAME && method !== "test";
+      test(`${forbidden ? "rejects" : "allows"} ${method} in ${filePath}`, async () => {
+        const body = filePath.endsWith("x") ? "<span />" : "42";
+        const [result] = await eslint.lintText(`${method}("example", () => ${body});`, {
+          filePath,
+        });
+        // An ignored path or parser error cannot stand in for a clean control.
+        expect(result.messages.filter((message) => !message.ruleId || message.fatal)).toEqual([]);
+        const diagnostics = result.messages.filter((message) => message.ruleId === ruleId);
+        expect(diagnostics.map((message) => message.severity)).toEqual(forbidden ? [2] : []);
+      });
+    }
+  }
+});
 
 const ruleTester = new RuleTester({
   languageOptions: {

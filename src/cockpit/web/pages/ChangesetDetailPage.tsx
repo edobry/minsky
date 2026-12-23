@@ -16,7 +16,8 @@
  * whose pullRequest.number matches, then returns { pr, session, commits }.
  * Each enrichment degrades independently — only a wholly unresolvable id is a 404.
  */
-import { useParams, Link } from "react-router-dom";
+import { useParams } from "react-router-dom";
+import { Breadcrumb } from "../components/Breadcrumb";
 import { useQuery } from "@tanstack/react-query";
 import { ChangesetDetail, type ChangesetDetailPayload } from "../widgets/ChangesetDetail";
 import { LoadingState } from "../components/LoadingState";
@@ -55,16 +56,9 @@ export function ChangesetDetailPage() {
   return (
     <div className="p-4 max-w-3xl mx-auto w-full">
       {/* Breadcrumb */}
-      <nav
-        className="flex items-center gap-1.5 text-xs text-muted-foreground mb-3"
-        aria-label="Breadcrumb"
-      >
-        <Link to="/changesets" className="hover:text-foreground transition-colors">
-          Changesets
-        </Link>
-        <span aria-hidden="true">/</span>
+      <Breadcrumb to="/changesets" label="Changesets">
         <CopyId type="changeset" id={changesetId} />
-      </nav>
+      </Breadcrumb>
 
       {query.isError ? (
         <ErrorState prefix="Failed to load changeset" error={query.error} />
@@ -76,8 +70,7 @@ export function ChangesetDetailPage() {
         <div className="flex flex-col gap-1 py-8 text-center">
           <p className="text-sm text-muted-foreground">Changeset not found.</p>
           <p className="text-xs text-muted-foreground/70">
-            The changeset id may be invalid, or the associated session record may have been
-            removed.
+            The changeset id may be invalid, or the associated session record may have been removed.
           </p>
         </div>
       )}

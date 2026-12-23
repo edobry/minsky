@@ -275,3 +275,13 @@ export function readAuthoredSpecText(
 
   return miss;
 }
+
+/**
+ * The task id an edit-seam write targets, which is the referent of "this task".
+ *
+ * `tasks_create` carries none, and that is correct rather than a gap.
+ */
+export function targetTaskId(toolInput: Record<string, unknown> | undefined): string | null {
+  const raw = toolInput?.["taskId"];
+  return typeof raw === "string" && raw.trim() !== "" ? raw : null;
+}

@@ -15,7 +15,9 @@
 //   R3: future-behavior commitments ("going forward I will X")
 //   R4: decline-to-retrospective ("no need for a full retrospective")
 //
-// Plus user-correction signals in the current prompt ("why did you do that?"),
+// Plus user-correction signals in the current prompt ("why did you do that?") —
+// a pattern list, with embedding nomination and a model confirm above it for
+// corrections worded outside the list (./retrospective-user-correction.ts) —
 // and method-redirect signals (mt#2446): the user redirecting HOW the agent
 // should have arrived at an answer ("you should do some research on the
 // appropriate way to handle this") after the agent produced a design —
@@ -36,7 +38,6 @@ import {
   resolveParentTranscriptLinesForPath,
   resolveCompletedTurnWithAnchor,
   extractAssistantText,
-  extractLastUserMessage,
   findRealPromptIndices,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
@@ -79,9 +80,27 @@ import {
   type ConfirmDeps,
 } from "../../packages/domain/src/detectors/llm-confirm";
 import { resolveConfirmDeps } from "../../packages/domain/src/detectors/llm-confirm-factory";
+import { scrubText } from "../../packages/domain/src/transcripts/credential-scrubber";
 import { ensureHookDomainBootstrap } from "./domain-bootstrap";
+import { recordGuardCheckSkip } from "./guard-health";
+import type { GuardHealthRecordOptions } from "./guard-health";
+import { recordFireLogEntry } from "./fire-log";
+import type { FireLogRecordOptions } from "./fire-log";
 import { flagKey, readFlagged, turnKeyFor } from "./turn-end-scan-store";
 import { cappedEvidenceLines } from "./guard-feedback-format";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import {
+  USER_CORRECTION_CONFIRMED_INJECTS,
+  USER_CORRECTION_FAMILY,
+  detectUserCorrectionByMeaning,
+  firingUserPrompt,
+  reportedPhrase,
+  startUserCorrectionLadder,
+  userCorrectionLadderNeedsRecord,
+  userCorrectionRecordFields,
+  type UserCorrectionLadderResult,
+} from "./retrospective-user-correction";
 
 // ---------------------------------------------------------------------------
 // Public API: exported constants
@@ -558,7 +577,7 @@ export const RUNG3_DISABLE_ENV_VAR = "MINSKY_DISABLE_RUNG3_CONFIRM";
 
 function isEnvFlagSet(name: string): boolean {
   const value = process.env[name];
-  return value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes";
+  return isTruthyEnvValue(value);
 }
 
 function isNominationDisabled(): boolean {
@@ -591,6 +610,31 @@ export interface JudgedInputCapture {
   nominationContexts: { family: string; context: string }[];
 }
 
+/**
+ * The calibration-record fields for a degraded Rung 2 (mt#5051).
+ *
+ * `nomination_degraded` stays a member of the `DegradedReason` union — a clean
+ * classification key — and `nomination_degraded_detail` carries the cause
+ * (`<provider>: <scrubbed reason>` for `provider-unavailable`, the bootstrap
+ * error for `bootstrap-failed`). Before this the detail never reached the
+ * record, so a fault and the healthy no-key state were one line in the log.
+ * Shared by every writer so a fourth site cannot drop the detail silently —
+ * and the detail is credential-scrubbed HERE, at the boundary the records are
+ * written through, so the invariant does not depend on every producer upstream
+ * having scrubbed (PR #3731 R1). The resolver scrubs its own `reason` too;
+ * scrubbing is idempotent, and this is the one place a bypass cannot skip.
+ */
+export function nominationDegradedFields(
+  reason: DegradedReason | undefined,
+  detail: string | undefined
+): { nomination_degraded?: DegradedReason; nomination_degraded_detail?: string } {
+  if (reason === undefined) return {};
+  return {
+    nomination_degraded: reason,
+    ...(detail !== undefined ? { nomination_degraded_detail: scrubText(detail).text } : {}),
+  };
+}
+
 export interface NominatedDetection {
   matches: TriggerMatch[];
   /** Set when the Rung-2 stage could not run; the caller still injects on Rung 1. */
@@ -619,6 +663,8 @@ export interface NominatedDetection {
     attempted: boolean;
     degraded?: boolean;
     degradedReason?: ConfirmDegradedReason;
+    /** Credential-scrubbed provider error text behind `degradedReason` (mt#5448). */
+    degradedDetail?: string;
     latencyMs?: number;
   };
   /**
@@ -641,6 +687,129 @@ export interface NominatedDetection {
  * Never throws: every Rung-2 failure degrades to the Rung-1 result.
  */
 export async function detectTriggerPhrasesWithNomination(
+  text: string,
+  deps?: NominationDeps | null,
+  confirmDeps?: ConfirmDeps | null
+): Promise<NominatedDetection> {
+  return detectWithNominationStages(text, deps, confirmDeps);
+}
+
+/**
+ * The hook entry point (mt#5448): detect, then record stage health. Both live
+ * hooks go through this, so a hook cannot forget the recording. Deliberately a
+ * separate function rather than an inference from "no deps were injected":
+ * the corpus replay script also passes no deps, and must not write the
+ * operator's guard-health or fire logs. `detectTriggerPhrasesWithNomination`
+ * stays free of side effects.
+ */
+export async function detectTriggerPhrasesForHook(
+  text: string,
+  recordOptions?: Parameters<typeof recordStageHealth>[1],
+  detect: (text: string) => Promise<NominatedDetection> = detectTriggerPhrasesWithNomination
+): Promise<NominatedDetection> {
+  const detected = await detect(text);
+  recordStageHealth(detected, recordOptions);
+  return detected;
+}
+
+/** guard-health names for the two learned stages (mt#5448). */
+export const NOMINATION_HEALTH_GUARD = "retrospective-trigger-nomination";
+export const CONFIRM_HEALTH_GUARD = "retrospective-trigger-confirm";
+
+/**
+ * Degraded reasons that mean the provider was reached for (or could not be
+ * reached) and failed — a dead dependency. `timeout` counts: a provider that
+ * does not answer is failing the stage. Excluded on purpose:
+ * - `provider-unconfigured`: the healthy no-key state (mt#5051 / mt#5113 own it).
+ * - `schema-mismatch`, `provider-shape-mismatch`, `non-semantic-provider`: the
+ *   provider ANSWERED; the fault is the model/config pairing, not a dead
+ *   dependency, and is diagnosable from the evaluation record.
+ */
+const DEAD_DEPENDENCY_REASONS: ReadonlySet<string> = new Set([
+  "provider-error",
+  "provider-unavailable",
+  "bootstrap-failed",
+  "timeout",
+]);
+
+export interface StageHealthPlan {
+  skips: { guardName: string; reason: string }[];
+  clean: string[];
+}
+
+/**
+ * Pure: which stages of one detection should count as a dead-dependency skip,
+ * and which as evidence of a clean run (so a recovered provider clears the
+ * streak at once instead of waiting out the 24h age-out).
+ */
+export function planStageHealth(detected: NominatedDetection): StageHealthPlan {
+  const plan: StageHealthPlan = { skips: [], clean: [] };
+
+  const nomReason = detected.degradedReason;
+  if (nomReason !== undefined) {
+    if (DEAD_DEPENDENCY_REASONS.has(nomReason)) {
+      const detail = detected.degradedDetail ? `: ${scrubText(detected.degradedDetail).text}` : "";
+      plan.skips.push({ guardName: NOMINATION_HEALTH_GUARD, reason: `${nomReason}${detail}` });
+    }
+  } else if (detected.capture !== undefined) {
+    // Reached the nominate call and it did not degrade. A kill-switch or
+    // meta-discussion return carries no capture and proves nothing.
+    plan.clean.push(NOMINATION_HEALTH_GUARD);
+  }
+
+  const r3 = detected.rung3;
+  if (r3?.attempted) {
+    if (r3.degraded !== true) {
+      plan.clean.push(CONFIRM_HEALTH_GUARD);
+    } else if (r3.degradedReason !== undefined && DEAD_DEPENDENCY_REASONS.has(r3.degradedReason)) {
+      const detail = r3.degradedDetail ? `: ${scrubText(r3.degradedDetail).text}` : "";
+      plan.skips.push({ guardName: CONFIRM_HEALTH_GUARD, reason: `${r3.degradedReason}${detail}` });
+    }
+  }
+  return plan;
+}
+
+/**
+ * Record the plan through the existing guard-health tracker (skips, `infra`)
+ * and the fire-log (clean runs, which is what guard-health's recovery join
+ * reads). Never throws and never changes what the scanner injects.
+ */
+export function recordStageHealth(
+  detected: NominatedDetection,
+  options?: { health?: GuardHealthRecordOptions; fire?: FireLogRecordOptions }
+): void {
+  try {
+    const plan = planStageHealth(detected);
+    for (const skip of plan.skips) {
+      recordGuardCheckSkip(
+        {
+          guardName: skip.guardName,
+          event: "RetrospectiveTriggerScan",
+          reason: skip.reason,
+          causeClass: "infra",
+        },
+        options?.health
+      );
+    }
+    for (const guardName of plan.clean) {
+      recordFireLogEntry(
+        {
+          guardName,
+          event: "RetrospectiveTriggerScan",
+          decision: "allow",
+          guardOutcome: "decided",
+          durationMs: detected.rung3?.latencyMs ?? 0,
+        },
+        options?.fire
+      );
+    }
+  } catch {
+    // intentional-swallow: health recording is observational; it must never
+    // reach into the scanner's injection path (ADR-024).
+  }
+}
+
+async function detectWithNominationStages(
   text: string,
   deps?: NominationDeps | null,
   confirmDeps?: ConfirmDeps | null
@@ -690,15 +859,34 @@ export async function detectTriggerPhrasesWithNomination(
     // names the embedding-factory call as one of the three it must precede.
     const bootstrap = await ensureHookDomainBootstrap();
     if (!bootstrap.ok) {
+      // Until mt#5051 this was labelled `provider-unconfigured` — the same
+      // misattribution mt#5000 found in the stale-state scan, one hook over.
       return {
         matches: rung1,
-        degradedReason: "provider-unconfigured",
+        degradedReason: "bootstrap-failed",
+        degradedDetail: scrubText(bootstrap.error).text,
         nominatedFamilies: [],
         confirmedFamilies: [],
         capture,
       };
     }
-    resolved = await resolveNominationDeps();
+    // mt#5051: the resolver says which degraded state it is in, and the two are
+    // rendered as distinct labels (ADR-035 rule 3). `provider-unconfigured` is
+    // the healthy no-key state; `provider-unavailable` is a fault, with the
+    // provider plus the resolver's already-scrubbed cause in `degradedDetail`
+    // so the calibration record carries WHY, not only THAT.
+    const resolution = await resolveNominationDeps();
+    if (resolution.kind === "unavailable") {
+      return {
+        matches: rung1,
+        degradedReason: "provider-unavailable",
+        degradedDetail: `${resolution.provider}: ${resolution.reason}`,
+        nominatedFamilies: [],
+        confirmedFamilies: [],
+        capture,
+      };
+    }
+    resolved = resolution.kind === "resolved" ? resolution.deps : null;
   } else {
     resolved = deps;
   }
@@ -793,7 +981,13 @@ export async function detectTriggerPhrasesWithNomination(
       rung3 = {
         attempted: true,
         ...(confirmResult.degraded
-          ? { degraded: true, degradedReason: confirmResult.degradedReason }
+          ? {
+              degraded: true,
+              degradedReason: confirmResult.degradedReason,
+              ...(confirmResult.degradedDetail !== undefined
+                ? { degradedDetail: scrubText(confirmResult.degradedDetail).text }
+                : {}),
+            }
           : {}),
         ...(confirmResult.latencyMs !== undefined ? { latencyMs: confirmResult.latencyMs } : {}),
       };
@@ -1162,6 +1356,16 @@ export function buildReminder(matches: TriggerMatch[]): string {
 export interface RunDeps {
   /** Defaults to the real `appendEvaluationRecord`. */
   appendEvaluationRecordFn?: (cwd: string, record: Record<string, unknown>) => void;
+  /**
+   * Defaults to the hook entry point, which also records stage health. A
+   * substitute is called as given, so a test's stub writes nothing to the
+   * operator's guard-health or fire logs.
+   */
+  detectAssistantFn?: (text: string) => Promise<NominatedDetection>;
+  /** Defaults to the real user-prompt ladder. */
+  detectUserCorrectionByMeaningFn?: typeof detectUserCorrectionByMeaning;
+  /** Defaults to `USER_CORRECTION_CONFIRMED_INJECTS`; tests exercise both settings. */
+  userCorrectionInjects?: boolean;
 }
 
 /**
@@ -1175,11 +1379,13 @@ export async function run(
   runDeps: RunDeps = {}
 ): Promise<GuardOutcome | null> {
   const appendEvaluation = runDeps.appendEvaluationRecordFn ?? appendEvaluationRecord;
+  const detectAssistant =
+    runDeps.detectAssistantFn ?? ((text: string) => detectTriggerPhrasesForHook(text));
+  const detectUserByMeaning =
+    runDeps.detectUserCorrectionByMeaningFn ?? detectUserCorrectionByMeaning;
+  const userInjects = runDeps.userCorrectionInjects ?? USER_CORRECTION_CONFIRMED_INJECTS;
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -1189,9 +1395,11 @@ export async function run(
     };
   }
 
-  if (!input.transcript_path) return null;
   const lines = ctx.transcriptLines;
-  if (lines.length === 0) return null;
+  // The firing prompt comes from the event, so a conversation's first prompt
+  // is judged even though no transcript exists for it yet.
+  const firingPrompt = firingUserPrompt(input, lines);
+  if (firingPrompt.length === 0 && (!input.transcript_path || lines.length === 0)) return null;
 
   // mt#3036: widened `/retrospective` invocation look-back (K=5 turns), so
   // multi-turn advisor retrospectives don't false-fire on the output turn's
@@ -1214,6 +1422,7 @@ export async function run(
 
   const allMatches: TriggerMatch[] = [];
   let nominationDegradedReason: DegradedReason | undefined;
+  let nominationDegradedDetail: string | undefined;
   let nominatedFamilies: string[] = [];
   let nominationEnforcing = false;
   let confirmedFamilies: string[] = [];
@@ -1221,6 +1430,30 @@ export async function run(
   let judgedCapture: JudgedInputCapture | undefined;
   let assistantScanned = false;
   let dedupError: string | undefined;
+
+  // The user-prompt ladder is STARTED here and joined after the assistant-turn
+  // scan. Each ladder may spend its whole nomination and confirm budget, and
+  // run back to back the two would not fit inside this guard's timeout.
+  let userText = "";
+  let userRung1: TriggerMatch[] = [];
+  let userLadderPending: Promise<UserCorrectionLadderResult> | undefined;
+  try {
+    userText = firingPrompt;
+    if (userText) {
+      userRung1 = detectUserCorrection(userText);
+      // Rung 1 stays authoritative: the meaning stages run only where it
+      // matched nothing, so they can add a fire and never change one.
+      if (userRung1.length === 0 && !isNominationDisabled()) {
+        userLadderPending = startUserCorrectionLadder(userText, detectUserByMeaning, {
+          confirm: !isEnvFlagSet(RUNG3_DISABLE_ENV_VAR),
+        });
+      }
+    }
+  } catch (err) {
+    process.stderr.write(
+      `[retrospective-trigger-scanner] User-correction detection error: ${getLoggableErrorSummary(err)}\n`
+    );
+  }
 
   let runAssistantText = "";
   // PR #2918 R1: the resolved window is hoisted so the excerpt below reuses the
@@ -1246,8 +1479,9 @@ export async function run(
         // and is recorded on the calibration line rather than silently
         // dropped.
         assistantScanned = true;
-        const detected = await detectTriggerPhrasesWithNomination(runAssistantText);
+        const detected = await detectAssistant(runAssistantText);
         nominationDegradedReason = detected.degradedReason;
+        nominationDegradedDetail = detected.degradedDetail;
         nominatedFamilies = detected.nominatedFamilies;
         nominationEnforcing = detected.enforcing === true;
         confirmedFamilies = detected.confirmedFamilies;
@@ -1276,10 +1510,21 @@ export async function run(
   // a recent `/retrospective` — user course-correction signals must not be
   // suppressed by a completed retro (PR #2169 R1; mirrors mt#2672's
   // policy that user-correction is not meta-suppressed).
+  let userLadder: UserCorrectionLadderResult | undefined;
+  let userLadderInjected = false;
   try {
-    const userText = extractLastUserMessage(lines);
     if (userText) {
-      allMatches.push(...detectUserCorrection(userText));
+      allMatches.push(...userRung1);
+      if (userLadderPending !== undefined) {
+        userLadder = await userLadderPending;
+        if (userInjects && userLadder.confirmed && userLadder.segment !== undefined) {
+          allMatches.push({
+            family: USER_CORRECTION_FAMILY,
+            matchedPhrase: reportedPhrase(userLadder.segment),
+          });
+          userLadderInjected = true;
+        }
+      }
       allMatches.push(...detectMethodRedirect(userText, runAssistantText));
     }
   } catch (err) {
@@ -1304,9 +1549,8 @@ export async function run(
     nominated_families: nominatedFamilies,
     confirmed_families: confirmedFamilies,
     ...(rung3Outcome !== undefined ? { rung3: rung3Outcome } : {}),
-    ...(nominationDegradedReason !== undefined
-      ? { nomination_degraded: nominationDegradedReason }
-      : {}),
+    ...nominationDegradedFields(nominationDegradedReason, nominationDegradedDetail),
+    ...userCorrectionRecordFields(userLadder, userInjects),
     fired: allMatches.length > 0,
   });
 
@@ -1319,7 +1563,13 @@ export async function run(
     //    Dropping it here would discard the only signal the calibration review
     //    has to work from, leaving the stage permanently unmeasurable — the
     //    exact shape of a mechanism that exists and produces nothing.
-    if (nominationDegradedReason !== undefined || nominatedFamilies.length > 0) {
+    //
+    // The user-prompt ladder owes the same two records for the same reasons.
+    if (
+      nominationDegradedReason !== undefined ||
+      nominatedFamilies.length > 0 ||
+      userCorrectionLadderNeedsRecord(userLadder)
+    ) {
       return {
         calibration: {
           source: "live",
@@ -1334,13 +1584,12 @@ export async function run(
           // degraded. Both are the stage's precision signal.
           confirmed_families: confirmedFamilies,
           ...(rung3Outcome !== undefined ? { rung3: rung3Outcome } : {}),
-          ...(nominationDegradedReason !== undefined
-            ? { nomination_degraded: nominationDegradedReason }
-            : {}),
+          ...nominationDegradedFields(nominationDegradedReason, nominationDegradedDetail),
           // mt#3821: what Rung 2 nominated on, and the identity of the whole
           // text Rung 3 judged. Until this landed the branch recorded neither,
           // which made ~87% of this log's records unclassifiable by anyone.
           ...captureFields(judgedCapture),
+          ...userCorrectionRecordFields(userLadder, userInjects),
         },
       };
     }
@@ -1354,7 +1603,7 @@ export async function run(
     try {
       const fullText =
         firstMatch.family === "user-correction" || firstMatch.family === "method-redirect"
-          ? extractLastUserMessage(lines)
+          ? firingUserPrompt(input, lines)
           : extractAssistantText(runTurnLines);
       const captured = captureInjectedInput(fullText, firstMatch.matchedPhrase);
       transcriptExcerpt = captured.excerpt;
@@ -1363,6 +1612,14 @@ export async function run(
       // fail-open
     }
   }
+
+  // A user-correction match that came through the confirm stage carries a
+  // nominated sentence, not a matched pattern, and must be marked as such.
+  // Rung 1 and the meaning stages are mutually exclusive on this family, so
+  // `userLadderInjected` identifies the match exactly.
+  const provenanceConfirmed = userLadderInjected
+    ? [...confirmedFamilies, USER_CORRECTION_FAMILY]
+    : confirmedFamilies;
 
   return {
     calibration: {
@@ -1376,9 +1633,10 @@ export async function run(
       matches: allMatches.map((m) => ({
         family: m.family,
         phrase: m.matchedPhrase,
-        ...rungProvenance(m.family, nominatedFamilies, confirmedFamilies),
+        ...rungProvenance(m.family, nominatedFamilies, provenanceConfirmed),
       })),
       transcript_excerpt: transcriptExcerpt,
+      ...userCorrectionRecordFields(userLadder, userInjects),
       // mt#3950: a dedup that failed open is otherwise indistinguishable from a
       // clean no-match, which is what made candidate 3 unfalsifiable from the log.
       ...(dedupError !== undefined ? { dedup_error: dedupError } : {}),
@@ -1396,9 +1654,7 @@ export async function run(
       // Rung-1 fire, unchanged from the pre-ladder baseline.
       confirmed_families: confirmedFamilies,
       ...(rung3Outcome !== undefined ? { rung3: rung3Outcome } : {}),
-      ...(nominationDegradedReason !== undefined
-        ? { nomination_degraded: nominationDegradedReason }
-        : {}),
+      ...nominationDegradedFields(nominationDegradedReason, nominationDegradedDetail),
       // mt#3821: identity of the text `transcript_excerpt` was cut from — the
       // surface that produced the FIRST match, which is not always the surface
       // Rung 2 scored (a user-correction fire judges the user message).
@@ -1414,10 +1670,7 @@ export async function run(
 
 export async function main(): Promise<void> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -1495,13 +1748,13 @@ export async function main(): Promise<void> {
     }
   } catch (err) {
     console.error(
-      `[retrospective-trigger-scanner] Assistant-turn detection error: ${err instanceof Error ? err.message : String(err)}`
+      `[retrospective-trigger-scanner] Assistant-turn detection error: ${getLoggableErrorSummary(err)}`
     );
   }
 
   // Surface 2: scan current user prompt for correction + method-redirect signals
   try {
-    const userText = extractLastUserMessage(lines);
+    const userText = firingUserPrompt(input, lines);
     if (userText) {
       const correctionMatches = detectUserCorrection(userText);
       allMatches.push(...correctionMatches);
@@ -1509,7 +1762,7 @@ export async function main(): Promise<void> {
     }
   } catch (err) {
     console.error(
-      `[retrospective-trigger-scanner] User-correction detection error: ${err instanceof Error ? err.message : String(err)}`
+      `[retrospective-trigger-scanner] User-correction detection error: ${getLoggableErrorSummary(err)}`
     );
   }
 
@@ -1525,7 +1778,7 @@ export async function main(): Promise<void> {
     try {
       const fullText =
         firstMatch.family === "user-correction" || firstMatch.family === "method-redirect"
-          ? extractLastUserMessage(lines)
+          ? firingUserPrompt(input, lines)
           : extractAssistantText(mainTurnLines);
       const captured = captureInjectedInput(fullText, firstMatch.matchedPhrase);
       transcriptExcerpt = captured.excerpt;

@@ -43,6 +43,7 @@
  */
 
 import { elideMarkdownNonProse } from "./block-out-of-band-merge";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import {
   detectCriterionReconciliation,
   type CriterionReconciliationResult,
@@ -78,10 +79,7 @@ export const SPEC_TEXT_FIELD_BY_TOOL: Readonly<Record<string, string>> = {
 
 function isOverridden(): string | undefined {
   const value = process.env[OVERRIDE_ENV_VAR];
-  if (value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "yes") {
-    return value;
-  }
-  return undefined;
+  return isTruthyEnvValue(value) ? value : undefined;
 }
 
 function appendEvaluationRecord(cwd: string, record: Record<string, unknown>): void {

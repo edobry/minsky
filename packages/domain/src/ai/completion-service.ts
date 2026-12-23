@@ -6,7 +6,17 @@
  */
 
 import { injectable } from "tsyringe";
-import { generateText, streamText, generateObject, jsonSchema, LanguageModel } from "ai";
+import {
+  generateText,
+  streamText,
+  generateObject,
+  jsonSchema,
+  InvalidToolArgumentsError,
+  LanguageModel,
+  NoSuchToolError,
+  ToolCallRepairError,
+  ToolExecutionError,
+} from "ai";
 import { z } from "zod";
 
 import {
@@ -28,7 +38,13 @@ import {
   getFallbackModels,
   refreshProviderModelsInBackground,
 } from "./model-catalog";
-import { transformUsage, mapFinishReason, transformError } from "./completion-transforms";
+import {
+  getAIErrorLogContext,
+  getLoggableProvider,
+  transformUsage,
+  mapFinishReason,
+  transformError,
+} from "./completion-transforms";
 import { log } from "@minsky/shared/logger";
 
 /**
@@ -40,16 +56,36 @@ import { log } from "@minsky/shared/logger";
  * and its namespace-object property aliased to the same export slot.
  */
 export interface AICompletionServiceDeps {
+  logger?: Pick<typeof log, "debug" | "error" | "warn"> & {
+    systemDebug(message: string, fields: ReturnType<typeof getAIErrorLogContext>): void;
+  };
   generateText: typeof generateText;
   streamText: typeof streamText;
   generateObject: typeof generateObject;
 }
 
-const defaultAICompletionServiceDeps: AICompletionServiceDeps = {
+const defaultAICompletionServiceDeps: Required<AICompletionServiceDeps> = {
+  logger: {
+    debug: log.debug,
+    error: log.error,
+    warn: log.warn,
+    // systemDebug takes one string and reaches stderr even on an interactive terminal.
+    systemDebug: (message, fields) => log.systemDebug(`${message} ${JSON.stringify(fields)}`),
+  },
   generateText,
   streamText,
   generateObject,
 };
+
+/** A failed tool call raises a stream error event too, but the provider's own step completes. */
+function isToolError(error: unknown): boolean {
+  return (
+    ToolExecutionError.isInstance(error) ||
+    NoSuchToolError.isInstance(error) ||
+    InvalidToolArgumentsError.isInstance(error) ||
+    ToolCallRepairError.isInstance(error)
+  );
+}
 
 /**
  * Default AI completion service implementation
@@ -59,7 +95,7 @@ export class DefaultAICompletionService implements AICompletionService {
   private configService: DefaultAIConfigurationService;
   private providerModels: Map<string, LanguageModel> = new Map();
   private modelCacheService: DefaultModelCacheService;
-  private readonly deps: AICompletionServiceDeps;
+  private readonly deps: Required<AICompletionServiceDeps>;
 
   constructor(configurationService: AnyConfigService, deps: Partial<AICompletionServiceDeps> = {}) {
     this.configService = new DefaultAIConfigurationService(configurationService);
@@ -107,11 +143,10 @@ export class DefaultAICompletionService implements AICompletionService {
       const model = await this.resolveModelForRequest(request);
       const startTime = Date.now();
 
-      log.debug("Starting AI completion", {
-        provider: request.provider,
-        model: request.model,
+      this.deps.logger.debug("Starting AI completion", {
+        provider: getLoggableProvider(request.provider),
         hasTools: !!request.tools?.length,
-        stream: request.stream,
+        stream: request.stream === true,
       });
 
       // Prepare tools for Vercel AI SDK format
@@ -148,11 +183,12 @@ export class DefaultAICompletionService implements AICompletionService {
       });
 
       const duration = Date.now() - startTime;
-      log.debug("AI completion completed", {
-        provider: request.provider,
-        model: request.model,
+      this.deps.logger.debug("AI completion completed", {
+        provider: getLoggableProvider(request.provider),
         duration,
-        usage: result.usage,
+        totalTokens: Number.isSafeInteger(result.usage?.totalTokens)
+          ? result.usage.totalTokens
+          : undefined,
       });
 
       return {
@@ -184,8 +220,9 @@ export class DefaultAICompletionService implements AICompletionService {
         },
       };
     } catch (error) {
-      log.systemDebug(
-        `AI completion failed for provider ${request.provider}: ${error instanceof Error ? error.message : String(error)}`
+      this.deps.logger.systemDebug(
+        "AI completion failed",
+        getAIErrorLogContext(error, request.provider)
       );
       throw transformError(error, request.provider, request.model);
     }
@@ -195,12 +232,23 @@ export class DefaultAICompletionService implements AICompletionService {
    * Stream AI completion responses
    */
   async *stream(request: AICompletionRequest): AsyncIterable<AICompletionResponse> {
+    // An error event can be thrown below after it was reported on arrival.
+    const reported = new Set<unknown>();
+    const reportFailure = (error: unknown) => {
+      if (reported.has(error)) return;
+      reported.add(error);
+      this.deps.logger.error(
+        "AI streaming completion failed",
+        getAIErrorLogContext(error, request.provider)
+      );
+    };
+    const providerErrors: unknown[] = [];
+    let receivedText = false;
     try {
       const model = await this.resolveModelForRequest(request);
 
-      log.debug("Starting AI streaming completion", {
-        provider: request.provider,
-        model: request.model,
+      this.deps.logger.debug("Starting AI streaming completion", {
+        provider: getLoggableProvider(request.provider),
         hasTools: !!request.tools?.length,
       });
 
@@ -219,6 +267,11 @@ export class DefaultAICompletionService implements AICompletionService {
 
       const streamResult = this.deps.streamText({
         model,
+        // The SDK can emit an error part without throwing from the text iterator.
+        onError: ({ error }) => {
+          if (!isToolError(error)) providerErrors.push(error);
+          reportFailure(error);
+        },
         prompt: request.prompt,
         system: request.systemPrompt,
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
@@ -237,6 +290,7 @@ export class DefaultAICompletionService implements AICompletionService {
       });
 
       for await (const delta of streamResult.textStream) {
+        receivedText = true;
         yield {
           content: delta,
           model: request.model || "unknown",
@@ -245,6 +299,13 @@ export class DefaultAICompletionService implements AICompletionService {
           finishReason: "stop",
           metadata: { streaming: true },
         };
+      }
+
+      // The provider failed and sent no text. If that was before the first step, the SDK never
+      // settles the promises below; if it was inside one, they describe an empty response.
+      // Decided here, not in `onError`, because text can still follow an error event.
+      if (providerErrors.length > 0 && !receivedText) {
+        throw providerErrors[0];
       }
 
       const finalText = await streamResult.text;
@@ -265,7 +326,7 @@ export class DefaultAICompletionService implements AICompletionService {
         metadata: { streaming: false, final: true },
       };
     } catch (error) {
-      log.error("AI streaming completion failed", { error, request });
+      reportFailure(error);
       throw transformError(error, request.provider, request.model);
     }
   }
@@ -277,9 +338,8 @@ export class DefaultAICompletionService implements AICompletionService {
     try {
       const model = await this.resolveModelForRequest(request);
 
-      log.debug("Starting AI object generation", {
-        provider: request.provider,
-        model: request.model,
+      this.deps.logger.debug("Starting AI object generation", {
+        provider: getLoggableProvider(request.provider),
         hasSchema: !!request.schema,
       });
 
@@ -321,11 +381,10 @@ export class DefaultAICompletionService implements AICompletionService {
       // Zod schema so callers get a type-safe, shape-verified value.
       return request.schema.parse(result.object);
     } catch (error) {
-      log.debug("AI object generation failed", {
-        error: error instanceof Error ? error.message : error,
-        provider: request.provider,
-        model: request.model,
-      });
+      this.deps.logger.debug(
+        "AI object generation failed",
+        getAIErrorLogContext(error, request.provider)
+      );
       throw transformError(error, request.provider, request.model);
     }
   }
@@ -349,8 +408,9 @@ export class DefaultAICompletionService implements AICompletionService {
 
       return allModels;
     } catch (error) {
-      log.systemDebug(
-        `Failed to get available models for provider ${provider}: ${error instanceof Error ? error.message : String(error)}`
+      this.deps.logger.systemDebug(
+        "Failed to get available models",
+        getAIErrorLogContext(error, provider)
       );
       return [];
     }
@@ -411,7 +471,7 @@ export class DefaultAICompletionService implements AICompletionService {
 
       return { valid: errors.length === 0, errors, warnings };
     } catch (error) {
-      log.error("Configuration validation failed", { error });
+      this.deps.logger.error("Configuration validation failed", getAIErrorLogContext(error));
       return {
         valid: false,
         errors: [
@@ -457,7 +517,9 @@ export class DefaultAICompletionService implements AICompletionService {
       }
 
       if (providerConfig.apiKey) {
-        log.debug(`No cached models for ${provider}, attempting fresh fetch`);
+        this.deps.logger.debug("No cached models, attempting fresh fetch", {
+          provider: getLoggableProvider(provider),
+        });
         await refreshProviderModelsInBackground(provider, providerConfig, this.modelCacheService);
 
         const refreshedModels = await this.modelCacheService.getCachedModels(provider);
@@ -477,9 +539,10 @@ export class DefaultAICompletionService implements AICompletionService {
 
       return getPrimaryModels(provider, providerConfig) ?? [];
     } catch (error) {
-      log.warn(`Failed to get models for provider ${provider}, falling back to minimal set`, {
-        error,
-      });
+      this.deps.logger.warn(
+        "Failed to get models, falling back to minimal set",
+        getAIErrorLogContext(error, provider)
+      );
       return getFallbackModels(provider, providerConfig);
     }
   }

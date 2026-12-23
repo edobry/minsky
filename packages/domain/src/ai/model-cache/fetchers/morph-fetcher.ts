@@ -10,6 +10,11 @@ import type { TypedModelFetcher } from "../../provider-registry";
 import type { CachedProviderModel, ModelFetchConfig } from "../types";
 import { AICapability } from "../../types";
 import { log } from "@minsky/shared/logger";
+import {
+  formatModelFetchDiagnostics,
+  getModelFetchDiagnostics,
+  validateBearerModelsEndpoint,
+} from "./validate-bearer-connection";
 
 /** Shape of a model object from the Morph OpenAI-compatible /v1/models response */
 interface MorphApiModel {
@@ -55,7 +60,7 @@ export class MorphModelFetcher implements TypedModelFetcher<"morph"> {
       const baseURL = config.baseURL || this.defaultBaseURL;
       const url = `${baseURL}${this.modelsEndpoint}`;
 
-      log.debug(`Fetching Morph models from: ${url}`);
+      log.debug("Fetching Morph models");
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), config.timeout || 30000);
@@ -73,7 +78,9 @@ export class MorphModelFetcher implements TypedModelFetcher<"morph"> {
         clearTimeout(timeoutId);
 
         if (!response.ok) {
-          throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+          throw Object.assign(new Error(`HTTP ${response.status}: ${response.statusText}`), {
+            statusCode: response.status,
+          });
         }
 
         const data = (await response.json()) as { data?: unknown[] };
@@ -93,7 +100,10 @@ export class MorphModelFetcher implements TypedModelFetcher<"morph"> {
         clearTimeout(timeoutId);
       }
     } catch (error) {
-      log.error("Failed to fetch Morph models", { error });
+      log.error(`Failed to fetch Morph models: ${formatModelFetchDiagnostics(error)}`, {
+        provider: this.provider,
+        ...getModelFetchDiagnostics(error),
+      });
       throw error;
     }
   }
@@ -110,35 +120,7 @@ export class MorphModelFetcher implements TypedModelFetcher<"morph"> {
    * Validate API connectivity with Morph
    */
   async validateConnection(config: ModelFetchConfig): Promise<boolean> {
-    try {
-      const baseURL = config.baseURL || this.defaultBaseURL;
-      const url = `${baseURL}${this.modelsEndpoint}`;
-
-      const controller = new AbortController();
-      const timeoutId = setTimeout(
-        () => controller.abort(),
-        Math.min(config.timeout || 30000, 10000)
-      );
-
-      try {
-        const response = await fetch(url, {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${config.apiKey}`,
-            "Content-Type": "application/json",
-          },
-          signal: controller.signal,
-        });
-
-        clearTimeout(timeoutId);
-        return response.ok;
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    } catch (error) {
-      log.debug(`Morph connection validation failed`, { error });
-      return false;
-    }
+    return validateBearerModelsEndpoint(config, this.defaultBaseURL, this.modelsEndpoint, "Morph");
   }
 
   /**

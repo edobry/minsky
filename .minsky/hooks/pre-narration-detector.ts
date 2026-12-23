@@ -41,6 +41,7 @@
 //      `./dispatch-userpromptsubmit.ts`; `main()` / the CLI entrypoint below
 //      is unchanged.
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { readInput } from "./types";
 import type { ClaudeHookInput, HookOutput } from "./types";
 import {
@@ -48,27 +49,27 @@ import {
   extractLastAssistantTurn,
   extractAssistantText,
   extractToolUseNames,
+  findToolCallsWithResults,
   findToolUseInputs,
-  isRealUserPrompt,
+  windowSlice,
 } from "./transcript";
 import type { TranscriptLine } from "./transcript";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
-// mt#3864 class 6: the local `elideMarkdownContexts` below covers fences, code
-// spans and blockquotes but NOT double-quoted prose — which is the one shape
-// class 6 needs (a bolded markdown link quoting a memory body). Composed onto
-// the local pass rather than swapping wholesale to `elideQuotedAndCodeContexts`:
-// elision.ts's own header scopes that consolidation to mt#2263 / the ADR-024
-// ladder, and replacing tested markdown behavior here is a larger, unmeasured
-// change than this task's evidence supports.
-import { elideDoubleQuotedSpans } from "./elision";
+// mt#3864 class 6: `elideMarkdownContexts` covers fences, code spans and
+// blockquotes but NOT double-quoted prose — which is the one shape class 6 needs
+// (a bolded markdown link quoting a memory body). Composed with
+// `elideDoubleQuotedSpans` rather than swapping wholesale to
+// `elideQuotedAndCodeContexts`: replacing tested markdown behavior here is a
+// larger, unmeasured change than this task's evidence supports.
+import { elideDoubleQuotedSpans, elideMarkdownContexts } from "./elision";
 import {
-  CAPTURE_SCHEMA_FIELD,
-  CAPTURE_SCHEMA_VERSION,
+  captureFields,
   extractMatchContext,
   MATCH_CONTEXT_MAX_CHARS,
 } from "./judged-input-capture";
 import { logCalibrationRecord } from "./dispatcher";
 import type { DispatchContext, GuardOutcome } from "./registry";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 // ---------------------------------------------------------------------------
 // Enforcement posture — quieted to log-only (mt#4286)
@@ -468,6 +469,29 @@ export const SUPPRESSION_IDENTITY_SCOPED_TOOL_CALL = "identity-scoped-tool-call"
  * else absorbs it", and only the per-reason split separates them (mem#1208).
  */
 export const SUPPRESSION_IDENTITY_SCOPED_CONTEXT = "identity-scoped-context";
+/**
+ * The claim's PR number is named in a SUBAGENT REPORT within the window
+ * (mt#5109). The orchestrator pattern: a parent dispatches an implementer, the
+ * implementer calls `session_pr_create` in ITS transcript, and the parent then
+ * writes "PR #3723 is up". No required tool ran in the parent and no parent
+ * tool INPUT names 3723, so the three sources above are blind by construction —
+ * measured at 7 of the 12 unsuppressed records over 2026-08-30 → 09-11, 12 of
+ * 12 false. What the parent has is the REPORT, and it reads it from the
+ * transcript: see `extractReportedPrNumbers` for the two shapes it takes.
+ * Identity-scoped like the two above, and for the same reason — a report naming
+ * the WRONG number is exactly the pre-narration this detector exists for.
+ */
+export const SUPPRESSION_RELAYED_SUBAGENT_REPORT = "relayed-subagent-report";
+/**
+ * A `merged` claim whose own sentence carries an ISO date strictly before the
+ * day this conversation began (mt#5109). "PR #34861 merged 2026-07-21" written
+ * on 2026-09-11 in a conversation opened 2026-08-05 narrates history, not this
+ * conversation's action. Distinct from the clock-time signal mt#4256 measured
+ * and rejected — a claim that cites WHEN it observed something this
+ * conversation is dated inside the conversation's span and keeps firing; only
+ * a date the conversation could not have produced is excluded.
+ */
+export const SUPPRESSION_DATED_HISTORICAL = "dated-historical";
 
 /** A claim that matched its category's patterns but was backed by a real tool call. */
 export interface SuppressedClaimMatch extends ClaimMatch {
@@ -481,24 +505,29 @@ export interface PreNarrationDetection {
   matches: ClaimMatch[];
   /** Backed claims — detected, then suppressed. Recorded, never injected. */
   suppressed: SuppressedClaimMatch[];
+  /**
+   * The assistant text this detection was computed over (mt#3866).
+   *
+   * Carried on the RESULT rather than threaded as a third parameter to
+   * `buildPreNarrationRecord`, which would have touched nine call sites for a
+   * value the detection already had in hand. It is genuinely part of what was
+   * detected: `detectPreNarrationWithSuppression` derives it internally with
+   * `extractAssistantText` and every match's offsets address it.
+   *
+   * `""` on the no-text early return, and that case is real — a turn carrying
+   * only tool calls extracts to the empty string. The digest is then over `""`,
+   * which `captureFields` treats as a judged text like any other; returning no
+   * digest there would let a writer opt out of identity by having nothing to
+   * say, which is the separability mt#3866 exists to remove.
+   */
+  judgedText: string;
 }
 
 /**
- * Elide markdown contexts that carry quoted text rather than the agent's own
- * assertions (inline code spans, fenced code blocks, blockquotes). Replaces
- * matched content with same-length whitespace to preserve character positions.
- * This avoids firing on quoted tool output the agent pasted (e.g. "200 OK"
- * inside a code fence).
+ * The markdown-elision implementation moved to the shared `./elision` module and
+ * is re-exported here, so this detector's public API and tests are unchanged.
  */
-export function elideMarkdownContexts(text: string): string {
-  let result = text;
-  result = result.replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n[ \t]{0,3}\1[ \t]*$/gm, (m) =>
-    " ".repeat(m.length)
-  );
-  result = result.replace(/(`+)([^`]|(?!`)[^`]*?)\1(?!`)/g, (m) => " ".repeat(m.length));
-  result = result.replace(/^[ \t]{0,3}>+.*$/gm, (m) => " ".repeat(m.length));
-  return result;
-}
+export { elideMarkdownContexts };
 
 // ---------------------------------------------------------------------------
 // Match context capture (mt#3198)
@@ -526,32 +555,6 @@ export const MATCHED_PHRASE_MAX_CHARS = 200;
 // ---------------------------------------------------------------------------
 // Detection (pure, exported for testing)
 // ---------------------------------------------------------------------------
-
-/**
- * Collect tool_use names appearing in the trailing window of the transcript:
- * the last `windowTurns` turns (segments delimited by real user prompts),
- * INCLUDING the current turn. Walks backwards counting real-user-prompt
- * boundaries and extracts tool_use names from everything after the cutoff.
- *
- * Used for cross-turn suppression (mt#2671): a claim whose backing tool call
- * ran in a recent prior turn is a legitimate back-reference, not
- * pre-narration.
- */
-export function windowSlice(lines: TranscriptLine[], windowTurns: number): TranscriptLine[] {
-  let boundaries = 0;
-  let start = 0;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i];
-    if (line !== undefined && isRealUserPrompt(line)) {
-      boundaries++;
-      if (boundaries >= windowTurns) {
-        start = i;
-        break;
-      }
-    }
-  }
-  return lines.slice(start);
-}
 
 /**
  * Tool names as observed, PLUS each one's bare suffix (mt#4498).
@@ -625,6 +628,156 @@ export function buildIdentityEvidence(
 }
 
 /**
+ * Tools whose RESULT is another agent's report: the foreground shape of a
+ * subagent completion (mt#5109). Bare names — these are harness-native, not MCP.
+ */
+const SUBAGENT_REPORT_TOOLS = new Set(["Agent", "SendMessage", "TaskOutput"]);
+
+/**
+ * The background shape of the same report (mt#5109): Claude Code delivers a
+ * finished background agent's result as a STRING-CONTENT user line carrying a
+ * `<task-notification>` envelope, whose `<summary>` opens `Agent "…" finished`.
+ * The `Agent` tool's own `tool_result` is then only the launch stub. Observed
+ * 2026-09-11 (`f290bb69`, all 10 `Agent` results stubs, 7 of 7 relays carried
+ * by this envelope); the envelope is a harness artifact and may change shape —
+ * the fixture in the test file pins the shape as observed.
+ *
+ * `Background command …` and `MCP task …` notifications carry the parent's OWN
+ * command back and are deliberately excluded: a report is another agent's
+ * outcome, not the parent's.
+ */
+const TASK_NOTIFICATION_OPEN = "<task-notification>";
+const AGENT_COMPLETION_SUMMARY = /<summary>\s*Agent\b/;
+
+/**
+ * PR-shaped mentions of a number: `PR #3723`, `PR 3723`, `#3723`, `pull/3723`,
+ * `changeset/3723`. The lone `#N` form must not be preceded by a word character
+ * (`\w`: letters, digits AND underscore — PR #3750 R1 caught the class written
+ * without `_`), so a task (`mt#4959`) or memory (`mem#1386`) short id, or a
+ * `foo_#123`, never reads as a PR. The negative lookbehind needs a JS engine
+ * with lookbehind support; hooks run under Bun (JavaScriptCore), which has it,
+ * and three sibling hooks already rely on it.
+ */
+const PR_SHAPED_MENTION = /(?:\bPR\s*#?|(?<!\w)#|\bpull\/|\bchangeset\/)(\d{1,7})\b/g;
+
+export function extractPrShapedNumbers(text: string): Set<number> {
+  const numbers = new Set<number>();
+  for (const m of text.matchAll(PR_SHAPED_MENTION)) {
+    const raw = m[1];
+    if (raw === undefined) continue;
+    const n = Number.parseInt(raw, 10);
+    if (Number.isFinite(n)) numbers.add(n);
+  }
+  return numbers;
+}
+
+/**
+ * PR numbers named in subagent reports within the trailing window (mt#5109),
+ * in either shape: a background completion's `<task-notification>` user line,
+ * or the `tool_result` body of a foreground `Agent` / `SendMessage` /
+ * `TaskOutput` call. Window-scoped by the same `windowSlice` the other
+ * evidence uses, so the four sources share one scope (PR #3096 R2's lesson).
+ */
+export function extractReportedPrNumbers(
+  lines: TranscriptLine[],
+  windowTurns: number
+): Set<number> {
+  const slice = windowSlice(lines, windowTurns);
+  const numbers = new Set<number>();
+  for (const line of slice) {
+    const content = line.message?.content;
+    if (
+      line.type === "user" &&
+      typeof content === "string" &&
+      content.includes(TASK_NOTIFICATION_OPEN) &&
+      AGENT_COMPLETION_SUMMARY.test(content)
+    ) {
+      for (const n of extractPrShapedNumbers(content)) numbers.add(n);
+    }
+  }
+  for (const call of findToolCallsWithResults(slice)) {
+    if (!call.hasResult || !SUBAGENT_REPORT_TOOLS.has(bareToolName(call.toolName))) continue;
+    for (const n of extractPrShapedNumbers(call.resultText)) numbers.add(n);
+  }
+  return numbers;
+}
+
+/**
+ * The calendar day (`YYYY-MM-DD`, UTC) of the conversation's first timestamped
+ * line, or null when no line carries a timestamp (synthetic fixtures). The
+ * anchor `dated-historical` compares against.
+ *
+ * "The conversation" is the PARENT transcript: both callers hand this the
+ * parent-only lines — `ctx.transcriptLines` is resolved by
+ * `resolveParentTranscriptLines` (D6), which re-parses the parent alone whenever
+ * subagent candidates exist, and `main()` goes through
+ * `resolveParentTranscriptLinesForPath` — so a subagent's earlier lines cannot
+ * pull the anchor back (PR #3750 R1, non-blocking).
+ */
+export function conversationStartDay(lines: TranscriptLine[]): string | null {
+  for (const line of lines) {
+    const ts = line.timestamp;
+    if (typeof ts !== "string") continue;
+    const ms = Date.parse(ts);
+    if (Number.isFinite(ms)) return new Date(ms).toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+// `(?!\d)` rather than a trailing `\b`: in `2026-09-02T21:19:45Z` the day is
+// followed by `T`, a word character, so `\b` would NOT match and the datetime
+// form — the shape of 1 of the 3 measured dated claims — would be invisible.
+const ISO_DATE = /\b(20\d{2}-\d{2}-\d{2})(?!\d)/g;
+
+/**
+ * True when `sentence` names an ISO date strictly before `startDay` (mt#5109).
+ * ISO dates compare lexically; a sentence with no date, or only dates on or
+ * after the conversation's first day, is NOT historical.
+ */
+export function isDatedBeforeConversation(sentence: string, startDay: string | null): boolean {
+  if (startDay === null) return false;
+  for (const m of sentence.matchAll(ISO_DATE)) {
+    const day = m[1];
+    if (day !== undefined && day < startDay) return true;
+  }
+  return false;
+}
+
+/** The two mt#5109 evidence inputs, built once per pass alongside the older two. */
+export interface RelayEvidence {
+  /** PR numbers named in subagent reports within the window. */
+  reportedPrNumbers: ReadonlySet<number>;
+  /** `YYYY-MM-DD` of the conversation's first timestamped line, or null. */
+  conversationStartDay: string | null;
+}
+
+/** Everything `detectPreNarrationWithSuppression` reads beyond the turn itself. */
+export interface SuppressionEvidence extends RelayEvidence {
+  windowToolNames: ReadonlySet<string>;
+  evidencePrNumbers: ReadonlyMap<string, ReadonlySet<number>>;
+}
+
+/**
+ * ONE assembly of every suppression input, shared by `run()`, `main()` and the
+ * replay in `scripts/diagnose-pre-narration-window.ts` (mt#5109). The script's
+ * own docblock says why it must build evidence on the detector's exact terms —
+ * "otherwise this script's before/after would misreport the very fix it exists
+ * to measure" — and a shared builder is what makes that hold by construction
+ * rather than by keeping two call sites in step by hand.
+ */
+export function buildSuppressionEvidence(
+  lines: TranscriptLine[],
+  windowTurns: number = TRAILING_WINDOW_TURNS
+): SuppressionEvidence {
+  return {
+    windowToolNames: extractWindowToolUseNames(lines, windowTurns),
+    evidencePrNumbers: buildIdentityEvidence(lines, windowTurns),
+    reportedPrNumbers: extractReportedPrNumbers(lines, windowTurns),
+    conversationStartDay: conversationStartDay(lines),
+  };
+}
+
+/**
  * Detect pre-narrated tool outcomes in an assistant turn.
  *
  * For each outcome category, if a completion-shaped claim pattern matches the
@@ -667,10 +820,16 @@ export function detectPreNarrationWithSuppression(
    * `buildIdentityEvidence`. Omitting it disables identity-scoped suppression
    * entirely — the safe direction for a suppressor.
    */
-  evidencePrNumbers?: ReadonlyMap<string, ReadonlySet<number>>
+  evidencePrNumbers?: ReadonlyMap<string, ReadonlySet<number>>,
+  /**
+   * Subagent reports in the window plus the conversation's first day (mt#5109).
+   * Build it with `buildSuppressionEvidence`. Omitting it disables both new
+   * sources — again the safe direction.
+   */
+  relay?: RelayEvidence
 ): PreNarrationDetection {
   const rawText = extractAssistantText(turnLines);
-  if (!rawText) return { matches: [], suppressed: [] };
+  if (!rawText) return { matches: [], suppressed: [], judgedText: "" };
 
   // Double-quoted prose elided AFTER the markdown pass (mt#3864 class 6), so
   // quotes inside a code span are already blanked and cannot confuse pairing —
@@ -724,27 +883,43 @@ export function detectPreNarrationWithSuppression(
     const identityBacked =
       claimedPr !== null && (evidencePrNumbers?.get(category.key)?.has(claimedPr) ?? false);
 
-    if (sameTurn || inWindow || identityBacked) {
+    // mt#5109: a subagent REPORT in the window naming the claimed PR. Any
+    // category whose claim names a PR can be relayed; a claim naming none is
+    // never report-backed and falls through, like identity above.
+    const relayed = claimedPr !== null && (relay?.reportedPrNumbers.has(claimedPr) ?? false);
+    // mt#5109: a `merged` claim dated before this conversation began. Read from
+    // the claim's own sentence — the `context` the record already carries.
+    const datedHistorical =
+      category.key === "merged" &&
+      isDatedBeforeConversation(matched.context, relay?.conversationStartDay ?? null);
+
+    if (sameTurn || inWindow || identityBacked || relayed || datedHistorical) {
       // Ordered by strength of evidence, so the recorded reason names the
       // source that actually carried the suppression: a same-turn call is the
       // strongest, and identity-scoped is only reached when NO `requiredTools`
       // call was present at all — which is precisely the case a calibration
-      // reviewer needs to see distinctly (PR #3096 R3).
+      // reviewer needs to see distinctly (PR #3096 R3). The two mt#5109 sources
+      // come LAST so the three older reasons' per-record counts are exactly
+      // what they were before — the paired replay's invariant.
       suppressed.push({
         ...matched,
         reason: sameTurn
           ? SUPPRESSION_SAME_TURN_TOOL_CALL
           : inWindow
             ? SUPPRESSION_WINDOW_TOOL_CALL
-            : contextPr !== null
-              ? SUPPRESSION_IDENTITY_SCOPED_CONTEXT
-              : SUPPRESSION_IDENTITY_SCOPED_TOOL_CALL,
+            : identityBacked
+              ? contextPr !== null
+                ? SUPPRESSION_IDENTITY_SCOPED_CONTEXT
+                : SUPPRESSION_IDENTITY_SCOPED_TOOL_CALL
+              : relayed
+                ? SUPPRESSION_RELAYED_SUBAGENT_REPORT
+                : SUPPRESSION_DATED_HISTORICAL,
       });
       continue;
     }
     matches.push(matched);
   }
-  return { matches, suppressed };
+  return { matches, suppressed, judgedText: rawText };
 }
 
 /**
@@ -785,7 +960,10 @@ export function buildPreNarrationRecord(
     // marker says so explicitly, so a corpus-wide auditability check reads the
     // same field everywhere instead of special-casing the surfaces that shipped
     // capture before the marker existed.
-    [CAPTURE_SCHEMA_FIELD]: CAPTURE_SCHEMA_VERSION,
+    // mt#3866 (PR #3656 R2): marker and distinct-fire digest stamped by ONE
+    // call, so this writer cannot claim capture without carrying an identity.
+    // The judged text rides on the detection — see `PreNarrationDetection`.
+    ...captureFields(detection.judgedText),
     matches: [
       ...detection.matches.map((m) => ({
         category: m.category,
@@ -908,10 +1086,7 @@ export function renderWorstCase(): string {
  */
 export function run(input: ClaudeHookInput, ctx: DispatchContext): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -930,10 +1105,15 @@ export function run(input: ClaudeHookInput, ctx: DispatchContext): GuardOutcome 
     const turnLines = extractLastAssistantTurn(lines, ctx.recordedAnchor);
     if (turnLines.length === 0) return null;
     // Cross-turn suppression (mt#2671): window computed from ctx.transcriptLines
-    // per the guard-module contract (mt#2637) — never re-derived.
-    const windowToolNames = extractWindowToolUseNames(lines, TRAILING_WINDOW_TURNS);
-    const evidencePrNumbers = buildIdentityEvidence(lines, TRAILING_WINDOW_TURNS);
-    detection = detectPreNarrationWithSuppression(turnLines, windowToolNames, evidencePrNumbers);
+    // per the guard-module contract (mt#2637) — never re-derived. One builder
+    // for every evidence input (mt#5109), shared with the replay script.
+    const evidence = buildSuppressionEvidence(lines, TRAILING_WINDOW_TURNS);
+    detection = detectPreNarrationWithSuppression(
+      turnLines,
+      evidence.windowToolNames,
+      evidence.evidencePrNumbers,
+      evidence
+    );
   } catch (err) {
     process.stderr.write(
       `[pre-narration-detector] Detection error: ${err instanceof Error ? err.message : String(err)}\n`
@@ -965,10 +1145,7 @@ export function run(input: ClaudeHookInput, ctx: DispatchContext): GuardOutcome 
  */
 export async function main(): Promise<void> {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   let input: ClaudeHookInput;
   try {
@@ -995,7 +1172,7 @@ export async function main(): Promise<void> {
     lines = resolveParentTranscriptLinesForPath(transcriptPath, input.agent_id);
   } catch (err) {
     console.error(
-      `[pre-narration-detector] Failed to read transcript: ${err instanceof Error ? err.message : String(err)}`
+      `[pre-narration-detector] Failed to read transcript: ${getLoggableErrorSummary(err)}`
     );
     process.exit(0);
   }
@@ -1011,14 +1188,17 @@ export async function main(): Promise<void> {
       process.exit(0);
     }
     // Cross-turn suppression (mt#2671): scan the trailing window for backing
-    // tool calls so legitimate back-references don't fire.
-    const windowToolNames = extractWindowToolUseNames(lines, TRAILING_WINDOW_TURNS);
-    const evidencePrNumbers = buildIdentityEvidence(lines, TRAILING_WINDOW_TURNS);
-    detection = detectPreNarrationWithSuppression(turnLines, windowToolNames, evidencePrNumbers);
-  } catch (err) {
-    console.error(
-      `[pre-narration-detector] Detection error: ${err instanceof Error ? err.message : String(err)}`
+    // tool calls so legitimate back-references don't fire. Same builder as
+    // `run()` (mt#5109).
+    const evidence = buildSuppressionEvidence(lines, TRAILING_WINDOW_TURNS);
+    detection = detectPreNarrationWithSuppression(
+      turnLines,
+      evidence.windowToolNames,
+      evidence.evidencePrNumbers,
+      evidence
     );
+  } catch (err) {
+    console.error(`[pre-narration-detector] Detection error: ${getLoggableErrorSummary(err)}`);
     process.exit(0);
   }
 

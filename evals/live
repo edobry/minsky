@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")"
+uv run --locked python -m agent.harness_preflight gate || { echo "Run: uv run --locked python -m agent.harness_preflight --live" >&2; exit 1; }
+test "$(git -C suite rev-parse HEAD)" = 66f92766bba642462d4bbe5479e83f91f9211862
+task=$(basename "$(cat task.path)")
+(cd suite/v2 && grep -F "tasks/$task/" SHA256SUMS | shasum -a 256 -c - >/dev/null)
+job="live-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+test "$(jq -r '.oauthAccount.hasExtraUsageEnabled' "$HOME/.claude.json")" = false
+test "$(jq -r .auth_mode "$HOME/.codex/auth.json")" = chatgpt
+echo "$job" > pilot/latest.job
+env -i MINSKY_EVALS_ROOT="$PWD" USER="$USER" LOGNAME="$LOGNAME" TMPDIR="$TMPDIR" HOME="$HOME" PATH="$PATH" PYTHONPATH="$PWD" DO_NOT_TRACK=1 HARBOR_DISABLE_TELEMETRY=1 UV_NO_PROGRESS=1 NO_COLOR=1 caffeinate -i uv run --locked harbor run -c pilot/live.yaml --job-name "$job"
+jq -e '.finished_at != null and .n_total_trials == 4 and .stats.n_completed_trials == 4 and .stats.n_errored_trials == 0' "jobs/$job/result.json"

@@ -6,15 +6,15 @@ Minsky has separate test suites to ensure fast, reliable development while maint
 
 ### Unit Tests (Default)
 
-**Command**: `bun test` or `bun run test`
+**Command**: `bun run test:unit` or `bun run test`
 
 - **Purpose**: Tests that run in isolation with mocked dependencies
 - **Speed**: ~2 minutes for the full suite; a single file is sub-second
 - **Dependencies**: No external APIs, no real filesystem operations
-- **CI/Pre-commit**: **Not** the full suite at commit time. Three tiers, deliberately (mt#2716,
-  mt#2932): pre-commit runs only the tests _related to the staged files_
-  (`scripts/run-related-tests.ts`); `.husky/pre-push` runs the full truncation-safe suite
-  (`scripts/run-tests-gated.ts`); CI is authoritative. A ~4-minute per-commit gate is the
+- **CI/Pre-commit**: **Not** the full suite at commit time. Three tiers, deliberately:
+  pre-commit runs only the tests _related to the staged files_
+  (`scripts/run-related-tests.ts`); `.husky/pre-push` runs the truncation-safe gate
+  (`scripts/run-tests-gated.ts`), which selects tests from the branch's diff; CI is authoritative. A ~4-minute per-commit gate is the
   documented "slow hook → developers `--no-verify` it" anti-pattern, which is why it was moved.
 - **Coverage**: Core business logic, utilities, mocked integrations
 - **Failure tolerance**: 0% — any failing test blocks the tier it runs in
@@ -22,36 +22,66 @@ Minsky has separate test suites to ensure fast, reliable development while maint
 **Examples**:
 
 ```bash
-bun test                    # Run all unit tests
-bun run test:unit          # Same as above
-bun run test:watch         # Watch mode for development
-bun run test:coverage      # With coverage reporting
+bun run test           # Main unit list
+bun run test:unit      # Gated runner: what the branch's diff selects
+bun run test:watch     # Watch mode for development
+bun run test:coverage  # With coverage reporting
 ```
 
-### Integration Tests (Manual)
+### Ops startup and shutdown
 
-**Command**: `bun run test:integration`
+Run `bun run test:ops`. The run prints which Postgres path it used.
 
-- **Purpose**: Tests that interact with real external systems
-- **Speed**: Slower (can take minutes, depends on API responses)
-- **Dependencies**: Real APIs (GitHub, Morph AI), network connectivity
-- **CI/Pre-commit**: Never in pre-commit, and never in the required `build` check. Parts DO run in
-  CI: `.github/workflows/integration-tests.yml` runs the credential-free file on matching PRs and
-  the Docker suite nightly (see below). Every job in that workflow is informational — treat a red
-  one as a heads-up, not a merge blocker.
-- **Coverage**: End-to-end workflows, real API interactions
+- **macOS.** A disposable Docker container from the local `postgres:17` image,
+  with a CPU and memory cap, its data in memory and a 127.0.0.1 port that Docker
+  chooses. It needs a running Docker and no PostgreSQL install. If Docker or the
+  image is missing, the run fails; it never skips and never starts a server on
+  the Mac itself. Run `docker pull postgres:17` once if the image is missing.
+- **Linux CI runners.** A private cluster from the runner's installed server
+  tools, listening only on a Unix socket. Run as a non-root user with those
+  tools on `PATH` (`PATH="$(pg_config --bindir):$PATH" bun run test:ops`).
 
-**Examples**:
+In CI, the first part of the main suite (`test-unit-part`) runs these checks in a
+step of its own, so the `test-unit` check covers them. Each run creates and removes its own private database. No database
+URL or credentials are needed.
+Setup failures fail the run. The tests check HTTP health, disabled loops and
+immediate SIGTERM after readiness.
+
+The three `scripts/smoke-capacity-{calibration,sampler,subscriptions}.sh` rehearsals
+use the same container helper (`scripts/lib/throwaway-postgres.ts`). They need
+macOS, Bun, Docker and the `psql` client on `PATH`.
+
+### Integration Tests
+
+Run the integration suite with `bun run test:integration`. Requirements vary by file.
+
+The GitHub API and GitHub Issues backend suites run offline. They send Octokit requests to
+in-memory fixtures and check issue cleanup, label persistence, status transitions and error
+handling. They need no GitHub token, network connection or test repository. They cannot verify
+live connectivity or repository permissions.
+
+Run just the two offline GitHub suites with this command.
 
 ```bash
-bun run test:integration   # Run all integration tests
+bun test --preload ./tests/setup.ts --timeout=30000 \
+  tests/integration/github-api.integration.test.ts \
+  tests/integration/github-issues-backend.integration.test.ts
 ```
 
-**⚠️ Prerequisites for Integration Tests**:
+On matching pull requests and manual runs, `.github/workflows/integration-tests.yml` runs both
+files in its GitHub API step without a repository token. It runs the Morph edit test in a separate
+credential-free step of the same job, and the Postgres suites after them. A failure in one step does
+not stop the others. The Docker suite runs nightly. This workflow is informational and separate from
+pre-commit and the required build check.
 
-- **GitHub API**: Set `GITHUB_TOKEN` environment variable
-- **Morph AI**: Configure with `minsky config set ai.providers.morph.apiKey your-key`
-- **Network**: Internet connectivity required
+The Morph test uses a synthetic key and a server on `127.0.0.1`. It checks configuration, service
+construction and the production edit path offline. It needs no Morph account or API key and does
+not check live provider availability. To run it on its own, use the same command as CI.
+
+```bash
+RUN_INTEGRATION_TESTS=1 bun test --preload ./tests/setup.ts --timeout=30000 \
+  tests/integration/session-edit-file-cursor-parity.integration.test.ts
+```
 
 ### Docker/testcontainer Integration Tests
 
@@ -78,13 +108,11 @@ RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1
 ```
 
 **Where it runs.** The `docker-suite` job in `.github/workflows/integration-tests.yml` — nightly on
-a `17 7 * * *` schedule, plus a `workflow_dispatch` that opts in explicitly. The job is
-`continue-on-error: true` by deliberate decision (a flake-prone container suite must not gate
-merges), so **a failure there does not turn the workflow run red**: the signal lives in the job's
-own conclusion and annotations, and nothing notifies. Someone has to open the run. Budget your
-expectations accordingly — this suite tells you about a regression the morning after, if you look.
+a `17 7 * * *` schedule, plus a `workflow_dispatch` that opts in explicitly. It never runs on a pull
+request, so it gates no merge. A failure turns the workflow run red, and on `main` the `main-watch`
+workflow files or updates an issue for it.
 
-**The repo-wide reachability check does not cover this tree.** mt#3935's check reports test files
+**The repo-wide reachability check does not cover this tree.** The repo-wide check reports test files
 that no configured suite would execute, but its scope explicitly excludes `tests/integration` —
 "reached on purpose by a different path, not a hole." A mis-suffixed file is therefore invisible to
 it as well. This naming convention is precisely what keeps that carve-out true, which is why it is
@@ -94,9 +122,10 @@ written down here rather than left to be inferred from `package.json`.
 
 **Command**: `bun run test:all`
 
-- **Purpose**: Runs both unit and integration tests
-- **Use case**: Full validation before major releases
-- **Note**: Requires all integration test prerequisites
+- **Purpose**: The same gated runner as the pre-push hook. It runs the main-list tests that the
+  branch's diff selects, not every test.
+- **Whole main list**: `MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all`
+- **Not included**: integration, component, hook and Reviewer tests, which have their own scripts.
 
 ## Test Architecture
 
@@ -118,7 +147,7 @@ mock.module("fs", () => mockFs);
 | Test Type   | Filesystem | GitHub API | AI APIs  | Database |
 | ----------- | ---------- | ---------- | -------- | -------- |
 | Unit        | Mock       | Mock       | Mock     | Mock     |
-| Integration | Mock       | **Real**   | **Real** | Mock     |
+| Integration | Mock       | In-memory  | Loopback | Mock     |
 
 ### Pre-commit Hook Integration
 
@@ -134,12 +163,12 @@ The enhanced pre-commit hook system includes multiple validation layers:
 
 - Maps the staged files to the tests related to them (`scripts/find-related-tests.ts`) and runs
   **only those** (`scripts/run-related-tests.ts`) — not the full suite
-- Fail-closed: reuses `evaluateBunTestSummary` from `scripts/run-tests-gated.ts`, so a truncated
-  run counts as a failure rather than a pass
+- Fail-closed: reuses `evaluateReportedRun` from `scripts/run-tests-gated.ts`, so a run that
+  left no JUnit report of its own counts as a failure rather than a pass
 - **Blocks the commit** if a related test fails
-- The full suite runs one tier later, in `.husky/pre-push` — moved there by mt#2716 because a
-  ~4-minute per-commit gate gets bypassed wholesale. mt#2932 added this fast tier back, closing
-  the zero-signal-at-commit-time gap that move left.
+- A wider, change-scoped run follows one tier later, in `.husky/pre-push`, because a
+  ~4-minute per-commit gate gets bypassed wholesale. The related-tests tier at commit time closes
+  the zero-signal-at-commit-time gap that move would otherwise leave.
 
 #### 3. **Code Quality** (ESLint)
 
@@ -171,11 +200,11 @@ The enhanced pre-commit hook system includes multiple validation layers:
 
 ```bash
 # Development (most common)
-bun test                    # Fast unit tests only
+bun scripts/run-tests-gated.ts  # Broad run: what the branch's diff selects
 bun run test:watch         # Watch mode for TDD
 
 # Before major releases
-bun run test:all           # Everything (requires API setup)
+MINSKY_PREPUSH_FULL_SUITE=1 bun run test:all  # The whole main list
 
 # Debugging specific issues
 bun run test:integration   # Just the integration tests
@@ -184,13 +213,19 @@ bun test path/to/specific.test.ts  # Single test file
 
 ## Tests may not reach a live database
 
-Under `bun test`, module state and configuration are shared across every file in one
-process. Once _any_ test initializes configuration, the cockpit's production database
-resolution path returns the real configured connection — which in this repo is
-**production**. That is not theoretical: it wrote 31 rows into production tables across
-four test runs before it was caught (mt#3254).
+A test run that loads `tests/setup.ts` is cut off from this machine's settings. It gets an empty
+home folder, and the preload removes the variables that lead to a configuration, a database,
+transcripts or a provider key, along with everything that a `.env` file defines. So a test does not
+find the database that this machine is configured for. A run that needs a database names it in
+`INTEGRATION_POSTGRES_URL`, `SUPABASE_INTEGRATION_BRANCH_URL` or `TEST_DATABASE_URL`, which are
+kept.
 
-So `createCachedSqlDbGetter` (`src/cockpit/db-providers.ts`) refuses to resolve a database
+This matters because module state and configuration are shared across every file in one `bun test`
+process. Before the isolation, a test that initialized configuration could reach the production
+database, and one did: it wrote 31 rows into production tables across four test runs before it was
+caught.
+
+As a second line, `createCachedSqlDbGetter` (`src/cockpit/db-providers.ts`) refuses to resolve a database
 when **all** of these hold:
 
 - the getter was built **without** a `getProvider` seam (i.e. it resolves the real provider), and
@@ -220,13 +255,15 @@ path is not covered by it — hermeticity there is still the test author's respo
 
 ### "Integration tests failing"
 
-1. Check API credentials (GitHub token, Morph config)
-2. Verify network connectivity
-3. Check API rate limits
+- For the Morph edit test, check that the process can listen on `127.0.0.1` and that the edit
+  preserves the existing method and adds the new one. Local Morph credentials have no effect.
+- For the two offline GitHub suites, check the synthetic responses and the failed assertion.
+- A test run has no provider keys, because the preload removes them.
 
 ### "Unit tests slow"
 
-1. Ensure you're running `bun test` (not `bun run test:all`)
+1. While iterating, run only the file you are working on
+   (`bun test --preload ./tests/setup.ts --timeout=15000 <path>`), not the gated run
 2. Check for accidental real API calls in unit tests
 3. Verify proper dependency injection usage
 
@@ -234,7 +271,7 @@ path is not covered by it — hermeticity there is still the test author's respo
 
 **Expected shape**: the related-test tier is scoped to your staged files, so its duration scales
 with what you staged rather than with the size of the suite. It is designed to stay well under the
-60–90s threshold at which developers start reaching for `--no-verify` (mt#2932).
+60–90s threshold at which developers start reaching for `--no-verify`.
 
 If taking longer:
 
@@ -256,7 +293,7 @@ If taking longer:
 - The hook reports which related tests it ran; re-run just those to iterate
 - Fix failing tests before committing — zero tolerance for failures
 - Note this tier only runs tests related to your staged files. A commit that passes here can still
-  fail the full suite at `.husky/pre-push` or in CI.
+  fail a wider run at `.husky/pre-push` or in CI.
 
 **Linting failures**:
 

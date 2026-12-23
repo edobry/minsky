@@ -43,6 +43,8 @@
  * @see ./validation.ts — the sibling content-side validator at the same write seam
  */
 
+import { UUID_RE } from "@minsky/shared/constants";
+
 /** The entity kind an association's values point at. Drives the id-shape check. */
 export type AssociationTargetKind =
   | "task"
@@ -171,7 +173,7 @@ const ID_SHAPES: Readonly<Record<AssociationTargetKind, { re: RegExp; expected: 
     expected: "ask#N or the ask uuid",
   },
   session: {
-    re: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+    re: UUID_RE,
     expected: "the full session uuid",
   },
   transcript: { re: /^\S+:turn-\d+$/, expected: "<sessionId>:turn-N" },

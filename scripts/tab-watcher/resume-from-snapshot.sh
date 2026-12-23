@@ -24,6 +24,7 @@ MIN_FREE_GB=8
 MAX_WAIT=180
 LIMIT=0
 SKIP_RUNNING=1
+SKIP_DUPLICATES=0
 WINDOW_FILTER=()
 
 usage() {
@@ -45,6 +46,9 @@ and sessions already running, are skipped.
   --min-free-gb <n>     Pause before a tab while available memory is under n GB
                         (default: $MIN_FREE_GB, waits up to ${MAX_WAIT}s). 0 disables.
   --no-skip-running     Resume sessions even if a process already has them open.
+  --skip-duplicates     A snapshot that gives one session id to several tabs is
+                        refused by default. With this flag, restore the sessions
+                        whose id is unambiguous and leave the rest.
 EOF
 }
 
@@ -58,6 +62,7 @@ while [ $# -gt 0 ]; do
     --stagger) STAGGER="$2"; shift 2 ;;
     --min-free-gb) MIN_FREE_GB="$2"; shift 2 ;;
     --no-skip-running) SKIP_RUNNING=0; shift ;;
+    --skip-duplicates) SKIP_DUPLICATES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown arg: $1" >&2; usage >&2; exit 1 ;;
   esac
@@ -123,6 +128,71 @@ if [ -n "$grouping_warning" ]; then
   echo >&2
 fi
 
+# mt#3748. A session id that appears on more than one row is not two tabs on one
+# conversation — it is the signature of a watcher that could not tell which
+# conversation a tab held and wrote the same guess on every row. Until that fix,
+# every tab opened with a bare `claude` got the newest transcript in its project:
+# 65 of 72 rows in one real pre-crash snapshot. Restoring it would open that many
+# tabs resuming ONE conversation, each a writer on the same transcript, while the
+# conversations those tabs really held stay closed. So this is checked before any
+# plan is built, in dry-run and real runs alike, and it refuses.
+#
+# Output, tab-separated: dup_ids dup_rows unambiguous no_id no_transcript listing argv_ids
+# csv-of-dup-ids. The csv is last because it is the only field that can be empty, and `read`
+# collapses adjacent tabs.
+id_check=$(python3 - "$SNAPSHOT" <<'PY'
+import collections, json, sys
+snap = json.load(open(sys.argv[1]))
+sessions = snap.get("sessions", [])
+ids = [s.get("session_id") or "" for s in sessions]
+counts = collections.Counter(i for i in ids if i)
+dups = sorted(i for i, n in counts.items() if n > 1)
+dup_rows = sum(counts[i] for i in dups)
+no_id = sum(1 for i in ids if not i)
+no_transcript = sum(1 for s in sessions if s.get("session_id") and not s.get("jsonl"))
+# "legacy" = written by a watcher that did not record where its ids came from.
+listing = snap.get("session_listing") or "legacy"
+argv_ids = sum(1 for s in sessions if s.get("session_id") and s.get("session_id_source") == "argv")
+print("\t".join(map(str, [len(dups), dup_rows, len(counts) - len(dups), no_id, no_transcript,
+                          listing, argv_ids, ",".join(dups)])))
+PY
+) || { echo "cannot read snapshot: $SNAPSHOT" >&2; exit 1; }
+IFS=$'\t' read -r dup_ids dup_rows unambiguous no_id no_transcript listing argv_ids DUPLICATE_IDS <<< "$id_check"
+
+if [ "$dup_ids" -gt 0 ]; then
+  if [ "$SKIP_DUPLICATES" != "1" ]; then
+    cat >&2 <<EOF
+ERROR: this snapshot gives one session id to more than one tab:
+       $dup_ids id(s) shared across $dup_rows entries.
+
+That is what a watcher from before the mt#3748 fix writes for every tab started
+without --resume: the newest transcript in the project, repeated. Restoring it
+would open $dup_rows tabs onto $dup_ids conversation(s) and leave the conversations
+those tabs really held closed. Nothing was opened.
+
+  - $unambiguous session(s) in it have an id of their own. To restore just those:
+      $0 --snapshot $SNAPSHOT --skip-duplicates
+  - For the rest, match tabs to transcripts by title:
+      $(dirname "$0")/resume-tabs-in-place.sh
+EOF
+    exit 3
+  fi
+  echo "WARN: skipping $dup_rows entries that share $dup_ids session id(s) — their real conversations are not recorded in this snapshot" >&2
+fi
+# No duplicates is not the same as trustworthy. A legacy snapshot with one un-resumed tab
+# per project has distinct ids and still names, for each, whatever transcript was newest.
+if [ "$listing" = "legacy" ] && [ "$(( unambiguous + dup_ids ))" -gt 0 ]; then
+  echo "WARN: this snapshot was written before the watcher checked session ids with Claude Code. For a tab that was not started with --resume, the id is the newest transcript in that tab's project, which may be a different conversation. Review the plan with --dry-run first." >&2
+elif [ "$argv_ids" -gt 0 ]; then
+  echo "WARN: $argv_ids session id(s) are the --resume value the tab was launched with, not confirmed by Claude Code — a tab that ran /clear since then held a different conversation" >&2
+fi
+if [ "$no_id" -gt 0 ]; then
+  echo "WARN: $no_id session(s) have no recorded session id (the watcher could not tell which conversation they held) — skipped" >&2
+fi
+if [ "$no_transcript" -gt 0 ]; then
+  echo "NOTE: $no_transcript session(s) have an id but no transcript on disk (never prompted, or the transcript is gone) — skipped" >&2
+fi
+
 # Session ids that already have a live process — resuming these would give two
 # processes appending to one transcript.
 RUNNING_IDS=""
@@ -138,16 +208,18 @@ fi
 # Plan: window_key \t sid \t cwd \t jsonl \t title, ordered by window (largest
 # first, so the biggest layout is rebuilt while memory headroom is greatest)
 # then by tty, which approximates original left-to-right tab order.
-mapfile -t ROWS < <(python3 - "$SNAPSHOT" "$FLAT" "$RUNNING_IDS" "${WINDOW_FILTER[@]+"${WINDOW_FILTER[@]}"}" <<'PY'
+mapfile -t ROWS < <(python3 - "$SNAPSHOT" "$FLAT" "$RUNNING_IDS" "$DUPLICATE_IDS" "${WINDOW_FILTER[@]+"${WINDOW_FILTER[@]}"}" <<'PY'
 import json, sys, collections
 
 snap, flat, running = sys.argv[1], sys.argv[2] == "1", set(filter(None, sys.argv[3].split(",")))
-wfilter = set(sys.argv[4:])
+# Only reachable non-empty under --skip-duplicates; without it the run already refused.
+ambiguous = set(filter(None, sys.argv[4].split(",")))
+wfilter = set(sys.argv[5:])
 
 sessions = []
 for s in json.load(open(snap)).get("sessions", []):
     sid, cwd, jsonl = s.get("session_id", ""), s.get("cwd", ""), s.get("jsonl", "")
-    if not (sid and cwd and jsonl) or sid in running:
+    if not (sid and cwd and jsonl) or sid in running or sid in ambiguous:
         continue
     wid = s.get("iterm_window_id") or ""
     if wfilter and wid not in wfilter:

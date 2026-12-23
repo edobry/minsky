@@ -5,7 +5,7 @@
  *   src/cockpit/web/components/session-film/SessionFilmRibbon.test.tsx
  */
 import { describe, test, expect, afterEach, mock } from "bun:test";
-import { render, screen, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SemanticEvent } from "@minsky/domain/transcripts/event-schema";
@@ -44,7 +44,10 @@ function ev(overrides: Partial<SemanticEvent> = {}): SemanticEvent {
   };
 }
 
-function renderRibbon(events: SemanticEvent[], overrides: Partial<Parameters<typeof SessionFilmRibbon>[0]> = {}) {
+function renderRibbon(
+  events: SemanticEvent[],
+  overrides: Partial<Parameters<typeof SessionFilmRibbon>[0]> = {}
+) {
   stubEntityLabelFetch();
   const rows = groupEventsIntoBatchRows(events);
   const chapters = deriveChapters(events, rows);
@@ -235,9 +238,7 @@ describe("SessionFilmRibbon — actor-change marker (mt#3226 SC 2 / AT 2)", () =
     renderRibbon(events);
     const changedRow = screen.getByTestId("session-film-row-1");
     expect(changedRow.getAttribute("data-actor-change")).toBe("true");
-    expect(
-      changedRow.querySelector('[data-testid="session-film-actor-marker"]')
-    ).not.toBeNull();
+    expect(changedRow.querySelector('[data-testid="session-film-actor-marker"]')).not.toBeNull();
     const unchangedRow = screen.getByTestId("session-film-row-0");
     expect(unchangedRow.getAttribute("data-actor-change")).toBeNull();
   });
@@ -360,8 +361,19 @@ describe("SessionFilmRibbon — mt#3795: an absent field never claims the event 
 
   test("a batch member with no outcome reads 'unresolved' in the member list too", () => {
     const events: SemanticEvent[] = [
-      ev({ batchId: "b1", verb: "execute", target: { realm: "shell", id: "shell:ls" }, outcome: undefined, tEnd: undefined }),
-      ev({ batchId: "b1", verb: "execute", target: { realm: "shell", id: "shell:pwd" }, outcome: "ok" }),
+      ev({
+        batchId: "b1",
+        verb: "execute",
+        target: { realm: "shell", id: "shell:ls" },
+        outcome: undefined,
+        tEnd: undefined,
+      }),
+      ev({
+        batchId: "b1",
+        verb: "execute",
+        target: { realm: "shell", id: "shell:pwd" },
+        outcome: "ok",
+      }),
     ];
     renderRibbon(events);
     fireEvent.click(screen.getByTestId("session-film-row-0"));
@@ -467,7 +479,11 @@ describe("SessionFilmRibbon — start/end-of-session affordance (mt#3258 SC 1, m
 describe("SessionFilmRibbon — unknown-target fallback never leaks 'unknown:' (mt#3258 SC 3)", () => {
   test("a target that fell through the adapter's total fallback renders a clean muted label, never the literal 'unknown:' prefix", () => {
     const events: SemanticEvent[] = [
-      ev({ batchId: "b1", target: { realm: "unknown", id: "unknown:SomeNewTool" }, unmapped: true }),
+      ev({
+        batchId: "b1",
+        target: { realm: "unknown", id: "unknown:SomeNewTool" },
+        unmapped: true,
+      }),
     ];
     renderRibbon(events);
     const row = screen.getByTestId("session-film-row-0");
@@ -506,7 +522,10 @@ describe("SessionFilmRibbon — expanded row real content (mt#3262 SC 2 / SC 3 /
         } as unknown as Response;
       }
       // Entity-label / any other fetch degrades harmlessly (mirrors stubEntityLabelFetch).
-      return { ok: false, json: async () => ({ state: "degraded", reason: "not mocked" }) } as unknown as Response;
+      return {
+        ok: false,
+        json: async () => ({ state: "degraded", reason: "not mocked" }),
+      } as unknown as Response;
     }) as unknown as typeof fetch;
   }
 
@@ -770,5 +789,67 @@ describe("SessionFilmRibbon — expanded row real content (mt#3262 SC 2 / SC 3 /
     fireEvent.click(screen.getByTestId("session-film-row-0"));
     const emptyEl = await screen.findByTestId("session-film-row-content-empty");
     expect(emptyEl.textContent).toContain("No content captured");
+  });
+});
+
+describe("SessionFilmRibbon — keys and clicks on a link inside a row (mt#6050)", () => {
+  function renderLinkedRow() {
+    const { onSelectRow } = renderRibbon([
+      ev({ batchId: "b1", target: { realm: "minsky-substrate", id: "minsky:task:mt#1772" } }),
+    ]);
+    const row = screen.getByTestId("session-film-row-0");
+    const link = row.querySelector("a") as HTMLAnchorElement;
+    const unchanged = () => {
+      expect(onSelectRow).not.toHaveBeenCalled();
+      expect(row.getAttribute("aria-expanded")).toBe("false");
+    };
+    return { row, link, onSelectRow, unchanged };
+  }
+
+  // Click count: 0 from the keyboard, 1 from a mouse or a tap.
+  for (const [source, detail] of [
+    ["from Enter", 0],
+    ["from a mouse or a tap", 1],
+  ] as const) {
+    test(`a click ${source} on a link does not open the row`, () => {
+      const view = renderLinkedRow();
+      fireEvent.click(view.link, { detail });
+      view.unchanged();
+    });
+  }
+
+  test("a click inside the link's hover card does nothing to the row", async () => {
+    const view = renderLinkedRow();
+    fireEvent.focus(view.link);
+    const card = await waitFor(() => {
+      const el = document.querySelector("[data-radix-popper-content-wrapper] > *");
+      expect(el).not.toBeNull();
+      return el as Element;
+    });
+    expect(view.row.contains(card)).toBe(false);
+
+    fireEvent.click(card.querySelector("div div") as Element, { detail: 1 });
+    view.unchanged();
+  });
+
+  // happy-dom does not turn a key press into a click, so these assert that the
+  // key press is left alone for the browser to act on: not cancelled, not opening.
+  for (const key of ["Enter", " "]) {
+    test(`${JSON.stringify(key)} on a link is left to it and does not change the row`, () => {
+      const view = renderLinkedRow();
+      const notCancelled = fireEvent.keyDown(view.link, { key });
+      expect(notCancelled).toBe(true);
+      view.unchanged();
+    });
+  }
+
+  test("a click on the row beside its link still opens, selects and closes it", () => {
+    const view = renderLinkedRow();
+    const beside = view.link.parentElement as Element;
+    fireEvent.click(beside, { detail: 1 });
+    expect(view.onSelectRow).toHaveBeenCalledWith(0);
+    expect(view.row.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(beside, { detail: 1 });
+    expect(view.row.getAttribute("aria-expanded")).toBe("false");
   });
 });

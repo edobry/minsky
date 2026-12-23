@@ -1,0 +1,108 @@
+/* eslint-disable custom/no-real-fs-in-tests -- the subject is the real private SQLite file, its
+   owner-only permissions and its per-account isolation; an in-memory mock could show none. */
+/**
+ * Tests for the local promotion history store (mt#5692). Synthetic records only; each test uses
+ * its own temporary private directory.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createFilePromotionStore, PROMOTION_STORE_FILE_NAME } from "./promotion-store";
+import { foldPromotions, planPromotionChange, promotionChangeSchema } from "./promotions";
+
+const A = "0123456789abcdef";
+const B = "fedcba9876543210";
+const NOW = Date.parse("2026-12-21T23:30:00Z");
+const dirs: string[] = [];
+const tempDir = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "promotion-store-"));
+  dirs.push(dir);
+  return dir;
+};
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+const record = promotionChangeSchema.parse({
+  action: "record",
+  record: {
+    id: "grant-1",
+    provider: "anthropic",
+    plan: null,
+    source: "operator-observed",
+    observedAt: NOW - 60_000,
+    timezone: "America/New_York",
+    start: { exact: null, notBefore: null, notAfter: NOW - 60_000 },
+    endsAt: NOW + 86_400_000,
+    terms: { kind: "reset-grant", count: 1, resetScope: null, models: null, surfaces: null },
+  },
+});
+
+describe("file promotion store", () => {
+  test("reads empty without creating anything", async () => {
+    const dir = tempDir();
+    const store = createFilePromotionStore(dir);
+    expect(await store.events(A)).toEqual([]);
+    expect((await store.everything()).events.size).toBe(0);
+    expect(() => statSync(join(dir, PROMOTION_STORE_FILE_NAME))).toThrow();
+  });
+
+  test("appends per account in an owner-only file and never shows one account another's", async () => {
+    const dir = tempDir();
+    const store = createFilePromotionStore(dir);
+    const applied = await store.apply(A, NOW, (events) => {
+      const plan = planPromotionChange(foldPromotions(events), record, NOW);
+      return { value: plan, change: plan.kind === "apply" ? plan.change : null };
+    });
+    expect(applied.kind).toBe("apply");
+    expect(await store.events(A)).toEqual([{ seq: 1, appliedAt: NOW, change: record }]);
+    expect(await store.events(B)).toEqual([]);
+    expect(statSync(join(dir, PROMOTION_STORE_FILE_NAME)).mode & 0o077).toBe(0);
+  });
+
+  test("a decision that applies nothing writes nothing", async () => {
+    const store = createFilePromotionStore(tempDir());
+    await store.apply(A, NOW, () => ({ value: null, change: null }));
+    expect(await store.events(A)).toEqual([]);
+  });
+
+  test("marks are idempotent and released with the whole history", async () => {
+    const store = createFilePromotionStore(tempDir());
+    const mark = {
+      recordId: "boost-1",
+      provider: "anthropic",
+      limitId: "claude",
+      scope: "all",
+      durationMinutes: 10_080,
+      observedAt: NOW,
+    };
+    expect(await store.mark(A, [mark, mark])).toBe(1);
+    expect(await store.mark(A, [mark])).toBe(0);
+    expect((await store.everything()).marks).toEqual([{ ...mark, binding: A }]);
+  });
+
+  test("a hand-edited row with free text fails the read instead of being trusted", async () => {
+    const dir = tempDir();
+    const store = createFilePromotionStore(dir);
+    await store.apply(A, NOW, () => ({ value: null, change: record }));
+    const db = new Database(join(dir, PROMOTION_STORE_FILE_NAME));
+    if (record.action !== "record") throw new Error("expected a record change");
+    const tampered = { ...record, record: { ...record.record, note: "popup text" } };
+    db.query("UPDATE promotion_events_v1 SET change = ?").run(JSON.stringify(tampered));
+    db.close(false);
+    await expect(store.events(A)).rejects.toThrow();
+  });
+
+  test("rejects an invalid binding and a symlinked file", async () => {
+    const dir = tempDir();
+    const store = createFilePromotionStore(dir);
+    await expect(store.events("not-a-binding")).rejects.toThrow(/binding/);
+    const other = tempDir();
+    writeFileSync(join(other, "target"), "");
+    symlinkSync(join(other, "target"), join(dir, PROMOTION_STORE_FILE_NAME));
+    await expect(store.events(A)).rejects.toThrow();
+    await expect(store.apply(A, NOW, () => ({ value: null, change: record }))).rejects.toThrow();
+  });
+});

@@ -63,6 +63,30 @@ beforeEach(() => {
   window.history.replaceState(null, "", window.location.pathname);
 });
 
+// Reset `localStorage` between tests, for the same reason as the URL above: it
+// is one object per bun process, shared by every test FILE in a
+// `test:components` run, and cockpit state is persisted there (the selected
+// project, open tabs, pane widths).
+//
+// The case that reached CI: `Rail.attention-elsewhere.test.tsx` sets
+// `cockpit.project.v1` to `edobry/peezombie` inside its tests and clears storage
+// only BEFORE each one, so its last test leaves the key set. `TaskList.test.tsx`'s
+// project-badge test uses a fixture project with that slug, so `ProjectProvider`
+// mounted with a valid selection and every badge was hidden. The test waited 1s
+// for a badge that was never going to render.
+//
+// It looked like a timing flake because Bun's file order varies between runs:
+// the test failed on the runs where the Rail file happened to come first
+// (CI runs 49948592365 and 50046412290) and passed otherwise. Measured: the
+// TaskList file alone, 0 failures in 360 runs under load; the Rail file then the
+// TaskList file in one process, 121 failures in 121 runs.
+//
+// This hook runs before each file's own `beforeEach`, so a test that seeds
+// storage in its own setup or body is unaffected.
+beforeEach(() => {
+  localStorage.clear();
+});
+
 // mt#4130: make a React render throw visible. Without this, React 18's
 // unmount-the-root response plus tests/setup.ts's silent console mock turn a
 // thrown TypeError into a blank container and a missing-element assertion —

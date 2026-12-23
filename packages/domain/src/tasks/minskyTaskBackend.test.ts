@@ -146,9 +146,9 @@ describe("MinskyTaskBackend.deleteTask (mt#2205 purge + tombstone)", () => {
  * `select().from(tasksTable).where().limit(1)`; `getTaskMetadata` additionally
  * issues a `select().from(taskSpecsTable).where().limit(1)` for the spec body.
  * The chain branches on the table captured in `from()` so a single fake serves
- * both reads.
+ * both reads. A `null` specContent models a task with no spec row.
  */
-function makeSelectDb(taskRow: Record<string, unknown>, specContent = "spec body") {
+function makeSelectDb(taskRow: Record<string, unknown>, specContent: string | null = "spec body") {
   const db = {
     select() {
       let selectedTable: unknown;
@@ -162,7 +162,7 @@ function makeSelectDb(taskRow: Record<string, unknown>, specContent = "spec body
         },
         limit() {
           if (selectedTable === taskSpecsTable) {
-            return Promise.resolve([{ content: specContent }]);
+            return Promise.resolve(specContent === null ? [] : [{ content: specContent }]);
           }
           return Promise.resolve([taskRow]);
         },
@@ -210,6 +210,18 @@ describe("MinskyTaskBackend timestamp surfacing (mt#2259)", () => {
     expect(meta).not.toBeNull();
     expect(meta?.createdAt).toEqual(createdAt);
     expect(meta?.updatedAt).toEqual(updatedAt);
+  });
+
+  test("getTaskMetadata returns an empty spec for a task that has no spec row", async () => {
+    const backend = new MinskyTaskBackend({
+      db: makeSelectDb(baseRow, null),
+      workspacePath: "/tmp/ws",
+    } as never);
+
+    const meta = await backend.getTaskMetadata("mt#42");
+
+    expect(meta?.id).toBe("mt#42");
+    expect(meta?.spec).toBe("");
   });
 
   test("missing timestamps are omitted rather than surfaced as null", async () => {
@@ -407,5 +419,63 @@ describe("MinskyTaskBackend.listTasks kind filter (mt#2762)", () => {
     const { sql, params } = dialect.sqlToQuery(where as never);
     expect(sql).toContain('"tasks"."kind" = ');
     expect(params).toContain("anything-goes-here");
+  });
+});
+
+/**
+ * Recording fake for `replaceTaskSpec`: keeps the table and the WHERE of every
+ * UPDATE, and answers the text UPDATE's `.returning()` with `rowsWritten` rows.
+ */
+function makeReplaceRecordingDb(rowsWritten: number) {
+  const updates: Array<{ table: unknown; set: Record<string, unknown>; where: unknown }> = [];
+  const db = {
+    update(table: unknown) {
+      return {
+        set(set: Record<string, unknown>) {
+          return {
+            where(where: unknown) {
+              updates.push({ table, set, where });
+              const rows = Array.from({ length: rowsWritten }, () => ({ taskId: "mt#7" }));
+              return {
+                returning: () => Promise.resolve(rows),
+                then: (onF: (v: unknown) => unknown) => Promise.resolve(undefined).then(onF),
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+  return { db, updates };
+}
+
+describe("MinskyTaskBackend.replaceTaskSpec", () => {
+  const dialect = new PgDialect();
+
+  test("the UPDATE names the text it expects to replace", async () => {
+    const { db, updates } = makeReplaceRecordingDb(1);
+    const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);
+
+    const result = await backend.replaceTaskSpec("mt#7", "old text", "new text");
+
+    expect(result).toEqual({ replaced: true });
+    expect(updates[0]?.table).toBe(taskSpecsTable);
+    expect(updates[0]?.set.content).toBe("new text");
+    const { sql, params } = dialect.sqlToQuery(updates[0]?.where as never);
+    expect(sql).toContain('"task_specs"."task_id" = ');
+    expect(sql).toContain('"task_specs"."content" = ');
+    expect(params).toEqual(["mt#7", "old text"]);
+    // A changed text also marks the task as changed, as setTaskMetadata does.
+    expect(updates[1]?.table).toBe(tasksTable);
+  });
+
+  test("no row written means not replaced, and the task is left alone", async () => {
+    const { db, updates } = makeReplaceRecordingDb(0);
+    const backend = new MinskyTaskBackend({ db, workspacePath: "/tmp/ws" } as never);
+
+    expect(await backend.replaceTaskSpec("mt#7", "old text", "new text")).toEqual({
+      replaced: false,
+    });
+    expect(updates).toHaveLength(1);
   });
 });

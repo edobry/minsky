@@ -27,8 +27,9 @@
 // @see .claude/hooks/block-git-gh-cli.ts — PreToolUse deny-class template
 // @see docs/architecture/adr-028-guard-hook-dispatcher-consolidation.md — D1/D2
 
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 import { existsSync } from "node:fs";
-import { readInput } from "./types";
+import { collectStrings, readInput } from "./types";
 import type { ToolHookInput, HookOutput } from "./types";
 import type { DispatchContext, GuardOutcome } from "./registry";
 
@@ -40,12 +41,30 @@ import type { DispatchContext, GuardOutcome } from "./registry";
 export const OVERRIDE_ENV_VAR = "MINSKY_SKIP_SESSION_PATH_CHECK";
 
 /**
- * Matches an absolute filesystem path that runs through
- * `.../state/minsky/sessions/<sessionId>`. Capture group 1 = the path up to and
- * including the `<sessionId>` segment; group 2 = the `<sessionId>`. Path chars
- * exclude whitespace and quotes so quoted commands (`cd "<path>"`) match cleanly.
+ * Matches a filesystem path that runs through
+ * `.../state/minsky/sessions/<sessionId>`. Capture group 1 = the path up to the
+ * `<sessionId>` segment; group 2 = the `<sessionId>`. The leading part excludes
+ * whitespace and quotes so quoted commands (`cd "<path>"`) match cleanly. The id
+ * lists the characters a folder name can have (a UUID or a task-style name), so
+ * it ends at `;`, `)`, `|` and the rest without naming them (mt#5841).
  */
-export const SESSION_DIR_RE = /([^\s'"]*\/state\/minsky\/sessions\/([^/\s'"]+))/g;
+export const SESSION_DIR_RE = /([^\s'"]*\/state\/minsky\/sessions\/)([A-Za-z0-9_.#%-]+)/g;
+
+/**
+ * Shell syntax written against the start of a path: `$(`, `<(`, `>(`, a redirect,
+ * `X=`, `--flag=`. A plain `(` or a backtick is deliberately absent: notes and PR
+ * text quote finished workspaces that way, so such a path is left unchecked.
+ */
+const LEADING_SHELL_SYNTAX_RE = /^(?:\$\(|[<>]\(|\d*[<>]+|(?:--?)?[A-Za-z_][\w-]*=)+/;
+
+/** Left after stripping, any of these means the token is more than one local path. */
+const COMPOUND_TOKEN_RE = /[:,;|&=()<>`]/;
+
+/** Characters that join two paths without a space: `cd /a;/a/run.sh`, `/a/bin:/a/lib`. */
+const PATH_JOINER_RE = /[:,;|&=<>]+/;
+
+/** One absolute session path; `(`, `)` and a backtick mean it is not a single path. */
+const SINGLE_SESSION_PATH_RE = /^(\/[^()`]*\/state\/minsky\/sessions\/)([A-Za-z0-9_.#%-]+)/;
 
 export interface MissingSessionRef {
   /** The session-workspace directory path that does not exist. */
@@ -75,27 +94,28 @@ export function findMissingSessionPaths(
   const re = new RegExp(SESSION_DIR_RE.source, "g");
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
-    const fullPath = m[1];
-    const sessionId = m[2];
-    if (!fullPath || !sessionId) continue;
-    if (!fullPath.startsWith("/")) continue; // only check absolute paths
-    if (seen.has(fullPath)) continue;
-    seen.add(fullPath);
-    if (!exists(fullPath)) {
-      missing.push({ path: fullPath, sessionId });
+    const rawParent = m[1] ?? "";
+    const parent = rawParent.replace(LEADING_SHELL_SYNTAX_RE, "");
+    if (!parent.startsWith("/")) continue; // only check absolute paths
+    // `A=/a;B=/b` or `--to=host:/a` cannot be read reliably: fail open.
+    if (parent !== rawParent && COMPOUND_TOKEN_RE.test(parent)) continue;
+    // SESSION_DIR_RE reads `/a;/b` as one path, so check each part (mt#6067).
+    for (const part of `${parent}${m[2] ?? ""}`.split(PATH_JOINER_RE)) {
+      const single = SINGLE_SESSION_PATH_RE.exec(part);
+      // Trailing dots are sentence punctuation; this also drops `.` and `..`.
+      const sessionId = (single?.[2] ?? "").replace(/\.+$/, "");
+      if (!single || !sessionId) continue;
+      const fullPath = `${single[1]}${sessionId}`;
+      if (seen.has(fullPath)) continue;
+      seen.add(fullPath);
+      if (!exists(fullPath)) missing.push({ path: fullPath, sessionId });
     }
   }
   return missing;
 }
 
-/** Collect all string values from a tool_input object (command + any string args). */
-export function collectStrings(toolInput: Record<string, unknown>): string[] {
-  const out: string[] = [];
-  for (const v of Object.values(toolInput)) {
-    if (typeof v === "string") out.push(v);
-  }
-  return out;
-}
+// `collectStrings` lives in `types.ts`; re-exported because the test imports it from here.
+export { collectStrings };
 
 /** Build the denial-reason message naming each nonexistent session path. */
 export function buildDenialReason(missing: MissingSessionRef[]): string {
@@ -147,10 +167,7 @@ export function findMissingInToolInput(
  */
 export function run(input: ToolHookInput, _ctx: DispatchContext): GuardOutcome | null {
   const overrideVal = process.env[OVERRIDE_ENV_VAR];
-  const isOverride =
-    overrideVal === "1" ||
-    overrideVal?.toLowerCase() === "true" ||
-    overrideVal?.toLowerCase() === "yes";
+  const isOverride = isTruthyEnvValue(overrideVal);
 
   if (isOverride) {
     return {
@@ -174,10 +191,7 @@ export function run(input: ToolHookInput, _ctx: DispatchContext): GuardOutcome |
 if (import.meta.main) {
   try {
     const overrideVal = process.env[OVERRIDE_ENV_VAR];
-    const isOverride =
-      overrideVal === "1" ||
-      overrideVal?.toLowerCase() === "true" ||
-      overrideVal?.toLowerCase() === "yes";
+    const isOverride = isTruthyEnvValue(overrideVal);
 
     const input = await readInput<ToolHookInput>();
 

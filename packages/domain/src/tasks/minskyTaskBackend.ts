@@ -21,6 +21,7 @@ import type {
   StatusWriteOutcome,
 } from "./types";
 import type { TaskSpecContentResult } from "./taskService";
+import type { TaskOrigin } from "../provenance/types";
 import { isAllProjects } from "../project/scope";
 import { log } from "@minsky/shared/logger";
 import {
@@ -257,6 +258,7 @@ export class MinskyTaskBackend implements TaskBackend {
           kind,
           backend: this.name,
           tags,
+          origin: options?.origin ?? null,
           createdAt: insertedAt,
           updatedAt: insertedAt,
         };
@@ -315,6 +317,9 @@ export class MinskyTaskBackend implements TaskBackend {
           // a boot singleton. Without this seam a task whose subject belongs to
           // another project could only ever be stamped with the server's.
           projectId: options?.projectId ?? this.currentProjectId ?? null,
+          // Creation channel (mt#5136): whatever the filing code path stamped;
+          // an omission lands as NULL ("unknown"), never as a guessed value.
+          origin: options?.origin ?? null,
         })
         .onConflictDoNothing()
         .returning({ id: tasksTable.id });
@@ -340,6 +345,7 @@ export class MinskyTaskBackend implements TaskBackend {
           set: { content: specSafeForStorage(id, spec), updatedAt: now },
         });
 
+      await options?.onMinskyInsert?.(tx, id);
       return now;
     });
   }
@@ -380,6 +386,9 @@ export class MinskyTaskBackend implements TaskBackend {
           // a boot singleton. Without this seam a task whose subject belongs to
           // another project could only ever be stamped with the server's.
           projectId: options?.projectId ?? this.currentProjectId ?? null,
+          // Creation channel (mt#5136): whatever the filing code path stamped;
+          // an omission lands as NULL ("unknown"), never as a guessed value.
+          origin: options?.origin ?? null,
         })
         .onConflictDoNothing()
         .returning({ id: tasksTable.id });
@@ -406,6 +415,7 @@ export class MinskyTaskBackend implements TaskBackend {
           target: taskSpecsTable.taskId,
           set: { content: specSafeForStorage(id, spec), updatedAt: now },
         });
+      await options?.onMinskyInsert?.(tx, id);
     });
 
     const kind = options?.kind || "implementation";
@@ -416,6 +426,7 @@ export class MinskyTaskBackend implements TaskBackend {
       kind,
       backend: this.name,
       tags,
+      origin: options?.origin ?? null,
       createdAt: now,
       updatedAt: now,
     };
@@ -540,6 +551,28 @@ export class MinskyTaskBackend implements TaskBackend {
     }
   }
 
+  /**
+   * Replace the text only if it still is `expected`: one UPDATE whose WHERE
+   * names the old content. `.returning()` says whether a row was written, so
+   * the caller (`spec-write-gate.ts`) can tell "written" from "somebody else
+   * changed it first" and compare again with the text that is really there.
+   */
+  async replaceTaskSpec(
+    id: string,
+    expected: string,
+    next: string
+  ): Promise<{ replaced: boolean }> {
+    const updated = await this.db
+      .update(taskSpecsTable)
+      .set({ content: specSafeForStorage(id, next), updatedAt: new Date() })
+      .where(and(eq(taskSpecsTable.taskId, id), eq(taskSpecsTable.content, expected)))
+      .returning({ taskId: taskSpecsTable.taskId });
+    if (updated.length === 0) return { replaced: false };
+    // As setTaskMetadata does: a changed text also marks the task as changed.
+    await this.db.update(tasksTable).set({ updatedAt: new Date() }).where(eq(tasksTable.id, id));
+    return { replaced: true };
+  }
+
   async getTaskSpecContent(taskId: string, section?: string): Promise<TaskSpecContentResult> {
     // Get the task first
     const task = await this.getTask(taskId);
@@ -597,6 +630,7 @@ export class MinskyTaskBackend implements TaskBackend {
     createdAt?: Date | null;
     updatedAt?: Date | null;
     projectId?: string | null;
+    origin?: TaskOrigin | null;
   }): Task {
     let tags: string[] = [];
     if (row.tags) {
@@ -614,6 +648,7 @@ export class MinskyTaskBackend implements TaskBackend {
       backend: this.name,
       tags,
       projectId: row.projectId ?? null,
+      origin: row.origin ?? null,
       ...(row.createdAt ? { createdAt: row.createdAt } : {}),
       ...(row.updatedAt ? { updatedAt: row.updatedAt } : {}),
     };

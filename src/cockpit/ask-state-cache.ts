@@ -57,6 +57,8 @@ import {
 } from "@minsky/shared/calibration-review-store-paths";
 // mt#4014: type-only, erased at build — see OPEN_ASK_STATES below.
 import type { AskState } from "@minsky/domain/ask/types";
+import { UUID_RE } from "@minsky/shared/constants";
+import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 
 /**
  * Cache filename under the Minsky state dir. The CONSUMER hook hard-codes this
@@ -233,7 +235,8 @@ export function collectAttributedAskIds(parsed: unknown): string[] {
   const ids = new Set<string>();
   for (const askId of Object.keys(entries as Record<string, unknown>)) {
     const trimmed = askId.trim();
-    if (UUID_PATTERN.test(trimmed)) ids.add(trimmed);
+    // Reject anything that would fail the `::uuid[]` cast.
+    if (UUID_RE.test(trimmed)) ids.add(trimmed);
   }
   return [...ids];
 }
@@ -250,7 +253,7 @@ export function readAttributedAskIds(mapPath: string = getAskConversationMapPath
   } catch (err) {
     log.warn("ask-state-cache: ask-conversation map unreadable", {
       path: mapPath,
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
     });
     return [];
   }
@@ -278,9 +281,6 @@ export interface UnsafeSql {
   unsafe: (query: string, params?: unknown[]) => Promise<Array<Record<string, unknown>>>;
 }
 
-/** Canonical UUID shape, used to reject anything that would fail the `::uuid[]` cast. */
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
  * Collect the distinct `openAskId` values out of a parsed watermark store. Pure
  * over the parsed value so it unit-tests without a filesystem, and tolerant of
@@ -299,7 +299,8 @@ export function collectWatermarkAskIds(parsed: unknown): string[] {
     const askId = (value as { openAskId?: unknown }).openAskId;
     if (typeof askId !== "string") continue;
     const trimmed = askId.trim();
-    if (UUID_PATTERN.test(trimmed)) ids.add(trimmed);
+    // Reject anything that would fail the `::uuid[]` cast.
+    if (UUID_RE.test(trimmed)) ids.add(trimmed);
   }
   return [...ids];
 }
@@ -321,7 +322,7 @@ export function readWatermarkAskIds(repoRoot: string): string[] {
   } catch (err) {
     log.warn("ask-state-cache: watermark store unreadable", {
       path: watermarkPath,
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
     });
     return [];
   }
@@ -414,7 +415,7 @@ export async function buildAskStateSnapshot(
   } catch (err) {
     log.warn("ask-state-cache: ask query failed", {
       askCount: askIds.length,
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
     });
     return null;
   }
@@ -438,7 +439,7 @@ export function writeAskStateCache(
     return true;
   } catch (err) {
     log.warn("ask-state-cache: failed to write cache", {
-      message: err instanceof Error ? err.message : String(err),
+      message: getLoggableErrorSummary(err),
     });
     return false;
   }

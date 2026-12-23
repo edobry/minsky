@@ -33,6 +33,7 @@ import "reactflow/dist/style.css";
 import { WidgetShell, type WidgetVariant } from "../components/WidgetShell";
 import { EntityRef } from "../components/EntityRef";
 import { statusStyle } from "../lib/status-colors";
+import type { WidgetData } from "../lib/widget-client";
 
 // ---------------------------------------------------------------------------
 // Types — inline mirror of the server GraphNode / GraphEdge shapes.
@@ -64,8 +65,6 @@ interface TaskGraphPayload {
   nodes: GraphNode[];
   edges: GraphEdge[];
 }
-
-type WidgetData = { state: "ok"; payload: unknown } | { state: "degraded"; reason: string };
 
 interface Props {
   data: WidgetData;
@@ -275,7 +274,8 @@ export function SelectedPanel({ node, onClose }: SelectedPanelProps) {
         </button>
       </div>
       <div className="mt-2">
-        <span className="text-xs px-2 py-0.5 rounded-full font-medium"
+        <span
+          className="text-xs px-2 py-0.5 rounded-full font-medium"
           style={(() => {
             const s = statusStyle(node.status as GraphNode["status"]);
             return { background: s.background, color: s.color, border: `1px solid ${s.border}` };
@@ -367,9 +367,7 @@ function TaskGraphBody({ data, containerClassName }: TaskGraphBodyProps) {
 
   return (
     <>
-      {nodeCount > 0 && (
-        <p className="text-xs text-muted-foreground mb-1">{nodeCount} tasks</p>
-      )}
+      {nodeCount > 0 && <p className="text-xs text-muted-foreground mb-1">{nodeCount} tasks</p>}
       <div className={`relative ${containerClassName}`}>
         <ReactFlow
           nodes={rfNodes}
@@ -402,7 +400,12 @@ function TaskGraphBody({ data, containerClassName }: TaskGraphBodyProps) {
 // Main widget export (mt#2373)
 // ---------------------------------------------------------------------------
 
-export function TaskGraph({ data, containerClassName = "h-[600px]", variant = "card", title = "Task Graph" }: Props) {
+export function TaskGraph({
+  data,
+  containerClassName = "h-[600px]",
+  variant = "card",
+  title = "Task Graph",
+}: Props) {
   return (
     <WidgetShell variant={variant} title={title}>
       <TaskGraphBody data={data} containerClassName={containerClassName} />

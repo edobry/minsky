@@ -1,3 +1,4 @@
+import { selectedCliUrl } from "../local-cli-selection";
 /**
  * Environment Variable Configuration Source
  *
@@ -6,6 +7,7 @@
 
 import type { PartialConfiguration } from "../schemas";
 import { elementAt } from "@minsky/shared/array-safety";
+import { isTruthyEnvValue } from "@minsky/shared/env-flag";
 
 /**
  * Environment variable to configuration path mappings
@@ -39,6 +41,9 @@ export const environmentMappings = {
   OPENAI_BASE_URL: "ai.providers.openai.baseUrl",
 
   ANTHROPIC_API_KEY: "ai.providers.anthropic.apiKey",
+  // The harness sets this version-less (no /v1); the AI SDK expects /v1 included.
+  // Mapped as-is on purpose (a proxy override must survive); normalized at use by
+  // normalizeAnthropicBaseURL (packages/domain/src/ai/normalize-anthropic-base-url.ts).
   ANTHROPIC_BASE_URL: "ai.providers.anthropic.baseUrl",
 
   GOOGLE_API_KEY: "ai.providers.google.apiKey",
@@ -107,7 +112,7 @@ export const environmentMappings = {
   MINSKY_REVIEWER_WEBHOOK_SECRET: "reviewer.webhookSecret",
   MINSKY_REVIEWER_URL: "reviewer.url",
 
-  // Bot-identity de-hardcoding (mt#2392). The merge-gate waiver logic, the
+  // Bot-identity de-hardcoding (mt#2392). The merge gate, the
   // reviewer-watch detector, and the check-run submitter resolve bot identities
   // from these config paths (falling back to Minsky's own App logins when
   // unset) so external projects can run Minsky against their own bots.
@@ -141,6 +146,8 @@ export const environmentMappings = {
   // but explicit entries are the house convention for every other section
   // above, and this documents intent + survives a future rename).
   MINSKY_COCKPIT_ALLOWED_HOSTS: "cockpit.allowedHosts",
+  // mt#5617: operator-trusted HTTPS origin(s) (e.g. tailscale serve :9443).
+  MINSKY_COCKPIT_TRUSTED_HTTPS_ORIGINS: "cockpit.trustedHttpsOrigins",
   // mt#3988: the port the cockpit daemon serves on AND the tray supervises.
   // Mapped (not hook-only) because both the daemon and `config get` read it
   // through the normal configuration tree; the tray reads the RESOLVED value
@@ -152,6 +159,11 @@ export const environmentMappings = {
   // configuration tree, the same way it reads `cockpit.port`. Needs the `csv`
   // conversion registered below — `cockpit.allowedHosts` is the precedent.
   MINSKY_COCKPIT_DRIVEN_SESSION_MCP_SERVERS: "cockpit.drivenSession.mcpServers",
+  // mt#5429: the Android TWA paired with this cockpit, published as
+  // /.well-known/assetlinks.json. The fingerprint list needs the `csv`
+  // conversion registered below.
+  MINSKY_COCKPIT_ANDROID_PACKAGE: "cockpit.androidApp.packageName",
+  MINSKY_COCKPIT_ANDROID_CERT_SHA256: "cockpit.androidApp.sha256CertFingerprints",
 
   // OAuth configuration
   MINSKY_OAUTH_SIGNING_KEY: "oauth.signingKey",
@@ -258,6 +270,22 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // set. Default-off switch for merge-time AI authorship-tier judging
   // (ask#5581).
   MINSKY_AUTHORSHIP_TIER_JUDGING: "tunable",
+  // mt#5644 — read by domain code (`capacity/decision-telemetry-store.ts`), no config-schema
+  // home. "1" enables local decision telemetry for one process, "0" forces it off; otherwise the
+  // persistent marker written by `scripts/decision-telemetry.ts --enable` decides. Without an
+  // entry the auto-mapping fallback would derive a `decision.telemetry` config path.
+  MINSKY_DECISION_TELEMETRY: "tunable",
+  // mt#5584 — the dispatch ledger's opt-in (`capacity/dispatch-ledger-recorder.ts`); same
+  // reason as above, registered here because it was missing.
+  MINSKY_DISPATCH_LEDGER: "tunable",
+  // scripts/classify-empty-half-postgres-urls.ts (mt#4965) — comma-separated
+  // sha256 hex digests of known-live credential VALUES, supplied by an operator
+  // so the classifier can run mem#634's decisive hash-match discriminator
+  // without the script reading the credential store. Hashes are one-way, so the
+  // variable itself carries no secret. `tunable` rather than
+  // `operator-override`: it supplies INPUT to a script, it does not bypass any
+  // guard or gate, so it needs no `known-override-env-vars.ts` entry.
+  MINSKY_CLASSIFY_KNOWN_SECRET_HASHES: "tunable",
   MINSKY_FORCE_PARALLEL: "operator-override", // .claude/hooks/parallel-work-guard.ts
   MINSKY_FORCE_DUPLICATE_OK: "operator-override", // .claude/hooks/parallel-work-guard.ts (mt#1435 — tasks_create dup guard)
   MINSKY_ALLOW_NESTED_FORK: "operator-override", // .claude/hooks/block-nested-fork-dispatch.ts (mt#3045) — launch-time-only override for an undeclared nested fork dispatch
@@ -265,6 +293,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_TWO_STRIKES_STATE_DIR: "tunable", // .claude/hooks/two-strikes-record.ts
   MINSKY_TWO_STRIKES_MODE: "tunable", // .claude/hooks/two-strikes-record.ts
   MINSKY_SKIP_BUNDLE_SMOKE: "operator-override", // .claude/hooks/require-review-before-merge.ts (mt#1787)
+  MINSKY_SKIP_TYPECHECK_INFRA: "operator-override", // .claude/hooks/require-review-before-merge.ts (mt#4950)
   MINSKY_SKIP_REQUIRED_CHECKS: "operator-override", // .claude/hooks/require-review-before-merge.ts (mt#1938)
   MINSKY_SKIP_SMOKE_CHECK: "operator-override", // .claude/hooks/require-review-before-merge.ts (mt#2060)
   MINSKY_SKIP_DEPLOY_VERIFY: "operator-override", // .claude/hooks/require-deploy-verification-before-merge.ts (mt#2353)
@@ -277,6 +306,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_TEST_WATCHDOG_MS: "tunable", // scripts/spawn-with-watchdog.ts (mt#3156) — wall-clock budget override for the test-runner watchdog
   MINSKY_TEST_READY_TIMEOUT_MS: "test-fixture", // src/commands/mcp/start-command.test.ts (mt#3140) — readiness-marker deadline override for the shutdown-path tests
   MINSKY_TEST_CLOCK_SHIFT_DAYS: "test-fixture", // tests/clock-shift.ts (mt#4726) — moves the wall clock forward by N days for the whole suite, so a fixture pinned to an absolute instant expires in a scheduled nightly instead of on a real PR. Set only by scripts/run-tests-clock-shifted.ts; UNSET is inert and every ordinary run is unaffected
+  MINSKY_TEST_IGNORE_LOCAL_FILES_IN: "test-fixture", // packages/domain/src/configuration/sources/local-files.ts (mt#5865) — the folders whose `.minsky/config.local.yaml` and `.env` are not read. Set only by tests/setup.ts, for a test run and what it starts; elsewhere every file it leaves out is reported as an error
   // mt#4017 — NOT hook-read: this one is read by scripts/drizzle-config-loader.ts,
   // which calls loadConfiguration() itself, so the var is present in process.env
   // when the loader's own environment source parses it. It is the sanctioned-
@@ -339,6 +369,8 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_MAIN_WORKSPACE: "test-fixture", // (test-fixture constant)
   MINSKY_ALLOW_TEST_DB: "test-fixture", // src/cockpit/db-providers.ts (mt#3254) — opts a test into a real LOCAL database; without it the production resolution path refuses to hand a live connection to a test process
   MINSKY_VERIFY_DATABASE_URL: "test-fixture", // scripts/verify-driven-session-conversations.ts (mt#4323) — points the live probe at a scratch database so its DDL/ORDER BY assertions can run pre-merge without applying the migration to production first
+  MINSKY_NATIVE_VERIFY_POSTGRES_URL: "test-fixture", // scripts/build-aot.ts — disposable database for the relocated native migration dry-run
+  MINSKY_NATIVE_VERIFY_FRESH_POSTGRES_URL: "test-fixture", // scripts/build-aot.ts — explicitly opted-in empty local database for native bootstrap
   MINSKY_SESSIONDB_POSTGRES_URL: "tunable", // legacy detection (post-mt#1610 retire)
   MINSKY_MCP_MAX_SESSIONS: "tunable", // src/mcp/server.ts (server config — promote to mcp.maxSessions)
   MINSKY_MCP_PROFILE: "tunable", // src/utils/cold-start-profile.ts (debug flag)
@@ -380,7 +412,14 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // local/dev opt-in) don't crash the loader via the env-var-to-config dot-path
   // parser.
   MINSKY_AUTO_MIGRATE: "tunable", // src/domain/persistence/providers/postgres-provider.ts (auto-migrate opt-in, default OFF per mt#2560)
+  MINSKY_BUILD_COMMIT: "tunable", // packages/shared/src/build-commit.ts (set by the Dockerfiles; the commit an image was built from)
   MINSKY_MIGRATIONS_FOLDER: "tunable", // src/domain/persistence/providers/postgres-provider.ts (migrations path override)
+  // mt#5605: read straight from the environment by persistence/postgres-tls.ts (and the Reviewer),
+  // never through the config tree, so the dot-path parser must skip it.
+  MINSKY_PERSISTENCE_POSTGRES_TLS_DIR: "tunable",
+  // mt#5674: read straight from the environment by persistence/postgres-sync-commit.ts,
+  // never through the config tree, so the dot-path parser must skip it.
+  MINSKY_PERSISTENCE_POSTGRES_REQUIRE_SYNC_COMMIT: "tunable",
   MINSKY_ACK_SUBSTRATE_BYPASS: "operator-override", // .claude/hooks/substrate-bypass-detector.ts (mt#2020) — override for substrate-bypass warning injection
   MINSKY_ACK_RETROSPECTIVE_TRIGGER: "operator-override", // .claude/hooks/retrospective-trigger-scanner.ts (mt#2057) — override for retrospective-trigger warning injection
   MINSKY_SKIP_RETRO_COMPLETENESS: "operator-override", // .claude/hooks/retrospective-completeness-detector.ts (mt#3601) — override for the log-only retrospective structural-completeness scan
@@ -390,7 +429,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_CMA_RUNG2_NOMINATION: "tunable", // .claude/hooks/code-mechanism-assertion-detector.ts (mt#4155) — opt-in to Rung-2 embedding nomination for the identity/equivalence claim class ("X is the single reader"), which carries no behavior verb any PREDICATE_PATTERNS entry matches; default is the lexical path, because the 0.455 threshold was derived from the retrospective-trigger exemplar band and is unmeasured on this corpus
   MINSKY_ARD_ACTIONABLES_NOMINATION: "tunable", // .claude/hooks/ask-routing-deferral-detector.ts (mt#4807) — opt-in to Rung-2 embedding nomination for the actionables-decision DETECTOR, which finds a Tier-0 decision stated flatly inside the terminal actionables block: the one place `communication-contract.mdc` already forbids putting one, and the class the two pattern families structurally cannot reach (measured over 846 transcripts, recall on flat declaratives is ~2% because the patterns match offer PHRASING). Default off, and LOG-ONLY even when on — matches never join the array that feeds `buildReminder`, so `INJECTION_ENABLED` cannot reach this family
   MINSKY_ARD_RUNG2_NOMINATION: "tunable", // .claude/hooks/ask-routing-deferral-detector.ts (mt#4404) — opt-in to Rung-2 embedding nomination for the settled-decision SUPPRESSOR, which reaches the renderings `SETTLED_DECISION_PATTERNS` cannot (participial lead, present progressive, conditional mood, default-plus-escape continuation); default is the lexical path, because the threshold that decides a suppression must be measured on this corpus before it is allowed to silence anything — a wrong value here silences a genuine deferral rather than merely missing one
-  MINSKY_ODD_RUNG2_NOMINATION: "tunable", // .claude/hooks/operator-deferral-detector.ts (mt#4649) — phase 2 of the same climb, for the PERMISSION-ASK surface. Deliberately a SEPARATE flag from MINSKY_ARD_RUNG2_NOMINATION rather than one shared switch: ADR-024 gates rung climbs per detector on that detector's own evidence, so coupling them would make either detector's residual unattributable. Off by default for phase 1's reason, which is sharper here — a false suppression on this surface silences a PERMISSION ASK, and the exclusions it sits beside are load-bearing precisely because an in-authority ask and a genuinely-reserved one have the same shape
+  MINSKY_ODD_RUNG2_NOMINATION: "tunable", // .claude/hooks/operator-deferral-detector.ts (mt#4649) — phase 2 of the same climb, for the PERMISSION-ASK surface. Deliberately a SEPARATE flag from MINSKY_ARD_RUNG2_NOMINATION rather than one shared switch: ADR-024 gates rung climbs per detector on that detector's own evidence, so coupling them would make either detector's residual unattributable. Off by default for phase 1's reason, which is sharper here — a false suppression on this surface silences a PERMISSION ASK, and the exclusions it sits beside are load-bearing precisely because an in-authority ask and a genuinely-reserved one have the same shape. Also opts in to the same detector's capability-claim NOMINATOR beneath surface A (mt#5450), which is the opposite direction — it adds a recorded-only match and suppresses nothing; one name for both because ADR-028 D3 retires per-mechanism names and each path writes its own record fields
   MINSKY_SKIP_SYMBOL_FREE_CLAIMS: "operator-override", // .claude/hooks/code-mechanism-assertion-detector.ts (mt#3726) — turn the symbol-FREE Rung-2 cohort (invocation-path both signs, subsystem-property, external-system-mechanism, log-attribution) back off while leaving mt#4155's identity family running, so a calibration review that finds this cohort noisy can quiet it without reverting a family whose records are clean; the cohort ships with NO suppression (its claims carry no symbol to look up), which is its known over-fire source
   MINSKY_DISABLE_RUNG3_CONFIRM: "operator-override", // .claude/hooks/retrospective-trigger-scanner.ts (mt#3652) — kill switch for the ADR-024 Rung-3 Haiku confirm stage; Rungs 1-2 keep running (nominations revert to log-only)
   MINSKY_ACK_PRE_NARRATION: "operator-override", // .claude/hooks/pre-narration-detector.ts (mt#2197) — override for pre-narrated/fabricated-outcome warning injection
@@ -404,7 +443,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_SKIP_STALE_SIGNAL_SWEEP: "operator-override", // .claude/hooks/stale-signal-sweep.ts (mt#3959) — skip the log-only sweep for artifacts quoting an output label this PR stopped emitting
   MINSKY_SKIP_UNRENDERED_RESULT_FIELD_SCAN: "operator-override", // .claude/hooks/unrendered-result-field-scan.ts (mt#3913) — skip the log-only scan for *Result counter fields no output site renders
   MINSKY_SKIP_NEW_SURFACE_DESIGN_PASS: "operator-override", // .claude/hooks/new-surface-design-pass.ts (mt#4124) — skip the log-only scan for a branch that ADDS a render-path surface with no design skill invoked
-  MINSKY_SKIP_AGENT_DISPATCH_RECORD: "operator-override", // .claude/hooks/record-agent-dispatch.ts (mt#2292) — skip the dispatch-row DB write on the raw Agent spawn path; the prompt stamp is still emitted, so the Stop side can still correlate
+  MINSKY_SKIP_AGENT_DISPATCH_RECORD: "operator-override", // .claude/hooks/record-agent-dispatch.ts (mt#2292) — skip the dispatch-row DB write on the raw Agent spawn path; the Stop side then inserts the row
   MINSKY_SKIP_BRIDGE_RETIREMENT: "operator-override", // .claude/hooks/bridge-memory-retirement.ts (mt#2062) — suppress bridge-memory retirement reminder
   MINSKY_SKIP_READY_CHAIN_WALK: "operator-override", // .claude/hooks/drive-ready-to-implementation.ts (mt#3373) — suppress the READY -> /implement-task chain-walk reminder
   MINSKY_COCKPIT_PREVIEW: "tunable", // src/cockpit/server.ts (mt#2096) — preview-mode guard disabling mutation endpoints
@@ -481,6 +520,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_REVIEWER_APP_ID: "tunable", // services/reviewer/src/config.ts (GitHub App ID for reviewer identity)
   MINSKY_REVIEWER_INSTALLATION_ID: "tunable", // services/reviewer/src/config.ts (GitHub App installation ID)
   MINSKY_REVIEWER_PRIVATE_KEY: "tunable", // services/reviewer/src/config.ts (GitHub App private key — PEM)
+  MINSKY_REVIEWER_MIGRATIONS: "tunable", // services/reviewer/src/db/migrate.ts (`verify` = read-only check of an out-of-band migrated DB; unset applies)
   MINSKY_REVIEWER_TIER2_ENABLED: "tunable", // services/reviewer/src/config.ts + tier-routing.ts (tier-2 feature flag)
   // mt#2076 — cockpit reviewer-bot-status widget: URL override for the reviewer
   // /health endpoint probe. Read by src/cockpit/widgets/reviewer-bot-status.ts
@@ -498,6 +538,7 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_SKIP_CONTEXT_FILL_GAUGE: "operator-override", // .claude/hooks/context-fill-gauge.ts (mt#4291) — override for the context-fill gauge
   MINSKY_CONTEXT_FILL_WARN_RATIO_PCT: "tunable", // .claude/hooks/context-fill-gauge.ts (mt#4291) — preference-class threshold: warn tier as % of context window (default 80)
   MINSKY_CONTEXT_FILL_CRITICAL_RATIO_PCT: "tunable", // .claude/hooks/context-fill-gauge.ts (mt#4291) — preference-class threshold: critical tier as % of context window (default 95)
+  MINSKY_HANDOFF_BOUNDARY_FILL_TOKENS: "tunable", // .claude/hooks/handoff-at-work-boundary.ts (mt#5042) — preference-class threshold: fill at a work boundary, in TOKENS rather than a ratio (default 650000, a pre-registered hypothesis the calibration stream exists to price)
   MINSKY_SILENT_STRETCH_TOOL_CALLS: "tunable", // .claude/hooks/silent-stretch-detector.ts (mt#3518) — preference-class threshold: heartbeat call count (default 15)
   MINSKY_WALL_OF_TEXT_WORD_BUDGET: "tunable", // .claude/hooks/wall-of-text-detector.ts (mt#3518) — preference-class threshold: turn-report lead word budget (default 200)
   MINSKY_SKIP_OPERATOR_INSTRUCTION_TRIGGER: "operator-override", // .claude/hooks/substrate-bypass-detector.ts (mt#2303) — skip the log-only operator-instruction-as-feature-delivery calibration surface
@@ -517,7 +558,6 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   MINSKY_ACK_UNWALKED_TASK: "operator-override", // .claude/hooks/turn-end-unwalked-task-scan.ts (mt#3536) — override for the turn-end filed-but-unwalked-task Stop guard
   MINSKY_ACK_UNESCALATED_INCIDENT: "operator-override", // .claude/hooks/turn-end-unescalated-incident-scan.ts (mt#3593) — override for the turn-end operator-only-incident-without-severity-ask Stop guard
   MINSKY_SKIP_UNOWNED_FINDING_SCAN: "operator-override", // .claude/hooks/unowned-finding-scan.ts (mt#4246) — override for the log-only findings-section owner scan at the DONE transition
-  MINSKY_SKIP_STOP_AT_DECISION: "operator-override", // .claude/hooks/stop-at-decision-scan.ts (mt#3653) — override for the log-only turn-end stop-at-ripe-decision Stop scan
   MINSKY_ACK_BARE_PROHIBITION: "operator-override", // .claude/hooks/warn-bare-prohibition-dispatch.ts (mt#3162) — override for the bare-prohibition dispatch-prompt detector
   MINSKY_ACK_BARE_ENTITY_REF: "operator-override", // .claude/hooks/turn-end-bare-ref-scan.ts (mt#3286) — override for the turn-end bare/malformed entity-deeplink Stop guard
   // mt#4217 — sixteen vars the mt#1788 ESLint rule could not see for as long as
@@ -632,6 +672,14 @@ export const HOOK_ONLY_ENV_VAR_CATEGORIES: Readonly<Record<string, HookOnlyEnvVa
   // alias, the dot-path parser did. Registering it `tunable` skips the
   // derivation and removes the alias. The two documented aliases are unchanged.
   MINSKY_GITHUB_TOKEN: "tunable", // scripts/smoke-reviewer-watch.ts — user-token fallback for the reviewer-watch smoke
+
+  // Opt-in switch for the worker-interval wrapper (mt#5631): scripts/run-worker-interval.ts
+  // and the recorder read it directly. Unregistered, the generic fallback derived a top-level
+  // `worker` key, which is not declared, so every CLI run with the switch set warned
+  // "Unrecognized top-level config key: worker" (seen in the first live run). It is a
+  // per-process on/off flag for a script, not configuration, so it must never become a
+  // config path. Verified by environment.test.ts: set it, load config, no `worker` key.
+  MINSKY_WORKER_INTERVALS: "tunable", // scripts/run-worker-interval.ts — opt-in for recording worker lifecycles
 };
 
 /**
@@ -669,10 +717,7 @@ export const OPERATOR_OVERRIDE_ENV_VARS: ReadonlySet<string> = new Set(
 const typeConverters = {
   string: (value: string): string => value,
   number: (value: string): number => Number(value),
-  boolean: (value: string): boolean => {
-    const normalized = value.toLowerCase();
-    return normalized === "true" || normalized === "1" || normalized === "yes";
-  },
+  boolean: (value: string): boolean => isTruthyEnvValue(value),
   json: (value: string): unknown => {
     try {
       return JSON.parse(value);
@@ -731,10 +776,13 @@ const fieldTypes: Record<string, keyof typeof typeConverters> = {
   "principalChannel.allowedUserIds": "csv",
   // Comma-separated list (mt#3641)
   "cockpit.allowedHosts": "csv",
+  "cockpit.trustedHttpsOrigins": "csv",
   // Comma-separated list (mt#4239). Same necessary-but-not-sufficient split the
   // `cockpit.port` comment below describes: without this entry the env layer
   // hands the schema a raw STRING and `z.array(z.string())` rejects it.
   "cockpit.drivenSession.mcpServers": "csv",
+  // mt#5429 — same reason as the entry above.
+  "cockpit.androidApp.sha256CertFingerprints": "csv",
   // mt#3988: without this entry the env layer hands the schema the raw STRING
   // and `cockpit.port`'s `z.number()` rejects it, so setting
   // MINSKY_COCKPIT_PORT crashes config resolution instead of overriding the
@@ -758,19 +806,21 @@ const fieldTypes: Record<string, keyof typeof typeConverters> = {
 /**
  * Load configuration from environment variables
  */
-export function loadEnvironmentConfiguration(): PartialConfiguration {
+export function loadEnvironmentConfiguration(
+  env: Record<string, string | undefined> = process.env
+): PartialConfiguration {
   const config: Record<string, unknown> = {};
 
   // Process explicit mappings
   for (const [envVar, configPath] of Object.entries(environmentMappings)) {
-    const value = process.env[envVar];
+    const value = env[envVar];
     if (value !== undefined && value !== "") {
       setConfigValue(config, configPath, value);
     }
   }
 
   // Process MINSKY_ prefixed variables (automatic mapping)
-  for (const [envVar, value] of Object.entries(process.env)) {
+  for (const [envVar, value] of Object.entries(env)) {
     if (envVar.startsWith("MINSKY_") && value !== undefined && value !== "") {
       // Skip if already handled by explicit mapping
       if (envVar in environmentMappings) continue;
@@ -784,6 +834,13 @@ export function loadEnvironmentConfiguration(): PartialConfiguration {
         setConfigValue(config, configPath, value);
       }
     }
+  }
+
+  // Apply last, including LISTEN/NOTIFY, without passing a DSN to spawned commands.
+  const url = selectedCliUrl(env);
+  if (url) {
+    setConfigValue(config, "persistence.postgres.connectionString", url);
+    setConfigValue(config, "persistence.postgres.sessionConnectionString", url);
   }
 
   return config;
