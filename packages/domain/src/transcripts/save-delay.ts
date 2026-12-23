@@ -153,6 +153,12 @@ interface Watched {
   anchor: number | null;
   /** Read lines with a `uuid`, kept only while `anchor` is null. */
   remembered: Array<{ seq: number; uuid: string }>;
+  /**
+   * The database's last answer while `anchor` is null: its last line with a `uuid`. In a
+   * chat that is written to all the time that line is stored before it is read here, so
+   * it is looked for again after each read.
+   */
+  storedEnd: { uuid: string; ordinal: number } | null;
   /** Lines not yet found in the database, oldest first. */
   pending: Run[];
   /** Whether the database was asked about this chat at least once. */
@@ -246,11 +252,8 @@ export class SaveDelayMeter {
     chat.checked = true;
     chat.ingestError = end.ingestError;
     if (chat.anchor === null && end.uuid !== null && end.namedOrdinal !== null) {
-      const hit = chat.remembered.findLast((line) => line.uuid === end.uuid);
-      if (hit) {
-        chat.anchor = end.namedOrdinal - hit.seq;
-        chat.remembered = [];
-      }
+      chat.storedEnd = { uuid: end.uuid, ordinal: end.namedOrdinal };
+      this.place(chat);
     }
     // Without an anchor the stored end lies before every line read here, so none is stored.
     // Line 0 is the first one read after the first sight, so a stored end before line -1
@@ -261,6 +264,17 @@ export class SaveDelayMeter {
       if (run.to <= storedThrough) return [];
       return [run.from > storedThrough ? run : { ...run, from: storedThrough + 1 }];
     });
+  }
+
+  /** Finds the stored end among the lines read, which gives every read line its place. */
+  private place(chat: Watched): void {
+    const { storedEnd } = chat;
+    if (chat.anchor !== null || storedEnd === null) return;
+    const hit = chat.remembered.findLast((line) => line.uuid === storedEnd.uuid);
+    if (!hit) return;
+    chat.anchor = storedEnd.ordinal - hit.seq;
+    chat.remembered = [];
+    chat.storedEnd = null;
   }
 
   private summary(asked: Watched[], nowMs: number): Omit<SaveDelayRound, "chatsWatched"> {
@@ -346,7 +360,11 @@ export class SaveDelayMeter {
       const from = known.nextSeq;
       known.nextSeq += uuids.length;
       known.pending.push({ from, to: known.nextSeq - 1, stampMs });
-      if (known.anchor === null) this.remember(known, uuids, from);
+      if (known.anchor === null) {
+        this.remember(known, uuids, from);
+        // The database may have named one of these lines before they were read.
+        this.place(known);
+      }
     } catch (error) {
       // One file that cannot be read is forgotten and seen anew; the folder is not at fault.
       this.watched.delete(file.path);
@@ -368,6 +386,7 @@ export class SaveDelayMeter {
       // With all lines read, line 0 here is the file's line number `uuids.length`.
       anchor: whole ? uuids.length : null,
       remembered: [],
+      storedEnd: null,
       pending: [],
       checked: false,
       behind: false,

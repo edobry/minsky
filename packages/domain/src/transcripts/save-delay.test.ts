@@ -228,6 +228,29 @@ describe("the delay until a chat line is stored", () => {
     expect(caughtUp.chatsBehindSinceStart).toBe(0);
   });
 
+  test("a chat that is written to and stored on every round for minutes never counts as late", async () => {
+    const lab = setUp();
+    // Not read whole at first sight, as every chat above 64 KB.
+    lab.write(PATH, ["u0", "u1"]);
+    lab.store(CHAT);
+    await lab.round();
+    const seen: SaveDelayRound[] = [];
+    // Five minutes. Each line is stored before the meter reads it, so the database's
+    // last line is always one that the meter has not read yet when it asks.
+    for (let i = 0; i < 60; i++) {
+      lab.append(PATH, `w${i}`, null);
+      lab.store(CHAT);
+      seen.push(await lab.round());
+    }
+    expect(seen.filter((round) => round.status !== OK)).toEqual([]);
+    expect(seen.at(-1)).toMatchObject({ unsavedLines: 0, chatsBehindSinceStart: 0 });
+
+    // And a line that is then not stored still shows.
+    lab.append(PATH, "held up");
+    for (let i = 0; i < 7; i++) await lab.round();
+    expect((await lab.round()).status).toBe(LATE);
+  });
+
   test("a small chat that is read whole at first sight and stored in part is behind", async () => {
     const lab = setUp();
     // The read of the end reaches the start of the file, as it does for every small file.
