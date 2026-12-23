@@ -22,9 +22,16 @@
  *   `parent_session_id` matches no `sessions` row, or any row whose `ask_id` matches no
  *   `asks` row. Neither can ever be delivered: the session-keyed drain resolves its key
  *   through the session record, and a wake for a deleted ask has nothing to announce.
+ * - **Records of a standstill that is over** (mt#6195) — a `main-goal:` row whose goal is
+ *   closed, unmarked or gone, or that a later row of the same goal has replaced. See "The
+ *   one row kind that age never removes" below.
  *
  * ## Does NOT cover
  *
+ * - **A record of a standstill, for its age.** Delivered or not, it is the only record that
+ *   a chat was told, and a standstill can outlast any window.
+ * - **A record of a standstill whose goal moved and has not stood still since.** It stays
+ *   until the goal is closed, unmarked or told again: at most one such row per marked goal.
  * - **Undrained rows with a live addressee, at any age.** These are undelivered wakes,
  *   and deleting one is precisely the loss mt#4517 just closed. Age is not evidence of
  *   undeliverability — an ask answered while its agent was idle is exactly the case the
@@ -86,12 +93,31 @@
  * `parent_session_id` from an ask that already carried it, which required the session
  * to exist.
  *
- * ## The one row kind with an age floor
+ * ## The one row kind that age never removes
  *
- * A message that a chat's main goal stands still has no ask behind it, so "its ask does not
- * exist" is true of every such row and says nothing. Those rows are kept until they are
- * picked up, and removed when nobody picked them up within the retention window: by then the
- * chat that was to read it is gone. See {@link undeliverableRows}.
+ * A message that a chat's main goal stands still (mt#6195) is also the only record that the
+ * chat was told. The check of main goals tells a chat once per standstill and reads that from
+ * this row, and a standstill has no upper bound: a goal can stand still for weeks. Removed by
+ * age, delivered or not, the row would make the next look tell the chat a second time and
+ * take the goal's line off the principal's list for two hours, although nothing moved. So
+ * neither age-based delete touches these rows, and "its ask does not exist" does not either:
+ * no ask stands behind them, which is true of every such row and says nothing.
+ *
+ * Such a row is removed when its standstill is over, as far as this table and `tasks` can
+ * show it ({@link endedStandstillRows}):
+ *
+ * - **the mark is gone:** the goal is closed, no longer carries a `main-goal:` tag, or does
+ *   not exist;
+ * - **the goal was told again later:** a newer row of the same goal exists. That happens when
+ *   the goal moved and stood still anew, or when its mark went to another chat that has been
+ *   told since. Either way the older row is no longer the record of the current standstill
+ *   for the chat that carries the mark.
+ *
+ * Both are sufficient signs, not the whole truth: a goal that moved and never stood still
+ * again keeps its last row until it is closed or unmarked. That is one row per marked goal,
+ * and a row that stays too long is read by nobody, while a row removed too early repeats a
+ * message. What "moved" means is decided by the look, which reads workers, workspaces and
+ * pull requests; this sweep does not repeat that reading.
  *
  * ## Invocation path
  *
@@ -112,6 +138,7 @@ import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { wakePendingTable } from "../storage/schemas/wake-pending-schema";
 import { postgresSessions } from "../storage/schemas/session-schema";
 import { asksTable } from "../storage/schemas/ask-schema";
+import { TERMINAL_TASK_STATUS_VALUES } from "../tasks/workflows";
 
 /**
  * How long a DELIVERED row is kept. See the module docblock for the derivation — this is
@@ -122,18 +149,62 @@ export const WAKE_PENDING_DELIVERED_RETENTION_MS = 8 * 24 * 60 * 60 * 1000;
 
 /**
  * Keys of rows that no ask stands behind (mt#6195): the message that a chat's main goal
- * stands still. The key is `main-goal:<task>:<since>` and is written by
+ * stands still. The key is `main-goal:<task>:<since>:<conversation>` and is written by
  * `watch/standing-goals-store.ts`. Such a row is also the record that the chat was told, so it
- * must not be removed for "its ask does not exist".
+ * is removed neither for its age nor for "its ask does not exist", only when its standstill is
+ * over ({@link endedStandstillRows}).
  */
 export const ASKLESS_KEY_PATTERN = "main-goal:%";
 
+/** The tag that marks a task as a chat's main goal, as it stands in the stored list of tags. */
+const MAIN_GOAL_TAG_PATTERN = '%"main-goal:%';
+
+function isStandstillRecord(): SQL {
+  return sql`${wakePendingTable.askId} like ${ASKLESS_KEY_PATTERN}`;
+}
+
+/** The delivered rows a sweep removes for their age: all but the records of a standstill. */
+export function deliveredRowsPastWindow(cutoff: Date): SQL {
+  const where = and(
+    isNotNull(wakePendingTable.drainedAt),
+    lt(wakePendingTable.drainedAt, cutoff),
+    sql`not (${isStandstillRecord()})`
+  );
+  if (!where) throw new Error("no condition for the delivered rows");
+  return where;
+}
+
 /**
- * The undelivered rows a sweep removes: those whose session or ask is gone, and, for a row
- * without an ask, those that nobody picked up within the retention window.
+ * The records of a standstill that is over, delivered or not: the goal is closed, unmarked or
+ * gone, or a later record of the same goal exists. The goal is the second part of the key.
+ * Age plays no part. See the module docblock, "The one row kind that age never removes".
  */
-export function undeliverableRows(db: Pick<PostgresJsDatabase, "select">, cutoff: Date): SQL {
-  const askless = sql`${wakePendingTable.askId} like ${ASKLESS_KEY_PATTERN}`;
+export function endedStandstillRows(): SQL {
+  const goal = sql`split_part(${wakePendingTable.askId}, ':', 2)`;
+  const closed = sql.join(
+    TERMINAL_TASK_STATUS_VALUES.map((status) => sql`${status}`),
+    sql`, `
+  );
+  return sql`${isStandstillRecord()} and (
+    not exists (
+      select 1 from tasks marked
+      where marked.id = ${goal}
+        and marked.status::text not in (${closed})
+        and marked.tags like ${MAIN_GOAL_TAG_PATTERN})
+    or exists (
+      select 1 from wake_pending newer
+      where newer.ask_id like ${ASKLESS_KEY_PATTERN}
+        and split_part(newer.ask_id, ':', 2) = ${goal}
+        and newer.ask_id <> ${wakePendingTable.askId}
+        and newer.emitted_at > ${wakePendingTable.emittedAt}))`;
+}
+
+/**
+ * The undelivered rows a sweep removes: those whose session or ask is gone. A record of a
+ * standstill has no ask behind it and is never among them.
+ */
+export function undeliverableRows(db: Pick<PostgresJsDatabase, "select">): SQL {
+  const askless = isStandstillRecord();
   // `${asksTable.id}::text`, not a cast of `ask_id` to uuid. `wake_pending.ask_id` is
   // plain unconstrained text by design (ADR-029 records it as the sole such ref to an
   // ask id), so it may hold a value that is not a uuid at all — one such row exists in
@@ -160,8 +231,7 @@ export function undeliverableRows(db: Pick<PostgresJsDatabase, "select">, cutoff
             .from(asksTable)
             .where(sql`${asksTable.id}::text = ${wakePendingTable.askId}`)
         )
-      ),
-      and(askless, lt(wakePendingTable.emittedAt, cutoff))
+      )
     )
   );
   if (!where) throw new Error("no condition for the undeliverable rows");
@@ -174,6 +244,8 @@ export interface WakePendingRetentionResult {
   deletedDelivered: number;
   /** Undelivered rows whose addressee no longer exists. */
   deletedUndeliverable: number;
+  /** Records that a chat was told its main goal stands still, whose standstill is over. */
+  deletedEndedStandstills: number;
 }
 
 /** Options accepted by {@link runWakePendingRetentionSweep}. */
@@ -185,13 +257,14 @@ export interface WakePendingRetentionOptions {
 }
 
 /**
- * Run one retention pass. Two statements, deliberately not one:
+ * Run one retention pass. Three statements, deliberately not one:
  *
- * The predicates are disjoint by construction (`drained_at IS NOT NULL` vs `IS NULL`),
- * so a single `OR`'d DELETE would return one total and lose the split. The two counts
- * answer different questions — a rising `deletedUndeliverable` means wakes are being
- * addressed to sessions that die before draining, which is a delivery problem, not
- * hygiene — and collapsing them would hide exactly the signal worth watching.
+ * The predicates are disjoint by construction (`drained_at IS NOT NULL` vs `IS NULL`, and
+ * the records of a standstill apart from both), so a single `OR`'d DELETE would return one
+ * total and lose the split. The counts answer different questions — a rising
+ * `deletedUndeliverable` means wakes are being addressed to sessions that die before
+ * draining, which is a delivery problem, not hygiene — and collapsing them would hide
+ * exactly the signal worth watching.
  *
  * Throws on a failed statement rather than swallowing: the caller is a sweep tick that
  * owns the fail-open policy and has to report `ok: false`, which it cannot do if the
@@ -207,16 +280,22 @@ export async function runWakePendingRetentionSweep(
 
   const delivered = await db
     .delete(wakePendingTable)
-    .where(and(isNotNull(wakePendingTable.drainedAt), lt(wakePendingTable.drainedAt, cutoff)))
+    .where(deliveredRowsPastWindow(cutoff))
     .returning({ id: wakePendingTable.id });
 
   const undeliverable = await db
     .delete(wakePendingTable)
-    .where(undeliverableRows(db, cutoff))
+    .where(undeliverableRows(db))
+    .returning({ id: wakePendingTable.id });
+
+  const endedStandstills = await db
+    .delete(wakePendingTable)
+    .where(endedStandstillRows())
     .returning({ id: wakePendingTable.id });
 
   return {
     deletedDelivered: delivered.length,
     deletedUndeliverable: undeliverable.length,
+    deletedEndedStandstills: endedStandstills.length,
   };
 }

@@ -114,6 +114,71 @@ describe("StandingGoalsCard", () => {
     expect(line.querySelector('a[href="/ask/ask%237"]')).not.toBeNull();
   });
 
+  test("a goal with an open question that also stands still shows both lines", async () => {
+    const common = {
+      goalId: "mt#10",
+      title: "Move the services",
+      chat: "Area supervisor",
+      steps: [],
+    };
+    show(
+      fresh(
+        list({
+          lines: [
+            {
+              ...common,
+              kind: "waits-for-answer",
+              sinceMs: null,
+              toldMs: null,
+              text: "Waits for an answer: ask#7 on mt#12.",
+              askIds: ["ask#7"],
+            },
+            {
+              ...common,
+              kind: "stands-still",
+              sinceMs: LOOKED_AT - 5 * 3_600_000,
+              toldMs: LOOKED_AT - 2 * 3_600_000,
+              text: "Stands still since 11:00 (5 h). Its chat was told at 14:00. Since then it asked ask#7. No step was started.",
+              askIds: [],
+            },
+          ],
+        })
+      )
+    );
+    const lines = await screen.findAllByTestId("standing-goal-mt#10");
+    expect(lines.map((line) => line.querySelector("span")?.textContent)).toEqual([
+      "waits",
+      "still",
+    ]);
+    expect(lines[0]?.querySelector('a[href="/ask/ask%237"]')).not.toBeNull();
+    expect(lines[1]?.textContent).toContain("Since then it asked ask#7");
+  });
+
+  test("a goal whose task was set BLOCKED is shown with the reason", async () => {
+    show(
+      fresh(
+        list({
+          lines: [
+            {
+              kind: "blocked",
+              goalId: "mt#10",
+              title: "Move the services",
+              chat: "Area supervisor",
+              sinceMs: LOOKED_AT - 5 * 3_600_000,
+              toldMs: null,
+              text: 'Blocked: mt#11 since 12:00: "the supplier has not answered".',
+              steps: [],
+              askIds: [],
+            },
+          ],
+        })
+      )
+    );
+    const line = await screen.findByTestId("standing-goal-mt#10");
+    expect(line.querySelector("span")?.textContent).toBe("blocked");
+    expect(line.textContent).toContain("the supplier has not answered");
+  });
+
   test("a Cockpit that has not looked yet does not show an empty list", async () => {
     show(fresh(null));
     expect(await screen.findByText(/Nobody has looked at the main goals yet/)).toBeTruthy();

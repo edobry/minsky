@@ -33,8 +33,13 @@ import { describe, expect, test } from "bun:test";
 
 import { PgDialect } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/postgres-js";
+import { TERMINAL_TASK_STATUS_VALUES } from "../tasks/workflows";
+import { MAIN_GOAL_TAG_PREFIX } from "../watch/standing-goals";
+import { standstillKey, STANDSTILL_KEY_PREFIX } from "../watch/standing-goals-speak";
 import {
   ASKLESS_KEY_PATTERN,
+  deliveredRowsPastWindow,
+  endedStandstillRows,
   undeliverableRows,
   WAKE_PENDING_DELIVERED_RETENTION_MS,
 } from "./wake-pending-retention";
@@ -81,24 +86,62 @@ describe("WAKE_PENDING_DELIVERED_RETENTION_MS", () => {
   });
 });
 
-describe("the undelivered rows a sweep removes (mt#6195)", () => {
-  // Builds the statement and never runs it: no connection is opened.
-  const query = new PgDialect().sqlToQuery(
-    undeliverableRows(drizzle.mock(), new Date("2026-12-22T00:00:00Z"))
-  );
+/**
+ * The record that a chat was told its main goal stands still (mt#6195). These build the
+ * statements and never run them: no connection is opened. That the statements do what they
+ * say against a real Postgres is in
+ * `tests/integration/standing-goals-told.testcontainer.integration.test.ts`.
+ */
+describe("the record that a chat was told its main goal stands still (mt#6195)", () => {
+  const dialect = new PgDialect();
+  const cutoff = new Date("2026-12-22T00:00:00Z");
+  const undelivered = dialect.sqlToQuery(undeliverableRows(drizzle.mock()));
+  const delivered = dialect.sqlToQuery(deliveredRowsPastWindow(cutoff));
+  const ended = dialect.sqlToQuery(endedStandstillRows());
 
-  test("a message without an ask behind it is not removed for 'its ask does not exist'", () => {
-    expect(query.sql).toMatch(/not \("wake_pending"\."ask_id" like \$\d+\) and not exists/);
-    expect(query.params).toContain(ASKLESS_KEY_PATTERN);
+  test("it is not removed for 'its ask does not exist': no ask stands behind it", () => {
+    expect(undelivered.sql).toMatch(/not \("wake_pending"\."ask_id" like \$\d+\) and not exists/);
+    expect(undelivered.params).toContain(ASKLESS_KEY_PATTERN);
   });
 
-  test("such a message goes when nobody picked it up within the retention window", () => {
-    expect(query.sql).toMatch(
-      /"wake_pending"\."ask_id" like \$\d+ and "wake_pending"\."emitted_at" < \$\d+/
+  test("it is not removed for its age while nobody picked it up", () => {
+    expect(undelivered.sql).not.toContain("emitted_at");
+    expect(undelivered.params.some((param) => param instanceof Date)).toBe(false);
+  });
+
+  test("it is not removed for its age after it was picked up", () => {
+    expect(delivered.sql).toMatch(
+      /"wake_pending"\."drained_at" < \$\d+ and not \("wake_pending"\."ask_id" like \$\d+\)/
     );
+    expect(delivered.params).toContain(ASKLESS_KEY_PATTERN);
   });
 
-  test("only undelivered rows are touched", () => {
-    expect(query.sql).toMatch(/^\(?"wake_pending"\."drained_at" is null and/);
+  test("it is removed when the goal is closed, unmarked or gone, or was told again later", () => {
+    expect(ended.sql).toMatch(/^"wake_pending"\."ask_id" like \$\d+ and \(/);
+    // The goal is the second part of the key.
+    expect(ended.sql).toContain(`marked.id = split_part("wake_pending"."ask_id", ':', 2)`);
+    expect(ended.sql).toMatch(/marked\.status::text not in \(\$\d+, \$\d+\)/);
+    expect(ended.params).toEqual(expect.arrayContaining(["DONE", "CLOSED"]));
+    // The same goals the look reads: marked, and not closed (`watch/standing-goals-readers`).
+    expect(ended.params).toContain(`%"${MAIN_GOAL_TAG_PREFIX}%`);
+    expect(ended.params).toEqual(expect.arrayContaining([...TERMINAL_TASK_STATUS_VALUES]));
+    expect(ended.sql).toContain(`newer.ask_id <> "wake_pending"."ask_id"`);
+    expect(ended.sql).toContain(`newer.emitted_at > "wake_pending"."emitted_at"`);
+  });
+
+  test("the sweep finds these rows, and the goal in them, by the key the look writes", () => {
+    expect(ASKLESS_KEY_PATTERN).toBe(`${STANDSTILL_KEY_PREFIX}%`);
+    // The goal is read as the second part of the key, between the first two colons.
+    const key = standstillKey("mt#10", 5, "11111111-1111-4111-8111-111111111111");
+    expect(key.split(":")[1]).toBe("mt#10");
+  });
+
+  test("its age plays no part in that either", () => {
+    expect(ended.sql).not.toContain("drained_at");
+    expect(ended.params.some((param) => param instanceof Date)).toBe(false);
+  });
+
+  test("the other undelivered rows are touched only while undelivered", () => {
+    expect(undelivered.sql).toMatch(/^\(?"wake_pending"\."drained_at" is null and/);
   });
 });

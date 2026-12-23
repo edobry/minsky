@@ -100,6 +100,53 @@ describe("the hourly watch", () => {
     expect(logged[0]).toMatchObject({ reason: expect.stringContaining("no database") });
   });
 
+  describe("a run with --only", () => {
+    const CHAT = "33333333-3333-4333-8333-333333333333";
+    const spied = (only: string[]) => {
+      const logged: GoalsLook[] = [];
+      const scopes: unknown[] = [];
+      const { deps, lookedAt } = night(() => quiet, 200, {
+        goals: async (scope: unknown) => {
+          scopes.push(scope ?? "called without a scope");
+          return { state: "looked", told: ["mt#10"], onTheList: [], messages: "on" };
+        },
+        log: async (_options, _result, _nowMs, goals) => {
+          logged.push(goals);
+        },
+      });
+      return { run: () => runWatch({ ...options, only }, true, deps), logged, scopes, lookedAt };
+    };
+
+    test("does not look at the main goals, so it tells no chat, and writes that down", async () => {
+      const { run, logged, scopes } = spied([CHAT]);
+      await run();
+      expect(scopes).toEqual([]);
+      expect(logged).toHaveLength(3);
+      expect(logged.every((entry) => entry.state === "not-looked")).toBe(true);
+      expect(logged[0]).toMatchObject({ reason: expect.stringContaining("--only main-goals") });
+    });
+
+    test("looks at the main goals when that look is named in --only", async () => {
+      const { run, logged, scopes, lookedAt } = spied(["main-goals"]);
+      await run();
+      expect(scopes).toHaveLength(lookedAt.length);
+      expect(scopes[0]).toEqual({ conversations: null });
+      expect(logged[0]).toMatchObject({ state: "looked", told: ["mt#10"] });
+    });
+
+    test("named together with chats, it looks at the goals of those chats alone", async () => {
+      const { run, scopes } = spied(["main-goals", CHAT]);
+      await run();
+      expect(scopes[0]).toEqual({ conversations: [CHAT] });
+    });
+
+    test("a run without --only looks at the goals of every chat", async () => {
+      const { run, scopes } = spied([]);
+      await run();
+      expect(scopes[0]).toEqual({ conversations: null });
+    });
+  });
+
   test("ends with a report, and goes on with the same rhythm when started again", async () => {
     const { deps, lookedAt } = night((minute) => (minute >= 120 ? mainRed : quiet), 300);
     expect(await runWatch(options, true, deps)).toContain("issue #7");

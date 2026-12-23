@@ -40,6 +40,7 @@ const QUIET = "bg-muted text-muted-foreground";
 const KIND_LABEL: Record<LineKind, { label: string; style: string }> = {
   "stands-still": { label: "still", style: AMBER },
   "waits-for-answer": { label: "waits", style: QUIET },
+  blocked: { label: "blocked", style: QUIET },
   "cannot-reach": { label: "no chat", style: AMBER },
   "chat-idle": { label: "idle", style: AMBER },
   "messages-off": { label: "not told", style: AMBER },

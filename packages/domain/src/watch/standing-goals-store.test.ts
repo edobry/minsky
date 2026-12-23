@@ -7,7 +7,7 @@ import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { MAX_WAKE_BODY_CHARS } from "../ask/wake-pending-repository";
-import type { GoalMessage } from "./standing-goals-speak";
+import { parseStandstillKey, standstillKey, type GoalMessage } from "./standing-goals-speak";
 import {
   insertMessage,
   MESSAGES_SETTING,
@@ -21,14 +21,15 @@ import {
 const CONVERSATION = "11111111-1111-4111-8111-111111111111";
 const AGENT = `com.anthropic.claude-code:conv:${CONVERSATION}`;
 const MESSAGE: GoalMessage = {
-  key: "main-goal:mt#10:1766390400000",
+  key: standstillKey("mt#10", 1_766_390_400_000, CONVERSATION),
   goalId: "mt#10",
   chat: "Area supervisor",
   conversationId: CONVERSATION,
   text: "Your main goal mt#10 has not moved.",
 };
 
-const FIRST_KEY = "main-goal:mt#10:1";
+const FIRST_KEY = standstillKey("mt#10", 1, CONVERSATION);
+const SECOND_KEY = standstillKey("mt#20", 2, CONVERSATION);
 
 /** A database that records each statement and answers with `rows`. */
 function fakeDatabase(rows: unknown[]) {
@@ -91,28 +92,52 @@ describe("writing it once", () => {
 });
 
 describe("reading what was told", () => {
+  const TOLD = Date.parse("2026-12-22T16:00:00Z");
+
   test("each standstill with the time it was told and the time it was picked up", async () => {
+    // The driver gives a bigint as text.
     const { db, seen } = fakeDatabase([
-      { key: FIRST_KEY, told: "2026-12-22T16:00:00Z", picked_up: null },
-      {
-        key: "main-goal:mt#20:2",
-        told: new Date("2026-12-22T17:00:00Z"),
-        picked_up: "2026-12-22T17:04:00Z",
-      },
+      { key: FIRST_KEY, told: String(TOLD), picked_up: null },
+      { key: SECOND_KEY, told: TOLD + 3_600_000, picked_up: String(TOLD + 3_840_000) },
     ]);
     const told = await queryTold(db);
     expect(seen[0]?.params).toContain("main-goal:%");
-    expect(told.get(FIRST_KEY)).toEqual({
-      key: FIRST_KEY,
-      toldMs: Date.parse("2026-12-22T16:00:00Z"),
-      pickedUpMs: null,
+    expect(told.get(FIRST_KEY)).toEqual({ key: FIRST_KEY, toldMs: TOLD, pickedUpMs: null });
+    expect(told.get(SECOND_KEY)).toEqual({
+      key: SECOND_KEY,
+      toldMs: TOLD + 3_600_000,
+      pickedUpMs: TOLD + 3_840_000,
     });
-    expect(told.get("main-goal:mt#20:2")?.pickedUpMs).toBe(Date.parse("2026-12-22T17:04:00Z"));
+  });
+
+  test("the times are asked for as numbers, not as text the driver formats", async () => {
+    const { db, seen } = fakeDatabase([]);
+    await queryTold(db);
+    expect(seen[0]?.text).toContain("(extract(epoch from min(emitted_at)) * 1000)::bigint as told");
+    expect(seen[0]?.text).toContain("(extract(epoch from min(drained_at)) * 1000)::bigint");
   });
 
   test("a time that cannot be read fails the read", async () => {
-    const { db } = fakeDatabase([{ key: FIRST_KEY, told: "soon", picked_up: null }]);
-    await expect(queryTold(db)).rejects.toThrow("not a time");
+    for (const told of ["soon", "", "2026-12-22 16:00:00+00"]) {
+      const { db } = fakeDatabase([{ key: FIRST_KEY, told, picked_up: null }]);
+      await expect(queryTold(db)).rejects.toThrow("not a time");
+    }
+  });
+});
+
+describe("the key of a standstill", () => {
+  test("it is read back into the goal, the moment and the chat", () => {
+    expect(parseStandstillKey(MESSAGE.key)).toEqual({
+      goalId: "mt#10",
+      sinceMs: 1_766_390_400_000,
+      conversationId: CONVERSATION,
+    });
+  });
+
+  test("a key of another kind, or one without a chat, is none", () => {
+    expect(parseStandstillKey("aaaaaaaa-0000-4000-8000-000000000001")).toBeNull();
+    expect(parseStandstillKey("main-goal:mt#10:5")).toBeNull();
+    expect(parseStandstillKey(`main-goal:mt#10:soon:${CONVERSATION}`)).toBeNull();
   });
 });
 

@@ -453,8 +453,15 @@ simulated minutes of renewals and the local Cockpit response endpoint.
   - _A reviewer without quota:_ `reviewer_route_fallback` in the reviewer's log. The same event
     also stands for a refused sign-in, so the message says which of the two it is. Only when no
     provider is left does it ask for an ask with `severity: "incident"`, which reaches the phone.
+  - _Main goals that stand still:_ with `--execute`, every look also runs the look the Cockpit
+    runs every hour (`docs/standing-goals.md`). Unlike the three checks above, that look tells
+    chats itself: it writes one message row per chat whose goal has stood still for three hours,
+    and Minsky hands the row to that chat with its next tool result. Its findings go to the card
+    on the Cockpit's first page, not into the report for the coordinating chat. What it did is
+    written to the log of looks.
 - **Limits:** one message per stop of a chat, at most 12 a night. The rest stands in the morning
-  report.
+  report. The messages about main goals are not among these: there the limit is one per
+  standstill and chat.
 - **When it cannot look:** each check answers found, clear or could not look. A failed check is
   repeated after five minutes, then reported once until it has worked again. A gap of more than
   90 minutes without a look, also right after the start or before the principal's return, stands
@@ -462,9 +469,15 @@ simulated minutes of renewals and the local Cockpit response endpoint.
 - **How it ends:** with the principal's next typed message in that chat. It then prints the
   morning report, with the tokens of the turns it caused.
 - **Try it:** without `--execute` it looks once, prints what it would report, and why each idle
-  chat would get no message. `--interval <minutes>`, `--idle <minutes>` and
-  `--only <conversation id>` make a test short and keep it away from other chats.
+  chat would get no message. It does not look at the main goals then. `--interval <minutes>`,
+  `--idle <minutes>` and `--only <conversation id>` make a test short and keep it away from
+  other chats. A run with `--only` does not look at the main goals either, so it tells no chat
+  anything; the log of looks says `not-looked`. To have that look in a narrowed run, name it:
+  `--only main-goals` looks at the goals of every chat, and together with
+  `--only <conversation id>` at the goals of that chat alone.
 - **Files:** state and a log of every look (`looks.jsonl`) under `~/.local/state/minsky/hourly-watch/`.
+  The look at the main goals writes message rows into the database table `wake_pending` and,
+  unless narrowed to some chats, `~/.local/state/minsky/standing-goals/looks.json`.
 - **Not covered:** the Claude app closed or the Mac asleep, because it does not run then. Busy
   chats with the wrong work. Questions that stand only in a chat. Chats outside the desktop app.
   Chats that have been idle for more than 24 hours, because the list of running chats drops them.

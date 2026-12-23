@@ -8,7 +8,7 @@
  * on home.
  */
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HomePage, countFleet, isSubsystemAnomalous } from "./HomePage";
@@ -246,6 +246,8 @@ interface StubOptions {
   scopedPending?: number;
   /** Unscoped attention-widget totalPending — read for the deliberately-global fetch. */
   unscopedPending?: number;
+  /** The lines of the list of main goals. Made up. */
+  goalLines?: unknown[];
 }
 
 function stubHome({
@@ -253,6 +255,7 @@ function stubHome({
   scopedPending = 0,
   unscopedPending = 0,
   opsLoopErroring = false,
+  goalLines = [],
 }: StubOptions = {}) {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -272,10 +275,10 @@ function stubHome({
         list: {
           lookedAtMs: 1,
           state: "looked",
-          goals: 0,
+          goals: goalLines.length,
           toldWaiting: 0,
           messages: "on",
-          lines: [],
+          lines: goalLines,
           notes: [],
         },
         now: 2,
@@ -378,6 +381,38 @@ describe("HomePage (triage radiator)", () => {
     expect(screen.queryByText(/Uptime/i)).toBeNull();
     expect(screen.queryByText(/Credentials/)).toBeNull();
     expect(screen.queryByText(/Widgets loaded/i)).toBeNull();
+  });
+
+  test("the card of main goals is on the page, under its own heading (mt#6195)", async () => {
+    stubHome();
+    renderHome();
+    const band = await screen.findByRole("region", { name: "Main goals" });
+    await waitFor(() => expect(within(band).getByTestId("standing-goals")).toBeDefined());
+    expect(within(band).getByText("Nothing stands still")).toBeDefined();
+  });
+
+  test("a goal that stands still is shown on the page, linked to its task (mt#6195)", async () => {
+    stubHome({
+      goalLines: [
+        {
+          kind: "stands-still",
+          goalId: "mt#10",
+          title: "Move the services",
+          chat: "Area supervisor",
+          sinceMs: 1,
+          toldMs: 1,
+          text: "Stands still since 11:00 (5 h). Its chat was told at 14:00, and nothing followed.",
+          steps: [],
+          askIds: [],
+        },
+      ],
+    });
+    renderHome();
+    const band = await screen.findByRole("region", { name: "Main goals" });
+    const line = await within(band).findByTestId("standing-goal-mt#10");
+    expect(line.textContent).toContain("nothing followed");
+    expect(line.querySelector('a[href="/tasks/mt%2310"]')).not.toBeNull();
+    expect(within(band).queryByText("Nothing stands still")).toBeNull();
   });
 
   test("calm line names link to their card on /services; details links to /services (mt#5482)", async () => {

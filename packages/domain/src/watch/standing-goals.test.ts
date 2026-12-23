@@ -76,6 +76,25 @@ describe("a day in the shape of 2026-12-22", () => {
     });
   });
 
+  test("a goal without an open child that waits for a question on itself is waiting", () => {
+    const reading = goal({ openAsks: [{ id: "ask#9", taskId: "mt#10", createdMs: START }] });
+    expect(decideGoal(reading, START + 9 * HOUR)).toMatchObject({
+      state: "waiting",
+      reason: "ask",
+      steps: ["mt#10"],
+      tellChat: false,
+    });
+  });
+
+  test("a goal that waits says since when it has not moved", () => {
+    const reading = goal({ steps: [step({ status: "BLOCKED", lastWorkMs: START + HOUR })] });
+    expect(decideGoal(reading, START + 9 * HOUR)).toMatchObject({
+      state: "waiting",
+      reason: "blocked",
+      sinceMs: START + HOUR,
+    });
+  });
+
   test("open steps that could start, none with a worker: standing still, the steps by name", () => {
     const reading = goal({
       steps: [step({ id: "mt#11" }), step({ id: "mt#12", openDependencies: 1 })],

@@ -4,7 +4,8 @@
  * The Cockpit calls it once an hour (`src/cockpit/standing-goals-sweeper.ts`), the hourly watch
  * of the night calls the same function (`scripts/hourly-watch.ts`), and the dry run does too
  * (`scripts/standing-goals.ts --speak`). A chat is told once per standstill whoever looks,
- * because the record that it was told is the message row itself.
+ * because the record that it was told is the message row itself. The row is kept for as long
+ * as that standstill lasts (`../ask/wake-pending-retention`).
  *
  * Everything it reads or writes is passed in; the real sources are in `./standing-goals-store`.
  */
@@ -86,7 +87,8 @@ export function rememberLook(
 // ---------------------------------------------------------------------------
 
 export interface ListNote {
-  kind: "did-not-look" | "mark-changed" | "could-not-tell";
+  /** "moved-after-told": a chat was told, and its goal moves again. The line is gone by then. */
+  kind: "did-not-look" | "mark-changed" | "could-not-tell" | "moved-after-told";
   atMs: number;
   text: string;
 }
@@ -143,6 +145,30 @@ export interface LookDeps {
   messages: () => Promise<MessagesSwitch>;
   loadMemory: () => Promise<LookMemory | null>;
   saveMemory: (memory: LookMemory) => Promise<void>;
+}
+
+/**
+ * The same look, narrowed to the goals of some chats, for a test run that must stay away from
+ * the others. It tells only those chats. It neither reads nor writes the record of earlier
+ * looks: a look at a few goals must not move the record of the real hourly looks, or the next
+ * one would report every other mark as changed. Pure.
+ */
+export function onlyChats(deps: LookDeps, conversationIds: readonly string[]): LookDeps {
+  return {
+    ...deps,
+    read: async (nowMs) => {
+      const reading = await deps.read(nowMs);
+      if (!reading.ok) return reading;
+      return {
+        ok: true,
+        value: reading.value.filter(
+          (goal) => !!goal.conversationId && conversationIds.includes(goal.conversationId)
+        ),
+      };
+    },
+    loadMemory: async () => null,
+    saveMemory: async () => {},
+  };
 }
 
 export interface LookOptions {
@@ -213,6 +239,7 @@ export async function lookAtStandingGoals(
     const plan = planSpeak(look, told.value, nowMs, messages, speak, goals);
     list.lines = plan.lines;
     list.toldWaiting = plan.toldWaiting;
+    notes.push(...plan.notes);
     for (const message of plan.messages) {
       if (options.dryRun) {
         wouldSend.push(message);

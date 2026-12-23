@@ -5,8 +5,10 @@ checks for idle chats cannot see this, because the chat is not idle. This check 
 goal, not at the chat.
 
 Once an hour the Cockpit looks at every marked goal. A goal that has stood still for three
-hours while its chat is busy: the chat is told, once. Two hours later, if nothing followed, the
-goal is one line on the list on the Cockpit's first page, until it moves. Nobody's phone rings.
+hours while its chat is busy: the chat is told, once. Two hours after the message, or after the
+chat's last answer to it, the goal is one line on the list on the Cockpit's first page, with
+what the chat did since, until it moves. An open question below a goal is on that list at once.
+Nobody's phone rings.
 
 ## Marking a main goal
 
@@ -50,13 +52,13 @@ bun scripts/standing-goals.ts --json
 
 For every marked goal it prints one of:
 
-| State                            | Meaning                                                                                                                                                               |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| moves                            | In the last hour a worker ran on an open child task, or its workspace was used, or a workspace was started for it. A pull request opened for it counts for two hours. |
-| stands still                     | Child tasks could start and none of them moves. It names them and says since when.                                                                                    |
-| stands still, no open child task | The goal is open and has no open child task: its steps are only text, or it is done and nobody closed it.                                                             |
-| waits                            | Every open child task waits: for an open ask, for something its chat said it waits for (twelve hours), or because it is blocked or filed for later.                   |
-| could not look                   | A read failed. This is never shown as "all fine".                                                                                                                     |
+| State                            | Meaning                                                                                                                                                                                                                                                                                          |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| moves                            | In the last hour a worker ran on an open child task, or its workspace was used, or a workspace was started for it. A pull request opened for it counts for two hours.                                                                                                                            |
+| stands still                     | Child tasks could start and none of them moves. It names them and says since when.                                                                                                                                                                                                               |
+| stands still, no open child task | The goal is open and has no open child task: its steps are only text, or it is done and nobody closed it.                                                                                                                                                                                        |
+| waits                            | Every open child task waits: for an open ask, for something its chat said it waits for (twelve hours), or because it is blocked or filed for later. A goal that is BLOCKED itself waits whatever its steps could do, and so does a goal without open child tasks that has an open ask on itself. |
+| could not look                   | A read failed. This is never shown as "all fine".                                                                                                                                                                                                                                                |
 
 A goal that stood still for three hours is overdue. With one hour, more than a third of the
 reports in a replay of three days were about work that came back by itself within the hour.
@@ -72,28 +74,59 @@ not counted as work.
 The look runs in the Cockpit every hour, by day too and without a sign-off. It reads the
 database and the list of running chats, so it does not depend on the chat it looks at. The
 hourly watch of the night calls the same look, so a night without a Cockpit is looked at too.
+A test run of that watch with `--only` does not look at the main goals and so tells no chat,
+unless `--only main-goals` names this look as well.
 
 **The chat is told once per standstill.** The message names up to three steps that could
-start and says when the goal goes on the list. It arrives with the chat's next Minsky tool
-result, the way an answered question does. A standstill is a goal and the moment it last moved:
-after new work, a later standstill is a new one and is told again. Whoever looks, the Cockpit
-or the watch of the night, finds the message that is already there and writes no second one.
+start and says when the goal goes on the list. It asks only for answers the list can then show:
 
-**Two hours later the goal is on the list**, unless in between a worker ran (the goal moves), a
-child task was filed (two more hours from there), or the chat said what the goal waits for (it
-waits, for twelve hours). The line stays until the goal moves.
+- start a step, or link a task the chat already works under below the goal;
+- file what the goal waits for as an ask on the task that waits;
+- set that task BLOCKED and give the reason as a line `Blocked: <reason>` in its spec.
 
-Some goals reach the list without a message, each with its reason:
+What a chat writes in its own text reaches nobody else, so the message does not ask for it.
 
-| On the list as            | When                                                                                            |
-| ------------------------- | ----------------------------------------------------------------------------------------------- |
-| waits for an answer       | At once: a step waits for an open question. The line links to the question.                     |
-| cannot reach this chat    | After five hours of standstill: no running chat carries the name, or its client cannot be told. |
-| its chat is idle          | After five hours: the chat runs but makes no calls, so a message would not arrive.              |
-| messages are switched off | After five hours, while the switch below is off.                                                |
-| could not look            | At once: the goal could not be read.                                                            |
+The message arrives with the chat's next Minsky tool result, the way an answered question does.
+A standstill is a goal, the moment it last moved and the chat that carries the mark. After new
+work, a later standstill is a new one and is told again. A chat that takes a mark over is told
+too, whatever the chat before it was told. Whoever looks, the Cockpit or the watch of the
+night, finds the message that is already there and writes no second one. Only two looks that
+begin within the same few milliseconds could both write it; the chat would then read the same
+text twice. The record that a chat was told is kept for as long as the standstill lasts, so a
+goal that stands still for weeks is told once.
+
+**Two hours later the goal is on the list**, and its line says what the chat did since it was
+told:
+
+| What the chat did since    | What the list shows                                                                                                                                       |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| started a step             | No line: the goal moves. For a day a note says that the chat was told and which step is worked on.                                                        |
+| filed a question as an ask | The question at once, with its link. Two more hours for the goal; then its line names the question as what followed.                                      |
+| set a task BLOCKED         | Two more hours; then the line names the task and its reason. If no step is left that could start, the goal is listed as blocked at once, with the reason. |
+| filed a child task         | Two more hours; then the line names it.                                                                                                                   |
+| none of these              | "Its chat was told at …, and nothing followed."                                                                                                           |
+
+The line stays until the goal moves. "Told" is said only of the chat that carries the mark
+now: after a mark moved, the new chat is told itself and its two hours run from then.
+
+Some lines need no message, each with its reason. A goal can have two lines: its open
+questions, and its state.
+
+| On the list as            | When                                                                                                                                                                                      |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| waits for an answer       | At once, and whatever else the goal does: an open question on the goal task, on a step or on a task between them. One line per goal, with the task of each question and a link to each.   |
+| blocked                   | At once: no step could start, and the goal task, a step or a task between them has the status BLOCKED. The line gives the reason from that task's spec, or says that the spec gives none. |
+| cannot reach this chat    | After five hours of standstill: no running chat carries the name, or its client cannot be told.                                                                                           |
+| its chat is idle          | After five hours: the chat runs but makes no calls, so a message would not arrive.                                                                                                        |
+| messages are switched off | After five hours, while the switch below is off.                                                                                                                                          |
+| could not look            | At once: the goal could not be read.                                                                                                                                                      |
 
 Five hours are the three of the standstill and the two a chat would have had.
+
+The reason of a BLOCKED task is read from its spec, because a change of status carries no
+reason: the first line of the form `Blocked: <reason>` in the first 8,000 characters. Since
+when it is blocked is the time of that change of status, or of the task's last edit when the
+change left no record.
 
 **When nobody looked, the list says so.** It never shows "Nothing stands still" for a look
 that did not happen:
@@ -136,11 +169,20 @@ because short times on every goal would tell real chats.
 ### What is stored
 
 No table was added. That a chat was told is the message itself: a row in the table through
-which answered questions reach a chat, with the standstill as its key. When it was written is
-when the chat was told, and when it was handed over is when the chat received it. The list is
-not stored: it follows from the look and from those rows. Delivered messages are kept for eight
-days, so a goal that stands still longer is told again after that. The time of the last look
-and the marks it saw are a small file, `standing-goals/looks.json` in Minsky's state folder.
+which answered questions reach a chat. Its key names the goal, the moment it last moved and the
+chat. When it was written is when the chat was told, and when it was handed over is when the
+chat received it. The list is not stored: it follows from the look and from those rows.
+
+The row is kept for as long as its standstill lasts. The cleanup of that table runs every six
+hours and removes other delivered rows after eight days; the age of this row plays no part. It
+is removed when the goal is closed, is no longer marked, or was told again later, which
+happens after it moved and stood still anew or after its mark went to another chat. A goal
+that moved and has not stood still since keeps its last row until then: one row per marked
+goal.
+
+The time of the last look and the marks it saw are a small file,
+`standing-goals/looks.json` in Minsky's state folder. A narrowed look, to some tasks in a try
+or to some chats in the hourly watch, neither reads nor writes it.
 
 ## What does not count as movement
 
@@ -153,8 +195,13 @@ and the marks it saw are a small file, `standing-goals/looks.json` in Minsky's s
 ## What it does not see
 
 - A step that was never filed as a child task, unless the goal has no open child task at all.
-- A step without a workspace that the chat does itself, without a worker. The chat can say
-  what the step waits for, which counts for twelve hours.
+- A step without a workspace that the chat does itself, without a worker. To the check that
+  goal stands still.
+- What a chat writes in its own text. A sentence that names a step and says what it waits for
+  makes that step wait for twelve hours, and the list does not show the sentence. If every
+  step waits that way, the goal is off the list for those hours without a line that says why.
+  An ask, or a BLOCKED task with its reason, is what the list shows.
+- A reason for BLOCKED that stands anywhere but in a `Blocked:` line of the task's spec.
 - A worker that died without an end notice counts as running on its step for eight hours.
   More than half of the worker records get no end notice, so a step can read as moving for
   hours after its worker stopped.

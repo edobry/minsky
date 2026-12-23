@@ -3,8 +3,9 @@
  *
  * - **Told:** the message for a chat is a row in `wake_pending`, the table an answered ask
  *   already travels through: the MCP server appends every waiting row to the chat's next tool
- *   result. The row's key names the standstill, its `emitted_at` is when the chat was told and
- *   its `drained_at` when the chat received it. So the record and the message are one row.
+ *   result. The row's key names the standstill and the chat, its `emitted_at` is when the chat
+ *   was told and its `drained_at` when the chat received it. So the record and the message are
+ *   one row, and it is kept for as long as the standstill lasts.
  * - **The switch:** `cockpit.standingGoals.messages`, read from the configuration files at
  *   every look.
  * - **Pauses and changed marks:** a small file in the state directory, beside the looks of
@@ -55,18 +56,31 @@ export function wakePayload(message: GoalMessage, agentId: string): WakeSignalPa
   };
 }
 
+/**
+ * A time the database gave as milliseconds since 1970. Asked for as a number, not as a
+ * timestamp: through a raw statement the driver hands a timestamp over as Postgres text, and
+ * how that text parses is not something to rely on.
+ */
 function msOrNull(value: unknown): number | null {
   if (value === null || value === undefined) return null;
-  const ms = value instanceof Date ? value.getTime() : Date.parse(String(value));
-  if (Number.isNaN(ms)) throw new Error(`not a time: ${JSON.stringify(value)}`);
+  const ms = typeof value === "string" && value.trim() === "" ? Number.NaN : Number(value);
+  if (!Number.isFinite(ms)) throw new Error(`not a time: ${JSON.stringify(value)}`);
   return ms;
 }
 
-/** Every standstill a chat was told of. Delivered rows are kept for eight days. */
-export async function queryTold(db: PostgresJsDatabase): Promise<Map<string, ToldRecord>> {
+/**
+ * Every standstill a chat was told of, by its key. A row is kept for as long as its standstill
+ * lasts: the retention sweep removes it only once the goal is closed, has lost its mark, or
+ * was told again later (`../ask/wake-pending-retention`).
+ */
+export async function queryTold(
+  db: Pick<PostgresJsDatabase, "execute">
+): Promise<Map<string, ToldRecord>> {
   const rows = [
     ...(await db.execute(sql`
-      select ask_id as key, min(emitted_at) as told, min(drained_at) as picked_up
+      select ask_id as key,
+        (extract(epoch from min(emitted_at)) * 1000)::bigint as told,
+        (extract(epoch from min(drained_at)) * 1000)::bigint as picked_up
       from wake_pending where ask_id like ${`${STANDSTILL_KEY_PREFIX}%`}
       group by 1 limit 2000`)),
   ] as Array<Record<string, unknown>>;
@@ -84,9 +98,14 @@ export async function queryTold(db: PostgresJsDatabase): Promise<Map<string, Tol
 }
 
 /**
- * Writes the message unless one with this key is there. One statement, under a lock on the key
- * that lasts as long as the statement, so that the Cockpit and the hourly watch of the night
- * cannot both write it. Returns whether this call wrote it.
+ * Writes the message unless one with this key is there. Returns whether this call wrote it.
+ *
+ * One statement, under a lock on the key that lasts as long as the statement. That makes a
+ * second message unlikely, not impossible: the statement sees the table as it was when it
+ * began, before it asks for the lock. Two looks that begin within the same few milliseconds,
+ * the Cockpit's and the hourly watch's, can therefore both find no row and both write. A
+ * second row would give the chat the same text twice and change nothing else:
+ * {@link queryTold} reads the earlier of the two times.
  */
 export async function insertMessage(
   db: Pick<PostgresJsDatabase, "execute">,

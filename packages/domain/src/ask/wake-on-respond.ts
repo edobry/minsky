@@ -56,7 +56,8 @@ export interface WakeSignalPayload {
    * For `"pr.watch"`: primary key of the PrWatch that fired.
    * For `"ask.answered"`: primary key of the Ask an operator just answered.
    * For `"goal.standstill"`: no ask id. The key of the standstill,
-   *   `main-goal:<task>:<since>`, by which a second message for it is refused.
+   *   `main-goal:<task>:<since>:<conversation>`, by which a second message for it to the
+   *   same chat is refused.
    */
   askId: string;
   /**

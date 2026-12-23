@@ -32,6 +32,7 @@ const HOUR = 60 * MINUTE;
 const START = Date.parse("2026-12-22T08:00:00Z");
 const at = (hour: number): number => START + (hour - 8) * HOUR;
 const CHAT = "Area supervisor";
+const CONVERSATION = "11111111-1111-4111-8111-111111111111";
 const ON: MessagesSwitch = { state: "on" };
 
 function step(overrides: Partial<StepReading> = {}): StepReading {
@@ -60,7 +61,7 @@ function goal(overrides: Partial<GoalReading> = {}): GoalReading {
     title: "Move the services",
     status: "IN-PROGRESS",
     chat: CHAT,
-    conversationId: "11111111-1111-4111-8111-111111111111",
+    conversationId: CONVERSATION,
     createdMs: START - 24 * HOUR,
     steps: [],
     workerRunning: false,
@@ -272,7 +273,7 @@ describe("what the chat is told", () => {
     expect(text).toContain("mt#33");
     expect(text).not.toContain("mt#34");
     expect(text).toContain("2 more");
-    expect(messages[0]?.key).toBe(standstillKey("mt#10", START));
+    expect(messages[0]?.key).toBe(standstillKey("mt#10", START, CONVERSATION));
   });
 
   test("a goal without an open child task is told to file its steps", () => {
@@ -281,12 +282,16 @@ describe("what the chat is told", () => {
   });
 
   test("a chat that was told is not told again for the same standstill", () => {
-    const told = [{ key: standstillKey("mt#10", START), toldMs: at(11), pickedUpMs: at(11) }];
+    const told = [
+      { key: standstillKey("mt#10", START, CONVERSATION), toldMs: at(11), pickedUpMs: at(11) },
+    ];
     expect(plan([goal()], at(12), told).messages).toEqual([]);
   });
 
   test("a new standstill after work is a new message", () => {
-    const told = [{ key: standstillKey("mt#10", START), toldMs: at(11), pickedUpMs: at(11) }];
+    const told = [
+      { key: standstillKey("mt#10", START, CONVERSATION), toldMs: at(11), pickedUpMs: at(11) },
+    ];
     const later = goal({ lastWorkMs: at(14) });
     expect(plan([later], at(17), told).messages).toHaveLength(1);
   });
@@ -294,7 +299,7 @@ describe("what the chat is told", () => {
 
 describe("the principal's list", () => {
   const told = (toldMs: number, pickedUpMs: number | null = toldMs): ToldRecord[] => [
-    { key: standstillKey("mt#10", START), toldMs, pickedUpMs },
+    { key: standstillKey("mt#10", START, CONVERSATION), toldMs, pickedUpMs },
   ];
 
   test("a child task filed after the message gives the chat two more hours", () => {

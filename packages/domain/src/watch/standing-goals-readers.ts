@@ -66,7 +66,8 @@ export interface TaskRow {
 /**
  * Events of one task. A closing (a merge, or a change to a closed status) comes one row each,
  * with both times the same. The status changes that open or reopen a task come as one row with
- * the status "OPEN", and starts of work as one row per kind: when it first and last happened.
+ * the status "OPEN", those to BLOCKED as one row with the status "BLOCKED", and starts of work
+ * as one row per kind: when it first and last happened.
  */
 export interface EventRow {
   task: string;
@@ -98,7 +99,8 @@ export interface GoalRows {
   }>;
   workspaces: Array<{ task: string; usedMs: number }>;
   claims: Array<{ task: string; atMs: number }>;
-  asks: Array<{ task: string; id: string }>;
+  /** Open questions to the principal, by the task each was filed on, with when it was filed. */
+  asks: Array<{ task: string; id: string; createdMs?: number | null }>;
   /** 5-minute stretches of the last hour in which a chat or one of its ended workers called a tool. */
   toolCalls: Array<{ conversationId: string; stretch: number }>;
   /** Workers of the chats that still run, whatever their task: their tool calls are not filed yet. */
@@ -279,6 +281,21 @@ export function assembleGoals(
     return found;
   };
 
+  /**
+   * Since when a task is BLOCKED: its last change to that status on record, else its last edit,
+   * which is at or after the change. Null when it is not BLOCKED.
+   */
+  const blockedMs = (task: TaskRow): number | null => {
+    if (task.status !== "BLOCKED") return null;
+    const changed = latestOf(
+      eventsOf(task.id)
+        .filter((event) => event.kind === "task.status_changed" && event.status === "BLOCKED")
+        .map((event) => event.latestMs),
+      nowMs
+    );
+    return changed ?? latestOf([task.updatedMs], nowMs);
+  };
+
   /** What can hold a task and every step below it. */
   const holdOf = (task: TaskRow): StepAbove => ({
     id: task.id,
@@ -286,6 +303,7 @@ export function assembleGoals(
     status: task.status,
     tags: task.tags,
     spec: task.spec,
+    blockedMs: blockedMs(task),
     // A task that is not in the rows cannot be shown to be closed, so it blocks.
     openDependencies: rows.dependencies.filter((edge) => {
       const on = tasks.get(edge.on);
@@ -360,6 +378,12 @@ export function assembleGoals(
     const { steps, between, all, missing } = below(task.id);
     // Work on a task between the goal and its steps counts for the goal itself.
     const own = [task, ...between].map((entry) => work(entry.id));
+    // The goal's own questions first, then those of the tasks between and of the steps.
+    const asked = [task, ...between, ...steps.map((entry) => entry.task)].flatMap((entry) =>
+      rows.asks
+        .filter((ask) => ask.task === entry.id)
+        .map((ask) => ({ id: ask.id, taskId: entry.id, createdMs: ask.createdMs ?? null }))
+    );
     const reading: GoalReading = {
       id: task.id,
       title: task.title,
@@ -377,6 +401,9 @@ export function assembleGoals(
       chatRunning: mark.conversationId !== null,
       busyStretches: mark.conversationId === null ? null : busyStretches(mark.conversationId),
       explained: new Map(),
+      openAsks: asked,
+      spec: task.spec,
+      blockedMs: blockedMs(task),
       ...(missing.length > 0
         ? { unreadable: `${missing.join(", ")} is below it, but its task could not be read` }
         : {}),
@@ -536,6 +563,8 @@ async function queryRowsOf(
     const events = await read(sql`
       select related_task_id as task, event_type::text as kind,
         case when event_type::text = 'task.status_changed'
+            and payload->>'newStatus' = 'BLOCKED' then 'BLOCKED'
+          when event_type::text = 'task.status_changed'
             and payload->>'newStatus' not in (${closed}) then 'OPEN'
           else payload->>'newStatus' end as status,
         ${ms(sql`min(created_at)`)} as earliest, ${ms(sql`max(created_at)`)} as latest
@@ -570,7 +599,8 @@ async function queryRowsOf(
       group by 1 ${limit}`);
     // Commits and reviews make asks of their own, which a machine answers.
     const asks = await read(sql`
-      select parent_task_id as task, coalesce(short_id, id::text) as id from asks
+      select parent_task_id as task, coalesce(short_id, id::text) as id,
+        ${ms(sql`created_at`)} as created from asks
       where ${inScope(sql`parent_task_id`)} and created_at <= ${now}
         and coalesce(responded_at, closed_at, 'infinity') > ${now}
         and (state not in ('cancelled', 'expired') or closed_at > ${now})
@@ -621,7 +651,11 @@ async function queryRowsOf(
       // Stored as text; a moment after `nowMs` is left out when the readings are put together.
       workspaces: workspaces.map((row) => ({ task: String(row.task), usedMs: msOf(row.used) })),
       claims: claims.map((row) => ({ task: String(row.task), atMs: msOf(row.at) })),
-      asks: asks.map((row) => ({ task: String(row.task), id: String(row.id) })),
+      asks: asks.map((row) => ({
+        task: String(row.task),
+        id: String(row.id),
+        createdMs: nullableMs(row.created),
+      })),
       toolCalls: toolCalls.map((row) => ({
         conversationId: String(row.conversation),
         stretch: Number(row.stretch),

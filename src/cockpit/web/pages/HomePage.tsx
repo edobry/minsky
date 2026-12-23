@@ -8,7 +8,8 @@
  *
  *   1. Needs you — every pending ask, ranked by display tier then age,
  *      one click from its decision (widgets/TriageBand.tsx).
- *   1b. Main goals — goals that stand still and whose chat did not react
+ *   1b. Main goals — goals that stand still and whose chat did not start a
+ *      step, open questions below a goal, and goals that are blocked
  *      (widgets/StandingGoalsCard.tsx, mt#6195); "Nothing stands still" when
  *      the list is empty, and never that for a look that did not happen.
  *   2. Fleet — one compact line of run-liveness counts, linking to /agents.

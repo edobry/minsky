@@ -388,6 +388,7 @@ describe("a goal with too many tasks below it", () => {
 
 /** How the query for the workers begins. */
 const WORKERS_QUERY = "from subagent_invocations w";
+const EVENTS_QUERY = "from system_events";
 
 describe("the queries", () => {
   /** A database that records each query and answers the workers and events queries. */
@@ -399,7 +400,7 @@ describe("the queries", () => {
         const text = dialect.sqlToQuery(query).sql.replace(/\s+/g, " ");
         texts.push(text);
         if (text.includes(WORKERS_QUERY)) return answers.workers ?? [];
-        if (text.includes("from system_events")) return answers.events ?? [];
+        if (text.includes(EVENTS_QUERY)) return answers.events ?? [];
         return [];
       },
     };
@@ -470,10 +471,18 @@ describe("the queries", () => {
   test("closings come one row per event; reopenings and starts of work stay grouped", async () => {
     const { db, texts } = fakeDatabase({});
     await queryGoalRows(db, [GOAL], [], NOW);
-    const text = find(texts, "from system_events");
+    const text = find(texts, EVENTS_QUERY);
     // A closing comes one row each; the status changes that reopen come as one row per task.
     expect(text).toContain("then 'OPEN'");
     expect(text).toContain("then id end");
+  });
+
+  test("a change to BLOCKED keeps a row of its own, and a question comes with when it was filed", async () => {
+    const { db, texts } = fakeDatabase({});
+    await queryGoalRows(db, [GOAL], [], NOW);
+    // Grouped under 'OPEN' with the other reopenings, the moment of the block could not be read.
+    expect(find(texts, EVENTS_QUERY)).toContain("= 'BLOCKED' then 'BLOCKED'");
+    expect(find(texts, "from asks")).toContain("as created");
   });
 
   test("the steps are the child tasks at every depth", async () => {

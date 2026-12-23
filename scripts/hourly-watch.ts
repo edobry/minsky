@@ -2,6 +2,8 @@
 /**
  * Hourly watch while the principal is away (mt#5978). Looks once an hour for chats that stopped
  * with work of their own, for a broken main and for a reviewer without quota. Uses no model.
+ * With --execute it also runs, at every look, the look at the main goals that stand still
+ * (mt#6195), which tells chats itself.
  *
  *   bun scripts/hourly-watch.ts                     one look now, prints what it would report
  *   bun scripts/hourly-watch.ts --execute --start   the watch, as `/sign-off` starts it
@@ -14,11 +16,20 @@
  *   - the morning report, after the principal's next typed message in that chat.
  *
  * Options for a test: --interval <minutes>, --idle <minutes>, --only <conversation id>
- * (repeatable, looks at these chats alone, in any client).
+ * (repeatable, looks at these chats alone, in any client). A run with --only does not look at
+ * the main goals, so it tells no chat anything, unless that look is named too:
+ *
+ *   --only main-goals                          the main goals of every chat, and no chat else
+ *   --only main-goals --only <conversation id> the main goals of that chat, and that chat
  *
  * What leaves this process: stdout (task ids and titles, chat names, never a chat's text), the
  * state and the log of looks under `<Minsky state>/hourly-watch/`, reads of the database and of
- * GitHub. It sends no message and files no ask itself.
+ * GitHub. Its three own checks send no message and file no ask. The look at the main goals
+ * does send, with --execute alone: for each chat whose goal stands still it writes one message
+ * row into the database (`wake_pending`: the goal's id and title and the ids and titles of up
+ * to three of its steps), which Minsky hands to that chat with its next tool result. That look
+ * also rewrites `<Minsky state>/standing-goals/looks.json`, unless it is narrowed to some chats.
+ * Without --execute that look does not run.
  *
  * Decisions: packages/domain/src/watch/. Page: docs/background-polling.md §2.15.
  */
@@ -58,7 +69,7 @@ import {
   transcriptChangedMs,
   transcriptLines,
 } from "../packages/domain/src/watch/hourly-watch-readers";
-import { lookAtStandingGoals } from "../packages/domain/src/watch/standing-goals-look";
+import { lookAtStandingGoals, onlyChats } from "../packages/domain/src/watch/standing-goals-look";
 import { realLookDeps } from "../packages/domain/src/watch/standing-goals-store";
 
 const MINUTE_MS = 60_000;
@@ -103,16 +114,43 @@ async function saveState(options: WatchOptions, state: WatchState): Promise<void
 /** What the look at the main goals did, for the log of looks. */
 export type GoalsLook =
   | { state: "looked"; told: string[]; onTheList: string[]; messages: string }
-  | { state: "could-not-look"; reason: string };
+  | { state: "could-not-look"; reason: string }
+  | { state: "not-looked"; reason: string };
+
+/** The word that names the look at the main goals in `--only`. */
+export const GOALS_PART = "main-goals";
+
+/** Whose main goals a run looks at: those of these chats, or with null those of every chat. */
+export interface GoalsScope {
+  conversations: string[] | null;
+}
+
+const NOT_LOOKED = `a run with --only looks at the main goals only when --only ${GOALS_PART} names that look`;
+
+/**
+ * Whose main goals this run looks at, or null when it does not look at them. `--only` narrows a
+ * run to what it names, and the look at the main goals sends messages to chats: a test run that
+ * names one chat must not message the chats it was told to keep away from. Pure.
+ */
+export function goalsScope(only: readonly string[]): GoalsScope | null {
+  if (only.length === 0) return { conversations: null };
+  if (!only.includes(GOALS_PART)) return null;
+  const chats = only.filter((entry) => entry !== GOALS_PART);
+  return { conversations: chats.length > 0 ? chats : null };
+}
 
 /**
  * The fourth check (mt#6195): the look the Cockpit runs every hour, called here too, so that a
  * night without a Cockpit is looked at. It is the same function with the same record of who
- * was told, so no chat is told twice. Its findings go to the list in the Cockpit, not into the
- * report for the coordinating chat.
+ * was told, so a look finds what the other one wrote and tells nobody a second time. Only two
+ * looks that begin within the same few milliseconds could both write (see `insertMessage`).
+ * Its findings go to the list in the Cockpit, not into the report for the coordinating chat.
  */
-async function lookAtGoals(): Promise<GoalsLook> {
-  const { list, sent } = await lookAtStandingGoals(realLookDeps());
+async function lookAtGoals(scope: GoalsScope): Promise<GoalsLook> {
+  const deps = realLookDeps();
+  const { list, sent } = await lookAtStandingGoals(
+    scope.conversations === null ? deps : onlyChats(deps, scope.conversations)
+  );
   if (list.state === "could-not-look")
     return { state: "could-not-look", reason: list.reason ?? "no reason given" };
   return {
@@ -158,8 +196,8 @@ export interface WatchDeps {
     nowMs: number,
     goals: GoalsLook
   ) => Promise<void>;
-  /** The look at the main goals. It tells chats itself and never throws. */
-  goals: () => Promise<GoalsLook>;
+  /** The look at the main goals of the chats in `scope`. It tells those chats itself. */
+  goals: (scope: GoalsScope) => Promise<GoalsLook>;
 }
 
 /** Reads the transcript, tens of megabytes, only when it has changed since the last time. */
@@ -178,6 +216,8 @@ export const DEFAULT_WATCH_DEPS: WatchDeps = {
   now: () => Date.now(),
   sleep: (ms) => Bun.sleep(ms),
   read: async ({ coordinatorId, only }, sinceMs, nowMs) => {
+    // `--only main-goals` names a look, not a chat: it matches no conversation id here, so a
+    // run with that word alone finds no stalled chat. The other two checks are not per chat.
     const include =
       only.length > 0
         ? ({ conversationId }: { conversationId: string }) => only.includes(conversationId)
@@ -260,13 +300,18 @@ export async function runWatch(
     if ((await deps.load(options))?.runMs !== runMs)
       return "The hourly watch was started a second time, and that run goes on. Do nothing.";
     const { result, nowMs } = await look(options, state, deps);
-    // A failure here is written down as "could not look" and must not end the watch.
-    const goals = await deps.goals().catch(
-      (error: unknown): GoalsLook => ({
-        state: "could-not-look",
-        reason: getLoggableErrorSummary(error),
-      })
-    );
+    // Decided here, not in `deps.goals`: whether chats are messaged must not depend on what a
+    // caller passed in. A failure is written down as "could not look" and must not end the watch.
+    const scope = goalsScope(options.only);
+    const goals: GoalsLook =
+      scope === null
+        ? { state: "not-looked", reason: NOT_LOOKED }
+        : await deps.goals(scope).catch(
+            (error: unknown): GoalsLook => ({
+              state: "could-not-look",
+              reason: getLoggableErrorSummary(error),
+            })
+          );
     await deps.log(options, result, nowMs, goals);
     await deps.save(options, result.state);
     if (result.report) return renderReport(result, state, options.restartCommand);
@@ -289,6 +334,12 @@ function printDryRun(result: LookResult, state: WatchState, options: WatchOption
     console.log(`${check}: ${found.state}${detail ? ` (${detail})` : ""}`);
   }
   for (const [name, reason] of Object.entries(result.quiet)) console.log(`  ${name}: ${reason}`);
+  const scope = goalsScope(options.only);
+  console.log(
+    scope === null
+      ? `main goals: not looked at (${NOT_LOOKED})`
+      : `main goals: not looked at without --execute. With it: ${scope.conversations === null ? "the goals of every chat" : `the goals of ${scope.conversations.join(", ")}`}, and their chats are told. To see what that look would send: bun scripts/standing-goals.ts --speak`
+  );
   console.log(
     result.report
       ? `\nWith --execute it would end with this:\n\n${renderReport(result, state, options.restartCommand)}`
