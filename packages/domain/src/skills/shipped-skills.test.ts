@@ -12,7 +12,6 @@ import type { RuleTier } from "../definitions/types";
 import { loadRuleCorpus } from "../rules/corpus";
 import {
   NAMED_BUT_NOT_SKILLS,
-  SHIPPED_PACK,
   SHIPPED_SKILLS,
   findUnshippedSkillReferences,
   shippedSkillNames,
@@ -127,10 +126,6 @@ describe("shipped skills and the shipped rules", () => {
       const strictest = tiers.sort((a, b) => TIER_RANK[a] - TIER_RANK[b])[0];
       expect([skill.name, skill.tier]).toEqual([skill.name, strictest ?? "named by no rule"]);
     }
-  });
-
-  test("every entry carries the one pack value", () => {
-    expect(SHIPPED_SKILLS.filter((s) => s.pack !== SHIPPED_PACK)).toEqual([]);
   });
 
   test("a name excused as not a skill is not also shipped, and says why", () => {

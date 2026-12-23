@@ -30,6 +30,7 @@ import { embeddingsConfigSchema, type EmbeddingsConfig } from "./embeddings";
 import { workspaceConfigSchema, type WorkspaceConfig } from "./workspace";
 import { rulesConfigSchema, type RulesConfig } from "./rules";
 import { skillsConfigSchema, type SkillsConfig } from "./skills";
+import { packsConfigSchema } from "./packs";
 import { mcpConfigSchema, type McpConfig } from "./mcp";
 import {
   knowledgeBasesConfigSchema,
@@ -117,6 +118,9 @@ export const configurationSchema = z.object({
 
   // Skills configuration (which shipped skills this project leaves out)
   skills: skillsConfigSchema,
+
+  // The project's pack list. Shown by `config doctor`; applied by nothing yet.
+  packs: packsConfigSchema,
 
   // Repository backend configuration (project-level, set during minsky init)
   repository: repositoryConfigSchema.optional(),

@@ -15,8 +15,8 @@ const REPO = "/repo";
 const md = (name: string, body: string): string =>
   `---\nname: ${name}\ndescription: d\n---\n\n${body}\n`;
 
-const required: ShippedSkill = { name: "plan-work", tier: "base", pack: "core" };
-const optional: ShippedSkill = { name: "safe-git", tier: "opinionated", pack: "core" };
+const required: ShippedSkill = { name: "plan-work", tier: "base" };
+const optional: ShippedSkill = { name: "safe-git", tier: "opinionated" };
 const shipped = [required, optional];
 const GATES = "references/gates.md";
 
