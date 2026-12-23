@@ -296,6 +296,40 @@ describe("which commits get a check", () => {
   });
 });
 
+describe("the record of a check", () => {
+  test("has the first verdict with its time, the final one, and why a test was found late", async () => {
+    const late = {
+      ...{ check: "tests", file: "src/lazy.test.ts", details: ["lazy > loads"] },
+      ...{ steps: 3, atLoad: false, step: 2 as const, edge: "lazy" as const },
+    };
+    answer = (head) => ({
+      ...passed(head),
+      verdict: "fail",
+      failures: [late],
+      first: { verdict: "pass", ms: 12_300, testFiles: 36, failed: [] },
+    });
+    await run(1);
+    heads["task/one"] = B;
+    await run(2);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      head: B,
+      verdict: "fail",
+      first: { verdict: "pass", ms: 12_300, testFiles: 36 },
+      failures: [{ file: "src/lazy.test.ts", step: 2, edge: "lazy", steps: 3 }],
+    });
+  });
+
+  test("of a check without a first verdict has none, as the records from before", async () => {
+    await run(1);
+    heads["task/one"] = B;
+    await run(2);
+    expect(records[0]).toMatchObject({ head: B, verdict: "pass" });
+    expect(records[0] && "first" in records[0]).toBe(false);
+    expect(records[0] && "firstOnly" in records[0]).toBe(false);
+  });
+});
+
 describe("a busy machine", () => {
   test("gets fewer programs", async () => {
     expect(processesAt(16, LIMITS)).toBe(6);

@@ -4,6 +4,10 @@
 on a machine that is already running, with the repository, the packages and what it learned about
 the files in place, and it runs only what the change can reach.
 
+It answers in two steps. A first verdict comes within seconds, from the tests that load a changed
+file, the type checks, lint and format. The final verdict comes when every other test that the
+change can reach has run too: see [The first verdict](#the-first-verdict).
+
 It gates nothing and posts nothing. `ci.yml` still runs everything for every push, and the
 [check before a merge](merge-check.md) still checks a pull request together with the newest `main`.
 The quick check is being tried beside them to find out how fast it is and how often it is wrong.
@@ -13,6 +17,9 @@ The quick check is being tried beside them to find out how fast it is and how of
 ```bash
 # The files here, with changes that are not committed, against origin/main
 bun scripts/check-push.ts
+
+# The first verdict, and nothing after it
+bun scripts/check-push.ts --first-only
 
 # A pushed commit, in a work tree of its own that is kept between checks
 bun scripts/check-push.ts --head <commit>
@@ -37,18 +44,31 @@ has to be deleted by hand.
 | `--base <ref>`    | The branch to compare with. Default `origin/main` here, `main` with `--head`.          |
 | `--state <dir>`   | Where its copy, work tree and records are. Default `~/.local/state/minsky/push-check`. |
 | `--json <file>`   | Writes the whole result there.                                                         |
+| `--first-only`    | Ends after the first verdict. The other tests do not run.                              |
 
 Exit code 0: passed. 1: something fails, and the lines name the check and the file. 2: no result,
-for example because a program died; that is never a pass.
+for example because a program died; that is never a pass. With `--first-only` the code is never 0
+or 1, because the other tests did not run: 3 when the first verdict is a pass, 4 when it is a fail,
+2 when there is no result.
 
-The output ends with the time of each part, for example:
+A failing test has a line at the moment it fails, the first verdict has one when it is there, and
+the output ends with the final verdict and the time of each part. A run on a commit of `main`:
 
 ```text
-pass for 0a03c1611
-  214 test files: 172 reach the change, 42 run always; lint 9, format 11 files
-     0.4 s  files
-     0.2 s  selection
-     ...
+first verdict after 11.8 s: pass (136 test files of step 1, types, lint, format). 659 test files run now for the final verdict.
+pass for 68457ff3c after 92.7 s
+  first verdict: pass after 11.8 s
+  414 test files: 373 reach the change, 41 run always; lint 24, format 28 files
+     0.5 s  fetch
+     1.0 s  files
+     0.0 s  packages
+     0.1 s  selection
+    10.1 s  first tests UTC (3 programs, 21.8 s together)
+     2.7 s  lint
+     1.0 s  format
+     6.8 s  types (8 programs, 14.7 s together)
+    52.7 s  tests UTC (6 programs, 152.1 s together)
+    80.9 s  tests Pacific/Kiritimati (3 programs, 145.5 s together)
 ```
 
 ## What it runs
@@ -79,7 +99,8 @@ base of the check before a merge (`scripts/merge-combination/`). Only the questi
 check asks what both sides of a merge reach, this one what one side reaches.
 
 To add a kind of check, for example the tests of a folder in another language, add a `Suite` to
-`SUITES` in `scripts/push-check/run.ts`. Its time and its findings then appear like the others.
+`SUITES` in `scripts/push-check/run.ts`, and say in which step it runs: 1 when the first verdict
+shall wait for it, 2 otherwise. Its time and its findings then appear like the others.
 
 ## When it runs every test
 
@@ -208,6 +229,21 @@ test it has the number of imports between it and the change (`steps`), and wheth
 a changed file whenever it runs (`atLoad`) or reaches it only through an `import()`, a `require()`
 or a file name in quotes.
 
+It also has the first verdict (`first`): what it was, after how many milliseconds from the start of
+the check, from how many test files, and what it had found. `verdict` is the final one. A failing
+test says in which step it was found (`step`). For one that only step 2 found, `edge` says why the
+first verdict did not have it:
+
+| `edge`     | The test                                                                       |
+| ---------- | ------------------------------------------------------------------------------ |
+| `lazy`     | reaches the change over imports of which one is an `import()` or a `require()` |
+| `name`     | or code on its way names a file in quotes                                      |
+| `computed` | reaches the change through a known computed import                             |
+| `none`     | does not reach the change: it runs always, or every test ran                   |
+| `load`     | loads a changed file, and failed in a zone that step 1 does not run it in      |
+
+A record from before the check had two steps has no `first`. The report counts those apart.
+
 ### The report
 
 ```bash
@@ -222,6 +258,8 @@ request and without a token, and keeps them in `ci-runs.json`. The report then s
   GitHub made the first run of `ci.yml` for the commit;
 - the same for `ci.yml`;
 - the time of each part, and how often every test ran;
+- how often the first verdict was the final one, the time of both in the middle case and where the
+  slowest tenth begins, and every test that only step 2 found, with its edge and its distance;
 - how many pushes got no answer because a newer one came first;
 - every commit that the quick check passed and `ci.yml` failed, and the reverse, with the link to
   the run. Why they differ has to be read there: the list of runs does not name the failing job.

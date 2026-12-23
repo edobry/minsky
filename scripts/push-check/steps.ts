@@ -1,0 +1,149 @@
+/**
+ * The two steps of the quick check.
+ *
+ * Step 1 gives a first verdict within seconds: the tests that load a changed file whenever they
+ * run, in every zone, beside the type checks, lint and format. Step 2 runs every other test of
+ * the selection.
+ * Both together are exactly the tests that the check ran when it had one step, in every zone:
+ * nothing is dropped, the work is only put in order.
+ */
+import type { PushSelection } from "./selection";
+
+/** What step 1 takes beside the tests that load a changed file in the first zone. */
+export interface FirstStep {
+  /** The tests that run always, because they look at whole folders. */
+  folderTests: boolean;
+  /** The second time zone too, for the tests of step 1 that CI runs there. */
+  secondZone: boolean;
+}
+
+/**
+ * Decided by what was measured on 15 merged commits (docs/push-check.md, "The first verdict").
+ *
+ * The second zone is in: with it the first verdict of the middle commit took as long as without,
+ * since the type checks take longer than these tests, and it would have run 5 of 32 tests that
+ * failed in CI where step 1 in one zone would have run none. The tests of whole folders stay in
+ * step 2: with them the first verdict of the middle commit came after 22 seconds and not after 9,
+ * and they were none of the 32.
+ */
+export const FIRST_STEP: FirstStep = { folderTests: false, secondZone: true };
+
+export interface Steps {
+  /** The test files of step 1 by zone. In each, the nearest to the change first. */
+  first: Record<string, string[]>;
+  /** Those of step 2 by zone. */
+  second: Record<string, string[]>;
+}
+
+type Selected = Pick<PushSelection, "tests" | "first" | "folderTests">;
+
+/**
+ * Splits the selected tests into the two steps.
+ *
+ * When every test runs, step 1 is no shortcut and is still the same: the tests that the map says
+ * load a changed file. All the others are in step 2, so the first verdict then says little, and
+ * the check says so beside it.
+ *
+ * @param zones The first one is the zone of the first verdict.
+ * @param testsIn The tests that run in a zone, of those given.
+ */
+export function splitSteps(
+  selection: Selected,
+  zones: readonly string[],
+  testsIn: (zone: string, tests: readonly string[]) => string[],
+  take: FirstStep = FIRST_STEP
+): Steps {
+  const quick = [...selection.first, ...(take.folderTests ? selection.folderTests : [])];
+  const steps: Steps = { first: {}, second: {} };
+  for (const [index, zone] of zones.entries()) {
+    const all = testsIn(zone, selection.tests);
+    const here = new Set(all);
+    const inStepOne = index === 0 || take.secondZone;
+    const first = inStepOne ? quick.filter((test) => here.has(test)) : [];
+    const taken = new Set(first);
+    steps.first[zone] = first;
+    steps.second[zone] = all.filter((test) => !taken.has(test));
+  }
+  return steps;
+}
+
+/**
+ * The programs of step 1 for test files that are in the order they shall start in. Each group (the
+ * files that one kind of program can run) is dealt out like cards, so the first file of every
+ * program is among the nearest, and `bun test` runs the files of a program in the order given.
+ *
+ * @param groups The files by the kind of program that runs them.
+ * @param mostParts The most programs for one group.
+ * @param filesForEach A group gets another program for every so many files.
+ */
+export function dealNearestFirst(
+  ordered: readonly string[],
+  groups: readonly string[][],
+  mostParts: number,
+  filesForEach = 12
+): string[][] {
+  const place = new Map(ordered.map((test, index) => [test, index]));
+  const at = (test: string | undefined): number => place.get(test ?? "") ?? ordered.length;
+  const programs = groups.flatMap((group) => {
+    const parts = Math.max(1, Math.min(mostParts, Math.ceil(group.length / filesForEach)));
+    const dealt = Array.from({ length: parts }, (): string[] => []);
+    group
+      .toSorted((a, b) => at(a) - at(b))
+      .forEach((test, index) => dealt[index % parts]?.push(test));
+    return dealt.filter((part) => part.length > 0);
+  });
+  return programs.toSorted((a, b) => at(a[0]) - at(b[0]));
+}
+
+const HEADER = /^(\S.*\.test\.(?:ts|tsx|js)):$/;
+const FAILED = /^\(fail\) (.*?)(?: \[[^\]]*\])?$/;
+
+/**
+ * Reads what `bun test` writes while it runs and tells of every failing test at the moment its
+ * line arrives, long before the program ends.
+ *
+ * @param files The test files of the program, as the repository names them. `bun test` names them
+ *   from the folder it runs in.
+ * @returns Takes the next piece of the output, cut anywhere.
+ */
+export function failuresAsTheyHappen(
+  files: readonly string[],
+  tell: (file: string, test: string) => void
+): (text: string) => void {
+  let cut = "";
+  let current: string | undefined;
+  // The same test of the same file twice, such as in a list at the end, is told once.
+  const told = new Set<string>();
+  return (text) => {
+    const lines = (cut + text).split("\n");
+    cut = lines.pop() ?? "";
+    for (const line of lines) {
+      const [, header] = HEADER.exec(line) ?? [];
+      if (header !== undefined) {
+        const exact = files.find((file) => file === header);
+        current = exact ?? files.find((file) => file.endsWith(`/${header}`)) ?? header;
+        continue;
+      }
+      const [, name] = FAILED.exec(line) ?? [];
+      const key = `${current}\n${name}`;
+      if (name === undefined || current === undefined || told.has(key)) continue;
+      told.add(key);
+      tell(current, name);
+    }
+  };
+}
+
+/** The verdict from step 1, the type checks, lint and format alone. */
+export interface FirstVerdict {
+  /**
+   * `fail`: something failed by then. A failing test has not run again alone yet, and nothing was
+   * compared with the base, so the final verdict can still be `pass`.
+   */
+  verdict: "pass" | "fail" | "no-result";
+  /** From the start of the check, in milliseconds. */
+  ms: number;
+  /** How many test files step 1 ran, all zones together. */
+  testFiles: number;
+  failed: { check: string; file: string; details: string[] }[];
+  problem?: string;
+}

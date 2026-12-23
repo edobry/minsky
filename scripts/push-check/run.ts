@@ -1,4 +1,9 @@
-/** Selects the checks for a pushed commit, runs them side by side and says how long each took. */
+/**
+ * Selects the checks for a pushed commit, runs them side by side and says how long each took.
+ *
+ * In two steps, see `./steps`: what gives the first verdict starts first, and the check tells of it
+ * as soon as it is there. Everything else runs after it, for the final verdict.
+ */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { listTypecheckProjects } from "../../src/utils/typecheck-projects";
@@ -21,7 +26,16 @@ import { HOOKS_DIR } from "../run-tests-hooks";
 import { ROOTS, shouldExclude } from "../run-tests-main";
 import type { Programs } from "./environment";
 import { FactsCache } from "./facts";
-import { selectForPush, type PushSelection } from "./selection";
+import { selectForPush, type Edge, type PushSelection } from "./selection";
+import {
+  dealNearestFirst,
+  failuresAsTheyHappen,
+  FIRST_STEP,
+  splitSteps,
+  type FirstStep,
+  type FirstVerdict,
+  type Steps,
+} from "./steps";
 import type { TreeState } from "./tree";
 
 /** The zone of CI's main run, and the one of its second run: as far from it as a zone can be. */
@@ -58,7 +72,10 @@ export interface PushCheckResult {
   verdict: "pass" | "fail" | "no-result";
   /**
    * For a failing test, `steps`: over how many imports it reaches the change. `atLoad`: whether it
-   * loads a changed file whenever it runs, see `PushSelection.atLoad`.
+   * loads a changed file whenever it runs, see `PushSelection.atLoad`. `step`: 1 when step 1 ran
+   * it and it failed there, so the first verdict had it; 2 when only step 2 found it. `edge`: how
+   * it comes to depend on the change, see {@link Edge}. A test of step 2 with the edge `load`
+   * failed in a zone that step 1 does not run it in.
    */
   failures: {
     check: string;
@@ -66,10 +83,16 @@ export interface PushCheckResult {
     details: string[];
     steps?: number;
     atLoad?: boolean;
+    step?: 1 | 2;
+    edge?: Edge;
   }[];
   notes: string[];
   /** Why there is no result. */
   problem?: string;
+  /** None when the check ended before step 1 did. */
+  first?: FirstVerdict;
+  /** Only step 1 ran, because that was asked for. Then `verdict` is `no-result`: see `first`. */
+  firstOnly?: true;
   parts: PartTime[];
   selection: {
     /** Why every test ran. Empty when the selection was used. */
@@ -90,13 +113,26 @@ export interface PushCheckResult {
 
 type Job = () => Promise<Outcome>;
 
+/** What the check tells while it runs. Times are from its start, in milliseconds. */
+export type CheckEvent =
+  | { kind: "failure"; step: 1 | 2; zone: string; file: string; test: string; ms: number }
+  /**
+   * `left`: how many test files step 2 still runs, all zones together. `everything`: why every
+   * test runs, when the selection was not used.
+   */
+  | { kind: "first"; first: FirstVerdict; left: number; everything: string[] };
+
 export interface SuiteContext {
   root: string;
   tree: TreeState;
   selection: PushSelection;
+  /** The selected tests by step and zone. */
+  steps: Steps;
   programs: Programs;
   processes: number;
   types: TypeChecker;
+  /** Tells of a failing test at the moment it fails. */
+  failing(step: 1 | 2, zone: string): (file: string, test: string) => void;
 }
 
 /**
@@ -105,31 +141,61 @@ export interface SuiteContext {
  */
 export interface Suite {
   name: string;
+  /**
+   * 1: it takes part in the first verdict, which waits for it. 2: it runs after everything of
+   * step 1 has started.
+   */
+  step: 1 | 2;
   /** One entry for each program. They are started in the order of the suites, the longest first. */
   jobs(context: SuiteContext): Promise<Job[]> | Job[];
 }
 
-const testSuite = (timeZone: string): Suite => ({
-  name: `tests ${timeZone}`,
-  jobs({ root, selection, programs, processes }) {
+const testSuite = (timeZone: string, step: 1 | 2): Suite => ({
+  name: `${step === 1 ? "first tests" : "tests"} ${timeZone}`,
+  step,
+  jobs({ root, steps, programs, processes, failing }) {
     const weights: Record<string, number> = JSON.parse(
       String(readFileSync(join(root, "scripts/ci/test-shard-weights.json")))
     );
-    const exec = programs.with({ TZ: timeZone });
-    const mostParts = Math.max(1, Math.floor(processes / TIME_ZONES.length));
-    const tests = testsIn(timeZone, selection.tests);
-    return planTestRuns(tests, weights, mostParts).map((part) => async () => ({
-      findings: (await runTests(exec, root, part)).failed,
-    }));
+    const tests = (step === 1 ? steps.first : steps.second)[timeZone] ?? [];
+    const runs =
+      step === 1
+        ? // One group for each kind of program, then the nearest first. Half the programs: the
+          // type checks, lint and format belong to the first verdict too.
+          dealNearestFirst(
+            tests,
+            planTestRuns(tests, weights, 1),
+            Math.max(1, Math.floor(processes / 2))
+          )
+        : planTestRuns(tests, weights, Math.max(1, Math.floor(processes / TIME_ZONES.length)));
+    const tell = failing(step, timeZone);
+    return runs.map((part) => async () => {
+      const told = new Set<string>();
+      const exec = programs.with(
+        { TZ: timeZone },
+        failuresAsTheyHappen(part, (file, test) => {
+          told.add(file);
+          tell(file, test);
+        })
+      );
+      const { failed } = await runTests(exec, root, part);
+      // A file that failed without a line of its own, such as one whose program died.
+      for (const { file, details } of failed) {
+        if (!told.has(file)) tell(file, details[0]?.text ?? "");
+      }
+      return { findings: failed };
+    });
   },
 });
 
 const changedOnly = (tree: TreeState) => ({ pullRequest: tree.changed, base: [] });
 
+/** In the order they start in: what the first verdict waits for, then the rest. */
 export const SUITES: readonly Suite[] = [
-  ...TIME_ZONES.map(testSuite),
+  ...TIME_ZONES.map((zone) => testSuite(zone, 1)),
   {
     name: "lint",
+    step: 1,
     // The linter of the whole repository starts helpers of its own. They count too.
     jobs: ({ root, tree, programs, processes }) => [
       () => lint(programs.exec, root, selectForLint(tree.files, changedOnly(tree)), processes),
@@ -137,12 +203,14 @@ export const SUITES: readonly Suite[] = [
   },
   {
     name: "format",
+    step: 1,
     jobs: ({ root, tree, programs }) => [
       () => checkFormat(programs.exec, root, selectForFormat(tree.files, changedOnly(tree))),
     ],
   },
   {
     name: "types",
+    step: 1,
     async jobs({ root, programs, types }) {
       const { projects } = await listTypecheckProjects(root);
       return projects.map(
@@ -152,6 +220,7 @@ export const SUITES: readonly Suite[] = [
       );
     },
   },
+  ...TIME_ZONES.map((zone) => testSuite(zone, 2)),
 ];
 
 class Stopwatch {
@@ -237,9 +306,17 @@ export interface PushCheckInput {
   installed?: Finding[];
   now?: () => number;
   suites?: readonly Suite[];
+  /** What step 1 takes beside the tests that load a changed file. Another one to measure it. */
+  firstStep?: FirstStep;
+  /** Ends after step 1, with the first verdict and no final one. */
+  firstOnly?: boolean;
+  /** Told of every failing test as it fails, and of the first verdict. */
+  onEvent?: (event: CheckEvent) => void;
+  /** When the whole check began, by `now`: the first verdict counts from there. Default: now. */
+  startedAt?: number;
 }
 
-const TEST_SUITE = /^tests /;
+const TEST_SUITE = /^(first )?tests /;
 
 type ByZone = Map<string, Finding[]>;
 
@@ -306,9 +383,14 @@ async function removeBase(exec: Exec, root: string, folder: string): Promise<voi
   }
 }
 
+const count = (byZone: Record<string, string[]>): number =>
+  Object.values(byZone).reduce((sum, tests) => sum + tests.length, 0);
+
 export async function checkPush(input: PushCheckInput): Promise<PushCheckResult> {
   const { root, tree, programs, processes, mergeBase } = input;
-  const watch = new Stopwatch(input.now ?? (() => performance.now()));
+  const now = input.now ?? (() => performance.now());
+  const startedAt = input.startedAt ?? now();
+  const watch = new Stopwatch(now);
   const cache = new FactsCache(input.cachePath, tree.contentOf);
   const selection = await watch.time("selection", async () => select(root, tree, cache));
   cache.save();
@@ -333,24 +415,57 @@ export async function checkPush(input: PushCheckInput): Promise<PushCheckResult>
     },
   };
 
+  const steps = splitSteps(selection, TIME_ZONES, testsIn, input.firstStep ?? FIRST_STEP);
   const context: SuiteContext = {
-    ...{ root, tree, selection, programs, processes },
+    ...{ root, tree, selection, steps, programs, processes },
     types: input.types ?? "tsgo",
+    failing: (step, zone) => (file, test) =>
+      input.onEvent?.({ kind: "failure", step, zone, file, test, ms: now() - startedAt }),
   };
   const suspects = new Map<string, Finding[]>();
+  // The first verdict: from what step 1 found, as it found it.
+  const inFirst: Outcome[] = [{ findings: input.installed ?? [] }];
+  let firstLeft = 0;
+  const sayFirst = (): void => {
+    const { findings: found, problems } = joinOutcomes(inFirst);
+    const failed = found.map(({ check, file, details }) => ({
+      ...{ check, file },
+      details: details.map(({ text }) => text),
+    }));
+    const verdict = problems.length > 0 ? "no-result" : failed.length > 0 ? "fail" : "pass";
+    result.first = {
+      ...{ verdict, ms: now() - startedAt, testFiles: count(steps.first), failed },
+      ...(problems.length > 0 ? { problem: problems.join("\n") } : {}),
+    };
+    const left = input.firstOnly ? 0 : count(steps.second);
+    input.onEvent?.({ kind: "first", first: result.first, left, everything: selection.everything });
+  };
   const jobs: Job[] = [];
   for (const suite of input.suites ?? SUITES) {
+    if (input.firstOnly && suite.step === 2) continue;
     const own = await suite.jobs(context);
+    // A part without programs is left out: a time of nothing would count as a quick one.
+    if (own.length === 0) continue;
     const zone = TEST_SUITE.test(suite.name) ? suite.name.replace(TEST_SUITE, "") : undefined;
+    if (suite.step === 1) firstLeft += own.length;
     const kept = own.map((job) => async (): Promise<Outcome> => {
       const outcome = await job();
-      if (zone === undefined) return outcome;
-      suspects.set(zone, [...(suspects.get(zone) ?? []), ...outcome.findings]);
-      return { findings: [], problem: outcome.problem };
+      if (zone !== undefined) {
+        suspects.set(zone, [...(suspects.get(zone) ?? []), ...outcome.findings]);
+      }
+      if (suite.step === 1) {
+        inFirst.push(outcome);
+        firstLeft -= 1;
+        if (firstLeft === 0) sayFirst();
+      }
+      return zone === undefined ? outcome : { findings: [], problem: outcome.problem };
     });
     jobs.push(...watch.programs(suite.name, kept));
   }
+  // Nothing belongs to step 1: then its verdict is there at once, and says nothing.
+  if (firstLeft === 0) sayFirst();
   const ran = joinOutcomes(await runJobs(jobs, processes));
+  if (input.firstOnly) return { ...result, firstOnly: true, problem: result.first?.problem };
   if (ran.problems.length > 0) return { ...result, problem: ran.problems.join("\n") };
   const findings = joinOutcomes([
     { findings: [...(input.installed ?? []), ...ran.findings] },
@@ -409,11 +524,26 @@ export async function checkPush(input: PushCheckInput): Promise<PushCheckResult>
         `${check} of ${file} fails on the base already (${mergeBase.slice(0, 9)})`
     )
   );
-  const failures = own.map(({ check, file, details }) => ({
-    check,
-    file,
-    details: details.map(({ text }) => text),
-    ...(check === "tests" ? { steps: selection.stepsTo(file), atLoad: selection.loads(file) } : {}),
-  }));
+  // Step 1 had it: it ran the file in a zone where the file fails.
+  const foundInFirst = (file: string): boolean =>
+    [...ownTests].some(
+      ([zone, found]) =>
+        (steps.first[zone] ?? []).includes(file) && found.some((finding) => finding.file === file)
+    );
+  const failures = own.map(({ check, file, details }) => {
+    const edge = check === "tests" ? selection.edgeTo(file) : undefined;
+    return {
+      check,
+      file,
+      details: details.map(({ text }) => text),
+      ...(check === "tests"
+        ? { steps: selection.stepsTo(file), atLoad: selection.loads(file) }
+        : {}),
+      // Not for the tests of a suite that the selection does not know.
+      ...(edge === undefined
+        ? {}
+        : { step: foundInFirst(file) ? (1 as const) : (2 as const), edge }),
+    };
+  });
   return { ...result, verdict: failures.length > 0 ? "fail" : "pass", failures };
 }
