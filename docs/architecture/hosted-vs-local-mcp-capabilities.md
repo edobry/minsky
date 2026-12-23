@@ -44,13 +44,21 @@ create, mutate, or run anything inside a local session workspace.
   `ENOENT` (the workspace doesn't exist) rather than the documented capability
   error — extending the documented error to that path is not handled yet.
 
+**Local-only for another reason** (needs a program the hosted image does not have):
+
+- `principal_compose` starts the `claude` CLI, which the hosted image does not install. The
+  hosted server still lists the tool, because the capability guard described below covers only
+  `git.*` and session commands. A call there is not rejected with the capability error; it
+  answers `composed: false` with the reason `could-not-start`. See
+  `docs/architecture/principal-compose.md`.
+
 **Hosted-OK** (DB- or GitHub-API-served reads; no workspace access):
 
 - `session_get`, `session_list`, `session_dir`, `session_search`,
   `session_inspect`
 - `session_pr_list`, `session_pr_get`, `session_pr_checks`
 - All non-session, non-git metadata/config/task tools (`tasks_*`, `config_*`,
-  `rules_*`, `memory_*`, etc.)
+  `rules_*`, `memory_*`, etc.), except `principal_compose` (above)
 
 ## How the boundary is enforced
 
