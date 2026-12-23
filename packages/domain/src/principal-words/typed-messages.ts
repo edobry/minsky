@@ -17,7 +17,6 @@
  * program on the same machine that writes into a chat's file.
  */
 import { contentText, promptLine, saidToHim, sentText } from "../request-audit/messages";
-import { QUESTION_TOOL } from "../transcripts/codex-rollout";
 import { readField } from "../transcripts/transcript-line-fields";
 import {
   COMPACT_SUMMARY_ORIGIN,
@@ -26,6 +25,14 @@ import {
   isMarkedAsSentByAPerson,
 } from "../transcripts/user-line-origin";
 import { mayAskSomething } from "./enumerations";
+import {
+  ANY_TIME,
+  onScreenAt,
+  textOfTheApp,
+  textsOfTheChat,
+  type ChatText,
+} from "./texts-on-screen";
+import { MessageQueue, isHandedOverMidTurn, saysItWaited, type TimeSpan } from "./typing-time";
 
 /** How many of the chat's last replies are kept beside what it said since his previous message. */
 export const REPLIES_KEPT = 3;
@@ -88,12 +95,32 @@ export function holdsNumberedItems(text: string): boolean {
 export interface TypedMessage {
   /** The line's own id, or its time when it has none. */
   lineId: string;
-  /** When the line was written, ISO-8601. */
+  /**
+   * When he typed it, ISO-8601. When that is not known, the time of its line, or
+   * "" for a line without one.
+   */
   at: string;
+  /**
+   * False when the message waited while the chat was busy and the file does not
+   * say when he typed it. What stood on his screen is then not known, and
+   * nothing below may be used to say what he answered.
+   */
+  typingTimeKnown: boolean;
+  /**
+   * True when the message waited and the chat wrote on before it was handed
+   * over. The chat may then take it for the answer to something he had not seen.
+   */
+  overtaken: boolean;
   /** His words, with the text the app adds taken out. */
   text: string;
-  /** What the chat had said to him since his previous message, and its last replies. */
+  /**
+   * What the chat had said to him since his previous message, and its last
+   * replies. Here and below, "before" means before he typed: not before the
+   * line of a message that waited (`typing-time`).
+   */
   saidBefore: string[];
+  /** The same, only what was shown to him for certain before he typed. */
+  surelyShown: string[];
   /**
    * The texts with numbered items that stand in the chat before this message,
    * the nearest first, each with what is known of whether he saw it
@@ -181,6 +208,8 @@ interface Candidate {
   /** Who wrote the line, for a line that is not his. */
   writer: string;
   at: string;
+  /** All its text, as it was written. */
+  raw: string;
   /** For a line that is not his: its text, unless it was never shown to him. Whether it was is not known. */
   maybeShown: string;
 }
@@ -224,6 +253,7 @@ function judge(line: unknown): Candidate | null {
     words: "",
     writer,
     at,
+    raw,
     maybeShown,
   });
   if (isHelperLine(line) || isHelperLine(prompt)) return refused("a helper agent's chat");
@@ -235,48 +265,54 @@ function judge(line: unknown): Candidate | null {
       maybeShown
     );
   }
-  if (Number.isNaN(Date.parse(at))) return refused("a line without a time");
+  if (Number.isNaN(Date.parse(at)) && !saysItWaited(line)) return refused("a line without a time");
   // Nothing is taken out of it: a reader that turns his words into a permission needs all of them.
   const words = sentText(raw);
-  return words ? { line, words, writer: "", at, maybeShown: "" } : refused("the app");
+  return words ? { line, words, writer: "", at, raw, maybeShown: "" } : refused("the app");
 }
 
-/** A text that stands in the chat before a message of his. */
-interface TextBefore {
-  text: string;
-  /** Was it shown to him for certain? */
-  shown: boolean;
-  /** A question card asks him something, whatever its text holds. */
-  card: boolean;
+/** A text with what is read from it once: does it hold numbered items, and may it ask something? */
+interface ReadText extends ChatText {
+  numbered: boolean;
+  asks: boolean;
 }
+const readOnce = (each: ChatText): ReadText => ({
+  ...each,
+  numbered: holdsNumberedItems(each.text),
+  asks: each.card || mayAskSomething(each.text),
+});
+
+/** The last few replies, and everything since his previous message, each text once. */
+const lastWords = (texts: readonly ChatText[], previous: number): string[] => [
+  ...new Set([
+    ...texts.slice(-REPLIES_KEPT).map((each) => each.text),
+    ...texts.filter((each) => each.to > previous).map((each) => each.text),
+  ]),
+];
 
 /**
- * The texts of an assistant line, each with whether it was shown to him for
- * certain. The record has to say so: only "end_turn" means that the turn ended
- * on this line. A missing or null stop reason says nothing, and lines beside a
- * tool call carry it too.
+ * What he had before him when he typed a message.
+ *
+ * @param seen the texts on his screen (`onScreenAt`)
+ * @param said what the chat had said to him, of the same moment
+ * @param previous when he typed his previous message
  */
-function textsOfTheChat(line: unknown): TextBefore[] {
-  const message = readField(line, "message");
-  const content = readField(message, "content");
-  const helper = isHelperLine(line);
-  const isCard = (block: unknown): boolean => readField(block, "name") === QUESTION_TOOL;
-  const cards = Array.isArray(content) ? content.filter(isCard) : [];
-  const rest = Array.isArray(content) ? content.filter((block) => !isCard(block)) : content;
-  const ended = readField(message, "stop_reason") === "end_turn";
-  return [
-    { text: contentText(rest).trim(), shown: ended && !helper, card: false },
-    { text: contentText(cards).trim(), shown: !helper, card: cards.length > 0 },
-  ];
-}
-
-/** The text of a line the app wrote into the chat for him: a recap, a command's output, a hook's message. */
-function textOfTheApp(line: unknown): string {
-  const type = readField(line, "type");
-  if (type === "system") return asText(readField(line, "content")).trim();
-  const attachment = readField(line, "attachment");
-  if (type !== "attachment" || readField(attachment, "type") !== "hook_system_message") return "";
-  return asText(readField(attachment, "content")).trim();
+function before(seen: readonly ReadText[], said: readonly ChatText[], previous: number) {
+  const nearest = seen.findLastIndex((each) => each.numbered);
+  const numbered = seen.filter((each) => each.numbered);
+  const kept = numbered.slice(-NUMBERED_KEPT).reverse();
+  const since = numbered.filter((each) => each.to > previous).length;
+  return {
+    saidBefore: lastWords(said, previous),
+    surelyShown: lastWords(
+      seen.filter((each) => each.shown),
+      previous
+    ),
+    numberedBefore: kept.map((each) => each.text),
+    numberedShown: kept.map((each) => each.shown),
+    numberedSince: Math.min(since, NUMBERED_KEPT),
+    mayAnswerLater: seen.slice(nearest + 1).some((each) => each.asks),
+  };
 }
 
 /**
@@ -287,52 +323,68 @@ function textOfTheApp(line: unknown): string {
  */
 export function readTypedMessages(lines: readonly unknown[]): TypedMessage[] {
   const typed: TypedMessage[] = [];
-  const replies: string[] = [];
-  const numbered: { text: string; shown: boolean }[] = [];
-  /** How many texts with numbered items stood in the chat when he last typed a message. */
-  let numberedAtHisLast = 0;
-  /** Did a text after the last one with numbered items ask him something, or may it have? */
-  let askedLater = false;
-  const stands = ({ text, shown, card }: TextBefore): void => {
-    if (holdsNumberedItems(text)) {
-      numbered.push({ text, shown });
-      askedLater = false;
-    } else if (card || mayAskSomething(text)) askedLater = true;
-  };
-  let since: string[] = [];
+  const queue = new MessageQueue();
+  /** Every text that was shown to him or may have been, and what the chat said to him. */
+  const texts: ReadText[] = [];
+  const said: ChatText[] = [];
+  /** The latest time of a line of the chat or to the chat: the next text cannot have begun before. */
+  let latest = -Infinity;
+  let chatWrote = -Infinity;
+  /** When he typed his previous message, at the latest. */
+  let previous = -Infinity;
+  /** The last message that waited, until the chat writes on. */
+  let handedOver: { message: TypedMessage; to: number } | undefined;
   let opening = true;
   for (const line of lines) {
+    if (queue.record(line)) continue;
+    const at = Date.parse(asText(readField(line, "timestamp")));
+    const timed = !Number.isNaN(at);
     if (readField(line, "type") === "assistant") {
-      textsOfTheChat(line).forEach(stands);
-      const said = saidToHim(line).trim();
-      if (said) {
-        since.push(said);
-        replies.push(said);
-      }
+      const written = timed ? { from: Math.min(latest, at), to: at } : ANY_TIME;
+      texts.push(...textsOfTheChat(line, isHelperLine(line), written).map(readOnce));
+      const text = saidToHim(line).trim();
+      if (text) said.push({ ...written, text, shown: false, card: false });
+      // A time of typing after the chat had already gone on cannot be right.
+      if (handedOver && at < handedOver.to) handedOver.message.typingTimeKnown = false;
+      handedOver = undefined;
+      if (timed) latest = Math.max(latest, at);
+      chatWrote = Math.max(chatWrote, written.to);
       continue;
     }
     const candidate = judge(line);
     if (!candidate?.words) {
       const text = candidate ? candidate.maybeShown.trim() : textOfTheApp(line);
-      stands({ text, shown: false, card: false });
+      const from = (candidate?.raw && queue.waitedSince(candidate.raw)) || at;
+      // A line that waited stands in the file with the time it began to wait.
+      const to = isHandedOverMidTurn(line) ? Math.max(at, latest) : at;
+      const written = timed ? { from: Math.min(from, at), to } : ANY_TIME;
+      if (text) texts.push(readOnce({ ...written, text, shown: false, card: false }));
+      if (timed && readField(line, "type") === "user") latest = Math.max(latest, at);
       continue;
     }
+    const typing = queue.typingOf(line, candidate.raw);
+    const when = typing.waited ? typing.typed : { from: at, to: at };
     if (!opening) {
-      const kept = numbered.slice(-NUMBERED_KEPT).reverse();
-      typed.push({
+      // Typed while the chat was idle: every line before it stood on his screen.
+      const moment: TimeSpan = typing.waited && when ? when : { from: Infinity, to: Infinity };
+      const message: TypedMessage = {
         lineId: asText(readField(line, "uuid")) || candidate.at,
-        at: candidate.at,
+        at: typing.waited && when ? new Date(when.from).toISOString() : timed ? candidate.at : "",
+        typingTimeKnown: when !== undefined,
+        overtaken: typing.waited && (when === undefined || chatWrote >= when.from),
         text: candidate.words,
-        saidBefore: [...new Set([...replies.slice(-REPLIES_KEPT), ...since])],
-        numberedBefore: kept.map((each) => each.text),
-        numberedShown: kept.map((each) => each.shown),
-        numberedSince: Math.min(numbered.length - numberedAtHisLast, NUMBERED_KEPT),
-        mayAnswerLater: askedLater,
-      });
+        ...before(
+          onScreenAt(texts, moment),
+          said.filter((each) => each.to < moment.from),
+          previous
+        ),
+      };
+      typed.push(message);
+      if (typing.waited && when) handedOver = { message, to: when.to };
     }
-    numberedAtHisLast = numbered.length;
+    previous = Math.max(previous, when?.to ?? (timed ? at : Infinity));
+    if (timed && !isHandedOverMidTurn(line)) latest = Math.max(latest, at);
     opening = false;
-    since = [];
   }
   return typed;
 }
@@ -366,6 +418,10 @@ function otherWriterOf(lines: readonly unknown[], wanted: string): string | unde
   return undefined;
 }
 
+/** A message without any time may be the newest one, and is then refused for its missing time. */
+const sentAt = (message: TypedMessage): number =>
+  message.at === "" ? Infinity : Date.parse(message.at);
+
 /**
  * Look for words in the messages a person sent after a given time.
  *
@@ -390,8 +446,8 @@ export function findTypedWords(
 
   const holding = typed.filter((message) => holdsWords(message.text, wanted));
   const newer = holding
-    .filter((message) => Date.parse(message.at) > after.getTime())
-    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    .filter((message) => sentAt(message) > after.getTime())
+    .sort((a, b) => sentAt(a) - sentAt(b));
   const newest = newer[newer.length - 1];
   if (newest) return { found: true, message: newest };
   if (holding.length > 0) return missing("too-old");

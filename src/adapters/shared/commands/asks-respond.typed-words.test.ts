@@ -10,6 +10,9 @@ import {
   fromApp,
   fromTerminal,
   typedWhileBusy,
+  chatWorks,
+  enqueued,
+  overAtTheEnd,
 } from "@minsky/domain/principal-words/fixtures";
 import { evaluateAskRows } from "../../../../.minsky/hooks/ask-verification";
 import { createAskWithFormLint } from "./asks";
@@ -117,13 +120,13 @@ async function expectStillOpen(repo: FakeAskRepository, ask: Ask) {
 
 describe("a yes the operator typed in a chat", () => {
   test.each([
-    ["in the app", fromApp(WORDS, 0)],
-    ["in a terminal", fromTerminal(WORDS, 0)],
-    ["while the chat was busy", typedWhileBusy(WORDS, 0)],
-  ])("typed %s is accepted, whichever chat records it", async (_how, line) => {
+    ["in the app", [fromApp(WORDS, 0)]],
+    ["in a terminal", [fromTerminal(WORDS, 0)]],
+    ["while the chat was busy", [enqueued(WORDS, 0), typedWhileBusy(WORDS, 0)]],
+  ])("typed %s is accepted, whichever chat records it", async (_how, lines) => {
     for (const recordedBy of [ASKING_CHAT, OTHER_CHAT]) {
       const { repo, ask } = await waitingAsk(APPROVAL);
-      const deps = chatWith(secondsAfter(ask, 60, line));
+      const deps = chatWith(...lines.map((line) => secondsAfter(ask, 60, line)));
       const result = await answer(repo, ask, deps, { recordedBy });
       expect(result.recorded).toBeUndefined();
       expect(result.ask.state).toBe("closed");
@@ -170,6 +173,22 @@ describe("a yes the operator typed in a chat", () => {
       await expectStillOpen(repo, ask);
     }
   );
+
+  test("a yes that waited is no answer to a question the chat asked while it waited", async () => {
+    const { repo, ask } = await waitingAsk(APPROVAL);
+    const asked = chatSaid(`Merge it? (${ask.shortId})`, 0);
+    // Typed at 10, asked at 40, handed over at 50.
+    const deps = chatWith(
+      secondsAfter(ask, 10, enqueued(WORDS, 0)),
+      secondsAfter(ask, 20, chatWorks(0)),
+      secondsAfter(ask, 40, asked),
+      ...overAtTheEnd(WORDS, 0).map((line) => secondsAfter(ask, 50, line))
+    );
+    const result = await answer(repo, ask, deps);
+    expect(result).toMatchObject({ recorded: false, refusal: "question-not-shown-when-typed" });
+    expect(result.notice).toContain(STILL_OPEN);
+    await expectStillOpen(repo, ask);
+  });
 
   test("the first message of a chat is not accepted", async () => {
     const { repo, ask } = await waitingAsk(APPROVAL);

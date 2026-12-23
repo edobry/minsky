@@ -22,7 +22,12 @@
  * Whether the chat had shown him the ask just before is recorded and does not
  * refuse: measured on the chat answers of 2026-12-19 to 2026-12-22, 21 of the
  * 38 whose words were found would have failed that rule, because chats put the
- * question in their own words without naming the ask.
+ * question in their own words without naming the ask. The one exception is a
+ * message that waited while the chat was busy and wrote on: the chat may then
+ * take it for the answer to a question he had not seen, so the ask must have
+ * been named in what was shown to him for certain before he typed. When he
+ * typed is read from the chat's records (`principal-words/typing-time`), and
+ * without it nothing is stored.
  */
 import {
   findTypedWords,
@@ -58,6 +63,8 @@ export type TypedAnswerRefusal =
   | "words-by-other-writer"
   | "words-too-old"
   | "ask-changed"
+  | "typing-time-not-known"
+  | "question-not-shown-when-typed"
   | NumberedRefusal
   | MeaningRefusal;
 
@@ -238,6 +245,15 @@ export function judgeTypedAnswer(
     );
   }
   const { option } = checked;
+  // What he answered is what stood on his screen when he typed, so that moment must be known.
+  if (!search.message.typingTimeKnown) {
+    return refuse(
+      "typing-time-not-known",
+      "He sent this message while the chat was busy, and it was handed over later. The chat's " +
+        "file does not say for certain when he typed it, so what stood on his screen then is " +
+        `not known. Nothing is stored. ${ASK_AGAIN}`
+    );
+  }
   const split = splitNumberedReply(search.message.text);
   if (split.numbered) {
     const { message } = search;
@@ -301,6 +317,15 @@ export function judgeTypedAnswer(
     return refuse(
       reading.refusal,
       `${reading.why} (Read: his whole message of ${search.message.at}, not only the quoted words.)`
+    );
+  }
+  // The chat wrote on while his message waited. Only a question he had surely seen can be meant.
+  if (search.message.overtaken && !namesTheAsk(ask, search.message.surelyShown)) {
+    return refuse(
+      "question-not-shown-when-typed",
+      `He typed this message at ${search.message.at}, and the chat wrote on before it was handed ` +
+        "over. Nothing that was shown to him for certain before he typed names this ask, so his " +
+        `message may answer something else. Nothing is stored. ${ASK_AGAIN}`
     );
   }
   const inChat = record(ask, request, search.message, option, recordedBy);

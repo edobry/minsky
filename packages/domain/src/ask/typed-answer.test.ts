@@ -1,6 +1,16 @@
 import { describe, expect, test } from "bun:test";
 
-import { chatSaid, fromApp, fromTerminal, marked, minuteAt } from "../principal-words/fixtures";
+import {
+  chatSaid,
+  chatWorks,
+  enqueued,
+  fromApp,
+  fromTerminal,
+  marked,
+  minuteAt,
+  overAtTheEnd,
+  overMidTurn,
+} from "../principal-words/fixtures";
 import { namesTheAsk } from "./ask-naming";
 import { answerableSince, judgeTypedAnswer } from "./typed-answer";
 import { onlyAgrees, readTheMessage } from "./typed-words-meaning";
@@ -17,6 +27,7 @@ const NO_CLEAR_YES = "words-are-no-clear-yes";
 const OTHER_OPTION = "words-name-another-option";
 const NO_OPTION = "words-pick-no-option";
 const ACCEPT = "accept";
+const MAYBE_NOT_SHOWN = "list-maybe-not-shown";
 const MERGE_BARE = "merge? (no options)";
 const MERGE_OR_DEPLOY = "merge, deploy or not";
 const ALL_OR_SOME = "all, some or none";
@@ -392,7 +403,6 @@ describe("a reply with numbered parts", () => {
   const IN_SENTENCES = "1. Yes. 2. No. 3. The second one.";
   const OTHER_LIST = "Next steps:\n1. Build it\n2. Ship it";
   const TWO_LISTS = "two-numbered-lists";
-  const MAYBE_NOT_SHOWN = "list-maybe-not-shown";
 
   /** The reply typed after the chat's questions, with anything else said between them. */
   const typed = (reply: string, between: unknown[] = [], questions = QUESTIONS) => [
@@ -598,6 +608,105 @@ describe("a reply with numbered parts", () => {
     expect(verdict.inChat.messageCut).toBe(true);
     expect(verdict.inChat.message).toContain("2. Harbour gate");
     expect(verdict.inChat.part).toMatchObject({ number: 2, text: "Harbour gate" });
+  });
+});
+
+describe("a message that waited while the chat was busy", () => {
+  const NOT_SEEN = "question-not-shown-when-typed";
+  const door = approval({ id: "5f0c1d2e-0000-4000-8000-000000000001", shortId: "ask#401" });
+  const gate = approval({
+    id: "5f0c1d2e-0000-4000-8000-000000000002",
+    shortId: "ask#402",
+    title: "Merge the gate change",
+  });
+  const listOf = (a: Ask) => `1. ${a.title}? (${a.shortId})\n2. Which colour for it? (ask#499)`;
+  const oneOf = (a: Ask) => `${a.title}? (${a.shortId})`;
+  const HAND_OVERS: [string, (reply: string) => unknown[]][] = [
+    ["in the middle of a turn", (reply) => overMidTurn(reply, 7, 10)],
+    ["at the end of a turn, in a terminal", (reply) => overAtTheEnd(reply, 10)],
+    ["at the end of a turn, in the app", (reply) => overAtTheEnd(reply, 10, "sdk")],
+  ];
+  /** Asked for the door at minute 6, typed at 7, asked for the gate at 9, handed over at 10. */
+  const chat = (
+    ask: (a: Ask) => string,
+    reply: string,
+    over: (reply: string) => unknown[],
+    first: unknown = chatSaid(ask(door), 6)
+  ) => [
+    [
+      OPENING,
+      first,
+      enqueued(reply, 7),
+      chatWorks(8),
+      chatSaid(ask(gate), 9),
+      ...over(reply),
+      chatSaid("Understood.", 11),
+    ],
+  ];
+  const outcome = (a: Ask, files: unknown[][]): string => {
+    const request = { chat: CHAT, quote: "yes", option: "approve" };
+    const verdict = judgeTypedAnswer(a, request, files, RECORDER, undefined, []);
+    return verdict.accepted ? ACCEPT : verdict.refusal;
+  };
+  /** A note beside a tool call: whether the app showed it is not known. */
+  const note = (text: string) => ({
+    ...chatSaid(text, 6),
+    message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text }] },
+  });
+
+  test.each(HAND_OVERS)(
+    "a numbered reply handed over %s answers the list he had seen",
+    (_h, over) => {
+      const reply = "1. yes\n2. no";
+      const files = chat(listOf, reply, over);
+      expect(outcome(gate, files)).toBe("ask-not-named");
+      expect(outcome(door, files)).toBe(ACCEPT);
+      // The list he had seen may not have been shown to him: nothing is tied to either.
+      const unsure = chat(listOf, reply, over, note(listOf(door)));
+      expect(outcome(door, unsure)).toBe(MAYBE_NOT_SHOWN);
+      expect(outcome(gate, unsure)).toBe(MAYBE_NOT_SHOWN);
+    }
+  );
+
+  test.each(HAND_OVERS)(
+    "a bare yes handed over %s answers the question he had seen",
+    (_h, over) => {
+      const files = chat(oneOf, "yes", over);
+      expect(outcome(gate, files)).toBe(NOT_SEEN);
+      expect(outcome(door, files)).toBe(ACCEPT);
+      const unsure = chat(oneOf, "yes", over, note(oneOf(door)));
+      expect(outcome(door, unsure)).toBe(NOT_SEEN);
+      expect(outcome(gate, unsure)).toBe(NOT_SEEN);
+    }
+  );
+
+  test("without a usable time of typing nothing is stored, and the reason says so", () => {
+    for (const [ask, reply] of [
+      [listOf, "1. yes\n2. no"],
+      [oneOf, "yes"],
+    ] as const) {
+      const files = [[OPENING, chatSaid(ask(door), 6), ...overAtTheEnd(reply, 10)]];
+      expect(outcome(door, files)).toBe("typing-time-not-known");
+    }
+    const files = [[OPENING, chatSaid(oneOf(door), 6), ...overAtTheEnd("yes", 10)]];
+    const request = { chat: CHAT, quote: "yes", option: "approve" };
+    const verdict = judgeTypedAnswer(door, request, files, RECORDER);
+    expect(verdict.accepted ? "" : verdict.why).toContain("when he typed it");
+    expect(verdict.accepted ? "" : verdict.why).toContain(ASK_ONCE_MORE);
+  });
+
+  test("typed while the chat was idle, it is read as before", () => {
+    const idle = [[OPENING, chatSaid("Shall I merge it?", 6), fromApp("yes", 7)]];
+    expect(outcome(door, idle)).toBe(ACCEPT);
+    // The app sends every message through the queue, also when nothing keeps it waiting.
+    const quick = [enqueued("yes", 7), ...overAtTheEnd("yes", 7, "sdk")];
+    expect(outcome(door, [[OPENING, chatSaid("Shall I merge it?", 6), ...quick]])).toBe(ACCEPT);
+  });
+
+  test("a yes typed before the ask was filed is too old, though handed over later", () => {
+    const later = approval({ createdAt: minuteAt(8) });
+    const files = chat(oneOf, "yes", (reply) => overAtTheEnd(reply, 10));
+    expect(outcome(later, files)).toBe("words-too-old");
   });
 });
 

@@ -3,7 +3,7 @@
  *
  * The one place for it, with two readers. The record of an answer notes whether
  * the chat had named the ask before he answered (`namesTheAsk`); that decides
- * nothing. A reply with numbered parts is tied to an ask only through the
+ * only about a message the chat wrote on over (`typed-answer`). A reply with numbered parts is tied to an ask only through the
  * question that names it (`namingOf`), and there a wrong name would store an
  * approval he never gave. So there a name must be certain:
  *
@@ -59,7 +59,8 @@ export function holdsTheTitle(text: string, ask: NamedAsk): boolean {
 
 /**
  * Did the chat name this ask in what it had said to him: a link, its short
- * number or its whole title? Recorded beside an answer. It ties nothing.
+ * number or its whole title? Recorded beside an answer. It refuses a message
+ * that waited while the chat wrote on, and ties nothing.
  */
 export function namesTheAsk(ask: NamedAsk, saidBefore: readonly string[]): boolean {
   const said = saidBefore.join("\n");

@@ -135,6 +135,22 @@ answers the ask is read from the whole message:
 - An approval without options is stored as `{ approved: true }` on a clear yes, the form the merge
   check, the command bridge and a blocking wait read. Anything else is refused.
 
+**A message that waited while the chat was busy.** Its line is written when it is handed over, after
+everything the chat wrote in the meantime. What he answered is what stood on his screen when he
+typed, so Minsky goes by the time of typing, for a single message and for a numbered reply:
+
+- The time of typing is that of the "enqueue" record the message left in the chat's file. A line
+  handed over in the middle of a turn carries it as well. When the two differ, he may have typed at
+  any moment between them. A message without such a record, or with a time that cannot be right,
+  records nothing. A message typed while the chat was idle is read as its line stands.
+- The message must be newer than the ask by its time of typing, not by the time of its line.
+- A text written at or after that moment is neither what he answered nor a text in between. A text
+  the chat was writing at that moment may have stood there in part: it holds no questions, and it
+  counts as a text in between.
+- If the chat wrote on before the message was handed over, a single message counts only when the ask
+  was named (a link, `ask#N` or its whole title) in what was shown to him for certain before he
+  typed. The chat could otherwise take it for the answer to a question he had not seen.
+
 **A reply with numbered parts.** When the message that holds the quoted words has numbered parts
 ("1. Yes. 2. No. 3. The second one."), it is split at its numbers, and each ask is recorded with a
 call of its own. Part N answers question N of the nearest numbered list that was shown to him
@@ -210,30 +226,32 @@ under any name, the ask stays open, and the result carries `recorded: false`, th
 `notice` with the reason. For every row below from `ask-changed` on, the next step is to ask him
 once more, in one line.
 
-| Refused, with nothing recorded                               | `refusal`                    |
-| ------------------------------------------------------------ | ---------------------------- |
-| The chat has no Claude file (Codex, the phone channel)       | `no-chat-file`               |
-| The chat's file could not be read                            | `lookup-failed`              |
-| The words are in no message a person sent                    | `words-not-found`            |
-| The words stand only in text someone else wrote              | `words-by-other-writer`      |
-| He sent them only before the ask or its last change          | `words-too-old`              |
-| The ask was changed or closed while Minsky looked            | `ask-changed`                |
-| His message asks something                                   | `words-are-a-question`       |
-| An approval, and his message is no clear yes                 | `words-are-no-clear-yes`     |
-| His message names another option than the one given          | `words-name-another-option`  |
-| His message does not name the option, or `option` is missing | `words-pick-no-option`       |
-| His numbered reply can be split in more than one way         | `reply-split-unclear`        |
-| Words before the first number, or after the last answer      | `words-around-the-parts`     |
-| No numbered questions were shown to him before the reply     | `no-numbered-questions`      |
-| Two numbered lists are in question                           | `two-numbered-lists`         |
-| The numbered questions can be read in more than one way      | `questions-split-unclear`    |
-| The last text with numbers may not have been shown to him    | `list-maybe-not-shown`       |
-| A later message may be what he answered                      | `later-message-may-be-meant` |
-| No numbered question names this ask                          | `ask-not-named`              |
-| The question names two asks, or two questions name this ask  | `question-names-more-asks`   |
-| His reply has no part with the number of the question        | `no-part-for-the-question`   |
-| He typed another message between the questions and the reply | `he-wrote-in-between`        |
-| His reply has more parts than there are questions            | `more-parts-than-questions`  |
+| Refused, with nothing recorded                               | `refusal`                       |
+| ------------------------------------------------------------ | ------------------------------- |
+| The chat has no Claude file (Codex, the phone channel)       | `no-chat-file`                  |
+| The chat's file could not be read                            | `lookup-failed`                 |
+| The words are in no message a person sent                    | `words-not-found`               |
+| The words stand only in text someone else wrote              | `words-by-other-writer`         |
+| He sent them only before the ask or its last change          | `words-too-old`                 |
+| The ask was changed or closed while Minsky looked            | `ask-changed`                   |
+| He sent it while the chat was busy, at a time not known      | `typing-time-not-known`         |
+| The ask was not surely shown to him before he typed          | `question-not-shown-when-typed` |
+| His message asks something                                   | `words-are-a-question`          |
+| An approval, and his message is no clear yes                 | `words-are-no-clear-yes`        |
+| His message names another option than the one given          | `words-name-another-option`     |
+| His message does not name the option, or `option` is missing | `words-pick-no-option`          |
+| His numbered reply can be split in more than one way         | `reply-split-unclear`           |
+| Words before the first number, or after the last answer      | `words-around-the-parts`        |
+| No numbered questions were shown to him before the reply     | `no-numbered-questions`         |
+| Two numbered lists are in question                           | `two-numbered-lists`            |
+| The numbered questions can be read in more than one way      | `questions-split-unclear`       |
+| The last text with numbers may not have been shown to him    | `list-maybe-not-shown`          |
+| A later message may be what he answered                      | `later-message-may-be-meant`    |
+| No numbered question names this ask                          | `ask-not-named`                 |
+| The question names two asks, or two questions name this ask  | `question-names-more-asks`      |
+| His reply has no part with the number of the question        | `no-part-for-the-question`      |
+| He typed another message between the questions and the reply | `he-wrote-in-between`           |
+| His reply has more parts than there are questions            | `more-parts-than-questions`     |
 
 `option` without `chat` and `quote`, or only one of those two, is an error and nothing is recorded.
 

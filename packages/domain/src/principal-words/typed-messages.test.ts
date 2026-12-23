@@ -4,10 +4,15 @@ import { chatReader, claudeChatFiles, readClaudeChat, type ChatFileIo } from "./
 import {
   NOT_FROM_A_PERSON,
   chatSaid,
+  chatWorks,
+  dequeued,
+  enqueued,
   fromApp,
   fromTerminal,
   marked,
   minuteAt,
+  overAtTheEnd,
+  overMidTurn,
   queued,
   toolResult,
   typedWhileBusy,
@@ -276,6 +281,143 @@ describe("what stands between the nearest numbered text and his message", () => 
     const skill = marked(OTHER_STYLE, 2, { origin: { kind: "human" }, isMeta: true });
     expect(mayAnswerLater(skill, toolResult(OTHER_STYLE, 3))).toBe(false);
     expect(mayAnswerLater(chatSaid(OTHER_STYLE, 2), chatSaid(LIST, 3))).toBe(false);
+  });
+});
+
+describe("a message that waited while the chat was busy", () => {
+  const LIST_A = "1. sand it\n2. paint it";
+  const LIST_B = "1. sell it\n2. burn it";
+  const REPLY = "1. yes\n2. no";
+  /** Typed at minute 3, after list A and before list B; its line stands after both. */
+  const chat = (record: unknown, handOver: unknown[], b = LIST_B) => [
+    OPENING,
+    chatSaid(LIST_A, 1),
+    fromTerminal("go on", 2),
+    ...(record === undefined ? [] : [record]),
+    chatWorks(4),
+    toolResult("done", 5),
+    chatSaid(b, 6),
+    ...handOver,
+  ];
+  const last = (lines: unknown[]) => readTypedMessages(lines).at(-1);
+
+  test.each([
+    ["in the middle of a turn", enqueued(REPLY, 3), overMidTurn(REPLY, 3, 7)],
+    ["at the end of a turn, in a terminal", enqueued(REPLY, 3), overAtTheEnd(REPLY, 7)],
+    ["at the end of a turn, in the app", enqueued(REPLY, 3), overAtTheEnd(REPLY, 7, "sdk")],
+    ["with a record that holds no text", enqueued(undefined, 3), overAtTheEnd(REPLY, 7, "sdk")],
+  ])("handed over %s: only what stood there when he typed is before it", (_how, record, over) => {
+    const message = last(chat(record, over));
+    expect(message).toMatchObject({
+      text: REPLY,
+      at: minuteAt(3),
+      typingTimeKnown: true,
+      overtaken: true,
+      numberedBefore: [LIST_A],
+      numberedShown: [true],
+      // He typed "go on" after list A.
+      numberedSince: 0,
+      mayAnswerLater: false,
+      surelyShown: [LIST_A],
+      saidBefore: [LIST_A],
+    });
+  });
+
+  test.each<[string, unknown, unknown[]]>([
+    ["no record of its sending", undefined, overAtTheEnd(REPLY, 7)],
+    ["no record, in the middle of a turn", undefined, overMidTurn(REPLY, 3, 7)],
+    ["a record of another text only", enqueued("something else", 3), overAtTheEnd(REPLY, 7, "sdk")],
+    [
+      "a record without a time",
+      { ...enqueued(REPLY, 3), timestamp: undefined },
+      overAtTheEnd(REPLY, 7),
+    ],
+    [
+      "a record with a time that is none",
+      { ...enqueued(REPLY, 3), timestamp: "soon" },
+      overMidTurn(REPLY, 3, 7),
+    ],
+    [
+      "a line without a time",
+      enqueued(REPLY, 3),
+      [{ ...typedWhileBusy(REPLY, 3), timestamp: undefined }],
+    ],
+    ["a record later than its line", enqueued(REPLY, 9), overAtTheEnd(REPLY, 7)],
+    [
+      "a time after the chat had gone on",
+      enqueued(REPLY, 9),
+      [typedWhileBusy(REPLY, 9), chatWorks(8)],
+    ],
+  ])("%s: when he typed is not known", (_what, record, over) => {
+    expect(last(chat(record, over))).toMatchObject({ text: REPLY, typingTimeKnown: false });
+  });
+
+  test("two moments in its records: a text written between them may have been on his screen", () => {
+    // The line says minute 3, the record of its sending minute 7, and list B was written at 6.
+    const lines = [...chat(undefined, []), enqueued(REPLY, 7), ...overMidTurn(REPLY, 3, 8)];
+    expect(last(lines)).toMatchObject({
+      typingTimeKnown: true,
+      numberedBefore: [LIST_B, LIST_A],
+      numberedShown: [false, true],
+    });
+  });
+
+  test("the same words waiting twice: either moment may be meant", () => {
+    const lines = [...chat(enqueued(REPLY, 3), []), enqueued(REPLY, 7), ...overAtTheEnd(REPLY, 8)];
+    expect(last(lines)).toMatchObject({ numberedShown: [false, true] });
+  });
+
+  test("a text the chat was writing at that moment may have been on his screen in part", () => {
+    const lines = [
+      OPENING,
+      chatSaid(LIST_A, 1),
+      toolResult("done", 2),
+      enqueued(REPLY, 3),
+      chatSaid(LIST_B, 6),
+      ...overAtTheEnd(REPLY, 7),
+    ];
+    expect(last(lines)).toMatchObject({
+      numberedBefore: [LIST_B, LIST_A],
+      numberedShown: [false, true],
+    });
+  });
+
+  test("each record belongs to one message, and the next one is read by its own", () => {
+    const lines = [
+      ...chat(enqueued("wait", 3), [dequeued(7), fromApp("wait", 7, { promptSource: "queued" })]),
+      chatSaid(LIST_A, 8),
+      enqueued("wait", 9),
+      ...overAtTheEnd("wait", 9, "sdk"),
+    ];
+    expect(last(lines)).toMatchObject({
+      at: minuteAt(9),
+      typingTimeKnown: true,
+      overtaken: false,
+      numberedBefore: [LIST_A, LIST_B, LIST_A],
+      numberedShown: [true, true, true],
+    });
+  });
+
+  test("typed while the chat was idle: as its line stands, with or without records", () => {
+    const idle = [chat(undefined, [fromTerminal(REPLY, 7)]), chat(undefined, [fromApp(REPLY, 7)])];
+    idle.push(chat(undefined, [enqueued(REPLY, 7), ...overAtTheEnd(REPLY, 7, "sdk")]));
+    for (const lines of idle) {
+      expect(last(lines)).toMatchObject({
+        at: minuteAt(7),
+        typingTimeKnown: true,
+        overtaken: false,
+        numberedBefore: [LIST_B, LIST_A],
+        numberedShown: [true, true],
+        numberedSince: 1,
+        mayAnswerLater: false,
+      });
+    }
+  });
+
+  test("words typed before the given time are too old, though handed over after it", () => {
+    const lines = chat(enqueued(REPLY, 3), overAtTheEnd(REPLY, 7));
+    expect(findTypedWords([lines], "no", ASKED)).toMatchObject({ found: false, why: "too-old" });
+    expect(findTypedWords([lines], "no", new Date(minuteAt(2))).found).toBe(true);
   });
 });
 
