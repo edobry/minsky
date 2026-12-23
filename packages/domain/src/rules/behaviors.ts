@@ -15,7 +15,7 @@ import { parse as parseYaml } from "yaml";
 import { FILE_KINDS } from "./enforcement-audit";
 import { getEnforcement } from "./enforcement-mapping";
 import type { EnforcementMechanism } from "./enforcement-types";
-import { isRegistered } from "./rule-bundles";
+import { hookRegistration, isPipelineStep } from "./rule-bundles";
 
 type FileKind = (typeof FILE_KINDS)[number];
 type Mapping = Record<string, unknown>;
@@ -43,8 +43,15 @@ export type GuidancePointer =
   | { kind: "rule"; name: string; file: string; quote: string }
   | { kind: "skill"; name: string; file: string };
 
+/**
+ * `claude-hook`: a hook that is a command of its own in the client's settings.
+ * `dispatched-guard`: a guard that a guard dispatcher runs under a guard name.
+ * `pre-commit-step`: one step of the git pre-commit pipeline.
+ */
+export type CheckKind = "eslint" | "claude-hook" | "dispatched-guard" | "pre-commit-step";
+
 export interface CheckPointer {
-  kind: "eslint" | "claude-hook";
+  kind: CheckKind;
   /** Entry id in the rule-to-check list (./enforcement-mapping.ts). */
   entry: string;
   file: string;
@@ -184,10 +191,16 @@ const GUIDANCE_FIELDS = {
   skill: ["kind", "name", "file"],
 } as const;
 
-const CHECK_FIELDS = {
-  eslint: ["kind", "entry", "file", "run", "fileKinds"],
-  "claude-hook": ["kind", "entry", "file", "run"],
-} as const;
+const HOOK_FIELDS = ["kind", "entry", "file", "run"] as const;
+
+// The guard's name and the step's name are not fields: they stand in the entry
+// of the rule-to-check list, and whether the check is registered is computed.
+const CHECK_FIELDS: Record<CheckKind, readonly string[]> = {
+  eslint: [...HOOK_FIELDS, "fileKinds"],
+  "claude-hook": HOOK_FIELDS,
+  "dispatched-guard": HOOK_FIELDS,
+  "pre-commit-step": HOOK_FIELDS,
+};
 
 const POINTER_KEYS: readonly string[] = ["guidance", "checks", "tests", "coverage"];
 
@@ -346,10 +359,16 @@ export interface PartStatus {
  * that is not read here.
  */
 export interface BehaviorCheckStatus extends PartStatus {
-  /** Whether the Claude Code settings register the hook; null for a lint check. */
+  /**
+   * Whether the Claude Code settings register the hook; null for a lint check and
+   * for a pre-commit step. For a guard of a dispatcher: the dispatcher is such a
+   * command and the table beside its script names the guard.
+   */
   claude: "registered" | "not registered" | null;
-  /** Whether the generated Codex hook list holds the hook. */
+  /** Whether the generated Codex hook list holds the hook, by the same two conditions. */
   codex: "listed" | "not listed";
+  /** Whether the pre-commit pipeline names the step; null for every other kind. */
+  preCommit: "registered" | "not registered" | null;
 }
 
 export interface BehaviorStatus {
@@ -369,11 +388,25 @@ export function countQuote(text: string, quote: string): number {
   return sentence === "" ? 0 : squash(text).split(sentence).length - 1;
 }
 
-/** The hook behind an entry id of the rule-to-check list, or undefined when it has none. */
-export type HookLookup = (entry: string) => EnforcementMechanism | undefined;
+/**
+ * The check of one kind behind an entry id of the rule-to-check list, or
+ * undefined when the entry has none of that kind. A lint check has none here.
+ */
+export type HookLookup = (entry: string, kind: CheckKind) => EnforcementMechanism | undefined;
 
-const hookInList: HookLookup = (entry) =>
-  getEnforcement(entry)?.mechanisms.find((check) => check.type === "claude-code-hook");
+/** Which entry of the list is a check of each kind. */
+const IS_KIND: Record<CheckKind, (check: EnforcementMechanism) => boolean> = {
+  eslint: () => false,
+  "claude-hook": (check) => check.type === "claude-code-hook" && !check.dispatcherGuard,
+  "dispatched-guard": (check) => check.type === "claude-code-hook" && !!check.dispatcherGuard,
+  "pre-commit-step": (check) => check.type === "git-hook" && !!check.pipelineStep,
+};
+
+const hookInList: HookLookup = (entry, kind) =>
+  getEnforcement(entry)?.mechanisms.find(IS_KIND[kind]);
+
+/** Where the generated copies of the hooks lie for Codex, its dispatcher tables among them. */
+const CODEX_HOOKS_DIR = ".codex/hooks";
 
 /**
  * A settings file or hook list as the list of parsed files that `isRegistered`
@@ -426,13 +459,27 @@ export function resolveBehavior(
 
   const claudeSettings = parsedJson(files.read(CLAUDE_SETTINGS));
   const codexList = parsedJson(files.read(CODEX_HOOK_LIST));
+  const read = (path: string): string | null => files.read(path);
   const checks = behavior.checks.map((pointer): BehaviorCheckStatus => {
-    const hook = pointer.kind === "claude-hook" ? hookOf(pointer.entry) : undefined;
-    const registered = hook && isRegistered(hook, claudeSettings) ? "registered" : "not registered";
+    const part = there(`${pointer.kind} ${pointer.entry}`, pointer.file);
+    const check = pointer.kind === "eslint" ? undefined : hookOf(pointer.entry, pointer.kind);
+    if (pointer.kind === "pre-commit-step") {
+      const named = check !== undefined && isPipelineStep(check, read);
+      return {
+        ...part,
+        claude: null,
+        codex: "not listed",
+        preCommit: named ? "registered" : "not registered",
+      };
+    }
+    const inSettings = (settings: unknown[], hooksDir?: string): boolean =>
+      check !== undefined && hookRegistration(check, settings, read, hooksDir) === "registered";
+    const registered = inSettings(claudeSettings) ? "registered" : "not registered";
     return {
-      ...there(`${pointer.kind} ${pointer.entry}`, pointer.file),
-      claude: pointer.kind === "claude-hook" ? registered : null,
-      codex: hook && isRegistered(hook, codexList) ? "listed" : "not listed",
+      ...part,
+      claude: pointer.kind === "eslint" ? null : registered,
+      codex: inSettings(codexList, CODEX_HOOKS_DIR) ? "listed" : "not listed",
+      preCommit: null,
     };
   });
 

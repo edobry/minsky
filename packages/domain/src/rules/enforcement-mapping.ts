@@ -71,6 +71,25 @@ const PIPELINE_MAPPINGS: EnforcementMapping[] = [
       },
     ],
   },
+  // One step of the pre-commit pipeline. `pipelineStep` is the name the pipeline
+  // file gives the step; whether the pipeline still has it is read from that file.
+  {
+    id: "doc-task-id-check",
+    backs: { rules: ["work-completion"] },
+    mechanisms: [
+      {
+        type: "git-hook",
+        name: "pre-commit: doc-task-id-check",
+        description:
+          "Pre-commit step that blocks a commit whose staged diff adds a line with a task ID to a README.md, a DEPLOY.md or a Markdown file under docs/; MINSKY_HOOK_OVERRIDE=doc-task-id-check skips it",
+        notCovered:
+          "only added lines are checked; a task ID already in a file, and one written in another form than the project's own, pass",
+        configPath: "src/hooks/pre-commit.ts",
+        pipelineStep: "doc-task-id-check",
+        portability: "portable",
+      },
+    ],
+  },
   {
     id: "testing-standards",
     backs: { rules: ["testing-standards", "tests"] },
@@ -554,6 +573,47 @@ const GUARD_MAPPINGS: EnforcementMapping[] = [
         enforces: "refuses edits to the main checkout",
         notCovered: "edits made by shell commands are not checked",
         configPath: ".claude/hooks/require-session-for-main-workspace-edits.ts",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+
+  // ── Guards that run through the PreToolUse guard dispatcher ────────────────
+  // Their script is not a settings command. `configPath` names the dispatcher and
+  // `dispatcherGuard` the guard's name in the dispatcher's table; whether the table
+  // names the guard is read from the table itself (./guard-tables.ts).
+  {
+    id: "secret-print-guard",
+    backs: { rules: ["terminal-command-best-practices"] },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse[Bash|mcp__minsky__session_exec|Read]: block-secret-file-read (a guard of dispatch-pretooluse.ts)",
+        description:
+          "Denies a shell command that prints a file from its lists of secret-bearing files, runs scripts/drizzle-config-loader.ts directly, lists processes with their arguments, or lists Railway variables; and a Read of the protected config folder, the key files or a listed file name. MINSKY_ALLOW_SECRET_FILE_READ=1 lets all of it through",
+        enforces: "refuses a command that would print a known secret file or secret listing",
+        notCovered:
+          "only fixed file names, one script, process listings and Railway variables are matched; other output that holds a secret is not checked",
+        configPath: ".claude/hooks/dispatch-pretooluse.ts",
+        dispatcherGuard: "block-secret-file-read",
+        portability: "harness-trapped",
+      },
+    ],
+  },
+  {
+    id: "guessed-workspace-path-guard",
+    backs: { rules: ["sequence-dependent-tool-calls"] },
+    mechanisms: [
+      {
+        type: "claude-code-hook",
+        name: "PreToolUse[Bash|mcp__minsky__session_exec]: check-guessed-session-path (a guard of dispatch-pretooluse.ts)",
+        description:
+          "Denies a shell command that names an absolute path through state/minsky/sessions/<id> whose folder does not exist. MINSKY_SKIP_SESSION_PATH_CHECK=1 lets it through",
+        enforces: "refuses a shell command on a workspace folder that does not exist",
+        notCovered:
+          "only absolute workspace paths in shell commands are checked; a guessed session id given to a tool, a guessed pull request number and a relative path are not",
+        configPath: ".claude/hooks/dispatch-pretooluse.ts",
+        dispatcherGuard: "check-guessed-session-path",
         portability: "harness-trapped",
       },
     ],

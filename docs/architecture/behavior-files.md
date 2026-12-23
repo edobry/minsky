@@ -14,7 +14,20 @@ The file is written in the open Agent Behavior format, so other tools can find a
 
 A source file fails exactly one of the format's structural checks, the one about its folder. It is valid once exported; the export is the same text under the other folder.
 
-There are three behavior files today: `preserve-active-tests`, `edit-canonical-source` and `batch-owner-lookups`. They are the three units that `packages/domain/src/rules/rule-bundles.ts` defines, and a test fails when a file and its unit disagree. `rule-bundles.ts` does not read the files.
+There are eight behavior files today. Three are the units that `packages/domain/src/rules/rule-bundles.ts` defines, and a test fails when a file and its unit disagree; `rule-bundles.ts` does not read the files. The other five have no unit there and are tied to the rule-to-check list only.
+
+| Behavior                      | Kind of check                   |
+| ----------------------------- | ------------------------------- |
+| `preserve-active-tests`       | lint rule                       |
+| `edit-canonical-source`       | Claude Code hook                |
+| `batch-owner-lookups`         | two lint rules                  |
+| `edit-only-in-workspace`      | Claude Code hook                |
+| `never-print-secrets`         | guard of the guard dispatcher   |
+| `never-guess-workspace-paths` | guard of the guard dispatcher   |
+| `log-errors-with-cause`       | lint rule                       |
+| `no-task-ids-in-docs`         | step of the pre-commit pipeline |
+
+Each of the eight covers less than its sentence asks, and says so in its `coverage` line. For none of the five later ones has anybody measured how often agents follow the guidance; each file says that under "How we know".
 
 ## Shape of a file
 
@@ -46,18 +59,35 @@ Free text for a person who reviews what an agent did.
 
 ### The pointers under `metadata.minsky`
 
-| Key                          | Holds                                                                                           | Resolves when                                                                                                                                   |
-| ---------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `guidance`, kind `rule`      | Rule name, rule file, one quoted sentence                                                       | The file exists and holds the sentence exactly once. Any run of white space counts as one space, so a sentence wrapped over two lines is found. |
-| `guidance`, kind `skill`     | Skill name, skill file                                                                          | The file exists.                                                                                                                                |
-| `checks`, kind `eslint`      | Entry id in the rule-to-check list, the lint rule's file, how it is run, optionally `fileKinds` | The file exists.                                                                                                                                |
-| `checks`, kind `claude-hook` | Entry id in the rule-to-check list, the hook's source file, how it is run                       | The file exists.                                                                                                                                |
-| `tests`                      | Test files                                                                                      | Each file exists.                                                                                                                               |
-| `coverage`                   | One line, present where a check covers less than its sentence                                   | Not resolved; read by people.                                                                                                                   |
+| Key                               | Holds                                                                                           | Resolves when                                                                                                                                   |
+| --------------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `guidance`, kind `rule`           | Rule name, rule file, one quoted sentence                                                       | The file exists and holds the sentence exactly once. Any run of white space counts as one space, so a sentence wrapped over two lines is found. |
+| `guidance`, kind `skill`          | Skill name, skill file                                                                          | The file exists.                                                                                                                                |
+| `checks`, kind `eslint`           | Entry id in the rule-to-check list, the lint rule's file, how it is run, optionally `fileKinds` | The file exists.                                                                                                                                |
+| `checks`, kind `claude-hook`      | Entry id in the rule-to-check list, the hook's source file, how it is run                       | The file exists.                                                                                                                                |
+| `checks`, kind `dispatched-guard` | Entry id in the rule-to-check list, the guard's source file, how it is run                      | The file exists.                                                                                                                                |
+| `checks`, kind `pre-commit-step`  | Entry id in the rule-to-check list, the file that holds the step, how it is run                 | The file exists.                                                                                                                                |
+| `tests`                           | Test files                                                                                      | Each file exists.                                                                                                                               |
+| `coverage`                        | One line, present where a check covers less than its sentence                                   | Not resolved; read by people.                                                                                                                   |
 
 The quoted sentence is the only rule text in a behavior file. A rule is named by a sentence and not by a line number, because a reworded rule should be noticed: the pointer test then fails and its message names the behavior file to edit.
 
 Whether a hook is registered for a client is computed from the generated files and the rule-to-check list, never written into the behavior file.
+
+### Four kinds of check
+
+A check pointer names an entry of the rule-to-check list (`packages/domain/src/rules/enforcement-mapping.ts`). The kind says where the check is registered, and so where "registered" is looked up.
+
+| Kind               | What it is                                                                                                                      | The list entry carries                                                 | Registered when                                                                                                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `eslint`           | A lint rule.                                                                                                                    | The rule's id.                                                         | Not looked up by this command.                                                                                                                                            |
+| `claude-hook`      | A hook whose own script is a command in the client's settings.                                                                  | The script, and the event in its name.                                 | The settings hold the script as a command on that event.                                                                                                                  |
+| `dispatched-guard` | A guard that a guard dispatcher starts in its own process. The guard's script is in no settings file; only the dispatcher's is. | The dispatcher's script, the event, and the guard's name in the table. | The settings hold the dispatcher's script as a command on that event, and the dispatcher's table, in the same hook folder, names the guard on that event. Both must hold. |
+| `pre-commit-step`  | One step of the git pre-commit pipeline.                                                                                        | The pipeline's file and the step's name in it.                         | The pipeline's file starts a step under that name.                                                                                                                        |
+
+Neither list is copied. The dispatcher's table is read from `registry.ts` beside the dispatcher's script, with the lists that table spreads in; the steps are read from the pipeline's file. `packages/domain/src/rules/guard-tables.ts` reads both as text, as the formatter writes them, and a test compares what it reads from the table with the table itself. A guard added to the table, or a step taken out of the pipeline, is therefore seen without a change to the reader.
+
+What these two lookups do not compare: which tools a guard's matcher names and whether the settings send those tools to the dispatcher; and whether git is set up to start the pipeline.
 
 ### What the loader refuses
 
@@ -80,7 +110,7 @@ Header fields outside `metadata.minsky` that it does not know are ignored, as th
 | `license`                                                                                                               | Not used.                                                                                                                                                                                                                                                                     |
 | `metadata`, a key-value mapping for one client's own data                                                               | Taken with one extension: the key `minsky` holds the pointers. The specification says only "key-value mapping"; it neither allows nor forbids nested values. If a later version narrows it, the pointers move into a second file in the same folder, which the format allows. |
 | Readers ignore header fields they do not know                                                                           | Taken for the loader. No such fields are written.                                                                                                                                                                                                                             |
-| Free body; six suggested parts                                                                                          | Taken. The three files use some of the suggested parts and add two of their own: how the behavior is enforced, and how we know.                                                                                                                                               |
+| Free body; six suggested parts                                                                                          | Taken. The files use some of the suggested parts and add two of their own: how the behavior is enforced, and how we know.                                                                                                                                                     |
 | One file may group several behaviors                                                                                    | Not taken. One behavior per file, so each has one home.                                                                                                                                                                                                                       |
 | `references/` folder                                                                                                    | Not used yet.                                                                                                                                                                                                                                                                 |
 | The body is for people and tools that review, and is not primarily text for the agent at run time                       | Taken. The compile step does not read `.minsky/behaviors/`, so no behavior file reaches an agent's instructions.                                                                                                                                                              |
@@ -104,7 +134,13 @@ Both take `--json` and `--repo <path>`. The command exists on the command line o
 | registered         | `.claude/settings.json` holds the hook's script as a command on the event the rule-to-check list records for the hook, and hooks are not switched off in that file. | That the hook has refused anything.                                                                                          |
 | listed, not listed | The generated `.codex/hooks.json` holds the hook's script on that event, or does not.                                                                               | Anything about what Codex does with the entry. Codex skips entries a person has not approved, and that approval is not read. |
 
-"Registered" and "listed" are decided by one function, the one the bundle report in `rule-bundles.ts` uses for a hook. A lint check is always "not listed" for Codex, because that list names hooks only.
+For a guard of a guard dispatcher, "registered" and "listed" each need two things: the file holds the dispatcher's script on the guard's event, and the dispatcher's table in that client's hook folder names the guard. The Codex hook list of this repository does not hold the dispatcher, so both such guards read "not listed" there.
+
+For a step of the pre-commit pipeline the line reads `pre-commit: registered` or `pre-commit: not registered`, and no client is named: a commit starts the pipeline whichever client made it.
+
+"Registered" and "listed" are decided by one function, `hookRegistration` in `rule-bundles.ts`; the status that `config doctor` prints for a hook uses the same function. A lint check is always "not listed" for Codex, because that list names hooks only.
+
+`config doctor` reads the dispatcher's table too, so a guard that the table names is not reported as missing. It does not look up pre-commit steps: it names git checks as not inspected, as before.
 
 | Exit code | When                                                                                                                                             |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -115,7 +151,8 @@ Behavior files exist in Minsky's own repository. In a project that only uses Min
 
 ## Not built
 
-- More behaviors than the three.
+- Switching the dispatcher's guards on for Codex. The status reports them as not listed there.
+- A measurement of any of the five later behaviors.
 - A committed export, or a compile target that writes one.
 - Reading the behavior files from `rule-bundles.ts`.
 - A line that says whether a behavior is a requirement or a suggestion.

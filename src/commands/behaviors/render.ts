@@ -8,6 +8,7 @@ import {
   CODEX_HOOK_LIST,
   partFound,
   type Behavior,
+  type BehaviorCheckStatus,
   type BehaviorStatus,
   type PartStatus,
 } from "@minsky/domain/rules/behaviors";
@@ -23,10 +24,22 @@ const STATUS_NOTE =
   `Registered: ${CLAUDE_SETTINGS} holds the hook on the event it needs, and hooks are not ` +
   "switched off there. " +
   `Listed: ${CODEX_HOOK_LIST} holds the hook on that event; whether a person has approved ` +
-  "that entry in Codex is not checked.";
+  "that entry in Codex is not checked. " +
+  "For a guard of a guard dispatcher, the file holds the dispatcher and the dispatcher's " +
+  "table, in the same hook folder, names the guard on that event. " +
+  "Pre-commit, registered: the pipeline file gives a step that name; that git is set up to " +
+  "start the pipeline is not checked.";
 
 const LINT_NOTE = " (a lint rule; the Codex list names hooks only)";
+const STEP_NOTE = " (a step of the git pre-commit pipeline; no client's hook list names it)";
 const INDENT = " ".repeat(12);
+
+/** Where the check is registered: in the pipeline for a step, per client for the rest. */
+function clientLine(check: BehaviorCheckStatus): string {
+  if (check.preCommit !== null) return `${INDENT}pre-commit: ${check.preCommit}${STEP_NOTE}`;
+  if (check.claude === null) return `${INDENT}codex: ${check.codex}${LINT_NOTE}`;
+  return `${INDENT}claude: ${check.claude}, codex: ${check.codex}`;
+}
 
 const word = (found: boolean): string => (found ? "found" : "NOT FOUND");
 
@@ -65,12 +78,7 @@ export function renderStatus(statuses: readonly BehaviorStatus[]): string {
       `${status.name}: guidance ${word(partFound(status.guidance))}, ` +
         `check ${word(partFound(status.checks))}, tests ${word(partFound(status.tests))}`,
       ...status.guidance.map((part) => partLine("guidance", part)),
-      ...status.checks.flatMap((check) => [
-        partLine("check", check),
-        check.claude === null
-          ? `${INDENT}codex: ${check.codex}${LINT_NOTE}`
-          : `${INDENT}claude: ${check.claude}, codex: ${check.codex}`,
-      ]),
+      ...status.checks.flatMap((check) => [partLine("check", check), clientLine(check)]),
       ...status.tests.map((part) => partLine("tests", part)),
       ...(status.coverage ? [line("coverage", status.coverage)] : []),
     ].join("\n")

@@ -151,6 +151,19 @@ async function missingChecksRow(
     };
   }
 
+  // For a guard that runs through a guard dispatcher: the dispatcher's table lies
+  // beside its script, and only that table says whether the guard is in it. A table
+  // that cannot be read names no guard, for the dispatcher as for this check.
+  const readFile = (relative: string): string | null => {
+    const file = path.join(input.workspacePath, ...relative.split("/"));
+    try {
+      return deps.pathExists(file) ? deps.readTextFile(file) : null;
+    } catch {
+      // intentional-swallow: an unreadable table is reported as "does not name this guard"
+      return null;
+    }
+  };
+
   const harness = input.config.workspace?.harness;
   const client = !harness || harness === "claude-code" ? "claude" : "other";
   const missing: string[] = [];
@@ -159,7 +172,7 @@ async function missingChecksRow(
   for (const rule of rules) {
     const results = getChecksForRule(rule).map((check) => ({
       check,
-      ...checkStatus(check, client, { claudeSettings }),
+      ...checkStatus(check, client, { claudeSettings, readFile }),
     }));
     const absent = results.filter((r) => r.state === "not installed");
     if (absent.length > 0) {
