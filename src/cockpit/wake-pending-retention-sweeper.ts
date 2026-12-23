@@ -117,10 +117,13 @@ export async function runWakePendingRetentionTick(
     // the steady state and should not write a line every six hours. The undeliverable
     // count is the one worth watching: a rising number means wakes are outliving their
     // addressees, which is a delivery problem rather than hygiene.
-    if (result.deletedDelivered > 0 || result.deletedUndeliverable > 0) {
+    const removed =
+      result.deletedDelivered + result.deletedUndeliverable + result.deletedEndedStandstills;
+    if (removed > 0) {
       log.cli(
         `wake_pending retention: removed ${result.deletedDelivered} delivered, ` +
-          `${result.deletedUndeliverable} undeliverable`
+          `${result.deletedUndeliverable} undeliverable, ` +
+          `${result.deletedEndedStandstills} records of a main goal's standstill that is over`
       );
     }
     return { ok: true };

@@ -13,15 +13,97 @@
  * - **From any other terminal**: the operator, or the other name the caller gave.
  *   A weaker name is never raised to `operator`.
  *
+ * An agent's answer closes the ask. The chat that filed an ask for the operator
+ * is the one that asks him, so its plain answer is refused (mt#6237): most often
+ * it holds what he typed there, and closing the ask would take it from him.
+ *
+ * - **Typed by the operator in a chat** (mt#6084): the caller names the chat and
+ *   some of his exact words. Minsky finds the message itself in the chat's file,
+ *   among the messages a person sent after the ask and its last change, reads
+ *   the whole message, and only when that clearly answers the ask records it as
+ *   `operator`, path `chat`, with the proof beside it. In every other case
+ *   nothing is recorded and the ask stays open. It never falls back to another
+ *   name. Of a message with numbered parts, only the part tied to the ask is
+ *   read, and the ask its last part answers is read from the store first.
+ *
  * This ends mistaken attribution, not forgery: a program on the operator's
- * machine can clear the variables or use the local Cockpit.
+ * machine can clear the variables, use the local Cockpit or write into a
+ * chat's file.
  */
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/caller";
+import { EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
 import { respondAndCloseAsk, type AskRepository } from "@minsky/domain/ask/repository";
+import { OPEN_ASK_STATES } from "@minsky/domain/ask/state-machine";
+import {
+  askOfTheLastPart,
+  hasNumberedParts,
+  checkTheRequest,
+  judgeTypedAnswer,
+  type TypedAnswerRefusal,
+  type TypedAnswerRequest,
+  type TypedAnswerVerdict,
+} from "@minsky/domain/ask/typed-answer";
 import type { AnswerPath, Ask } from "@minsky/domain/ask/types";
+import { chatReader, machineChatFileIo } from "@minsky/domain/principal-words/chat-file";
 import { detectAgentHarness } from "@minsky/domain/runtime/harness-detection";
+import { z } from "zod";
 
 export const OPERATOR = "operator";
+
+/** The part of the `asks.respond` text that says how an answer typed in a chat is recorded. */
+export const TYPED_WORDS_HELP =
+  "An answer the operator typed in a chat: pass `chat` (its id), `quote` (some of his exact " +
+  "words) and, when the ask has options, `option`. Minsky finds the message in the chat's " +
+  "file, among those a person sent after the ask, and reads the whole message. If it " +
+  "clearly answers the ask, the answer is recorded as the operator's, with the question " +
+  "and his message side by side, and he need not answer on the ask again. Otherwise " +
+  "(not found, a question, a no or a condition on an approval, a part of the message that " +
+  "is not known, no option named) nothing is recorded, the ask stays open and the result " +
+  "says why; then ask him once more, in one line. " +
+  'A reply with numbered parts ("1. Yes. 2. No.") is split at its numbers: record each ask ' +
+  "with a call of its own. Only the part whose number is that of the chat's numbered question " +
+  "naming this ask (by a link, its short number or its exact title) is read, alone and by the " +
+  "same rules. If that tie is not certain, or words before the first number or after the last " +
+  "answer may be meant for every part, nothing is recorded. " +
+  "Without `chat` and `quote`, an agent's answer is recorded under the agent's own id, " +
+  "never as the operator's, and opens no guard; from the chat that filed the ask for the " +
+  "operator it is refused and nothing is recorded. " +
+  "This refusal works only when Minsky stored which chat filed the ask. An ask without that, " +
+  "as one filed in a terminal, is not protected: a plain answer from the filing chat closes " +
+  "it under the agent's id.";
+
+/** The parameters of `asks.respond` that name an answer typed in a chat. */
+export const typedWordsParams = {
+  chat: {
+    schema: z.string().trim().min(1),
+    description:
+      "Id of the Claude chat in which the operator typed the answer. Give it with `quote`: " +
+      "Minsky then finds his words in that chat's file and records the answer as his.",
+    required: false,
+  },
+  quote: {
+    schema: z.string().trim().min(1),
+    description:
+      "Some of the operator's exact words from that chat, in whole words. They only find his " +
+      "message, which must be newer than the ask and its last change. Whether it answers the " +
+      "ask is read from the whole message, not from this part.",
+    required: false,
+  },
+  option: {
+    schema: z.string().trim().min(1),
+    description:
+      "With `chat` and `quote`: the value of the option his message picks. Needed when the ask " +
+      "has options, and refused without those two. On an approval, and for any option whose " +
+      "value or label says yes, nothing is left out of his message before it is read: every " +
+      "word must be a word of agreement, one of the option's or the title's own words or a " +
+      "filler, and a question, an emoji, a symbol, quoted text or a code block in it means " +
+      "that nothing is recorded. A declining option takes a bare no when the ask has at most " +
+      "two options and one of them declines; on an approval that message, too, must hold " +
+      "nothing unknown. Any other option must be named by his message (its label, its number " +
+      "or a word only it has).",
+    required: false,
+  },
+};
 const UNIDENTIFIED_AGENT = "unknown:caller:unidentified";
 
 export interface AnswerSource {
@@ -55,15 +137,19 @@ export function resolveAnswerSource(input: {
   return { responder: agent ?? (input.requested?.trim() || OPERATOR), answeredVia: "cli" };
 }
 
+/** Is it the operator who has to answer? An open ask without a target waits for him too. */
+const isForTheOperator = (ask: Ask): boolean =>
+  !ask.routingTarget || ask.routingTarget === OPERATOR;
+
 /** What an agent has to know about the answer it just recorded, or `undefined`. */
 export function describeAgentAnswer(ask: Ask, source: AnswerSource): string | undefined {
-  if (source.responder === OPERATOR) return undefined;
-  if (ask.routingTarget && ask.routingTarget !== OPERATOR) return undefined;
+  if (source.responder === OPERATOR || !isForTheOperator(ask)) return undefined;
   return (
     `Recorded as an answer from ${source.responder}, not from the operator. ` +
     "This ask is now closed and the operator can no longer answer it. It opens no guard, and a " +
-    "blocking wait on it ends without a decision. If the operator's decision is needed, " +
-    "file a new ask and leave it for the Cockpit."
+    "blocking wait on it ends without a decision. Do not file the question again. Read the " +
+    "closed ask by its id only to report what happened, do not act on it, and go on with the " +
+    "gated work only when the operator confirms separately."
   );
 }
 
@@ -89,6 +175,10 @@ export type RespondToAskResult = {
   ask: Ask;
   /** Set when an agent answered: whose answer was recorded, and what it does not do. */
   notice?: string;
+  /** `false` when nothing was recorded and the ask is still open. Absent otherwise. */
+  recorded?: false;
+  /** Why nothing was recorded. */
+  refusal?: TypedAnswerRefusal | "asker-answers-itself";
 };
 
 /**
@@ -172,4 +262,243 @@ export async function respondToAsk(
   });
 
   return { ask };
+}
+
+/**
+ * Record a plain answer, without `chat` and `quote`, that came in over a command.
+ *
+ * Refused, with nothing stored, when the chat that filed an ask for the operator
+ * answers it itself. The refusal names the fields that record his typed answer:
+ * a client that connected before they existed does not show them (mt#6237).
+ */
+export async function respondAsCaller(
+  repo: AskRepository,
+  params: RespondToAskParams
+): Promise<RespondToAskResult> {
+  const ask = await repo.getById(params.id);
+  const asksHimself =
+    ask?.state === "suspended" &&
+    params.responder !== OPERATOR &&
+    ask.filedByAgentId === params.responder &&
+    isForTheOperator(ask);
+  if (!asksHimself) return respondToAsk(repo, params);
+  return {
+    ask,
+    recorded: false,
+    refusal: "asker-answers-itself",
+    notice:
+      "Nothing was recorded and the ask is still open. This chat filed the ask for the " +
+      "operator, so it cannot answer it itself. If he typed his answer in a chat, call again " +
+      "with `chat` (the id of that chat), `quote` (some of his exact words) and, when the ask " +
+      "has options, `option`. The server takes these fields also when your list of this tool's " +
+      "fields does not show them. To withdraw the ask, use asks_cancel.",
+  };
+}
+
+/** What the lookup of typed words needs from outside. Injected, so a test reads no real chat. */
+export interface TypedAnswerDeps {
+  /** The lines of each file of a chat, or null when it has none. May throw. */
+  readChat(chat: string): readonly (readonly unknown[])[] | null;
+  sleep(ms: number): Promise<void>;
+  /** How long to keep looking for a message that is not in the file yet. */
+  waitMs?: number;
+  everyMs?: number;
+}
+
+/**
+ * A typed message reaches the chat's file within 36 s at the longest (81
+ * messages measured on 2026-12-22, median 24 ms), so the file is read again
+ * for a little longer than that before the words count as not found.
+ */
+const LOOK_FOR_MS = 40_000;
+const LOOK_EVERY_MS = 2_000;
+
+/**
+ * The real files of this machine. Made once for each answer: it keeps what it
+ * has read of a chat's file, and a later look reads only what was added.
+ */
+export const machineTypedAnswerDeps = (): TypedAnswerDeps => {
+  const io = machineChatFileIo();
+  const readers = new Map<string, () => unknown[][] | null>();
+  return {
+    readChat: (chat) => {
+      const reader = readers.get(chat) ?? chatReader(chat, io);
+      readers.set(chat, reader);
+      return reader();
+    },
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  };
+};
+
+/**
+ * A refusal that can turn into a find when the file is read again a moment
+ * later. `words-too-old` is one of them: that he typed the same words once
+ * before says nothing about the message that is still on its way.
+ */
+const MAY_STILL_ARRIVE: readonly TypedAnswerRefusal[] = [
+  "words-not-found",
+  "words-by-other-writer",
+  "words-too-old",
+];
+
+/**
+ * Sort out `chat`, `quote` and `option` before anything is read or stored.
+ * Returns true for an answer typed in a chat, false for a plain one.
+ *
+ * @throws for a half-given pair, and for `option` on a plain answer: it would
+ *   be dropped, and the ask closed under the agent's own name.
+ */
+export function refuseStrayTypedParams(params: {
+  message?: string;
+  chat?: string;
+  quote?: string;
+  option?: string;
+}): boolean {
+  const chat = params.chat?.trim();
+  const quote = params.quote?.trim();
+  if (chat && quote) return true;
+  if (chat || quote) {
+    throw new Error("asks.respond: `chat` and `quote` must be given together and not be empty");
+  }
+  if (params.option !== undefined) {
+    throw new Error(
+      "asks.respond: `option` is only read with `chat` and `quote`. Nothing was recorded. " +
+        "For an answer the operator typed in a chat, give all three."
+    );
+  }
+  if (!params.message?.trim()) {
+    throw new Error("asks.respond: give `message`, or `chat` and `quote`");
+  }
+  return false;
+}
+
+/** What his answer was judged against. An ask that differs in any of it is another question. */
+const asItStood = (ask: Ask): string =>
+  JSON.stringify([
+    ask.state,
+    ask.kind,
+    ask.title,
+    ask.question,
+    ask.options ?? null,
+    ask.createdAt,
+    ask.metadata?.[EDIT_HISTORY_METADATA_KEY] ?? null,
+  ]);
+
+/**
+ * Every ask that still waits, for any target and in any project. One query for each state an
+ * ask can rest in before its end: their number is fixed, whatever the number of asks.
+ */
+async function openAsks(repo: AskRepository): Promise<Ask[]> {
+  const byState = await Promise.all(OPEN_ASK_STATES.map((state) => repo.listByState(state)));
+  return byState.flat();
+}
+
+async function lookUp(
+  repo: AskRepository,
+  ask: Ask,
+  request: TypedAnswerRequest,
+  recordedBy: string,
+  deps: TypedAnswerDeps
+): Promise<TypedAnswerVerdict> {
+  try {
+    const files = deps.readChat(request.chat);
+    // No part of a numbered reply is stored before its last part is read against the ask that
+    // part answers: words after the last answer may be meant for every part.
+    // A numbered question names its ask for certain only when no other open ask could be meant.
+    const others = hasNumberedParts(ask, request, files) ? await openAsks(repo) : undefined;
+    const last = askOfTheLastPart(ask, request, files, others);
+    const lastPartAsk = last === undefined ? null : await repo.getById(last);
+    return judgeTypedAnswer(ask, request, files, recordedBy, lastPartAsk ?? undefined, others);
+  } catch (err) {
+    // Whatever went wrong, the answer is not recorded: a failed lookup proves nothing.
+    const message = err instanceof Error ? err.message : String(err);
+    return { accepted: false, refusal: "lookup-failed", why: `The lookup failed: ${message}` };
+  }
+}
+
+/**
+ * Record an answer the operator typed in a chat, if Minsky finds his words there.
+ *
+ * Found: the ask is closed with `responder: "operator"`, `answeredVia: "chat"`,
+ * a picked option as payload and the proof in `inChat`. Not found, or the
+ * lookup failed: the ask is left exactly as it was and the result says why.
+ */
+export async function respondWithTypedWords(
+  repo: AskRepository,
+  params: TypedAnswerRequest & { id: string; recordedBy: string },
+  deps: TypedAnswerDeps
+): Promise<RespondToAskResult> {
+  refuseStrayTypedParams(params);
+  const ask = await repo.getById(params.id);
+  if (!ask) throw new Error(`asks.respond: Ask not found: ${params.id}`);
+  if (ask.state !== "suspended") {
+    throw new Error(
+      `asks.respond: Ask is in "${ask.state}" state — only "suspended" Asks can be responded to.`
+    );
+  }
+  const request = { ...params, chat: params.chat.trim() };
+  const open = (verdict: Extract<TypedAnswerVerdict, { accepted: false }>): RespondToAskResult => ({
+    ask,
+    recorded: false,
+    refusal: verdict.refusal,
+    notice: `Nothing was recorded and the ask is still open. ${verdict.why}${
+      verdict.searched === undefined
+        ? ""
+        : ` Searched: ${verdict.searched} message(s) a person sent in chat ${request.chat}.`
+    }`,
+  });
+
+  const early = checkTheRequest(ask, request);
+  if ("accepted" in early) return open(early);
+
+  const everyMs = deps.everyMs ?? LOOK_EVERY_MS;
+  let waited = 0;
+  let verdict = await lookUp(repo, ask, request, params.recordedBy, deps);
+  while (
+    !verdict.accepted &&
+    MAY_STILL_ARRIVE.includes(verdict.refusal) &&
+    waited < (deps.waitMs ?? LOOK_FOR_MS)
+  ) {
+    await deps.sleep(everyMs);
+    waited += everyMs;
+    verdict = await lookUp(repo, ask, request, params.recordedBy, deps);
+  }
+  if (!verdict.accepted) return open(verdict);
+
+  // The look can take most of a minute. Read the ask again right before the
+  // write: if it was changed or closed meanwhile, his words were judged against
+  // a question that is no longer the one on the ask.
+  const now = await repo.getById(params.id);
+  if (!now || now.state !== "suspended" || asItStood(now) !== asItStood(ask)) {
+    return {
+      ask: now ?? ask,
+      recorded: false,
+      refusal: "ask-changed",
+      notice:
+        "Nothing was recorded. The ask was changed or closed while Minsky looked for his " +
+        "words, so they were not judged against the ask as it stands now. Read the ask again. " +
+        "If it is still open, he has to answer it as it stands: ask him once more, in one line.",
+    };
+  }
+
+  const { ask: closed } = await respondAndCloseAsk(repo, {
+    id: params.id,
+    responder: OPERATOR,
+    answeredVia: "chat",
+    inChat: verdict.inChat,
+    payload: verdict.payload,
+    attentionCost: { transport: "inbox", resolvedIn: "inbox" },
+  });
+  const shown = verdict.inChat.questionShownBefore
+    ? ""
+    : ' Marked "question not shown just before": the chat had not named this ask to him ' +
+      "in its last replies.";
+  const { part } = verdict.inChat;
+  const asPart = part ? `, as part ${part.number} of his numbered reply` : "";
+  return {
+    ask: closed,
+    notice:
+      `Counted as the operator's answer, given in chat ${request.chat} at ${verdict.inChat.at}${asPart}. ` +
+      `It covers the question as it stood and nothing mentioned beside it.${shown}`,
+  };
 }

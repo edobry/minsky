@@ -159,6 +159,8 @@ export const taskEditParams = {
     schema: z.boolean().default(false),
     description: "Edit task specification content (opens editor or reads from stdin)",
     required: false,
+    // mt#6189: an agent cannot use an editor, so the tool list does not offer this.
+    mcpHidden: true,
   },
   specFile: {
     schema: z.string(),
@@ -342,8 +344,37 @@ export const tasksStatusGetParams = {
 export const tasksStatusSetParams = {
   ...taskIdParam,
   ...taskStatusParam,
+  accounting: {
+    schema: z.union([z.string(), z.array(z.string()), z.record(z.string(), z.string())]).optional(),
+    description:
+      "Only after a refusal: DONE or CLOSED with open boxes is refused and lists each box with a short id; BLOCKED asks for one line. " +
+      'Repeat the call with {"rest": "delivered: <where>"} when everything open was delivered, and name dropped or moved boxes by id: {"a1b2": "dropped: <why>", "c3d4": "moved: <open task id>"}. ' +
+      "An id that names no open box is refused. " +
+      'A duplicate, and nothing else: {"rest": "duplicate: <task id>"}. BLOCKED, both parts: {"blocked": "<what it waits for>; <who picks it up>"}.',
+    required: false,
+  },
   ...taskContextParams,
   ...outputFormatParams,
+} satisfies CommandParameterMap;
+
+/**
+ * The caller's conversation, for the commands that show direction lines once
+ * per conversation (mt#6168). Server-injected over MCP
+ * (`CALLER_ACTOR_ID_TOOL_NAMES` in src/mcp/server.ts) and overwritten there, so
+ * it cannot be passed by hand; absent on the CLI, where the lines always show.
+ */
+const directionCallerParam = {
+  callerActorId: {
+    schema: z.string(),
+    description:
+      "The caller's resolved agentId (ADR-006). The direction lines of a task are shown once " +
+      "per conversation and home task, and this names the conversation. Server-injected from " +
+      "the resolved MCP identity (src/mcp/server.ts); not supplied by hand, and any " +
+      "hand-supplied value is overwritten there. Absent on the CLI path.",
+    required: false,
+    cliHidden: true,
+    mcpHidden: true,
+  },
 } satisfies CommandParameterMap;
 
 /**
@@ -354,6 +385,7 @@ export const tasksSpecParams = {
   ...taskSpecParams,
   ...taskContextParams,
   ...outputFormatParams,
+  ...directionCallerParam,
 } satisfies CommandParameterMap;
 
 /**
@@ -381,6 +413,7 @@ export const tasksGetParams = {
   ...taskIdParam,
   ...taskContextParams,
   ...outputFormatParams,
+  ...directionCallerParam,
   includeSpec: {
     schema: z.boolean().default(false),
     description: "Include task specification content in the response",

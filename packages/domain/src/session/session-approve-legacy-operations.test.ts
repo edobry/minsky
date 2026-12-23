@@ -157,4 +157,38 @@ describe("Session Approval Repository Backend Bug", () => {
       "task336" // Session ID
     );
   });
+
+  it("returns the open boxes of the task and the reason they were not noted", async () => {
+    const record: SessionRecord = {
+      sessionId: "task337",
+      repoName: "github-minsky",
+      repoUrl: "https://github.com/owner/repo.git",
+      createdAt: "2025-07-30T23:14:24.213Z",
+      taskId: "md#337",
+      backendType: "github",
+    };
+    const spec =
+      "## Success Criteria\n\n- [ ] The oven log shows every batch.\n- [ ] Each loaf has a label.\n";
+    const taskService = new FakeTaskService({
+      initialTasks: [{ id: "md#337", title: "Bakery log", status: "IN-REVIEW", spec }],
+    });
+
+    const result = await approveSessionImpl(
+      { task: "md#337", json: true },
+      {
+        sessionDB: new FakeSessionProvider({ initialSessions: [record] }),
+        gitService: mockGitService,
+        taskService,
+        createRepositoryBackend: () => Promise.resolve(mockRepositoryBackend),
+      }
+    );
+
+    expect(await taskService.getTaskStatus("md#337")).toBe("DONE");
+    expect(result.openBoxes?.map((b) => b.text)).toEqual([
+      "The oven log shows every batch.",
+      "Each loaf has a label.",
+    ]);
+    // The fake service has no way to write a task text.
+    expect(result.openBoxesNoteError).toContain("cannot write a task text");
+  });
 });

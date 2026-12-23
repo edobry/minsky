@@ -625,7 +625,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "retrospective-completeness-detector",
     {
       description:
-        "Records whether a retrospective that FIRED is complete — the sections its declared triage level requires, and in-turn status reads for the fix-tasks it cites. Log-only.",
+        "Tells the agent once when a retrospective that FIRED lacks the parts its triage level requires, counting a file, task or memory the closing message links; records unread fix-task ids without sending them.",
       failureClasses: ["unrecorded-learning"],
       provenance: [hook("retrospective-completeness-detector"), HOOK_OBSERVERS_RULE],
       stratum: "registry",
@@ -863,7 +863,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "turn-end-untaken-action-scan",
     {
       description:
-        "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category.",
+        "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category. Also sends a turn back once when it ends on a permission question with no real downside.",
       failureClasses: ["lost-signal"],
       provenance: [hook("turn-end-untaken-action-scan"), HOOK_OBSERVERS_RULE],
       stratum: "registry",

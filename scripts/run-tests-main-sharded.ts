@@ -114,7 +114,12 @@
  * Each shard's slowest cases and files are printed from that same report,
  * passing or failing (mt#5788). The printing never changes a shard's result.
  *
- * Apart from --ci-shards and --part, extra CLI args are forwarded to every shard's `bun test` invocation,
+ * Random order (mt#3575): every shard gets the same `--seed`, a new one unless `--seed=<N>` is
+ * given. The run prints it with the command that repeats the order, and for a failed shard the
+ * command that runs that one shard again (`--only-shard=<n>`). A shard whose output lacks bun's
+ * own seed line fails. See scripts/test-order-seed.ts.
+ *
+ * Apart from --ci-shards, --part and --only-shard, extra CLI args are forwarded to every shard's `bun test` invocation,
  * mirroring run-tests-main.ts -- EXCEPT `--reporter`/`--reporter-outfile`.
  * Either one would replace the per-shard JUnit report this script judges each
  * shard by (bun honours only the last), so passing one is refused.
@@ -138,6 +143,14 @@ import { discoverTestFiles } from "./run-tests-main";
 import { FULL_SUITE_PER_TEST_TIMEOUT_MS, killProcessTree } from "./spawn-with-watchdog";
 import { binPackFiles as binPackFilesCore } from "./run-tests-sharded-prototype";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import {
+  HOW_TO_READ_A_REPEAT,
+  repeatCommand,
+  reportsSeed,
+  resolveSeed,
+  takeOnlyShard,
+  type RepeatRecipe,
+} from "./test-order-seed";
 
 // ---------------------------------------------------------------------------
 // Configuration (auto-detected, env-var overridable -- never hardcoded)
@@ -307,6 +320,8 @@ export interface ShardOutcome {
   missingFiles?: string[];
   /** The run was given a test-name filter (see `evaluateReportedRun`). */
   filtered?: boolean;
+  /** The seed this shard was started with. bun must have said that it shuffled with it. */
+  expectedSeed?: number;
 }
 
 /**
@@ -505,6 +520,18 @@ export function verifyShard(outcome: ShardOutcome): ShardVerification {
     failCount: verdict.counts?.failures,
   };
   if (!verdict.ok) return { ...result, passed: false, reason: verdict.reason };
+
+  const seed = outcome.expectedSeed;
+  if (seed !== undefined && !reportsSeed(stripAnsi(outcome.stderr), seed)) {
+    return {
+      ...result,
+      passed: false,
+      reason:
+        `bun was started with --seed=${seed} and did not print that seed, so it ran the tests ` +
+        "in the order given, not a random one (does bunfig.toml still set randomize = true?) " +
+        "-- treating as FAILED: a run must not pass for a random order that it did not have.",
+    };
+  }
 
   if (outcome.missingFiles && outcome.missingFiles.length > 0) {
     return {
@@ -987,11 +1014,22 @@ export interface ShardedSuite {
   testArgs: string[];
   /** Gets the path of each shard's JUnit report before it is deleted. */
   onReports?: (reportPaths: string[]) => void;
+  /** How this run is started again with the same split, for the command that repeats its order. */
+  repeat?: RepeatRecipe;
 }
 
 /** Runs the shards side by side and prints one result. Returns the exit code. */
 export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
-  const { script, shardCountOption, files, shards, part, outputPath, testArgs, onReports } = suite;
+  const { script, shardCountOption, files, shards, part, outputPath, onReports, repeat } = suite;
+  let order: ReturnType<typeof resolveSeed> & { only?: number };
+  try {
+    const { only, rest } = takeOnlyShard(suite.testArgs);
+    order = { ...resolveSeed(rest), only };
+  } catch (error) {
+    console.error(`${script}: ${getLoggableErrorSummary(error)}`);
+    return 1;
+  }
+  const { seed, only, testArgs } = order;
   if (files.length === 0) {
     console.error(
       `${script}: found zero test files -- this is almost certainly a bug in the list of test ` +
@@ -1042,11 +1080,24 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   const filtered = testArgs.some((a) => /^(?:-t|--test-name-pattern(?:=|$))/.test(a));
   const shardTimeoutMs = resolveShardTimeoutMs();
 
+  if (only !== undefined && !(only < shards.length)) {
+    console.error(
+      `${script}: --only-shard=${only} names no process of this run, which has shard-0 to ` +
+        `shard-${shards.length - 1}. The numbers hold for one split only: start it as the failed ` +
+        "run printed it."
+    );
+    return 1;
+  }
+
   const shardTmpDir = mkdtempSync(join(tmpdir(), "run-tests-sharded-"));
-  const assigned = shards.map((assignedFiles, i) => {
-    const label = `shard-${i}`;
-    return { label, assignedFiles, reportPath: join(shardTmpDir, `${label}.xml`) };
-  });
+  // With --only-shard the split is the whole run's and one process of it is started, so that its
+  // number and its files are those of the run being repeated.
+  const assigned = shards
+    .map((assignedFiles, i) => {
+      const label = `shard-${i}`;
+      return { index: i, label, assignedFiles, reportPath: join(shardTmpDir, `${label}.xml`) };
+    })
+    .filter((shard) => only === undefined || shard.index === only);
 
   const shardCommands: ShardCommand[] = assigned.map(({ label, assignedFiles, reportPath }) => {
     const command = [
@@ -1082,6 +1133,18 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
       `${shardTimeoutMs}ms (override with TEST_SHARD_TIMEOUT_MS)...\n`
   );
   assigned.forEach((p) => console.log(`  ${p.label}: ${p.assignedFiles.length} file(s)`));
+  const howToRepeat = repeat
+    ? ` Repeat this order with:\n  ${repeatCommand(repeat, seed, only)}`
+    : "";
+  console.log(
+    `\n${script}: random test order, seed ${seed}${order.given ? " (given)" : ""}.${howToRepeat}`
+  );
+  if (repeat && !repeat.exactSplit) {
+    console.log(
+      "  This run split the files by this machine's timing history, which it now updates, so " +
+        "the next run may group them differently. Add --ci-shards for a split that repeats."
+    );
+  }
   console.log("");
 
   const startedAt = Date.now();
@@ -1112,7 +1175,11 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
           `${shard?.label} (${assigned.length} shards, ${rawOutcomes.length} outcomes)`
       );
     }
-    return { ...attachShardReport(outcome, shard.assignedFiles, shard.reportPath), filtered };
+    return {
+      ...attachShardReport(outcome, shard.assignedFiles, shard.reportPath),
+      filtered,
+      expectedSeed: seed,
+    };
   });
 
   const result = aggregateShardResults(outcomes);
@@ -1126,10 +1193,19 @@ export async function runShardedSuite(suite: ShardedSuite): Promise<number> {
   }
 
   console.log(`\n${script}: wall-clock ${wallClockMs}ms across ${shardCommands.length} shard(s).`);
-  for (const r of result.shardResults) {
-    if (!r.passed) console.error(`::error::${r.label}: ${r.reason}`);
+  const failed = result.shardResults.filter((r) => !r.passed);
+  for (const r of failed) console.error(`::error::${r.label}: ${r.reason}`);
+  if (repeat && failed.length > 0) {
+    console.error(`\n${script}: the test order was random, seed ${seed}. To run a failed process `);
+    console.error("again in the same order, and nothing else:");
+    for (const r of failed) {
+      const index = assigned.find((shard) => shard.label === r.label)?.index;
+      console.error(`  ${repeatCommand(repeat, seed, index)}`);
+    }
+    console.error(HOW_TO_READ_A_REPEAT);
   }
-  if (part && result.passed) {
+  // One process is not the part: the job that compares the parts must not hear of it.
+  if (part && result.passed && only === undefined) {
     const ran = outcomes.flatMap((o) => o.report?.files ?? []);
     const done = JSON.stringify(describePart(part.plan, part.index, ran, result.totalTests));
     console.log(`${script}: ${part.suite}-${part.index}=${done}`);
@@ -1161,6 +1237,11 @@ if (import.meta.main) {
       ...profile.testArgs,
     ],
     onReports: (paths) => saveShardTimings(profile, () => collectShardDurationsSec(paths)),
+    repeat: {
+      env: { TEST_SHARD_COUNT: String(profile.shards.length) },
+      command: ["bun", "scripts/run-tests-main-sharded.ts", ...process.argv.slice(2)],
+      exactSplit: !profile.updateLocal,
+    },
   });
   process.exit(exitCode);
 }

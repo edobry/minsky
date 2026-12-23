@@ -1,4 +1,4 @@
-import { describe, it, expect, mock, afterEach } from "bun:test";
+import { describe, it, expect, mock, afterEach, beforeEach } from "bun:test";
 import type { BasePersistenceProvider } from "@minsky/domain/persistence/types";
 import {
   parseNewDisconnectEvents,
@@ -223,6 +223,25 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+/**
+ * Points the state dir at a path that only the in-memory file system of these tests knows, for the
+ * tests of the calling `describe`, and puts the old value back after each one. Setting it in the
+ * body of the `describe` changed it when the file was loaded and for the rest of the process: a
+ * later file that writes to the real state dir then tried to make `/fake-minsky-state-dir` on disk
+ * (mt#3575).
+ */
+function useFakeStateDir(): void {
+  let before: string | undefined;
+  beforeEach(() => {
+    before = process.env.MINSKY_STATE_DIR;
+    process.env.MINSKY_STATE_DIR = "/fake-minsky-state-dir";
+  });
+  afterEach(() => {
+    if (before === undefined) delete process.env.MINSKY_STATE_DIR;
+    else process.env.MINSKY_STATE_DIR = before;
+  });
+}
+
 describe("defaultFsDeps.mkdirSync (mt#2633 R1 — PR #2272 review)", () => {
   let scratchDir: string | undefined;
 
@@ -260,7 +279,7 @@ describe("triggerMcpDisconnectEventSweep (mt#2537)", () => {
   // (no real fs/tmpdir — the fake path is never touched by real I/O, only by
   // the in-memory fake fs below) so the sweep's internal `getDisconnectLogPath()`
   // call resolves to a path this test controls.
-  process.env.MINSKY_STATE_DIR = "/fake-minsky-state-dir";
+  useFakeStateDir();
   const LOG_PATH = "/fake-minsky-state-dir/mcp-disconnect-log.json";
   const HWM_PATH = "/fake-minsky-state-dir/mcp-disconnect-sweep-hwm.json";
   const SERVER_NAME = "Minsky MCP Server";
@@ -440,7 +459,7 @@ describe("triggerMcpDisconnectEventSweep (mt#2537)", () => {
 // the same backlog.
 // ---------------------------------------------------------------------------
 describe("triggerMcpDisconnectEventSweep — concurrent boots (mt#4617)", () => {
-  process.env.MINSKY_STATE_DIR = "/fake-minsky-state-dir";
+  useFakeStateDir();
   const LOG_PATH = "/fake-minsky-state-dir/mcp-disconnect-log.json";
   const LOCK_PATH = "/fake-minsky-state-dir/mcp-disconnect-sweep.lock";
   const HWM_PATH = "/fake-minsky-state-dir/mcp-disconnect-sweep-hwm.json";

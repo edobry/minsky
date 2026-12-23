@@ -3,6 +3,7 @@
  */
 import type { CommandMapper } from "../../mcp/command-mapper";
 import { registerDebugCommandsWithMcp } from "./shared-command-integration";
+import { readRulePointer } from "../shared/commands/read-rule-pointer";
 import { log } from "@minsky/shared/logger";
 
 /**
@@ -27,7 +28,10 @@ export function registerDebugTools(
         description: "Echo back the provided parameters for testing MCP communication",
       },
       "debug.systemInfo": {
-        description: "Get system information about the MCP server",
+        description:
+          "Get system information about the MCP server. How to read `mcpDisconnects`: " +
+          `${readRulePointer("mcp-disconnect-cadence")}; \`subagentDispatches\`: ` +
+          `${readRulePointer("subagent-dispatch-cadence")}.`,
       },
     },
   });

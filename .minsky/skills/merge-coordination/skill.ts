@@ -182,6 +182,8 @@ Bot-authored PRs merge the normal way: APPROVED by \`minsky-reviewer[bot]\`, a s
 
 Use \`mcp__minsky__session_pr_merge\`. This succeeds after an APPROVED review of the current HEAD.
 
+It lets one merge at a time through and, when main has moved, first checks the change together with the newest main: \`would break main\` means tests, types, lint or format fail with both together (bring main in and repair), and \`has no result\` means the check could not run or took too long, which is not a pass (try again). See \`docs/merge-check.md\`.
+
 **Mandatory precondition: direct reviews-list read before citing silence (mt#2777 SC#2).** Before citing reviewer-silence — even after the §7a diagnosis ladder or a \`session_pr_wait-for-review\` timeout — perform a DIRECT reviews-list read on the PR's current HEAD (\`mcp__github__pull_request_read\` method \`get_reviews\`, or a fresh short-\`timeoutSeconds\` \`session_pr_wait-for-review\` call) immediately before acting on it. A wait-for-review timeout alone is NOT sufficient evidence of silence — mt#2751's near-bypass timed out twice while a real review had landed mid-churn. (mt#2777 SC#1 folds a fresh re-read into the timeout payload itself — \`finalCheckPerformed\` / \`reviewerCheckRunState\` — but the decision moment is a SEPARATE point in time from when the wait returned, so this direct read is required again, not inferred from an earlier timeout.) If the direct read finds a review on the current HEAD, the silence premise is false — process the found review instead.
 
 **Numbered step: verify the condition against its definition (mt#2777 SC#2).** Name which ONE of the documented conditions (1, 2 or 4) is firing and verify it against its precise definition — do not act on a name-level match alone:
@@ -215,7 +217,7 @@ mcp__minsky__session_pr_wait-for-review(task: "mt#<id>", reviewer: "minsky-revie
 
 **Originating incident (PR #2640 / mt#3713, 2026-08-04).** One BLOCKING finding: a generated file "edited directly." Verified false — re-running the generator left \`git status\` on it empty — and unfixable, since the manifest is a committed generated artifact that any CLI-param PR necessarily touches. The agent escalated per the then-documented path, **paging the principal at 21:50**. A retrigger on the same HEAD returned APPROVED with zero blocking findings ~2 minutes later. Corpus correction recorded in mem#648 CORRECTION 3.
 
-**The override needs the operator's approval (mt#2989).** Only a REQUEST_CHANGES on the current HEAD that is shown wrong (condition 1 or 4) can be overridden. File an \`authorization.approve\` Ask with an \`options\` list whose approving value is \`approve\`. Go on only if \`response.responder\` is \`operator\`; if it is \`policy\`, nobody approved: file it again with \`options\`, issue no grant, and leave the PR unmerged. \`--ask\` takes the full UUID. After approval:
+**The override needs the operator's approval (mt#2989).** Only a REQUEST_CHANGES on the current HEAD that is shown wrong (condition 1 or 4) can be overridden. File an \`authorization.approve\` Ask with an \`options\` list whose approving value is \`approve\` and a \`downsideIfWrong\` saying what reaches main if the finding is real after all. Go on only if \`response.responder\` is \`operator\`; if it is \`policy\`, nobody approved: file it again with \`options\`, issue no grant, and leave the PR unmerged. \`--ask\` takes the full UUID. After approval:
 
 \`\`\`
 bun scripts/grant-guard-override.ts --guard require-review-before-merge --scope <owner/repo>#<pr>@<sha> --ask <askId> --reason "<disproof>"
@@ -227,7 +229,7 @@ mcp__minsky__session_pr_merge(task: "mt#<id>", forceBypass: true,
 
 **Reachability first — at ZERO reviews, nothing below is reachable (mt#4266).** The \`R ≥ 1\` precondition fails outright, so none of the conditions can be reached either. \`forceBypass\` needs a present \`CHANGES_REQUESTED\`, and \`gh api PUT .../merge\` is refused for agents. If the reviewer never posted, stop here and follow \`/implement-task\` §9's zero-review branch: confirm via a direct \`get_reviews\`, retrigger once (plus the bot's own \`/review\` retry if its status comment names one), diagnose the service, record on mt#1697, and leave the PR unmerged. That is the terminal state, not a failure to find the right flag.
 
-**Before any override** (see mem#287, mem#288): R ≥ 1 substantive review rounds have completed, and **the fired condition is verified against its precise definition** in the numbered step above — a name-level match to "self-reversal," "CoT-leakage," or "silence" is not sufficient; the mt#2477 originating incident (PR #1688 add-then-revert churn) was reviewing genuinely different commit states across rounds, which fails the same-artifact-state check and is NOT self-reversal.
+**Before any override** (see mem#287, mem#288): R ≥ 1 substantive review rounds have completed, and **the fired condition is verified against its precise definition** in the numbered step above — a name-level match to "self-reversal" or "CoT-leakage" is not sufficient; the mt#2477 originating incident (PR #1688 add-then-revert churn) was reviewing genuinely different commit states across rounds, which fails the same-artifact-state check and is NOT self-reversal.
 
 **Audit trail requirement:** The commit message must document the bypass:
 
@@ -276,5 +278,6 @@ The \`minsky-reviewer[bot]\` fires automatically on every push to a PR branch. T
 - **Read before retriggering.** §7b: \`session_pr_get(reviews: true)\` is the mandatory diagnostic step before \`reviewer_retrigger\` — a defective-looking verdict usually still has real diagnostic prose in the body; retriggering blind discards it.
 - **Bot-authored PRs merge the normal way.** Never attempt to APPROVE a PR from the same App identity that opened it.
 - **The docs/gate gap is structurally prevented.** The merge gate checks spec verification and documentation impact via tool-call provenance inspection; the agent's role is to drive the cycle, not to re-implement the checks.
+- \`.minsky/rules/task-lifecycle-verification.mdc\`: the verification surfaces (reviewer bot, \`/verify-task\`) and the three layers that protect \`main\`.
 `,
 });

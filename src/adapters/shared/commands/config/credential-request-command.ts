@@ -88,7 +88,8 @@ export function createCredentialRequestRegistration(container?: AppContainerInte
     name: "credentials.request",
     description:
       "Ask the principal for a credential you cannot read. Routes to a masked cockpit form; " +
-      "resolves when the credential is present. Never accepts or returns the value.",
+      "resolves when the credential is present. Never accepts or returns the value. " +
+      "Then poll credentials.request-status for the answer.",
     requiresSetup: false,
     parameters: composeParams(
       { json: CommonParameters.json },
@@ -165,24 +166,22 @@ export function createCredentialRequestRegistration(container?: AppContainerInte
 
       const { ask } = await createAskWithFormLint(repo, draft);
 
-      // Read the ask back and fail loudly if phase-1 policy consultation
-      // resolved it instead of routing it to a human.
+      // Read the ask back and fail loudly if the router closed it instead of
+      // routing it to a human.
       //
-      // `authorization.approve` is the SOLE member of POLICY_ELIGIBLE_KINDS, so
-      // the kind chosen for its operator-inbox binding is the one kind that path
-      // can short-circuit — repeatedly, on well-formed questions, in ~150ms with
-      // an unrelated citation and nobody ever seeing it (mt#3233). Resolution
-      // here is presence-based, so such a close produces no false "satisfied";
-      // it produces a request that never resolves while the row reads as settled
-      // at zero operator cost. Waiting on that is a permanent silent stall, so
-      // the caller is told now. Clean fix: mt#3715.
+      // It closes nothing since mt#6154, so this is a guard against a policy
+      // close path being added again. Resolution here is presence-based: a
+      // closed request would produce no false "satisfied", only a request that
+      // never resolves while its row reads as settled. Waiting on that is a
+      // silent stall, so the caller is told at once. (The close path that did
+      // this: mt#3233.)
       const persisted = (await repo.getById(ask.id)) ?? ask;
       if (isPolicyResolved(persisted)) {
         throw new Error(
           `credentials.request: the ask was resolved in-policy (routingTarget=` +
             `${persisted.routingTarget}) and never reached the principal, so no credential is ` +
-            `coming. Do NOT wait on it. Ask id ${ask.id}. This is the mt#3233 exposure; ` +
-            `mt#3715 owns the fix. Meanwhile the principal can enter the credential directly ` +
+            `coming. Do NOT wait on it. Ask id ${ask.id}. A policy close path has been added ` +
+            `to the ask router again. Meanwhile the principal can enter the credential directly ` +
             `in the cockpit credentials form (${provider.displayName}).`
         );
       }
@@ -329,7 +328,8 @@ export function createCredentialRequestStatusRegistration(container?: AppContain
     name: "credentials.request-status",
     description:
       "Check a credential request filed with credentials.request. Returns pending / satisfied / " +
-      "declined / unanswered plus a status line. Never returns the credential.",
+      "declined / unanswered plus a status line. Never returns the credential. " +
+      "On `declined`, do not ask again.",
     requiresSetup: false,
     parameters: composeParams(
       { json: CommonParameters.json },

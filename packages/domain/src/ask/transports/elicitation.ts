@@ -21,6 +21,7 @@
  * Reference: docs/architecture/adr-008-attention-allocation-subsystem.md
  */
 
+import { askDownsideLine } from "@minsky/shared/ask-downside";
 import { log } from "@minsky/shared/logger";
 import type { AttentionCost, AskKind, AgentId } from "../types";
 import { assertNever } from "../types";
@@ -349,6 +350,11 @@ function buildRequestedSchema(kind: AskKind, ask: RoutedAsk): Record<string, unk
  */
 function buildPrompt(ask: RoutedAsk): string {
   const parts: string[] = [ask.question];
+
+  // mt#6154: what the author said goes wrong if the yes is a mistake. The
+  // person who decides reads it with the question, not only the author.
+  const downside = askDownsideLine(ask.metadata);
+  if (downside !== undefined) parts.push(`\n${downside}`);
 
   if (ask.contextRefs && ask.contextRefs.length > 0) {
     parts.push("\nContext:");

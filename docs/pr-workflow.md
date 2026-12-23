@@ -240,9 +240,14 @@ If you prefer more control:
    ```
 
 4. Update task status:
+
    ```bash
    minsky tasks status set "#123" "DONE"
    ```
+
+   If the task has open boxes, the command is refused and lists them. Repeat it with
+   `--accounting "rest=delivered: <where>"`; see "Closing by hand: open boxes" in
+   `docs/task-kinds.md`.
 
 ## Benefits
 

@@ -386,6 +386,149 @@ describe("a goal with too many tasks below it", () => {
   });
 });
 
+/** How the query for the workers begins. */
+const WORKERS_QUERY = "from subagent_invocations w";
+const EVENTS_QUERY = "from system_events";
+/** How the statement begins that walks the tree below the goals, and the one for what a step needs. */
+const LINKS_QUERY = "to_task_id as goal, from_task_id as step";
+const NEEDS_QUERY = "to_task_id as needs";
+const WORKSPACES_QUERY = "from sessions";
+
+describe("the queries read by the ids of the goals' tasks, whatever the history holds", () => {
+  /** With the blank: the statement for the workers of the chats has no name for the table. */
+  const WORKER_ROWS = `${WORKERS_QUERY} `;
+  /** The table of the links between tasks. Only the walk and the statement for needs read it. */
+  const LINKS_TABLE = "task_relationships";
+  const DEEPER = "mt#12";
+  const NEEDED = "mt#90";
+  const OLDEST_WORKSPACE = NOW - 9 * DAY;
+  const WORKSPACES = [
+    { workspace: "ws-1", task: STEP, created: NOW - 2 * DAY, used: NOW - HOUR },
+    { workspace: "ws-2", task: DEEPER, created: OLDEST_WORKSPACE, used: null },
+  ];
+  const LINKS = [
+    { goal: GOAL, step: STEP },
+    { goal: STEP, step: DEEPER },
+  ];
+  interface Statement {
+    text: string;
+    params: unknown[];
+  }
+
+  /** A goal with a step, a step below that one, and a task the lower step needs. */
+  function fakeTree(
+    answers: { workspaces?: unknown[]; links?: unknown[]; workers?: unknown[] } = {}
+  ) {
+    const dialect = new PgDialect();
+    const seen: Statement[] = [];
+    const tx = {
+      execute: async (query: SQL) => {
+        const built = dialect.sqlToQuery(query);
+        const text = built.sql.replace(/\s+/g, " ");
+        seen.push({ text, params: built.params });
+        if (text.includes(LINKS_QUERY)) return answers.links ?? LINKS;
+        if (text.includes(NEEDS_QUERY)) return [{ step: DEEPER, needs: NEEDED }];
+        if (text.includes(WORKSPACES_QUERY)) return answers.workspaces ?? WORKSPACES;
+        if (text.includes(WORKERS_QUERY)) return answers.workers ?? [];
+        return [];
+      },
+    };
+    const db = {
+      transaction: async <T>(work: (inner: typeof tx) => Promise<T>) => work(tx),
+    } as unknown as PostgresJsDatabase;
+    return { db, seen };
+  }
+  const single = (seen: Statement[], part: string): Statement => {
+    const found = seen.filter((entry) => entry.text.includes(part));
+    if (found.length !== 1) throw new Error(`${found.length} statements with ${part}`);
+    return found[0] as Statement;
+  };
+  /** The task ids a statement was given as values. */
+  const taskIds = (statement: Statement): string[] =>
+    [
+      ...new Set(
+        statement.params.filter(
+          (value): value is string => typeof value === "string" && value.startsWith("mt#")
+        )
+      ),
+    ].sort();
+  const walks = (seen: Statement[]): Statement[] =>
+    seen.filter((entry) => entry.text.includes("with recursive"));
+
+  test("the events are read by the ids of the goals' tasks, in one statement", async () => {
+    const { db, seen } = fakeTree();
+    await queryGoalRows(db, [GOAL], [], NOW);
+    const events = single(seen, EVENTS_QUERY);
+    // Asked for through a walk of the tree, the index on the task column cannot be used, and
+    // every event on record is read once an hour.
+    expect(events.text).toContain("where related_task_id in ($");
+    expect(events.text).not.toContain("with recursive");
+    expect(events.text).not.toContain(LINKS_TABLE);
+    expect(taskIds(events)).toEqual([GOAL, STEP, DEEPER, NEEDED].sort());
+  });
+
+  test("the workers are read by task, and those without a task by workspace and start", async () => {
+    const { db, seen } = fakeTree();
+    await queryGoalRows(db, [GOAL], [], NOW);
+    const workers = single(seen, WORKER_ROWS);
+    expect(workers.text).not.toContain("with recursive");
+    expect(workers.text).not.toContain(LINKS_TABLE);
+    const [byTask, byWorkspace, ...more] = workers.text.split(" union all ");
+    expect(more).toEqual([]);
+    expect(byTask).toContain("where w.task_id in ($");
+    expect(byTask).not.toContain("sessions");
+    expect(byWorkspace).toContain("w.subagent_session_id in ($");
+    expect(byWorkspace).toContain("w.started_at >= to_timestamp($");
+    expect(taskIds(workers)).toEqual([GOAL, STEP, DEEPER, NEEDED].sort());
+    expect(workers.params).toContain("ws-1");
+    expect(workers.params).toContain("ws-2");
+    // No worker can have been given a workspace more than its own eight hours before the
+    // oldest of these workspaces was made.
+    expect(workers.params).toContain(OLDEST_WORKSPACE - 8 * HOUR);
+  });
+
+  test("a worker that names no task counts for the step whose workspace it was given", async () => {
+    // Updating test expectation: this was one statement with an `or` across the workers and
+    // their workspaces, which no index could serve. It is now the second of two branches.
+    const { db, seen } = fakeTree({
+      workers: [{ task: STEP, started: NOW - 20 * MINUTE, active: NOW - 5 * MINUTE, ended: null }],
+    });
+    const found = await queryGoalRows(db, [GOAL], [], NOW);
+    const byWorkspace = single(seen, WORKER_ROWS).text.split(" union all ")[1];
+    expect(byWorkspace).toContain("select s.task_id as task");
+    expect(byWorkspace).toContain("join sessions s on s.session = w.subagent_session_id");
+    expect(byWorkspace).toContain("w.task_id not like '%#%'");
+    expect(byWorkspace).toContain("group by w.id, s.task_id");
+    expect(found.workers[0]?.task).toBe(STEP);
+  });
+
+  test("without a workspace of these tasks, the workers are read by task alone", async () => {
+    const { db, seen } = fakeTree({ workspaces: [] });
+    await queryGoalRows(db, [GOAL], [], NOW);
+    const workers = single(seen, WORKER_ROWS);
+    expect(workers.text).toContain("where w.task_id in ($");
+    expect(workers.text).not.toContain("union all");
+    expect(workers.text).not.toContain("sessions");
+  });
+
+  test("the tree is walked once per look, and no statement is repeated per step", async () => {
+    const few = fakeTree();
+    await queryGoalRows(few.db, [GOAL], [], NOW);
+    const many = fakeTree({
+      links: Array.from({ length: 40 }, (_, index) => ({ goal: GOAL, step: `mt#${100 + index}` })),
+    });
+    await queryGoalRows(many.db, [GOAL], [], NOW);
+    // One walk counts the tasks below each goal, so that a goal too large is left out; the
+    // other reads the links. Every other statement gets ids.
+    expect(walks(few.seen)).toHaveLength(2);
+    expect(walks(few.seen).filter((entry) => entry.text.includes(LINKS_QUERY))).toHaveLength(1);
+    for (const part of ["from tasks t", "from asks", "from presence_claims", WORKSPACES_QUERY])
+      expect(single(few.seen, part).text).not.toContain(LINKS_TABLE);
+    expect(many.seen).toHaveLength(few.seen.length);
+    expect(taskIds(single(many.seen, EVENTS_QUERY))).toHaveLength(42);
+  });
+});
+
 describe("the queries", () => {
   /** A database that records each query and answers the workers and events queries. */
   function fakeDatabase(answers: { workers?: unknown[]; events?: unknown[] }) {
@@ -395,8 +538,8 @@ describe("the queries", () => {
       execute: async (query: SQL) => {
         const text = dialect.sqlToQuery(query).sql.replace(/\s+/g, " ");
         texts.push(text);
-        if (text.includes("from subagent_invocations w")) return answers.workers ?? [];
-        if (text.includes("from system_events")) return answers.events ?? [];
+        if (text.includes(WORKERS_QUERY)) return answers.workers ?? [];
+        if (text.includes(EVENTS_QUERY)) return answers.events ?? [];
         return [];
       },
     };
@@ -431,7 +574,7 @@ describe("the queries", () => {
       ],
     });
     const found = await queryGoalRows(db, [GOAL], [], NOW);
-    expect(find(texts, "from subagent_invocations w")).toContain("group by w.id");
+    expect(find(texts, WORKERS_QUERY)).toContain("group by w.id");
     expect(found.workers).toEqual([
       {
         task: STEP,
@@ -453,16 +596,28 @@ describe("the queries", () => {
   test("closings come one row per event; reopenings and starts of work stay grouped", async () => {
     const { db, texts } = fakeDatabase({});
     await queryGoalRows(db, [GOAL], [], NOW);
-    const text = find(texts, "from system_events");
+    const text = find(texts, EVENTS_QUERY);
     // A closing comes one row each; the status changes that reopen come as one row per task.
     expect(text).toContain("then 'OPEN'");
     expect(text).toContain("then id end");
   });
 
+  test("a change to BLOCKED keeps a row of its own, and a question comes with when it was filed", async () => {
+    const { db, texts } = fakeDatabase({});
+    await queryGoalRows(db, [GOAL], [], NOW);
+    // Grouped under 'OPEN' with the other reopenings, the moment of the block could not be read.
+    expect(find(texts, EVENTS_QUERY)).toContain("= 'BLOCKED' then 'BLOCKED'");
+    expect(find(texts, "from asks")).toContain("as created");
+  });
+
   test("the steps are the child tasks at every depth", async () => {
     const { db, texts } = fakeDatabase({});
     await queryGoalRows(db, [GOAL], [], NOW);
-    expect(find(texts, "from tasks t")).toContain("with recursive");
+    // Updating test expectation: the walk below a goal is one statement of its own, and the
+    // tasks are then asked for by id. Before, the statement for the tasks walked the tree
+    // itself, as did every other one.
+    expect(find(texts, LINKS_QUERY)).toContain("with recursive");
+    expect(find(texts, "from tasks t")).not.toContain("with recursive");
   });
 });
 
@@ -503,7 +658,9 @@ describe("what a row cannot say", () => {
 
   test("a time that cannot be read fails the look; it is not a use that never happened", async () => {
     const { db } = fake((text) =>
-      text.includes("from sessions") ? [{ task: STEP, used: "the day before yesterday" }] : []
+      text.includes("from sessions")
+        ? [{ workspace: "ws-1", task: STEP, created: NOW - DAY, used: "the day before yesterday" }]
+        : []
     );
     await expect(queryGoalRows(db, [GOAL], [], NOW)).rejects.toThrow(
       'not a time: "the day before yesterday"'
@@ -518,11 +675,26 @@ describe("what a row cannot say", () => {
   });
 
   test("the latest use of a workspace is the latest time, not the last text", async () => {
-    const { db, texts } = fake(() => []);
-    await queryGoalRows(db, [GOAL], [], NOW);
-    expect(texts.find((entry) => entry.includes("from sessions"))).toContain(
-      "max(last_activity_at::timestamptz)"
+    // Updating test expectation: the workspaces come one row each, because the statement for
+    // the workers needs their ids. Each use is still turned into a time by the database, and
+    // the latest of them is taken over numbers when the readings are put together.
+    const { db, texts } = fake((text) =>
+      text.includes("from sessions")
+        ? [
+            { workspace: "ws-1", task: STEP, created: NOW - 3 * DAY, used: NOW - 2 * HOUR },
+            { workspace: "ws-2", task: STEP, created: NOW - 2 * DAY, used: NOW - 9 * HOUR },
+            { workspace: "ws-3", task: STEP, created: NOW - DAY, used: null },
+          ]
+        : []
     );
+    const found = await queryGoalRows(db, [GOAL], [], NOW);
+    expect(texts.find((entry) => entry.includes("from sessions"))).toContain(
+      "last_activity_at::timestamptz"
+    );
+    expect(found.workspaces).toEqual([
+      { task: STEP, usedMs: NOW - 2 * HOUR },
+      { task: STEP, usedMs: NOW - 9 * HOUR },
+    ]);
   });
 
   test("tags of a marked task that are no list fail the read; the mark does not vanish", async () => {

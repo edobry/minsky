@@ -131,7 +131,7 @@ export function classifyPrompt(prompt: string): Starter {
 // Transcript
 // ---------------------------------------------------------------------------
 
-interface Line {
+export interface Line {
   type?: string;
   timestamp?: string;
   isSidechain?: boolean;
@@ -155,7 +155,7 @@ export function parseLines(raw: string): Line[] {
   return lines;
 }
 
-function textOf(content: unknown): string {
+export function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return (content as Array<{ type?: string; text?: unknown } | null>)
@@ -165,7 +165,7 @@ function textOf(content: unknown): string {
 }
 
 /** A line that delivered a message to the agent: who sent it, and its text. */
-function incoming(line: Line): { origin: string | undefined; text: string } | null {
+export function incoming(line: Line): { origin: string | undefined; text: string } | null {
   if (line.isSidechain === true) return null;
   if (line.type === "user") {
     const text = textOf(line.message?.content);

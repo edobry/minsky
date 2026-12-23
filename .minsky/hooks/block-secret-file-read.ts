@@ -1655,8 +1655,9 @@ export function buildDenialReason(hits: SecretReadHit[]): string {
 
   lines.push(
     "If you need the value itself, read it into a variable without printing it,",
-    "or route through a masked surface (the cockpit credentials widget,",
-    "`config_credentials_add`, or the platform's env-var UI).",
+    "or get it through a masked surface (`credentials.request`, the cockpit",
+    "credentials widget, or the platform's env-var UI).",
+    "If a safe probe fails, fix it and repeat it in its safe form, never in one that prints.",
     "",
     `Override (only when the file provably holds no secret): set ${OVERRIDE_ENV_VAR}=1.`
   );

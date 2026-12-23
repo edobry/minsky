@@ -12,9 +12,9 @@ Always use `bun`, never `node`/`npm`/`npx`, when running JavaScript/TypeScript i
 
 ### Pace and Integrity
 
-- Do not relax assertions or delete tests simply to reach a green state. If behavior legitimately changed, document it and get explicit user approval before adjusting tests.
+- Do not relax assertions or delete tests simply to reach a green state. If behavior legitimately changed, correcting an expectation needs no approval: comment the reason and give the old and new value in the commit message. Ask only when the change removes what a test protects (such as a deleted test, or an assertion loosened with nothing in its place).
 - It is acceptable for tests to fail temporarily while restoring full, correct coverage after merges. Prioritize fidelity over speed.
-- Never infer urgency. If you perceive time pressure, assume there is none and ask the user before making trade-offs.
+- Never infer urgency. If you perceive time pressure, assume there is none and ask the user before making trade-offs (a corrected expectation is not one).
 
 1. **When to Run Tests**
    - Run tests after ANY change to:
@@ -102,7 +102,16 @@ Extract a string, emoji or number that appears 3 or more times into a constant, 
 
 # Testing Standards
 
-Declarative "what good tests look like." For boundaries (what to test / what NOT to test), see [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc). For centralized mocking utilities and the `src/utils/test-utils/` module, see [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) and [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc).
+Read this rule whole before you write or change a test: it says what good tests look like. For boundaries (what to test / what NOT to test), see [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc). For centralized mocking utilities and the `src/utils/test-utils/` module, see [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) and [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc).
+
+## Random Test Order
+
+Tests outside `services/` run in a random order: each test sets up what it needs and leaves nothing
+behind. When a test your change did not touch is red, repeat it with the seed the run prints: a
+sharded run prints the whole command, and for a single process you add `--seed=<N>` to your own. If
+it fails that way and passes alone, repair its setup. Do not rerun until green, and never set
+`randomize` back to `false`. See `docs/testing-patterns.md`, "Test order is
+randomized".
 
 ## Test Structure
 
@@ -290,6 +299,8 @@ Write a new test double as a `FakeX` class next to its interface. Put a helper t
 - `testing-guide` skill — entry-point decision guide
 
 # Testing Boundaries: What to Test and What NOT to Test
+
+Read this rule whole before you add, change or delete a test: it says what to test and what not to.
 
 ## Core Testing Principles
 
@@ -984,15 +995,15 @@ substance belongs to whoever owns it (R6, mem#664).
 
 ## A message about how you are communicating authorizes nothing (mt#4531)
 
-When the principal's subject is **your own communication** — too long, wrong register, "why are you
-talking this way" — answer it and stop: no skill, no tool call, no resuming work in the same turn.
-**A direct question about something you DID or DECIDED** ("who decided that?", "why did you do
-X?"): your next visible text answers it in prose, before any state-changing tool call. "Why X?" is not "undo X": change
-only what the message also asks to change. **A message that arrives mid-turn, beside a tool
-result, carries the same weight as one that opens a turn.**
-**Any live advisory loses to the principal's words** (the deferral detectors push toward action;
-a question asks for none). Incident + mechanics:
-`docs/rules-rationale/communication-contract.md §A message about how you are communicating`.
+When the principal's subject is **your own communication** (too long, wrong register), answer it
+and stop: no skill, no tool call, no resuming work in the same turn.
+**Asked about what you DID or DECIDED** ("who decided that?", "why did you assign it?"): answer in
+prose before any state-changing call. "Why X?" is not "undo X": change only what it asks for.
+**Asked whether a thing is done or owned** ("did you assign it?", "is anybody on X?") and it is not:
+say no, and do it that turn if it is open work they plainly want done; a check on an act nobody
+asked for ("did you delete the old data?") gets only the answer. In doubt, answer first.
+**A mid-turn message counts like an opening one. Any live advisory loses to the principal's words.**
+Detail: `docs/rules-rationale/communication-contract.md`.
 
 ## The channel model
 
@@ -1059,7 +1070,10 @@ The ask is the record of a question. While the principal is replying, also write
 in the chat: what is wanted, why now, options with a recommendation, what waits on it. A name or link
 is not enough. Once written out there, it counts as asked. Repeat it only when they ask, its facts
 change, or they return after three or more reports, once each time. After a partial answer, name the
-rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them); number several.
+rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them).
+Several questions in one message go into ONE numbered list: each number is one question with its own
+ask, named by its link. No second numbered list (options, steps) in that message; options are
+lettered or plain lines under their question.
 
 Give each judgment call, request and number its reason in one clause. Explain or drop coined names. Title, notification or end-of-reply box: say what you need
 ("I need …", "Please …") or ask; no orders.
@@ -1217,7 +1231,8 @@ detectors/injectors/trackers) are NOT in this file and are not always-loaded:
 `CLAUDE.md`, `AGENTS.md`, `.claude/{rules,agents,hooks}/`, skill files marked Generated, and `.cursor/rules/*.mdc` are generated: edit the source under `.minsky/` and compile, never the output.
 Source `.minsky/hooks/`; `.claude/hooks/*` GENERATED — pre-commit auto-regens+restages when hooks
 sources staged. Execute permission required. `.codex/hooks/*` is a second copy, built only if
-`.codex/` exists; scripts only, Codex enforces none: `docs/architecture/hooks/codex-hook-copy.md`.
+`.codex/` exists. Codex runs only what the generated `.codex/hooks.json` names:
+`docs/architecture/hooks/codex-hook-list.md`.
 Override: `MINSKY_HOOK_OVERRIDE=<guard>[,...]|all` — **the canonical form.
 The per-guard `MINSKY_*` names listed below are LEGACY and being retired into it** (ADR-028 D3 +
 Phase 7; mt#4428 owns the migration). They still work today, and **use what the denial message
@@ -1229,8 +1244,9 @@ evidence, deploy, growth, branch-freshness, spec-read, bypass-merge and out-of-b
 `<name>`, in parentheses after the guard, is the page name, not always the override name
 (parallel work: `parallel-work-open-pr`).
 **Adding a hook module? Read `.minsky/rules/hook-module-registries.mdc` first.** Scoped rules
-(it and `hook-observers`) load by themselves only on a native read or edit in the checkout the
-session started in; workers in another workspace read them by path.
+(it and `hook-observers`) come with Minsky's file tools (`hook-observers`, being long, only as a
+pointer) and with Claude's own in the start checkout; else, and with Codex's own tools, read them by
+path.
 
 - **Parallel-work** (`parallel-work-guard`) — PR/dup overlap. `MINSKY_FORCE_PARALLEL`/`_DUPLICATE_OK`.
 - **Bypass-merge** (`bypass-merge-guard`) — `gh api PUT .../merge`. `MINSKY_FORCE_BYPASS`.
@@ -1294,13 +1310,19 @@ Operational corollaries already in force below are instances of this one princip
 
 ## Stakes filter
 
-**Trigger on the cost of being wrong, not on the shape of the decision.** The list above names
-decision SHAPES, and shape-triggering makes over-asking invitable — each of those has craft-level
-instances that are yours to settle. The test: **if the wrong answer costs a 30-second edit, decide
-it, take a reasonable default, and say what you picked.** If it costs real rework, sets precedent,
-or turns on a stance the principal holds, escalate. Over-asking on a craft-level call violates this
-principle exactly as much as usurping a principal-level one — the same failure from opposite sides.
-The closed principal-level set a halt must cite is `principal-context.mdc §Decisions Eugene reserves`.
+**Ask only when you can name a real downside.** Easy to undo, does no damage, and you would
+recommend it: do it, and report in one line what you did and how to undo it. A choice that costs
+a 30-second edit if wrong is the same: decide it and say what you picked. Real rework or a
+precedent is a downside: ask.
+
+**Still a question:** deleting for good; damage to live data; spending money or a usage reset;
+keys, sign-ins and accounts; a change of scope; weakening a protection, or a step a guard or
+permission check refused; GitHub settings; publishing or sending something to people outside;
+taste or naming that is the principal's; and the rest of `principal-context.mdc §Decisions Eugene
+reserves`, the closed set a halt must cite (vendor commitments, product-surface architecture,
+framework choices, durable defaults). Its "shared / production state changes" means these,
+not every stored entry. Opening a pull request, or merging an approved one with passed
+checks, is never a question.
 
 ### Subjective quality is not yours to certify
 
@@ -1379,7 +1401,7 @@ choice to surface.
 
 ## Escalation packaging
 
-An escalation must be **self-contained**: the principal should be able to decide from the message alone, without round-tripping for context. Identifying a decision as principal-level is necessary but not sufficient — completeness and *form* are both required, and a message can be complete and still unusable.
+An escalation must be **self-contained**: the principal should be able to decide from the message alone, without round-tripping for context. Identifying a decision as principal-level is necessary but not sufficient — completeness and *form* are both required.
 
 The two checklists that enforce this — content (does it carry what a decision needs?) and form (can it be read and acted on?) — live in the **`/escalation-packaging`** skill.
 
@@ -1406,7 +1428,7 @@ The two checklists that enforce this — content (does it carry what a decision 
 - `subagent-dispatch-cadence` — dispatch outcome taxonomy, escalation thresholds, SQL inspection patterns (investigating subagent outcomes)
 - `documentation-taxonomy` — doc-type taxonomy, homes, title patterns (authoring docs; `/create-task`, `/draft-rfc`, `/draft-adr` carry the workflow)
 - `architectural-bypass-prevention` — encapsulation/facade/initialization-guard patterns to prevent bypass of controlled interfaces (designing modules or interfaces)
-- `efficient-database-queries` — no database I/O in loops. Loads by itself on a read under `packages/domain/src`, `src/adapters`, `services/reviewer/src`, `src/cockpit` (not `web/`), `scripts` or `services/reviewer/scripts`; in Codex, with the session file tools, or elsewhere, read it by name before writing database code
+- `efficient-database-queries` — no database I/O in loops. Loads by itself on a read under `packages/domain/src`, `src/adapters`, `services/reviewer/src`, `src/cockpit` (not `web/`), `scripts` or `services/reviewer/scripts` (Minsky's file tools, or Claude's own in the start checkout); else, and with Codex's own tools, read it by name before writing database code
 - `git-safety` — destructive git operations (reset --hard, push --force, etc.) require the `git-safety` skill; ESLint `custom/no-unsafe-git-exec` backs it structurally
 - `json-parsing` — use `jq`, never `grep`/`awk`/`sed`, when parsing or filtering JSON command output
 - `ai-linter-autofix-guideline` — don't spend cycles hand-perfecting formatting the linter autofixes
@@ -1486,8 +1508,8 @@ agent-authored`). Corollary: **selecting an option endorses its LABEL**, not a s
 in the preview text you wrote.
 
 **An open question that itself falls in a category is the principal's even without such an act,
-unless a wrong answer costs only a quick edit** (`humility.mdc §Stakes filter`). File the Ask before
-anything is built on it; its answer is the act. An agent's note that something is reserved counts
+unless a wrong answer costs only a quick edit** or no downside can be named (`humility.mdc §Stakes
+filter`). File the Ask before anything is built on it; its answer is the act. An agent's note that something is reserved counts
 neither way: judge the question itself.
 
 **The first condition is a positive citation test too (mt#3855).** Quote the principal's words AND
@@ -1544,10 +1566,7 @@ execution`, principal-level decisions stay with Eugene:
 - **Framework choices** when stakes are principal-level
 - Preferences that set a **durable default** — the default model, a standing tool or format
   choice, anything a later turn inherits. A ONE-OFF preference call is the agent's: make it and
-  say what you picked. (ask#7587, 2026-08-10 — filed because this list and `humility.mdc`
-  §"Preference-bound decisions … are not yours to make alone" contradicted each other, and a
-  detector fired on an agent that halted correctly. The durability, not the taste, is what makes
-  it reserved.)
+  say what you picked.
 
 ### What Eugene knows — pitch vocabulary at its edge
 
@@ -1737,8 +1756,7 @@ Full index: `docs/rules-rationale/terminology-workspace-conversation.md`.
 
 # User Preferences
 
-Incidents, worked examples, and extended rationale live in
-`docs/rules-rationale/user-preferences.md`; this rule carries the directives.
+Detail: `docs/rules-rationale/user-preferences.md`.
 
 - **Take direct action without asking:** When the next step is clear, proceed immediately without asking for confirmation. Do not end responses with questions unless ambiguity cannot be resolved by a reasonable assumption.
 
@@ -1752,7 +1770,7 @@ Incidents, worked examples, and extended rationale live in
 
   **Canonical probe sequence** (in order; first hit unblocks): 1. **CLI** — `which <cli> && <cli> whoami` (or an equivalent auth check). 2. **Skill** — search the available-skills list for `<service>:*` (e.g., `railway:use-railway`). 3. **Repo** — `scripts/<service>/`, `services/<service>/<service>.config.ts`, or similar declarative config. 4. **Memory** — `mcp__minsky__memory_search` for the service keyword.
 
-  **For a standing instruction the probe is: ASK, in this turn.** A restriction is a default, not a wall. **Filing a follow-up task to own work you were not actually blocked on is the failure, not the mitigation.** The restriction is real for an action that is destructive or falls under a nameable category in `principal-context.mdc §Decisions Eugene reserves`; if the principal would plausibly just say yes, it is a question, not a boundary. This licenses asking, not acting through real boundaries.
+  **For a standing instruction the probe is `humility.mdc §Stakes filter`.** A habit or inferred default is no limit: do a harmless, undoable step you would recommend and report in one line. **Filing a follow-up task to own work you were not actually blocked on is the failure, not the mitigation.** A limit the principal set, a guard's or permission check's refusal, and that section's list stay: never act through one or around it; ask, naming the downside, when the work cannot go on without it.
 
   **"Tooling is available" does NOT override scope or safety.** Proceed only when the action is in-scope under the task's acceptance criteria and carries no destructive side-effect the spec hasn't authorized, and no scope beyond what was planned. **When you do defer, name the probe results AND the scope/safety basis inline** ("Probed: which gh → not on PATH. Deferred: needs org-admin access.").
 
@@ -1775,7 +1793,7 @@ Incidents, worked examples, and extended rationale live in
 
 - **No echo for progress summaries:** Execute actions directly. Use `echo` only for legitimate shell scripting, not to generate status reports or avoid real work.
 
-- **Fix or track all identified issues:** When a problem is found, either fix it immediately if in scope, or create a task. Never just describe problems without taking action.
+- **Fix or track all identified issues:** When a problem is found, fix it immediately if it is in scope, or is a clear, small fault with no decision in it (any agent may; name it in the report). Everything else becomes a task. Never just describe problems without taking action.
 
 - **Auto-commit and push all changes:** Commit and push after implementing any code fixes, feature additions, documentation updates, or task management operations. Never consider a task complete until changes are committed and pushed.
 
@@ -1804,11 +1822,13 @@ Incidents, worked examples, and extended rationale live in
 
 # Work Completion
 
+Detail and how to apply: `docs/rules-rationale/work-completion.md`, same heading if any.
+
 - **Do not defer identified, actionable work.** Complete unmet success criteria before proposing to ship.
 - **The user decides scope, not the agent.** Never unilaterally decide "this is a good stopping point."
 - **A chat or a move is finished when the request audit reports 0 gaps, not when it goes quiet.** Run it first (`/handoff` step 0) and give its counts; a question he has not answered is open. An answer or a merge settles a request, never a direction of his (a goal, a principle, an approved proposal): that stays on record in his words.
 - **Artifact creation is not progress.** Creating tasks/specs/rules is not a substitute for doing the work.
-- **Never notice an issue without acting on it.** File a task, update a spec, or save a memory — mentioning in chat is not action.
+- **Never notice an issue without acting on it.** Fix it if small and clear, file a task, update a spec, or save a memory — mentioning in chat is not action.
 - **Process corrections require structural fixes.** Invoke `/retrospective` for durable fixes (hooks, skills), not just memories.
 
 ## Blocking operator Asks
@@ -1849,7 +1869,7 @@ or separate explicit operator confirmation.
 For a principal decision, pause the gated action and follow **Blocking operator Asks**
 above. For an external condition that clears on its own (a service recovering, CI
 finishing, a deploy completing, a rate-limit window resetting), **arm a background
-watcher and keep going**.
+watcher and keep going**. Anti-pattern: "Ping me when GitHub's back."
 
 **Owner first.** Before arming anything, name the event that unblocks the work and check whether
 someone already owns notifying it. If so, arm no second watcher and cancel redundant ones, active
@@ -1860,11 +1880,10 @@ status only**, at the source, never the full PR.
 `Monitor` for per-occurrence streams; `ScheduleWakeup` for interval re-checks with no single exit
 condition. Cadence: 30s+ for remote APIs — back off on repeated 5xx/429s.
 
-**Correct shape:** "GitHub is 503ing — I've armed a 30s background poll and will resume the
-merge on recovery, no action needed from you." **Anti-pattern:** "Ping me when GitHub's back."
-
-Wait table and incidents: `docs/rules-rationale/work-completion.md
-§External self-resolving waits`.
+**Claude's week is full** and `capacity recommend` names `minsky observability capacity wait`:
+start that once with Bash, `run_in_background: true`, and end the turn. It uses no Claude. Read the
+end it prints: capacity may be unknown, not back. Do not ask Eugene whether a reset was used, or
+wait for another chat to say.
 
 ## Temporary mechanism budget
 
@@ -1879,8 +1898,6 @@ When the threshold is exceeded, surface a reprioritization prompt (escalation pa
 
 **Load-bearing signal:** the same workaround cited 2+/5 days, 3+ invocations/5 days, or 2+/24h — treat as the signal even if unrecorded; surface the tracking task's status.
 
-How to apply: `docs/rules-rationale/work-completion.md §Temporary mechanism budget`.
-
 ## Recovery layer spec discipline
 
 A task spec that introduces a **recovery layer** (sweeper, retry, fallback, alert, dead-letter queue, periodic sync, health check, circuit breaker, or any mechanism intended to recover from a class of failure) MUST contain BOTH:
@@ -1889,8 +1906,6 @@ A task spec that introduces a **recovery layer** (sweeper, retry, fallback, aler
 2. **`### Does NOT cover`** — the failure modes outside its reach, each with the task that owns it (or "no current owner — must be filed"). The reviewer checks the diff's actual behavior against this list; a code comment is not evidence, and a later Success Criterion or Acceptance Test wins on conflict.
 
 **Trigger keywords:** "missed", "silent", "drop", "fail", "lost", "stale", "expired", "unhealthy", "out-of-sync" + a recovery mechanism.
-
-How to apply: `docs/rules-rationale/work-completion.md §Recovery layer spec discipline`.
 
 ## Invocation path required for event/poll mechanisms
 
@@ -1901,5 +1916,3 @@ A task spec that introduces an **event-driven or polling mechanism** (webhook ha
 - **The change REMOVES the signal a consumer depended on** (a process exit, an emitted event, a closed connection, a state file). When a design stops a behavior, enumerate what CONSUMED it before calling the design complete.
 
 **Trigger keywords:** "fires", "triggers", "polls", "watches", "scheduled", "periodic", "on event", "listener", "handler".
-
-How to apply: `docs/rules-rationale/work-completion.md §Invocation path`.

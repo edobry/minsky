@@ -251,10 +251,19 @@ export function backgroundWaitCommand(
   return `minsky tools asks wait-for-response ${id} --waiter-id ${waiterId} --until-answered`;
 }
 
+/**
+ * How a chat starts its background wait, and what it does when the wait stops
+ * (`work-completion.mdc`, "Blocking operator Asks"). A create hands this out beside the
+ * command, and so does a wait that is still pending.
+ */
+export function backgroundWaitSteps(command: string): string {
+  return `If the answer gates all remaining work, start \`${command}\` once with Bash and run_in_background:true, then end your turn. It wakes you when the wait is over: read its output. Stopped by a time limit: start it again. Failed: start it once more. If it fails again or cannot run here, keep calling asks_wait-for-response with this id and waiterId. Otherwise go on with the independent work, and do the same if this Ask later blocks it. Never recreate the Ask.`;
+}
+
 function pendingNext(id: string, waiterId: string, callerActorId: string | undefined): string {
   const command = backgroundWaitCommand(id, waiterId, callerActorId);
   return command
-    ? `Start \`${command}\` with Bash and run_in_background:true, then end your turn. It wakes you when the wait is over. If it cannot run here, keep calling asks_wait-for-response with this id and waiterId. Never recreate the Ask.`
+    ? backgroundWaitSteps(command)
     : "Keep this turn active. Call asks_wait_for_response with this id and waiterId until terminal. Never recreate the Ask.";
 }
 

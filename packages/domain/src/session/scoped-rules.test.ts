@@ -9,6 +9,7 @@ import {
   renderScopedRulesSection,
   type ScopedRuleLoader,
 } from "./scoped-rules";
+import { SCOPED_RULE_CHAR_LIMIT } from "./scoped-rule-delivery";
 
 // The `paths` lists are the 17 rules as measured at b2ecbdc08, held here so later
 // rule edits do not change what these tests assert.
@@ -111,7 +112,18 @@ function fakeRuleLoader(
 }
 
 const COCKPIT_GUIDE = "src/cockpit/CLAUDE.md";
-const WHY_LINE = "do not load on their own";
+const WHY_LINE = "Rules tied to a file come with the answer";
+const BY_HAND = "Where no rule comes, check `.claude/rules/` by hand";
+
+/** The paragraph every variant of the section opens with. */
+const delivery = (verb: "editing" | "reviewing") =>
+  "Rules tied to a file come with the answer when you read, write, edit or search-and-replace it through Minsky's file tools. " +
+  `A rule over ${SCOPED_RULE_CHAR_LIMIT.toLocaleString("en-US")} characters comes as name, first sentence and path only: read it at that path before ${verb} the file. ` +
+  "A search gives a pointer only: open the rules it names. " +
+  "The shell and `session_exec` bring no rules. " +
+  "Native tools bring them only in the checkout the chat started in. " +
+  `${BY_HAND} for rules whose \`paths\` match the file, before ${verb} it. ` +
+  "Minsky's tools deliver no nested CLAUDE.md: look in the file's folders.";
 const ROOT = "/sessions/abc";
 const TEST_FILE = "packages/domain/src/session/presence-activity.test.ts";
 const MIGRATION = "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql";
@@ -297,7 +309,20 @@ describe("renderScopedRulesSection", () => {
     expect(section).not.toContain("SECRET RULE BODY");
     expect(section).toContain(WHY_LINE);
     expect(section).toContain("before editing");
-    expect(section).toContain("outside the listed scope");
+    expect(section).toContain(BY_HAND);
+  });
+
+  test("says which routes bring rules and which do not", () => {
+    const section = renderScopedRulesSection(ROOT, undefined, false, measured);
+    expect(section).toContain(delivery("editing"));
+    expect(section).not.toContain("do not load on their own");
+  });
+
+  test("says the same when it lists files, worded for the kind of dispatch", () => {
+    const listed = renderScopedRulesSection(ROOT, [TEST_FILE], false, measured);
+    expect(listed).toContain(delivery("editing"));
+    const reviewed = renderScopedRulesSection(ROOT, [TEST_FILE], true, measured);
+    expect(reviewed).toContain(delivery("reviewing"));
   });
 
   test("with no scope, names no rule file", () => {

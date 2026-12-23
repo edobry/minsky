@@ -239,6 +239,10 @@ const COMPILED_FILES: readonly {
     sources: (name) => [`.minsky/rules/${name}.mdc`],
   },
   { output: /^(CLAUDE|AGENTS)\.md$/, sources: () => [".minsky/rules"] },
+  {
+    output: /^\.codex\/(hooks\.json|hooks\.withheld\.md)$/,
+    sources: () => [".claude/settings.json"],
+  },
 ];
 
 /** The possible sources of a file that `minsky compile` writes, or null for any other file. */

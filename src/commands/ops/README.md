@@ -61,7 +61,9 @@ this setting.
 ## The `table-writes` job
 
 Once a day it compares how many rows Postgres inserted and updated per table with the reading
-of the day before (`ops-table-writes.json` in the state folder). It names a table with more
+of the day before. The reading is `ops-table-writes.json` beside the daemon's `--state-file`, or
+in the state folder without one. It names the database it came from, and a reading of another
+database is not compared. It names a table with more
 than 50,000 updates a day and more than ten updates per new row. Tables that are updated on
 purpose have their own limit and a reason in
 `packages/domain/src/storage/table-writes.ts`.
@@ -115,6 +117,10 @@ Use this procedure only for an inactive, dry-run transfer of the
 `package-lifecycle` schedule. Leave `OPS_REQUIRED_STATE_SHA256` **unset**
 for native operation and disposable synthetic staging. An empty value
 fails startup.
+
+The first transfer into the cluster is done. The pod there no longer sets the
+variable, because it runs a second job and the variable admits only this one
+(`deploy/minikube/chart.ts`). What follows describes a new transfer.
 
 ## First transfer
 

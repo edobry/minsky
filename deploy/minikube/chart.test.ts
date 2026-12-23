@@ -212,7 +212,7 @@ test("Reviewer pins subscription auth, runs the live jobs and separates readines
     ...Object.fromEntries(keys.map((key) => [key, ref("reviewer", key)])),
   });
 });
-test("Ops preserves due state on the private non-default path and enables only the shadow loop", () => {
+test("Ops preserves due state on the private non-default path and enables its two jobs", () => {
   const p = pod("ops");
   const [c] = p.containers;
   expect(c.command).toEqual([
@@ -241,10 +241,44 @@ test("Ops preserves due state on the private non-default path and enables only t
     TOIL_MINER_ENABLED: "false",
     REMAINDER_EXPIRY_ENABLED: "false",
     REMAINDER_EXPIRY_EXECUTE: "false",
-    TABLE_WRITES_ENABLED: "false",
+    TABLE_WRITES_ENABLED: "true",
+    TABLE_WRITES_EXECUTE: "true",
+    MINSKY_PROJECT: "edobry/minsky",
     TRANSCRIPT_CHECK_ENABLED: "false",
   });
-  expect(c.readinessProbe.exec.command[2]).toContain("dry-run");
+});
+
+test("Ops is ready only with package-lifecycle in dry-run and table-writes live", () => {
+  const probe: string = pod("ops").containers[0].readinessProbe.exec.command[2];
+  const job = (name: string, mode: string, intervalMs: number) => ({
+    ...{ name, mode, intervalMs },
+    enabled: true,
+    scheduled: true,
+  });
+  const lifecycle = job("package-lifecycle", "dry-run", 900_000);
+  const writes = job("table-writes", "live", 86_400_000);
+  const off = { ...job("toil-miner", "off", 1), enabled: false, scheduled: false };
+  /** The probe as the pod runs it, against a health body of our own. */
+  const ready = (loops: unknown[]) => {
+    const body = { service: "minsky-ops", host: "minsky-ops-daemon", loops };
+    const fake = `globalThis.fetch=async()=>Response.json(${JSON.stringify(body)});\n`;
+    return (
+      Bun.spawnSync([process.execPath, "-e", fake + probe], { timeout: 10_000 }).exitCode === 0
+    );
+  };
+
+  expect(ready([lifecycle, writes, off])).toBe(true);
+  for (const loops of [
+    [lifecycle],
+    [writes],
+    [lifecycle, lifecycle],
+    [lifecycle, { ...writes, mode: "dry-run" }],
+    [{ ...lifecycle, mode: "live" }, writes],
+    [{ ...lifecycle, intervalMs: 60_000 }, writes],
+    [lifecycle, { ...writes, scheduled: false }],
+    [lifecycle, writes, job("toil-miner", "live", 1)],
+  ])
+    expect(ready(loops)).toBe(false);
 });
 for (const [name, port] of [
   ["reviewer", 3000],

@@ -36,10 +36,17 @@ export {
 } from "@minsky/shared/dispatch-stamp";
 import { parseDispatchStamp, type DispatchStamp } from "@minsky/shared/dispatch-stamp";
 
-/** The record type of a transcript line, or null for one that does not parse. */
-function recordTypeOf(line: string): unknown {
+/**
+ * The last moment a launch could still be given a stamp: the merge of the change that removed
+ * the writer (PR #4349, mt#5792). Measured on one Mac the same day: the last worker prompt
+ * with a stamp was sent at 20:36:30Z, and none of the 131 sent after this moment has one.
+ */
+export const STAMPS_WRITTEN_UNTIL_MS = Date.parse("2026-12-22T20:44:56Z");
+
+/** The type and the time of a transcript line, or null for one that does not parse. */
+function recordHeadOf(line: string): { type?: unknown; timestamp?: unknown } | null {
   try {
-    return (JSON.parse(line) as { type?: unknown } | null)?.type;
+    return JSON.parse(line) as { type?: unknown; timestamp?: unknown } | null;
   } catch {
     // intentional-swallow: a damaged line is skipped, as every transcript reader here does.
     return null;
@@ -62,9 +69,21 @@ function recordTypeOf(line: string): unknown {
  *
  * Returns null when that prompt carries no stamp — a subagent dispatched before mt#2292, or
  * after mt#5792 stopped writing them.
+ *
+ * Also null for a stamp in a prompt sent after {@link STAMPS_WRITTEN_UNTIL_MS} (mt#6074).
+ * Nothing wrote it for that launch, so it was copied from an older call, and closing by it
+ * would write this worker onto that call's row. A record without a readable time keeps its
+ * stamp: the rule needs evidence that the prompt is too young.
  */
-export function findStampInTranscriptLines(lines: readonly string[]): DispatchStamp | null {
-  const openingPrompt = lines.find((line) => recordTypeOf(line) === "user");
+export function findStampInTranscriptLines(
+  lines: readonly string[],
+  writtenUntilMs: number = STAMPS_WRITTEN_UNTIL_MS
+): DispatchStamp | null {
+  const openingPrompt = lines.find((line) => recordHeadOf(line)?.type === "user");
+  if (openingPrompt === undefined) return null;
+  const sent = recordHeadOf(openingPrompt)?.timestamp;
+  const sentMs = typeof sent === "string" ? Date.parse(sent) : Number.NaN;
+  if (Number.isFinite(sentMs) && sentMs > writtenUntilMs) return null;
   return parseDispatchStamp(openingPrompt);
 }
 

@@ -19,6 +19,8 @@ const postgresDb = "POSTGRES_DB";
 const postgresUrl = "MINSKY_PERSISTENCE_POSTGRES_URL";
 const networkApi = "networking.k8s.io/v1";
 const cadenceMs = 900_000;
+/** The jobs that Ops runs here, and how. Every other job is off. */
+const opsJobs = { "package-lifecycle": "dry-run", "table-writes": "live" };
 
 function secret(app: Workload, name: string, key = name, optional?: true) {
   return { name, valueFrom: { secretKeyRef: { name: `${app}-env`, key, optional } } };
@@ -92,9 +94,11 @@ function health(app: "reviewer" | "ops", checkSchedule = false) {
     `const h=await r.json(); if(!r.ok || h.service!=="minsky-${app}") process.exit(1);`,
     app === "ops" ? 'if(h.host!=="minsky-ops-daemon") process.exit(1);' : "",
     checkSchedule
-      ? `const active=h.loops.filter(l=>l.enabled);const [job]=active;
-      if(active.length!==1 || job.name!=="package-lifecycle" || job.mode!=="dry-run" ||
-         !job.scheduled || job.intervalMs!==${cadenceMs}) process.exit(1);`
+      ? `const want=${JSON.stringify(opsJobs)};const active=h.loops.filter(l=>l.enabled);
+      if(active.length!==${Object.keys(opsJobs).length} ||
+         !Object.entries(want).every(([name,mode])=>active.some(l=>l.name===name &&
+           l.mode===mode && l.scheduled &&
+           (name!=="package-lifecycle" || l.intervalMs===${cadenceMs})))) process.exit(1);`
       : "",
   ].join("\n");
   return { exec: { command: ["bun", "-e", code] }, timeoutSeconds: 3 };
@@ -140,7 +144,10 @@ function application(app: "reviewer" | "ops", target?: Database) {
         TOIL_MINER_ENABLED: "false",
         REMAINDER_EXPIRY_ENABLED: "false",
         REMAINDER_EXPIRY_EXECUTE: "false",
-        TABLE_WRITES_ENABLED: "false",
+        TABLE_WRITES_ENABLED: "true",
+        TABLE_WRITES_EXECUTE: "true",
+        // The image has no git remote, so a task filed here would belong to no project.
+        MINSKY_PROJECT: "edobry/minsky",
         // The chat files are on the Mac, not in the cluster.
         TRANSCRIPT_CHECK_ENABLED: "false",
         PACKAGE_LIFECYCLE_ENABLED: "true",

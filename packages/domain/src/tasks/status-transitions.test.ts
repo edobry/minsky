@@ -703,3 +703,30 @@ describe("status-transitions", () => {
     });
   });
 });
+
+describe("the refusal of a status step says who owns which phase (mt#6254)", () => {
+  // `task-lifecycle.mdc`.
+  const OWNERS =
+    "/plan-task owns planning and the READY gate, /implement-task the workspace, coding and PR " +
+    "creation, /verify-task the post-merge closeout. Also: BLOCKED (from PLANNING, READY, " +
+    "IN-PROGRESS, or IN-REVIEW), CLOSED (from any state).";
+  const refusal = (kind?: string): string => {
+    try {
+      validateStatusTransition(TaskStatus.TODO, TaskStatus.IN_REVIEW, kind);
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    throw new Error("the step was allowed");
+  };
+
+  test.each([undefined, "implementation"])("default kind (%s)", (kind) => {
+    expect(refusal(kind)).toEndWith(`. ${OWNERS}`);
+    expect(refusal(kind)).toContain("Cannot transition from TODO to IN-REVIEW. Valid transitions");
+  });
+
+  test("another kind has another workflow, so no skill is named", () => {
+    const message = refusal("umbrella");
+    expect(message).toContain("(kind: umbrella)");
+    expect(message).not.toMatch(/plan-task|implement-task|verify-task/);
+  });
+});

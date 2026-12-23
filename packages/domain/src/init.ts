@@ -15,6 +15,12 @@ import {
   type DeclinableRule,
 } from "./init/rule-corpus-scaffold";
 import { readRuleSelectionConfig } from "./rules/selection-resolution";
+import {
+  describeSkillScaffoldResult,
+  readSkillSelectionConfig,
+  scaffoldSkillsFromCorpus,
+  SKILL_SOURCE_DIR,
+} from "./init/skill-corpus-scaffold";
 import type { LocalDaemonEnsureOutcome } from "./setup";
 import { RULE_FORMAT_OUTPUT_DIR, RULE_SOURCE_DIR } from "./rules/types";
 import { runMinskyCompile } from "./compile/compile";
@@ -392,7 +398,39 @@ export async function initializeProject(
     // (`work-completion.mdc §Invocation path`).
     warn(
       `minsky init: could not scaffold rules from the shipped corpus. The rest of ` +
-        `initialization completed; re-run \`minsky init\` to retry. Cause: ` +
+        `initialization completed; run \`minsky init --overwrite\` to retry (a plain ` +
+        `\`minsky init\` stops early once the project has a config). Cause: ` +
+        `${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+
+  // Skills, right after the rules that name them (mt#5158). The installed rules
+  // send the agent to `/plan-task`, `/implement-task` and so on; until this
+  // step a managed project held none of those skills. Same posture as the rule
+  // step above: install, say what was installed and how to leave one out, and
+  // on failure warn without failing `init`.
+  let skillsInstalled = false;
+  try {
+    const skillSelection = await readSkillSelectionConfig(repoPath, fileSystem);
+    if (skillSelection.parseError) {
+      warn(
+        `minsky init: ${skillSelection.parseError}. skills.disabled could not be read, so ` +
+          `every shipped skill was treated as wanted.`
+      );
+    }
+    const skillScaffold = await scaffoldSkillsFromCorpus(repoPath, overwrite, fileSystem, {
+      disabled: skillSelection.disabled,
+    });
+    skillsInstalled = await fileSystem.exists(path.join(repoPath, ...SKILL_SOURCE_DIR.split("/")));
+    const described = describeSkillScaffoldResult(skillScaffold);
+    for (const line of described.info) info(line);
+    for (const line of described.warnings) warn(line);
+  } catch (error) {
+    warn(
+      `minsky init: could not install the shipped skills. The rules that were installed name ` +
+        `them, so an agent will be sent to commands it does not have until this is fixed; ` +
+        `run \`minsky init --overwrite\` to retry (a plain \`minsky init\` stops early once ` +
+        `the project has a config). Cause: ` +
         `${error instanceof Error ? error.message : String(error)}`
     );
   }
@@ -570,6 +608,39 @@ export async function initializeProject(
           `${error instanceof Error ? error.message : String(error)}`
       );
     }
+  }
+
+  // Skill sources alone are not readable by a harness: compile them to where
+  // this project's harness looks. Claude Code reads `.claude/skills`, Codex reads
+  // `.agents/skills`. Kept out of the rule accounting above, whose
+  // `definitionsIncluded` are rule ids. Under any other client the sources are
+  // written and nothing is compiled, and `init` says so.
+  const skillsTarget =
+    initClient === "claude-code"
+      ? "claude-skills"
+      : initClient === "codex"
+        ? "codex-skills"
+        : undefined;
+  if (skillsInstalled && skillsTarget !== undefined) {
+    try {
+      const result = await compileForHarness(skillsTarget, repoPath);
+      for (const { reason } of result.skippedForeignOutputs ?? []) {
+        warn(`minsky init: ${reason}`);
+      }
+    } catch (error) {
+      warn(
+        `minsky init: could not compile "${skillsTarget}". The skill sources in ` +
+          `${SKILL_SOURCE_DIR} were written; run \`minsky compile --target ${skillsTarget}\` ` +
+          `to produce the files your agent reads. Cause: ` +
+          `${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  } else if (skillsInstalled) {
+    info(
+      `minsky init: skills were written to ${SKILL_SOURCE_DIR} but not compiled, because ` +
+        `Minsky has no skills output for "${initClient}". Under Claude Code or Codex, run ` +
+        `\`minsky compile --target claude-skills\` or \`--target codex-skills\`.`
+    );
   }
 
   // `generic` is the one format that loses a directory to SC3, so it is said

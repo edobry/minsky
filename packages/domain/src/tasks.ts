@@ -176,7 +176,8 @@ export async function getTaskStatusFromParams(
 
 export async function setTaskStatusFromParams(
   params: Record<string, unknown>,
-  deps?: TaskServiceDeps
+  /** `byHand`: see `setTaskStatusFromParams` in tasks/commands/mutation-commands.ts. */
+  deps?: TaskServiceDeps & { byHand?: { accounting?: unknown; now?: () => Date } }
 ) {
   const validParams = taskStatusSetParamsSchema.parse(params);
   log.debug("tasks.status.set params", { backend: validParams.backend });
@@ -197,12 +198,14 @@ export async function setTaskStatusFromParams(
     taskService: deps?.taskService,
     persistenceProvider: deps?.persistenceProvider,
     taskGraphService: deps?.taskGraphService,
+    byHand: deps?.byHand,
   });
   return {
     success: true,
     taskId: validParams.taskId,
     status: validParams.status,
     recordsAffected: outcome.recordsAffected,
+    ...(outcome.closing ? { closing: outcome.closing } : {}),
   };
 }
 

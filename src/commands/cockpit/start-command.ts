@@ -44,6 +44,8 @@ import {
 } from "../../cockpit/transcript-sweep-journal";
 // mt#4537: same reason — a sweep of its own rather than more of sweepers.ts.
 import { startWakePendingRetentionSweeper } from "../../cockpit/wake-pending-retention-sweeper";
+// mt#6195: the hourly look at the main goals, a sweep of its own for the same reason.
+import { startStandingGoalsSweeper } from "../../cockpit/standing-goals-sweeper";
 import { installDaemonFileLogging } from "../../cockpit/daemon-file-log";
 import {
   classifyUncaughtException,
@@ -808,6 +810,9 @@ export function createStartCommand(): Command {
       // delivered rows past the retention window and undeliverable ones at any
       // age; never an undelivered row whose addressee is still live.
       const stopWakePendingRetentionSweeper = startWakePendingRetentionSweeper();
+      // Main goals that stand still (mt#6195): once an hour, tell a busy chat whose main
+      // goal has not moved for three hours, and keep the list the first page shows.
+      const stopStandingGoalsSweeper = startStandingGoalsSweeper();
       // Prod-state cache refresh (mt#2506): periodically read the prod migration
       // ledger and write the local cache that inject-prod-state.ts injects each turn.
       const stopProdStateSweeper = startProdStateRefreshSweeper();
@@ -945,6 +950,7 @@ export function createStartCommand(): Command {
         stopAskSweeper();
         stopStaleAskCloseSweeper();
         stopWakePendingRetentionSweeper();
+        stopStandingGoalsSweeper();
         stopProdStateSweeper();
         stopShortIdMapSweeper();
         stopAskStateSweeper();

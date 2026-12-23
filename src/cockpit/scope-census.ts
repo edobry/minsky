@@ -256,6 +256,15 @@ export const ROUTE_ALLOWLIST: AllowlistEntry[] = [
       "data source — it must always return every project, by definition.",
   },
   {
+    id: "standing-goals",
+    reason:
+      "deferred: each main goal is a task and a task has a project, but the hourly look keeps " +
+      "one list for the whole instance and its rows carry no project, so " +
+      "GET /api/standing-goals cannot filter by the selected project yet. Whether the card " +
+      "follows the project filter or shows that it does not apply is part of the card's " +
+      "design review (mt#6218).",
+  },
+  {
     id: "sweeps",
     reason: "not project-attributable: daemon-wide sweep-liveness registry.",
   },
