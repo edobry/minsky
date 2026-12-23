@@ -13,9 +13,10 @@ import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import type { Task } from "@minsky/domain/tasks/types";
 
 const TASK = "mt#42";
-const NOW = new Date("2026-03-10T12:00:00Z");
-const DAYS_AGO = new Date("2026-03-01T12:00:00Z");
-const AN_HOUR_AGO = new Date("2026-03-10T11:00:00Z");
+// Local noon, not UTC noon: an entry carries the local date, and CI also runs at UTC+14.
+const NOW = new Date(2026, 2, 10, 12);
+const DAYS_AGO = new Date(2026, 2, 1, 12);
+const AN_HOUR_AGO = new Date(2026, 2, 10, 11);
 
 const BAKERY = [
   "## Summary",
@@ -46,6 +47,7 @@ interface SetupOptions {
   spec?: string;
   status?: string;
   createdAt?: Date;
+  now?: Date;
   others?: Task[];
   afterFirstRead?: (state: { spec: string }) => void;
   beforeFirstReplace?: (state: { spec: string }) => void;
@@ -58,6 +60,7 @@ function buildSetup(options: SetupOptions = {}) {
     status: options.status ?? "READY",
     createdAt: options.createdAt ?? DAYS_AGO,
   };
+  const now = () => options.now ?? NOW;
   const others = new Map((options.others ?? []).map((t) => [t.id, t]));
   const current = (): Task => ({
     id: TASK,
@@ -124,9 +127,9 @@ function buildSetup(options: SetupOptions = {}) {
   registerTaskEditTools(
     { addCommand: (c: { name: string }) => (tools[c.name] = c as never) } as never,
     container as never,
-    { now: () => NOW }
+    { now }
   );
-  const editCommand = createTasksEditCommand(undefined, () => taskService, { now: () => NOW });
+  const editCommand = createTasksEditCommand(undefined, () => taskService, { now });
 
   const handlerOf = async (name: string) => {
     const tool = tools[name];
@@ -267,7 +270,7 @@ describe("a block on top that replaces the older criteria (tasks.spec.patch)", (
     // 12:00 UTC on the 10th is 02:00 on the 11th on Kiritimati.
     process.env.TZ = "Pacific/Kiritimati";
     try {
-      const s = buildSetup();
+      const s = buildSetup({ now: new Date("2026-03-10T12:00:00Z") });
       const id = idFor(await s.patch({ content }), "Current scope");
       await s.patch({ content, accounting: { [id]: "kept" } });
       expect(s.state.spec).toContain(`[${id}] kept, 2026-03-11`);
