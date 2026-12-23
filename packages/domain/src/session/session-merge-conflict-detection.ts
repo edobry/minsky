@@ -81,10 +81,11 @@ export interface MergeBlockerCheckParams {
 export interface MergeBlockerCheckResult {
   reviewPrecondition?: ReviewPrecondition;
   /**
-   * Canonical audit-trail signature to thread into the merge-commit body
-   * when an audited force-bypass (mt#2215) was applied. Undefined otherwise.
+   * Present when an audited force-bypass (mt#2215) is allowed: dismisses the rejecting reviews and
+   * returns the audit signature for the merge commit. To be called right before the merge and not
+   * earlier, because a second attempt needs those reviews to be there.
    */
-  bypassAuditMessage?: string;
+  applyForceBypass?: () => Promise<string>;
 }
 
 /**
@@ -108,9 +109,7 @@ export async function checkGitHubMergeApprovalBlockers(
     return {};
   }
 
-  // Holds the canonical bypass audit signature when an audited force-bypass (mt#2215) is
-  // applied; threaded into the merge commit body by the caller via mergeOptions.
-  let bypassAuditMessage: string | undefined;
+  let applyForceBypass: (() => Promise<string>) | undefined;
   let reviewPrecondition: ReviewPrecondition | undefined;
 
   if (!params.json) {
@@ -215,62 +214,70 @@ export async function checkGitHubMergeApprovalBlockers(
           );
         }
 
-        // Fold-in dismissal: dismiss every present CHANGES_REQUESTED review using the supplied
-        // reason as evidence, clearing the GitHub-side review gate before merge. Uses the
-        // already-created repositoryBackend.review.dismissReview primitive — the same call
-        // session_pr_review_dismiss wraps — rather than re-creating a backend.
-        const dismissedReviewIds: string[] = [];
-        const dismissReview = repositoryBackend.review.dismissReview?.bind(
-          repositoryBackend.review
-        );
-        for (const review of blockingReviews) {
-          const reviewIdNum = Number(review.reviewId);
-          if (!Number.isInteger(reviewIdNum) || reviewIdNum <= 0) {
-            log.warn(`forceBypass: skipping non-numeric review id "${review.reviewId}" on dismiss`);
-            continue;
-          }
-          if (!dismissReview) {
-            log.warn(
-              `forceBypass: repository backend does not support review dismissal; ` +
-                `review ${review.reviewId} left in place (merge will still proceed)`
-            );
-            continue;
-          }
-          try {
-            await dismissReview(sessionRecord.pullRequest.number, reviewIdNum, {
-              message: reason,
-            });
-            dismissedReviewIds.push(review.reviewId);
-          } catch (dismissError) {
-            // COMMENT-event reviews cannot be dismissed (GitHub 422); merge can still proceed.
-            log.warn(
-              `forceBypass: could not dismiss review ${review.reviewId} on PR ` +
-                `#${sessionRecord.pullRequest.number}: ${getLoggableErrorSummary(dismissError)}`
-            );
-          }
-        }
-
-        const dismissedSummary = dismissedReviewIds.length ? dismissedReviewIds.join(", ") : "none";
-        log.info(
-          `FORCE-BYPASS: audited reviewer-convergence-failure bypass applied for PR ` +
-            `#${sessionRecord.pullRequest.number}. Reason: ${reason}. ` +
-            `Review rounds observed: ${rawReviews.length}. ` +
-            `CHANGES_REQUESTED dismissed: ${dismissedSummary}. ` +
-            `Per feedback_self_authored_pr_merge_constraints.`
-        );
-        if (!params.json) {
-          log.cli(
-            `⚠️  Audited force-bypass applied (mt#2215): ${reason}. ` +
-              `Canonical audit signature will be written to the merge commit.`
+        const prNumber = sessionRecord.pullRequest.number;
+        applyForceBypass = async () => {
+          // Fold-in dismissal: dismiss every present CHANGES_REQUESTED review using the supplied
+          // reason as evidence, clearing the GitHub-side review gate before merge. Uses the
+          // already-created repositoryBackend.review.dismissReview primitive — the same call
+          // session_pr_review_dismiss wraps — rather than re-creating a backend.
+          const dismissedReviewIds: string[] = [];
+          const dismissReview = repositoryBackend.review.dismissReview?.bind(
+            repositoryBackend.review
           );
-        }
+          for (const review of blockingReviews) {
+            const reviewIdNum = Number(review.reviewId);
+            if (!Number.isInteger(reviewIdNum) || reviewIdNum <= 0) {
+              log.warn(
+                `forceBypass: skipping non-numeric review id "${review.reviewId}" on dismiss`
+              );
+              continue;
+            }
+            if (!dismissReview) {
+              log.warn(
+                `forceBypass: repository backend does not support review dismissal; ` +
+                  `review ${review.reviewId} left in place (merge will still proceed)`
+              );
+              continue;
+            }
+            try {
+              await dismissReview(prNumber, reviewIdNum, {
+                message: reason,
+              });
+              dismissedReviewIds.push(review.reviewId);
+            } catch (dismissError) {
+              // COMMENT-event reviews cannot be dismissed (GitHub 422); merge can still proceed.
+              log.warn(
+                `forceBypass: could not dismiss review ${review.reviewId} on PR ` +
+                  `#${prNumber}: ${getLoggableErrorSummary(dismissError)}`
+              );
+            }
+          }
 
-        // Canonical audit-trail signature — consumed by /verify-task's bypass-merge closeout.
-        bypassAuditMessage =
-          `\n\nBot self-approval bypass per feedback_self_authored_pr_merge_constraints` +
-          `\nReason: ${reason}` +
-          `\nReview rounds observed: ${rawReviews.length}` +
-          `\nCHANGES_REQUESTED dismissed: ${dismissedSummary}`;
+          const dismissedSummary = dismissedReviewIds.length
+            ? dismissedReviewIds.join(", ")
+            : "none";
+          log.info(
+            `FORCE-BYPASS: audited reviewer-convergence-failure bypass applied for PR ` +
+              `#${prNumber}. Reason: ${reason}. ` +
+              `Review rounds observed: ${rawReviews.length}. ` +
+              `CHANGES_REQUESTED dismissed: ${dismissedSummary}. ` +
+              `Per feedback_self_authored_pr_merge_constraints.`
+          );
+          if (!params.json) {
+            log.cli(
+              `⚠️  Audited force-bypass applied (mt#2215): ${reason}. ` +
+                `Canonical audit signature will be written to the merge commit.`
+            );
+          }
+
+          // Canonical audit-trail signature — consumed by /verify-task's bypass-merge closeout.
+          return (
+            `\n\nBot self-approval bypass per feedback_self_authored_pr_merge_constraints` +
+            `\nReason: ${reason}` +
+            `\nReview rounds observed: ${rawReviews.length}` +
+            `\nCHANGES_REQUESTED dismissed: ${dismissedSummary}`
+          );
+        };
         exception = {
           kind: "forceBypass",
           reviewIds: blockingReviews.map((review) => review.reviewId),
@@ -317,5 +324,5 @@ export async function checkGitHubMergeApprovalBlockers(
     log.debug(`Skipping pre-merge approval check due to API error. Proceeding with merge attempt.`);
   }
 
-  return { bypassAuditMessage, reviewPrecondition };
+  return { applyForceBypass, reviewPrecondition };
 }
