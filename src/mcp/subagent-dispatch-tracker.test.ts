@@ -1711,6 +1711,43 @@ describe("SubagentDispatchTracker — owner and close (mt#5610)", () => {
     expect(summary.params).toEqual(["Closed by its owner."]);
   });
 
+  test("a dispatch after a close by hand gets its own open row (mt#6055)", async () => {
+    const closedId = await record({ outcome: "pending", startedAt: hoursAgo(2) });
+    await tracker.closeInvocations({
+      ids: [closedId as string],
+      endedAt: hoursAgo(1),
+      note: "Settled by hand.",
+    });
+
+    const prepared = await record({ outcome: "pending" });
+    // The Agent call that follows enriches that row instead of adding a third.
+    const launched = await record({
+      outcome: "pending",
+      parentAgentSessionId: DISPATCHED_BY,
+      parentToolUseId: "toolu_2",
+    });
+
+    expect(prepared).not.toBe(closedId);
+    expect(launched).toBe(prepared);
+    expect(store.size).toBe(2);
+    expect([...store.values()].filter((row) => row.endedAt === null).map((row) => row.id)).toEqual([
+      prepared as string,
+    ]);
+  });
+
+  test("a dispatch that names no task takes it from the workspace's last row (mt#6055)", async () => {
+    await record({ outcome: "pending", endedAt: hoursAgo(1), startedAt: hoursAgo(2) });
+    const id = await record({ outcome: "pending", taskId: UNKNOWN_TASK_ID });
+    expect(store.size).toBe(2);
+    expect(store.get(id as string)).toMatchObject({ taskId: "mt#1736", endedAt: null });
+  });
+
+  test("a Stop-time write still updates the ended row when none is open (mt#6055)", async () => {
+    const id = await record({ outcome: "pending", endedAt: hoursAgo(2) });
+    expect(await record({ endedAt: hoursAgo(1) })).toBe(id as string);
+    expect(store.size).toBe(1);
+  });
+
   test("closeInvocations reports a failed write as null", async () => {
     const failing = new SubagentDispatchTracker({
       update() {

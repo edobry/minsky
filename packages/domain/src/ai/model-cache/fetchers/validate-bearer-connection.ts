@@ -19,12 +19,22 @@ const DEFAULT_TIMEOUT_MS = 30000;
 const LOGGABLE_ERROR_NAMES = ["TypeError", "SyntaxError", "AbortError", "TimeoutError", "Error"];
 const LOGGABLE_ERROR_CODES = [
   "API_REQUEST_FAILED",
+  "CACHE_CLEAR_ERROR",
+  "CACHE_READ_ERROR",
   "CONNECTION_FAILED",
+  "DIRECTORY_CREATE_ERROR",
   "FETCH_FAILED",
   "INVALID_RESPONSE_FORMAT",
+  "METADATA_READ_ERROR",
   "NO_FETCHER",
   "REFRESH_FAILED",
   "REQUEST_TIMEOUT",
+  // Filesystem errors from writing the cache (a full disk, an unwritable folder).
+  "EACCES",
+  "ENOENT",
+  "ENOSPC",
+  "EPERM",
+  "EROFS",
 ];
 
 export interface ModelFetchDiagnostics {
