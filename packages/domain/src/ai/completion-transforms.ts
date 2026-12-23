@@ -139,9 +139,13 @@ export function transformError(error: unknown, provider?: string, model?: string
   // The message names it from known fields only. The value itself stays on `details.originalError`
   // for callers and retries, and nothing prints or logs `details`.
   const isProviderData = !(error instanceof Error) || isUnreadableEvent(error);
-  // Read only to choose the mapping.
+  // Read only to choose the mapping. An unreadable event's message is the provider's text.
   const searchable =
-    error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    error instanceof Error && !isUnreadableEvent(error)
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
   const errorMessage =
     error instanceof Error && !isProviderData ? error.message : describeProviderData(error);
   const resolvedProvider = provider || "unknown";

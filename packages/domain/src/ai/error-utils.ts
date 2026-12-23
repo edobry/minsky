@@ -19,14 +19,16 @@ import { ModelCacheError } from "./model-cache/types";
 /** Cache failures whose message this codebase writes in full, with no provider text in it. */
 const AUTHORED_CACHE_CODES = ["CONNECTION_FAILED", "NO_FETCHER"];
 
+function isAuthoredCacheError(error: unknown): error is ModelCacheError {
+  return error instanceof ModelCacheError && AUTHORED_CACHE_CODES.includes(error.code ?? "");
+}
+
 /**
  * The error a refresh may rethrow to a command, which prints its message. A propagated refresh
  * failure carries the provider's status text in its message and `details`, so neither is kept.
  */
 export function toBoundedRefreshError(provider: string, error: unknown): Error {
-  if (error instanceof ModelCacheError && AUTHORED_CACHE_CODES.includes(error.code ?? "")) {
-    return error;
-  }
+  if (isAuthoredCacheError(error)) return error;
   const statusCode = getHttpErrorStatus(error);
   return Object.assign(
     new ModelCacheError(
@@ -65,6 +67,8 @@ export function handleRefreshError(provider: string, error: unknown): void {
     log.cliError(`❌ ${provider}: Network error - please check your internet connection`);
   } else if (mentions("timeout")) {
     log.cliError(`❌ ${provider}: Request timeout - please try again later`);
+  } else if (isAuthoredCacheError(error)) {
+    log.cliError(`❌ ${provider}: ${error.message}`);
   } else {
     log.cliError(`❌ ${provider}: ${formatModelFetchDiagnostics(error)}`);
   }

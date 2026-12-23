@@ -120,6 +120,14 @@ describe("a failed model refresh on the terminal", () => {
     expect(output).not.toContain("Network error");
   });
 
+  const unreachable = probe({ kind: "refresh-all", rejectValidation: true });
+  test("a failed connection check keeps the message this codebase wrote", async () => {
+    const { markers, output } = await unreachable();
+
+    expect(markers).toBe(0);
+    expect(output).toContain("❌ morph: Failed to connect to provider: morph");
+  });
+
   for (const [status, expected] of [
     [401, "❌ morph: Invalid API key - please check your configuration"],
     [403, "❌ morph: Access denied - please check your API key permissions"],

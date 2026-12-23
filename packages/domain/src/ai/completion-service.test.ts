@@ -34,7 +34,12 @@
  */
 
 import { describe, it, expect, mock } from "bun:test";
-import { simulateReadableStream, streamText, type LanguageModelV1StreamPart } from "ai";
+import {
+  TypeValidationError,
+  simulateReadableStream,
+  streamText,
+  type LanguageModelV1StreamPart,
+} from "ai";
 import { MockLanguageModelV1 } from "ai/test";
 import { z } from "zod";
 import { DefaultAICompletionService, type AICompletionServiceDeps } from "./completion-service";
@@ -636,5 +641,22 @@ describe("transforming a value that is not an Error", () => {
 
     expect(wrapped.code).toBe("RATE_LIMIT_ERROR");
     expect(wrapped.message.split(marker).length - 1).toBe(0);
+  });
+
+  it("does not let the text quoted from an unreadable event choose the mapping", () => {
+    const unreadable = new TypeValidationError({
+      value: { detail: "API key rate limit" },
+      cause: new Error("schema mismatch"),
+    });
+
+    const wrapped = transformError(unreadable, "morph", "m") as AICompletionError;
+
+    expect(wrapped.code).toBe("COMPLETION_ERROR");
+  });
+
+  it("reads a numeric code in the HTTP error range as the status", () => {
+    expect(transformError({ code: 429, message: marker }, "morph", "m").message).toBe(
+      "AI completion failed: provider error (HTTP 429)"
+    );
   });
 });

@@ -63,9 +63,12 @@ function ownValue(value: unknown, key: string): unknown {
 
 /** The error's own HTTP status, only if it is a plausible 4xx/5xx number. */
 export function getHttpErrorStatus(error: unknown): number | undefined {
-  const status = ownValue(error, "statusCode");
-  return typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599
-    ? status
+  return httpStatusValue(ownValue(error, "statusCode"));
+}
+
+function httpStatusValue(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599
+    ? value
     : undefined;
 }
 
@@ -89,7 +92,11 @@ export function getModelFetchDiagnostics(error: unknown): ModelFetchDiagnostics 
     const code = [...LOGGABLE_ERROR_CODES, ...PROVIDER_ERROR_NAMES].find(
       (known) => known === ownValue(error, "code")
     );
-    const statusCode = getHttpErrorStatus(error) ?? getHttpErrorStatus(ownValue(error, "cause"));
+    // Some providers put the status in `code` when the error is data, not an `Error`.
+    const statusCode =
+      getHttpErrorStatus(error) ??
+      getHttpErrorStatus(ownValue(error, "cause")) ??
+      (error instanceof Error ? undefined : httpStatusValue(ownValue(error, "code")));
     return {
       errorType,
       ...(code !== undefined ? { code } : {}),

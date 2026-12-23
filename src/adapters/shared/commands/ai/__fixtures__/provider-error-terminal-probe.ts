@@ -34,6 +34,8 @@ export interface ProbeScenario {
   /** Listing response status for the refresh kinds. */
   status?: number;
   statusText?: string;
+  /** For the refresh kinds: the connection check fails before any listing. */
+  rejectValidation?: boolean;
   /** For `thrown`: the message of an error with no HTTP status. */
   message?: string;
   provider?: "morph" | "anthropic";
@@ -79,7 +81,7 @@ async function run(scenario: ProbeScenario): Promise<void> {
     requests += 1;
     if (scenario.kind === "stream") return sendEventStream(response, scenario);
     // A refresh validates first and lists second.
-    if (requests % 2 === 0) {
+    if (scenario.rejectValidation || requests % 2 === 0) {
       response.writeHead(scenario.status ?? 500, scenario.statusText ?? MARKERS.status);
       response.end(`${MARKERS.body} ${MARKERS.key}`);
       return;
