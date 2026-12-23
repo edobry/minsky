@@ -199,8 +199,10 @@ const OUTSIDE_VISIBLE_REASON = SUBJECT_LABEL.outsideVisible;
  * The subjects named in the question and the sentence before it.
  *
  * Words that name a place and not a subject are removed first, as the ask
- * tool does: a link target, and "on GitHub" where a pull request is opened or
- * an approved one is merged.
+ * tool does: a link target, and "on GitHub" directly after the step of
+ * opening a pull request or of merging one that the text says is approved. A
+ * place after a second action, and the place of a merge whose approval the
+ * text leaves open, stay and count as a subject: the question passes.
  *
  * A subject counts also when the sentence denies it ("nothing is deleted",
  * "not deleted yet"). The words cannot tell "it is not touched" from "it is

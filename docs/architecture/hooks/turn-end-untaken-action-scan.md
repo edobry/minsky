@@ -462,9 +462,22 @@ change to the ask tool: the tool refuses a permission question that names no dow
 `permission-question.test.ts` compares what each check reads, entry by entry, so a subject given to
 one check alone fails it.
 
-Both checks first drop the words that name a place and not a subject: a link target, and "on
-GitHub" where a pull request is opened or an approved one is merged. So merging an approved pull
-request with passed checks names no subject in either check.
+Both checks first drop the words that name a place and not a subject: a link target, and the place
+of normal pull request work. That place is dropped only where it is the step's own:
+
+- It stands directly after the verb and its object: "open a pull request on GitHub", "merge it
+  into the repository".
+- For a merge, the text also names a pull request, states the approval as a fact ("is approved",
+  "has been approved", "approved and green") and holds no word that speaks against an approval or
+  leaves it open: "not", "never", "nobody", "still", "yet", "has to", "needs to", "must",
+  "should", "once", "until", "unless", "before", "pending", "waiting", "partly".
+
+So merging an approved pull request with passed checks names no subject in either check, with or
+without the place. In every other case the place keeps its words and counts as a subject, and the
+question passes: a place after a second action ("open a pull request and copy the notes into the
+public repository"), and the place of a merge whose approval the text leaves open ("still has to
+be approved", "nobody has approved it yet", "once it is approved"). The words of doubt are read
+in the whole text, so "Should I merge it on GitHub?" keeps its place as well.
 
 Two things stay this check's own. A subject counts here also when the sentence denies it (see
 below the table); the ask tool drops such a clause before it reads the list. And three rows of the
@@ -548,12 +561,16 @@ ones and how many were neither (`permissionQuestionsSinceLastReview`; in the tex
 `Permission questions:`). The same records are in the general columns too: a question sent back
 is an injected fire, a question that passed is a suppressed one.
 
-Records of a canary run do not reach that count: the run works under a throwaway project root,
-logs are kept per project root, and the review reads only the folder of the repository it runs in.
-The end-to-end probe of this arm (session ids `mt6190-live-probe` and `mt6190-live-probe-2`) left
-17 records in five files. They sit in two project folders that hold nothing else and that belong
-to no checkout or workspace found on that machine, so no review reads them. Nothing was removed
-from any log.
+Which records the review reads is settled by where they lie, not by who wrote them. Logs are kept
+per project root: the dispatcher writes a record into the state folder's `projects/<key>/`, with
+the key derived from the root of the repository the hook ran in (`calibrationLogPath`), and the
+review resolves the same folder from the root it runs in (`resolveCalibrationStatePath` in
+`src/adapters/shared/commands/calibration.ts`). It reads no other folder, and it has no filter on
+session ids. So records written under another root never reach the count: those of a canary run,
+which works under a throwaway project root, and those of a probe run under a root of its own. A
+test pins this ("records written under another project root are not read", in
+`calibration.test.ts`). The other side of it: a probe run with the repository's own root writes
+into the folder the review reads, and nothing takes those records out again.
 
 ### What the agent is told
 
@@ -601,10 +618,15 @@ of an order ("do it now", "merge, then report").
 
 ### Replay, and why the arm speaks
 
-Replayed over the closing texts of seven days of chats on one machine (transcripts stay outside the
-repository; counts only). Both columns read the same 1,800 turn ends.
+The arm was replayed twice over the closing texts of seven days of chats on one machine
+(transcripts stay outside the repository; counts only). The first replay belongs to the change
+that added the arm and carries the labelled reading. The second measures what the later change did
+that gave this check and the ask tool one list of subjects.
 
-|                                   | First version                            | This version                           |
+**The first replay.** Both columns read the same 1,800 turn ends. "As first merged" is the arm as
+it was added, with a list of subjects of its own.
+
+|                                   | First version                            | As first merged                        |
 | --------------------------------- | ---------------------------------------- | -------------------------------------- |
 | Turn ends read                    | 1,800                                    | 1,800                                  |
 | of them with a wrap-up question   | 88                                       | 88                                     |
@@ -614,10 +636,12 @@ repository; counts only). Both columns read the same 1,800 turn ends.
 | Sent back wrongly, first reading  | 2 clear, 3 more doubtful                 | 1 clear, 1 or 2 more doubtful          |
 | Sent back wrongly, second reading | not read                                 | 2 clear, 7 more doubtful               |
 
-All 34 were sent back by the first version too: nothing is sent back now that passed before. None
-of the 34 says that its step cannot be undone, that it costs money, or that a limit covers it.
+All 34 were sent back by the first version too: between these two versions nothing was sent back
+that had passed. None of the 34 says that its step cannot be undone, that it costs money, or that
+a limit covers it.
 
-The 39 that pass now and were sent back before pass on these reasons (a question can have several):
+The 39 that pass as first merged and were sent back by the first version pass on these reasons (a
+question can have several):
 a limit the person set earlier in the chat (13), a note or a summary that limits the step (9), a
 restart of a local server (7), a line with no origin stamp that sets a limit (6), closing a record
 by hand (3), a usage limit (2), a named downside (2), scope (1). For 24 of the 39 a limit is the
@@ -626,7 +650,7 @@ only reason. Over all 150 passes, 89 carry a limit as a reason and 29 rest on it
 **The two readings.** The labels are one reader's judgment, set by the author of the arm. The
 first reading is the one the first version was labelled with; by it one clear error is left (a
 setting of a third-party app that no word in the question marks as one) and one or two doubtful
-ones (one of the three could not be matched to a question again). For this version all 34 were
+ones (one of the three could not be matched to a question again). For the arm as first merged all 34 were
 read again, more strictly, and the two readings are not comparable one to one. By the second reading there are two clear errors, both steps the list above means to pass and
 the patterns miss: the third-party setting, and a recurring job whose schedule stands a paragraph
 above the question. Seven more are doubtful: the text does not settle whether the person wanted to
@@ -636,10 +660,52 @@ come with it, a workflow removed inside a task, local images removed, and script
 control brought in line. About ten of the 34 ask whether to start the next task, and are counted
 as rightly sent back because the workflow rule says to walk on.
 
-**How far these numbers carry.** The patterns were tuned on these same chats, in every round, and
-there is no second sample that was held back. So the rate of wrong send-backs is a lower bound for
-chats the patterns have not seen, not an estimate: 2 in 34 (6%) for the clear errors, and 9 in 34
-(26%) if every doubtful one were wrong.
+**The second replay.** The later change widened what the arm reads as deletion ("remove",
+"discard", "overwrite", "truncate", "empty …" and more), added sending something to customers and
+other people outside, and made the arm drop the place of normal pull request work. To see what
+that did, the arm as first merged and the arm with the shared list were replayed over the same
+turn ends: 304 transcript files touched in the seven days before the replay, a window that starts
+a few hours after the first one's. The script of the first replay was not kept, so this one cuts
+turn ends in its own way (the assistant's last text before the next typed prompt, with the limit
+check reading the chat up to that point), and the two tables do not compare line by line: with
+the arm as first merged it finds 186 questions and 37 send-backs where the first replay found 184
+and 34.
+
+|                                 | As first merged                        | With the shared list                   |
+| ------------------------------- | -------------------------------------- | -------------------------------------- |
+| Turn ends read                  | 1,709                                  | 1,709                                  |
+| of them with a wrap-up question | 51                                     | 51                                     |
+| Permission questions at the end | 186                                    | 186                                    |
+| Passed as real questions        | 149                                    | 152                                    |
+| Sent back                       | 37 (36 closing texts, 1 wrap-up field) | 34 (33 closing texts, 1 wrap-up field) |
+
+- **Passed with the shared list, sent back before: 3.** Two ask whether to remove something and
+  pass on the wider words for deletion: a set of stored items, and a workflow inside a task, the
+  kind the second reading above counted as doubtful. The third asks whether to file a task. It
+  passes on the new entry for sending something to people outside, although its text speaks of
+  output that leaves a folder and not of people: a pass the list does not mean, at the cost of one
+  question.
+- **Sent back with the shared list, passed before: 0.** Dropping the place of pull request work
+  changed no outcome in these chats. It can: a question that names GitHub only as the place where
+  a pull request is opened, or where one that the text says is approved is merged, is sent back
+  when nothing else lets it pass.
+- Eight more questions passed before and pass with the shared list, with another set of reasons
+  recorded.
+- A harmless question that mentions removing something ("Shall I remove the unused import?")
+  passes with the shared list. In these chats the wider words decided 3 of 186 outcomes. The
+  replay cannot say how often they will in other chats.
+- The arm keeps a subject that its sentence denies, and the ask tool drops such a clause. Read the
+  ask tool's way, the arm would have judged all 186 questions the same, reason for reason: in
+  these chats no outcome rests on a denied subject.
+
+The labelled reading was not repeated for the second replay. Its 34 send-backs are all among the
+37 of the arm as first merged on the same turn ends, so the change added no send-back there,
+right or wrong. The rates below are those of the first replay.
+
+**How far these numbers carry.** The patterns were tuned on the chats of the first replay, in
+every round, and no second sample was held back: the second replay reads nearly the same days. So
+the rate of wrong send-backs is a lower bound for chats the patterns have not seen, not an
+estimate: 2 in 34 (6%) for the clear errors, and 9 in 34 (26%) if every doubtful one were wrong.
 
 **Why the arm speaks, and when to look again.** The clear errors are under the one-in-ten bar. With
 more than one of the doubtful ones counted as wrong the rate is over it. The arm speaks all the

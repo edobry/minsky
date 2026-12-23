@@ -872,6 +872,34 @@ describe("one list of subjects, read by this check and by the ask tool", () => {
     expect(askToolSubjects(question)).toContain(SUBJECT_LABEL.outsideVisible);
   });
 
+  // The place is dropped only where it is the pull request step's own. A
+  // second action keeps its place, and so does a merge whose approval the
+  // text leaves open: in doubt the subject stays and the question passes.
+  test.each([
+    [
+      "a second action",
+      "Shall I open a pull request and copy the notes into the public repository?",
+    ],
+    [
+      "a second action after the merge",
+      "The pull request is approved. Shall I merge it and create a release page on GitHub?",
+    ],
+    ["a later step", "Shall I open the pull request, then post the notes on GitHub?"],
+    ["'still has to be'", "The pull request still has to be approved. Shall I merge it on GitHub?"],
+    ["'nobody ... yet'", "Nobody has approved the pull request yet. Shall I merge it on GitHub?"],
+    ["'not fully'", "The pull request is not fully approved. Shall I merge it on GitHub?"],
+    ["'once'", "Shall I merge the pull request on GitHub once it is approved?"],
+    ["'needs to be'", "The pull request needs to be approved first. May I merge it on GitHub?"],
+    [
+      "'pending'",
+      "The pull request is approved, with one review pending. Shall I merge it on GitHub?",
+    ],
+  ])("the place keeps its subject with %s", (_why, question) => {
+    expect(passReasons(question)).toContain(SUBJECT_LABEL.outsideVisible);
+    expect(fires(question)).toBe(false);
+    expect(askToolSubjects(question)).toContain(SUBJECT_LABEL.outsideVisible);
+  });
+
   // The list is one. How a sentence that denies a subject is read stays each
   // check's own: this check cannot tell "not touched" from "not touched yet".
   test("a subject that the sentence denies: kept here, dropped by the ask tool", () => {

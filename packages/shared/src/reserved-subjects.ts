@@ -90,36 +90,74 @@ export const RESERVED_SUBJECTS: ReadonlyArray<ReservedSubject> = [
 /** Link targets name hosts, not subjects: a link to a commit is not a question about GitHub. */
 const LINK_TARGET = /\]\([^)]*\)|\bhttps?:\/\/\S+|\b[a-z]+:\/\/\S+/gi;
 
-/** Opening a pull request, or merging an approved one, is normal work. */
-const OPENS_PULL_REQUEST = /\bopen(s|ing)? (a |an |the |this )?(new )?(pull request|PR\b)/i;
-const MERGES = /\bmerg(e|es|ed|ing)\b/i;
-const PULL_REQUEST = /\b(pull request|PR)\b/i;
-const APPROVED = /\bapproved\b/i;
-const NOT_APPROVED = /(\bnot|n't|\bnever)( yet)?( been)? approved\b/i;
+// Opening a pull request, or merging an approved one, is normal work, and the
+// place it happens in is no subject. The place is taken away only where it is
+// that step's own; everywhere else its words stay and name a subject.
 
 /** Where such a step happens: "on GitHub", "into the public repository". */
-const PULL_REQUEST_PLACE =
-  /\b(on|in|into|to) (the |our )?(public )?(github( repo(sitory)?)?|repo|repository)\b(?! settings)/gi;
+const STEP_PLACE = String.raw`(?:on|in|into|to)\s+(?:the\s+|our\s+)?(?:public\s+)?(?:github(?:\s+repo(?:sitory)?)?|repo|repository)\b(?!\s+settings)`;
 
-function withoutNormalPullRequestWork(text: string): string {
+const PULL_REQUEST_NAME = String.raw`(?:pull\s+request|PR)(?:\s+#?\d+)?`;
+
+/**
+ * "open a pull request on GitHub": the verb, its object and the place, with
+ * nothing between them. Group 1 is the verb and its object.
+ */
+const OPEN_WITH_PLACE = new RegExp(
+  String.raw`(\bopen(?:s|ed|ing)?\s+(?:(?:a|an|the|this|that|my|our)\s+)?(?:(?:new|draft)\s+)*${PULL_REQUEST_NAME})\s+${STEP_PLACE}`,
+  "gi"
+);
+
+/** "merge it on GitHub", "merge the approved pull request into the repository". */
+const MERGE_WITH_PLACE = new RegExp(
+  String.raw`(\bmerg(?:e|es|ed|ing)\s+(?:it|this|that|them|(?:(?:the|this|that|my|our)\s+)?(?:approved\s+)?${PULL_REQUEST_NAME}))\s+${STEP_PLACE}`,
+  "gi"
+);
+
+const PULL_REQUEST = /\b(?:pull\s+request|PR)\b/i;
+
+/** The approval said as a fact: "is approved", "has been approved", "approved and green". */
+const APPROVAL_STATED =
+  /\b(?:is|are|was|were|been|got|it['’]s|that['’]s)\s+(?:now\s+|already\s+)?approved\b|\bapproved\s+(?:and\b|(?:pull\s+request|PR)\b)/i;
+
+/** A word that speaks against an approval or leaves it open. */
+const APPROVAL_IN_DOUBT =
+  /\b(?:not|never|cannot|nobody|no\s+one|still|yet|has\s+to|have\s+to|needs?\s+to|must|should|once|until|unless|before|pending|awaiting|waiting|partly|partially)\b|n['’]t\b/i;
+
+function withoutPullRequestStepPlace(text: string): string {
+  const opened = text.replace(OPEN_WITH_PLACE, "$1 ");
   const approvedMerge =
-    MERGES.test(text) && PULL_REQUEST.test(text) && APPROVED.test(text) && !NOT_APPROVED.test(text);
-  return approvedMerge || OPENS_PULL_REQUEST.test(text)
-    ? text.replace(PULL_REQUEST_PLACE, " ")
-    : text;
+    PULL_REQUEST.test(opened) && APPROVAL_STATED.test(opened) && !APPROVAL_IN_DOUBT.test(opened);
+  return approvedMerge ? opened.replace(MERGE_WITH_PLACE, "$1 ") : opened;
 }
 
 /**
- * `text` without the words that name a place and not a subject: link targets,
- * and the place where a pull request is opened or an approved one is merged
- * ("on GitHub"). GitHub settings, publishing and a merge that is not approved
- * keep their words.
+ * `text` without the words that name a place and not a subject:
+ *
+ *   - a link target;
+ *   - the place a pull request is opened in, when it stands directly after
+ *     the verb and its object ("open a pull request on GitHub");
+ *   - the place of a merge, when it stands directly after the verb and its
+ *     object ("merge it on GitHub") AND the text names a pull request, states
+ *     its approval as a fact, and holds no word that speaks against an
+ *     approval or leaves it open.
+ *
+ * Every other place keeps its words. One after "and" or "then" belongs to
+ * another step ("open a pull request and copy the notes into the public
+ * repository"). GitHub settings are a subject. A merge whose approval is
+ * denied, still to come or only partly there ("still has to be approved",
+ * "nobody has approved it yet", "once it is approved") is not normal work.
+ *
+ * The words of doubt are read in the whole text, so one that is about
+ * something else keeps the place too ("Should I merge it on GitHub?"). That
+ * is the intended direction: a kept place names a subject, and for both
+ * checks a subject named once too often is the cheap error.
  *
  * Both checks read the list on this text. A check that also drops clauses of
  * its own does so on the result, before {@link subjectsNamedIn}.
  */
 export function withoutPlaceWords(text: string): string {
-  return withoutNormalPullRequestWork(text.replace(LINK_TARGET, " "));
+  return withoutPullRequestStepPlace(text.replace(LINK_TARGET, " "));
 }
 
 /**
