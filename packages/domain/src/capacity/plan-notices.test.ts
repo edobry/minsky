@@ -145,7 +145,7 @@ describe("a renewed week", () => {
         trueUntil: null,
       },
     ]);
-    expect(judged).toEqual(["stopped", "renewed", "reset-due", "shared-due"]);
+    expect(judged).toEqual(["stopped", "renewed", "capacity-back", "reset-due", "shared-due"]);
     expect(incomplete).toBe(false);
   });
 
@@ -196,9 +196,14 @@ describe("a renewed week", () => {
     const moved = answer(now, 96, 70, RENEWAL + HOUR);
     for (const later of [cleared, moved]) {
       const { notices, judged } = decide({ now, readings: [...before, ...later] });
-      expect(notices).toEqual([]);
+      expect(notices.filter((n) => n.kind === "renewed")).toEqual([]);
       expect(judged).toContain("renewed");
     }
+    // The cleared week is a used reset, and that is told as such.
+    const kinds = (later: RecentReading[]) =>
+      decide({ now, readings: [...before, ...later] }).notices.map((n) => n.kind);
+    expect(kinds(cleared)).toEqual(["capacity-back"]);
+    expect(kinds(moved)).toEqual([]);
   });
 
   test("the first week ever read, and a week that has already ended, say nothing", () => {
@@ -267,18 +272,22 @@ describe("a reset that is due", () => {
     ];
 
     const falls = used.slice(0, 4);
+    /** Without the notice that capacity came back, which this fall also makes. */
+    const due = (over: Partial<NoticeInput>) =>
+      decide(over).notices.filter((n) => n.kind !== "capacity-back");
 
     test("the used one is not named again", () => {
       const one = grants({ count: 1 });
-      expect(decide({ readings: used, falls, grants: one }).notices).toEqual([]);
+      expect(due({ readings: used, falls, grants: one })).toEqual([]);
       const full = [...used.slice(0, 4), ...answer(MIDWEEK - 5 * MINUTE, 95.4, 96)];
-      const { notices } = decide({ readings: full, falls, grants: one });
+      const notices = due({ readings: full, falls, grants: one });
       expect(notices.map((n) => n.kind)).toEqual(["shared-due"]);
       expect(notices[0]?.text).toEndWith(NO_HELP);
     });
 
     test("the number left does not count it", () => {
-      const [notice] = decide({ readings: used, falls, grants: grants({ count: 2 }) }).notices;
+      const [notice] = due({ readings: used, falls, grants: grants({ count: 2 }) });
+      expect(notice?.key).toBe("reset-due/2026-12-29T07:00Z/1");
       expect(notice?.text).toContain("Time to use a Fable reset (1 left, use by");
     });
   });
@@ -365,7 +374,7 @@ describe("a shared week that is nearly full", () => {
     expect(midweek(50, 50, { grants: grants({}) }).notices).toEqual([]);
     const old = decide({ readings: answer(MIDWEEK - 4 * HOUR, 60, 96) });
     expect(old.notices).toEqual([]);
-    expect(old.judged).toEqual(["stopped", "renewed"]);
+    expect(old.judged).toEqual(["stopped", "renewed", "capacity-back"]);
   });
 });
 
@@ -442,7 +451,7 @@ describe("what cannot be read is silence and a failed check", () => {
   test("an unreadable reset history is not an empty one", () => {
     expect(midweek(60, 96, { grants: null })).toEqual({
       notices: [],
-      judged: ["stopped", "renewed"],
+      judged: ["stopped", "renewed", "capacity-back"],
       incomplete: true,
     });
   });
@@ -450,7 +459,7 @@ describe("what cannot be read is silence and a failed check", () => {
   test("unreadable falls could hide a used reset", () => {
     expect(midweek(96, 70, { grants: grants({}), falls: null })).toEqual({
       notices: [],
-      judged: ["stopped", "renewed"],
+      judged: ["stopped", "renewed", "capacity-back"],
       incomplete: true,
     });
   });
@@ -494,4 +503,100 @@ test("times are written in the given zone", () => {
   const texts = (timeZone: string) => midweek(3, 96, { timeZone }).notices.map((n) => n.text);
   expect(texts(ZONE)[0]).toContain("Tue Dec 29, 2:00 AM");
   expect(texts("America/Los_Angeles")[0]).toContain("Mon Dec 28, 11:00 PM");
+});
+
+describe("capacity that is back", () => {
+  const FULL = at("2026-12-22T20:49");
+  const LOW = at("2026-12-22T21:00");
+  const BACK_KEY = "back/2026-12-23T02:00Z";
+  const full = answer(FULL, 16.2, 99.6);
+  const backs = (readings: RecentReading[], now = LOW + MINUTE) =>
+    decide({ now, readings }).notices.filter((n) => n.kind === "capacity-back");
+
+  test("is read from two answers, with no reset recorded and no falls read", () => {
+    const { notices, judged } = decide({
+      now: LOW + MINUTE,
+      readings: [...full, ...answer(LOW, 1.2, 0.6)],
+    });
+    expect(notices).toEqual([
+      {
+        key: BACK_KEY,
+        kind: "capacity-back",
+        text:
+          "Claude capacity is back at 9:00 PM. Fable 16% to 1%, shared Claude week 100% to 1%: " +
+          "99 shared points back. Good until the week renews Tue Dec 29, 2:00 AM. " +
+          "Waiting chats are woken; you need not tell anyone.",
+        ring: false,
+        triggeredAt: LOW,
+        covers: null,
+        trueUntil: RENEWAL,
+      },
+    ]);
+    expect(judged).toContain("capacity-back");
+  });
+
+  test("the same fall after the renewal time has passed is the renewed week only", () => {
+    const old = answer(at("2026-12-21T22:50"), 16.2, 99.6, OLD_RENEWAL);
+    const { notices } = decide({
+      now: at("2026-12-22T02:11"),
+      readings: [...old, ...answer(at("2026-12-22T02:10"), 1.2, 0.6)],
+    });
+    expect(notices.map((n) => n.kind)).toEqual(["renewed"]);
+  });
+
+  test.each([
+    ["a fall of two points", [16.2, 99.6], [16.2, 97.6], 0],
+    ["a Fable reset that leaves the shared week nearly full", [8, 99.9], [0, 95.9], 0],
+    ["a fall of Fable alone", [99, 60], [0.4, 10.5], 1],
+    ["a fall of the shared week while Fable was hardly used", [3, 99], [1, 40], 1],
+    ["a fall of the shared week while Fable stays in use", [30, 99], [28, 40], 0],
+  ] as const)("%s", (_name, [fable, shared], [fableAfter, sharedAfter], count) => {
+    const readings = [...answer(FULL, fable, shared), ...answer(LOW, fableAfter, sharedAfter)];
+    expect(backs(readings)).toHaveLength(count);
+  });
+
+  test("two falls in one week are two events", () => {
+    const second = at("2026-12-22T23:40");
+    const readings = [
+      ...full,
+      ...answer(LOW, 1.2, 0.6),
+      ...answer(second - 10 * MINUTE, 9, 97),
+      ...answer(second, 0.3, 0.4),
+    ];
+    expect(backs(readings, second + MINUTE).map((n) => n.key)).toEqual([
+      BACK_KEY,
+      "back/2026-12-23T04:40Z",
+    ]);
+  });
+
+  test("keeps its key while the week goes on, and ends with the week", () => {
+    const readings = [...full, ...answer(LOW, 1.2, 0.6), ...answer(MIDWEEK - MINUTE, 20, 30)];
+    expect(backs(readings, MIDWEEK).map((n) => n.key)).toEqual([BACK_KEY]);
+    expect(backs(readings, RENEWAL + MINUTE)).toEqual([]);
+  });
+
+  test("a crossing of 95% after a fall has a key of its own, so it is told again", () => {
+    const again = at("2026-12-24T10:00");
+    const { notices } = decide({
+      now: again + MINUTE,
+      readings: [...full, ...answer(LOW, 1.2, 0.6), ...answer(again, 20, 95.3)],
+    });
+    expect(notices.filter((n) => n.ring).map((n) => n.key)).toEqual([
+      "shared-due/2026-12-29T07:00Z/1",
+    ]);
+    // With no fall the key is the one sent before this was built.
+    expect(midweek(3, 95.3).notices.map((n) => n.key)).toEqual([SHARED_KEY]);
+  });
+
+  test("a fall of the week before is not counted into this week's keys", () => {
+    const old = [
+      ...answer(at("2026-12-20T10:00"), 16, 99.6, OLD_RENEWAL),
+      ...answer(at("2026-12-20T10:10"), 1, 0.6, OLD_RENEWAL),
+    ];
+    const { notices } = midweek(3, 95.3, {
+      readings: [...old, ...answer(MIDWEEK - 5 * MINUTE, 3, 95.3)],
+    });
+    expect(notices.filter((n) => n.ring).map((n) => n.key)).toEqual([SHARED_KEY]);
+    expect(notices.filter((n) => n.kind === "capacity-back")).toEqual([]);
+  });
 });

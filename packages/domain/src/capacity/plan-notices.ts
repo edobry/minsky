@@ -12,6 +12,9 @@
  *
  * The rules for using a reset (95%, the renewal comes first) stay in `reset-strategy.ts`. Its text
  * is written for an agent, so the texts here are built from its fields.
+ *
+ * "Capacity is back" needs no recorded reset: it is read from two answers in a row with the fall
+ * rule of `reset-use.ts`. A wait started by a chat ends on it (`capacity-wait.ts`).
  */
 import { recentPaceFrom } from "./recommendation";
 import { RECENT_WINDOW_MS, type RecentReading } from "./recent-history";
@@ -27,13 +30,14 @@ import {
   SHARED_SCOPE,
   unusedGrants,
   WEEK_MINUTES,
+  weekFell,
   type CountingGrant,
   type WeekReading,
 } from "./reset-use";
 import type { GrantView } from "./promotions";
 import type { SampleOutcome } from "./sampler";
 
-export type NoticeKind = "stopped" | "renewed" | "reset-due" | "shared-due";
+export type NoticeKind = "stopped" | "renewed" | "capacity-back" | "reset-due" | "shared-due";
 
 export interface PlanNotice {
   /** Made of times from the stored data only; the same event always has the same key. */
@@ -273,6 +277,48 @@ function renewedNotice(answers: readonly Answer[], now: number, times: Times): P
   };
 }
 
+/** The steps in which a week fell before it renewed, oldest first. */
+function fallsIn(answers: readonly Answer[]): { before: Answer; after: Answer }[] {
+  const levels = (a: Answer) => ({ ...a, at: a.observedAt });
+  const out: { before: Answer; after: Answer }[] = [];
+  answers.forEach((after, i) => {
+    const before = answers[i - 1];
+    if (before !== undefined && weekFell(levels(before), levels(after)))
+      out.push({ before, after });
+  });
+  return out;
+}
+
+/**
+ * One notice for every fall of this week that left both allowances under 95%. A Fable reset that
+ * leaves the shared week nearly full frees nothing, so it is not one. One answer is enough: waiting
+ * for a second would delay every waiting chat by another check.
+ */
+function backNotices(answers: readonly Answer[], now: number, times: Times): PlanNotice[] {
+  const free = ({ shared, fable }: Answer) => shared < RESET_AT_PERCENT && fable < RESET_AT_PERCENT;
+  return fallsIn(answers)
+    .filter(({ after }) => free(after) && after.renewsAt > now)
+    .map(({ before, after }) => {
+      const back = before.shared - after.shared;
+      const points = back >= LEAST_POINTS_BACK ? `: ${whole(back)} shared points back` : "";
+      return {
+        key: `back/${keyTime(after.observedAt)}`,
+        kind: "capacity-back" as const,
+        text:
+          `Claude capacity is back at ${times.clock(after.observedAt, now)}. ` +
+          `${FABLE} ${whole(before.fable)}% to ${whole(after.fable)}%, ` +
+          `${SHARED_WEEK} ${whole(before.shared)}% to ${whole(after.shared)}%${points}. ` +
+          `Good until the week renews ${times.full(after.renewsAt)}. ` +
+          "Waiting chats are woken; you need not tell anyone.",
+        // The owner used the reset himself: this only confirms that it was seen.
+        ring: false,
+        triggeredAt: after.observedAt,
+        covers: null,
+        trueUntil: after.renewsAt,
+      };
+    });
+}
+
 /** How many of this grant's resets look used since it was confirmed. */
 const usesOf = ({ uses }: ResetStrategy, id: string): number =>
   (uses ?? []).filter((u) => u.id === id).length;
@@ -399,9 +445,11 @@ function dueNotices(
       hard: false,
     });
   const strategy = ask(grants, falls);
-  // The last part is for counting the resets used this week, so that a second crossing is told as
-  // well. Until that is built it stays 0 and only the first one is.
-  const keyOf = (kind: NoticeKind) => `${kind}/${keyTime(answer.renewsAt)}/0`;
+  // The last part counts the falls of this week, so that a crossing after a used reset has a key of
+  // its own and is told again.
+  const weekStart = answer.renewsAt - WEEK_MS;
+  const fallen = fallsIn(answers).filter(({ after }) => after.observedAt > weekStart).length;
+  const keyOf = (kind: NoticeKind) => `${kind}/${keyTime(answer.renewsAt)}/${fallen}`;
 
   const state = strategy?.state;
   const helpful = helpfulReset(strategy, grants, ask);
@@ -493,6 +541,8 @@ export function decideNotices(input: NoticeInput): NoticeDecision {
     judged.push("renewed");
     const renewed = renewedNotice(answers, now, times);
     if (renewed !== null) notices.push(renewed);
+    judged.push("capacity-back");
+    notices.push(...backNotices(answers, now, times));
     if (grants !== null && falls !== null && now - answer.observedAt <= READING_MAX_AGE_MS) {
       judged.push("reset-due", "shared-due");
       notices.push(...dueNotices(answers, answer, grants, falls, input, times));
