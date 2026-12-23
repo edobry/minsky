@@ -147,8 +147,11 @@ cd .. && bun test --preload ./tests/setup.ts --timeout=15000 ./evals/agent/compa
 
 The Python tests run in an order drawn from `COMPARISON_TEST_SEED`; without it a seed is picked
 and printed. They use a stand-in server script and made-up texts, and start no model, no Docker
-and no network connection beyond this machine. CI does not run the Python tests under `evals/`;
-adding them to CI belongs to a separate task, so until then they are run by hand.
+and no network connection beyond this machine.
+
+CI runs `cost.test.ts`, as a step of its test job: `bun run test:evals-comparison`. CI does not
+run the two Python test files. Adding Python tests under `evals/` to CI belongs to a separate
+task, so until then they are run by hand.
 
 ## The first trial
 
