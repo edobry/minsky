@@ -83,6 +83,7 @@ export function formatDriveMessage(result: SessionPrDriveResult): string {
         ...(result.checks.workflowRunsUnreadable
           ? [`  ${result.checks.workflowRunsUnreadable}`]
           : []),
+        ...(result.checks.checkRunsIncomplete ? [`  ${result.checks.checkRunsIncomplete}`] : []),
       ].join("\n");
     }
     case "NOT_FINISHED":

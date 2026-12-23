@@ -127,11 +127,13 @@ export function deriveNeedsYou({ state, approved, checks }: NeedsYouInput): Need
 
   // 5. CI still running: the system is working.
   if (checks && checks.pending > 0) {
+    const runs = [...new Set(checks.unfinishedRuns?.map((run) => run.name))];
+    const progress = `${checks.passed}/${checks.total} complete`;
     return {
       level: "waiting",
       kind: "ci-running",
       headline: "CI running",
-      note: `${checks.passed}/${checks.total} complete`,
+      note: runs.length > 0 ? `${progress} · unfinished: ${runs.join(", ")}` : progress,
     };
   }
 
@@ -143,7 +145,7 @@ export function deriveNeedsYou({ state, approved, checks }: NeedsYouInput): Need
       level: "needs-you",
       kind: "awaiting-merge",
       headline: "Awaiting your merge",
-      note: checks ? undefined : "CI state unknown",
+      note: checks && !checks.notConfirmed ? undefined : "CI state unknown",
     };
   }
 
