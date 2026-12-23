@@ -1171,6 +1171,25 @@ export async function getPullRequestDetails(
 }
 
 /**
+ * The unified diff of one PR. Needs only an authenticated Octokit, so read paths
+ * with no repository backend or session provider can call it (mt#5678).
+ */
+export async function fetchPullRequestDiffText(
+  octokit: Octokit,
+  owner: string,
+  repo: string,
+  prNumber: number
+): Promise<string> {
+  const response = await octokit.request("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
+    owner,
+    repo,
+    pull_number: prNumber,
+    headers: { accept: "application/vnd.github.v3.diff" },
+  });
+  return String((response as { data?: unknown }).data || "");
+}
+
+/**
  * Get PR diff and optional stats.
  */
 export async function getPullRequestDiff(
@@ -1219,13 +1238,7 @@ export async function getPullRequestDiff(
     },
   });
 
-  const diffResponse = await octokit.request("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
-    owner: gh.owner,
-    repo: gh.repo,
-    pull_number: prNumber,
-    headers: { accept: "application/vnd.github.v3.diff" },
-  });
-  const diff = String((diffResponse as { data?: unknown }).data || "");
+  const diff = await fetchPullRequestDiffText(octokit, gh.owner, gh.repo, prNumber);
 
   const filesResponse = await octokit.rest.pulls.listFiles({
     owner: gh.owner,
