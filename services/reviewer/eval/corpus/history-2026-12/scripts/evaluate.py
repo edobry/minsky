@@ -1,4 +1,5 @@
-"""One command for every figure of mt#6069: python3 evaluate.py. Reads sample.json and the results."""
+"""python3 evaluate.py: the figures of the second look (mt#6069); figures.py prints these and the rest.
+Reads sample.json and the results."""
 import json,os,subprocess,collections,math,itertools,statistics as st
 H=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); ROOT=os.path.abspath(H+"/../../../../.."); S=json.load(open(H+"/sample.json")); C=H+"/sizes.json"
 sizes=json.load(open(C)) if os.path.exists(C) else {}

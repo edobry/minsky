@@ -34,6 +34,7 @@ async function shortOf(): Promise<string | undefined> {
   if (!(used <= 80)) return `week at ${used}%`;
   const health: any = await fetch("http://127.0.0.1:51284/health", { signal: AbortSignal.timeout(8000) }).then((r) => r.json()).catch(() => ({}));
   if ((health.inflightCount ?? 0) >= 5) return `${health.inflightCount} pull request reviews running`;
+  return undefined;
 }
 let failed = 0, done = 0, stop = "";
 say(`${todo.length} to do of the first ${upTo}`);

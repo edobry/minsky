@@ -48,34 +48,38 @@ reviewed and scanned line by line as if it were source. The unpacked files are l
 | `sizes.json`           | Changed lines per merge commit.                                            |
 | `findings-sample.json` | The 100 drawn findings.                                                    |
 | `checks/`              | Checks of those findings: `<id>-full.json` and `<id>-claim.json`.          |
-| `scripts/`             | The scripts that drew, ran and evaluated. Stored as a record, not linted.  |
+| `scripts/`             | The scripts that drew, ran and evaluated. Not linted; `.ts` typechecked.           |
 
 There are 130 check files: 100 `full`, which were given the reporter's reasoning, and 30 `claim`,
 which were given only the one-sentence claim.
 
 ## Changes to the raw output
 
-In 10 review files the user and password part of example database URLs was removed, 22 places, by
-`scripts/mask-example-passwords.py`:
+10 review files were changed in 22 places by `scripts/mask-example-passwords.py`, which works on
+example database URLs:
 
 - under `results/`: `2378-1.json`, `3921-1.json`, `4000-1.json`, `4117-1.json`, `4422-1.json`,
   `4435-2.json`, `4439-1.json`
 - under `results/reused/mt6020/`: `4319.json`, `4368.json`, `4369.json`
 
-`(userinfo removed)` stands where that part was; in one place a later `@` on the same run of text
-became `(at)`. Every other data file is byte-identical to what the model returned.
+In 21 places the user and password part of a URL was removed, and `(userinfo removed)` stands where
+it was. In one place, in `results/reused/mt6020/4368.json`, an `@` became `(at)`. What stands before
+it is a postgres URL with an empty host part and a four-digit port, with no user and no password,
+followed in the same run of text by a separate JSON field whose value is a short address containing
+`@`. Nothing was hidden there. Every other data file is byte-identical to what the model returned.
 
 ## Print the figures
 
 From this folder, after unpacking:
 
 ```
-python3 -I scripts/evaluate.py
-python3 -I scripts/evaluate-checks.py
+python3 -I scripts/figures.py
 ```
 
-Neither calls a model. `evaluate.py` runs `git diff` only for a merge that is missing from
-`sizes.json`.
+This one command runs `evaluate.py` (the second look) and `evaluate-checks.py` (the check of the
+findings) and then prints the serious real faults left per merged pull request. It calls no model.
+`evaluate.py` rewrites `sizes.json` on every run. It runs `git diff` only for a merge that is missing
+from `sizes.json`, and a `git diff` that fails for such a merge is recorded as 0 lines.
 
 The other scripts are how the data was made. `replay.mjs` and `check.mjs` call a model. They need
 the environment variable `FROZEN`: the root of a frozen checkout of this repository whose reviewer
@@ -113,11 +117,11 @@ the same verdict in 83% of 71 pairs.
 - By place: 70 findings were in code (29 serious, 35 minor), 30 in documents (1 serious, 28 minor).
 - By kind, serious and minor: logic 15 and 13, a test or check that cannot fail 5 and 4, lost data 3
   and 0, error handling 3 and 5, concurrency 2 and 0, a wrong document or comment 1 and 37, settings
-  or deploy 1 and 1.
+  or deploy 1 and 1, other 0 and 2, performance 0 and 1.
 - The second check with the claim alone gave the same verdict in 29 of 30 pairs (one serious became
   minor).
 - Serious real faults left per merged pull request (findings per pull request times the serious
-  share): sol about 0.23, terra about 0.45. With the ranges of the shares alone: 0.13 to 0.36 and
+  share): sol about 0.23, terra about 0.45. With the ranges of the shares alone: 0.14 to 0.36 and
   0.30 to 0.63. They overlap slightly, so this is a hint, not a shown difference.
 
 ## Limits
@@ -128,6 +132,19 @@ the same verdict in 83% of 71 pairs.
 - Only two groups were checked: sol and terra. The findings on changes first reviewed by `gpt-5`,
   `claude-sonnet-4-6` and `claude-opus-5-6` were not.
 - Pull request 4028 is left out: its diff is too large for a review.
+- The unadjusted shares stand beside each other for five models although the groups differ.
+- `claude-opus-5-6` has only 2, 4 and 10 pull requests in three of its size groups.
+- Kinds of changes were not a group in the draw.
 
-Turning these cases into rows of `ground-truth-v1.jsonl` is not done here. This record was made for
-the task that ordered this measurement.
+## What is missing to use these as benchmark rows
+
+Turning these cases into rows of `ground-truth-v1.jsonl` is not done here. What is missing:
+
+- No code-context window around each finding. The corpus rows carry plus and minus 80 lines.
+- The labels are a model's verdicts (REAL-SERIOUS, REAL-MINOR, PRE-EXISTING, FALSE, UNDECIDED), not
+  the corpus's outcome labels, and no mapping between the two exists.
+- No row ids in the corpus's form.
+- Only 100 findings carry a verdict. The other findings of the 744 reviews carry none.
+- No judge panel and no human label.
+
+This record was made for the task that ordered this measurement.
