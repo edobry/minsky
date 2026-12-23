@@ -78,15 +78,20 @@ const LEAD_ORDER = leadingVerb(ORDER_VERBS);
 const LATER_ORDER = leadingVerb(LATER_CLAUSE_VERBS);
 
 /** A colon or a spaced dash: what comes before it introduces what comes after. */
-const CLAUSE_BREAK = /:\s+|\s+[—–]\s+/;
+const CLAUSE_BREAK = /:\s+|\s+[—–-]\s+/;
+
+/** A title that opens by saying the need is not an order, whatever follows. */
+const STATEMENT_OF_NEED = /^(?:please\b|i need\b|i can(?:not|['’]t)\b)/i;
 
 function findOrderVerb(title: string): string | null {
   const plain = title.trim().replace(/^[*_"'`([]+/, "");
+  if (STATEMENT_OF_NEED.test(plain)) return null;
   const [lead = "", ...later] = plain.split(CLAUSE_BREAK);
 
   // "Delete the old folders?" is a question. "Decide the RFC: should …?" is an
   // order with a question after it.
-  const isOneQuestion = later.length === 0 && /\?(\s|$)/.test(lead);
+  const [firstSentence = ""] = lead.split(/(?<=[.?!])\s+/);
+  const isOneQuestion = later.length === 0 && firstSentence.endsWith("?");
   const leadVerb = isOneQuestion ? undefined : LEAD_ORDER.exec(lead)?.[1];
   if (leadVerb) return leadVerb;
 

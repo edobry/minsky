@@ -59,7 +59,6 @@ import {
 import type { Ask, AskKind, AskState, AskOption, ContextRef } from "@minsky/domain/ask/types";
 import { reconcile, type ReconcileResult } from "@minsky/domain/ask/reconciler";
 import { getOpenIncidentAsks } from "@minsky/domain/ask/queries";
-import { describeOrderTitle } from "@minsky/domain/ask/title-order";
 import {
   policyFirstRoute,
   buildPolicyClosedEvent,
@@ -122,6 +121,7 @@ import {
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import {
   computeFormLintMatches,
+  computeFormWarnings,
   findSerializedParameterArtifact,
   type FormLintMatch,
 } from "@minsky/domain/ask/form-lint";
@@ -1963,14 +1963,14 @@ export type AsksCreateResult = (RoutedAsk | SuspendedAsk | ElicitationClosedAsk)
   waitCommand?: string;
 };
 
+/** What `asks.edit` returns: the edited ask, and the advisory form warnings on it. */
+export type AsksEditResult = { ask: Ask; formWarnings: string[]; packagingReminder: string };
+
 /**
  * Returned with every filed or edited ask (mt#5923). It stands where a standing
  * order to run `/escalation-packaging` before each question used to: said at the
  * moment it applies, and it never blocks.
  */
-/** What `asks.edit` returns: the edited ask, and a warning if its title is an order. */
-export type AsksEditResult = { ask: Ask; formWarnings: string[]; packagingReminder: string };
-
 export const PACKAGING_REMINDER =
   "Can this ask be decided from its own text: what is asked, each option and what it costs?\n" +
   "If not, fix it with asks_edit. For a hard case, use /escalation-packaging.";
@@ -2579,11 +2579,17 @@ export function registerAsksCommands(
           metadata: params.metadata as Record<string, unknown> | undefined,
           editor: params.editor as string | undefined,
         });
-        // mt#6145: judged on the ask as it now reads, whichever field changed.
-        const orderTitle = describeOrderTitle(edited.ask);
         return {
           ...edited,
-          formWarnings: orderTitle ? [orderTitle] : [],
+          // mt#6145: the checks `asks.create` reports, on the ask as it now reads.
+          formWarnings: computeFormWarnings({
+            kind: edited.ask.kind,
+            question: edited.ask.question,
+            options: edited.ask.options,
+            forceImmediate: edited.ask.forceImmediate,
+            severity: edited.ask.severity,
+            title: edited.ask.title,
+          }),
           packagingReminder: PACKAGING_REMINDER,
         };
       },

@@ -60,6 +60,13 @@ describe("asks order-title warning", () => {
     const ordered = await run("asks.edit", { id: created.id, title: "Approve the logo" });
     expect(orderWarnings(ordered)).toHaveLength(1);
 
+    // Editing another field still reports the other form warnings (mt#6145).
+    const jargon = await run("asks.edit", {
+      id: created.id,
+      question: "ADR-040 is ready to read.",
+    });
+    expect((jargon.formWarnings ?? []).some((w) => w.includes("domain jargon"))).toBe(true);
+
     const reworded = await run("asks.edit", {
       id: created.id,
       title: "I need permission to use the logo",

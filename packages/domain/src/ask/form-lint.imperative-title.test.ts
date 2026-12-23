@@ -38,8 +38,12 @@ describe("imperative-title", () => {
     expect(titleMatches(title)).toHaveLength(1);
   });
 
-  test("warns when a question follows the order", () => {
-    expect(titleMatches("Decide the RFC: should an agent have a sense of time?")).toHaveLength(1);
+  test.each([
+    "Decide the RFC: should an agent have a sense of time?",
+    "Decide the RFC. Should an agent have a sense of time?",
+    "Decide the RFC - should an agent have a sense of time?",
+  ])("warns when a question follows the order: %s", (title) => {
+    expect(titleMatches(title)).toHaveLength(1);
   });
 
   test.each([
@@ -66,6 +70,9 @@ describe("imperative-title", () => {
     "Telegram poller singleton: build it, build part of it, or drop it?",
     "Review of the billing design is waiting on you",
     "Name for the new page",
+    "I need a decision: approve or reject the plan",
+    "Please choose — pick one of the two",
+    "I can't go on until you choose: confirm the region",
     "22 of 135 interceptors fall outside the model",
   ])("passes a statement of need or a question: %s", (title) => {
     expect(titleMatches(title)).toHaveLength(0);
