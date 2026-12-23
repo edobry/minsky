@@ -595,10 +595,14 @@ export interface IsolationWindow {
   readonly from: number;
   readonly to: number;
   /**
-   * When the sampler could mark a reading: a version of the record that covered the reading was
-   * in force as it was observed.
+   * When the sampler could mark a reading: one version of the record covered it as it was
+   * observed (`from` to `to`) and was still in force when it was received (before `until`).
    */
-  readonly markable: readonly { readonly from: number; readonly to: number }[];
+  readonly markable: readonly {
+    readonly from: number;
+    readonly to: number;
+    readonly until: number;
+  }[];
 }
 
 /** Where the window of the last of `versions` starts. */
@@ -624,6 +628,7 @@ export function isolationWindows(
       markable: e.versions.map((v, i) => ({
         from: Math.max(v.appliedAt, windowFrom(e.versions.slice(0, i + 1))),
         to: Math.min(v.endedAt ?? Number.MAX_SAFE_INTEGER, v.record.endsAt),
+        until: v.endedAt ?? Number.MAX_SAFE_INTEGER,
       })),
     }));
 }
@@ -698,7 +703,13 @@ export function promotionalIsolator(
   );
   const unmarkable = (row: ObservationKey, w: IsolationWindow): boolean =>
     row.receivedAt === null ||
-    !w.markable.some((m) => row.observedAt >= m.from && row.observedAt < m.to);
+    // The sampler marks on receipt, against the version in force by then.
+    !w.markable.some(
+      (m) =>
+        row.observedAt >= m.from &&
+        row.observedAt < m.to &&
+        (row.receivedAt ?? row.observedAt) < m.until
+    );
   const all = [...windows.values()];
   return (row) => marked.has(keyOf(row)) || all.some((w) => inWindow(row, w) && unmarkable(row, w));
 }

@@ -59,7 +59,12 @@ export type PromotionNotice =
        */
       readonly declineRecord?: PromotionRecord;
     }
-  | { readonly kind: "wording"; readonly text: string };
+  | {
+      readonly kind: "wording";
+      readonly text: string;
+      /** A dated boost that has not started yet: it can be recorded from then on. */
+      readonly startsAt?: number;
+    };
 
 const noticeItem = z.object({ text: z.string() });
 
@@ -187,11 +192,15 @@ export function detectPromotionNotice(
   // The wording describes the boost that has just ended.
   if (running.length === 0 && source.dated.length > 0) return null;
   const [boost, another] = running;
-  const record =
-    // One that has not started is only quoted: nobody can yet say whether the account has it.
-    boost === undefined || another !== undefined || boost.from > now
-      ? null
-      : candidateRecord(boost, cachedAt.data);
+  const candidate =
+    boost === undefined || another !== undefined ? null : candidateRecord(boost, cachedAt.data);
+  // One that has not started is only quoted: nobody can yet say whether the account has it.
+  const upcoming = boost !== undefined && candidate !== null && boost.from > now ? boost : null;
+  const startsAt = upcoming?.from ?? null;
+  const record = upcoming === null ? candidate : null;
+  if (upcoming !== null && entries !== null) {
+    if (decidedEnds(entries, upcoming).some((end) => end >= upcoming.to)) return null;
+  }
   if (boost !== undefined && record !== null) {
     if (entries === null) return null;
     const ends = decidedEnds(entries, boost);
@@ -201,5 +210,6 @@ export function detectPromotionNotice(
     return { kind: "dated", record, extension: true, declineRecord };
   }
   const text = source.texts.map(plainText).find((candidate) => candidate !== "");
-  return text === undefined ? null : { kind: "wording", text };
+  if (text === undefined) return null;
+  return { kind: "wording", text, ...(startsAt === null ? {} : { startsAt }) };
 }

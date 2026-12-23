@@ -284,7 +284,8 @@ the rest no longer fits; its claim is refused as `not-claimable`. A job already 
 is refused as `job-already-claimed`. A claim expires at the advice's hard expiry and is never
 extended: after it, recheck with fresh evidence and claim again. An expired claim that was not
 released still counts against a reading captured before it expired, since that reading cannot show
-what the work spent. Only its claimer can release it, and only before it expires.
+what the work spent. Only the newest unreleased claim per job and supervisor counts, so claiming a
+job again does not reserve it twice. Only its claimer can release a claim, expired or not.
 With telemetry off no claim is made, since exclusivity could not be recorded. If any stored row
 cannot be read, claims are refused (`claim-history-unreadable`) and advice abstains, because the
 unreadable row may be a live reservation.

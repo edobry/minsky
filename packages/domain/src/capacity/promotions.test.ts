@@ -614,8 +614,9 @@ test("the account binding is the same derived token capacity assess reports", ()
   expect(accountBindingFor("anthropic", "acct-1")).toBe(expected);
 });
 
+const BINDING = "0123456789abcdef";
+
 describe("calibration isolation: imports, late bounds and updates", () => {
-  const BINDING = "0123456789abcdef";
   const HOUR = 3_600_000;
   const START = at("2026-12-21T00:00:00-08:00");
   const ENTERED = NOW;
@@ -709,5 +710,37 @@ describe("calibration isolation: imports, late bounds and updates", () => {
     expect(isolator(events, [marked])(marked)).toBe(false);
     const inside = row(START + 3 * HOUR);
     expect(isolator(events, [inside])(inside)).toBe(true);
+  });
+});
+
+describe("calibration isolation: sampled after a change", () => {
+  const HOUR = 3_600_000;
+  const record = { ...proven("p"), observedAt: "2026-12-21T08:00:00-08:00" };
+  const row = (observedAt: number, receivedAt: number) => ({
+    provider: "anthropic",
+    limitId: "claude",
+    scope: "all",
+    durationMinutes: 10_080,
+    observedAt,
+    receivedAt,
+  });
+
+  test.each([
+    [
+      "a withdrawal and restore",
+      [
+        { action: "withdraw", id: "p" },
+        { action: "record", record },
+      ],
+    ],
+    ["a correction", [{ action: "record", record: { ...record, plan: "max" } }]],
+  ])("a reading observed before %s and received after it is isolated", (_name, changes) => {
+    const events = replay([
+      { now: NOW, raw: { action: "record", record } },
+      ...changes.map((raw) => ({ now: NOW + HOUR, raw })),
+    ]);
+    const isolate = promotionalIsolator(new Map([[BINDING, foldPromotions(events)]]), []);
+    expect(isolate(row(NOW + HOUR - 1_000, NOW + HOUR + 1_000))).toBe(true);
+    expect(isolate(row(NOW + HOUR - 2_000, NOW + HOUR - 1_000))).toBe(false);
   });
 });

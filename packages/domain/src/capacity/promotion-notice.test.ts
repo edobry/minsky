@@ -468,7 +468,26 @@ describe("a boost that has not started", () => {
   test("is quoted but not asked about until it starts", () => {
     const before = Date.parse(START) - HOUR;
     const source = { cachedAt: before - HOUR };
-    expect(detect(source, NO_HISTORY, before)).toEqual({ kind: "wording", text: DECEMBER });
+    expect(detect(source, NO_HISTORY, before)).toMatchObject({ kind: "wording", text: DECEMBER });
     expect(dated(detect(source, NO_HISTORY, Date.parse(START))).record.id).toBe(BOOST_ID);
+  });
+});
+
+describe("a boost with a known later start", () => {
+  const before = Date.parse(START) - HOUR;
+  const source = { cachedAt: before - HOUR };
+
+  test("says when it starts", () => {
+    expect(detect(source, NO_HISTORY, before)).toEqual({
+      kind: "wording",
+      text: DECEMBER,
+      startsAt: Date.parse(START),
+    });
+  });
+
+  test("is not quoted once the account has decided on it", () => {
+    expect(detect(source, history(byHand(), confirm(HAND_ID)), before)).toBeNull();
+    expect(detect(source, history(byHand(), withdraw(HAND_ID)), before)).toBeNull();
+    expect(detect(source, history(byHand(), confirm(HAND_ID, "not-shown")), before)).toBeNull();
   });
 });

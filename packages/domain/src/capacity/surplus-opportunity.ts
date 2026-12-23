@@ -235,6 +235,19 @@ const isActive = (c: SurplusClaim, now: number): boolean => !c.released && c.exp
 /** A reading captured before a claim expired cannot show what the claimed work spent. */
 const isUnseen = (c: SurplusClaim, p: Pool): boolean => !c.released && p.capturedAt < c.expiresAt;
 
+/**
+ * The newest unreleased claim of each supervisor on each job. A job claimed again after its claim
+ * expired is one draw, not two.
+ */
+function newestPerJob(claims: readonly SurplusClaim[]): SurplusClaim[] {
+  const newest = new Map<string, SurplusClaim>();
+  for (const c of claims) {
+    const key = `${c.jobKey}|${c.supervisor}`;
+    if (!c.released && c.at >= (newest.get(key)?.at ?? c.at)) newest.set(key, c);
+  }
+  return [...newest.values()];
+}
+
 function poolLine(
   p: Pool,
   input: SurplusInput,
@@ -242,7 +255,7 @@ function poolLine(
   jobKey: string,
   ctx: AssessContext
 ): PoolLine {
-  const reserved = ctx.claims
+  const reserved = newestPerJob(ctx.claims)
     .filter((c) => (isActive(c, ctx.now) || isUnseen(c, p)) && c.jobKey !== jobKey)
     .flatMap((c) => c.pools.filter((x) => x.pool === p.id).map((x) => x.percent))
     .reduce((a, b) => a + b, 0);
@@ -533,7 +546,8 @@ export function planRelease(
   const claim = foldClaims(events).find(
     (c) => c.claimId === args.claimId && c.supervisor === args.supervisor
   );
-  if (claim === undefined || !isActive(claim, args.now)) {
+  // An expired claim can still hold surplus against an older reading, so it can be released too.
+  if (claim === undefined || claim.released) {
     return "no-active-claim-for-this-supervisor";
   }
   return { type: "released", claimId: args.claimId, supervisor: args.supervisor, at: args.now };

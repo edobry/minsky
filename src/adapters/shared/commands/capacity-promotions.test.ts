@@ -354,6 +354,18 @@ describe("a boost Claude Code announces (mt#5799)", () => {
     });
   });
 
+  test("before the boost starts, says when it starts and offers no commands", async () => {
+    const source = { ...DATED, cachedAt: Date.parse("2026-12-21T17:30:00Z") };
+    const early = announcing(source);
+    early.setNow(Date.parse("2026-12-21T18:00:00Z"));
+    const { notice } = await early.read();
+    expect(Object.keys(notice).sort()).toEqual(["kind", "next", "startsAt", "text"]);
+    expect(notice.next).toContain("2026-12-21T19:00:00.000Z");
+    expect(notice.next).toContain("recorded then");
+    expect(notice.next).not.toContain("No exact times");
+    expect(early.byBinding.size).toBe(0);
+  });
+
   test("wording alone is quoted, with no record and no commands", async () => {
     const { notice } = await announcing({ ...DATED, dated: [] }).read();
     expect(Object.keys(notice).sort()).toEqual(["kind", "next", "text"]);

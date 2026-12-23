@@ -37,7 +37,9 @@ What comes out is one of three things:
   and that a chat can be told whether the account has it. `capacity promotions` returns it under
   `notice`, with a complete record and the commands for both answers.
 - **Wording only.** No single entry with exact times was found, or the boost has not started. The
-  page quotes what Claude Code shows and asks for nothing. A date that appears only in that text is never used.
+  page quotes what Claude Code shows and asks for nothing. For a boost with a known later start,
+  `capacity promotions` also says when it starts, and says nothing once the account has decided on
+  it. A date that appears only in that text is never used.
 - **Nothing.** This means that no notice was seen, never that there is no promotion.
 
 ### Answering
@@ -345,7 +347,7 @@ unmarked. With no promotion history at all, nothing is marked and nothing is wit
   provider, since stored readings do not carry the native account and could not have been marked;
 - in the same way, unmarked readings inside a window that were imported after the fact (they have
   no receipt time), or were observed while the version of the record then in force did not cover
-  them.
+  them when they were observed, or had been replaced or withdrawn by the time they were received.
 
 A boost with no stated start is taken to run from the earliest time any version of its record
 shows it: the observation, or `start.notAfter` when that is earlier. Re-recording a boost with a
