@@ -10,7 +10,7 @@
  *   better than a repeated one.
  * - **Only while it is true.** A waiting notice takes the text of the latest check, and is removed
  *   when a check finds that it no longer holds. Its key is then free again. A check that could not
- *   judge its kind changes nothing.
+ *   judge its kind changes nothing, but a notice past its own end is removed even then.
  * - **Nothing old.** The first time a kind is judged on a machine, what holds then is stored as
  *   `baseline` and not sent. A notice whose reading or tick is over a day old is `too-old`.
  * - **Few.** At most three messages in 24 hours, the ones that ring first, and one about stopped
@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS notice (
   text TEXT NOT NULL,
   ring INTEGER NOT NULL,
   covers TEXT,
+  true_until INTEGER,
   triggered_at INTEGER NOT NULL,
   decided_at INTEGER NOT NULL,
   sent_at INTEGER,
@@ -119,15 +120,29 @@ export function noticeOutbox(db: Database): NoticeOutbox {
             .map((r) => r.kind)
         );
         const file = db.query(
-          `INSERT INTO notice (key, kind, text, ring, covers, triggered_at, decided_at, outcome)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO notice
+             (key, kind, text, ring, covers, true_until, triggered_at, decided_at, outcome)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (key) DO UPDATE
-             SET text = excluded.text, ring = excluded.ring, covers = excluded.covers
-             WHERE notice.outcome IS NULL AND notice.text <> excluded.text`
+             SET text = excluded.text, ring = excluded.ring, covers = excluded.covers,
+               true_until = excluded.true_until
+             WHERE notice.outcome IS NULL
+               AND (notice.text, notice.ring, notice.covers, notice.true_until)
+                 IS NOT (excluded.text, excluded.ring, excluded.covers, excluded.true_until)`
         );
         for (const n of notices) {
           const outcome: NoticeOutcome | null = known.has(n.kind) ? null : "baseline";
-          file.run(n.key, n.kind, n.text, Number(n.ring), n.covers, n.triggeredAt, now, outcome);
+          file.run(
+            n.key,
+            n.kind,
+            n.text,
+            Number(n.ring),
+            n.covers,
+            n.trueUntil,
+            n.triggeredAt,
+            now,
+            outcome
+          );
         }
         db.query(
           `DELETE FROM notice WHERE outcome IS NULL
@@ -147,6 +162,7 @@ export function noticeOutbox(db: Database): NoticeOutbox {
         const dayAgo = now - DAY_MS;
         // Left behind by a process that ended while sending.
         db.run("UPDATE notice SET outcome = 'unconfirmed' WHERE outcome = 'sending'");
+        db.run("DELETE FROM notice WHERE outcome IS NULL AND true_until <= ?", [now]);
         db.run("UPDATE notice SET outcome = 'too-old' WHERE outcome IS NULL AND triggered_at < ?", [
           dayAgo,
         ]);

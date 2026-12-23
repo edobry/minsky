@@ -337,8 +337,11 @@ export interface RecheckResult {
  * sees a stderr notice (via consumeInvalidationNotice).
  * On success → updates lastValidatedAt and clears any prior invalidation.
  */
-export async function recheckCredential(providerId: string): Promise<RecheckResult> {
-  const provider = getCredentialProvider(providerId);
+export async function recheckCredential(
+  providerId: string,
+  lookup: typeof getCredentialProvider = getCredentialProvider
+): Promise<RecheckResult> {
+  const provider = lookup(providerId);
   if (!provider) {
     throw new Error(`Unknown credential provider: ${providerId}`);
   }

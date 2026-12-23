@@ -25,6 +25,7 @@ const notice = (key: string, over: Partial<PlanNotice> = {}): PlanNotice => ({
   ring: false,
   triggeredAt: NOW,
   covers: null,
+  trueUntil: null,
   ...over,
 });
 const found = (...notices: PlanNotice[]): NoticeDecision => ({
@@ -99,6 +100,23 @@ describe("one message per event", () => {
     expect(outcomes(outbox)).toEqual({ reset: "sent", shared: "covered" });
   });
 
+  test("a change of what a waiting message covers counts, also with the same text", () => {
+    const outbox = started();
+    const reset = notice("reset", { kind: "reset-due", ring: true });
+    outbox.record(found(reset), NOW);
+    const shared = notice("shared", { kind: "shared-due", ring: true });
+    outbox.record(found({ ...reset, covers: "shared" }, shared), NOW + 5 * MINUTE);
+    expect(sendAll(outbox, NOW + 5 * MINUTE)).toEqual(["reset"]);
+    expect(outcomes(outbox)).toEqual({ reset: "sent", shared: "covered" });
+  });
+
+  test("a change of the sound alone counts too", () => {
+    const outbox = started();
+    outbox.record(found(notice("a")), NOW);
+    outbox.record(found(notice("a", { ring: true })), NOW + MINUTE);
+    expect(outbox.claim(NOW + MINUTE)?.ring).toBe(true);
+  });
+
   test("a later crossing is told although the earlier message could have covered it", () => {
     const outbox = started();
     const reset = notice("reset", { kind: "reset-due", ring: true });
@@ -143,6 +161,29 @@ describe("only what is true and new", () => {
     outbox.record(found(notice("a")), NOW);
     outbox.record({ notices: [], judged: ["stopped"], incomplete: true }, NOW + MINUTE);
     expect(outcomes(outbox)).toEqual({ a: null });
+  });
+
+  test("a waiting notice goes at its own end, also when its kind cannot be judged then", () => {
+    const outbox = started();
+    const end = NOW + HOUR;
+    const due = notice("due", { kind: "reset-due", ring: true, trueUntil: end });
+    outbox.record(found(due, notice("open")), NOW);
+    outbox.claim(NOW);
+    outbox.settle("due", "retry");
+    // The database is away from here on, so no later check says anything about the two.
+    const blind: NoticeDecision = { notices: [], judged: ["stopped"], incomplete: true };
+    outbox.record(blind, end - 1);
+    expect(outcomes(outbox)).toEqual({ due: null, open: null });
+    outbox.record(blind, end);
+    expect(sendAll(outbox, end)).toEqual(["open"]);
+    expect(outcomes(outbox)).toEqual({ open: "sent" });
+  });
+
+  test("the end of a waiting notice follows the latest check", () => {
+    const outbox = started();
+    outbox.record(found(notice("due", { trueUntil: NOW + HOUR })), NOW);
+    outbox.record(found(notice("due", { trueUntil: NOW + 3 * HOUR })), NOW + MINUTE);
+    expect(sendAll(outbox, NOW + 2 * HOUR)).toEqual(["due"]);
   });
 
   test("a sent text is not rewritten", () => {

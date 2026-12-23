@@ -28,6 +28,7 @@ import {
   unusedGrants,
   WEEK_MINUTES,
   type CountingGrant,
+  type WeekReading,
 } from "./reset-use";
 import type { GrantView } from "./promotions";
 import type { SampleOutcome } from "./sampler";
@@ -45,6 +46,8 @@ export interface PlanNotice {
   readonly triggeredAt: number;
   /** The key of another notice that this text already says; it is not sent as well. */
   readonly covers: string | null;
+  /** From this moment on the text is no longer true, whatever can be read then; null = no end. */
+  readonly trueUntil: number | null;
 }
 
 export interface NoticeDecision {
@@ -66,12 +69,13 @@ export interface NoticeInput {
   readonly timeZone: string;
   /** The sampler's latest Claude outcomes in the order they were recorded; null = unreadable. */
   readonly ticks: readonly ClaudeTick[] | null;
-  /**
-   * The account's weekly readings from the week before this one or from the first confirmation of
-   * a recorded reset, whichever is earlier; null = unreadable. Without the older ones a reset that
-   * was already used would be named again.
-   */
+  /** The account's weekly readings from the week before this one on, oldest first; null = unreadable. */
   readonly readings: readonly RecentReading[] | null;
+  /**
+   * The steps in which a week fell since `fallsNeededSince` (see `reset-falls.ts`); null =
+   * unreadable. Without them a reset that was already used would be named again.
+   */
+  readonly falls: readonly WeekReading[] | null;
   /** How many shared points one Fable point takes; null = unknown. */
   readonly fableShare: number | null;
   /** The account's evaluated reset grants; null = unreadable, which is not the same as none. */
@@ -228,6 +232,7 @@ function stoppedNotice(
     ring: false,
     triggeredAt: trigger.at,
     covers: null,
+    trueUntil: null,
   };
 }
 
@@ -264,6 +269,7 @@ function renewedNotice(answers: readonly Answer[], now: number, times: Times): P
     ring: false,
     triggeredAt: first.observedAt,
     covers: null,
+    trueUntil: null,
   };
 }
 
@@ -282,10 +288,7 @@ function resetFacts(strategy: ResetStrategy, times: Times): string {
   return `(${reset.count - usesOf(strategy, reset.id)} left, ${useBy})`;
 }
 
-type Ask = (
-  grants: readonly GrantView[],
-  history: readonly RecentReading[]
-) => ResetStrategy | null;
+type Ask = (grants: readonly GrantView[], history: readonly WeekReading[]) => ResetStrategy | null;
 
 /**
  * The strategy for the first unused reset that gives back at least one shared point, or an unknown
@@ -358,7 +361,7 @@ function dueNotices(
   answers: readonly Answer[],
   answer: Answer,
   grants: readonly GrantView[],
-  readings: readonly RecentReading[],
+  falls: readonly WeekReading[],
   input: NoticeInput,
   times: Times
 ): PlanNotice[] {
@@ -395,11 +398,7 @@ function dueNotices(
       },
       hard: false,
     });
-  const since = countingSince(grants) ?? now;
-  const strategy = ask(
-    grants,
-    readings.filter((r) => r.observedAt >= since)
-  );
+  const strategy = ask(grants, falls);
   // The last part is for counting the resets used this week, so that a second crossing is told as
   // well. Until that is built it stays 0 and only the first one is.
   const keyOf = (kind: NoticeKind) => `${kind}/${keyTime(answer.renewsAt)}/0`;
@@ -415,6 +414,10 @@ function dueNotices(
     answer.shared >= RESET_AT_PERCENT &&
     (!renewsFirst || (state === "shared-week-nearly-full" && helpful !== null));
 
+  // Both speak of this week, and a named reset can be used only until its own end.
+  const trueUntil = (named: ResetStrategy | null): number =>
+    Math.min(answer.renewsAt, named?.reset?.expiresAt ?? answer.renewsAt);
+
   const out: PlanNotice[] = [];
   if (strategy !== null && state === "use-reset-now") {
     out.push({
@@ -424,6 +427,7 @@ function dueNotices(
       ring: true,
       triggeredAt: answer.observedAt,
       covers: sharedDue ? keyOf("shared-due") : null,
+      trueUntil: trueUntil(strategy),
     });
   }
   if (sharedDue) {
@@ -446,14 +450,33 @@ function dueNotices(
       ring: true,
       triggeredAt: answer.observedAt,
       covers: null,
+      trueUntil: trueUntil(helpful),
     });
   }
   return out;
 }
 
+/**
+ * From when the falls must be read, or null when no notice could name a reset now. Below 95%
+ * nothing depends on them, so most checks need none.
+ */
+export function fallsNeededSince(
+  readings: readonly RecentReading[],
+  grants: readonly GrantView[],
+  now: number
+): number | null {
+  const nearlyFull = readings.some(
+    (r) =>
+      r.observedAt <= now &&
+      now - r.observedAt <= READING_MAX_AGE_MS &&
+      (r.usedPercent ?? 0) >= RESET_AT_PERCENT
+  );
+  return nearlyFull ? countingSince(grants) : null;
+}
+
 /** Every notice that is true at `now`, and which kinds could be judged at all. */
 export function decideNotices(input: NoticeInput): NoticeDecision {
-  const { now, ticks, readings, grants } = input;
+  const { now, ticks, readings, falls, grants } = input;
   const times = timesIn(input.timeZone);
   const notices: PlanNotice[] = [];
   const judged: NoticeKind[] = [];
@@ -470,14 +493,19 @@ export function decideNotices(input: NoticeInput): NoticeDecision {
     judged.push("renewed");
     const renewed = renewedNotice(answers, now, times);
     if (renewed !== null) notices.push(renewed);
-    if (grants !== null && now - answer.observedAt <= READING_MAX_AGE_MS) {
+    if (grants !== null && falls !== null && now - answer.observedAt <= READING_MAX_AGE_MS) {
       judged.push("reset-due", "shared-due");
-      notices.push(...dueNotices(answers, answer, grants, readings ?? [], input, times));
+      notices.push(...dueNotices(answers, answer, grants, falls, input, times));
     }
   }
   return {
     notices,
     judged,
-    incomplete: ticks === null || readings === null || grants === null || latest === "unusable",
+    incomplete:
+      ticks === null ||
+      readings === null ||
+      falls === null ||
+      grants === null ||
+      latest === "unusable",
   };
 }

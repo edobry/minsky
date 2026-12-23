@@ -21,6 +21,7 @@ import {
 } from "../packages/domain/src/capacity/notice-outbox";
 import {
   decideNotices,
+  fallsNeededSince,
   STOPPED_TICKS,
   type ClaudeTick,
   type NoticeInput,
@@ -38,7 +39,9 @@ import {
   type RecentReading,
   type RecentSql,
 } from "../packages/domain/src/capacity/recent-history";
+import { readWeekFalls } from "../packages/domain/src/capacity/reset-falls";
 import { countingSince } from "../packages/domain/src/capacity/reset-strategy";
+import type { WeekReading } from "../packages/domain/src/capacity/reset-use";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
 
 const PROVIDER = "anthropic";
@@ -59,6 +62,7 @@ interface Sources {
   readonly weekly: {
     readonly readings: readonly RecentReading[];
     readonly fableShare: number | null;
+    readonly falls: readonly WeekReading[] | null;
   } | null;
   readonly promotions: readonly PromotionEvent[] | null;
 }
@@ -98,10 +102,22 @@ async function readFableShare(sql: RecentSql, account: string): Promise<number |
   return typeof row?.share === "number" ? row.share : null;
 }
 
-async function readWeekly(sql: RecentSql, account: string, sinceMs: number, now: number) {
-  const range = { sinceMs, untilMs: now + 1 };
+async function readWeekly(
+  sql: RecentSql,
+  account: string,
+  now: number,
+  fallsSince: (readings: readonly RecentReading[]) => number | null
+) {
+  const untilMs = now + 1;
+  const range = { sinceMs: now - LOOK_BACK_MS, untilMs };
   const readings = await readWeeklyReadings(sql, PROVIDER, account, range);
-  return readings && { readings, fableShare: await readFableShare(sql, account) };
+  if (readings === null) return null;
+  const sinceMs = fallsSince(readings);
+  return {
+    readings,
+    fableShare: await readFableShare(sql, account),
+    falls: sinceMs === null ? [] : await readWeekFalls(sql, account, { sinceMs, untilMs }),
+  };
 }
 
 async function orNull<T>(read: () => T | Promise<T>): Promise<T | null> {
@@ -126,21 +142,24 @@ const grantsAt = (promotions: readonly PromotionEvent[], now: number) =>
     nextRenewalAt: null,
   }).grants;
 
-async function readSources(now: number, tickLimit: number): Promise<Sources> {
+/** `whole` = every stored tick and fall, for the replay. */
+async function readSources(now: number, whole: boolean): Promise<Sources> {
   const stateDir = defaultCapacityStateDir();
-  const ticks = await orNull(() => readTicks(stateDir, tickLimit));
+  const ticks = await orNull(() =>
+    readTicks(stateDir, whole ? Number.MAX_SAFE_INTEGER : TICK_LIMIT)
+  );
   const account = await orNull(claudeAccount);
   if (account === null) return { ticks, weekly: null, promotions: null };
   const promotions = await orNull(() =>
     createFilePromotionStore(stateDir).events(accountBindingFor(PROVIDER, account))
   );
-  // A use of a recorded reset can only be seen in the readings since it was confirmed.
-  const confirmed = countingSince(grantsAt(promotions ?? [], now)) ?? now;
-  const sinceMs = Math.min(now - LOOK_BACK_MS, confirmed);
+  const grants = grantsAt(promotions ?? [], now);
+  const fallsSince = (readings: readonly RecentReading[]) =>
+    whole ? countingSince(grants) : fallsNeededSince(readings, grants, now);
   const weekly = await orNull(() =>
     within(
       DATABASE_MS,
-      withRecentHistory((sql) => readWeekly(sql, account, sinceMs, now))
+      withRecentHistory((sql) => readWeekly(sql, account, now, fallsSince))
     )
   );
   return { ticks, weekly, promotions };
@@ -157,6 +176,7 @@ function inputAt(sources: Sources, now: number): NoticeInput {
     ticks: ticks && ticks.filter((t) => t.at <= now).slice(-TICK_LIMIT),
     readings: weekly && weekly.readings.filter(stored),
     fableShare: weekly?.fableShare ?? null,
+    falls: weekly?.falls?.filter((r) => (r.observedAt ?? 0) <= now) ?? null,
     grants: promotions && grantsAt(promotions, now),
   };
 }
@@ -165,7 +185,7 @@ async function check(): Promise<number> {
   const { holdOpsLock } = await import("./capacity-ops-lock");
   holdOpsLock("notices");
   const now = Date.now();
-  const decision = decideNotices(inputAt(await readSources(now, TICK_LIMIT), now));
+  const decision = decideNotices(inputAt(await readSources(now, false), now));
   const outbox = await openNoticeOutbox(defaultCapacityStateDir());
   try {
     outbox.record(decision, now);
@@ -179,7 +199,7 @@ async function replay(dir: string): Promise<number> {
   if (resolve(dir) === defaultCapacityStateDir()) throw new Error("not into the real state folder");
   if (existsSync(join(dir, NOTICE_OUTBOX_FILE_NAME))) throw new Error("use an empty directory");
   const end = Date.now();
-  const sources = await readSources(end, Number.MAX_SAFE_INTEGER);
+  const sources = await readSources(end, true);
   const start = sources.weekly?.readings[0]?.observedAt;
   if (start === undefined) throw new Error("no stored readings");
   const outbox = await openNoticeOutbox(dir);

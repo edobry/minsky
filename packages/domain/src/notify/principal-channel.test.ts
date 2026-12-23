@@ -18,6 +18,7 @@ import {
   isPulumiConfigKeySet,
   markTelegramChannelTopicDead,
   notifyPrincipal,
+  readPlainPulumiValue,
   resolvePrincipalChannel,
   TELEGRAM_CHAT_ID_PULUMI_KEY,
   type PrincipalChannelDeps,
@@ -256,6 +257,44 @@ describe("resolvePrincipalChannel — read failure vs absence (mt#3608)", () => 
     // class, which is worth pinning: it is the documented workaround.
     expect(pulumiCalls).toBe(0);
   });
+});
+
+describe("a Pulumi read that is cut off at its deadline", () => {
+  const cutOff = () => Promise.reject(new Error("pulumi did not finish in time"));
+  const readChatId = (run: () => Promise<never>) => () =>
+    readPlainPulumiValue(TELEGRAM_CHAT_ID_PULUMI_KEY, "/repo/infra", run);
+
+  test("of either half is a failure to ask again about, never an absence", async () => {
+    const halves: Partial<PrincipalChannelDeps>[] = [
+      { readPulumiToken: cutOff, readPulumiPlain: async () => "999" },
+      { readPulumiToken: async () => "tok", readPulumiPlain: readChatId(cutOff) },
+    ];
+    for (const half of halves) {
+      const result = await resolvePrincipalChannel(deps(half));
+      expect(result).toMatchObject({ configured: false, transient: true });
+    }
+  });
+
+  test("of the chat id is not followed by a second read", async () => {
+    let runs = 0;
+    const counted = () => {
+      runs++;
+      return cutOff();
+    };
+    await expect(readChatId(counted)()).rejects.toThrow("did not finish in time");
+    expect(runs).toBe(1);
+  });
+});
+
+test("a chat id that is not set is an absence, told by the list of keys", async () => {
+  const read = (keys: object) =>
+    readPlainPulumiValue(TELEGRAM_CHAT_ID_PULUMI_KEY, "/repo/infra", async (_dir, args) =>
+      args[0] === "get"
+        ? { exitCode: 255, stdout: "", stderr: "no\n" }
+        : { exitCode: 0, stdout: JSON.stringify(keys), stderr: "" }
+    );
+  expect(await read({ "other:key": {} })).toBeNull();
+  await expect(read({ [`infra:${TELEGRAM_CHAT_ID_PULUMI_KEY}`]: {} })).rejects.toThrow(/^no$/);
 });
 
 describe("notifyPrincipal", () => {

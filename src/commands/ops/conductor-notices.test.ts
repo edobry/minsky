@@ -21,6 +21,7 @@ const notice = (key: string, ring: boolean): PlanNotice => ({
   ring,
   triggeredAt: NOW,
   covers: null,
+  trueUntil: null,
 });
 
 /** An outbox with these notices waiting. */

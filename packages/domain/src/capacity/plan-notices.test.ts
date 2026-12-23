@@ -4,7 +4,13 @@
  */
 import { describe, expect, test } from "bun:test";
 import { DAY, HOUR, MINUTE, WEEK_MINUTES } from "./fixtures";
-import { decideNotices, STOPPED_TICKS, type ClaudeTick, type NoticeInput } from "./plan-notices";
+import {
+  decideNotices,
+  fallsNeededSince,
+  STOPPED_TICKS,
+  type ClaudeTick,
+  type NoticeInput,
+} from "./plan-notices";
 import {
   evaluatePromotions,
   foldPromotions,
@@ -108,6 +114,7 @@ const decide = (over: Partial<NoticeInput> = {}) =>
     timeZone: ZONE,
     ticks: [],
     readings: [],
+    falls: [],
     fableShare: 0.5,
     grants: [],
     ...over,
@@ -135,6 +142,7 @@ describe("a renewed week", () => {
         ring: false,
         triggeredAt: seen,
         covers: null,
+        trueUntil: null,
       },
     ]);
     expect(judged).toEqual(["stopped", "renewed", "reset-due", "shared-due"]);
@@ -214,6 +222,7 @@ describe("a reset that is due", () => {
         ring: true,
         triggeredAt: MIDWEEK - 5 * MINUTE,
         covers: null,
+        trueUntil: RENEWAL,
       },
     ]);
   });
@@ -257,18 +266,31 @@ describe("a reset that is due", () => {
       ...answer(MIDWEEK - 5 * MINUTE, 95.4, 69.6),
     ];
 
+    const falls = used.slice(0, 4);
+
     test("the used one is not named again", () => {
-      expect(decide({ readings: used, grants: grants({ count: 1 }) }).notices).toEqual([]);
+      const one = grants({ count: 1 });
+      expect(decide({ readings: used, falls, grants: one }).notices).toEqual([]);
       const full = [...used.slice(0, 4), ...answer(MIDWEEK - 5 * MINUTE, 95.4, 96)];
-      const { notices } = decide({ readings: full, grants: grants({ count: 1 }) });
+      const { notices } = decide({ readings: full, falls, grants: one });
       expect(notices.map((n) => n.kind)).toEqual(["shared-due"]);
       expect(notices[0]?.text).toEndWith(NO_HELP);
     });
 
     test("the number left does not count it", () => {
-      const [notice] = decide({ readings: used, grants: grants({ count: 2 }) }).notices;
+      const [notice] = decide({ readings: used, falls, grants: grants({ count: 2 }) }).notices;
       expect(notice?.text).toContain("Time to use a Fable reset (1 left, use by");
     });
+  });
+
+  test("is true until the week renews, or until the reset can no longer be used", () => {
+    const ends = (fable: number, shared: number, over: Partial<NoticeInput> = {}) =>
+      midweek(fable, shared, over).notices.map((n) => n.trueUntil);
+    const soon = Date.parse(String(WHOLE_WEEK.endsAt));
+    expect(ends(96, 70, { grants: grants({}) })).toEqual([RENEWAL]);
+    expect(ends(96, 70, { grants: grants(WHOLE_WEEK) })).toEqual([soon]);
+    expect(ends(60, 96, { grants: grants(WHOLE_WEEK) })).toEqual([soon]);
+    expect(ends(60, 96)).toEqual([RENEWAL]);
   });
 
   test("stands for the shared week too when both are nearly full", () => {
@@ -372,6 +394,7 @@ describe("readings that stopped", () => {
       ring: false,
       triggeredAt: SUCCESS + STOPPED_TICKS * MINUTE,
       covers: null,
+      trueUntil: null,
     });
     const much = after(980);
     expect(much).toHaveLength(1);
@@ -424,6 +447,14 @@ describe("what cannot be read is silence and a failed check", () => {
     });
   });
 
+  test("unreadable falls could hide a used reset", () => {
+    expect(midweek(96, 70, { grants: grants({}), falls: null })).toEqual({
+      notices: [],
+      judged: ["stopped", "renewed"],
+      incomplete: true,
+    });
+  });
+
   test("an unreadable tick file leaves the other notices", () => {
     const decision = midweek(3, 96, { ticks: null });
     expect(decision.notices.map((n) => n.kind)).toEqual(["shared-due"]);
@@ -448,6 +479,15 @@ describe("what cannot be read is silence and a failed check", () => {
     expect(fresh.notices.map((n) => n.kind)).toEqual(["shared-due"]);
     expect(decide({ readings: answer(MIDWEEK, 0, 0, null) }).incomplete).toBe(false);
   });
+});
+
+test("the falls are needed only while a week is nearly full and a reset counts", () => {
+  const since = (used: number, age: number, ...options: GrantOptions[]) =>
+    fallsNeededSince(answer(MIDWEEK - age, used, 40), grants(...options), MIDWEEK);
+  expect(since(95, HOUR, {})).toBe(MIDWEEK - DAY);
+  expect(since(94.9, HOUR, {})).toBeNull();
+  expect(since(95, 4 * HOUR, {})).toBeNull();
+  expect(since(95, HOUR)).toBeNull();
 });
 
 test("times are written in the given zone", () => {
