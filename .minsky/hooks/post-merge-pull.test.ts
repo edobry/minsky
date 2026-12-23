@@ -631,6 +631,15 @@ describe("runHook — local edits, update touches other files", () => {
     expect(checkout.stashes()).toEqual(stashes);
   });
 
+  it("says nothing about an update that changes src/", () => {
+    const checkout = checkoutWithEdit("unrelated");
+    mkdirSync(join(checkout.dir, "publisher", "src"));
+    checkout.publish("src/server.ts", "changed\n");
+
+    expect(run(checkout)).toEqual(QUIET_SUCCESS);
+    expect(checkout.upToDate()).toBe(true);
+  });
+
   it("reports an unreachable remote", () => {
     const checkout = checkoutWithEdit("unrelated");
     const untouched = snapshot(checkout);
