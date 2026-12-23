@@ -361,7 +361,7 @@ describe("what the script loads and how long it may run", () => {
       "fs",
     ]);
     expect(imports(`src/hooks/${SCRIPT_FILES[1]}`)).toEqual([]);
-    expect(imports(SHARED_CALL)).toEqual(["child_process", "fs", "path"]);
+    expect(imports(SHARED_CALL)).toEqual(["child_process", "crypto", "fs", "path"]);
   });
 
   test("the compile in prepare has a longer limit, below the limit of an install around it", () => {

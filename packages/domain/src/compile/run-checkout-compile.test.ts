@@ -13,14 +13,16 @@ import {
 import {
   MANUAL_COMPILE_COMMAND,
   MINSKY_PACKAGE_NAME,
+  CHANGED_FILES_UNKNOWN,
   NOT_A_MINSKY_CHECKOUT,
   SESSION_COMPILE_LIMIT_MS,
+  addCompileOutcomeToError,
   compileCheckout,
   compileOutputs,
   compileWithoutThrowing,
   describeCompileOutcome,
   isMinskySourceCheckout,
-  laterCompileOutcome,
+  withEarlierChanges,
   startCompileOutputs,
   type CheckoutFiles,
   type ProcessResult,
@@ -253,15 +255,63 @@ describe("the compile step of a session operation", () => {
     expect(outcome.warning).toContain(COMPILE_ERROR);
   });
 
-  test("of two compiles the later one is reported, with the files of both", () => {
-    const first = { status: "compiled" as const, changedFiles: ["a.md"] };
-    expect(laterCompileOutcome(first, { status: "compiled", changedFiles: ["b.md"] })).toEqual({
+  test("a hook compiled first: with the workspace from before it, the files are still named", async () => {
+    // The explicit compile changes nothing any more, and git is read only once, afterwards.
+    const { calls, deps: given } = deps(ENDED, [" M CLAUDE.md\0"]);
+    const outcome = await compileCheckout(ROOT, { ...given, baseline: new Map() });
+    expect(outcome).toEqual({ status: "compiled", changedFiles: ["CLAUDE.md"] });
+    expect(calls.filter((call) => call.startsWith("git "))).toHaveLength(1);
+  });
+
+  test("a file that was modified before and is written differently by the compile is named", async () => {
+    const contents: Record<string, string> = { ...MINSKY_CHECKOUT, "CLAUDE.md": "edited by hand" };
+    const start: StartProcess = async (command) => {
+      if (command === "git") return { ...ENDED, stdout: " M CLAUDE.md\0 M mine.ts\0" };
+      contents["CLAUDE.md"] = "generated";
+      return ENDED;
+    };
+    const outcome = await compileCheckout(ROOT, { start, files: files(contents) });
+    expect(outcome).toEqual({ status: "compiled", changedFiles: ["CLAUDE.md"] });
+  });
+
+  test.each<[string, ProcessResult]>([
+    ["fails", { ...ENDED, status: 128 }],
+    ["lists more than is kept", { ...ENDED, stdout: " M a.md\0", outputTruncated: true }],
+  ])("when git status %s, the changed files are unknown, not none", async (_name, status) => {
+    const start: StartProcess = async (command) => (command === "git" ? status : ENDED);
+    const outcome = await compileCheckout(ROOT, { start, files: files(MINSKY_CHECKOUT) });
+    expect(outcome).toEqual({ status: "compiled", changedFilesUnknown: CHANGED_FILES_UNKNOWN });
+    expect(describeCompileOutcome(outcome).join("\n")).toContain("unknown");
+  });
+
+  test("a baseline that could not be read makes the changed files unknown as well", async () => {
+    const { deps: given } = deps(ENDED, [" M CLAUDE.md\0"]);
+    const outcome = await compileCheckout(ROOT, { ...given, baseline: null });
+    expect(outcome.changedFiles).toBeUndefined();
+    expect(outcome.changedFilesUnknown).toBe(CHANGED_FILES_UNKNOWN);
+  });
+
+  test("files an earlier compile of the operation changed are added to the outcome", () => {
+    const compiled = { status: "compiled" as const, changedFiles: ["b.md"] };
+    expect(withEarlierChanges(compiled, ["a.md", "b.md"])).toEqual({
       status: "compiled",
       changedFiles: ["a.md", "b.md"],
     });
+    expect(withEarlierChanges(compiled, null)).toEqual({
+      status: "compiled",
+      changedFilesUnknown: CHANGED_FILES_UNKNOWN,
+    });
     const failed = { status: "failed" as const, warning: "w" };
-    expect(laterCompileOutcome(first, failed)).toEqual(failed);
-    expect(laterCompileOutcome(failed, first)).toEqual(first);
+    expect(withEarlierChanges(failed, ["a.md"])).toEqual(failed);
+  });
+
+  test("an error that replaces the result gets what needs saying, and stays the error", () => {
+    const error = new Error("the push failed");
+    addCompileOutcomeToError(error, { status: "compiled", changedFiles: [] });
+    expect(error.message).toBe("the push failed");
+    addCompileOutcomeToError(error, { status: "compiled", changedFiles: ["CLAUDE.md"] });
+    expect(error.message).toStartWith("the push failed\n\n");
+    expect(error.message).toContain("left uncommitted: CLAUDE.md");
   });
 });
 
@@ -288,7 +338,6 @@ describe("the limit of a compile in a session operation", () => {
 
     expect(Math.min(leftByCommit, leftByUpdate, leftByStart)).toBe(leftByCommit);
     expect(SESSION_COMPILE_LIMIT_MS).toBe(leftByCommit / 5);
-    // session_update compiles at most twice.
-    expect(2 * SESSION_COMPILE_LIMIT_MS).toBeLessThan(leftByUpdate);
+    expect(SESSION_COMPILE_LIMIT_MS).toBeLessThan(leftByUpdate);
   });
 });

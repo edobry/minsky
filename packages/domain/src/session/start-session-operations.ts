@@ -33,8 +33,10 @@ import type { SessionActorResult } from "./session-actor";
 import {
   compileWithoutThrowing,
   describeCompileOutcome,
+  snapshotWithoutThrowing,
   type CheckoutCompileOutcome,
   type CompileCheckout,
+  type SnapshotWorktree,
 } from "../compile/run-checkout-compile";
 
 /**
@@ -147,6 +149,8 @@ export interface StartSessionDependencies {
   installDependencies?: typeof defaultInstallDependencies;
   /** Replaceable in tests: the compile of the new workspace. Defaults to the real one. */
   compileCheckout?: CompileCheckout;
+  /** Replaceable in tests: how the new workspace is read before the install. */
+  snapshotWorktree?: SnapshotWorktree;
 }
 
 /**
@@ -1028,6 +1032,11 @@ async function executeMutations(
   // carried on the returned payload as `dependencies` — the log lines below
   // are for a human at a terminal, and they were the ONLY record of a failed
   // install until an agent reading the tool result missed one entirely.
+  // mt#6301: the workspace as it was cloned, read before the install. The install's `prepare`
+  // script compiles too, so a snapshot taken later would already hold what it changed, and the
+  // compile below would find nothing left to name.
+  const beforeInstall = await snapshotWithoutThrowing(sessionDir, deps.snapshotWorktree);
+
   let dependencies: SessionDependencyOutcome = { status: "skipped", reason: "skipInstall" };
   if (!skipInstall) {
     // A workspace with no manifest has nothing to install. Running the manager
@@ -1123,7 +1132,9 @@ Error: ${getErrorMessage(nestedError)}`
   // have compiled already, but it exits 0 on a failure and its output is captured, so this call is
   // the one whose outcome the caller gets. With `skipInstall` it still runs: without dependencies
   // it fails, and the warning that the files may be out of date is then true.
-  const compile = await compileWithoutThrowing(sessionDir, deps.compileCheckout);
+  const compile = await compileWithoutThrowing(sessionDir, deps.compileCheckout, {
+    baseline: beforeInstall,
+  });
   if (!quiet) describeCompileOutcome(compile).forEach((line) => log.cli(line));
 
   // Transition task status to IN-PROGRESS. Valid precursors are kind-aware:

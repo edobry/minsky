@@ -150,20 +150,26 @@ Minsky also runs the compile itself in a task workspace of the Minsky repository
 on those hooks:
 
 - `session_start` compiles after it installed the dependencies.
-- `session_update` compiles after it merged, and once more after a dependency install that the
-  merge made necessary. When the merge has conflicts it compiles before it reports them, because
-  git runs no hook after such a merge.
+- `session_update` compiles once after it merged, after a dependency install that the merge made
+  necessary and after it put back the uncommitted changes it had stashed, so that the compile
+  can never keep those changes from coming back. When the merge has conflicts it compiles before
+  it reports them, because git runs no hook after such a merge.
 - `session_commit` compiles after a commit that finishes a merge. An ordinary commit does not
   compile.
 
-Each of these results has a `compile` field. `compiled` lists in `changedFiles` what the compile
-changed: nothing where the committed outputs match their sources, and otherwise the files, which
-are left as they are, neither committed nor discarded. `skipped` means that the project is not a
+Each of these results has a `compile` field. `compiled` lists in `changedFiles` the files that
+generating changed during the operation, whether this compile changed them or one that the
+install or a git hook ran just before it: nothing where the committed outputs match their sources,
+and otherwise the files, which are left as they are, neither committed nor discarded. When git
+cannot be asked, `changedFiles` is missing and `changedFilesUnknown` says so; that means unknown,
+not none. `skipped` means that the project is not a
 checkout of Minsky's own source (it has no `src/cli.ts`, its package is another one, or its
 `.minsky/config.yaml` declares no `compile.targets`); no process is started there. `failed` never
 fails the session operation: the field carries a warning that the generated files may be out of
-date, with the command to run by hand in the workspace, `bun run src/cli.ts compile`. On a merge
-with conflicts the warning is added to the conflict message instead.
+date, with the command to run by hand in the workspace, `bun run src/cli.ts compile`. When the
+operation ends in an error after the workspace has moved (a merge with conflicts, a failed push, a
+check that refuses a merge commit which has already been made), there is no result: the compile
+still runs, and the warning or the changed files are added to that error's message.
 
 It is the same call as in the hooks (`packages/domain/src/compile/run-checkout-compile.ts`): the
 workspace's own command line, as a separate process, here without blocking the server while it

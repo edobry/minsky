@@ -34,6 +34,7 @@ import {
 } from "../safety/destructive-override";
 import { restoreUpdateStashAfterCommit, type StashRestoreOutcome } from "./session-stash-restore";
 import {
+  addCompileOutcomeToError,
   compileWithoutThrowing,
   describeCompileOutcome,
   type CheckoutCompileOutcome,
@@ -753,10 +754,15 @@ export async function sessionCommit(
       });
     }
 
+    // mt#6301: whether this commit finishes a merge, whether it has landed, and what the compile
+    // after it did. Kept outside the block below because its error path needs them.
+    let finishesMerge = false;
+    let commitLanded = false;
+    let compile: CheckoutCompileOutcome | undefined;
     try {
       // Commit changes using session-scoped git command
       // Read before the commit, which removes the sign of a merge in progress (mt#6301).
-      const finishesMerge = await isMergeInProgress(workdir, createGitService());
+      finishesMerge = await isMergeInProgress(workdir, createGitService());
       let commitResult!: { commitHash: string; message: string };
       const commitTimeoutMs = params.commitTimeoutMs ?? DEFAULT_COMMIT_PHASE_TIMEOUT_MS;
       try {
@@ -807,6 +813,7 @@ export async function sessionCommit(
           );
         }
         commitResult = raced.value;
+        commitLanded = true;
       } catch (commitErr: unknown) {
         // Handle "nothing to commit" gracefully — not an error condition
         if (commitErr instanceof NothingToCommitError) {
@@ -1043,7 +1050,7 @@ export async function sessionCommit(
       // the stash restore above, so that the compile cannot make that restore collide; what the
       // compile changes is left uncommitted and named in the result. An ordinary commit moves the
       // working tree nowhere and does not compile.
-      const compile = finishesMerge
+      compile = finishesMerge
         ? await compileWithoutThrowing(workdir, params.compileCheckout)
         : undefined;
       describeCompileOutcome(compile).forEach((line) => log.cli(line));
@@ -1143,6 +1150,14 @@ export async function sessionCommit(
         ...pushReport(pushOutcome),
       };
     } catch (error) {
+      // mt#6301: an error after the merge commit has landed (the freshness check, the mass-deletion
+      // gate, a push that throws) replaces the result, and a retry finds a clean tree and no
+      // merge in progress, so it would never compile. Compile here if that has not happened yet,
+      // and say in the error what needs saying: a failure, or the files that were changed.
+      if (commitLanded && finishesMerge) {
+        compile ??= await compileWithoutThrowing(workdir, params.compileCheckout);
+        addCompileOutcomeToError(error, compile);
+      }
       log.debug("Session commit failed", {
         error: getLoggableErrorSummary(error),
         session: params.session,

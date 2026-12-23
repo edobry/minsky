@@ -22,11 +22,16 @@ import {
   type StashRestoreOutcome,
 } from "./session-stash-restore";
 import {
+  addCompileOutcomeToError,
+  changedBetween,
   compileWithoutThrowing,
   describeCompileOutcome,
-  laterCompileOutcome,
+  snapshotWithoutThrowing,
+  withEarlierChanges,
   type CheckoutCompileOutcome,
   type CompileCheckout,
+  type SnapshotWorktree,
+  type WorktreeSnapshot,
 } from "../compile/run-checkout-compile";
 import {
   installDependencies as defaultInstallDependencies,
@@ -47,6 +52,8 @@ export interface UpdateSessionDependencies {
   predictConflicts?: typeof ConflictDetectionService.predictConflicts;
   /** Replaceable in tests: the compile of the updated workspace. Defaults to the real one. */
   compileCheckout?: CompileCheckout;
+  /** Replaceable in tests: how the workspace is read before and after what may compile. */
+  snapshotWorktree?: SnapshotWorktree;
   /** Replaceable in tests: the dependency refresh after the merge. Defaults to the real one. */
   refreshDependencies?: typeof refreshDependenciesIfLockfileChanged;
 }
@@ -428,9 +435,29 @@ export async function updateSessionImpl(
     // is refused by git or corrupts the working tree.
     let mergeInProgress = false;
 
-    // What generating the files compiled from `.minsky/` did after the merge (mt#6301). Set only
-    // when this update merged, and carried on the result by `finalize`.
+    // mt#6301: generating the files compiled from `.minsky/`. `merged` is set once this update
+    // has moved the working tree. `baseline` is the workspace just before the merge, and
+    // `changedBeforeRestore` what differs from it once the merge and the dependency refresh are
+    // done: a git hook or the install's `prepare` script may have compiled by then, and what they
+    // changed has to be named although the explicit compile then finds nothing left to change
+    // (`null`: git could not say). `compile` is the outcome, carried on the result by `finalize`.
+    let merged = false;
+    let baseline: WorktreeSnapshot | null = null;
+    let changedBeforeRestore: string[] | null = null;
     let compile: CheckoutCompileOutcome | undefined;
+
+    // The explicit compile runs only after the stash has been restored (or its restore has been
+    // given up), never before: the user's uncommitted work wins. A compile before the restore can
+    // leave a generated file modified that the stash also holds, and git then refuses the pop
+    // and the work stays parked. After the restore the compile reads the user's own sources.
+    const compileAfterRestore = async (): Promise<CheckoutCompileOutcome> => {
+      const outcome = withEarlierChanges(
+        await compileWithoutThrowing(workdir, deps.compileCheckout),
+        changedBeforeRestore
+      );
+      describeCompileOutcome(outcome).forEach((line) => log.cli(line));
+      return outcome;
+    };
 
     // Restore the stash (if we made one) and fold the outcome into the result.
     // Centralizing this guarantees no return path leaves work silently parked:
@@ -474,6 +501,7 @@ export async function updateSessionImpl(
           );
         }
       }
+      if (merged) compile = await compileAfterRestore();
       return { session: sessionRecord as Session, stashRestore, ...(compile ? { compile } : {}) };
     };
 
@@ -592,6 +620,8 @@ export async function updateSessionImpl(
       // Fix for origin/origin/main bug: Pass base branch name without origin/ prefix
       // ConflictDetectionService expects plain branch names and adds origin/ internally
       const normalizedBaseBranch = branchToMerge;
+
+      baseline = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);
 
       // Use smart session update for enhanced conflict handling (only if not forced).
       // Route through deps.gitService so tests can inject a fake implementation.
@@ -712,12 +742,23 @@ export async function updateSessionImpl(
 
           // mt#6301: the merge moved the working tree although it did not finish, and no git
           // hook runs after a merge with conflicts, so the generated files are compiled here,
-          // before the error. The conflict stays the error: a compile that failed is added to
-          // its message and never replaces it.
+          // before the error. The conflict stays the error: what the compile did is added to its
+          // message and never replaces it. That holds for a failure and for the files a compile
+          // changed, because this error is all the caller gets and the files were modified in the
+          // middle of a merge. No baseline is passed: the files are those this compile changed,
+          // not the ones the merge left in conflict.
           const conflictCompile = await compileWithoutThrowing(workdir, deps.compileCheckout);
-          if (conflictCompile.status === "failed") {
-            conflictMessage += `\n\n${conflictCompile.warning ?? ""}`;
+          const compileLines = describeCompileOutcome(conflictCompile);
+          const regenerated = (conflictCompile.changedFiles ?? []).filter((file) =>
+            (updateResult.conflictedFiles ?? []).includes(file)
+          );
+          if (regenerated.length > 0) {
+            compileLines.push(
+              `Of the conflicted files, the compile wrote these again, so their conflict markers ` +
+                `are gone: ${regenerated.join(", ")}`
+            );
           }
+          if (compileLines.length > 0) conflictMessage += `\n\n${compileLines.join("\n")}`;
 
           throw new MinskyError(conflictMessage);
         }
@@ -742,30 +783,21 @@ export async function updateSessionImpl(
       // dependency tree (see refreshDependenciesIfLockfileChanged's doc
       // comment for the full finding + why this auto-runs rather than only
       // warning). Best-effort: never fails session_update itself.
-      //
-      // mt#6301: the files compiled from `.minsky/` are generated before that refresh, so that
-      // they are right even when the install is slow or stopped, and once more after an install
-      // that ran, for a compile that needed the new dependencies. Both come before the stash is
-      // restored: the compile then reads the merged commit, and where the committed outputs
-      // match their sources it changes nothing the restore could collide with. A git hook may
-      // have compiled already on a clean merge; the outcome reported is this explicit one.
-      compile = await compileWithoutThrowing(workdir, deps.compileCheckout);
+      merged = true;
       try {
         const refresh = deps.refreshDependencies ?? refreshDependenciesIfLockfileChanged;
-        const refreshed = await refresh(workdir, deps.gitService, preUpdateSha);
-        if (refreshed.installed) {
-          compile = laterCompileOutcome(
-            compile,
-            await compileWithoutThrowing(workdir, deps.compileCheckout)
-          );
-        }
+        await refresh(workdir, deps.gitService, preUpdateSha);
       } catch (refreshError) {
         log.debug("Dependency-refresh check failed unexpectedly", {
           error: getLoggableErrorSummary(refreshError),
           workdir,
         });
       }
-      describeCompileOutcome(compile).forEach((line) => log.cli(line));
+      // mt#6301: what the merge's git hook and the install changed, read before the stash comes
+      // back so that the user's own files are not counted. The compile itself is in `finalize`.
+      const beforeRestore = await snapshotWithoutThrowing(workdir, deps.snapshotWorktree);
+      changedBeforeRestore =
+        baseline && beforeRestore ? changedBetween(baseline, beforeRestore) : null;
 
       // Push changes if needed
       if (!noPush) {
@@ -793,9 +825,7 @@ export async function updateSessionImpl(
           const { pushState, pushDetail, pushError } = pushOutcome;
           throw new MinskyError(
             `Failed to push changes to remote during session update (pushState: ${pushState}). ` +
-              `The update itself is committed locally. ${pushError ?? pushDetail ?? "No reason given."}` +
-              // This error replaces the result that would have carried a failed compile.
-              `${compile.status === "failed" ? `\n\n${compile.warning ?? ""}` : ""}`
+              `The update itself is committed locally. ${pushError ?? pushDetail ?? "No reason given."}`
           );
         }
         log.debug("Changes pushed to remote", {
@@ -824,6 +854,13 @@ export async function updateSessionImpl(
             workdir,
           });
         }
+      }
+      // mt#6301: an error after the merge (a failed push) replaces the result, but the working tree
+      // has moved: compile all the same, after the restore above, and say in the error what
+      // needs saying.
+      if (merged && !mergeInProgress && !compile) {
+        compile = await compileAfterRestore();
+        addCompileOutcomeToError(error, compile);
       }
       throw error;
     }

@@ -8,7 +8,15 @@
 /* eslint-disable custom/no-real-fs-in-tests -- File-scoped by design: what is under test is a real process that writes real files, and git's own behaviour around a merge (a merge in progress, a stash, a clean status); each test has its own mkdtemp folders. */
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { execSync } from "child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import {
@@ -16,24 +24,28 @@ import {
   MINSKY_PACKAGE_NAME,
   NOT_A_MINSKY_CHECKOUT,
   compileCheckout,
+  snapshotWorktree,
   type CheckoutCompileOutcome,
   type CompileCheckout,
 } from "../compile/run-checkout-compile";
 import { MinskyError } from "../errors/index";
 import { createGitService, type GitServiceInterface } from "../git";
+import { DEFAULT_MASS_DELETION_THRESHOLD } from "../git/commit-deletion-stats";
 import { FakeGitService } from "../git/fake-git-service";
 import { RepositoryBackendType } from "../repository/index";
 import type { SessionStartParameters } from "../schemas";
 import { FakeTaskService } from "../tasks/fake-task-service";
 import type { WorkspaceUtilsInterface } from "../workspace";
 import { FakeSessionProvider } from "./fake-session-provider";
-import { isMergeInProgress, sessionCommit } from "./session-commands";
+import { MassDeletionGuardError, isMergeInProgress, sessionCommit } from "./session-commands";
 import { updateSessionImpl, type UpdateSessionDependencies } from "./session-update-operations";
 import { startSessionImpl, type StartSessionDependencies } from "./start-session-operations";
 import type { SessionRecord } from "./types";
 
 const OUTPUT = "CLAUDE.md";
 const COMMITTED = "generated\n";
+const SOURCE = ".minsky/source.txt";
+const GENERATED = "generated from one\n";
 const COMPILE_ERROR = "made-up compile error";
 const REPO_URL = "https://example.com/made-up/repo.git";
 const CONFLICTED = "shared.txt";
@@ -49,6 +61,11 @@ const cliWriting = (text: string) =>
   `import { writeFileSync } from "fs";\n` +
   `if (process.argv[2] !== "compile") process.exit(64);\n` +
   `writeFileSync(${JSON.stringify(OUTPUT)}, ${JSON.stringify(text)});\n`;
+/** A stand-in command line: `compile` writes the one output from the one source. */
+const GENERATING_CLI =
+  `import { readFileSync, writeFileSync } from "fs";\n` +
+  `if (process.argv[2] !== "compile") process.exit(64);\n` +
+  `writeFileSync(${JSON.stringify(OUTPUT)}, "generated from " + readFileSync(${JSON.stringify(SOURCE)}, "utf-8"));\n`;
 const BROKEN_CLI = `console.error("${COMPILE_ERROR}");\nprocess.exit(3);\n`;
 const SLOW_CLI = `await new Promise((done) => setTimeout(done, 60_000));\n`;
 
@@ -209,17 +226,48 @@ describe("session_start", () => {
     expect(git(checkout, STATUS)).toBe(` M ${OUTPUT}\n`);
     expect(git(checkout, "rev-parse HEAD")).toBe(head);
   });
+
+  test("when the install's own compile ran first, the explicit compile still names the files", async () => {
+    const checkout = madeUpCheckout(cliWriting("generated from newer sources\n"));
+
+    const started = await startSessionImpl(params, {
+      ...deps((_root, options) => compileCheckout(checkout, options)),
+      snapshotWorktree: () => snapshotWorktree(checkout),
+      installDependencies: async () => {
+        // What the `prepare` script of the install does: the same compile, before the explicit one.
+        execSync("bun run src/cli.ts compile", { cwd: checkout, stdio: "ignore" });
+        return { success: true, output: "" };
+      },
+    });
+
+    expect(started.compile).toEqual({ status: "compiled", changedFiles: [OUTPUT] });
+    expect(git(checkout, STATUS)).toBe(` M ${OUTPUT}\n`);
+  });
 });
 
 /**
- * A bare remote, and a workspace cloned from it on the branch `task`. `main` on the remote then
- * gets one more commit, made by `advanceMain` in a second clone.
+ * A bare remote, and a workspace cloned from it on the branch `task`. The workspace is a made-up
+ * checkout of Minsky's own source whose command line writes the one output from one source, so
+ * the real compile step and the real snapshot work in it. With `staleOutput` the committed output
+ * does not match its source, as on a branch whose sources were committed without compiling.
+ * `main` on the remote gets further commits through `advanceMain`, made in a second clone.
  */
-function workspaceWithRemote(): { workspace: string; advanceMain: (path: string) => void } {
+function workspaceWithRemote(options: { staleOutput?: boolean; manyFiles?: number } = {}): {
+  workspace: string;
+  advanceMain: (change: string | ((dir: string) => void)) => void;
+} {
   const seed = folder("seed");
   git(seed, "init --quiet -b main");
   identify(seed);
+  write(seed, "package.json", JSON.stringify({ name: MINSKY_PACKAGE_NAME, private: true }));
+  write(seed, ".minsky/config.yaml", "compile:\n  targets:\n    - claude.md\n");
+  write(seed, SOURCE, "one\n");
+  write(seed, "src/cli.ts", GENERATING_CLI);
+  write(seed, OUTPUT, options.staleOutput ? "stale\n" : GENERATED);
   write(seed, CONFLICTED, "base\n");
+  for (let index = 0; index < (options.manyFiles ?? 0); index++) {
+    write(seed, `many/${index}.txt`, "made-up\n");
+  }
   commitAll(seed, "base");
   const remote = folder("remote");
   execSync(`git clone --quiet --bare "${seed}" "${remote}"`, { stdio: "ignore" });
@@ -229,12 +277,13 @@ function workspaceWithRemote(): { workspace: string; advanceMain: (path: string)
   identify(workspace);
   git(workspace, "checkout --quiet -b task");
 
-  const advanceMain = (path: string) => {
+  const advanceMain = (change: string | ((dir: string) => void)) => {
     const other = folder("other");
     execSync(`git clone --quiet "${remote}" "${other}"`, { stdio: "ignore" });
     identify(other);
-    write(other, path, "from main\n");
-    commitAll(other, `main changes ${path}`);
+    if (typeof change === "string") write(other, change, "from main\n");
+    else change(other);
+    commitAll(other, "main moves on");
     git(other, "push --quiet origin main");
   };
   return { workspace, advanceMain };
@@ -259,7 +308,7 @@ describe("session_update", () => {
   const deps = (
     workdir: string,
     gitService: GitServiceInterface,
-    more: Partial<UpdateSessionDependencies>
+    more: Partial<UpdateSessionDependencies> = {}
   ): UpdateSessionDependencies => ({
     gitService,
     sessionDB: new FakeSessionProvider({
@@ -286,26 +335,39 @@ describe("session_update", () => {
     } catch (error) {
       thrown = error;
     }
-    return { workspace, mergeInProgress, thrown };
+    return { workspace, mergeInProgress, message: (thrown as Error).message, thrown };
   }
 
   test("a merge with conflicts compiles before the conflict error, which still lists the files", async () => {
-    const { workspace, mergeInProgress, thrown } = await conflictingUpdate(COMPILED);
+    const { workspace, mergeInProgress, thrown, message } = await conflictingUpdate(COMPILED);
 
     expect(mergeInProgress).toEqual([true]);
     expect(thrown).toBeInstanceOf(MinskyError);
-    expect((thrown as Error).message).toContain(`  - ${CONFLICTED}`);
-    expect((thrown as Error).message).not.toContain(MANUAL_COMPILE_COMMAND);
+    expect(message).toContain(`  - ${CONFLICTED}`);
+    expect(message).not.toContain(MANUAL_COMPILE_COMMAND);
+    expect(message).not.toContain("left uncommitted");
     expect(String(readFileSync(join(workspace, CONFLICTED)))).toContain("<<<<<<<");
   });
 
   test("with a failing compile the conflict error carries both", async () => {
-    const { mergeInProgress, thrown } = await conflictingUpdate(FAILED);
+    const { mergeInProgress, thrown, message } = await conflictingUpdate(FAILED);
 
     expect(mergeInProgress).toEqual([true]);
     expect(thrown).toBeInstanceOf(MinskyError);
-    expect((thrown as Error).message).toContain(`  - ${CONFLICTED}`);
-    expect((thrown as Error).message).toContain(FAILED.warning ?? "");
+    expect(message).toContain(`  - ${CONFLICTED}`);
+    expect(message).toContain(FAILED.warning ?? "");
+  });
+
+  test("the conflict error names the files a successful compile changed in the middle of the merge", async () => {
+    const { thrown, message } = await conflictingUpdate({
+      status: "compiled",
+      changedFiles: [OUTPUT, CONFLICTED],
+    });
+
+    expect(thrown).toBeInstanceOf(MinskyError);
+    expect(message).toContain(`  - ${CONFLICTED}`);
+    expect(message).toContain(`left uncommitted: ${OUTPUT}, ${CONFLICTED}`);
+    expect(message).toContain(`conflict markers are gone: ${CONFLICTED}`);
   });
 
   test("a clean merge compiles once, after the merge, and the result carries the outcome", async () => {
@@ -329,19 +391,18 @@ describe("session_update", () => {
     expect(result.compile).toEqual(FAILED);
   });
 
-  test("it compiles once more after a dependency refresh that installed", async () => {
-    const outcomes: CheckoutCompileOutcome[] = [
-      { status: "compiled", changedFiles: ["a.md"] },
-      { status: "compiled", changedFiles: ["b.md"] },
-    ];
+  // Expectation changed from ["compile", "refresh", "compile"]: the one compile now runs after
+  // the dependency refresh and after the stash is restored, so that it cannot block the restore.
+  test("it compiles once, after the dependency refresh", async () => {
     const order: string[] = [];
 
     const result = await updateSessionImpl(
       params({ noStash: true }),
       deps("/made-up/sessions/updated", new FakeGitService({ defaultBranch: "task" }), {
+        snapshotWorktree: async () => new Map(),
         compileCheckout: async () => {
           order.push("compile");
-          return outcomes.shift() ?? FAILED;
+          return { status: "compiled", changedFiles: ["a.md"] };
         },
         refreshDependencies: async () => {
           order.push("refresh");
@@ -350,8 +411,8 @@ describe("session_update", () => {
       })
     );
 
-    expect(order).toEqual(["compile", "refresh", "compile"]);
-    expect(result.compile).toEqual({ status: "compiled", changedFiles: ["a.md", "b.md"] });
+    expect(order).toEqual(["refresh", "compile"]);
+    expect(result.compile).toEqual({ status: "compiled", changedFiles: ["a.md"] });
   });
 
   test("an update that merges nothing does not compile", async () => {
@@ -367,28 +428,73 @@ describe("session_update", () => {
     expect(result.compile).toBeUndefined();
   });
 
-  test("stashed changes are restored after a compile that changed an output", async () => {
-    const { workspace, advanceMain } = workspaceWithRemote();
-    write(workspace, OUTPUT, COMMITTED);
-    commitAll(workspace, "task commits an output");
+  test("when git's post-merge hook compiled first, the explicit compile still names the files", async () => {
+    const { workspace, advanceMain } = workspaceWithRemote({ staleOutput: true });
     advanceMain("from-main.txt");
+    // A real git hook that does what `.husky/post-merge` does, and notes that it ran.
+    write(
+      workspace,
+      ".git/made-up-hooks/post-merge",
+      `#!/bin/sh\nbun run src/cli.ts compile && echo fired >> .git/hook.log\n`
+    );
+    chmodSync(join(workspace, ".git/made-up-hooks/post-merge"), 0o755);
+    git(workspace, `config core.hooksPath "${join(workspace, ".git/made-up-hooks")}"`);
+
+    // The real compile step and the real snapshots: nothing is passed in.
+    const result = await updateSessionImpl(params(), deps(workspace, createGitService()));
+
+    expect(String(readFileSync(join(workspace, ".git/hook.log")))).toBe("fired\n");
+    expect(result.compile).toEqual({ status: "compiled", changedFiles: [OUTPUT] });
+    expect(git(workspace, STATUS)).toBe(` M ${OUTPUT}\n`);
+  });
+
+  test("a stash that holds a generated output is restored: the user's work wins over the compile", async () => {
+    // The committed output is stale, so a compile of the merged commit modifies it. The user has
+    // already regenerated it and has other work, all uncommitted. With the compile before the
+    // restore, git refused the pop over the output and all of it stayed parked.
+    const { workspace, advanceMain } = workspaceWithRemote({ staleOutput: true });
+    advanceMain("from-main.txt");
+    write(workspace, OUTPUT, GENERATED);
     write(workspace, CONFLICTED, "uncommitted work\n");
 
-    const result = await updateSessionImpl(
-      params(),
-      deps(workspace, createGitService(), {
-        compileCheckout: async (root) => {
-          write(root, OUTPUT, "generated from newer sources\n");
-          return { status: "compiled", changedFiles: [OUTPUT] };
-        },
-      })
-    );
+    const result = await updateSessionImpl(params(), deps(workspace, createGitService()));
 
     expect(result.stashRestore?.restored).toBe(true);
-    expect(String(readFileSync(join(workspace, CONFLICTED)))).toBe("uncommitted work\n");
     expect(git(workspace, "stash list")).toBe("");
-    expect(result.compile).toEqual({ status: "compiled", changedFiles: [OUTPUT] });
-    expect(git(workspace, STATUS)).toContain(` M ${OUTPUT}`);
+    expect(String(readFileSync(join(workspace, OUTPUT)))).toBe(GENERATED);
+    expect(String(readFileSync(join(workspace, CONFLICTED)))).toBe("uncommitted work\n");
+    expect(existsSync(join(workspace, "from-main.txt"))).toBe(true);
+    // The output differs from the commit by the user's own change, which the compile confirmed.
+    expect(result.compile).toEqual({ status: "compiled", changedFiles: [] });
+  });
+
+  test("a push that fails after the merge still compiles, and its error says what the compile did", async () => {
+    const gitService = new FakeGitService({ defaultBranch: "task" });
+    gitService.push = (async () => ({
+      pushed: false,
+      pushState: "failed",
+      pushError: "made-up push error",
+    })) as unknown as GitServiceInterface["push"];
+    const order: string[] = [];
+
+    let thrown: unknown;
+    try {
+      await updateSessionImpl(
+        params({ noStash: true, noPush: false, force: true }),
+        deps("/made-up/sessions/updated", gitService, {
+          compileCheckout: async () => {
+            order.push("compile");
+            return FAILED;
+          },
+        })
+      );
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(order).toEqual(["compile"]);
+    expect((thrown as Error).message).toContain("made-up push error");
+    expect((thrown as Error).message).toContain(FAILED.warning ?? "");
   });
 });
 
@@ -397,16 +503,28 @@ describe("session_commit", () => {
   const provider = (workdir: string) =>
     new FakeSessionProvider({ initialSessions: [record(SESSION)], sessionWorkdir: workdir });
 
-  test("the commit that finishes a merge compiles, and its result carries the outcome", async () => {
-    const { workspace, advanceMain } = workspaceWithRemote();
+  /** A workspace whose merge of main stopped on a conflict that is now resolved, not committed. */
+  async function resolvedMerge(
+    options: Parameters<typeof workspaceWithRemote>[0],
+    mainChange: (dir: string) => void
+  ): Promise<string> {
+    const { workspace, advanceMain } = workspaceWithRemote(options);
     write(workspace, CONFLICTED, "from the task\n");
     commitAll(workspace, "task changes the shared file");
     git(workspace, "push --quiet -u origin task");
-    advanceMain(CONFLICTED);
+    advanceMain((dir) => {
+      write(dir, CONFLICTED, "from main\n");
+      mainChange(dir);
+    });
     git(workspace, "fetch --quiet origin");
     expect(() => git(workspace, "merge origin/main")).toThrow();
     expect(await isMergeInProgress(workspace, createGitService())).toBe(true);
     write(workspace, CONFLICTED, "resolved\n");
+    return workspace;
+  }
+
+  test("the commit that finishes a merge compiles, and its result carries the outcome", async () => {
+    const workspace = await resolvedMerge({}, () => {});
     const { mergeInProgress, compile } = notingCompile(FAILED);
 
     const result = await sessionCommit(
@@ -425,6 +543,38 @@ describe("session_commit", () => {
     expect(mergeInProgress).toEqual([false]);
     expect(result.compile).toEqual(FAILED);
     expect(git(workspace, "rev-list --count --merges HEAD").trim()).toBe("1");
+  });
+
+  test("a gate that throws after the merge commit landed still compiles, and its error says so", async () => {
+    const many = DEFAULT_MASS_DELETION_THRESHOLD + 1;
+    const workspace = await resolvedMerge({ manyFiles: many }, (dir) =>
+      rmSync(join(dir, "many"), { recursive: true })
+    );
+    const { mergeInProgress, compile } = notingCompile({
+      status: "compiled",
+      changedFiles: [OUTPUT],
+    });
+
+    let thrown: unknown;
+    try {
+      await sessionCommit(
+        {
+          session: SESSION,
+          message: "merge(mt#1): main into task",
+          all: true,
+          compileCheckout: compile,
+        },
+        provider(workspace)
+      );
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(MassDeletionGuardError);
+    expect(git(workspace, "rev-list --count --merges HEAD").trim()).toBe("1");
+    expect(mergeInProgress).toEqual([false]);
+    expect((thrown as Error).message).toContain("mass-deletion sanity threshold");
+    expect((thrown as Error).message).toContain(`left uncommitted: ${OUTPUT}`);
   });
 
   test("an ordinary commit does not compile", async () => {

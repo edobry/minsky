@@ -15,6 +15,7 @@
  */
 
 import { spawn, spawnSync } from "child_process";
+import { createHash } from "crypto";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 
@@ -33,12 +34,11 @@ export const MANUAL_COMPILE_COMMAND = "bun run src/cli.ts compile";
  *   seconds. It compiles once.
  * - `session_update`: 15 minutes for the push and 10 for a dependency install
  *   (`INSTALL_TIMEOUT_MS` in `../utils/package-manager.ts`), which leaves 420 seconds. It compiles
- *   at most twice.
+ *   once.
  * - `session_start`: 10 minutes for the install. It compiles once.
  *
  * The limit is a fifth of the smallest remainder (300 seconds), so that the fetch, the merge and
- * the other git steps of the same call keep four fifths of it, and the two compiles of
- * `session_update` use 120 of its 420 seconds. A compile of this repository took 0.75 seconds
+ * the other git steps of the same call keep four fifths of it. A compile of this repository took 0.75 seconds
  * when the limit was set. `run-checkout-compile.test.ts` checks the sums against those sources.
  */
 export const SESSION_COMPILE_LIMIT_MS = 60_000;
@@ -63,6 +63,8 @@ export interface ProcessResult {
   error?: Error;
   stdout: string;
   stderr: string;
+  /** Set when more came than is kept, so that the output lacks its beginning. */
+  outputTruncated?: boolean;
 }
 
 export interface ProcessOptions {
@@ -108,10 +110,14 @@ export const startProcess: StartProcess = (command, args, options) =>
     let stderr = "";
     let timedOut = false;
     let settled = false;
+    let outputTruncated = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const keep = (text: string, chunk: unknown) =>
-      `${text}${String(chunk)}`.slice(-OUTPUT_KEPT_CHARS);
+    const keep = (text: string, chunk: unknown) => {
+      const all = `${text}${String(chunk)}`;
+      if (all.length > OUTPUT_KEPT_CHARS) outputTruncated = true;
+      return all.slice(-OUTPUT_KEPT_CHARS);
+    };
     const finish = (result: Pick<ProcessResult, "status" | "signal" | "error">) => {
       if (settled) return;
       settled = true;
@@ -122,6 +128,7 @@ export const startProcess: StartProcess = (command, args, options) =>
         ...(timedOut ? { error: timeoutError(options.timeout) } : {}),
         stdout,
         stderr,
+        ...(outputTruncated ? { outputTruncated } : {}),
       });
     };
 
@@ -226,8 +233,12 @@ export function isMinskySourceCheckout(root: string, files: CheckoutFiles = real
 /**
  * What the compile step of a session operation did.
  *
- * - `compiled`: the compile ran. `changedFiles` names what it changed; they are left as they are,
- *   neither committed nor discarded. Empty where the committed outputs matched their sources.
+ * - `compiled`: the compile ran. `changedFiles` names the files that the operation's compiles
+ *   left different from before: by this call, and by a compile that a git hook or the install
+ *   ran earlier in the same operation. They are left as they are, neither committed nor
+ *   discarded. Empty where the committed outputs matched their sources. When git could not say,
+ *   `changedFiles` is absent and `changedFilesUnknown` gives the reason: that is "unknown", never
+ *   "none".
  * - `skipped`: no process was started; `reason` says why. Not a failure.
  * - `failed`: `warning` says that the generated files may be out of date and names the command to
  *   run by hand. The session operation itself still succeeds.
@@ -235,15 +246,41 @@ export function isMinskySourceCheckout(root: string, files: CheckoutFiles = real
 export interface CheckoutCompileOutcome {
   status: "compiled" | "skipped" | "failed";
   changedFiles?: string[];
+  changedFilesUnknown?: string;
   reason?: string;
   warning?: string;
 }
 
+/**
+ * The files git reports as modified, deleted or untracked in a workspace, each with a fingerprint
+ * of its content. Two snapshots tell which files changed in between, also for a file that was
+ * modified before and is modified differently now.
+ */
+export type WorktreeSnapshot = ReadonlyMap<string, string>;
+
+/** A snapshot, or `null` when git could not say. */
+export type SnapshotWorktree = (root: string) => Promise<WorktreeSnapshot | null>;
+
+export interface CompileOptions {
+  /**
+   * The workspace before the first thing in the operation that may have compiled (the install's
+   * `prepare` script, a git hook on a merge). The files reported are then those changed since.
+   * `null` is a snapshot that failed. Without it the workspace is read just before this compile.
+   */
+  baseline?: WorktreeSnapshot | null;
+}
+
 /** The compile step as the session operations take it, so that a test can pass its own. */
-export type CompileCheckout = (root: string) => Promise<CheckoutCompileOutcome>;
+export type CompileCheckout = (
+  root: string,
+  options?: CompileOptions
+) => Promise<CheckoutCompileOutcome>;
 
 export const NOT_A_MINSKY_CHECKOUT =
   "not a Minsky source checkout: `bun run src/cli.ts compile` exists only there";
+
+export const CHANGED_FILES_UNKNOWN =
+  "git status could not be read in the workspace, so which files the compile changed is unknown";
 
 /** The warning a caller's result carries after a failed compile. */
 export function compileWarning(detail: string): string {
@@ -260,41 +297,74 @@ export interface CompileCheckoutDeps {
   limitMs?: number;
 }
 
-/** The entries of `git status`, or `undefined` when git cannot say. */
-async function statusEntries(root: string, start: StartProcess): Promise<string[] | undefined> {
-  const result = await start("git", ["status", "--porcelain", "--no-renames", "-z"], {
-    cwd: root,
-    timeout: GIT_LIMIT_MS,
-  });
-  if (result.status !== 0 || result.error) return undefined;
-  return result.stdout.split("\0").filter((entry) => entry.length > 0);
+function fingerprint(path: string, files: CheckoutFiles): string {
+  try {
+    return createHash("sha1").update(files.read(path)).digest("hex");
+  } catch {
+    // intentional-swallow: a deleted file, or a folder, has no content to compare.
+    return "absent";
+  }
+}
+
+/**
+ * Reads the workspace as git sees it. `null` when git fails, is stopped, or lists more than is
+ * kept: a list without its beginning would name the wrong files. Outside a Minsky source checkout
+ * no process is started and the answer is `null`, as nothing is compiled there.
+ */
+export async function snapshotWorktree(
+  root: string,
+  deps: Pick<CompileCheckoutDeps, "start" | "files"> = {}
+): Promise<WorktreeSnapshot | null> {
+  const files = deps.files ?? realFiles;
+  if (!isMinskySourceCheckout(root, files)) return null;
+  const result = await (deps.start ?? startProcess)(
+    "git",
+    ["status", "--porcelain", "--no-renames", "--untracked-files=all", "-z"],
+    { cwd: root, timeout: GIT_LIMIT_MS }
+  );
+  if (result.status !== 0 || result.error || result.outputTruncated) return null;
+  const snapshot = new Map<string, string>();
+  for (const entry of result.stdout.split("\0")) {
+    // An entry is "XY path": two status letters, a space, the path.
+    const path = entry.slice(3);
+    if (path.length > 0) snapshot.set(path, fingerprint(join(root, path), files));
+  }
+  return snapshot;
+}
+
+/** The files that are modified or untracked in `after` and were not so, or not the same, before. */
+export function changedBetween(before: WorktreeSnapshot, after: WorktreeSnapshot): string[] {
+  return [...after].filter(([path, print]) => before.get(path) !== print).map(([path]) => path);
 }
 
 /**
  * The compile step of a session operation: skipped outside a Minsky source checkout, otherwise the
- * one compile call without blocking, and the files it changed. Never throws and never fails the
- * caller: a failure comes back as a warning.
+ * one compile call without blocking, and the files changed since the baseline. Never throws and
+ * never fails the caller: a failure comes back as a warning.
  */
 export async function compileCheckout(
   root: string,
-  deps: CompileCheckoutDeps = {}
+  options: CompileOptions & CompileCheckoutDeps = {}
 ): Promise<CheckoutCompileOutcome> {
-  const start = deps.start ?? startProcess;
+  const start = options.start ?? startProcess;
+  const files = options.files ?? realFiles;
   try {
-    if (!isMinskySourceCheckout(root, deps.files ?? realFiles)) {
+    if (!isMinskySourceCheckout(root, files)) {
       return { status: "skipped", reason: NOT_A_MINSKY_CHECKOUT };
     }
-    const before = await statusEntries(root, start);
-    const result = await startCompileOutputs(root, deps.limitMs ?? SESSION_COMPILE_LIMIT_MS, start);
+    const baseline =
+      options.baseline !== undefined
+        ? options.baseline
+        : await snapshotWorktree(root, { start, files });
+    const limitMs = options.limitMs ?? SESSION_COMPILE_LIMIT_MS;
+    const result = await startCompileOutputs(root, limitMs, start);
     if (!result.ok) return { status: "failed", warning: compileWarning(result.detail) };
 
-    const after = await statusEntries(root, start);
-    const known = new Set(before ?? []);
-    // An entry is "XY path": two status letters, a space, the path.
-    const changedFiles = (after ?? [])
-      .filter((entry) => !known.has(entry))
-      .map((entry) => entry.slice(3));
-    return { status: "compiled", changedFiles };
+    const after = await snapshotWorktree(root, { start, files });
+    if (!baseline || !after) {
+      return { status: "compiled", changedFilesUnknown: CHANGED_FILES_UNKNOWN };
+    }
+    return { status: "compiled", changedFiles: changedBetween(baseline, after) };
   } catch (error) {
     // intentional-swallow: reported to the caller as a warning; this step must not fail it.
     return {
@@ -310,10 +380,11 @@ export async function compileCheckout(
  */
 export async function compileWithoutThrowing(
   root: string,
-  compile: CompileCheckout = compileCheckout
+  compile: CompileCheckout = compileCheckout,
+  options: CompileOptions = {}
 ): Promise<CheckoutCompileOutcome> {
   try {
-    return await compile(root);
+    return await compile(root, options);
   } catch (error) {
     // intentional-swallow: carried on the caller's result as a warning instead.
     return {
@@ -324,26 +395,57 @@ export async function compileWithoutThrowing(
 }
 
 /**
- * One outcome for a caller that compiled twice: the later one, with the files of both, because
- * what the first compile changed is still changed after the second.
+ * A snapshot for a caller that must go on whatever happens: `null` when taking it throws.
  */
-export function laterCompileOutcome(
-  first: CheckoutCompileOutcome | undefined,
-  second: CheckoutCompileOutcome
-): CheckoutCompileOutcome {
-  if (second.status !== "compiled" || !first?.changedFiles?.length) return second;
-  return {
-    ...second,
-    changedFiles: [...new Set([...first.changedFiles, ...(second.changedFiles ?? [])])],
-  };
+export async function snapshotWithoutThrowing(
+  root: string,
+  snapshot: SnapshotWorktree = snapshotWorktree
+): Promise<WorktreeSnapshot | null> {
+  try {
+    return await snapshot(root);
+  } catch {
+    // intentional-swallow: an unknown snapshot is reported as unknown changed files.
+    return null;
+  }
 }
 
-/** The lines a command line prints for a compile outcome that needs saying. None for the rest. */
+/**
+ * Adds to a compile's outcome the files that an earlier compile in the same operation had already
+ * changed (`null`: that could not be read). They are still changed, whatever this compile did.
+ */
+export function withEarlierChanges(
+  outcome: CheckoutCompileOutcome,
+  earlier: string[] | null
+): CheckoutCompileOutcome {
+  if (outcome.status !== "compiled") return outcome;
+  if (earlier === null || !outcome.changedFiles) {
+    return { status: "compiled", changedFilesUnknown: CHANGED_FILES_UNKNOWN };
+  }
+  return { ...outcome, changedFiles: [...new Set([...earlier, ...outcome.changedFiles])] };
+}
+
+/** The lines that say a compile outcome which needs saying. None for the rest. */
 export function describeCompileOutcome(outcome: CheckoutCompileOutcome | undefined): string[] {
   if (outcome?.status === "failed") return [`Warning: ${outcome.warning ?? compileWarning("")}`];
+  if (outcome?.changedFilesUnknown) {
+    return [`The files compiled from .minsky/ were generated. ${outcome.changedFilesUnknown}.`];
+  }
   const changed = outcome?.changedFiles ?? [];
   if (changed.length === 0) return [];
   return [
-    `The compile changed ${changed.length} file(s). They are left uncommitted: ${changed.join(", ")}`,
+    `Generating the files compiled from .minsky/ changed ${changed.length} file(s). ` +
+      `They are left uncommitted: ${changed.join(", ")}`,
   ];
+}
+
+/**
+ * Puts a compile outcome that needs saying into the message of an error that is about to replace
+ * the result which would have carried it. The error stays the error.
+ */
+export function addCompileOutcomeToError(
+  error: unknown,
+  outcome: CheckoutCompileOutcome | undefined
+): void {
+  const lines = describeCompileOutcome(outcome);
+  if (error instanceof Error && lines.length > 0) error.message += `\n\n${lines.join("\n")}`;
 }
