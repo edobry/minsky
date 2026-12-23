@@ -675,7 +675,9 @@ export const asksCreateParams = {
   question: {
     schema: z.string().min(1),
     description:
-      "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
+      "Full ask body — what the requestor needs resolved. Must be decidable from this text alone. " +
+      "Lead with what to decide, say what each option does, recommend one and say whose idea it is, " +
+      "link what it rests on, no internal jargon, about 120 words.",
     required: true,
   },
   options: {
@@ -754,7 +756,8 @@ export const asksCreateParams = {
       "operator-routed ask this sends the principal ONE notification on their phone " +
       "pointing at this ask — you do not need to send a separate notification yourself. " +
       "Both halves are required: an incident you can fix yourself does not warrant it, " +
-      "and an operator-only chore that is not a severity event belongs in the normal inbox.",
+      "and an operator-only chore that is not a severity event belongs in the normal inbox. " +
+      "Leave it out while the user is answering in this chat, and tell them there that it is an incident.",
     required: false,
   },
   // NOTE: `principalPagedAt` is deliberately absent from this schema. It is

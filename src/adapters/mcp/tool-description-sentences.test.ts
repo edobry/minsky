@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { CommandMapper } from "../../mcp/command-mapper";
 import type { MinskyMCPServer, ToolDefinition } from "../../mcp/server";
+import { asksCreateParams } from "../shared/commands/asks";
 import { registerTasksCommands } from "../shared/commands/tasks-modular";
 import { registerMemoryCommands } from "../shared/commands/memory/index";
 import { registerMemoryTools } from "./memory";
@@ -49,5 +50,17 @@ describe("where to go instead (mt#6160)", () => {
     "memory.lineage",
   ])("%s answers without a link and names refs_status", (name) => {
     expect(description(name)).toContain("`refs_status`");
+  });
+});
+
+describe("asks_create parameters (mt#6160)", () => {
+  test("severity: leave it out while the user is answering here", () => {
+    expect(asksCreateParams.severity.description).toContain("while the user is answering");
+  });
+
+  test("question: carries the short checklist", () => {
+    const text = asksCreateParams.question.description;
+    expect(text).toContain("recommend one");
+    expect(text).toContain("what each option does");
   });
 });

@@ -5964,7 +5964,7 @@
                 },
                 {
                   "flags": ["--question"],
-                  "description": "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
+                  "description": "Full ask body — what the requestor needs resolved. Must be decidable from this text alone. Lead with what to decide, say what each option does, recommend one and say whose idea it is, link what it rests on, no internal jargon, about 120 words.",
                   "takesValue": true
                 },
                 {
@@ -6024,7 +6024,7 @@
                 },
                 {
                   "flags": ["--severity"],
-                  "description": "Set to 'incident' when a severity trigger fired AND remediation is operator-only (production incident, outage, security finding, blocked-past-threshold). On an operator-routed ask this sends the principal ONE notification on their phone pointing at this ask — you do not need to send a separate notification yourself. Both halves are required: an incident you can fix yourself does not warrant it, and an operator-only chore that is not a severity event belongs in the normal inbox.",
+                  "description": "Set to 'incident' when a severity trigger fired AND remediation is operator-only (production incident, outage, security finding, blocked-past-threshold). On an operator-routed ask this sends the principal ONE notification on their phone pointing at this ask — you do not need to send a separate notification yourself. Both halves are required: an incident you can fix yourself does not warrant it, and an operator-only chore that is not a severity event belongs in the normal inbox. Leave it out while the user is answering in this chat, and tell them there that it is an incident.",
                   "takesValue": true,
                   "values": ["incident"]
                 },
