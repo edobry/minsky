@@ -12,4 +12,4 @@ minimumRung: T1
 ---
 # Constants
 
-Extract a string, emoji or number that appears 3 or more times into a constant, also when it is a part of longer strings: `/api` out of `/api/users` and `/api/posts`, not `GET`. Leave words that a protocol or a library defines, such as HTTP methods, as they are. Keep constants grouped by domain, not in many small files, and do not define the same one twice.
+Extract a string, emoji or number that appears 3 or more times into a constant, also when it is a part of longer strings: `/api` out of `/api/users` and `/api/posts`, not `GET`. Leave HTTP methods such as `GET` as they are. Keep constants grouped by domain, not in many small files, and do not define the same one twice.

@@ -88,13 +88,13 @@ Pass fakes in as dependencies; `mock.module()` and `mockModule()` are rejected b
 
 # Constants
 
-Extract a string, emoji or number that appears 3 or more times into a constant, also when it is a part of longer strings: `/api` out of `/api/users` and `/api/posts`, not `GET`. Leave words that a protocol or a library defines, such as HTTP methods, as they are. Keep constants grouped by domain, not in many small files, and do not define the same one twice.
+Extract a string, emoji or number that appears 3 or more times into a constant, also when it is a part of longer strings: `/api` out of `/api/users` and `/api/posts`, not `GET`. Leave HTTP methods such as `GET` as they are. Keep constants grouped by domain, not in many small files, and do not define the same one twice.
 
 ## Architecture
 
 # Where code goes in the domain package
 
-- Group functions and types by what they work on (tasks, sessions, config), not by kind (`utils`, `helpers`). If several utility files serve one domain, merge them. Utilities do not depend on commands.
+- Group functions and types by what they work on (tasks, sessions, config), not by kind (`utils`, `helpers`). If several utility files serve one domain, consider merging them. Make it plain which utilities are general-purpose and which belong to one domain, and put the latter in the command or feature module they serve. Utilities do not depend on commands.
 - Each domain has one file that owns its shared types; do not define the same type elsewhere. When you change such a type, update every implementation and import before any other change.
 - **Testable design (mt#3632).** Do not import a collaborator (a DB client, HTTP client, filesystem call, subprocess, clock or random) directly into a domain function: take it as a parameter or constructor argument. If a test can only watch a module by patching an import (`spyOn`), move the decision into a function that returns the result. Pattern: `testing-standards.mdc` §Testable Design.
 
