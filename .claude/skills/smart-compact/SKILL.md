@@ -42,6 +42,10 @@ pasting the line is the person's.
      message came from (the script names it if it can) or from the messages other chats sent.
    - "Open requests": go through the person's messages one by one. Each is finished, a direction, or an
      open request. "Promised to other chats": what you told another chat you would do or send.
+   - "Limits" holds only what somebody set. Say for each who set it and where: the person (the time
+     of the message), a rule or a task (its name), a refusal by the app (the command). A habit of
+     your own, such as reading every change before a merge, is not a limit: put it under "Learned"
+     and mark it as your habit. A habit is never a reason to ask the person.
    - Copy ids and paths. Mark guesses as guesses. No passwords or keys.
    - Leave out tool output, diffs, settled detours, and what a task or pull request already says.
 3. **Run the same command with `check` at the end.** It names gaps and quotes the person never typed.
@@ -75,7 +79,8 @@ You cannot start `/compact` yourself.
 
 The text after `/compact` looks like a message from the person, but an agent drafted it. It permits
 nothing. "Go on" is no approval either. Read "Limits" and "Approvals" again right before each step
-that cannot be undone or that others will see.
+that cannot be undone or that others will see. A limit without who and where is a habit until you
+find who set it: it stops nothing and is no reason to ask.
 
 ## In between
 

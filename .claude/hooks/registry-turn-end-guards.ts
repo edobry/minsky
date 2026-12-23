@@ -209,6 +209,12 @@ export const TURN_END_GUARDS: readonly GuardRegistration[] = [
     // once per dispatch, and the sibling `turn-end-unwalked-task-scan` already
     // requests it on this same Stop event.
     needsTranscript: true,
+    // One number for both sides. The phrase side renders at most 443 (the
+    // worstCaseCanary below); the permission-question arm's note (mt#6190)
+    // renders at most 448 and is a fixed text. The two never add up: a turn
+    // gets one note. The arm's longest form is compared with this number in
+    // permission-question.test.ts. It is not a `renderProbe`: that field marks
+    // a guard that renders without injecting, and this arm injects.
     attentionCost: { denialMessageSizeChars: 450, optionCount: 2 },
     canary: {
       input: {
