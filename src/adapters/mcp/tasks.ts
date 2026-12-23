@@ -62,7 +62,7 @@ export function registerTaskTools(
         }`,
       },
       "tasks.spec.get": {
-        description: "Get the specification for a task",
+        description: "Get the specification for a task. For a web `link`, call `refs_status`.",
       },
       "tasks.status.get": {
         description: "Get the status of a task",

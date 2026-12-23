@@ -6880,7 +6880,7 @@
       "subcommands": [
         {
           "name": "search",
-          "description": "Semantic search over memory records. Returns ranked results with similarity scores.",
+          "description": "Semantic search over memory records. Returns ranked results with similarity scores. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--limit"],
@@ -6929,7 +6929,7 @@
         },
         {
           "name": "get",
-          "description": "Fetch a single memory record by its identifier. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696) — e.g. an id cited in a handoff — or a mem#N short id (mt#2966).",
+          "description": "Fetch a single memory record by its identifier. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696) — e.g. an id cited in a handoff — or a mem#N short id (mt#2966). For a web `link`, call `refs_status`.",
           "arguments": [
             {
               "name": "id",
@@ -6941,7 +6941,7 @@
         },
         {
           "name": "list",
-          "description": "Browse memory records with optional type/scope/project filters, sorted and paginated in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort (created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, --tags (AND semantics — every listed tag must be present), and --name-contains (case-insensitive substring match).",
+          "description": "Browse memory records with optional type/scope/project filters, sorted and paginated in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort (created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, --tags (AND semantics — every listed tag must be present), and --name-contains (case-insensitive substring match). For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7073,7 +7073,7 @@
         },
         {
           "name": "create",
-          "description": "Create a new memory record. Validates content against the derivation-discipline rubric (mt#960) — use force=true to bypass.",
+          "description": "Create a new memory record. Validates content against the derivation-discipline rubric (mt#960) — use force=true to bypass. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--name"],
@@ -7142,7 +7142,7 @@
         },
         {
           "name": "update",
-          "description": "Update fields on an existing memory record. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. To change one section, use `memory_patch` instead.",
+          "description": "Update fields on an existing memory record. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. To change one section, use `memory_patch` instead. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7213,7 +7213,7 @@
         },
         {
           "name": "patch",
-          "description": "Append to, prepend to, or replace ONE markdown section of a memory's content, leaving every other byte unchanged (mt#3602). Use this instead of `memory.update` when adding an entry to a long-lived record — appending an R-entry to a family root's `## Recurrences` is the canonical case. Fails loudly when the section is missing or appears more than once; never falls back to a wholesale write. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966).",
+          "description": "Append to, prepend to, or replace ONE markdown section of a memory's content, leaving every other byte unchanged (mt#3602). Use this instead of `memory.update` when adding an entry to a long-lived record — appending an R-entry to a family root's `## Recurrences` is the canonical case. Fails loudly when the section is missing or appears more than once; never falls back to a wholesale write. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966). For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--section"],
@@ -7255,7 +7255,7 @@
         },
         {
           "name": "similar",
-          "description": "Find memory records semantically similar to an existing one. Excludes the source memory from results. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+          "description": "Find memory records semantically similar to an existing one. Excludes the source memory from results. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--limit"],
@@ -7288,7 +7288,7 @@
         },
         {
           "name": "supersede",
-          "description": "Atomically replace an existing memory with a new one. The old memory is retained but marked superseded. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `oldId`.",
+          "description": "Atomically replace an existing memory with a new one. The old memory is retained but marked superseded. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `oldId`. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7359,7 +7359,7 @@
         },
         {
           "name": "lineage",
-          "description": "Trace the supersession chain for a memory, from oldest ancestor to newest descendant. Each step carries the supersession_reason in its metadata. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+          "description": "Trace the supersession chain for a memory, from oldest ancestor to newest descendant. Each step carries the supersession_reason in its metadata. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. For a web `link`, call `refs_status`.",
           "arguments": [
             {
               "name": "id",

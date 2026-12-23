@@ -35,4 +35,19 @@ describe("where to go instead (mt#6160)", () => {
     expect(description(name)).toContain("`tasks_bulk-edit`");
     expect(description(name)).toContain("`refs_status`");
   });
+
+  test.each([
+    "tasks.spec.get",
+    "memory.search",
+    "memory.get",
+    "memory.list",
+    "memory.create",
+    "memory.update",
+    "memory.patch",
+    "memory.similar",
+    "memory.supersede",
+    "memory.lineage",
+  ])("%s answers without a link and names refs_status", (name) => {
+    expect(description(name)).toContain("`refs_status`");
+  });
 });

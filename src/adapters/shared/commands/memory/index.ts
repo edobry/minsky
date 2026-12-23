@@ -864,6 +864,9 @@ async function resolveMemoryDbForPrefix(
   }
 }
 
+// mt#6160: memory answers carry no `link`, so the descriptions name the tool that does.
+const LINK_HINT = " For a web `link`, call `refs_status`.";
+
 /**
  * Resolve a caller-supplied memory id — a full UUID, an unambiguous 8-char
  * hex prefix (mt#2696), or a `mem#N` short id (mt#2966/mt#2963) — to the
@@ -912,8 +915,9 @@ export function registerMemoryCommands(
     id: "memory.search",
     category: CommandCategory.MEMORY,
     name: "search",
-    description:
-      "Semantic search over memory records. Returns ranked results with similarity scores.",
+    description: `Semantic search over memory records. Returns ranked results with similarity scores.${
+      LINK_HINT
+    }`,
     parameters: memorySearchParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing memory.search", { query: params.query, limit: params.limit });
@@ -953,9 +957,9 @@ export function registerMemoryCommands(
     category: CommandCategory.MEMORY,
     name: "get",
     description:
-      "Fetch a single memory record by its identifier. Accepts a full UUID, an " +
-      "unambiguous prefix (>=8 hex chars, mt#2696) — e.g. an id cited in a handoff — " +
-      "or a mem#N short id (mt#2966).",
+      `Fetch a single memory record by its identifier. Accepts a full UUID, an ` +
+      `unambiguous prefix (>=8 hex chars, mt#2696) — e.g. an id cited in a handoff — ` +
+      `or a mem#N short id (mt#2966).${LINK_HINT}`,
     parameters: memoryGetParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing memory.get", { id: params.id });
@@ -1006,11 +1010,11 @@ export function registerMemoryCommands(
     category: CommandCategory.MEMORY,
     name: "list",
     description:
-      "Browse memory records with optional type/scope/project filters, sorted and paginated " +
-      "in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort " +
-      "(created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, " +
-      "--tags (AND semantics — every listed tag must be present), and --name-contains " +
-      "(case-insensitive substring match).",
+      `Browse memory records with optional type/scope/project filters, sorted and paginated ` +
+      `in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort ` +
+      `(created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, ` +
+      `--tags (AND semantics — every listed tag must be present), and --name-contains ` +
+      `(case-insensitive substring match).${LINK_HINT}`,
     parameters: memoryListParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing memory.list", {
@@ -1114,8 +1118,8 @@ export function registerMemoryCommands(
     category: CommandCategory.MEMORY,
     name: "create",
     description:
-      "Create a new memory record. Validates content against the derivation-discipline " +
-      "rubric (mt#960) — use force=true to bypass.",
+      `Create a new memory record. Validates content against the derivation-discipline ` +
+      `rubric (mt#960) — use force=true to bypass.${LINK_HINT}`,
     parameters: memoryCreateParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing memory.create", { name: params.name, force: params.force });
@@ -1220,9 +1224,9 @@ export function registerMemoryCommands(
     category: CommandCategory.MEMORY,
     name: "update",
     description:
-      "Update fields on an existing memory record. Accepts a full UUID, an " +
-      "unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id " +
-      "(mt#2966) for `id`. To change one section, use `memory_patch` instead.",
+      `Update fields on an existing memory record. Accepts a full UUID, an ` +
+      `unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id ` +
+      `(mt#2966) for \`id\`. To change one section, use \`memory_patch\` instead.${LINK_HINT}`,
     parameters: memoryUpdateParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing memory.update", { id: params.id });
@@ -1262,13 +1266,13 @@ export function registerMemoryCommands(
     category: CommandCategory.MEMORY,
     name: "patch",
     description:
-      "Append to, prepend to, or replace ONE markdown section of a memory's content, " +
-      "leaving every other byte unchanged (mt#3602). Use this instead of `memory.update` " +
-      "when adding an entry to a long-lived record — appending an R-entry to a family " +
-      "root's `## Recurrences` is the canonical case. Fails loudly when the section is " +
-      "missing or appears more than once; never falls back to a wholesale write. " +
-      "Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N " +
-      "short id (mt#2966).",
+      `Append to, prepend to, or replace ONE markdown section of a memory's content, ` +
+      `leaving every other byte unchanged (mt#3602). Use this instead of \`memory.update\` ` +
+      `when adding an entry to a long-lived record — appending an R-entry to a family ` +
+      `root's \`## Recurrences\` is the canonical case. Fails loudly when the section is ` +
+      `missing or appears more than once; never falls back to a wholesale write. ` +
+      `Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N ` +
+      `short id (mt#2966).${LINK_HINT}`,
     parameters: memoryPatchParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing memory.patch", { id: params.id, section: params.section });
@@ -1337,10 +1341,10 @@ export function registerMemoryCommands(
     category: CommandCategory.MEMORY,
     name: "similar",
     description:
-      "Find memory records semantically similar to an existing one. " +
-      "Excludes the source memory from results. Accepts a full UUID, an " +
-      "unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id " +
-      "(mt#2966) for `id`.",
+      `Find memory records semantically similar to an existing one. ` +
+      `Excludes the source memory from results. Accepts a full UUID, an ` +
+      `unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id ` +
+      `(mt#2966) for \`id\`.${LINK_HINT}`,
     parameters: memorySimilarParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing memory.similar", { id: params.id, limit: params.limit });
@@ -1374,10 +1378,10 @@ export function registerMemoryCommands(
     category: CommandCategory.MEMORY,
     name: "supersede",
     description:
-      "Atomically replace an existing memory with a new one. " +
-      "The old memory is retained but marked superseded. Accepts a full UUID, " +
-      "an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id " +
-      "(mt#2966) for `oldId`.",
+      `Atomically replace an existing memory with a new one. ` +
+      `The old memory is retained but marked superseded. Accepts a full UUID, ` +
+      `an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id ` +
+      `(mt#2966) for \`oldId\`.${LINK_HINT}`,
     parameters: memorySupersededParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing memory.supersede", { oldId: params.oldId });
@@ -1415,9 +1419,11 @@ export function registerMemoryCommands(
     category: CommandCategory.MEMORY,
     name: "lineage",
     description:
-      "Trace the supersession chain for a memory, from oldest ancestor to newest descendant. " +
-      "Each step carries the supersession_reason in its metadata. Accepts a full UUID, " +
-      "an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+      `Trace the supersession chain for a memory, from oldest ancestor to newest descendant. ` +
+      `Each step carries the supersession_reason in its metadata. Accepts a full UUID, ` +
+      `an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for \`id\`.${
+        LINK_HINT
+      }`,
     parameters: memoryLineageParams,
     execute: async (params, ctx?: CommandExecutionContext) => {
       log.debug("Executing memory.lineage", { id: params.id });
