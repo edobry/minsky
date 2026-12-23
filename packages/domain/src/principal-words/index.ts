@@ -15,12 +15,13 @@ export {
 } from "./chat-file";
 export {
   NUMBERED_KEPT,
-  NUMBERED_LINE,
   REPLIES_KEPT,
   findTypedWords,
-  holdsANumberedLine,
+  holdsNumberedItems,
   normalizeWords,
+  numberMarksOf,
   readTypedMessages,
+  type NumberMark,
   type TypedMessage,
   type WordsSearch,
 } from "./typed-messages";

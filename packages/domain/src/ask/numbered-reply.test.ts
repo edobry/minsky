@@ -1,12 +1,8 @@
 /** A reply with numbered parts, and which numbered question each part answers. All texts are made up. */
 import { describe, expect, test } from "bun:test";
 
-import {
-  asksNamedIn,
-  numberedQuestions,
-  readNumberedReply,
-  splitNumberedReply,
-} from "./numbered-reply";
+import { asksNamedIn } from "./ask-naming";
+import { numberedQuestions, readNumberedReply, splitNumberedReply } from "./numbered-reply";
 import type { Ask } from "./types";
 
 const UNCLEAR = "unclear";
@@ -37,6 +33,13 @@ describe("splitNumberedReply", () => {
       ["It takes 1.5 hours", "v2.1 is fine, at 3:30"],
     ],
     ["1.\n2. yes", ["", "yes"]],
+    // On one line: a number inside the line starts a part when the words before it are a whole answer.
+    ["1. yes 2. no 3. the second one", ["yes", "no", "the second one"]],
+    ["1) yes 2) no", ["yes", "no"]],
+    ["1. yes, 2. no; 3. keep green", ["yes,", "no;", "keep green"]],
+    ["1. the first one 2. go ahead 3. no", ["the first one", "go ahead", "no"]],
+    // A count starts no part: "3." does not go on from part 1.
+    ["1. take 2 of 3. yes", ["take 2 of 3. yes"]],
   ])("%j is split at its numbers", (text, parts) => {
     expect(partsOf(text)).toEqual(parts);
   });
@@ -55,8 +58,14 @@ describe("splitNumberedReply", () => {
   });
 
   test.each([
-    // The nearest refused case to a reply on separate lines: the count goes on inside a line.
-    "1. yes 2. no 3. the second one",
+    // The nearest refused cases to a reply on one line: the number may belong to the words before it.
+    "1. I pick number 2. ok",
+    "1. do step 2. then tell me",
+    "1. red 2. yes",
+    "1. ok on 2. March",
+    "1. It takes 1.5 hours 2. no",
+    // A number inside a line that surely starts part 2, and a line that starts with "2." as well.
+    "1. yes 2. no\n2. maybe",
     "Sure: 1. yes 2. no",
     "1. yes\n2. I would take 3. over the rest",
     "1. yes\n3. no",
@@ -100,6 +109,32 @@ describe("numberedQuestions", () => {
     ["a list that skips a number", "1. Merge it?\n3. Paint it?"],
     ["a list that does not start at 1", "2. Merge it?\n3. Paint it?"],
   ])("%s is not one list", (_what, text) => {
+    expect(numberedQuestions(text)).toBeNull();
+  });
+});
+
+describe("numberedQuestions, read like a reply", () => {
+  test("questions numbered inside one line are split at the end of a sentence", () => {
+    expect(
+      numberedQuestions("1. Paint the gate? 2. Merge the door change? (ask#401)\n\nThanks.")
+    ).toEqual(["Paint the gate?", "Merge the door change? (ask#401)"]);
+    // A number inside an item that cannot go on the count is part of its words.
+    expect(numberedQuestions("1. Shall I do step 2. first?\n2. Paint it?")).toEqual([
+      "Shall I do step 2. first?",
+      "Paint it?",
+    ]);
+  });
+
+  test.each([
+    [
+      "a count that goes on inside a line, not after the end of a sentence",
+      "1. Paint the gate 2. Merge the door change (ask#401)",
+    ],
+    [
+      "a number that may start a question or belong to the words before it",
+      "1. Shall I do step 2. first?",
+    ],
+  ])("%s cannot be read in one way", (_what, text) => {
     expect(numberedQuestions(text)).toBeNull();
   });
 });
@@ -162,7 +197,15 @@ const QUESTIONS = [
   "3. Which colour for the gate: red, or keep green?",
 ].join("\n");
 const TWO_QUESTIONS = `1. Merge the door change? (ask#401)\n2. What to call the gate? (ask#404)`;
+const NAME_FIRST = `1. What to call the gate? (ask#404)\n2. Merge the door change? (ask#401)`;
 const OTHER_LIST = "Next steps:\n1. Build it\n2. Ship it";
+const PR_45 = approval(5, "Merge PR #45");
+const TO_PRODUCTION = approval(6, "Merge the door change to production");
+/** The asks that are open, as the command reads them from the store. */
+const OPEN: readonly Ask[] = [DOOR, WINDOW, GATE, NAME];
+const MORE_ASKS = "question-names-more-asks";
+const NO_PART = "no-part-for-the-question";
+const SPLIT_OF_QUESTIONS = "questions-split-unclear";
 const REPLY = "1. yes\n2. no\n3. the second one";
 
 const AROUND = "words-around-the-parts";
@@ -176,13 +219,15 @@ interface Call {
   before?: string[];
   /** The ask the last part answers, as the command looks it up. */
   last?: Ask;
+  /** The other asks that are open; null when the command could not read them. */
+  others?: readonly Ask[] | null;
 }
 
-function read({ ask, option, reply = REPLY, before = [QUESTIONS], last }: Call) {
+function read({ ask, option, reply = REPLY, before = [QUESTIONS], last, others = OPEN }: Call) {
   const split = splitNumberedReply(reply);
   if (!split.numbered || !split.clear) throw new Error(`not a clear numbered reply: ${reply}`);
   const picked = ask.options?.find((each) => each.value === option);
-  return readNumberedReply(ask, picked, split, before, last);
+  return readNumberedReply(ask, picked, split, before, last, others ?? undefined);
 }
 
 const refusalOf = (call: Call): string => {
@@ -259,16 +304,26 @@ describe("readNumberedReply", () => {
     ["a second sentence", "1. yes\n2. no\n3. the second one. Everything else can wait."],
     ["a second sentence that asks", "1. yes\n2. no\n3. the second one. Or should all of it wait"],
     ["a question instead of an answer", "1. yes\n2. no\n3. which one is cheaper?"],
+    ["words that are on no list", "1. yes\n2. no\n3. the second one, forget the rest"],
+    ["words about the other parts", "1. yes\n2. no\n3. the second one, everything else next week"],
+    ["its label and more", "1. yes\n2. no\n3. keep green, leave the others"],
+    ["thanks", "1. yes\n2. no\n3. the second one. Thanks!"],
+    ["one word of its label", "1. yes\n2. no\n3. green"],
   ])("the last part carries %s: nothing is stored for any part", (_what, reply) => {
     expect(refusalOf({ ask: DOOR, option: "approve", reply, last: GATE })).toBe(AROUND);
     expect(refusalOf({ ask: WINDOW, option: "decline", reply, last: GATE })).toBe(AROUND);
     expect(refusalOf({ ask: GATE, option: "green", reply })).not.toBe("accepted");
   });
 
-  test("thanks after the last answer change nothing", () => {
-    const reply = "1. yes\n2. no\n3. the second one. Thanks!";
-    expect(refusalOf({ ask: DOOR, option: "approve", reply, last: GATE })).toBe("accepted");
-    expect(refusalOf({ ask: GATE, option: "green", reply })).toBe("accepted");
+  test("the last part is exactly its answer: a yes, a no, a number, or the label or place of one option", () => {
+    const exact = ["the second one.", "Keep green!", "2", "option 2", "the last one", "no", "ok."];
+    for (const lastPart of exact) {
+      const reply = `1. yes\n2. no\n3. ${lastPart}`;
+      expect(refusalOf({ ask: DOOR, option: "approve", reply, last: GATE })).toBe("accepted");
+    }
+    // A place the ask does not have is no answer.
+    const fifth = "1. yes\n2. no\n3. the fifth one";
+    expect(refusalOf({ ask: DOOR, option: "approve", reply: fifth, last: GATE })).toBe(AROUND);
   });
 
   test("a last part whose ask could not be looked up must be a bare yes, no or number", () => {
@@ -280,20 +335,96 @@ describe("readNumberedReply", () => {
     expect(refusalOf({ ask: DOOR, option: "approve", reply: named, last: GATE })).toBe("accepted");
   });
 
-  test("a last part that answers in free words must hold no no, later or only-if", () => {
-    const plain = { reply: "1. yes\n2. Harbour gate", before: [TWO_QUESTIONS] };
-    expect(read({ ask: NAME, ...plain })).toMatchObject({
+  test("an answer in free words is stored from a part that is not the last; as the last part it stops all", () => {
+    const asFirst = { reply: "1. Harbour gate\n2. yes", before: [NAME_FIRST] };
+    expect(read({ ask: NAME, ...asFirst, last: DOOR })).toMatchObject({
       ok: true,
       payload: { message: "Harbour gate" },
-      part: { number: 2 },
+      part: { number: 1 },
     });
-    expect(refusalOf({ ask: DOOR, option: "approve", last: NAME, ...plain })).toBe("accepted");
-    const later = {
-      reply: "1. yes\n2. Harbour gate, but not before Monday",
+    expect(refusalOf({ ask: DOOR, option: "approve", ...asFirst })).toBe("accepted");
+    // Where free words end cannot be told, so as the last part they may be meant for every part.
+    const asLast = { reply: "1. yes\n2. Harbour gate", before: [TWO_QUESTIONS] };
+    expect(refusalOf({ ask: DOOR, option: "approve", last: NAME, ...asLast })).toBe(AROUND);
+    expect(refusalOf({ ask: NAME, ...asLast })).toBe(AROUND);
+    const andMore = {
+      reply: "1. yes\n2. Harbour gate, everything else next week",
       before: [TWO_QUESTIONS],
     };
-    expect(refusalOf({ ask: DOOR, option: "approve", last: NAME, ...later })).toBe(AROUND);
-    expect(refusalOf({ ask: NAME, ...later })).toBe(AROUND);
+    expect(refusalOf({ ask: DOOR, option: "approve", last: NAME, ...andMore })).toBe(AROUND);
+  });
+
+  test("questions numbered inside one line: a part is tied to its own question, never to the next", () => {
+    const before = ["1. Paint the gate? 2. Merge the door change? (ask#401)"];
+    // He answered the first question only, and the door is named by the second.
+    expect(refusalOf({ ask: DOOR, option: "approve", reply: "1. yes", before })).toBe(NO_PART);
+    expect(refusalOf({ ask: DOOR, option: "approve", reply: "1. no\n2. yes", before })).toBe(
+      "accepted"
+    );
+    expect(refusalOf({ ask: DOOR, option: "approve", reply: "1. yes\n2. no", before })).toBe(
+      NO_CLEAR_YES
+    );
+  });
+
+  test("questions that can be read in two ways tie nothing, for any part", () => {
+    const before = [
+      "1. Paint the gate 2. Merge the door change (ask#401) 3. Merge the window change (ask#402)",
+    ];
+    const reply = "1. yes\n2. yes\n3. no";
+    expect(refusalOf({ ask: DOOR, option: "approve", reply, before })).toBe(SPLIT_OF_QUESTIONS);
+    expect(refusalOf({ ask: WINDOW, option: "decline", reply, before })).toBe(SPLIT_OF_QUESTIONS);
+    const reading = read({ ask: DOOR, option: "approve", reply, before });
+    expect(reading.ok ? "" : reading.why).toContain("more than one way");
+  });
+
+  test("a title names its ask only as a whole, between characters that are no letters or digits", () => {
+    const one = { reply: "1. yes", option: "approve" };
+    expect(refusalOf({ ask: PR_45, ...one, before: ["1. Merge PR #45?\n2. Paint it?"] })).toBe(
+      "accepted"
+    );
+    // The nearest refused cases: one more digit after the title, one more letter before it.
+    expect(refusalOf({ ask: PR_45, ...one, before: ["1. Merge PR #451?\n2. Paint it?"] })).toBe(
+      "ask-not-named"
+    );
+    expect(refusalOf({ ask: PR_45, ...one, before: ["1. Unmerge PR #45?\n2. Paint it?"] })).toBe(
+      "ask-not-named"
+    );
+  });
+
+  test("a title that the title of another open ask holds, or that holds it, names nothing", () => {
+    const others = [DOOR, TO_PRODUCTION, GATE];
+    const call = { reply: "1. yes", option: "approve", others };
+    const byTitle = ["1. Merge the door change to production?\n2. Paint it?"];
+    expect(refusalOf({ ask: DOOR, ...call, before: byTitle })).toBe(MORE_ASKS);
+    expect(refusalOf({ ask: TO_PRODUCTION, ...call, before: byTitle })).toBe(MORE_ASKS);
+    expect(refusalOf({ ask: DOOR, ...call, before: ["1. Merge the door change?"] })).toBe(
+      MORE_ASKS
+    );
+    // Named by its short number, the longer one is tied for certain, and the shorter one not at all.
+    const byNumber = ["1. Merge the door change to production? (ask#406)\n2. Paint it?"];
+    expect(refusalOf({ ask: TO_PRODUCTION, ...call, before: byNumber })).toBe("accepted");
+    expect(refusalOf({ ask: DOOR, ...call, before: byNumber })).toBe(MORE_ASKS);
+    // The words of the longer title beside a link to the shorter one: which of the two is meant?
+    const crossed = ["1. Merge the door change to production? (ask#401)\n2. Paint it?"];
+    expect(refusalOf({ ask: DOOR, ...call, before: crossed })).toBe(MORE_ASKS);
+  });
+
+  test("a question that holds the titles of two asks names neither, by any mix of title and link", () => {
+    const one = { reply: "1. yes", option: "approve" };
+    const titles = ["1. Merge the door change, and Merge the window change with it?\n2. Paint it?"];
+    expect(refusalOf({ ask: DOOR, ...one, before: titles })).toBe(MORE_ASKS);
+    expect(refusalOf({ ask: WINDOW, ...one, before: titles })).toBe(MORE_ASKS);
+    const mixed = [
+      "1. Merge the door change (ask#401), and Merge the window change with it?\n2. Paint it?",
+    ];
+    expect(refusalOf({ ask: DOOR, ...one, before: mixed })).toBe(MORE_ASKS);
+    expect(refusalOf({ ask: WINDOW, ...one, before: mixed })).toBe(MORE_ASKS);
+  });
+
+  test("when the other open asks could not be read, a title alone names nothing; a link still does", () => {
+    expect(refusalOf({ ask: GATE, option: "green", others: null })).toBe(MORE_ASKS);
+    expect(refusalOf({ ask: DOOR, option: "approve", others: null, last: GATE })).toBe("accepted");
+    expect(refusalOf({ ask: GATE, option: "green" })).toBe("accepted");
   });
 
   test("no numbered questions before the reply: nothing is stored", () => {
@@ -322,12 +453,12 @@ describe("readNumberedReply", () => {
       `1. Merge the door and the window change? (ask#401, ask#402)\n2. Paint it? (ask#403)`,
     ];
     expect(refusalOf({ ask: DOOR, option: "approve", reply: "1. yes\n2. no", before: both })).toBe(
-      "question-names-more-asks"
+      MORE_ASKS
     );
     const twice = ["1. Merge the door change? (ask#401)\n2. Really merge it? (ask#401)"];
     expect(
       refusalOf({ ask: DOOR, option: "approve", reply: "1. yes\n2. yes", before: twice })
-    ).toBe("question-names-more-asks");
+    ).toBe(MORE_ASKS);
   });
 
   test("more parts than questions: his numbers may not be the chat's, so nothing is stored", () => {

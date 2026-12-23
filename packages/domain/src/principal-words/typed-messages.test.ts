@@ -9,11 +9,13 @@ import {
   marked,
   minuteAt,
   queued,
+  toolResult,
   typedWhileBusy,
 } from "./fixtures";
 import { findTypedWords, readTypedMessages } from "./typed-messages";
 
 const WORDS = "yes, merge it";
+const OTHER_CHAT = "from another chat";
 const OPENING = fromTerminal("Please look at the build.", 0);
 const ASKED = new Date(minuteAt(5));
 
@@ -111,7 +113,7 @@ describe("readTypedMessages", () => {
       chatSaid(list("first"), 1),
       chatSaid("no list here", 2),
       fromApp("1. yes\n2. no", 3),
-      fromApp(list("from another chat"), 4, { fromConnector: true, textNotTyped: true }),
+      fromApp(list(OTHER_CHAT), 4, { fromConnector: true, textNotTyped: true }),
       marked(list("skill text"), 5, { origin: { kind: "human" }, isMeta: true }),
       marked(list("a summary"), 5, { isCompactSummary: true }),
       chatSaid(list("second"), 6),
@@ -123,11 +125,64 @@ describe("readTypedMessages", () => {
     expect(first?.numberedBefore).toEqual([list("first")]);
     // How many of them were shown since his previous message: none before the third.
     expect([first, second, third].map((each) => each?.numberedSince)).toEqual([1, 2, 0]);
-    expect(second?.numberedBefore).toEqual([
-      list("second"),
-      list("from another chat"),
-      list("first"),
+    expect(second?.numberedBefore).toEqual([list("second"), list(OTHER_CHAT), list("first")]);
+  });
+});
+
+describe("which numbered texts were shown to him", () => {
+  const list = (name: string) => `${name}:\n1. one\n2. two`;
+  /** What the chat writes beside a tool call. */
+  const note = (text: string, minute: number) => ({
+    ...chatSaid(text, minute),
+    message: {
+      role: "assistant",
+      stop_reason: "tool_use",
+      content: [
+        { type: "text", text },
+        { type: "tool_use", id: "t", name: "Bash", input: {} },
+      ],
+    },
+  });
+  const IN_ONE_LINE = "Two things. 1. one? 2. two?";
+
+  test("shown for certain: what the chat wrote at the end of a turn, also with its numbers inside a line", () => {
+    const lines = [OPENING, chatSaid(list("a turn's end"), 1), chatSaid(IN_ONE_LINE, 2)];
+    const [message] = readTypedMessages([...lines, fromApp("ok", 3)]);
+    expect(message?.numberedBefore).toEqual([IN_ONE_LINE, list("a turn's end")]);
+    expect(message?.numberedShown).toEqual([true, true]);
+  });
+
+  test("not known: a note beside a tool call and what another writer put into the chat", () => {
+    const lines = [
+      OPENING,
+      note(list("beside a tool call"), 1),
+      fromApp(list(OTHER_CHAT), 2, { fromConnector: true, textNotTyped: true }),
+      typedWhileBusy(list("a notification"), 3, "task-notification"),
+      marked(list("a peer agent"), 4, { origin: { kind: "peer" } }),
+      fromApp("ok", 5),
+    ];
+    const [message] = readTypedMessages(lines);
+    expect(message?.numberedBefore).toEqual([
+      list("a peer agent"),
+      list("a notification"),
+      list(OTHER_CHAT),
+      list("beside a tool call"),
     ]);
+    expect(message?.numberedShown).toEqual([false, false, false, false]);
+  });
+
+  test("never shown, and left out: hook and skill text, a summary, a tool result, a helper's line", () => {
+    const lines = [
+      OPENING,
+      marked(list("skill text"), 1, { origin: { kind: "human" }, isMeta: true }),
+      marked(list("a summary"), 2, { isCompactSummary: true }),
+      toolResult(list("a tool result"), 3),
+      fromApp(list("a helper"), 4, { isSidechain: true, agentId: "a1" }),
+      fromApp("ok", 5),
+    ];
+    const [message] = readTypedMessages(lines);
+    expect(message?.numberedBefore).toEqual([]);
+    expect(message?.numberedShown).toEqual([]);
   });
 });
 

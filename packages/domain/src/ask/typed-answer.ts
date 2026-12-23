@@ -29,16 +29,15 @@ import {
   normalizeWords,
   type TypedMessage,
 } from "../principal-words/typed-messages";
+import { asksNamedIn, namesTheAsk, type NamedAsk } from "./ask-naming";
 import { EDIT_HISTORY_METADATA_KEY } from "./edit";
 import {
-  ASK_AGAIN,
-  asksNamedIn,
   readNumberedReply,
   splitNumberedReply,
   tieToQuestion,
   type NumberedRefusal,
 } from "./numbered-reply";
-import { readTheMessage, type MeaningRefusal } from "./typed-words-meaning";
+import { ASK_AGAIN, readTheMessage, type MeaningRefusal } from "./typed-words-meaning";
 import type { Ask, AskOption, InChatAnswer } from "./types";
 
 export interface TypedAnswerRequest {
@@ -68,8 +67,6 @@ export type TypedAnswerVerdict =
 
 const MESSAGE_KEPT = 2000;
 const SAID_BEFORE_KEPT = 600;
-/** A title shorter than this is too common a phrase to show that the ask was named. */
-const TITLE_LONG_ENOUGH = 12;
 
 const refuse = (refusal: TypedAnswerRefusal, why: string, searched?: number) =>
   ({ accepted: false, refusal, why, searched }) as const;
@@ -116,16 +113,6 @@ export function answerableSince(ask: Ask): Date {
     .filter((time) => !Number.isNaN(time));
   // An unreadable creation time gives an invalid date, and the search then finds nothing.
   return new Date(Math.max(Date.parse(ask.createdAt), ...edits));
-}
-
-/** Did the chat name this ask in what it had said to him: its number, its id or its title? */
-export function namesTheAsk(ask: Ask, saidBefore: readonly string[]): boolean {
-  const said = normalizeWords(saidBefore.join("\n"));
-  const number = /^ask#(\d+)$/i.exec(ask.shortId ?? "")?.[1];
-  if (number && new RegExp(`ask#${number}(?!\\d)`).test(said)) return true;
-  if (said.includes(ask.id.toLowerCase())) return true;
-  const title = normalizeWords(ask.title);
-  return title.length >= TITLE_LONG_ENOUGH && said.includes(title);
 }
 
 /** A text cut to a length around a place in it, and whether it was cut. */
@@ -206,13 +193,16 @@ function record(
  * @param recordedBy who is writing the answer down
  * @param lastPartAsk for a reply with numbered parts: the ask its last part answers, when that
  *   is another ask (`askOfTheLastPart`) and it was found
+ * @param couldBeMeant for a reply with numbered parts: the asks that are still open
+ *   (`hasNumberedParts` says when they are needed); undefined when they could not be read
  */
 export function judgeTypedAnswer(
   ask: Ask,
   request: TypedAnswerRequest,
   files: readonly (readonly unknown[])[] | null,
   recordedBy: string,
-  lastPartAsk?: Ask
+  lastPartAsk?: Ask,
+  couldBeMeant?: readonly NamedAsk[]
 ): TypedAnswerVerdict {
   const checked = checkTheRequest(ask, request);
   if ("accepted" in checked) return checked;
@@ -262,7 +252,24 @@ export function judgeTypedAnswer(
           `stored for any part. ${ASK_AGAIN} (Read: his numbered reply of ${message.at}.)`
       );
     }
-    const numbered = readNumberedReply(ask, option, split, message.numberedBefore, lastPartAsk);
+    // His numbers are tied to the nearest numbered text, so that one must have been shown to him.
+    if (message.numberedBefore.length > 0 && message.numberedShown[0] !== true) {
+      return refuse(
+        "list-maybe-not-shown",
+        "The last text with numbers before his reply is a note the chat wrote beside a tool " +
+          "call, or a line another writer put into the chat. Whether it was shown to him is not " +
+          "known, so it is not certain which numbered list his reply answers. Nothing is stored " +
+          `for any part. ${ASK_AGAIN} (Read: his numbered reply of ${message.at}.)`
+      );
+    }
+    const numbered = readNumberedReply(
+      ask,
+      option,
+      split,
+      message.numberedBefore,
+      lastPartAsk,
+      couldBeMeant
+    );
     if (!numbered.ok) {
       const read =
         numbered.part === undefined
@@ -304,15 +311,31 @@ export function judgeTypedAnswer(
 export function askOfTheLastPart(
   ask: Ask,
   request: TypedAnswerRequest,
-  files: readonly (readonly unknown[])[] | null
+  files: readonly (readonly unknown[])[] | null,
+  couldBeMeant?: readonly NamedAsk[]
 ): string | undefined {
   if (files === null) return undefined;
   const search = findTypedWords(files, request.quote, answerableSince(ask));
   if (!search.found) return undefined;
   const split = splitNumberedReply(search.message.text);
   if (!split.numbered || !split.clear) return undefined;
-  const tie = tieToQuestion(ask, split.parts, search.message.numberedBefore);
+  const tie = tieToQuestion(ask, split.parts, search.message.numberedBefore, couldBeMeant);
   if (!tie.ok || tie.part === tie.last) return undefined;
   const named = asksNamedIn(tie.lastQuestion);
   return named.length === 1 ? named[0] : undefined;
+}
+
+/**
+ * Is the message that holds the quoted words a reply with numbered parts? Then
+ * the asks that are still open have to be read before it can be judged: a
+ * question names its ask for certain only when none of them could be meant too.
+ */
+export function hasNumberedParts(
+  ask: Ask,
+  request: TypedAnswerRequest,
+  files: readonly (readonly unknown[])[] | null
+): boolean {
+  if (files === null) return false;
+  const search = findTypedWords(files, request.quote, answerableSince(ask));
+  return search.found && splitNumberedReply(search.message.text).numbered;
 }

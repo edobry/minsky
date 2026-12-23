@@ -139,37 +139,56 @@ answers the ask is read from the whole message:
 ("1. Yes. 2. No. 3. The second one."), it is split at its numbers, and each ask is recorded with a
 call of its own. Part N answers question N of the nearest numbered list that was shown to him
 before the reply. The call for an ask reads only the part whose question names that ask: by a link
-to it, its short number (`ask#N`) or its exact title. That part is read alone, by the rules above.
+to it, its short number (`ask#N`) or its whole title. That part is read alone, by the rules above.
 The tie between a part and an ask is never guessed, and every doubt records nothing:
 
-- A part starts at a number followed by ".", ")" or ":" at the start of the message, of a line, or
-  after the end of a sentence. The numbers start at 1 and rise by one. A decimal or a version
-  ("1.5 hours", "v2.1") starts nothing. "2. the green one" is still one message that names the
-  second option, and so are "1" and "1." alone. "1. yes" is a reply with one part.
-- A reply that can be split in a second way records nothing: "1. yes 2. no" on one line without
-  sentence ends, where the count goes on in the middle of the line.
+- A number counts when it stands free, is followed by ".", ")" or ":" and a space, and words come
+  after it. A decimal, a version, a time or a date ("1.5 hours", "v2.1", "3:30", "12.03.") holds no
+  such number. At the start of the message, of a line, or after the end of a sentence it starts a
+  part. The numbers start at 1 and rise by one. "2. the green one" is still one message that names
+  the second option, and so are "1" and "1." alone. "1. yes" is a reply with one part.
+- Inside a line a number starts a part only when the words before it are a whole answer by
+  themselves: a bare yes or no, or the place of an option. So "1. yes 2. no 3. the second one" on
+  one line has three parts. Any other number inside a line is left to the words before it: "1.
+  take 2 of 3. yes" is one part. When such a number could go on the count as well, the reply can
+  be split in two ways and records nothing: "1. I pick number 2. ok", "1. red 2. yes".
 - Words before the first number, other than a plain greeting ("Hi,"), may be meant for every part
   and stop all of them. "Ok," and "About your questions:" are such words.
-- So do words after the answer of the last part ("but not today", "everything else can wait"). The
-  last part must be a clear answer to its own question and nothing more: no second sentence beyond
-  thanks, and in an answer in free words no word that says no, later or only if. Minsky reads the
+- So do words after the answer of the last part: "but not today", "forget the rest", "everything
+  else next week", and also "Thanks!". The last part must be exactly its answer: a bare yes, a
+  bare no, a bare number, or exactly the label or the place of one option ("Keep green", "the
+  second one", "option 2"), closed by nothing but full stops or exclamation marks. An answer in
+  free words can therefore not be the last part: where it ends cannot be told. Minsky reads the
   ask of the last part from the store, by the link or the short number in its question. If that
-  question names no ask in one of these two ways, the last part must be a bare yes, no or number.
+  question names no ask in one of these two ways, no label counts, and the last part must be a
+  bare yes, no or number, or the place of an option.
 - A condition, a question or a refusal inside an earlier part stops only that part.
-- The numbered questions must stand in the nearest text with a numbered list that was shown to
-  him, written by this chat or sent by another one. Each of these records nothing: another such
-  text between the questions and the reply, two lists in the text that asks, a question that
-  names two asks, two questions that name the same ask, and more parts than questions (his numbers
-  may then not be the chat's).
-- The numbered questions must have been shown to him since his previous message. If he typed
-  another message in between, his numbers may answer something that was asked later without
-  numbers, and nothing is recorded.
+- The numbered questions are read the same way as the reply. They must stand in the nearest text
+  with numbers before his reply, and that text must have been shown to him for certain: what this
+  chat wrote at the end of a turn, or a question card. A note the chat wrote beside a tool call,
+  and a line that another chat, an agent or a notification put into the chat, may not have been
+  shown to him. Such a text holds no questions, and as the nearest one it stops every part. Hook
+  and skill text, summaries and tool results were never shown and are not counted.
+- Each of these records nothing: another text with numbers between the questions and the reply,
+  two lists in the text that asks, questions that can be read in two ways (a number inside a line
+  that may start a question, as in "1. Paint the gate 2. Merge the door change"), two questions
+  that name the same ask, and more parts than questions (his numbers may then not be the chat's).
+- A question must name one ask, for certain. A link or a short number does. A title does only as
+  a whole, between characters that are no letters or digits ("Merge PR #45" is not named by
+  "Merge PR #451"), and alone only when no other open ask has a title that holds it or stands in
+  it. A question that names a second ask, by any mix of link, short number and title, records
+  nothing. An ask that was closed before the call is not among the open ones.
+- The numbered questions must stand after his previous message. If he typed another message in
+  between, his numbers may answer something that was asked later without numbers, and nothing is
+  recorded.
 - A question he gave no part to stays open. A closed ask is not answered again.
 - A reply that keeps the order without digits ("yes, yes, no, the second") is read as one message
   and stays refused.
 
 For a chat that asks several questions at once this means: put them in one numbered list, alone in
-its message, and name one ask in each question by its link or short number.
+its message at the end of a turn, not beside a tool call, with each question on a line of its
+own, and name one ask in each question by its link or short number. Put a question that is
+answered in free words before the last one.
 
 Stored for such a reply: `response.inChat.part` holds the part's number, its words and the chat's
 question, and `response.inChat.message` holds the whole reply. For an ask without options the
@@ -199,6 +218,8 @@ once more, in one line.
 | Words before the first number, or after the last answer      | `words-around-the-parts`    |
 | No numbered questions were shown to him before the reply     | `no-numbered-questions`     |
 | Two numbered lists are in question                           | `two-numbered-lists`        |
+| The numbered questions can be read in more than one way      | `questions-split-unclear`   |
+| The last text with numbers may not have been shown to him    | `list-maybe-not-shown`      |
 | No numbered question names this ask                          | `ask-not-named`             |
 | The question names two asks, or two questions name this ask  | `question-names-more-asks`  |
 | His reply has no part with the number of the question        | `no-part-for-the-question`  |

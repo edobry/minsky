@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { isKnownBesideAYes, readTheMessage } from "./typed-words-meaning";
+import { bareAnswerOf, isKnownBesideAYes, readTheMessage } from "./typed-words-meaning";
 import type { Ask } from "./types";
 
 const approval = (over: Partial<Ask> = {}): Ask =>
@@ -354,5 +354,54 @@ describe("an answer that allows something", () => {
     expect(readTheMessage(colour, red, "Make it red, please.").ok).toBe(true);
     expect(readTheMessage(colour, red, "ok scrap that").ok).toBe(false);
     expect(readTheMessage(colour, red, "red, but leave it for now").ok).toBe(false);
+  });
+});
+
+describe("bareAnswerOf", () => {
+  const options = [
+    { label: "Red", value: "red" },
+    { label: "Keep green (recommended)", value: "green" },
+  ];
+
+  test.each([
+    ["yes", "yes"],
+    ["Yes.", "yes"],
+    ["ok!", "yes"],
+    ["go ahead", "yes"],
+    ["no", "no"],
+    ["Nope.", "no"],
+    ["2", "number"],
+    ["the second one", "place"],
+    ["option 2", "place"],
+    ["the last one", "place"],
+    ["Keep green", "label"],
+    ["keep green (recommended)", "label"],
+    ["Red!", "label"],
+  ])("%j is exactly one answer", (text, kind) => {
+    expect(String(bareAnswerOf(text, options))).toBe(kind);
+  });
+
+  test.each([
+    "yes, please",
+    "yes but not today",
+    "the second one, forget the rest",
+    "keep green, leave the others",
+    "green",
+    "3",
+    "the third one",
+    "yes?",
+    '"yes"',
+    "yes :)",
+    "wait",
+    "",
+    "...",
+  ])("%j is more than an answer, or none", (text) => {
+    expect(bareAnswerOf(text, options)).toBeUndefined();
+  });
+
+  test("without the options no label counts, and a place is not checked against their number", () => {
+    expect(bareAnswerOf("keep green")).toBeUndefined();
+    expect(bareAnswerOf("the third one")).toBe("place");
+    expect(bareAnswerOf("7")).toBe("number");
   });
 });

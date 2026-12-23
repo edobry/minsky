@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import { chatSaid, fromApp, fromTerminal, marked, minuteAt } from "../principal-words/fixtures";
-import { answerableSince, judgeTypedAnswer, namesTheAsk } from "./typed-answer";
+import { namesTheAsk } from "./ask-naming";
+import { answerableSince, judgeTypedAnswer } from "./typed-answer";
 import { onlyAgrees, readTheMessage } from "./typed-words-meaning";
 import type { Ask, AskOption } from "./types";
 
@@ -391,6 +392,7 @@ describe("a reply with numbered parts", () => {
   const IN_SENTENCES = "1. Yes. 2. No. 3. The second one.";
   const OTHER_LIST = "Next steps:\n1. Build it\n2. Ship it";
   const TWO_LISTS = "two-numbered-lists";
+  const MAYBE_NOT_SHOWN = "list-maybe-not-shown";
 
   /** The reply typed after the chat's questions, with anything else said between them. */
   const typed = (reply: string, between: unknown[] = [], questions = QUESTIONS) => [
@@ -423,6 +425,8 @@ describe("a reply with numbered parts", () => {
   test.each([
     ["on lines of its own", ON_LINES, "yes"],
     ["in sentences", IN_SENTENCES, "Yes."],
+    // The first acceptance test of the task, in its own words.
+    ["on one line", "1. yes 2. no 3. the second one", "yes"],
   ])("each part %s answers the question with its number", (_how, reply, first) => {
     const files = typed(reply);
     expect(judgePart(door, "approve", files)).toMatchObject({
@@ -455,8 +459,8 @@ describe("a reply with numbered parts", () => {
     expect(refusalOf(colour, "red", files)).toBe(OTHER_OPTION);
   });
 
-  test("the same reply on one line without sentence ends can be split in two ways: nothing", () => {
-    const files = typed("1. yes 2. no 3. the second one");
+  test("a number on one line that may belong to the words before it: nothing for any part", () => {
+    const files = typed("1. yes I pick number 2. ok 3. the second one");
     for (const [a, option] of [
       [door, "approve"],
       [windowAsk, "decline"],
@@ -474,8 +478,31 @@ describe("a reply with numbered parts", () => {
   });
 
   test("a numbered list another chat sent in between counts; text he never saw does not", () => {
-    const fromOtherChat = fromApp(OTHER_LIST, 7, { fromConnector: true, textNotTyped: true });
-    expect(refusalOf(door, "approve", typed(ON_LINES, [fromOtherChat]))).toBe(TWO_LISTS);
+    const otherChat = { fromConnector: true, textNotTyped: true };
+    const fromOtherChat = fromApp(OTHER_LIST, 7, otherChat);
+    expect(refusalOf(door, "approve", typed(ON_LINES, [fromOtherChat]))).toBe(MAYBE_NOT_SHOWN);
+    // A list another chat sent holds no questions either, though it names the asks.
+    const askedByOther = [[OPENING, fromApp(QUESTIONS, 6, otherChat), fromApp(ON_LINES, 10)]];
+    expect(refusalOf(door, "approve", askedByOther)).toBe(MAYBE_NOT_SHOWN);
+    // Nor does a note the chat wrote beside a tool call: whether the app showed it is not known.
+    const note = (text: string, minute: number) => ({
+      ...chatSaid(text, minute),
+      message: {
+        role: "assistant",
+        stop_reason: "tool_use",
+        content: [
+          { type: "text", text },
+          { type: "tool_use", id: "t", name: "Bash", input: {} },
+        ],
+      },
+    });
+    expect(refusalOf(door, "approve", typed(ON_LINES, [note(OTHER_LIST, 7)]))).toBe(
+      MAYBE_NOT_SHOWN
+    );
+    const askedInANote = [[OPENING, note(QUESTIONS, 6), fromApp(ON_LINES, 10)]];
+    expect(refusalOf(door, "approve", askedInANote)).toBe(MAYBE_NOT_SHOWN);
+    const verdict = judgePart(door, "approve", askedInANote);
+    expect(verdict.accepted ? "" : verdict.why).toContain(ASK_ONCE_MORE);
     const skillText = marked(OTHER_LIST, 7, { origin: { kind: "human" }, isMeta: true });
     expect(refusalOf(door, "approve", typed(ON_LINES, [skillText]))).toBe(ACCEPT);
     // A message without a list between the questions and the reply changes nothing.
@@ -520,9 +547,17 @@ describe("a reply with numbered parts", () => {
       title: "What to call the gate",
       options: undefined,
     });
-    const questions = "1. Merge the door change? (ask#401)\n2. What to call the gate? (ask#404)";
-    const reply = `1. yes ${"and thanks for the careful work ".repeat(90)}\n2. Harbour gate`;
-    const verdict = judgePart(name, undefined, typed(reply, [], questions), undefined);
+    // The answer in free words is not the last part: where free words end cannot be told.
+    const questions = [
+      "1. Merge the door change? (ask#401)",
+      "2. What to call the gate? (ask#404)",
+      "3. Merge the window change? (ask#402)",
+    ].join("\n");
+    const thanks = "and thanks for the careful work ".repeat(90);
+    const reply = `1. yes ${thanks}\n2. Harbour gate\n3. no`;
+    const verdict = judgePart(name, undefined, typed(reply, [], questions), windowAsk);
+    const asLast = typed("1. yes\n2. Harbour gate", [], questions);
+    expect(refusalOf(name, undefined, asLast, undefined)).toBe("words-around-the-parts");
     if (!verdict.accepted) throw new Error(verdict.why);
     expect(verdict.payload).toEqual({ message: "Harbour gate" });
     expect(verdict.inChat.messageCut).toBe(true);
@@ -538,6 +573,7 @@ describe("namesTheAsk", () => {
     ["its id in a link", "[the ask](minsky://ask/5F0C1D2E-0000-4000-8000-0000000000AA)", true],
     ["its title", "Open: \u201cWhich colour  for the door\u201d", true],
     ["its own words for it", "Which colour do you want?", false],
+    ["its title inside a longer word", "Which colour for the doorway?", false],
   ])("%s", (_what, said, expected) => {
     expect(namesTheAsk(ask(), [said])).toBe(expected);
   });

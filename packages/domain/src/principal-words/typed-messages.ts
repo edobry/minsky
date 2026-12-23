@@ -27,19 +27,61 @@ import {
 
 /** How many of the chat's last replies are kept beside what it said since his previous message. */
 export const REPLIES_KEPT = 3;
-/** How many of the last texts with a numbered line are kept for each of his messages. */
+/** How many of the last texts with numbered items are kept for each of his messages. */
 export const NUMBERED_KEPT = 4;
 
 /**
- * A line that starts a numbered item: "1. ", "2) " or "3: ", after a list mark
- * or bold marks if there are any. The number is its first group.
+ * A number with ".", ")" or ":" that stands free and has words after it:
+ * "1. yes", "2) no". A list mark at the start of a line and bold marks around
+ * the number belong to it. No such mark: "1.5", "3:30" and "12.03." (no space
+ * follows the mark), "v2." (the digit stands inside a word).
  */
-export const NUMBERED_LINE =
-  /^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(\d{1,3})[.):](?:\*\*|__)?[ \t]+(?=\S)/;
+const NUMBER_MARK =
+  /(?:(?<=^|\n)[ \t]*[-*+][ \t]+)?(?<=^|\s)(?:\*\*|__)?(\d{1,3})[.):](?:\*\*|__)?(?=\s+\S)/g;
+/** The start of the text or of a line, or the place after the end of a sentence. */
+const AT_A_START = /(?<=(?:^|\n)[ \t]*|[.!?\u2026]["')\]*_]*\s+)/y;
 
-/** Does a text hold a line that starts a numbered item? */
-export const holdsANumberedLine = (text: string): boolean =>
-  text.split("\n").some((line) => NUMBERED_LINE.test(line));
+export interface NumberMark {
+  number: number;
+  /** Where the mark starts, with its list mark and bold marks. */
+  at: number;
+  /** Where the words after it start. */
+  end: number;
+  /** True at the start of the text, of a line, or after the end of a sentence. */
+  starts: boolean;
+}
+
+/**
+ * Every number mark of a text, in order. His reply and what was shown to him
+ * are read through this one function, so a number means the same in both.
+ */
+export function numberMarksOf(text: string): NumberMark[] {
+  const found: NumberMark[] = [];
+  for (const match of text.matchAll(NUMBER_MARK)) {
+    const at = match.index;
+    AT_A_START.lastIndex = at;
+    found.push({
+      number: Number(match[1]),
+      at,
+      end: at + match[0].length,
+      starts: AT_A_START.test(text),
+    });
+  }
+  return found;
+}
+
+/**
+ * Does a text hold numbers that may count items: one at a start, or "1." and
+ * later "2." inside a line? Wider than what can be read as one list, on
+ * purpose: a text that only may hold a list still lies between an older list
+ * and his reply.
+ */
+export function holdsNumberedItems(text: string): boolean {
+  const marks = numberMarksOf(text);
+  if (marks.some((mark) => mark.starts)) return true;
+  const one = marks.findIndex((mark) => mark.number === 1);
+  return one >= 0 && marks.slice(one + 1).some((mark) => mark.number === 2);
+}
 
 export interface TypedMessage {
   /** The line's own id, or its time when it has none. */
@@ -51,13 +93,29 @@ export interface TypedMessage {
   /** What the chat had said to him since his previous message, and its last replies. */
   saidBefore: string[];
   /**
-   * The texts shown to him before this message that hold a numbered line, the
-   * nearest first: what the chat wrote and what another chat or agent sent.
-   * His own messages are not in it, nor text he never saw (hooks, skills,
-   * summaries, tool results).
+   * The texts with numbered items that stand in the chat before this message,
+   * the nearest first, each with what is known of whether he saw it
+   * (`numberedShown`). His numbers are tied only to the nearest one, and only
+   * when it was shown to him for certain.
+   *
+   * Shown for certain: what the chat wrote at the end of a turn (an assistant
+   * line that does not stop for a tool call), and the questions of a question
+   * card.
+   *
+   * Not known, so it holds no questions and, as the nearest, stops every part:
+   * a note the chat wrote beside a tool call (the app shows some and folds
+   * others), an assistant line of a helper agent, and every line another
+   * writer put into the chat: another chat, a peer agent, a notification, a
+   * coordinator, a dispatch brief, a line nobody marked.
+   *
+   * Never shown, so left out: hook and skill text, summaries, tool results, a
+   * helper agent's prompts and the app's own text. His own messages are
+   * replies, not lists shown to him.
    */
   numberedBefore: string[];
-  /** How many of `numberedBefore`, counted from the nearest, were shown since his previous message. */
+  /** For each of `numberedBefore`: true when it was shown to him for certain. */
+  numberedShown: boolean[];
+  /** How many of `numberedBefore`, counted from the nearest, stand after his previous message. */
   numberedSince: number;
 }
 
@@ -112,8 +170,8 @@ interface Candidate {
   /** Who wrote the line, for a line that is not his. */
   writer: string;
   at: string;
-  /** For a line that is not his: its text, when it was shown to him in the chat. */
-  shown: string;
+  /** For a line that is not his: its text, unless it was never shown to him. Whether it was is not known. */
+  maybeShown: string;
 }
 
 /** Writers whose text stands in the chat's file and was never shown to him. */
@@ -150,23 +208,37 @@ function judge(line: unknown): Candidate | null {
   const prompt = withOuterMarks(line, inner);
   const raw = contentText(readField(readField(prompt, "message"), "content"));
   const at = asText(readField(line, "timestamp"));
-  const refused = (writer: string, shown = ""): Candidate => ({
+  const refused = (writer: string, maybeShown = ""): Candidate => ({
     line,
     words: "",
     writer,
     at,
-    shown,
+    maybeShown,
   });
   if (isHelperLine(line) || isHelperLine(prompt)) return refused("a helper agent's chat");
   if (!isMarkedAsSentByAPerson(prompt)) {
     const writer = classifyUserLineOrigin(prompt);
-    const shown = NEVER_SHOWN.includes(writer) ? "" : raw;
-    return refused(writer === "human" ? "a line nobody marked as sent by a person" : writer, shown);
+    const maybeShown = NEVER_SHOWN.includes(writer) ? "" : raw;
+    return refused(
+      writer === "human" ? "a line nobody marked as sent by a person" : writer,
+      maybeShown
+    );
   }
   if (Number.isNaN(Date.parse(at))) return refused("a line without a time");
   // Nothing is taken out of it: a reader that turns his words into a permission needs all of them.
   const words = sentText(raw);
-  return words ? { line, words, writer: "", at, shown: "" } : refused("the app");
+  return words ? { line, words, writer: "", at, maybeShown: "" } : refused("the app");
+}
+
+/**
+ * The text an assistant line carries beside a tool call. `saidToHim` leaves it
+ * out as not meant for him. Whether the app showed it to him is not known.
+ */
+function noteBesideATool(line: unknown): string {
+  const message = readField(line, "message");
+  const content = readField(message, "content");
+  if (readField(message, "stop_reason") !== "tool_use" || !Array.isArray(content)) return "";
+  return contentText(content.filter((block) => readField(block, "type") === "text")).trim();
 }
 
 /**
@@ -178,33 +250,38 @@ function judge(line: unknown): Candidate | null {
 export function readTypedMessages(lines: readonly unknown[]): TypedMessage[] {
   const typed: TypedMessage[] = [];
   const replies: string[] = [];
-  const numbered: string[] = [];
-  /** How many texts with a numbered line had been shown when he last typed a message. */
+  const numbered: { text: string; shown: boolean }[] = [];
+  /** How many texts with numbered items stood in the chat when he last typed a message. */
   let numberedAtHisLast = 0;
   let since: string[] = [];
   let opening = true;
   for (const line of lines) {
     if (readField(line, "type") === "assistant") {
+      const helper = isHelperLine(line);
+      const note = helper ? "" : noteBesideATool(line);
+      if (holdsNumberedItems(note)) numbered.push({ text: note, shown: false });
       const said = saidToHim(line).trim();
       if (said) {
         since.push(said);
         replies.push(said);
-        if (holdsANumberedLine(said)) numbered.push(said);
+        if (holdsNumberedItems(said)) numbered.push({ text: said, shown: !helper });
       }
       continue;
     }
     const candidate = judge(line);
-    if (candidate && !candidate.words && holdsANumberedLine(candidate.shown)) {
-      numbered.push(candidate.shown.trim());
+    if (candidate && !candidate.words && holdsNumberedItems(candidate.maybeShown)) {
+      numbered.push({ text: candidate.maybeShown.trim(), shown: false });
     }
     if (!candidate?.words) continue;
     if (!opening) {
+      const kept = numbered.slice(-NUMBERED_KEPT).reverse();
       typed.push({
         lineId: asText(readField(line, "uuid")) || candidate.at,
         at: candidate.at,
         text: candidate.words,
         saidBefore: [...new Set([...replies.slice(-REPLIES_KEPT), ...since])],
-        numberedBefore: numbered.slice(-NUMBERED_KEPT).reverse(),
+        numberedBefore: kept.map((each) => each.text),
+        numberedShown: kept.map((each) => each.shown),
         numberedSince: Math.min(numbered.length - numberedAtHisLast, NUMBERED_KEPT),
       });
     }

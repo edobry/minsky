@@ -44,7 +44,8 @@ export type Reading =
   | { ok: true; payload: Record<string, string | boolean> }
   | { ok: false; refusal: MeaningRefusal; why: string };
 
-const ASK_AGAIN = "Ask him once more, in one line.";
+/** What every refusal of his typed words ends on. */
+export const ASK_AGAIN = "Ask him once more, in one line.";
 const refuse = (refusal: MeaningRefusal, why: string): Reading => ({
   ok: false,
   refusal,
@@ -528,4 +529,49 @@ export function readTheMessage(ask: Ask, option: AskOption | undefined, text: st
     );
   }
   return accepted;
+}
+
+const BARE_NO = set("no nope nah");
+const A_PLACE = new RegExp(
+  `^(?:the )?(${ORDINAL})(?: (?:one|option|choice))?$|^(?:option|number|choice) (${NUMBER})$`
+);
+/** What may close an answer: full stops and exclamation marks. */
+const CLOSING = /[\s.!\u2026]+$/u;
+
+export type BareAnswer = "yes" | "no" | "number" | "place" | "label";
+
+/**
+ * Is a text exactly one answer and nothing more? A bare yes ("yes", "go
+ * ahead"), a bare no, a bare number, the place of an option ("the second one",
+ * "option 2"), or exactly the label of one option, closed by nothing but full
+ * stops or exclamation marks. One more word, a comma, a question mark, a quote
+ * mark or an emoji, and it is not.
+ *
+ * Narrower than `readTheMessage` on purpose. It is asked where more words
+ * could be meant for something else than this answer: of the last part of a
+ * numbered reply, and of the words before a number inside a line.
+ *
+ * @param options the options of the ask the text answers; without them no label counts, and a
+ *   place is not checked against their number
+ */
+export function bareAnswerOf(text: string, options?: readonly AskOption[]): BareAnswer | undefined {
+  const core = normalizeWords(text).replace(CLOSING, "");
+  const said = wordsOf(core).join(" ");
+  if (said === "") return undefined;
+  const isALabel = (options ?? []).some((option) =>
+    [option.label, nameOf(option.label)].some((label) => {
+      const whole = normalizeWords(label).replace(CLOSING, "");
+      return core === whole || (core === said && said === wordsOf(label).join(" "));
+    })
+  );
+  if (isALabel) return "label";
+  // Words and single spaces only: any other mark is more than the answer.
+  if (core !== said) return undefined;
+  if (YES_WORDS.has(said) || YES_PHRASES.includes(said)) return "yes";
+  if (BARE_NO.has(said)) return "no";
+  const inTheList = (word: string): boolean =>
+    options === undefined || placeOf(word, options.length) >= 0;
+  if (/^\d{1,3}$/.test(said)) return inTheList(said) ? "number" : undefined;
+  const place = A_PLACE.exec(said);
+  return place && inTheList(place[1] ?? place[2] ?? "") ? "place" : undefined;
 }

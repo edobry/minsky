@@ -29,8 +29,10 @@
 import { resolveCallerActorId } from "@minsky/domain/agent-identity/caller";
 import { EDIT_HISTORY_METADATA_KEY } from "@minsky/domain/ask/edit";
 import { respondAndCloseAsk, type AskRepository } from "@minsky/domain/ask/repository";
+import { OPEN_ASK_STATES } from "@minsky/domain/ask/state-machine";
 import {
   askOfTheLastPart,
+  hasNumberedParts,
   checkTheRequest,
   judgeTypedAnswer,
   type TypedAnswerRefusal,
@@ -340,6 +342,15 @@ const asItStood = (ask: Ask): string =>
     ask.metadata?.[EDIT_HISTORY_METADATA_KEY] ?? null,
   ]);
 
+/**
+ * Every ask that still waits, for any target and in any project. One query for each state an
+ * ask can rest in before its end: their number is fixed, whatever the number of asks.
+ */
+async function openAsks(repo: AskRepository): Promise<Ask[]> {
+  const byState = await Promise.all(OPEN_ASK_STATES.map((state) => repo.listByState(state)));
+  return byState.flat();
+}
+
 async function lookUp(
   repo: AskRepository,
   ask: Ask,
@@ -351,9 +362,11 @@ async function lookUp(
     const files = deps.readChat(request.chat);
     // No part of a numbered reply is stored before its last part is read against the ask that
     // part answers: words after the last answer may be meant for every part.
-    const last = askOfTheLastPart(ask, request, files);
+    // A numbered question names its ask for certain only when no other open ask could be meant.
+    const others = hasNumberedParts(ask, request, files) ? await openAsks(repo) : undefined;
+    const last = askOfTheLastPart(ask, request, files, others);
     const lastPartAsk = last === undefined ? null : await repo.getById(last);
-    return judgeTypedAnswer(ask, request, files, recordedBy, lastPartAsk ?? undefined);
+    return judgeTypedAnswer(ask, request, files, recordedBy, lastPartAsk ?? undefined, others);
   } catch (err) {
     // Whatever went wrong, the answer is not recorded: a failed lookup proves nothing.
     const message = err instanceof Error ? err.message : String(err);

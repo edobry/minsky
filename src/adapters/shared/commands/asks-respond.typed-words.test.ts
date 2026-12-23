@@ -481,7 +481,7 @@ describe("a numbered reply the operator typed in a chat", () => {
       `2. Merge the window change? (${windowAsk.shortId})`,
       `3. Red or green for the door? (${colour.shortId})`,
     ].join("\n");
-    return { repo, door, windowAsk, colour, questions };
+    return { repo, door, windowAsk, colour, questions, file };
   }
 
   /** The chat asks, says what stands in `between`, and he replies. All after the newest ask. */
@@ -561,6 +561,33 @@ describe("a numbered reply the operator typed in a chat", () => {
     await expectStillOpen(repo, door);
     const stored = await repo.getById(door.id);
     expect(evaluateAskRows(stored ? [stored] : [], door.id).verdict).toBe("not-approved");
+  });
+
+  test("a question that names its ask by title alone is read against the other open asks", async () => {
+    const { repo, door, colour, file } = await threeAsks();
+    const longer = await file(APPROVAL, `${DOOR_TITLE} to production`, "Merge it?", MERGE);
+    const second = `2. Red or green for the door? (${colour.shortId})`;
+    const reply = "1. yes\n2. the second one";
+    // The question holds the longer title, and the shorter title stands in it as a whole.
+    const byTitle = chatOf(longer, `1. ${DOOR_TITLE} to production?\n${second}`, reply);
+    for (const ask of [door, longer]) {
+      expect(await record(repo, ask, "approve", byTitle)).toMatchObject({
+        recorded: false,
+        refusal: "question-names-more-asks",
+      });
+      await expectStillOpen(repo, ask);
+    }
+    // Named by its short number, the longer one is tied for certain.
+    const byNumber = chatOf(
+      longer,
+      `1. ${DOOR_TITLE} to production? (${longer.shortId})\n${second}`,
+      reply
+    );
+    expect((await record(repo, longer, "approve", byNumber)).ask.state).toBe("closed");
+    await expectStillOpen(repo, door);
+    // With no other open ask whose title is like it, a title alone names its ask.
+    const alone = chatOf(longer, `1. ${DOOR_TITLE}?\n${second}`, reply);
+    expect((await record(repo, door, "approve", alone)).ask.state).toBe("closed");
   });
 
   test("words after the last answer stop every part; the last part's ask is read from the store", async () => {
