@@ -18,6 +18,7 @@ import {
   askWaitForResponse,
   type AskWaitForResponseResult,
 } from "@minsky/domain/ask/wait-for-response";
+import { BLOCKING_WAIT_KEY } from "@minsky/domain/ask/edit";
 import { ValidationError } from "@minsky/domain/errors/index";
 import { log } from "@minsky/shared/logger";
 import type { CommandExecutionContext, InferParams } from "../command-registry";
@@ -112,7 +113,37 @@ export function validateAsksWait(params: AsksWaitParams, ctx: CommandExecutionCo
   }
 }
 
+const CLAIMED = "You have claimed this decision: this chat may act on it once.";
+const NOT_CLAIMED =
+  "Not claimed yet: do not act until a call with claim: true returns the decision. A timeout is no yes.";
+const NO_ANSWER = "There is no answer to act on: do not act. A timeout is no yes.";
+
+/**
+ * Whether this chat may act on what the wait returned (mt#6160), or nothing where that
+ * is not known: an unarmed wait, or an answer of an Ask filed without a receipt.
+ */
+function mayActOn(result: AskWaitForResponseResult | BlockingWait | EndedWait): string | undefined {
+  if ("status" in result) {
+    if (result.status === "answered") return CLAIMED;
+    if (result.status === "ready") return NOT_CLAIMED;
+    const none = ["pending", "expired", "cancelled"].includes(result.status);
+    return none ? NO_ANSWER : undefined;
+  }
+  if (!result.resolved) return NO_ANSWER;
+  return typeof result.ask.metadata[BLOCKING_WAIT_KEY] === "string" ? NOT_CLAIMED : undefined;
+}
+
 export async function runAsksWait(
+  params: AsksWaitParams & { id: string; callerActorId?: string },
+  ctx: CommandExecutionContext,
+  deps: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep">
+) {
+  const result = await waitForAsk(params, ctx, deps);
+  const mayAct = mayActOn(result);
+  return mayAct ? { ...result, mayAct } : result;
+}
+
+async function waitForAsk(
   params: AsksWaitParams & { id: string; callerActorId?: string },
   ctx: CommandExecutionContext,
   deps: Pick<BlockingWaitDependencies, "repo" | "now" | "sleep">
