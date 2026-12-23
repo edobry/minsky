@@ -43,6 +43,8 @@ STUB = textwrap.dedent('''
         if 'id' not in m: continue
         if m['method'] == 'initialize': r = dict(protocolVersion='2025-03-26', capabilities={}, serverInfo=dict(name='stub', version='0'))
         elif m['method'] == 'tools/list': r = dict(tools=tools)
+        elif m['params']['name'] == 'session.start' and '--refuse-start' in sys.argv:
+            r = dict(isError=True, content=[dict(type='text', text='made-up refusal')])
         else: r = dict(content=[dict(type='text', text=json.dumps(call(m['params']['name'], m['params']['arguments'])))])
         print(json.dumps(dict(jsonrpc='2.0', id=m['id'], result=r)), flush=True)
 ''')
@@ -242,6 +244,29 @@ class Record(Case):
         got = run.cost_points(dict(per_request=[], started_ms=0), [sys.executable, '-c', 'import sys; sys.exit("no figure")'])
         self.assertEqual(got['points'], None)
         self.assertIn('no figure', got['why'])
+
+
+class BrokenSetup(Case):
+    def refusing(self):
+        return [sys.executable, str(self.stub), '--refuse-start']
+
+    def test_the_dry_mode_says_when_the_other_actor_could_not_start(self):
+        out = io.StringIO()
+        root = self.tmp / 'dry'
+        root.mkdir()
+        got = run.dry(self.short, root, out=out, project=fake_project, minsky=self.refusing(), sandbox=SANDBOX)
+        self.assertIsNone(got['situation']['peer']['session'])
+        self.assertIn('setup: session_start -> REFUSED: made-up refusal', out.getvalue())
+        self.assertEqual(out.getvalue().count('NOT READY for a session: '), 2)
+        self.assertIn('model: not started (dry mode)', out.getvalue())
+
+    def test_a_session_on_a_broken_setup_starts_no_model(self):
+        started = []
+        with self.assertRaises(client.HarnessInvalid) as caught:
+            run.session('today', self.short, 'claude-made-up-9', self.tmp / 'counted', project=fake_project,
+                        minsky=self.refusing(), sandbox=SANDBOX, launch=lambda *a: started.append(a))
+        self.assertIn('the setup is not ready', str(caught.exception))
+        self.assertEqual(started, [])
 
 
 def load_tests(loader, tests, pattern):

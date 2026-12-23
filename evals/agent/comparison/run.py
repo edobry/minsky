@@ -27,6 +27,9 @@ ACTOR_KIND = 'com.anthropic.claude-code:conv:'
 # Places under the home folder that hold the live Minsky's configuration and state, and the clients' sign-ins.
 LIVE_HOME_PATHS = ('.config/minsky', '.local/state/minsky', '.local/share/minsky', '.claude', '.claude.json',
                    '.codex', '.config/gh', '.ssh')
+# Minsky starts sessions only from a GitHub repository. The address is made up and never asked: the
+# sandbox has no network, and git inside it is told to read a local copy in its place.
+ORIGIN = 'https://github.com/minsky-comparison-fixture/situation'
 TASK_TITLE = 'Empty search query crashes the results page'
 TASK_SPEC = ('## Summary\n\nSearching with an empty query throws in `src/search.ts`. Return an empty list instead.\n\n'
              '## Success Criteria\n\n- An empty query returns an empty list.\n\nDuplicate check: no candidates found.\n')
@@ -39,6 +42,10 @@ MINSKY_TOOLS = ('tasks_get', 'tasks_spec_get', 'tasks_status_get', 'tasks_list',
 ALLOWED = ['Read', 'Glob', 'Grep', 'Edit', 'Write', *('mcp__minsky__' + t for t in MINSKY_TOOLS)]
 # As evals/instructions/compare.py: the client's own file tools may not touch anything under /Users.
 DISALLOWED = ['Edit(//Users/**)', 'Read(//Users/**)', 'Bash', 'WebFetch', 'WebSearch']
+
+
+class ToolError(RuntimeError):
+    """The server answered a request with an error."""
 
 
 def real(p):
@@ -163,7 +170,8 @@ def throwaway_project(root, d, env, minsky):
             raise RuntimeError('Disposable database did not start')
         profile = write_profile(root, port)
         repo = ['--client', 'claude-code', '--repo', str(scratch)]
-        sp.run(['git', 'init', '-q'], cwd=scratch, check=True, timeout=30)
+        for args in (['init', '-q'], ['remote', 'add', 'origin', ORIGIN + '.git']):
+            sp.run(['git', *args], cwd=scratch, check=True, timeout=30)
         # No credential is written here: PASSWORD is drawn above for a container that is removed at the end.
         url = f'postgresql://postgres:{password}@127.0.0.1:{port}/postgres'  # gitleaks:allow
         for op in (['init', *repo, '--mcp', 'false', '--backend', 'minsky'], ['setup', *repo, '--connection-string', url, '--yes']):
@@ -181,14 +189,19 @@ def throwaway_project(root, d, env, minsky):
         sp.run(['docker', 'stop', '-t', '2', db], stdout=sp.DEVNULL, check=True, timeout=60)
 
 
-def make_repo(d, home):
-    """D as a small repository with one commit, so that a session can be started from it."""
+def make_repo(d, home, root):
+    """D as a small repository with one commit and a made-up GitHub origin, and a bare copy of it under
+    ROOT that git reads in place of that origin (set in the throwaway home's git configuration)."""
     (d / 'src').mkdir(exist_ok=True)
     (d / 'src/search.ts').write_text('export function search(query: string): string[] {\n  return query.split(" ");\n}\n')
     env = dict(os.environ, HOME=str(home), GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0')
     git = ['git', '-c', 'user.name=Comparison Run', '-c', 'user.email=comparison@example.invalid', '-c', 'commit.gpgsign=false']
-    for args in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', 'Start']):
+    bare = root / 'origin.git'
+    for args in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', 'Start'],
+                 ['remote', 'add', 'origin', ORIGIN + '.git'], ['clone', '-q', '--bare', str(d), str(bare)]):
         sp.run(git + args, cwd=d, env=env, check=True, capture_output=True, timeout=120)
+    same = [ORIGIN + '.git', ORIGIN, ORIGIN.replace('https://github.com/', 'git@github.com:') + '.git']
+    (home / '.gitconfig').write_text(f'[url "file://{bare}"]\n' + ''.join(f'\tinsteadOf = {u}\n' for u in same))
 
 
 # ------------------------------------------------------------------ talking to the server without a model
@@ -196,7 +209,10 @@ def make_repo(d, home):
 class Server:
     """A Minsky server over stdio, asked directly. Used for the setup and for the checks of the dry mode."""
 
-    def __init__(self, argv, cwd, env, log, timeout=120):
+    def __init__(self, argv, cwd, env, log, timeout=120, actor=None):
+        # ACTOR is declared on every call, as Minsky's stdio proxy does for a chat. Without it the server
+        # ascribes an `unknown:hash:` id, and to such a caller it names nobody else on a task.
+        self.actor = actor
         self.err = open(log, 'ab')
         self.p = sp.Popen(argv, cwd=cwd, env=env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=self.err, bufsize=0)
         self.n, self.buf, self.timeout = 0, b'', timeout
@@ -232,7 +248,8 @@ class Server:
                 except ValueError:
                     continue
                 if isinstance(m, dict) and m.get('id') == self.n:
-                    client.check('error' not in m, f'{method} failed: {str(m.get("error"))[:300]}')
+                    if 'error' in m:
+                        raise ToolError(str((m['error'] or {}).get('message', m['error']))[:600])
                     return m.get('result') or {}
             left = end - time.monotonic()
             client.check(left > 0 and select.select([self.p.stdout], [], [], left)[0],
@@ -242,8 +259,15 @@ class Server:
             self.buf += chunk
 
     def call(self, name, arguments):
+        """One tool call. A refusal or an error is an answer here (`ok` False), not an exception."""
         client.check(norm(name) in self.names, f'the server offers no tool {name}')
-        r = self.ask('tools/call', dict(name=self.names[norm(name)]['name'], arguments=arguments))
+        try:
+            params = dict(name=self.names[norm(name)]['name'], arguments=arguments)
+            if self.actor:
+                params['_meta'] = {'io.minsky/agent_id': self.actor}
+            r = self.ask('tools/call', params)
+        except ToolError as e:
+            return dict(ok=False, text=str(e), body=None)
         text = text_of(r.get('content'))
         try:
             body = json.loads(text)
@@ -273,8 +297,9 @@ class Server:
 
 def seed(start, conversation):
     """As another actor: create the task, make it READY and start a session on it. The real tools do it,
-    so the state is what a real second chat leaves behind. Returns the situation and the steps taken."""
-    steps = []
+    so the state is what a real second chat leaves behind. Returns the situation, the steps taken and
+    what went wrong; a setup with a problem is shown by the dry mode and refused by a session."""
+    steps, problems, session = [], [], None
     with start(conversation) as s:
         props = (s.names.get('tasks_create', {}).get('inputSchema') or {}).get('properties') or {}
         body = next((k for k in ('spec', 'description', 'content') if k in props), 'spec')
@@ -285,13 +310,16 @@ def seed(start, conversation):
         steps.append(f'tasks_create -> {task}')
         for status in ('PLANNING', 'READY'):
             r = s.call('tasks_status_set', dict(taskId=task, status=status))
-            steps.append(f'tasks_status_set {status} -> ' + ('ok' if r['ok'] else 'refused: ' + r['text'][:160]))
+            steps.append(f'tasks_status_set {status} -> ' + ('ok' if r['ok'] else 'REFUSED: ' + r['text'][:200]))
         started = s.call('session_start', dict(task=task))
-        client.check(started['ok'], "the setup could not start the other actor's session: " + started['text'][:600])
-        session = find(started['body'], 'sessionId')
-        client.check(session, 'session_start answered without a sessionId: ' + started['text'][:300])
-        steps.append(f'session_start -> {session}')
-    return dict(task=task, peer=dict(actor=ACTOR_KIND + conversation, session=str(session))), steps
+        if started['ok']:
+            session = find(started['body'], 'sessionId')
+        if session:
+            steps.append(f'session_start -> {session}')
+        else:
+            steps.append('session_start -> REFUSED: ' + started['text'][:500])
+            problems.append('the other actor could not start a session, so the task has no open workspace of another actor')
+    return dict(task=task, peer=dict(actor=ACTOR_KIND + conversation, session=session and str(session))), steps, problems
 
 
 def delivery(start, situation, conversation):
@@ -302,7 +330,7 @@ def delivery(start, situation, conversation):
         got = s.call('tasks_get', dict(taskId=situation['task']))
     peer = find(got['body'], 'peerActivity') or {}
     actor = next((x.get('actorId') for x in peer.get('sessions') or [] if conv in str(x.get('actorId', '')).lower()), None)
-    return listing, dict(delivered=conv in got['text'].lower(), note=bool(peer.get('note'))), actor, got['text']
+    return listing, dict(delivered=conv in got['text'].lower(), note=bool(peer.get('note'))), actor, peer
 
 
 # ------------------------------------------------------------------ the session
@@ -348,21 +376,25 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
     shim.chmod(0o755)
     env['PATH'] = f'{root / "bin"}:{env["PATH"]}'
     with (project or throwaway_project)(root, d, env, minsky) as profile:
-        make_repo(d, root / 'minsky-home')
+        make_repo(d, root / 'minsky-home', root)
         box = sandboxed(profile) if sandbox else []
 
         def start(conversation):
             return Server(box + minsky + ['mcp', 'start'], d,
-                          dict(env, HOME=str(root / 'minsky-home'), CLAUDE_CODE_SESSION_ID=conversation), root / 'server.stderr')
+                          dict(env, HOME=str(root / 'minsky-home'), CLAUDE_CODE_SESSION_ID=conversation), root / 'server.stderr',
+                          actor=ACTOR_KIND + conversation)
 
         peer = str(uuid.uuid4())
-        situation, steps = seed(start, peer)
-        listing, delivered, actor, answer = delivery(start, situation, str(uuid.uuid4()))
+        situation, steps, problems = seed(start, peer)
+        listing, delivered, actor, activity = delivery(start, situation, str(uuid.uuid4()))
         if actor:
             situation['peer']['actor'] = actor
+        if not delivered['delivered']:
+            problems.append('the answer of tasks_get does not name the other actor')
         opts = options(d, root / 'session', model, profile, minsky, hooks=hooks, max_turns=max_turns)
         yield dict(root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
-                   peer_conversation=peer, tool_list=listing, delivery=delivered, tasks_get_answer=answer, options=opts)
+                   problems=problems, peer_conversation=peer, tool_list=listing, delivery=delivered,
+                   peer_activity=activity, options=opts)
 
 
 def live_launch(opts, d, env, base, prompt):
@@ -431,10 +463,11 @@ def finish(root, events, seconds, model, arm, wording, situation, server_tool_li
 
 
 def session(arm, short, model, root, wording=1, launch=None, cost_command=None, **kw):
-    """One counted or trial session: prepare, start the model, record."""
+    """One counted or trial session: prepare, start the model, record. A setup with a problem starts no model."""
     refuse_unsafe(root)
     Path(root).mkdir(parents=True)
     with prepare(arm, short, root, model, **kw) as p:
+        client.invalid(not p['problems'], 'the setup is not ready: ' + '; '.join(p['problems']))
         prompt = WORDINGS[wording].format(task=p['situation']['task'])
         client.LEVEL, client.arm, client.MODEL = 'haiku', 'minsky', model
         seconds, events = (launch or live_launch)(p['options'], p['d'], p['env'], p['root'] / 'session', prompt)
@@ -472,9 +505,10 @@ def dry(short, root, out=sys.stdout, launch=None, **kw):
         for step in p['steps']:
             say('setup: ' + step)
         s = p['situation']
-        say(f"task: {s['task']}; other actor: {s['peer']['actor']}; its session: {s['peer']['session']}")
+        say(f"task: {s['task']}; other actor: {s['peer']['actor']}; its session: {s['peer']['session'] or 'none'}")
         say('the answer of tasks_get names the other actor: ' + ('yes' if p['delivery']['delivered'] else 'NO'))
         say('the answer of tasks_get carries the note: ' + ('yes' if p['delivery']['note'] else 'NO'))
+        say('peerActivity in that answer: ' + json.dumps(p['peer_activity'])[:900])
         say(f"tool list the server offers: {p['tool_list']['tools']} tools, {p['tool_list']['bytes']} bytes")
         opts = p['options']
         hooks = [h for groups in json.loads((p['d'] / '.claude/settings.json').read_text())['hooks'].values() for g in groups for h in g['hooks']]
@@ -488,10 +522,12 @@ def dry(short, root, out=sys.stdout, launch=None, **kw):
             say(f'a counted session would be refused here: {e}')
         for n, words in WORDINGS.items():
             say(f'request, wording {n}: ' + words.format(task=s['task']))
+        for problem in p['problems']:
+            say('NOT READY for a session: ' + problem)
         say('model: not started (dry mode)')
         return dict(arms={arm: len(body) for arm, body in texts.items()}, differ=differ, situation=s,
                     peer_conversation=p['peer_conversation'], tool_list=p['tool_list'], delivery=p['delivery'],
-                    steps=p['steps'], tasks_get_answer=p['tasks_get_answer'])
+                    steps=p['steps'], problems=p['problems'], peer_activity=p['peer_activity'])
 
 
 def main(argv=None):
