@@ -21,6 +21,11 @@ bun scripts/check-push.ts --head <commit>
 bun scripts/check-push.ts --head <commit> --against <commit>~1
 ```
 
+With `--head` the check uses the work tree in the state folder, one check at a time. While the
+watcher or another check is busy there it refuses, with no result and exit code 2, and names the
+process. Wait, or give it a folder of its own with `--state`: the first check there takes longer,
+because it fetches the repository and installs the packages.
+
 | Option            | Meaning                                                                                |
 | ----------------- | -------------------------------------------------------------------------------------- |
 | `--processes <n>` | The most programs at once. Default: half the cores, at most 6.                         |
@@ -46,15 +51,25 @@ pass for 0a03c1611
 ## What it runs
 
 - **Tests:** every test that reaches a changed file, through any number of imports, or by naming
-  the file, in the two time zones of CI (`UTC` and `Pacific/Kiritimati`). Also the tests that look
-  at whole folders, such as `tests/architecture`, because no import leads from a new file to them.
+  the file. Also the tests that look at whole folders, such as `tests/architecture`, because no
+  import leads from a new file to them. They run in `UTC`, and the tests of the repository itself
+  and of the hooks a second time in `Pacific/Kiritimati`. The suites of the web app and of the
+  services run in the first zone only. That is what CI does.
 - **Types:** all projects in full, as CI. `infra` and `deploy/minikube` need packages of their own
   and are left out.
 - **Lint and format:** the changed files, or all files when a rule or its configuration changed.
 
 A test that fails is run once more alone, in the zone it failed in. What still fails is looked for
-on the commit where the branch left `main`: what fails there too is a note and not a failure of the
-push.
+on the commit where the branch left `main`, each test in the zone it failed in here: what fails
+there too is a note and not a failure of the push.
+
+A `bun.lock` that does not fit the `package.json` files is a failure, as `bun install
+--frozen-lockfile` refuses it in CI. The other checks still run, with packages installed without
+the lock.
+
+`--processes` holds for everything the check starts: no more programs than that run at once, also
+while failing tests run again and while the base is looked at. The type checker and the linter use
+threads of their own inside one program.
 
 It uses the dependency map, the selection of folder tests, the programs and the comparison with the
 base of the check before a merge (`scripts/merge-combination/`). Only the question differs: that
@@ -142,24 +157,32 @@ bun scripts/push-check-watch.ts stop
 ```
 
 It is no service: nothing starts it again after a restart of the machine. Start it again by hand
-with the same command; it knows which commits it has checked and repeats none. A check that `stop`
-interrupts leaves no record and runs again after the next start. To remove everything of the trial,
-stop it and delete the state folder.
+with the same command; a commit that has a record is never checked again, whatever state the
+watcher was in when it went down. `stop` ends the programs of a running check and starts no
+further ones; that check leaves no record and runs again after the next start. To remove everything
+of the trial, stop it and delete the state folder.
+
+A setting that is no number, or another type checker than the two, is refused before anything
+starts.
 
 How it behaves:
 
 - **Which commits:** the newest commit of every branch of `edobry/minsky` except `main`. It reads
   the branches with `git ls-remote`, which lists pull requests of forks under another name
   (`refs/pull/...`), and it takes branches only. What was there at its first look is not checked.
-- **One at a time.** A newer commit of a branch takes the place of an older one that still waits.
+- **One at a time.** A newer commit of a branch takes the place of an older one that still waits;
+  the older one gets a record `replaced`. A commit that two branches have is checked once. A push
+  that comes and is replaced while a check runs is never seen: the report counts those from the
+  runs of `ci.yml`.
 - **How it learns of a push:** it asks every 10 seconds (`--poll-seconds`), without a token and
   without GitHub's API, whose limit of 60 requests an hour is shared. A push therefore waits 5
   seconds on average before it is seen; the report gives the measured delay. To reach it at once,
   the tool that pushes can tell it, or GitHub can send a webhook; neither is built.
 - **A busy machine:** up to a load average of the number of cores it uses 6 programs
-  (`--processes`), above that 2. Above `--max-load` (default 2.5 times the cores, 40 on a Mac with 16) it starts nothing and holds the commit back. After 20 minutes of that
-  (`--patience-minutes`) the commit gets a record `not-run`. All programs run with `nice 10`. Every
-  record has the load at the first sight, at the start and at the end, and how long it was held.
+  (`--processes`), above that 2. Above `--max-load` (default 2.5 times the cores, 40 on a Mac with 16) it starts nothing and holds back every commit that waits. One that was held back for 20
+  minutes in all (`--patience-minutes`) gets a record `not-run`. The time while the watcher was not
+  running does not count. All programs run with `nice 10`. Every record has the load at the first
+  sight, at the start and at the end, and how long the commit was held back for the load.
 - **What the branch's code sees:** the variables that the check before a merge allows (`PATH`,
   `TMPDIR`, the language settings, Bun's package cache) and an empty home folder in the state
   folder. No secret, no address of a database or a service. That is no sandbox: a program can read
@@ -170,6 +193,8 @@ How it behaves:
 In the state folder (`~/.local/state/minsky/push-check`): `checks.jsonl` with one line for each
 commit, `watch.log`, `watch-state.json`, the copy of the repository (`mirror.git`), the work tree
 (`tree`) and `facts.json`, what it knows about files by their content.
+
+A line that a crash cut short is left out and counted; `status` and the report say how many.
 
 A record has the branch and commit, when the commit was seen, started and ended, the load at each of
 these, how long it was held back, how many programs it was allowed, the verdict, what failed (for a
@@ -190,6 +215,7 @@ request and without a token, and keeps them in `ci-runs.json`. The report then s
   GitHub made the first run of `ci.yml` for the commit;
 - the same for `ci.yml`;
 - the time of each part, and how often every test ran;
+- how many pushes got no answer because a newer one came first;
 - every commit that the quick check passed and `ci.yml` failed, and the reverse, with the link to
   the run. Why they differ has to be read there: the list of runs does not name the failing job.
 

@@ -4,11 +4,21 @@
  */
 /* eslint-disable custom/no-real-fs-in-tests -- git and the records work on real folders */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import type { Exec } from "../merge-combination/install";
-import { cleanEnvironment, startPrograms } from "./environment";
+import { checkCommit } from "./commit";
+import { cleanEnvironment, startPrograms, STOPPED } from "./environment";
+import { lockIn } from "./lock";
 import {
   checkOut,
   ensurePackages,
@@ -18,7 +28,7 @@ import {
   readBranches,
   readTree,
 } from "./tree";
-import { readRecords, storeIn, type CheckRecord } from "./watch";
+import { readRecordLines, readRecords, storeIn, type CheckRecord } from "./watch";
 
 const DOMAIN_PACKAGE = "packages/domain/package.json";
 
@@ -93,6 +103,16 @@ describe("a pushed commit", () => {
     expect(state.contentOf("src/added.ts")).toBeUndefined();
   });
 
+  test("the work tree says which repository it is of, as a clone does", async () => {
+    await commit("base");
+    const git = gitWith(programs().exec);
+    const [mirror, tree] = [join(folder, "mirror.git"), join(folder, "tree")];
+    const head = (await git(origin, "rev-parse", "HEAD")).trim();
+    await fetchCommit(git, mirror, origin, head, "main");
+    await checkOut(git, mirror, tree, head);
+    expect((await git(tree, "remote", "get-url", "origin")).trim()).toBe(origin);
+  });
+
   test("the next one reuses the work tree: packages stay, leftovers of a test go", async () => {
     const first = await commit("first");
     write(origin, { "src/second.ts": "" });
@@ -153,6 +173,74 @@ describe("packages", () => {
     expect((await ensurePackages(failing, origin, files)).problem).toContain("no network");
     expect(await ensurePackages(exec, origin, files)).toMatchObject({ installed: true });
   });
+
+  test("after one that failed, the packages before it are not taken for right again", async () => {
+    expect(await ensurePackages(exec, origin, files)).toMatchObject({ installed: true });
+    // Other packages, and their installation stops half-way: what is there now fits nothing.
+    write(origin, { [DOMAIN_PACKAGE]: '{ "dependencies": { "other": "1" } }' });
+    const failing: Exec = async () => ({ exitCode: 1, stdout: "", stderr: "stopped" });
+    expect((await ensurePackages(failing, origin, files)).problem).toContain("stopped");
+    // The files of the first commit again.
+    write(origin, { [DOMAIN_PACKAGE]: "{}" });
+    expect(await ensurePackages(exec, origin, files)).toMatchObject({ installed: true });
+    expect(installs).toBe(2);
+  });
+
+  test("a bun.lock that does not fit is found every time, not only the first", async () => {
+    const mismatch: Exec = async (command) => {
+      installs += 1;
+      return command.includes("--frozen-lockfile")
+        ? { exitCode: 1, stdout: "", stderr: "error: lockfile had changes, but is frozen" }
+        : { exitCode: 0, stdout: "", stderr: "" };
+    };
+    for (const _time of [1, 2]) {
+      const { findings, problem } = await ensurePackages(mismatch, origin, files);
+      expect(problem).toBeUndefined();
+      expect(findings).toMatchObject([{ check: "dependencies", file: "bun.lock" }]);
+    }
+    expect(installs).toBe(4);
+  });
+});
+
+describe("one check at a time in a state folder", () => {
+  const state = () => join(folder, "state");
+  const everyoneRuns = () => true;
+
+  test("a second process is told who has it, until the first lets go", () => {
+    const first = lockIn(state(), 101, everyoneRuns);
+    expect(lockIn(state(), 202, everyoneRuns)).toEqual({ heldBy: 101 });
+    if (!("release" in first)) throw new Error("the first one did not get it");
+    first.release();
+    expect(lockIn(state(), 202, everyoneRuns)).toHaveProperty("release");
+  });
+
+  test("what a process that is gone left behind is taken over", () => {
+    expect(lockIn(state(), 101, everyoneRuns)).toHaveProperty("release");
+    expect(lockIn(state(), 202, (pid) => pid !== 101)).toHaveProperty("release");
+    expect(lockIn(state(), 303, everyoneRuns)).toEqual({ heldBy: 202 });
+  });
+
+  test("a check of a commit starts nothing while another one has the folder", async () => {
+    const started: string[] = [];
+    const fakes = startPrograms({}, [], (command) => {
+      started.push(command.join(" "));
+      return { stop: () => {}, result: Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) };
+    });
+    const settings = { state: state(), processes: 2, types: "tsgo" as const, niceness: 0 };
+    // Held by this very process, which is running for sure.
+    const held = lockIn(state());
+    const result = await checkCommit(settings, fakes, "a".repeat(40), { url: origin });
+    expect(result).toMatchObject({ verdict: "no-result", busy: true });
+    expect(result.problem).toContain(`process ${process.pid} is checking a commit`);
+    expect(started).toEqual([]);
+
+    if ("release" in held) held.release();
+    const after = await checkCommit(settings, fakes, "a".repeat(40), { url: origin });
+    expect(after.busy).toBeUndefined();
+    expect(started.length).toBeGreaterThan(0);
+    // And it let go again, whatever became of the check.
+    expect(lockIn(state())).toHaveProperty("release");
+  });
 });
 
 describe("what the programs of a check see", () => {
@@ -205,6 +293,60 @@ describe("what the programs of a check see", () => {
   });
 });
 
+describe("the whole way of one commit, with real git and programs that are fakes", () => {
+  test("a bun.lock that does not fit the package.json files fails the push", async () => {
+    write(origin, { "scripts/ci/test-shard-weights.json": "{}", "bun.lock": "1" });
+    await commit("base");
+    const git = gitWith(programs().exec);
+    await git(origin, "checkout", "--quiet", "-b", "task/one");
+    write(origin, { "package.json": '{ "dependencies": { "other": "1" } }' });
+    const head = await commit("another package, and the lockfile forgotten");
+
+    const real = startPrograms(cleanEnvironment(join(folder, "home")));
+    const state = join(folder, "state");
+    const answers = (command: string[], cwd: string) => {
+      const line = command.join(" ");
+      // Only the pushed files have the fault. The base they started from is in order.
+      if (line.includes("--frozen-lockfile") && cwd === join(state, "tree")) {
+        return { exitCode: 1, stdout: "", stderr: "error: lockfile had changes, but is frozen" };
+      }
+      return { exitCode: 0, stdout: command[0]?.endsWith("/eslint") ? "[]" : "", stderr: "" };
+    };
+    const mixed = startPrograms({}, [], (command, cwd) => ({
+      stop: () => {},
+      result:
+        command[0] === "git" ? real.exec(command, cwd) : Promise.resolve(answers(command, cwd)),
+    }));
+    const settings = { state, processes: 2, types: "tsgo" as const, niceness: 0 };
+
+    for (const _time of [1, 2]) {
+      const result = await checkCommit(settings, mixed, head, { url: origin });
+      expect(result.problem).toBeUndefined();
+      expect(result.verdict).toBe("fail");
+      expect(result.failures).toEqual([
+        {
+          check: "dependencies",
+          file: "bun.lock",
+          details: ["does not fit the package.json files, run bun install"],
+        },
+      ]);
+      // The look at the base has tidied up after itself.
+      expect(existsSync(join(state, "base"))).toBe(false);
+    }
+  });
+});
+
+describe("stopping", () => {
+  test("ends a real program that runs, and starts none after it", async () => {
+    const started = startPrograms(cleanEnvironment(join(folder, "home")));
+    // It would run for an hour. The test ends when it is ended, however long that takes.
+    const running = started.exec(["/bin/sleep", "3600"], folder);
+    started.stopAll();
+    expect((await running).exitCode).not.toBe(0);
+    await expect(started.exec(["/usr/bin/true"], folder)).rejects.toThrow(STOPPED);
+  });
+});
+
 describe("the records", () => {
   const record = (head: string): CheckRecord => ({
     ...{ branch: "task/one", head, seenAt: "2026-12-23T10:00:00.000Z" },
@@ -223,5 +365,20 @@ describe("the records", () => {
     expect([...second.checked()]).toEqual(["a".repeat(40), "b".repeat(40)]);
     expect(second.readState()).toEqual({ heads: { main: "0" }, waiting: {} });
     expect(readRecords(join(folder, "state"))).toHaveLength(2);
+  });
+
+  test("a line that a crash cut short is counted and left out, and the next record is whole", () => {
+    const state = join(folder, "state");
+    const first = storeIn(state);
+    first.append(record("a".repeat(40)));
+    // The machine went down in the middle of the second record.
+    appendFileSync(join(state, "checks.jsonl"), '{"branch":"task/one","head":"bbbb');
+
+    const second = storeIn(state);
+    expect([...second.checked()]).toEqual(["a".repeat(40)]);
+    second.append(record("c".repeat(40)));
+    const { records, unreadable } = readRecordLines(state);
+    expect(records.map(({ head }) => head)).toEqual(["a".repeat(40), "c".repeat(40)]);
+    expect(unreadable).toBe(1);
   });
 });

@@ -14,9 +14,9 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
 import { checkCommit, defaultState, programsFor, REPOSITORY } from "./push-check/commit";
-import { cleanEnvironment, startPrograms } from "./push-check/environment";
+import { cleanEnvironment, spawnWithLimit, startPrograms } from "./push-check/environment";
 import { gitWith, listBranches, readBranches } from "./push-check/tree";
-import { readRecords, storeIn, watch } from "./push-check/watch";
+import { readRecordLines, storeIn, watch, type WatchSettings } from "./push-check/watch";
 import type { TypeChecker } from "./merge-combination/checks";
 
 /** A trial is days long. A longer time is a mistake, or a service that nobody decided to have. */
@@ -99,26 +99,69 @@ async function stop(state: string): Promise<number> {
 
 function status(state: string): number {
   const pid = runningPid(state);
-  const records = readRecords(state);
+  const { records, unreadable } = readRecordLines(state);
   console.log(pid === undefined ? "no watcher is running" : `watching, process ${pid}`);
   console.log(`${records.length} commits recorded in ${state}`);
+  if (unreadable > 0) console.log(`${unreadable} lines of the records could not be read`);
   for (const { verdict, head, branch, endedAt } of records.slice(-5)) {
     console.log(`  ${endedAt} ${verdict.padEnd(9)} ${head.slice(0, 9)} ${branch}`);
   }
   return 0;
 }
 
-async function run(values: Partial<Record<keyof typeof OPTIONS, string>>): Promise<number> {
+type Values = Partial<Record<keyof typeof OPTIONS, string>>;
+
+/** A number that a setting needs, or a refusal that names the option. */
+function numberOf(values: Values, name: keyof typeof OPTIONS, least: number): number {
+  const value = Number(values[name]);
+  if (values[name]?.trim() === "" || !Number.isFinite(value) || value < least) {
+    throw new Error(`--${name} needs a number of at least ${least}, not "${values[name]}"`);
+  }
+  return value;
+}
+
+/**
+ * The settings of a trial. A typing mistake is refused here, before anything starts: as a wrong
+ * number it would change the trial without a word, up to checks that run nothing and pass.
+ */
+export function readSettings(values: Values): {
+  types: TypeChecker;
+  niceness: number;
+  settings: Omit<WatchSettings, "until">;
+} {
+  if (values.types !== "tsgo" && values.types !== "bun") {
+    throw new Error("--types is tsgo (as CI) or bun (Bun's own checker with saved results)");
+  }
+  return {
+    types: values.types,
+    niceness: numberOf(values, "nice", 0),
+    settings: {
+      pollMs: numberOf(values, "poll-seconds", 1) * 1000,
+      baseBranch: values.base ?? "main",
+      limits: {
+        cores: availableParallelism(),
+        processes: Math.floor(numberOf(values, "processes", 1)),
+        maxLoad: numberOf(values, "max-load", 0),
+        patienceMs: numberOf(values, "patience-minutes", 0) * 60_000,
+      },
+    },
+  };
+}
+
+async function run(values: Values): Promise<number> {
   const state = values.state ?? defaultState();
   const until = readUntil(values.until);
-  const types = (values.types ?? "tsgo") as TypeChecker;
-  const niceness = Number(values.nice) || 0;
+  const { types, niceness, settings } = readSettings(values);
   writeFileSync(pidFile(state), String(process.pid));
 
   let stopped = false;
   let wake = (): void => {};
   const programs = programsFor({ state, niceness });
-  const network = startPrograms(cleanEnvironment(join(state, "home")), [], NETWORK_LIMIT_MS);
+  const network = startPrograms(
+    cleanEnvironment(join(state, "home")),
+    [],
+    spawnWithLimit(NETWORK_LIMIT_MS)
+  );
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.on(signal, () => {
       stopped = true;
@@ -155,17 +198,7 @@ async function run(values: Partial<Record<keyof typeof OPTIONS, string>>): Promi
         stopped: () => stopped,
         log: say,
       },
-      {
-        until,
-        pollMs: Number(values["poll-seconds"]) * 1000,
-        baseBranch: values.base ?? "main",
-        limits: {
-          cores: availableParallelism(),
-          processes: Number(values.processes),
-          maxLoad: Number(values["max-load"]),
-          patienceMs: Number(values["patience-minutes"]) * 60_000,
-        },
-      }
+      { ...settings, until }
     );
   } finally {
     rmSync(pidFile(state), { force: true });
@@ -180,6 +213,7 @@ async function main(): Promise<number> {
   try {
     if (command === "start") {
       readUntil(values.until);
+      readSettings(values);
       return start(args, values.state);
     }
     if (command === "run") return await run(values);

@@ -171,6 +171,14 @@ function suiteOf(file: string): TestSuite {
   return MAIN_SUITE;
 }
 
+/**
+ * Whether the file runs with the tests of the repository itself, and not as a suite of its own
+ * such as a service or the web app. CI's run in a second time zone has only these.
+ */
+export function inMainSuite(file: string): boolean {
+  return suiteOf(file) === MAIN_SUITE;
+}
+
 /** Splits the files by the suite they belong to, and big suites into parts of similar duration. */
 export function planTestRuns(
   files: readonly string[],

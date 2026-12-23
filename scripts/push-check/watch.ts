@@ -25,8 +25,41 @@ export interface Waiting {
   /** When this watcher first saw the commit, in milliseconds. */
   seenAt: number;
   loadAtSeen: number;
-  /** Since when it is held back because the machine is busy. */
+  /** Since when it is held back because the machine is busy. None while it is not. */
   heldSince?: number;
+  /** How long it was held back before that, in earlier busy times. */
+  heldMs?: number;
+}
+
+/** How long a commit has been held back for a busy machine, all its busy times together. */
+export function heldFor({ heldSince, heldMs = 0 }: Waiting, now: number): number {
+  return heldMs + (heldSince === undefined ? 0 : now - heldSince);
+}
+
+/**
+ * The machine is busy: every waiting commit is held back from now on, not only the one whose turn
+ * it is. The others wait for the same reason.
+ */
+export function holdAll(state: WatchState, now: number): WatchState {
+  const waiting = Object.entries(state.waiting).map(([branch, entry]) => [
+    branch,
+    { ...entry, heldSince: entry.heldSince ?? now },
+  ]);
+  return { ...state, waiting: Object.fromEntries(waiting) };
+}
+
+/**
+ * The busy time is over, or nobody watched it: what it added is kept, and the clock stands.
+ *
+ * @param now Until when the commits were held. Undefined after a start of the watcher: how long
+ *   the load stayed high while it was not running, nobody knows, so that time does not count.
+ */
+export function releaseAll(state: WatchState, now?: number): WatchState {
+  const waiting = Object.entries(state.waiting).map(([branch, entry]) => {
+    const { heldSince: _since, ...rest } = entry;
+    return [branch, { ...rest, heldMs: heldFor(now === undefined ? rest : entry, now ?? 0) }];
+  });
+  return { ...state, waiting: Object.fromEntries(waiting) };
 }
 
 export interface WatchState {
@@ -63,14 +96,30 @@ export function noteBranches(
   if (state.heads === undefined) return { heads, waiting: {} };
   const waiting: Record<string, Waiting> = {};
   for (const [branch, head] of Object.entries(heads)) {
-    if (branch === baseBranch) continue;
+    // A commit with a record never waits again: not as the head of a second branch, and not
+    // when the watcher died between writing the record and forgetting the commit.
+    if (branch === baseBranch || checked.has(head)) continue;
     const before = state.waiting[branch];
     if (before?.head === head) waiting[branch] = before;
-    else if (state.heads[branch] !== head && !checked.has(head)) {
+    else if (state.heads[branch] !== head)
       waiting[branch] = { head, seenAt: now, loadAtSeen: load };
-    }
   }
   return { heads, waiting };
+}
+
+/**
+ * The waiting commits that are not waiting any more after a new look and have no record: a newer
+ * commit of the branch came before their turn, or the branch is gone.
+ */
+export function replacedBy(
+  before: WatchState,
+  after: WatchState,
+  checked: ReadonlySet<string>
+): [branch: string, waiting: Waiting][] {
+  const still = new Set(Object.values(after.waiting).map(({ head }) => head));
+  return Object.entries(before.waiting).filter(
+    ([, { head }]) => !still.has(head) && !checked.has(head)
+  );
 }
 
 export type Step =
@@ -91,8 +140,9 @@ export function nextStep(state: WatchState, load: number, limits: Limits, now: n
   if (load <= limits.maxLoad) {
     return { do: "check", branch, waiting, processes: processesAt(load, limits) };
   }
-  const held = now - (waiting.heldSince ?? now);
-  return held >= limits.patienceMs ? { do: "give-up", branch, waiting } : { do: "hold", branch };
+  return heldFor(waiting, now) >= limits.patienceMs
+    ? { do: "give-up", branch, waiting }
+    : { do: "hold", branch };
 }
 
 /** One line of the record: one pushed commit. Times are ISO strings, durations milliseconds. */
@@ -113,7 +163,11 @@ export interface CheckRecord {
   processes?: number;
   /** How often the watcher looks at the branches. A push waits half of this on average. */
   pollMs: number;
-  verdict: CommitCheck["verdict"] | "not-run";
+  /**
+   * `not-run`: the machine stayed too busy. `replaced`: a newer commit of the branch came, or the
+   * branch went, before its turn.
+   */
+  verdict: CommitCheck["verdict"] | "not-run" | "replaced";
   problem?: string;
   failures: CommitCheck["failures"];
   notes: string[];
@@ -134,14 +188,27 @@ export interface Store {
 
 export const RECORDS = "checks.jsonl";
 
-export function readRecords(folder: string): CheckRecord[] {
+/**
+ * @returns `unreadable`: lines that are no record, such as one that a crash cut short. They are
+ *   left out and counted, so that one of them does not stop the watcher and the report.
+ */
+export function readRecordLines(folder: string): { records: CheckRecord[]; unreadable: number } {
   const path = join(folder, RECORDS);
-  if (!existsSync(path)) return [];
-  return String(readFileSync(path))
-    .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line) => JSON.parse(line));
+  const records: CheckRecord[] = [];
+  let unreadable = 0;
+  const lines = existsSync(path) ? String(readFileSync(path)).split("\n") : [];
+  for (const line of lines.filter((text) => text.trim() !== "")) {
+    try {
+      records.push(JSON.parse(line));
+    } catch {
+      // intentional-swallow: counted, and said by `status` and the report.
+      unreadable += 1;
+    }
+  }
+  return { records, unreadable };
 }
+
+export const readRecords = (folder: string): CheckRecord[] => readRecordLines(folder).records;
 
 export function storeIn(folder: string): Store {
   const statePath = join(folder, "watch-state.json");
@@ -155,7 +222,12 @@ export function storeIn(folder: string): Store {
     },
     // From the records themselves, so that a restart at any moment repeats no commit.
     checked: () => new Set(readRecords(folder).map(({ head }) => head)),
-    append: (record) => appendFileSync(join(folder, RECORDS), `${JSON.stringify(record)}\n`),
+    append(record) {
+      const path = join(folder, RECORDS);
+      // After a line that was cut short the next record starts on a line of its own.
+      const cut = existsSync(path) && !/(^|\n)$/.test(String(readFileSync(path)));
+      appendFileSync(path, `${cut ? "\n" : ""}${JSON.stringify(record)}\n`);
+    },
   };
 }
 
@@ -184,22 +256,46 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 export async function watch(deps: WatchDeps, settings: WatchSettings): Promise<void> {
   const { store, now } = deps;
   const { limits, pollMs } = settings;
-  let state = store.readState();
   const checked = store.checked();
-  const done = (branch: string, record: CheckRecord): void => {
+  const forget = (state: WatchState, heads: ReadonlySet<string>): WatchState => ({
+    ...state,
+    waiting: Object.fromEntries(
+      Object.entries(state.waiting).filter(([, { head }]) => !heads.has(head))
+    ),
+  });
+  // What has a record does not wait, whatever the state says: the watcher may have died between
+  // the two writes. And nobody watched the load while it was not running.
+  let state = releaseAll(forget(store.readState(), checked));
+  store.writeState(state);
+  const done = (record: CheckRecord): void => {
     store.append(record);
     checked.add(record.head);
-    const { [branch]: _checked, ...waiting } = state.waiting;
-    state = { ...state, waiting };
+    state = forget(state, new Set([record.head]));
     store.writeState(state);
-    deps.log(`${record.verdict} ${record.head.slice(0, 9)} ${branch}`);
+    deps.log(`${record.verdict} ${record.head.slice(0, 9)} ${record.branch}`);
   };
+  const unchecked = (
+    branch: string,
+    waiting: Waiting,
+    verdict: "not-run" | "replaced",
+    problem: string
+  ): CheckRecord => ({
+    ...{ branch, head: waiting.head, seenAt: iso(waiting.seenAt), endedAt: iso(now()) },
+    ...{ loadAtSeen: waiting.loadAtSeen, loadAtEnd: deps.load(), pollMs, verdict, problem },
+    ...{ heldForLoadMs: heldFor(waiting, now()), failures: [], notes: [], parts: [] },
+    testFiles: 0,
+  });
 
   while (!deps.stopped() && now() < settings.until) {
     try {
       const heads = await deps.branches();
-      state = noteBranches(state, heads, checked, now(), deps.load(), settings.baseBranch);
+      const next = noteBranches(state, heads, checked, now(), deps.load(), settings.baseBranch);
+      const replaced = replacedBy(state, next, checked);
+      state = next;
       store.writeState(state);
+      for (const [branch, waiting] of replaced) {
+        done(unchecked(branch, waiting, "replaced", "a newer commit came before its turn"));
+      }
     } catch (error) {
       deps.log(`could not look at the branches: ${getLoggableErrorSummary(error)}`);
     }
@@ -210,43 +306,48 @@ export async function watch(deps: WatchDeps, settings: WatchSettings): Promise<v
       continue;
     }
     if (step.do === "hold") {
-      const waiting = state.waiting[step.branch];
-      if (waiting !== undefined && waiting.heldSince === undefined) {
-        state.waiting[step.branch] = { ...waiting, heldSince: now() };
-        store.writeState(state);
-        deps.log(`holding ${waiting.head.slice(0, 9)} back: load ${deps.load().toFixed(0)}`);
+      const held = holdAll(state, now());
+      if (state.waiting[step.branch]?.heldSince === undefined) {
+        deps.log(`holding back what waits: load ${deps.load().toFixed(0)}`);
       }
+      state = held;
+      store.writeState(state);
       await deps.sleep(pollMs);
       continue;
     }
 
     const { branch, waiting } = step;
+    if (step.do === "give-up") {
+      const problem = `the load stayed above ${limits.maxLoad} for ${limits.patienceMs / 60_000} minutes`;
+      done(unchecked(branch, waiting, "not-run", problem));
+      continue;
+    }
+
+    // The busy time is over for everything that waits. From here they wait for their turn.
     const startedAt = now();
+    state = releaseAll(state, startedAt);
+    store.writeState(state);
     const common = {
       branch,
       head: waiting.head,
       seenAt: iso(waiting.seenAt),
       loadAtSeen: waiting.loadAtSeen,
-      heldForLoadMs: waiting.heldSince === undefined ? 0 : startedAt - waiting.heldSince,
+      heldForLoadMs: heldFor(waiting, startedAt),
       pollMs,
     };
-    if (step.do === "give-up") {
-      const problem = `the load stayed above ${limits.maxLoad} for ${limits.patienceMs / 60_000} minutes`;
-      done(branch, {
-        ...common,
-        ...{ endedAt: iso(startedAt), loadAtEnd: deps.load(), verdict: "not-run", problem },
-        ...{ failures: [], notes: [], parts: [], testFiles: 0 },
-      });
-      continue;
-    }
-
     const loadAtStart = deps.load();
     const result = await deps.check(waiting.head, step.processes);
     // Stopped half-way: that is no result of the commit. It waits for the next start.
     if (deps.stopped()) break;
+    // Another check has the folder, such as one by hand. The commit keeps its turn.
+    if (result.busy) {
+      deps.log(`waiting with ${waiting.head.slice(0, 9)}: ${result.problem}`);
+      await deps.sleep(pollMs);
+      continue;
+    }
     const { head: _head, base: _base, mergeBase: _mergeBase, selection, ...rest } = result;
     const everything = selection.everything.length > 0;
-    done(branch, {
+    done({
       ...common,
       ...rest,
       testFiles: selection.tests.length,

@@ -7,6 +7,9 @@ import type { CheckRecord } from "./watch";
 /** One run of `ci.yml`, as GitHub lists it. */
 export interface CiRun {
   head_sha: string;
+  head_branch?: string | null;
+  /** `push`, `pull_request`, `merge_group` ... */
+  event?: string;
   status: string;
   conclusion: string | null;
   created_at: string;
@@ -77,6 +80,33 @@ export function compare(records: readonly CheckRecord[], runs: readonly CiRun[])
   });
 }
 
+/**
+ * Commits that `ci.yml` ran for on a branch during the trial and that have no record at all: they
+ * were pushed and replaced while a check was running, so the watcher never saw them.
+ */
+export function unseen(
+  records: readonly CheckRecord[],
+  runs: readonly CiRun[],
+  baseBranch = "main"
+): string[] {
+  const [began] = records.map(({ seenAt }) => ms(seenAt)).toSorted((a, b) => a - b);
+  const [ended] = records.map(({ endedAt }) => ms(endedAt)).toSorted((a, b) => b - a);
+  if (began === undefined || ended === undefined) return [];
+  const known = new Set(records.map(({ head }) => head));
+  const during = runs.filter(
+    ({ created_at: at, head_branch: branch, event }) =>
+      ms(at) > began && ms(at) < ended && branch !== baseBranch && event !== "merge_group"
+  );
+  return [...new Set(during.map((run) => run.head_sha))].filter((head) => !known.has(head));
+}
+
+export interface Beside {
+  /** See {@link unseen}. */
+  unseen?: number;
+  /** Lines of the records that could not be read. */
+  unreadable?: number;
+}
+
 /** The value below which `share` of the numbers lie. 0.5 is the middle case. */
 export function quantile(numbers: readonly number[], share: number): number | undefined {
   const sorted = numbers.toSorted((a, b) => a - b);
@@ -126,7 +156,11 @@ function disagreement({ record, ci }: Compared): string {
 }
 
 /** The report as Markdown. `cores` splits the commits by how busy the machine was. */
-export function render(compared: readonly Compared[], cores: number): string {
+export function render(
+  compared: readonly Compared[],
+  cores: number,
+  { unseen: neverSeen = 0, unreadable = 0 }: Beside = {}
+): string {
   const ran = compared.filter(
     ({ record }) => record.verdict === "pass" || record.verdict === "fail"
   );
@@ -141,7 +175,9 @@ export function render(compared: readonly Compared[], cores: number): string {
   const count = (verdict: string): number =>
     compared.filter(({ record }) => record.verdict === verdict).length;
   const everything = ran.filter(({ record }) => (record.selection?.everything.length ?? 0) > 0);
-  const held = compared.filter(({ record }) => record.heldForLoadMs > 0);
+  const held = compared.filter(
+    ({ record }) => record.heldForLoadMs > 0 && record.verdict !== "replaced"
+  );
   const judged = ran.filter(
     ({ ci }) => ci?.conclusion === "success" || ci?.conclusion === "failure"
   );
@@ -158,7 +194,7 @@ export function render(compared: readonly Compared[], cores: number): string {
   return [
     "# The quick check beside CI",
     "",
-    `${compared.length} pushed commits: ${count("pass")} passed, ${count("fail")} failed, ` +
+    `${compared.length - count("replaced")} pushed commits had their turn: ${count("pass")} passed, ${count("fail")} failed, ` +
       `${count("no-result")} without a result, ${count("not-run")} not run because the machine ` +
       `stayed busy. ${held.length} were held back for the load, ` +
       `${seconds(
@@ -167,6 +203,11 @@ export function render(compared: readonly Compared[], cores: number): string {
           0.5
         )
       )} in the middle case.`,
+    "",
+    `Pushes without an answer because a newer one came first: ${count("replaced")} that waited, ` +
+      `and ${neverSeen} that came and went while a check was running, known from \`ci.yml\` alone. ` +
+      "The times below are of the commits that got a verdict.",
+    ...(unreadable > 0 ? ["", `${unreadable} lines of the records could not be read.`] : []),
     "",
     "## From the push to the verdict",
     "",

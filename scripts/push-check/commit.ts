@@ -1,9 +1,10 @@
 /** The whole way of one commit: fetch it, put its files and packages in place, check it. */
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { TypeChecker } from "../merge-combination/checks";
 import { cleanEnvironment, startPrograms, type Programs } from "./environment";
+import { lockIn } from "./lock";
 import { checkPush, type PartTime, type PushCheckResult } from "./run";
 import { checkOut, ensurePackages, fetchCommit, gitWith, readTree } from "./tree";
 
@@ -33,6 +34,11 @@ export function programsFor({ state, niceness }: Pick<Settings, "state" | "nicen
 
 export interface CommitCheck extends PushCheckResult {
   head: string;
+  /**
+   * Nothing was checked, because another check has the state folder. That says nothing about the
+   * commit: ask again later.
+   */
+  busy?: true;
   base?: string;
   mergeBase?: string;
   committedAt?: string;
@@ -78,18 +84,48 @@ export interface Source {
 /**
  * Checks commit `head` against the base branch of its repository. Never rejects: what goes wrong is
  * a check without a result.
+ *
+ * One at a time for a state folder: the work tree there is shared. While another check has it,
+ * the answer is `busy`.
  */
 export async function checkCommit(
   settings: Settings,
   programs: Programs,
   head: string,
-  { url = REPOSITORY, baseBranch = "main", against }: Source = {}
+  source: Source = {}
+): Promise<CommitCheck> {
+  const lock = lockIn(settings.state);
+  if ("heldBy" in lock) {
+    const problem =
+      `process ${lock.heldBy} is checking a commit in ${settings.state}. ` +
+      "Wait for it, or give this check a folder of its own with --state.";
+    return { ...noResult(head, [], new Error(problem)), busy: true };
+  }
+  try {
+    return await checkWithLock(settings, programs, head, source);
+  } finally {
+    lock.release();
+  }
+}
+
+async function checkWithLock(
+  settings: Settings,
+  programs: Programs,
+  head: string,
+  { url = REPOSITORY, baseBranch = "main", against }: Source
 ): Promise<CommitCheck> {
   const { state } = settings;
   const parts: PartTime[] = [];
   const git = gitWith(programs.exec);
   const [mirror, root] = [join(state, "mirror.git"), join(state, "tree")];
+  const baseFolder = join(state, "base");
+  programs.atMost(settings.processes);
   try {
+    // A check that was stopped while it looked at the base has left that folder behind.
+    if (existsSync(baseFolder)) {
+      rmSync(baseFolder, { recursive: true, force: true });
+      await git(mirror, "worktree", "prune");
+    }
     const fetched = await timed(parts, "fetch", async () => {
       const found = await fetchCommit(git, mirror, url, head, baseBranch);
       if (against === undefined) return found;
@@ -104,11 +140,11 @@ export async function checkCommit(
     );
     if (packages.problem !== undefined) throw new Error(packages.problem);
     const result = await checkPush({
-      ...{ root, tree, programs, mergeBase: fetched.mergeBase },
+      ...{ root, tree, programs, mergeBase: fetched.mergeBase, baseFolder },
       processes: settings.processes,
       types: settings.types,
       cachePath: join(state, "facts.json"),
-      baseFolder: join(state, `base-${process.pid}`),
+      installed: packages.findings,
     });
     return { ...result, ...fetched, head, parts: [...parts, ...result.parts] };
   } catch (error) {
@@ -125,6 +161,7 @@ export async function checkHere(
 ): Promise<CommitCheck> {
   const parts: PartTime[] = [];
   const git = gitWith(programs.exec);
+  programs.atMost(settings.processes);
   let head = "the files here";
   try {
     head = (await git(root, "rev-parse", "HEAD")).trim();

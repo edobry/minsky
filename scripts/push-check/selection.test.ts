@@ -10,7 +10,12 @@ import { Dependencies } from "../merge-combination/dependencies";
 import { runsAlways } from "../merge-combination/selection";
 import { FactsCache } from "./facts";
 import { readDependencies } from "./run";
-import { COMPUTED_IMPORTS, selectForPush, type PushSelection } from "./selection";
+import {
+  COMPUTED_IMPORTS,
+  countComputedImports,
+  selectForPush,
+  type PushSelection,
+} from "./selection";
 
 const ROOT = "/repo";
 const CORE = "packages/domain/src/core.ts";
@@ -65,7 +70,7 @@ const FILES: Record<string, string> = {
 
 function select(
   changed: string[],
-  { removed = [] as string[], files = FILES } = {}
+  { removed = [] as string[], files = FILES, computed = COMPUTED_IMPORTS } = {}
 ): PushSelection {
   const names = Object.keys(files).filter((name) => !removed.includes(name));
   const tree = names.map((name) => [join(ROOT, name), files[name] ?? ""]);
@@ -77,7 +82,8 @@ function select(
     new FactsCache(undefined, () => undefined),
     fs
   );
-  return selectForPush(names, state, dependencies, (file) => runsAlways(file, files[file] ?? ""));
+  const always = (file: string): boolean => runsAlways(file, files[file] ?? "");
+  return selectForPush(names, state, dependencies, always, computed);
 }
 
 describe("the tests that a change reaches", () => {
@@ -140,6 +146,34 @@ describe("the tests that a change reaches", () => {
     const selection = select(["src/__snapshots__/unrelated.test.ts.snap"]);
     expect(selection.everything).toEqual([]);
     expect(selection.tests).toEqual([UNRELATED, FOLDERS]);
+  });
+
+  test("what a known computed import can load, when another such import loads its loader", () => {
+    const files = {
+      ...FILES,
+      "src/first.ts": "export const first = (name: string) => import(name);",
+      "src/first.test.ts": 'import { first } from "./first";\nfirst;',
+      "src/second.ts": "export const second = (name: string) => import(name);",
+      "src/second.test.ts": 'import { second } from "./second";\nsecond;',
+      "src/third.ts": "export const third = (name: string) => import(name);",
+      "src/third.test.ts": 'import { third } from "./third";\nthird;',
+      "plugins/one.ts": "export {};",
+    };
+    // In this order, so that no single pass over the list finds all three.
+    const computed = {
+      ...COMPUTED_IMPORTS,
+      "src/third.ts": { written: 1, loads: ["src/second.ts"] },
+      "src/second.ts": { written: 1, loads: ["src/first.ts"] },
+      "src/first.ts": { written: 1, loads: ["plugins/"] },
+    };
+    const selection = select(["plugins/one.ts"], { files, computed });
+    expect(selection.everything).toEqual([]);
+    expect(selection.tests).toEqual([
+      "src/first.test.ts",
+      "src/second.test.ts",
+      "src/third.test.ts",
+      FOLDERS,
+    ]);
   });
 
   test("what a known computed import can load", () => {
@@ -227,13 +261,38 @@ describe("the list of computed imports", () => {
   // In the workspace this test runs from, not in a tree that a test made.
   const root = join(import.meta.dir, "../..");
 
-  test.each(Object.keys(COMPUTED_IMPORTS))("%s is still there and still has one", (file) => {
-    expect(existsSync(join(root, file))).toBe(true);
-    expect(hasUnresolvedIdentifierImport(String(readFileSync(join(root, file))))).toBe(true);
+  test.each(Object.entries(COMPUTED_IMPORTS))(
+    "%s is still there and writes as many as when somebody looked what they load",
+    (file, { written }) => {
+      expect(existsSync(join(root, file))).toBe(true);
+      const text = String(readFileSync(join(root, file)));
+      expect(hasUnresolvedIdentifierImport(text)).toBe(true);
+      // Another number: look what the file loads now, write that into `loads`, then the number.
+      expect(countComputedImports(text)).toBe(written);
+    }
+  );
+
+  test("the count takes a computed path and leaves a path in quotes", () => {
+    const text = 'await import(path); import("./a"); import(`./b`); import( join(a, b) );';
+    expect(countComputedImports(text)).toBe(2);
+  });
+
+  test("the command line's entry names the shim that it loads too", () => {
+    expect(COMPUTED_IMPORTS["scripts/cli-entry.ts"]?.loads).toContain("src/mcp/shim/entry.ts");
   });
 });
 
 describe("facts are kept by the content of a file", () => {
+  test("and by its path: the same text in another place is another file", () => {
+    const cache = new FactsCache(undefined, () => "same content", "reader");
+    const here = "src/checks.test.ts";
+    const there = "tests/architecture/checks.test.ts";
+    const text = 'test("nothing", () => {});';
+    expect(cache.flag(here, "always", () => runsAlways(here, text))).toBe(false);
+    expect(cache.flag(there, "always", () => runsAlways(there, text))).toBe(true);
+    expect(cache.flag(here, "always", () => true)).toBe(false);
+  });
+
   test("a file with known content is not read again, a changed one is", () => {
     const contents: Record<string, string> = { [CORE]: "1", [USES_CORE]: "2" };
     let reads: string[] = [];

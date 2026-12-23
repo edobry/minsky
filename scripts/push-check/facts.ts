@@ -75,7 +75,9 @@ export class FactsCache {
   private entry(file: string): Entry | undefined {
     const content = this.contentOf(file);
     if (content === undefined) return undefined;
-    const entry = (this.stored.byContent[content] ??= { used: 0 });
+    // With the path: whether a file is a test, which parser reads it and whether it runs always
+    // depend on where it lies. The same text in another place is another file.
+    const entry = (this.stored.byContent[`${content} ${file}`] ??= { used: 0 });
     entry.used = this.stored.checks;
     return entry;
   }

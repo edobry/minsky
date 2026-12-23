@@ -77,6 +77,8 @@ async function main(): Promise<number> {
     niceness: Number(values.nice) || 0,
   };
   const programs = programsFor(settings);
+  // Stopped by hand: its programs end with it, and it says that there is no result.
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, () => programs.stopAll());
   const startedAt = performance.now();
   const check =
     values.head === undefined

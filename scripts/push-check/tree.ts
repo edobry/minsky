@@ -6,7 +6,7 @@
  * files, and the packages are installed again only when the files that name them have changed.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { installPackages, type Exec, type Outcome } from "../merge-combination/install";
 import type { Change } from "./selection";
@@ -65,6 +65,8 @@ export async function fetchCommit(
     mkdirSync(mirror, { recursive: true });
     await git(mirror, "init", "--quiet", "--bare");
   }
+  // As in a clone: tests ask git which repository this is, and the work tree answers with this.
+  await git(mirror, "config", "remote.origin.url", url);
   const base = `+refs/heads/${baseBranch}:refs/heads/${baseBranch}`;
   await git(mirror, ...ANONYMOUS, "fetch", "--quiet", "--no-tags", url, base, head);
   return {
@@ -119,8 +121,12 @@ export async function ensurePackages(
   if (existsSync(mark) && String(readFileSync(mark)) === key) {
     return { findings: [], installed: false };
   }
+  // Before the installation, not after: one that fails or is stopped half-way leaves packages
+  // that fit no mark, and must not leave the mark of the packages before it.
+  rmSync(mark, { force: true });
   const outcome = await installPackages(root, exec);
-  if (outcome.problem === undefined) writeFileSync(mark, key);
+  // Not with a finding either: `bun.lock` did not fit, and the next check has to say so again.
+  if (outcome.problem === undefined && outcome.findings.length === 0) writeFileSync(mark, key);
   return { ...outcome, installed: true };
 }
 

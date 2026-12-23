@@ -1,5 +1,6 @@
 /** The watcher of the trial, with a clock, branches and checks that the test moves by hand. */
 import { beforeEach, describe, expect, test } from "bun:test";
+import { readSettings } from "../push-check-watch";
 import type { CommitCheck } from "./commit";
 import { readBranches } from "./tree";
 import {
@@ -14,6 +15,7 @@ import {
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 const C = "c".repeat(40);
+const D = "d".repeat(40);
 const MAIN = "0".repeat(40);
 const POLL = 10_000;
 const CHECK_TAKES = 7_000;
@@ -30,6 +32,9 @@ let stopped: boolean;
 let whileAsleep: (() => void)[];
 /** What happens while a check runs. */
 let duringCheck: () => void;
+/** What a check answers. */
+let answer: (head: string) => CommitCheck;
+let branchesFail: boolean;
 
 beforeEach(() => {
   now = Date.parse("2026-12-23T10:00:00Z");
@@ -41,6 +46,8 @@ beforeEach(() => {
   stopped = false;
   whileAsleep = [];
   duringCheck = () => {};
+  answer = passed;
+  branchesFail = false;
 });
 
 const store: Store = {
@@ -84,13 +91,16 @@ async function run(sleeps: number, limits = LIMITS): Promise<void> {
         left -= 1;
         if (left <= 0) stopped = true;
       },
-      branches: async () => ({ ...heads }),
+      branches: async () => {
+        if (branchesFail) throw new Error("no network");
+        return { ...heads };
+      },
       load: () => load,
       check: async (head, processes) => {
         checks.push({ head, processes });
         now += CHECK_TAKES;
         duringCheck();
-        return passed(head);
+        return answer(head);
       },
       store,
       stopped: () => stopped,
@@ -145,8 +155,8 @@ describe("which commits get a check", () => {
 
   test("the newest commit of a branch takes the place of one that still waits", async () => {
     heads["task/two"] = MAIN;
-    whileAsleep = [() => Object.assign(heads, { "task/one": B, "task/two": B })];
-    // While the first check runs, the other branch gets two more commits.
+    whileAsleep = [() => Object.assign(heads, { "task/one": B, "task/two": D })];
+    // While the first check runs, the other branch gets one more commit.
     let pushes = 0;
     duringCheck = () => {
       pushes += 1;
@@ -154,6 +164,67 @@ describe("which commits get a check", () => {
     };
     await run(4);
     expect(checks.map(({ head }) => head)).toEqual([B, C]);
+    // What was replaced is not lost: the report can count the pushes that got no answer.
+    expect(records.map(({ head, verdict, branch }) => [head, verdict, branch])).toEqual([
+      [B, "pass", "task/one"],
+      [D, "replaced", "task/two"],
+      [C, "pass", "task/two"],
+    ]);
+    expect(records[1]).toMatchObject({ testFiles: 0, seenAt: "2026-12-23T10:00:10.000Z" });
+  });
+
+  test("a branch that goes while its commit waits leaves a record too", async () => {
+    whileAsleep = [() => Object.assign(heads, { "task/one": B, "task/two": D }), () => {}];
+    duringCheck = () => delete heads["task/two"];
+    await run(3);
+    expect(records.map(({ head, verdict }) => [head, verdict])).toEqual([
+      [B, "pass"],
+      [D, "replaced"],
+    ]);
+  });
+
+  test("two branches that get the same commit at once: one check, one record", async () => {
+    heads["task/two"] = MAIN;
+    whileAsleep = [() => Object.assign(heads, { "task/one": B, "task/two": B })];
+    await run(5);
+    expect(checks).toEqual([{ head: B, processes: 6 }]);
+    expect(records).toHaveLength(1);
+  });
+
+  test("the same, when the branches cannot be read after the first check", async () => {
+    heads["task/two"] = MAIN;
+    whileAsleep = [() => Object.assign(heads, { "task/one": B, "task/two": B })];
+    duringCheck = () => (branchesFail = true);
+    await run(5);
+    expect(checks).toHaveLength(1);
+    expect(records).toHaveLength(1);
+  });
+
+  test("a commit with a record that the state still calls waiting is not checked again", async () => {
+    // The watcher died after it wrote the record and before it wrote the state.
+    whileAsleep = [() => (heads["task/one"] = B)];
+    await run(3);
+    expect(records).toHaveLength(1);
+    // Also when the branches cannot be read, so that nothing sorts the state out on the way.
+    for (const fails of [true, false]) {
+      state.waiting["task/one"] = { head: B, seenAt: now, loadAtSeen: 5 };
+      branchesFail = fails;
+      await run(3);
+      expect(checks).toHaveLength(1);
+      expect(records).toHaveLength(1);
+      expect(state.waiting).toEqual({});
+    }
+  });
+
+  test("while another check has the folder the commit keeps its turn, without a record", async () => {
+    whileAsleep = [() => (heads["task/one"] = B), () => (answer = passed)];
+    answer = (head) => ({
+      ...passed(head),
+      ...{ verdict: "no-result", busy: true, problem: "process 7 is checking a commit" },
+    });
+    await run(4);
+    expect(checks.map(({ head }) => head)).toEqual([B, B]);
+    expect(records.map(({ verdict }) => verdict)).toEqual(["pass"]);
   });
 
   test("not again after a restart, and not when another branch has the same commit", async () => {
@@ -237,6 +308,78 @@ describe("a busy machine", () => {
     expect(records[0]).toMatchObject({ loadAtSeen: 90, loadAtStart: 20, heldForLoadMs: 20_000 });
   });
 
+  test("holds back everything that waits, not only the commit whose turn it is", async () => {
+    heads["task/two"] = MAIN;
+    whileAsleep = [
+      () => {
+        Object.assign(heads, { "task/one": B, "task/two": C });
+        load = 90;
+      },
+      () => {},
+      () => {},
+      () => (load = 20),
+    ];
+    await run(7);
+    expect(checks.map(({ head }) => head)).toEqual([B, C]);
+    // Both for the 30 seconds of load. The second one then waited for the first check, which
+    // is not time that the load held it back.
+    expect(records.map(({ heldForLoadMs }) => heldForLoadMs)).toEqual([30_000, 30_000]);
+  });
+
+  test("gives up everything that waited through the same busy time, at the same time", async () => {
+    heads["task/two"] = MAIN;
+    load = 90;
+    whileAsleep = [() => Object.assign(heads, { "task/one": B, "task/two": C })];
+    await run(9);
+    expect(checks).toEqual([]);
+    expect(
+      records.map(({ head, verdict, heldForLoadMs, endedAt }) => [
+        head,
+        verdict,
+        heldForLoadMs,
+        endedAt,
+      ])
+    ).toEqual([
+      [B, "not-run", 60_000, "2026-12-23T10:01:10.000Z"],
+      [C, "not-run", 60_000, "2026-12-23T10:01:10.000Z"],
+    ]);
+  });
+
+  test("two busy times add up, and the quiet time between them does not count", async () => {
+    heads["task/two"] = MAIN;
+    whileAsleep = [
+      () => {
+        Object.assign(heads, { "task/one": B, "task/two": C });
+        load = 90;
+      },
+      () => (load = 20),
+      () => {},
+      () => (load = 20),
+    ];
+    // Busy again while a check runs.
+    duringCheck = () => (load = 90);
+    await run(7);
+    expect(checks.map(({ head }) => head)).toEqual([B, C]);
+    // 10 seconds for both, then 7 seconds of the first check that do not count, then 20 more
+    // for the one that still waited.
+    expect(records.map(({ heldForLoadMs }) => heldForLoadMs)).toEqual([10_000, 30_000]);
+  });
+
+  test("the time the watcher was not running is not held against a commit", async () => {
+    load = 90;
+    whileAsleep = [() => (heads["task/one"] = B)];
+    await run(3);
+    expect(state.waiting["task/one"]?.heldSince).toBeDefined();
+
+    // Hours later, still busy: the patience starts where it stood, not hours in.
+    now += 5 * 3_600_000;
+    await run(2);
+    expect(records).toEqual([]);
+    await run(9);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ verdict: "not-run", heldForLoadMs: 60_000 });
+  });
+
   test("gives a commit up when it stays busy, and records that", async () => {
     load = 90;
     whileAsleep = [() => (heads["task/one"] = B)];
@@ -250,5 +393,39 @@ describe("a busy machine", () => {
       heldForLoadMs: 60_000,
       testFiles: 0,
     });
+  });
+});
+
+describe("the settings of a trial", () => {
+  const given = {
+    ...{ "poll-seconds": "10", processes: "6", "max-load": "40", "patience-minutes": "20" },
+    ...{ nice: "10", types: "tsgo", base: "main" },
+  };
+
+  test("are read as they were given", () => {
+    expect(readSettings(given)).toMatchObject({
+      types: "tsgo",
+      niceness: 10,
+      settings: {
+        pollMs: 10_000,
+        baseBranch: "main",
+        limits: { processes: 6, maxLoad: 40, patienceMs: 1_200_000 },
+      },
+    });
+  });
+
+  test.each([
+    ["max-load", "abc"],
+    ["processes", "abc"],
+    ["processes", "0"],
+    ["poll-seconds", ""],
+    ["patience-minutes", "-1"],
+    ["nice", "ten"],
+  ])("a typing mistake in --%s is refused: %p", (name, value) => {
+    expect(() => readSettings({ ...given, [name]: value })).toThrow(`--${name} needs a number`);
+  });
+
+  test("another type checker than the two is refused", () => {
+    expect(() => readSettings({ ...given, types: "tsc" })).toThrow("--types is tsgo");
   });
 });

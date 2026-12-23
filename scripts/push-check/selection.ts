@@ -48,21 +48,43 @@ const FOR_ALL_TESTS: readonly [pattern: RegExp, what: string][] = [
  * A file with a computed import that tests reach and that is not here means "run everything", so a
  * new one cannot be forgotten: `selection.test.ts` reads this list against the repository.
  */
-export const COMPUTED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
+export interface ComputedImports {
+  /**
+   * How often the file writes `import(` with something other than a text in quotes, comments
+   * included ({@link countComputedImports}). When that number changes, somebody has to look
+   * whether `loads` still names everything: the test against the repository says so.
+   */
+  written: number;
+  loads: readonly string[];
+}
+
+/** See {@link ComputedImports.written}. */
+export function countComputedImports(text: string): number {
+  return [...text.matchAll(/\bimport\(\s*[^"'`\s)]/g)].length;
+}
+
+export const COMPUTED_IMPORTS: Readonly<Record<string, ComputedImports>> = {
   // Packages from node_modules, by name.
-  "packages/domain/src/ai/tokenizer-service.ts": [],
+  "packages/domain/src/ai/tokenizer-service.ts": { written: 1, loads: [] },
   // The sources of rules, skills and agents, or what a test hands them.
-  "packages/domain/src/compile/targets/agent-target.ts": [".minsky/"],
-  "packages/domain/src/compile/targets/claude-skills.ts": [".minsky/"],
-  "packages/domain/src/compile/targets/cursor-rules-ts.ts": [".minsky/"],
-  "packages/domain/src/compile/targets/rule-loader.ts": [".minsky/"],
-  "scripts/cli-entry.ts": ["src/cli.ts", "dist/"],
-  "src/domain/calibration/swept-entries.ts": ["scripts/lib/calibration-log-declarations.ts"],
+  "packages/domain/src/compile/targets/agent-target.ts": { written: 1, loads: [".minsky/"] },
+  "packages/domain/src/compile/targets/claude-skills.ts": { written: 1, loads: [".minsky/"] },
+  "packages/domain/src/compile/targets/cursor-rules-ts.ts": { written: 1, loads: [".minsky/"] },
+  "packages/domain/src/compile/targets/rule-loader.ts": { written: 1, loads: [".minsky/"] },
+  // The built program, or its sources where nothing is built: the command line and the shim.
+  "scripts/cli-entry.ts": {
+    written: 8,
+    loads: ["src/cli.ts", "src/mcp/shim/entry.ts", "dist/"],
+  },
+  "src/domain/calibration/swept-entries.ts": {
+    written: 1,
+    loads: ["scripts/lib/calibration-log-declarations.ts"],
+  },
   // Scripts that tests start.
-  "scripts/check-agent-tool-provisioning.ts": [".minsky/agents/"],
-  "scripts/post-deploy-health-monitor.ts": ["services/"],
-  "scripts/smoke-post-deploy-health-monitor.ts": ["services/"],
-  "scripts/verify-bootstrap-schema.ts": ["packages/domain/src/"],
+  "scripts/check-agent-tool-provisioning.ts": { written: 1, loads: [".minsky/agents/"] },
+  "scripts/post-deploy-health-monitor.ts": { written: 1, loads: ["services/"] },
+  "scripts/smoke-post-deploy-health-monitor.ts": { written: 1, loads: ["services/"] },
+  "scripts/verify-bootstrap-schema.ts": { written: 2, loads: ["packages/domain/src/"] },
 };
 
 /**
@@ -90,6 +112,8 @@ const matches = (loads: readonly string[], file: string): boolean =>
 
 const isTest = (file: string): boolean => TEST_FILE.test(file);
 
+type Described = Readonly<Record<string, ComputedImports>>;
+
 /** The files to start from: the changed ones, and the test that owns a changed snapshot. */
 function seedsOf({ changed }: Change): string[] {
   const owners = changed.flatMap((file) => {
@@ -100,12 +124,18 @@ function seedsOf({ changed }: Change): string[] {
 }
 
 /** Everything that the change reaches, also through the computed imports that are known. */
-function reach(change: Change, dependencies: Dependencies): Set<string> {
-  const reached = dependencies.reachedFrom(seedsOf(change));
-  const loaders = Object.entries(COMPUTED_IMPORTS)
-    .filter(([, loads]) => [...reached].some((file) => matches(loads, file)))
-    .map(([loader]) => loader);
-  return loaders.length === 0 ? reached : dependencies.reachedFrom([...reached, ...loaders]);
+function reach(change: Change, dependencies: Dependencies, computed: Described): Set<string> {
+  let reached = dependencies.reachedFrom(seedsOf(change));
+  // Again and again: what one loader reaches can be what another one loads.
+  for (;;) {
+    const found = [...reached];
+    const loaders = Object.entries(computed)
+      .filter(([loader]) => !reached.has(loader))
+      .filter(([, { loads }]) => found.some((file) => matches(loads, file)))
+      .map(([loader]) => loader);
+    if (loaders.length === 0) return reached;
+    reached = dependencies.reachedFrom([...found, ...loaders]);
+  }
 }
 
 /**
@@ -116,7 +146,8 @@ function reach(change: Change, dependencies: Dependencies): Set<string> {
 export function reasonsForEverything(
   files: readonly string[],
   change: Change,
-  dependencies: Dependencies
+  dependencies: Dependencies,
+  computed: Described = COMPUTED_IMPORTS
 ): string[] {
   const reasons: string[] = [];
   const here = change.changed.filter((file) => !outOfReach(file));
@@ -137,7 +168,7 @@ export function reasonsForEverything(
   const known = new Set(files);
   for (const loader of dependencies.withComputedImport) {
     // A test with one runs always, see `runsAlways`.
-    if (isTest(loader) || loader in COMPUTED_IMPORTS || !known.has(loader)) continue;
+    if (isTest(loader) || loader in computed || !known.has(loader)) continue;
     if ([...dependencies.reachedFrom([loader])].some(isTest)) {
       reasons.push(
         `${loader} imports a path that it computes, and nobody has said what that can be`
@@ -179,18 +210,20 @@ export const FAR = 6;
 /**
  * @param files Every file of the tree after the push.
  * @param runsAlways Whether a test runs whatever has changed, because it looks at whole folders.
+ * @param computed What is known about computed imports; another list only in a test.
  */
 export function selectForPush(
   files: readonly string[],
   change: Change,
   dependencies: Dependencies,
-  runsAlways: (test: string) => boolean
+  runsAlways: (test: string) => boolean,
+  computed: Described = COMPUTED_IMPORTS
 ): PushSelection {
   const runnable = files.filter((file) => isTest(file) && !outOfReach(file));
-  const reached = reach(change, dependencies);
+  const reached = reach(change, dependencies, computed);
   const byChange = runnable.filter((file) => reached.has(file));
   const always = runnable.filter((file) => !reached.has(file) && runsAlways(file));
-  const everything = reasonsForEverything(files, change, dependencies);
+  const everything = reasonsForEverything(files, change, dependencies, computed);
   const steps = dependencies.stepsFrom(seedsOf(change));
   const bySteps = Array.from({ length: FAR + 1 }, () => 0);
   // A test that is reached through a computed import alone has no number of steps: it is far.

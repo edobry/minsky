@@ -10,8 +10,8 @@ import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { defaultState } from "./push-check/commit";
-import { compare, fetchCiRuns, render, type CiRun } from "./push-check/report";
-import { readRecords } from "./push-check/watch";
+import { compare, fetchCiRuns, render, unseen, type CiRun } from "./push-check/report";
+import { readRecordLines } from "./push-check/watch";
 
 const REQUEST_LIMIT_MS = 30_000;
 
@@ -23,7 +23,7 @@ async function main(): Promise<number> {
       out: { type: "string" },
     },
   });
-  const records = readRecords(values.state);
+  const { records, unreadable } = readRecordLines(values.state);
   if (records.length === 0) {
     console.error(`no records in ${values.state}: the watcher has checked nothing yet`);
     return 2;
@@ -41,7 +41,10 @@ async function main(): Promise<number> {
   }
   const runs: CiRun[] = existsSync(runsFile) ? JSON.parse(String(readFileSync(runsFile))) : [];
   if (runs.length === 0) console.error("no runs of ci.yml are known: run it with --fetch-ci");
-  const report = render(compare(records, runs), availableParallelism());
+  const report = render(compare(records, runs), availableParallelism(), {
+    unseen: unseen(records, runs).length,
+    unreadable,
+  });
   if (values.out !== undefined) writeFileSync(values.out, report);
   else console.log(report);
   return 0;

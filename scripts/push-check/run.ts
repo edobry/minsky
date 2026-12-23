@@ -5,6 +5,7 @@ import { listTypecheckProjects } from "../../src/utils/typecheck-projects";
 import {
   checkFormat,
   checkTypes,
+  inMainSuite,
   lint,
   NO_END,
   planTestRuns,
@@ -24,6 +25,15 @@ import type { TreeState } from "./tree";
 
 /** The zone of CI's main run, and the one of its second run: as far from it as a zone can be. */
 export const TIME_ZONES: readonly string[] = ["UTC", "Pacific/Kiritimati"];
+
+/**
+ * In the second zone CI runs the tests of the repository itself and of the hooks, not the suites
+ * of the web app and the services. So does this check: a test that nobody ever ran in that zone
+ * would fail here for a reason that is no fault of the push.
+ */
+export function testsIn(zone: string, tests: readonly string[]): string[] {
+  return zone === TIME_ZONES[0] ? [...tests] : tests.filter(inMainSuite);
+}
 
 export interface PartTime {
   part: string;
@@ -86,7 +96,8 @@ const testSuite = (timeZone: string): Suite => ({
     );
     const exec = programs.with({ TZ: timeZone });
     const mostParts = Math.max(1, Math.floor(processes / TIME_ZONES.length));
-    return planTestRuns(selection.tests, weights, mostParts).map((part) => async () => ({
+    const tests = testsIn(timeZone, selection.tests);
+    return planTestRuns(tests, weights, mostParts).map((part) => async () => ({
       findings: (await runTests(exec, root, part)).failed,
     }));
   },
@@ -201,32 +212,77 @@ export interface PushCheckInput {
   cachePath?: string;
   /** Where the base alone can be put when something fails. It must not exist. */
   baseFolder: string;
+  /** What the installation of the packages found: a `bun.lock` that does not fit. */
+  installed?: Finding[];
   now?: () => number;
   suites?: readonly Suite[];
 }
 
 const TEST_SUITE = /^tests /;
 
+type ByZone = Map<string, Finding[]>;
+
+const filesOf = (findings: Finding[]): string[] => [...new Set(findings.map(({ file }) => file))];
+const joined = (findings: Finding[]): Finding[] => joinOutcomes([{ findings }]).findings;
+
 /** Test files that failed are run once more alone, in the zone they failed in. */
 async function repeatTests(
   input: PushCheckInput,
-  byZone: Map<string, Finding[]>
-): Promise<{ failed: Finding[]; notes: string[] }> {
-  const failed: Finding[] = [];
+  suspects: ByZone
+): Promise<{ failed: ByZone; notes: string[] }> {
+  const failed: ByZone = new Map();
   const notes: string[] = [];
-  for (const [zone, suspects] of byZone) {
-    const files = [...new Set(suspects.map(({ file }) => file))];
-    const exec = input.programs.with({ TZ: zone });
-    const again = await repeatAlone(exec, input.root, files);
-    failed.push(...again);
+  for (const [zone, suspected] of suspects) {
+    const files = filesOf(suspected);
+    if (files.length === 0) continue;
+    const again = joined(await repeatAlone(input.programs.with({ TZ: zone }), input.root, files));
+    if (again.length > 0) failed.set(zone, again);
     const random = files.filter((file) => !again.some((finding) => finding.file === file));
     notes.push(...random.map((file) => `${file} failed once and passed alone (${zone})`));
   }
   return { failed, notes };
 }
 
+/**
+ * The failing tests on the base, each in the zone it failed in here: a test that the base breaks
+ * in one zone only must not excuse, or be blamed for, what happens in the other.
+ */
+async function testsOnBase(
+  programs: Programs,
+  folder: string,
+  there: string[],
+  failed: ByZone
+): Promise<ByZone> {
+  const before: ByZone = new Map();
+  for (const [zone, findings] of failed) {
+    const files = filesOf(findings).filter((file) => there.includes(file));
+    before.set(zone, joined(await repeatAlone(programs.with({ TZ: zone }), folder, files)));
+  }
+  return before;
+}
+
+/** One finding for each test file, and behind a fault the zone when it is not there in all. */
+function acrossZones(byZone: ByZone): Finding[] {
+  const all = [...byZone].flatMap(([zone, findings]) =>
+    findings.map((finding) => {
+      const everywhere = [...byZone.values()].every((others) =>
+        others.some(({ file }) => file === finding.file)
+      );
+      if (everywhere && byZone.size === TIME_ZONES.length) return finding;
+      const details = finding.details.map(({ id, text }) => ({ id, text: `${text} (${zone})` }));
+      return { ...finding, details };
+    })
+  );
+  return joined(all);
+}
+
 async function removeBase(exec: Exec, root: string, folder: string): Promise<void> {
-  await exec(["git", "worktree", "remove", "--force", folder], root);
+  try {
+    await exec(["git", "worktree", "remove", "--force", folder], root);
+  } catch {
+    // intentional-swallow: the check was stopped, and its programs start nothing any more. What
+    // went wrong before this is what the caller has to hear. The next check clears the folder.
+  }
 }
 
 export async function checkPush(input: PushCheckInput): Promise<PushCheckResult> {
@@ -272,20 +328,32 @@ export async function checkPush(input: PushCheckInput): Promise<PushCheckResult>
     });
     jobs.push(...watch.programs(suite.name, kept));
   }
-  const { findings, problems } = joinOutcomes(await runJobs(jobs, processes));
-  if (problems.length > 0) return { ...result, problem: problems.join("\n") };
+  const ran = joinOutcomes(await runJobs(jobs, processes));
+  if (ran.problems.length > 0) return { ...result, problem: ran.problems.join("\n") };
+  const findings = joinOutcomes([
+    { findings: [...(input.installed ?? []), ...ran.findings] },
+  ]).findings;
 
+  let failedTests: ByZone = new Map();
   if ([...suspects.values()].some((found) => found.length > 0)) {
     const again = await watch.time("failing tests again", () => repeatTests(input, suspects));
-    findings.push(...joinOutcomes([{ findings: again.failed }]).findings);
+    failedTests = again.failed;
     result.notes.push(...again.notes);
   }
-  if (findings.length === 0) return { ...result, verdict: "pass" };
+  if (findings.length === 0 && failedTests.size === 0) return { ...result, verdict: "pass" };
 
   // The base branch may be broken already. Then this push is not the cause.
+  let testsBefore: ByZone = new Map();
+  const all = [...findings, ...[...failedTests.values()].flat()];
   const before = await watch.time("the same on the base", async () => {
     try {
-      return await lookInBase(programs.exec, root, input.baseFolder, mergeBase, findings);
+      return await lookInBase(
+        ...([programs.exec, root, input.baseFolder, mergeBase, all] as const),
+        async (folder, there) => {
+          testsBefore = await testsOnBase(programs, folder, there, failedTests);
+          return [];
+        }
+      );
     } finally {
       await removeBase(programs.exec, root, input.baseFolder);
     }
@@ -296,7 +364,18 @@ export async function checkPush(input: PushCheckInput): Promise<PushCheckResult>
       problem: `could not look at the base alone: ${before.problems.join("\n")}`,
     };
   }
-  const { own, inherited } = compareWithBase(findings, before.findings);
+  const others = compareWithBase(findings, before.findings);
+  const ownTests: ByZone = new Map();
+  const inheritedTests: Finding[] = [];
+  for (const [zone, failed] of failedTests) {
+    const compared = compareWithBase(failed, testsBefore.get(zone) ?? []);
+    if (compared.own.length > 0) ownTests.set(zone, compared.own);
+    inheritedTests.push(
+      ...compared.inherited.map((finding) => ({ ...finding, file: `${finding.file} (${zone})` }))
+    );
+  }
+  const own = [...others.own, ...acrossZones(ownTests)];
+  const inherited = [...others.inherited, ...inheritedTests];
   const unclear = inherited.filter(({ details }) => details.some(({ id }) => id === NO_END));
   if (unclear.length > 0) {
     const names = unclear.map(({ file }) => file).join(", ");

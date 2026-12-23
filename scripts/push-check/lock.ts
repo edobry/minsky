@@ -1,0 +1,48 @@
+/**
+ * One check at a time in a state folder. The watcher and a check by hand share the work tree there:
+ * a second one would swap the files under the tests of the first, and the first would then record
+ * a verdict for files of another commit.
+ */
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    // intentional-swallow: no such process. That is the answer.
+    return false;
+  }
+}
+
+export interface Lock {
+  release(): void;
+}
+
+/**
+ * Takes the folder for this process, or says which process has it. A process that is gone holds
+ * nothing: what it left behind is taken over.
+ */
+export function lockIn(
+  folder: string,
+  pid: number = process.pid,
+  running: (pid: number) => boolean = isRunning
+): Lock | { heldBy: number } {
+  mkdirSync(folder, { recursive: true });
+  const path = join(folder, "check.lock");
+  // Twice: after a lock that was left behind is removed, the second try takes it.
+  for (const _try of [1, 2]) {
+    try {
+      // `wx`: fails when the file is there, so two processes cannot both make it.
+      writeFileSync(path, String(pid), { flag: "wx" });
+      return { release: () => rmSync(path, { force: true }) };
+    } catch {
+      // intentional-swallow: the file is there. Whose it is decides what happens, just below.
+    }
+    const holder = Number(String(readFileSync(path)).trim());
+    if (running(holder)) return { heldBy: holder };
+    rmSync(path, { force: true });
+  }
+  return { heldBy: Number.NaN };
+}

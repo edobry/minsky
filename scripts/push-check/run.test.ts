@@ -15,8 +15,8 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, relative } from "path";
-import type { Exec } from "../merge-combination/install";
-import type { Programs } from "./environment";
+import type { Exec, Finding } from "../merge-combination/install";
+import { startPrograms, STOPPED, type Programs } from "./environment";
 import { checkPush, SUITES, TIME_ZONES, type PushCheckResult, type Suite } from "./run";
 
 const CHANGED = "packages/domain/src/count.ts";
@@ -153,15 +153,21 @@ const execIn =
     throw new Error(`the test does not know: ${line}`);
   };
 
-const programs: Programs = {
-  exec: execIn("default"),
-  with: ({ TZ = "default" }) => execIn(TZ),
-  stopAll: () => {},
-  running: () => atOnce,
-  mostAtOnce: () => mostAtOnce,
-};
+/** The real limit and the real stop, over programs that are fakes. */
+let programs: Programs;
+beforeEach(() => {
+  programs = startPrograms({}, [], (command, cwd, { TZ = "default" }) => ({
+    stop: () => {},
+    result: execIn(TZ)(command, cwd),
+  }));
+});
 
-function check(processes = 6, suites?: readonly Suite[]): Promise<PushCheckResult> {
+function check(
+  processes = 6,
+  suites?: readonly Suite[],
+  installed?: Finding[]
+): Promise<PushCheckResult> {
+  programs.atMost(processes);
   return checkPush({
     root,
     mergeBase: "base0000000",
@@ -170,6 +176,7 @@ function check(processes = 6, suites?: readonly Suite[]): Promise<PushCheckResul
     processes,
     baseFolder: join(folder, "base"),
     suites,
+    installed,
   });
 }
 
@@ -232,6 +239,26 @@ test("a file that is not formatted is found", async () => {
   ]);
 });
 
+test("the web app and the services run in the first zone only, as in CI", async () => {
+  const web = "src/cockpit/web/widgets/Total.test.tsx";
+  const service = "services/reviewer/src/total.test.ts";
+  write({
+    [web]: 'import { total } from "../../../far/total";\ntotal;\n',
+    [service]: 'import { total } from "../../../src/far/total";\ntotal;\n',
+  });
+  await check();
+  const inZone = (zone: string): string =>
+    ran("bun test")
+      .filter((line) => line.startsWith(`pushed ${zone}`))
+      .join("\n");
+  expect(inZone("UTC")).toContain("Total.test.tsx");
+  expect(inZone("UTC")).toContain(" ./src/total.test.ts");
+  expect(inZone(SECOND_ZONE)).toContain(DISTANT);
+  expect(inZone(SECOND_ZONE)).not.toContain("Total.test.tsx");
+  expect(inZone(SECOND_ZONE)).not.toContain("services/");
+  expect(inZone(SECOND_ZONE)).not.toContain(" ./src/total.test.ts");
+});
+
 test("a test that fails in the second time zone only is run again there, and found", async () => {
   pushed.failing[DISTANT] = [`${SECOND_ZONE}|total > adds up`];
   const result = await check();
@@ -258,6 +285,80 @@ test("what fails on the base already is a note, not a failure of the push", asyn
   expect(result.notes).toEqual([`types of ${CHANGED} fails on the base already (base00000)`]);
 });
 
+test("a test that the base breaks in one zone does not excuse what the push breaks in the other", async () => {
+  pushed.failing[DISTANT] = ["UTC|total > adds up"];
+  base.failing[DISTANT] = [`${SECOND_ZONE}|total > adds up`];
+  const result = await check();
+  expect(result.verdict).toBe("fail");
+  expect(result.failures).toEqual([
+    { check: "tests", file: DISTANT, details: ["total > adds up (UTC)"], steps: 2 },
+  ]);
+  // On the base it ran where it failed here, and nowhere else.
+  expect(ran("base ").filter((line) => line.includes("bun test"))).toEqual([
+    expect.stringMatching(/^base UTC: /),
+  ]);
+});
+
+test("a test that the base breaks in the second zone already is not blamed on the push", async () => {
+  pushed.failing[DISTANT] = [`${SECOND_ZONE}|total > adds up`];
+  base.failing[DISTANT] = [`${SECOND_ZONE}|total > adds up`];
+  const result = await check();
+  expect(result.verdict).toBe("pass");
+  expect(result.notes).toEqual([
+    `tests of ${DISTANT} (${SECOND_ZONE}) fails on the base already (base00000)`,
+  ]);
+});
+
+test("a test that fails in both zones is one failure, and the base is asked in both", async () => {
+  pushed.failing[DISTANT] = ["total > adds up"];
+  base.failing[DISTANT] = ["UTC|total > adds up"];
+  const result = await check();
+  expect(result.failures).toEqual([
+    { check: "tests", file: DISTANT, details: [`total > adds up (${SECOND_ZONE})`], steps: 2 },
+  ]);
+  expect(result.notes).toEqual([`tests of ${DISTANT} (UTC) fails on the base already (base00000)`]);
+});
+
+const LOCKFILE: Finding = {
+  check: "dependencies",
+  file: "bun.lock",
+  details: [{ id: "does not fit", text: "does not fit the package.json files, run bun install" }],
+};
+
+test("a bun.lock that does not fit the package.json files fails the push", async () => {
+  const result = await check(6, undefined, [LOCKFILE]);
+  expect(result.verdict).toBe("fail");
+  expect(result.failures).toEqual([
+    {
+      check: "dependencies",
+      file: "bun.lock",
+      details: ["does not fit the package.json files, run bun install"],
+    },
+  ]);
+});
+
+test("after a stop no further program starts, and there is no verdict", async () => {
+  const many = Object.fromEntries(
+    Array.from({ length: 40 }, (_, i) => [
+      `src/far/more-${i}.test.ts`,
+      'import { total } from "./total";\ntotal;\n',
+    ])
+  );
+  write(many);
+  const stopAtFirst: Suite = {
+    name: "stops",
+    jobs: () => [
+      async () => {
+        programs.stopAll();
+        return { findings: [] };
+      },
+    ],
+  };
+  // One at a time, and the stop first: everything else is still waiting for its turn.
+  await expect(check(1, [stopAtFirst, ...SUITES])).rejects.toThrow(STOPPED);
+  expect(commands).toEqual([]);
+});
+
 test("a program that ends without a result means no result, never a pass", async () => {
   broken = "tsgo";
   const result = await check();
@@ -281,9 +382,13 @@ test("never more programs at once than it was allowed", async () => {
     ])
   );
   write(many);
-  await check(2);
+  // Failing tests too: they run again alone, and once more on the base.
+  for (const file of Object.keys(many)) pushed.failing[file] = ["total > adds up"];
+  pushed.types[CHANGED] = "TS2322: Wrong.";
+  const result = await check(2);
+  expect(result.failures.length).toBe(41);
+  expect(ran("base ").filter((line) => line.includes("bun test")).length).toBe(80);
   expect(mostAtOnce).toBe(2);
-  expect(ran("bun test").length).toBeGreaterThan(1);
 });
 
 test("another suite takes part like the built-in ones", async () => {

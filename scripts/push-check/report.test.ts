@@ -1,6 +1,6 @@
 /** The report of the trial, from records and runs of `ci.yml` that the test writes down. */
 import { describe, expect, test } from "bun:test";
-import { compare, fetchCiRuns, quantile, render, type CiRun } from "./report";
+import { compare, fetchCiRuns, quantile, render, unseen, type CiRun } from "./report";
 import type { CheckRecord } from "./watch";
 
 const at = (seconds: number): string =>
@@ -78,6 +78,32 @@ describe("times", () => {
   });
 });
 
+describe("pushes that the watcher never saw", () => {
+  const records = [record("aaa", 12), record("bbb", 300, { seenAt: at(200) })];
+  const during = { created_at: at(100), head_branch: "task/x", event: "pull_request" };
+
+  test("are the commits that ci.yml ran for on a branch during the trial without a record", () => {
+    const runs = [
+      ciRun("aaa", "success", 160, during),
+      ciRun("zzz", "success", 160, during),
+      ciRun("zzz", "failure", 160, { ...during, event: "push" }),
+      ciRun("yyy", null, 160, during),
+    ];
+    expect(unseen(records, runs)).toEqual(["zzz", "yyy"]);
+  });
+
+  test("not what ran on the base branch, in the merge queue, or outside the trial", () => {
+    const runs = [
+      ciRun("main1", "success", 160, { ...during, head_branch: "main", event: "push" }),
+      ciRun("queue", "success", 160, { ...during, event: "merge_group" }),
+      ciRun("early", "success", 160, { ...during, created_at: at(1) }),
+      ciRun("late", "success", 160, { ...during, created_at: at(400) }),
+    ];
+    expect(unseen(records, runs)).toEqual([]);
+    expect(unseen([], runs)).toEqual([]);
+  });
+});
+
 describe("the report", () => {
   const records = [
     record("aaa", 12),
@@ -102,6 +128,7 @@ describe("the report", () => {
     }),
     record("fff", 9, { verdict: "not-run", startedAt: undefined, parts: [], testFiles: 0 }),
     record("ggg", 9, { verdict: "no-result", problem: "bun install failed" }),
+    record("hhh", 9, { verdict: "replaced", startedAt: undefined, parts: [], testFiles: 0 }),
   ];
   const runs = [
     ciRun("aaa", "success"),
@@ -110,12 +137,16 @@ describe("the report", () => {
     ciRun("ddd", "success"),
     ciRun("eee", "cancelled"),
   ];
-  const text = render(compare(records, runs), 16);
+  const text = render(compare(records, runs), 16, { unseen: 3, unreadable: 1 });
 
   test("says how many commits ended how, and how many waited for a quieter machine", () => {
     expect(text).toContain(
-      "7 pushed commits: 4 passed, 1 failed, 1 without a result, 1 not run because the machine stayed busy."
+      "7 pushed commits had their turn: 4 passed, 1 failed, 1 without a result, 1 not run because the machine stayed busy."
     );
+    expect(text).toContain(
+      "Pushes without an answer because a newer one came first: 1 that waited, and 3 that came and went while a check was running"
+    );
+    expect(text).toContain("1 lines of the records could not be read.");
     expect(text).toContain("1 were held back for the load, 20.0 s in the middle case.");
   });
 
