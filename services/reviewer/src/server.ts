@@ -1061,7 +1061,8 @@ export function createApp(
       );
     };
 
-    const fetchFailed = (err: unknown) => {
+    // `willRetry` tells a read still being tried from one that nothing tries again.
+    const fetchFailed = (err: unknown, willRetry = false) => {
       log.error("comment_command.pr_fetch_failed", {
         event: "comment_command.pr_fetch_failed",
         command: commandName,
@@ -1070,6 +1071,7 @@ export function createApp(
         owner: repoOwner,
         repo: repoName,
         stored,
+        willRetry,
         error: getLoggableErrorSummary(err),
       });
       // Anything else keeps the stored request, for the next process.
@@ -1080,8 +1082,9 @@ export function createApp(
     try {
       first = await readPullRequest();
     } catch (err: unknown) {
-      fetchFailed(err);
-      if (!isReviewCmd || isNotFoundError(err)) return;
+      const willRetry = isReviewCmd && !isNotFoundError(err);
+      fetchFailed(err, willRetry);
+      if (!willRetry) return;
       // The webhook is answered now. The tries go on apart from it, and the drain does not wait
       // for them: the stored request is what a shutdown leaves to the next process.
       void sleep(prReadRetryBaseMs)
@@ -1093,10 +1096,10 @@ export function createApp(
           );
           if (!work.closed) await act(read);
         })
-        .catch(fetchFailed);
+        .catch((retryErr: unknown) => fetchFailed(retryErr));
       return;
     }
-    await act(first).catch(fetchFailed);
+    await act(first).catch((actErr: unknown) => fetchFailed(actErr));
   });
 
   /**

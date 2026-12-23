@@ -97,6 +97,7 @@ import { createOctokit, getAppIdentity, reviewedCommit } from "./github-client";
 import { log } from "./logger";
 import { withTimeout } from "./with-timeout";
 import { getLoggableErrorSummary } from "@minsky/domain/errors/index";
+import { getErrorStatus } from "@minsky/shared/error-status";
 import { sleep } from "@minsky/shared/sleep";
 import { IntelligentRetryService } from "@minsky/domain/ai/intelligent-retry-service";
 
@@ -178,7 +179,7 @@ const PR_READ_RETRY_MAX_MS = 60_000;
 
 /** GitHub says the pull request does not exist. Asking again gets the same answer. */
 export function isNotFoundError(err: unknown): boolean {
-  return (err as { status?: unknown } | null)?.status === 404;
+  return getErrorStatus(err) === 404;
 }
 
 /** Read from GitHub, and try again with growing pauses while `keepTrying` says so (mt#6129). */
@@ -317,7 +318,7 @@ export type PullRequestLookup = (
 /** One skipped event, as reported to `RecoveryChecks.onSkip` and to the log. */
 export interface RecoverySkip {
   deliveryId: string;
-  reason: RecoverySkipReason | "not_a_review_event";
+  reason: RecoverySkipReason | "not_a_review_event" | "pr_not_found";
   action: string | null;
   prNumber: number | null;
   headSha: string | null;
@@ -648,18 +649,20 @@ export async function recoverPendingReviews(
     );
   };
 
-  const lookupFailed = (candidate: RecoveryCandidate, err: unknown): null => {
+  // A pull request that does not exist is final, as on the live path: its rows are
+  // settled instead of being read again at every start.
+  const lookupFailed = (candidate: RecoveryCandidate, err: unknown): "not_found" | null => {
     log.warn("boot_recovery.lookup_failed", {
       event: "boot_recovery.lookup_failed",
       pr: candidate.target.prNumber,
       error: getLoggableErrorSummary(err),
     });
-    return null;
+    return isNotFoundError(err) ? "not_found" : null;
   };
 
   const snapshotFor = async (
     candidates: RecoveryCandidate[]
-  ): Promise<PullRequestSnapshot | null> => {
+  ): Promise<PullRequestSnapshot | "not_found" | null> => {
     const first = candidates[0];
     if (!first) return null;
     try {
@@ -673,7 +676,7 @@ export async function recoverPendingReviews(
   // again (mt#6129), for as long as this process starts reviews.
   const retriedSnapshotFor = async (
     first: RecoveryCandidate
-  ): Promise<PullRequestSnapshot | null> => {
+  ): Promise<PullRequestSnapshot | "not_found" | null> => {
     const keepTrying = () => checks.work?.startsReviews ?? true;
     const baseMs = checks.readRetryBaseMs ?? PR_READ_RETRY_BASE_MS;
     if (!checks.lookupPullRequest || !keepTrying()) return null;
@@ -805,7 +808,14 @@ export async function recoverPendingReviews(
 
   await Promise.all(
     [...byPullRequest.values()].map(async (candidates) => {
-      const recover = (group: RecoveryCandidate[], snapshot: PullRequestSnapshot | null) => {
+      const recover = (
+        group: RecoveryCandidate[],
+        snapshot: PullRequestSnapshot | "not_found" | null
+      ) => {
+        if (snapshot === "not_found") {
+          for (const { row, target } of group) skip(row, "pr_not_found", target);
+          return;
+        }
         const { review, skips } = chooseRecovery(group, snapshot);
         for (const [candidate, reason] of skips) skip(candidate.row, reason, candidate.target);
         if (review !== null) dispatch(review);

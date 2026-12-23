@@ -114,6 +114,27 @@ describe("boot recovery of a request whose pull request was never read", () => {
   });
 });
 
+describe("boot recovery of a pull request that does not exist (mt#6144)", () => {
+  const notFound = () => Object.assign(new Error("HTTP 404 (injected)"), { status: 404 });
+
+  test("reads it once and settles the stored request", async () => {
+    let reads = 0;
+    const result = await recover(async () => {
+      reads++;
+      throw notFound();
+    });
+    expect({ reads, ...result }).toEqual({ reads: 1, reviewed: [], outcomes: ["skipped"] });
+  });
+
+  test("settles it when only a further try gets the answer", async () => {
+    let reads = 0;
+    const result = await recover(async () => {
+      throw ++reads === 1 ? new Error("HTTP 502 (injected)") : notFound();
+    });
+    expect({ reads, ...result }).toEqual({ reads: 2, reviewed: [], outcomes: ["skipped"] });
+  });
+});
+
 describe("boot recovery while GitHub does not answer", () => {
   test("starts a review whose head is known without waiting for the retries", async () => {
     const answer = Promise.withResolvers<void>();

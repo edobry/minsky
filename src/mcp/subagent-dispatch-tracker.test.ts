@@ -1280,6 +1280,16 @@ describe("SubagentDispatchTracker", () => {
       expect(result).toBeNull();
     });
 
+    test("getLatestInvocationForTask does not report a failed read as no rows (mt#6144)", async () => {
+      const failing = new SubagentDispatchTracker({
+        select() {
+          throw new Error("connection lost");
+        },
+      } as unknown as PostgresJsDatabase);
+
+      await expect(failing.getLatestInvocationForTask("mt#2831")).rejects.toThrow("mt#2831");
+    });
+
     test("getLatestInvocationForTask returns the most recently started row", async () => {
       await tracker.recordSubagentInvocation(
         makeInput({ taskId: "mt#2831", startedAt: hoursAgo(2), outcome: OUTCOME_CRASHED })

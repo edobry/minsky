@@ -5897,7 +5897,7 @@
             },
             {
               "name": "respond",
-              "description": "Respond to any suspended Ask (mt#1458, ADR-008). v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An agent's answer is recorded under the agent's own id, never as the operator's, also when it passes on what the operator said. It opens no guard.",
+              "description": "Respond to any suspended Ask (mt#1458, ADR-008). An answer closes the Ask, so nobody can answer it again. v1 accepts ANY suspended Ask regardless of routingTarget — see mt#454-impl follow-up. Pre-suspended (detected/classified/routed) and terminal (closed/cancelled/expired) states are rejected with a clear error. `id` accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or an `ask#N` short id (mt#2965). An agent's answer is recorded under the agent's own id, never as the operator's, also when it passes on what the operator said. It opens no guard.",
               "options": [
                 {
                   "flags": ["--message"],

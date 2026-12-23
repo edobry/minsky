@@ -351,7 +351,8 @@ export class SubagentDispatchTracker {
    *     Stop-time update should land on whichever attempt is STILL RUNNING); if no
    *     row is open, fall back to the most recent row overall (a replayed/duplicate
    *     Stop event for an already-fully-closed chain). A dispatch-time write
-   *     (`pending`, no `endedAt`) takes no ended row: it INSERTs (mt#6055). This narrows, but does not
+   *     (`pending`, no `endedAt`) takes no ended row: it INSERTs (mt#6055). This
+   *     narrows, but does not
    *     eliminate, the misattribution window the strong-binding path closes — see
    *     `subagent-dispatch-tracker.test.ts`'s "deterministic attribution" describe
    *     block for the specific late-Stop-event scenario this two-pass selection does
@@ -727,8 +728,8 @@ export class SubagentDispatchTracker {
    * `startedAt` DESC — the row the dispatch-recovery command needs to decide whether a
    * given task's dispatch is still in flight, and if so, what attempt number it is on.
    *
-   * Returns null when the task has no invocation rows or on DB error (fail-safe, matching
-   * the tracker's other read methods).
+   * Returns null when the task has no invocation rows. Throws when the read fails: a
+   * null there would tell the recovery command that nothing is in flight (mt#6144).
    */
   async getLatestInvocationForTask(taskId: string): Promise<SubagentInvocationRecord | null> {
     try {
@@ -740,11 +741,10 @@ export class SubagentDispatchTracker {
         .limit(1);
       return row ?? null;
     } catch (err) {
-      log.warn("subagent_dispatch_tracker: getLatestInvocationForTask failed", {
-        taskId,
-        error: getLoggableErrorSummary(err),
-      });
-      return null;
+      throw new Error(
+        `Could not read the dispatch rows of ${taskId}: ${getLoggableErrorSummary(err)}`,
+        { cause: err }
+      );
     }
   }
 
@@ -754,9 +754,11 @@ export class SubagentDispatchTracker {
    *
    * ORDERING CONTRACT (mt#2831 R1 NB #4 — load-bearing, do not change without updating
    * every consumer below): rows are returned OLDEST -> NEWEST, ordered by `startedAt`
-   * ASCENDING. `attemptNumber` increases monotonically with array index (chain[0] is
-   * always attempt 1 — the original dispatch; chain[chain.length - 1] is always the
-   * MOST RECENT attempt). Consumers rely on this:
+   * ASCENDING, so chain[chain.length - 1] is the MOST RECENT dispatch. `attemptNumber`
+   * counts attempts within one dispatch and its recoveries, NOT across the array: a
+   * dispatch made after an earlier one was closed or ended inserts a new row at attempt 1
+   * (mt#6055), so a task can read 1, 2, 1. Follow `resumedFromInvocationId` to tell which
+   * rows belong to one dispatch. Consumers rely on the time order:
    *   - `tasks.dispatch-recover`'s escalation-package builder
    *     (`src/adapters/shared/commands/tasks/dispatch-recover-command.ts`) maps the
    *     array directly into the `attempts` list it returns to the caller, presenting
