@@ -152,6 +152,7 @@ const REGISTERED_TOOL_IDS: readonly string[] = [
   "pr.watch.create",
   "pr.watch.list",
   "pr.watch.run",
+  "principal.compose",
   "principal.notify",
   "principal_corpus.index-embeddings",
   "principal_corpus.search",
