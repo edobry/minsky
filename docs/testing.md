@@ -108,11 +108,9 @@ RUN_INTEGRATION_TESTS=1 RUN_TESTCONTAINER_TESTS=1
 ```
 
 **Where it runs.** The `docker-suite` job in `.github/workflows/integration-tests.yml` — nightly on
-a `17 7 * * *` schedule, plus a `workflow_dispatch` that opts in explicitly. The job is
-`continue-on-error: true` by deliberate decision (a flake-prone container suite must not gate
-merges), so **a failure there does not turn the workflow run red**: the signal lives in the job's
-own conclusion and annotations, and nothing notifies. Someone has to open the run. Budget your
-expectations accordingly — this suite tells you about a regression the morning after, if you look.
+a `17 7 * * *` schedule, plus a `workflow_dispatch` that opts in explicitly. It never runs on a pull
+request, so it gates no merge. A failure turns the workflow run red, and on `main` the `main-watch`
+workflow files or updates an issue for it.
 
 **The repo-wide reachability check does not cover this tree.** The repo-wide check reports test files
 that no configured suite would execute, but its scope explicitly excludes `tests/integration` —

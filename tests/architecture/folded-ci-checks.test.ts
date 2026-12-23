@@ -178,3 +178,57 @@ describe("the integration suites", () => {
     for (const step of suites) expect(step.if).toContain(NOT_CANCELLED);
   });
 });
+
+describe("the CI steps that run two suites side by side", () => {
+  // Stands in for `bun run <suite>`: prints a log that ends as a passing run
+  // does, and fails when the suite is named in FAILING.
+  const STUB = `
+    RUNNER_TEMP=$(mktemp -d)
+    trap 'rm -rf "$RUNNER_TEMP"' EXIT
+    bun() {
+      echo "log of $2"
+      echo " 0 fail"
+      if [[ " $FAILING " == *" $2 "* ]]; then return 3; fi
+    }
+  `;
+
+  const STEPS = [
+    ["test-suites", "Test hooks and Cockpit components", "test:hooks", "test:components"],
+    [
+      "test-forced-tz-part",
+      "Test main and hooks (forced TZ=Pacific/Kiritimati)",
+      "test:sharded",
+      "test:hooks",
+    ],
+  ] as const;
+
+  test.each(STEPS)("%s ends by naming each suite and its result", (job, name, first, second) => {
+    const script = stepsNamed(jobsOf("ci.yml")[job] ?? {}, name)[0]?.run;
+
+    for (const failing of [[], [first], [second], [first, second]] as string[][]) {
+      const run = runScript(`${STUB}\n${script}`, { FAILING: failing.join(" "), PART: "1/1" });
+      const lines = run.output.trim().split("\n");
+      const resultOf = (suite: string) =>
+        `${suite}: ${failing.includes(suite) ? "FAILED (exit 3)" : "passed"}`;
+
+      expect({ failing, exitCode: run.exitCode }).toEqual({
+        failing,
+        exitCode: failing.length > 0 ? 3 : 0,
+      });
+      expect(lines.slice(-2)).toEqual([resultOf(first), resultOf(second)]);
+      // Both logs are kept, whichever suite failed.
+      expect(lines).toContain(`log of ${first}`);
+      expect(lines).toContain(`log of ${second}`);
+    }
+  });
+});
+
+describe("the Docker suites", () => {
+  test("a failure fails the workflow, so the alert for a broken main sees it", () => {
+    const job = jobsOf("integration-tests.yml")["docker-suite"];
+
+    expect(job).toBeDefined();
+    expect(job).not.toHaveProperty("continue-on-error");
+    for (const step of job?.steps ?? []) expect(step).not.toHaveProperty("continue-on-error");
+  });
+});
