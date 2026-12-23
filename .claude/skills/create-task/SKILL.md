@@ -266,8 +266,9 @@ finished work. Before Step 3 finalizes the spec, each such criterion must satisf
   answer costs only a quick edit (`key-workflows.mdc §Skill-chain semantics`): file the Ask before
   anything is built on it and cite its id.
 
-Checkable from the spec text alone: a quoted act with its source named, or the criterion is
-phrased so it cannot gate a merge.
+Checkable from the spec text alone: a quoted act with its source named, the criterion is
+phrased so it cannot gate a merge, or, for an open question that is the principal's, the question
+was put to them as an Ask and its id is cited.
 
 **Your own option previews are not provenance.** The trap is specific and worth naming: you write
 an `AskUserQuestion` option whose preview says a decision is "yours to write", the principal
@@ -368,8 +369,9 @@ If `--parent`, `--tags`, or `--backend` were specified, pass `parent`, `tag` (a 
    must be the one that produces the observed symptom.
 5. Every criterion reserving a decision to the principal passes Step 2d — the
    reserving ACT quoted with its source named (principal message, ask response, or
-   an option LABEL they selected), or the criterion rephrased as input-welcome so it
-   cannot gate a merge. Your own option-preview text is not provenance.
+   an option LABEL they selected), the criterion rephrased as input-welcome so it
+   cannot gate a merge, or, for an open question that is the principal's, the Ask to
+   them filed and its id cited. Your own option-preview text is not provenance.
 
 ### 5. Confirm
 

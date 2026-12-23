@@ -104,6 +104,15 @@ Extract a string, emoji or number that appears 3 or more times into a constant, 
 
 Declarative "what good tests look like." For boundaries (what to test / what NOT to test), see [testing-boundaries](mdc:.cursor/rules/testing-boundaries.mdc). For centralized mocking utilities and the `src/utils/test-utils/` module, see [test-infrastructure](mdc:.cursor/rules/test-infrastructure.mdc) and [bun-test-patterns](mdc:.cursor/rules/bun-test-patterns.mdc).
 
+## Random Test Order
+
+Tests outside `services/` run in a random order: each test sets up what it needs and leaves nothing
+behind. When a test your change did not touch is red, repeat it with the seed the run prints: a
+sharded run prints the whole command, and for a single process you add `--seed=<N>` to your own. If
+it fails that way and passes alone, repair its setup. Do not rerun until green, and never set
+`randomize` back to `false`. See `docs/testing-patterns.md`, "Test order is
+randomized".
+
 ## Test Structure
 
 - Follow **Arrange-Act-Assert**: set up inputs and mocks, call the unit under test, assert on outputs and side effects — in that order.
@@ -1059,7 +1068,10 @@ The ask is the record of a question. While the principal is replying, also write
 in the chat: what is wanted, why now, options with a recommendation, what waits on it. A name or link
 is not enough. Once written out there, it counts as asked. Repeat it only when they ask, its facts
 change, or they return after three or more reports, once each time. After a partial answer, name the
-rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them); number several.
+rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them).
+Several questions in one message go into ONE numbered list: each number is one question with its own
+ask, named by its link. No second numbered list (options, steps) in that message; options are
+lettered or plain lines under their question.
 
 Give each judgment call, request and number its reason in one clause. Explain or drop coined names. Title, notification or end-of-reply box: say what you need
 ("I need …", "Please …") or ask; no orders.
@@ -1740,8 +1752,7 @@ Full index: `docs/rules-rationale/terminology-workspace-conversation.md`.
 
 # User Preferences
 
-Incidents, worked examples, and extended rationale live in
-`docs/rules-rationale/user-preferences.md`; this rule carries the directives.
+Detail: `docs/rules-rationale/user-preferences.md`.
 
 - **Take direct action without asking:** When the next step is clear, proceed immediately without asking for confirmation. Do not end responses with questions unless ambiguity cannot be resolved by a reasonable assumption.
 
@@ -1778,7 +1789,7 @@ Incidents, worked examples, and extended rationale live in
 
 - **No echo for progress summaries:** Execute actions directly. Use `echo` only for legitimate shell scripting, not to generate status reports or avoid real work.
 
-- **Fix or track all identified issues:** When a problem is found, either fix it immediately if in scope, or create a task. Never just describe problems without taking action.
+- **Fix or track all identified issues:** When a problem is found, fix it immediately if it is in scope, or is a clear, small fault with no decision in it (any agent may; name it in the report). Everything else becomes a task. Never just describe problems without taking action.
 
 - **Auto-commit and push all changes:** Commit and push after implementing any code fixes, feature additions, documentation updates, or task management operations. Never consider a task complete until changes are committed and pushed.
 
@@ -1807,11 +1818,13 @@ Incidents, worked examples, and extended rationale live in
 
 # Work Completion
 
+Detail and how to apply: `docs/rules-rationale/work-completion.md`, same heading if any.
+
 - **Do not defer identified, actionable work.** Complete unmet success criteria before proposing to ship.
 - **The user decides scope, not the agent.** Never unilaterally decide "this is a good stopping point."
 - **A chat or a move is finished when the request audit reports 0 gaps, not when it goes quiet.** Run it first (`/handoff` step 0) and give its counts; a question he has not answered is open. An answer or a merge settles a request, never a direction of his (a goal, a principle, an approved proposal): that stays on record in his words.
 - **Artifact creation is not progress.** Creating tasks/specs/rules is not a substitute for doing the work.
-- **Never notice an issue without acting on it.** File a task, update a spec, or save a memory — mentioning in chat is not action.
+- **Never notice an issue without acting on it.** Fix it if small and clear, file a task, update a spec, or save a memory — mentioning in chat is not action.
 - **Process corrections require structural fixes.** Invoke `/retrospective` for durable fixes (hooks, skills), not just memories.
 
 ## Blocking operator Asks
@@ -1852,7 +1865,7 @@ or separate explicit operator confirmation.
 For a principal decision, pause the gated action and follow **Blocking operator Asks**
 above. For an external condition that clears on its own (a service recovering, CI
 finishing, a deploy completing, a rate-limit window resetting), **arm a background
-watcher and keep going**.
+watcher and keep going**. Anti-pattern: "Ping me when GitHub's back."
 
 **Owner first.** Before arming anything, name the event that unblocks the work and check whether
 someone already owns notifying it. If so, arm no second watcher and cancel redundant ones, active
@@ -1863,11 +1876,10 @@ status only**, at the source, never the full PR.
 `Monitor` for per-occurrence streams; `ScheduleWakeup` for interval re-checks with no single exit
 condition. Cadence: 30s+ for remote APIs — back off on repeated 5xx/429s.
 
-**Correct shape:** "GitHub is 503ing — I've armed a 30s background poll and will resume the
-merge on recovery, no action needed from you." **Anti-pattern:** "Ping me when GitHub's back."
-
-Wait table and incidents: `docs/rules-rationale/work-completion.md
-§External self-resolving waits`.
+**Claude's week is full** and `capacity recommend` names `minsky observability capacity wait`:
+start that once with Bash, `run_in_background: true`, and end the turn. It uses no Claude. Read the
+end it prints: capacity may be unknown, not back. Do not ask Eugene whether a reset was used, or
+wait for another chat to say.
 
 ## Temporary mechanism budget
 
@@ -1882,8 +1894,6 @@ When the threshold is exceeded, surface a reprioritization prompt (escalation pa
 
 **Load-bearing signal:** the same workaround cited 2+/5 days, 3+ invocations/5 days, or 2+/24h — treat as the signal even if unrecorded; surface the tracking task's status.
 
-How to apply: `docs/rules-rationale/work-completion.md §Temporary mechanism budget`.
-
 ## Recovery layer spec discipline
 
 A task spec that introduces a **recovery layer** (sweeper, retry, fallback, alert, dead-letter queue, periodic sync, health check, circuit breaker, or any mechanism intended to recover from a class of failure) MUST contain BOTH:
@@ -1892,8 +1902,6 @@ A task spec that introduces a **recovery layer** (sweeper, retry, fallback, aler
 2. **`### Does NOT cover`** — the failure modes outside its reach, each with the task that owns it (or "no current owner — must be filed"). The reviewer checks the diff's actual behavior against this list; a code comment is not evidence, and a later Success Criterion or Acceptance Test wins on conflict.
 
 **Trigger keywords:** "missed", "silent", "drop", "fail", "lost", "stale", "expired", "unhealthy", "out-of-sync" + a recovery mechanism.
-
-How to apply: `docs/rules-rationale/work-completion.md §Recovery layer spec discipline`.
 
 ## Invocation path required for event/poll mechanisms
 
@@ -1904,5 +1912,3 @@ A task spec that introduces an **event-driven or polling mechanism** (webhook ha
 - **The change REMOVES the signal a consumer depended on** (a process exit, an emitted event, a closed connection, a state file). When a design stops a behavior, enumerate what CONSUMED it before calling the design complete.
 
 **Trigger keywords:** "fires", "triggers", "polls", "watches", "scheduled", "periodic", "on event", "listener", "handler".
-
-How to apply: `docs/rules-rationale/work-completion.md §Invocation path`.
