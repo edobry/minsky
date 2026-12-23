@@ -212,7 +212,9 @@ Semantics:
   Any other string (`"yes"`, `"1"`, `""`, `"True"`) is left alone and rejected with the usual
   error, and a schema that accepts strings keeps the string. Each conversion is recorded as an
   `mcp.boolean_text_converted` info log carrying the parameter name, never the value. Numbers
-  sent as text are not converted: no failure of that kind has been reproduced.
+  sent as text are not converted: no failure of that kind has been reproduced. Only commands from
+  the shared registry are converted: a tool registered directly with `CommandMapper.addCommand`
+  (for example `tasks.spec.patch` or the session file tools) receives the string as sent.
 - **Omitted values are untouched.** The `.default()` / `required` branch runs only
   when the value is absent; provided-value validation never fires for it.
 - **Skip path (fail-open):** plain-object legacy schemas have no `.parse()` and are
