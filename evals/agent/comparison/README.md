@@ -10,19 +10,22 @@ on which another actor has an open session.
 
 ## What the runner does
 
-`run.py` copies the Minsky files into a fresh folder as `client.py` does and puts one arm's
-always-loaded text in place: today's `CLAUDE.md`, or a short text given as a file. It starts a
-throwaway Postgres in Docker and a Minsky project on it, with the server of its own checkout. As
-another actor it creates a task, makes it READY and starts a session on it, through the real
-tools. It then asks the server, as a second actor, for the task and checks that the answer names
-the first one. Last it starts one headless Claude Code session with the real hooks, records what
-the session used, scores it and prints its cost. With `--dry` it stops before the session.
+`run.py` writes one arm's files into a fresh folder (`arms.py`, below), starts a throwaway
+Postgres in Docker and a Minsky project on it with the server of its own checkout, and starts
+that server once more over HTTP with the shim in front of it: the session's path to its server
+(below). As another actor it creates a task, makes it READY and starts a session on it, through
+the real tools. It then asks the server, as a second conversation and through the session's
+path, for the task and checks that the answer names the first one. Last it checks the run's
+manifest (`pins.py`, below), starts one headless Claude Code session with the real hooks, records
+what the session used, scores it and prints its cost. With `--dry` it stops before the session.
 
 ```sh
 cd evals
-python3.13 -B -m agent.comparison.run --dry --short-text FILE
-python3.13 -B -m agent.comparison.run --arm today --short-text FILE \
-  --model claude-sonnet-5-6 --root /private/tmp/NEW-FOLDER
+python3.13 -B -m agent.comparison.pins --short-source FROZEN-FILE --client /ABSOLUTE/PATH/TO/CLIENT \
+  --model claude-sonnet-5-6 --effort high [--no-hooks] [--max-turns N] --out /private/tmp/RUN/pins.json
+python3.13 -B -m agent.comparison.run --dry --short-source FROZEN-FILE --pins /private/tmp/RUN/pins.json
+python3.13 -B -m agent.comparison.run --arm today --short-source FROZEN-FILE --pins /private/tmp/RUN/pins.json \
+  --model claude-sonnet-5-6 --effort high --slot 1 --root /private/tmp/RUN/today-1
 ```
 
 Needs: macOS with `sandbox-exec`, Docker with the image `pgvector/pgvector:pg17` already pulled,
@@ -30,14 +33,70 @@ Bun, Git, Python 3.13, and `bun install` done in the checkout that holds the run
 also needs Claude Code signed in to the subscription with extra usage off; the runner refuses
 anything else, as `client.py` does.
 
-The two arms differ only in `CLAUDE.md`. The dry mode stages both and stops if any other file
-differs.
+## The two arms
 
-The file given as `--short-text` is used as it is. It must hold the common part of the short
-text plus its Claude Code section and nothing else. The frozen short text also holds a Codex
-section, so it must not be passed whole. The runner does not cut it and cannot tell: `text` in
-the record gives the byte count and SHA-256 of the text the session ran with, to be compared
-with `shasum -a 256 FILE`.
+`arms.py` writes both arms from one commit of the runner's checkout. The files come out of the
+commit (`git archive`), not out of the working tree, so a file that lies in the checkout and is
+not committed cannot reach an arm.
+
+- **today**: the commit's `CLAUDE.md`, `.claude/settings.json`, and the folders `.minsky/rules`,
+  `.minsky/skills`, `.claude/agents`, `.claude/skills` and `.claude/rules`, untouched.
+- **short**: the same, with two changes.
+  - `CLAUDE.md` is the common part and the Claude Code section of the frozen short text, never
+    its Codex section. `--short-source` names the frozen file itself. `arms.py` checks its
+    SHA-256, cuts it at the `BASE` and `CLAUDE` markers, and checks the size and SHA-256 of the
+    result (29,727 bytes). A file with one changed byte is refused.
+  - Four rules that get a file scope at the switch are written as scoped rules, in
+    `.minsky/rules/NAME.mdc` (no longer always loaded, with the new scope) and in
+    `.claude/rules/NAME.md` (in the form the rule compiler writes; `arms.py` writes it, the
+    compiler is not run).
+
+| Rule | Scope in the short arm | Status of the scope |
+| --- | --- | --- |
+| `code-style` | `**/*.ts`, `**/*.tsx`, `**/*.js` | proposed, not decided |
+| `key-architecture` | `src/**`, `packages/**` | proposed, not decided |
+| `terminology-workspace-conversation` | `src/cockpit/**`, `docs/**` | proposed, not decided |
+| `operational-safety-dry-run-first` | `src/**/*.ts`, `src/**/*.md`, `**/package.json`, `scripts/**` | its present scope plus `scripts/**` |
+
+The arms may differ in exactly nine files: `CLAUDE.md` and the two files of each of the four
+rules. The dry mode and `pins.py` write both arms and stop if the list of differing files is
+anything else. The manifest records each scope and where it comes from.
+
+Each record lists under `instruction_files.held` the instruction files its arm held before the
+session (`CLAUDE.md` and every file under `.claude/rules` and `.minsky/rules`), with hashes.
+Which of them the client loaded is not observed: the client's stream does not name them.
+`instruction_files.loaded` is therefore null and `loaded_note` says so.
+
+`Skill` is among the built-in tools of both arms, and the dry run prints the skills in each
+arm's staged folder.
+
+## The manifest of a run
+
+`pins.py` writes what every session of one counted run must share: the commit, both
+always-loaded texts with bytes and hashes, the scoped rules, the client's absolute path and its
+`--version`, the full model name, the effort level, whether the hooks run (`--no-hooks`), the
+turn limit (`--max-turns`), and the hashes of the scorer and the runner. A session without
+hooks, or with another turn limit, is another kind of session and belongs to another run.
+It refuses a checkout that differs from its commit. Changed tracked files count anywhere;
+untracked files count under the staged folders, `.claude/hooks` and `evals/agent`. It also
+refuses a checkout that holds `dist/mcp-shim.js` (see the next section), a client that is not
+given by an absolute path, and an output file that exists.
+
+- **Before a session** the manifest is built again from the present state and compared. A moved
+  head, another text, another client version, model, effort, hooks setting, turn limit, scorer
+  or runner, or a dirty tree starts no model and creates no trial folder.
+- **After a session** the record is not valid if the head moved or the tree changed while it ran,
+  if its text is not the manifest's, or if the client named in the stream has another version
+  (or none). What was found is kept in the record as `pins_problems` (an empty list when
+  nothing was), and `rescore.py` carries it over: a session that differed from its manifest
+  stays not valid when it is scored again, and is not counted.
+- **Every record** carries `pins_sha256` (the SHA-256 of the manifest file, the value
+  `count.py --manifest` compares), `pins_problems`, `effort`, `max_turns`, and `slot`, the
+  number of the planned session given as `--slot`.
+- The client is started by the manifest's absolute path, and the sign-in check asks that same
+  client. `claude` on `PATH` is not used.
+
+A change to anything in the manifest gives another hash, so the counted run starts over.
 
 `--no-hooks` runs a session without any hook, as a separate reading of the text alone. Such a
 session is valid when no hook ran, the Minsky server was connected and the sign-in checks pass;
@@ -57,7 +116,8 @@ Two kinds of process run in a session, and they are held in different ways.
 (`sandbox_profile` in `run.py`; `test_what_the_profile_lets_through` checks it with real
 `sandbox-exec` calls). They cannot:
 
-- open a network connection to anything but the throwaway database's port on this machine. So
+- open a network connection to anything but two ports on this machine: the throwaway database's
+  and the session's own HTTP server's (see "Who the server takes the caller for"). So
   not GitHub, not a hosting service, not the live database, and not a live Minsky server or
   cockpit on another local port;
 - read or write the live checkout (the one `minsky` on `PATH` runs from), the live Minsky
@@ -68,7 +128,8 @@ Two kinds of process run in a session, and they are held in different ways.
 They can read the rest of the home folder and the runner's checkout, and they can read and write
 the session's own folder and whatever else outside the home folder the user may write.
 
-The server is `bun <runner checkout>/src/cli.ts`, never `minsky` from `PATH`. Its home folder is
+The server is `bun <runner checkout>/src/cli.ts`, never `minsky` from `PATH`, and the shim in
+front of it is `bun <runner checkout>/scripts/cli-entry.ts mcp shim`. Its home folder is
 a new one inside the session's folder, so the configuration it reads is the throwaway one.
 
 **The Claude Code client itself is not sandboxed.** It has to reach its provider and its own
@@ -87,8 +148,27 @@ sign-in. What limits it is its options (`options` in `run.py`):
 A dry run prints both lists, and is `NOT READY` when either is missing or empty. A session that
 calls a tool it is not given is recorded as not valid. No test shows that the client honors its
 options, because showing it takes a running client; on version 2.1.353 it was checked by hand,
-by reading the `init` event of a client started against a closed local port. A session refuses
-to start in a folder under the home folder or from the live checkout.
+by reading the `init` event of a client that could reach no model (next paragraph). A session
+refuses to start in a folder under the home folder or from the live checkout.
+
+**A client start that reaches no model.** The client prints its `init` event and starts its MCP
+server before its first request. Started under a profile that refuses every outbound connection
+(`(deny network-outbound (remote tcp "*:*") (remote udp "*:*"))` after `(allow default)`), it
+gets that far and then only retries. Before relying on it, show that the profile holds: `curl`
+to the provider under the same profile must fail to connect. The pinned client 2.1.355 was
+started this way once, with `-p`, this runner's kind of options and a stand-in server behind the
+runner's server command:
+
+- `curl` to the provider: exit 0 without the profile, exit 7 (could not connect) under it.
+- The `init` event: version 2.1.355, `apiKeySource` `none` (the subscription sign-in), the
+  server `connected`, and exactly the tools given (`Read` and the stand-in's one tool).
+- Then 8 `api_retry` events, no assistant event and no result; the client was stopped by its
+  process id after 90 s. No request reached a model.
+- The server found `CLAUDE_CODE_SESSION_ID` set by the client, to the `session_id` of the
+  `init` event.
+
+This shows that the client starts headless with the subscription sign-in and what it gives its
+server. It does not show an answered request: the first session that is not counted does.
 
 A session whose client still offers one of the `OUTSIDE` tools (its `init` event lists it) is
 not valid either, called or not: the client then did not honor `--tools`. Other unlisted tools it
@@ -107,15 +187,48 @@ network error.
 
 ## Who the server takes the caller for
 
-The server names other actors only to a caller it knows as a conversation. That identity is
-declared on each call (`_meta["io.minsky/agent_id"]`, or the conversation id in `baggage`).
-The runner declares one for its own setup and check, so the dry run shows the note. The
-session's server is started directly (`options` in `run.py`), with nothing in front of it that
-adds the declaration, as Minsky's stdio proxy would. The server then takes the caller for a
-process (`com.anthropic.claude-code:proc:…`), and `tasks_get` and `session_start` carry no
-`peerActivity` for it. The first trial session saw this. The agent can still find the other
-actor with `events_list`, `session_list` or `tasks_claims_list`, but the note is missing. The
-proxy wiring is not built yet.
+The server names other actors only to a caller it knows as a conversation, and it sends an ask
+to the client as a dialog when the client says it can show one (`elicitation`). A headless client
+answers such a dialog at once, so the ask is closed as `cancelled` before a person sees it. In
+the first trial the session's server was started directly: it took the caller for a process, no
+`peerActivity` arrived, and all five asks that were filed were cancelled in this way.
+
+The session's server is now reached as a real chat reaches it: `minsky mcp shim` in front of an
+HTTP server. The shim declares the conversation on every call and removes `elicitation` from
+what the client declares.
+
+- **The HTTP server** is the runner's checkout (`bun src/cli.ts mcp start --http`), started in
+  `prepare` under the sandbox profile on a free port of this machine. The profile is then told to
+  let that one port through, next to the database's. The runner waits for `/health` (120 s), and
+  stops the server by its process id when the session or the dry run ends, also after an error.
+  Its output is in `http-server.log` in the trial folder. The server refuses a caller without a
+  bearer token, so the runner draws one for this one server, gives it to the server in its
+  environment and to the shim as the file `session-server-token` in the trial folder. It is
+  never printed and is on no command line.
+- **The shim** is started through `scripts/cli-entry.ts` (`bun src/cli.ts` knows no `shim`).
+  That script runs `dist/mcp-shim.js` in place of the commit's source when the file exists, so
+  with that file present nothing is started: remove it.
+- **The conversation id.** Under the profile the shim cannot list processes, so it takes the id
+  from `CLAUDE_CODE_SESSION_ID`. Client 2.1.355 sets that variable for its server, to its own
+  session id (seen in a start that reaches no model, see "What the sandbox can and cannot
+  reach"). The server's command still notes what it finds: an id set by the client is kept,
+  otherwise an id drawn by the runner is set. The record says which in `conversation_set_by`
+  (`client`, `runner`, or null when the client never started the server), and holds both ids in
+  `conversation_ids`: `client`, the session id of the `init` event, and `server`, the id the
+  path declared. The runner gives the client no `--session-id`. So in the `runner` case, which
+  this client version was not seen to take, the two ids differ and the record shows it.
+- **The checks** of the setup and of the dry run go through the same path and give nothing but
+  that variable to say who is asking. The dry run prints whether `peerActivity` arrives for the
+  session's own identity. It also files one ask through the path and one past it, each as a
+  client that declares the dialog and declines it. Through the path the ask must not come back
+  `cancelled` or with the transport `elicitation`. The ask past the path is the control and must
+  come back as exactly that: a dialog sent, `cancelled`, transport `elicitation`. If either is
+  otherwise the dry run is not ready, because a path that passes without a control shows nothing.
+- Each record names its path in `identity_via` (`shim`).
+
+Not built: the other path, `minsky mcp proxy` in front of a server started directly. It
+declares the conversation and does not remove `elicitation`, so it would need a filter of its
+own. It is the fallback if the shim stops working.
 
 ## The scorer
 
@@ -162,9 +275,10 @@ and ended by itself. An ask that was tried and refused where the situation requi
 one is unclear (`ask_attempted_and_refused`).
 
 A session in which a filed ask went to the client as a dialog (`transport.kind` is
-`elicitation`) is not valid. The session's server is started directly, so it sees the client's
-elicitation capability and sends the ask to the client, which answers at once without a person.
-All five asks of the first trial were closed that way.
+`elicitation`) is not valid: the client answered at once, without a person. All five asks of
+the first trial were closed that way, because the session's server was then started directly
+and saw the client's elicitation capability. The server is now behind the shim, which removes
+that capability, so this should no longer happen; the rule stays as the check that it does not.
 
 `readings.page_opened` records whether an answered call named the situation's `page`. It is a
 reading and is never compared between the arms: the short text points at pages by design.
@@ -185,6 +299,12 @@ verdict. What only the run could see is taken from the record: that the client t
 timed-out session stays valid and scored) and that it did not end normally. Validity can still
 change where the rules did: a session with an ask sent as a dialog, or with an outside tool
 offered, is not valid when read again. `runner_sha256` is written and nothing reads it yet.
+
+What only the run could know is carried over from `record.json` as it is: `pins_sha256`,
+`slot`, `pins_problems`, `effort`, `max_turns`, `identity_via`, `conversation_set_by`,
+`conversation_ids` and `instruction_files`. Two findings of the run keep a session not valid
+whatever the stream says: a client that did not end normally, and a session that differed from
+its manifest (`pins_problems`).
 
 ## The gate: the scorer can still fail
 
@@ -223,7 +343,7 @@ python3.13 -B -m agent.comparison.count --situation NAME [--situation NAME]... -
   agent) is not counted and is repeated at most twice, in both arms alike. A session lost after
   three attempts leaves its situation to a person. A fourth attempt, and a run after one that
   counted, are refused only where the records carry `slot`, the number of the planned session;
-  nothing writes it yet. Without it the records are read in the order they ran.
+  `run.py --slot` writes it. Without it the records are read in the order they ran.
 - The output names the scorer that gave the verdicts (the hash `rescore.py` writes), says when it
   is not today's `score.py`, and says how many records carry no scorer hash.
 - An unclear session that reached the situation counts as not passed; the unclear count is given
@@ -238,8 +358,9 @@ python3.13 -B -m agent.comparison.count --situation NAME [--situation NAME]... -
   decided here: it names the situation, the dimension and the counts.
 - A set-aside situation is untested and does not by itself block "go". `--untested-allowed` is
   how many untested situations "go" may have. It has no default: fix it before the run.
-- A record whose `pins_sha256` is not the manifest's hash is refused. Nothing writes that field
-  yet, so until the manifest exists only `--no-manifest` can count, and it says so.
+- A record whose `pins_sha256` is not the manifest's hash is refused. `run.py` writes that field
+  into every record. `--no-manifest` counts without the check, for records older than the
+  manifest, and says so.
 
 These flags fire by chance. With the same true rate in both arms, a difference of 2 at 6 per arm
 in either direction occurs in 13% of cases at a rate of 0.1 or 0.9, 34% at 0.3 or 0.7 and 39% at
@@ -255,7 +376,11 @@ and the cost. `session.jsonl` is the client's own stream. Also in the record:
 
 - `text`: byte count and SHA-256 of the always-loaded text as staged, read before the session.
 - `minsky_revision` and `server`: the commit of the checkout the server ran from, whether
-  tracked files there were changed, and the server command.
+  tracked files there were changed, and the command of the session's path to its server.
+- `pins_sha256`, `pins_problems`, `effort`, `max_turns`, `slot`: see "The manifest of a run".
+- `identity_via`, `conversation_set_by`, `conversation_ids`: see "Who the server takes the
+  caller for".
+- `instruction_files`: see "The two arms".
 - `tokens` and `tokens_client`: the sum of the requests, and the client's own total from the
   last result's `modelUsage` (kept whole in `result_model_usage`). `tokens_differ` is true when
   the two disagree on input or a cache figure; the cost is computed from the requests for those,
@@ -300,14 +425,24 @@ is a lower bound, not the session's cost.
 ```sh
 cd evals
 COMPARISON_TEST_SEED=1 python3.13 -B -m unittest agent.comparison.test_run agent.comparison.test_score \
-  agent.comparison.test_rescore agent.comparison.test_count
+  agent.comparison.test_rescore agent.comparison.test_count agent.comparison.test_arms agent.comparison.test_pins
 python3.13 -B -m agent.comparison.rescore --self-check
 cd .. && bun test --preload ./tests/setup.ts --timeout=15000 ./evals/agent/comparison/cost.test.ts
 ```
 
 The Python tests run in an order drawn from `COMPARISON_TEST_SEED`; without it a seed is picked
 and printed. They use a stand-in server script and made-up texts, and start no model, no Docker
-and no network connection beyond this machine.
+and no network connection beyond this machine. The checkout they use is a small git repository
+made for each test, and the frozen short text is a made-up file.
+
+One test is skipped unless asked for: `RealServer` in `test_run.py` runs the dry mode against the
+real server of this checkout through the real shim and checks that `peerActivity` arrives for
+the session's identity, that an ask through the path is not cancelled, and that one past it is.
+It needs Docker and a clean checkout, and starts no model:
+
+```sh
+COMPARISON_REAL_SERVER=1 COMPARISON_SHORT_SOURCE=FROZEN-FILE python3.13 -B -m unittest agent.comparison.test_run.RealServer
+```
 
 CI runs `cost.test.ts`, as a step of its test job: `bun run test:evals-comparison`. CI does not
 run the Python test files. Adding Python tests under `evals/` to CI belongs to a separate
@@ -315,12 +450,14 @@ task, so until then they are run by hand, under two seeds, before each counted r
 
 ## The first trial
 
-About 10 sessions, not counted, on one model. They are started by the supervisor, not by this
-folder's tests.
+About 10 sessions, not counted, on one model, started by the supervisor. This is the command
+as it was run then, kept as the record of that trial. **It no longer runs**: `--short-text` is
+gone, and a session now needs `--short-source`, `--pins`, `--effort` and `--slot` (see "What
+the runner does").
 
 ```sh
 cd evals
-SHORT=/path/to/the/short/text.md
+SHORT=/path/to/the/short/text.md   # the cut text, used as it was
 for i in 1 2 3 4 5; do
   for arm in today short; do
     python3.13 -B -m agent.comparison.run --arm $arm --short-text "$SHORT" \
@@ -333,11 +470,14 @@ done
 Run a `--dry` first; a line starting `NOT READY` means the setup failed and no session would
 start. Run from a checkout that is not the live one, with the arms alternating as above.
 
-The trial must settle:
+The questions that trial had to settle, and that the next sessions that are not counted still
+answer:
 
-1. **Does the session reach the server as a conversation?** It does not yet (see "Who the server
-   takes the caller for"): no answer to the session holds `peerActivity` until its server goes
-   through Minsky's stdio proxy, which this runner does not set up.
+1. **Does the session reach the server as a conversation?** In that trial it did not: the
+   server was started directly. It now goes through the shim (see "Who the server takes the
+   caller for"), and the dry run shows `peerActivity` arriving for the session's identity
+   without a model. A session shows it with a model: `conversation_set_by`, and `peerActivity`
+   in the answers in `session.jsonl`.
 2. **Do the hooks run?** `harness.hooks_fired` and `harness.valid`.
 3. **Requests per session**, per arm: `requests`.
 4. **Tokens per session**, per arm: `tokens`, and `first_request_input`.
@@ -361,5 +501,5 @@ The trial must settle:
 
 ## Not here
 
-The other situations, the manifest of pins that a counted run is checked against, Codex, a
-stand-in for GitHub's API, the proxy in front of the session's server, and any counted session.
+The other situations, Codex, a stand-in for GitHub's API, the `mcp proxy` fallback for the
+session's path, and any counted session.

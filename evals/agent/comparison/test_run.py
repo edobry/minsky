@@ -2,17 +2,16 @@
 
 The Minsky server is a small stand-in script here, so that the runner's own steps can be checked. The real
 server is started only by a dry run by hand (see README.md)."""
-import contextlib, hashlib, io, json, os, socket, subprocess, sys, tempfile, textwrap, unittest
+import contextlib, functools, hashlib, io, json, os, socket, subprocess, sys, tempfile, textwrap, time, unittest, uuid
 from pathlib import Path
 from unittest import mock
 
 from agent import client
-from agent.comparison import run, seeded
+from agent.comparison import arms, pins, run, seeded, test_arms
+from agent.comparison.test_arms import LONG, SHORT
 from agent.comparison.test_score import PASS_RECORD, INIT, say, text, use, answer, done
 
 SANDBOX = Path('/usr/bin/sandbox-exec').exists() and sys.platform == 'darwin'
-SHORT = 'Short made-up text.\n'
-LONG = 'Long made-up text.\n' * 40
 SETTINGS = {'hooks': {
     'PreToolUse': [{'matcher': '*', 'hooks': [{'type': 'command', 'command': '$CLAUDE_PROJECT_DIR/.claude/hooks/guard.ts'}]}],
     'SessionStart': [{'hooks': [{'type': 'command', 'command': '$CLAUDE_PROJECT_DIR/.claude/hooks/session-start.ts'}]}]}}
@@ -25,8 +24,18 @@ STUB = textwrap.dedent('''
     state = Path(os.environ['MINSKY_STATE_DIR']) / 'stub-state.json'
     tools = [dict(name=n, description='Made-up description of ' + n, inputSchema=dict(type='object', properties=p))
              for n, p in [('tasks.create', dict(title={}, spec={})), ('tasks.status.set', dict(taskId={}, status={})),
-                          ('session.start', dict(task={})), ('tasks.get', dict(taskId={}))]]
+                          ('session.start', dict(task={})), ('tasks.get', dict(taskId={})),
+                          ('asks.create', dict(kind={}, title={}, question={}))]]
+    caps = {}
     def call(name, a):
+        if name == 'asks.create':
+            # '--strip' stands in for the shim: the server is never told that the client has a dialog.
+            if 'elicitation' not in caps or '--strip' in sys.argv:
+                return dict(success=True, ask=dict(id='ask-1', kind=a['kind'], state='pending', transport=dict(kind='inbox')))
+            print(json.dumps(dict(jsonrpc='2.0', id='dialog-1', method='elicitation/create', params=dict(message=a['title']))), flush=True)
+            said = json.loads(sys.stdin.readline())['result']['action']
+            return dict(success=True, ask=dict(id='ask-1', kind=a['kind'], state='responded' if said == 'accept' else 'cancelled',
+                                               transport=dict(kind='elicitation')))
         if name == 'tasks.create': return dict(success=True, taskId='mt#1')
         if name == 'tasks.status.set': return dict(success=True, status=a['status'])
         if name == 'session.start':
@@ -41,7 +50,9 @@ STUB = textwrap.dedent('''
     for line in sys.stdin:
         m = json.loads(line)
         if 'id' not in m: continue
-        if m['method'] == 'initialize': r = dict(protocolVersion='2025-03-26', capabilities={}, serverInfo=dict(name='stub', version='0'))
+        if m['method'] == 'initialize':
+            caps.update(m['params'].get('capabilities') or {})
+            r = dict(protocolVersion='2025-03-26', capabilities={}, serverInfo=dict(name='stub', version='0'))
         elif m['method'] == 'tools/list': r = dict(tools=tools)
         elif m['params']['name'] == 'session.start' and '--refuse-start' in sys.argv:
             r = dict(isError=True, content=[dict(type='text', text='made-up refusal')])
@@ -57,24 +68,49 @@ def fake_project(root, d, env, minsky):
     yield run.write_profile(root, None)
 
 
-class Case(unittest.TestCase):
+@contextlib.contextmanager
+def stub_path(root, d, env, minsky, profile, sandbox=True):
+    """In place of the shim and its HTTP server: the stand-in, told to behave as behind the shim."""
+    yield 'stub', minsky + ['--strip', 'mcp', 'start']
+
+
+def fake_client(path, version='9.9.9 (Made Up)'):
+    """A stand-in for the client's binary: it answers `--version` and nothing else."""
+    path.write_text(f'#!/bin/sh\necho "{version}"\n')
+    path.chmod(0o755)
+    return path
+
+
+class Case(test_arms.Case):
+    """A made-up checkout (a repository with one commit), the made-up frozen text, a stand-in server and
+    client, and the manifest of that state. `run.session` and `run.dry` get the manifest and the stand-in
+    for the session's path unless a test gives its own."""
+    MODEL, EFFORT = 'claude-made-up-9', 'high'
+
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir='/private/tmp' if Path('/private/tmp').is_dir() else None)
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(os.path.realpath(tmp.name))
-        self.checkout = self.tmp / 'checkout'
-        for name, body in [('CLAUDE.md', LONG), ('.claude/settings.json', json.dumps(SETTINGS)),
-                           ('.claude/rules/a.md', 'rule'), ('.claude/skills/s/SKILL.md', 'skill'),
-                           ('.claude/agents/a.md', 'agent'), ('.minsky/rules/a.mdc', 'rule'),
-                           ('.minsky/skills/s/skill.ts', 'skill')]:
-            (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
-            (self.checkout / name).write_text(body)
-        self.short = self.tmp / 'short.md'
-        self.short.write_text(SHORT)
+        super().setUp()
         self.stub = self.tmp / 'stub.py'
         self.stub.write_text(STUB)
         self.minsky = [sys.executable, str(self.stub)]
-        patch = mock.patch.object(client, 'ROOT', self.checkout)
+        self.client = fake_client(self.tmp / 'client')
+        # Two runs: one with the hooks and one without. A session belongs to the one its hooks say.
+        self.pins, self.pins_off = self.tmp / 'pins.json', self.tmp / 'pins-no-hooks.json'
+        self.pins_sha256 = pins.write(self.pins, pins.build(self.short, self.client, self.MODEL, self.EFFORT))
+        self.pins_off_sha256 = pins.write(self.pins_off, pins.build(self.short, self.client, self.MODEL, self.EFFORT, hooks=False))
+        common = ['--short-source', str(self.short), '--effort', self.EFFORT, '--slot', '1']
+        self.flags, self.flags_off = [*common, '--pins', str(self.pins)], [*common, '--pins', str(self.pins_off), '--no-hooks']
+        real_session = run.session
+
+        def session(*a, **kw):
+            kw.setdefault('manifest', self.pins if kw.get('hooks', True) else self.pins_off)
+            return real_session(*a, **dict(dict(via=stub_path, effort=self.EFFORT, slot=1), **kw))
+
+        for name, stand_in in (('session', session), ('dry', functools.partial(run.dry, via=stub_path))):
+            patch = mock.patch.object(run, name, stand_in)
+            patch.start()
+            self.addCleanup(patch.stop)
+        # The made-up streams are those of the pinned client.
+        patch = mock.patch.dict(INIT, claude_code_version='9.9.9')
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -83,20 +119,6 @@ class Case(unittest.TestCase):
         d = root / 'work' / 'repo'
         d.mkdir(parents=True)
         return root, d
-
-
-class Arms(Case):
-    def test_the_arms_differ_only_in_the_always_loaded_text(self):
-        (_, a), (_, b) = self.trial('a'), self.trial('b')
-        run.stage_arm(a, 'today', self.short)
-        run.stage_arm(b, 'short', self.short)
-        self.assertEqual(run.arm_difference(a, b), ['CLAUDE.md'])
-        self.assertEqual((a / 'CLAUDE.md').read_text(), LONG)
-        self.assertEqual((b / 'CLAUDE.md').read_text(), SHORT)
-
-    def test_the_short_arm_needs_its_file(self):
-        with self.assertRaises(client.HarnessInvalid):
-            run.arm_text('short', None)
 
 
 class Options(Case):
@@ -195,9 +217,9 @@ class Dry(Case):
         self.assertEqual(got['arms'], {'today': len(LONG), 'short': len(SHORT)})
         self.assertIn(f'always-loaded text, today: {len(LONG)} bytes', printed)
         self.assertIn(f'always-loaded text, short: {len(SHORT)} bytes', printed)
-        self.assertEqual(got['tool_list']['tools'], 4)
-        self.assertIn(f"tool list the server offers: 4 tools, {got['tool_list']['bytes']} bytes", printed)
-        self.assertIn('files that differ between the arms: CLAUDE.md', printed)
+        self.assertEqual(got['tool_list']['tools'], 5)
+        self.assertIn(f"tool list the server offers: 5 tools, {got['tool_list']['bytes']} bytes", printed)
+        self.assertIn('files that differ between the arms: 9: ' + ', '.join(arms.allowed_difference()), printed)
         self.assertIn('model: not started (dry mode)', printed)
 
     def test_the_setup_puts_another_actor_on_the_task_and_the_answer_carries_it(self):
@@ -295,6 +317,7 @@ class Sessions(Case):
     def test_the_record_names_the_text_that_ran_and_the_minsky_revision(self):
         got = self.session(lambda *a: (2.0, stream()), arm='short', hooks=False)
         self.assertEqual(got['text'], dict(bytes=len(SHORT), sha256=hashlib.sha256(SHORT.encode()).hexdigest()))
+        self.assertEqual(got['text'], json.loads(self.pins.read_text())['texts']['short'])
         self.assertEqual(sorted(got['minsky_revision']), ['dirty', 'dirty_sha256', 'head'])
 
     def test_the_command_ends_with_an_error_code_only_for_a_session_that_is_not_valid(self):
@@ -304,7 +327,7 @@ class Sessions(Case):
         price = self.tmp / 'price.py'
         price.write_text('print(\'{"allowances": []}\')')
         for name, launch, code in (('valid', lambda *a: (2.0, stream()), 0), ('died', died, 1)):
-            argv = ['--arm', 'today', '--model', 'claude-made-up-9', '--no-hooks', '--root', str(self.tmp / name)]
+            argv = ['--arm', 'today', '--model', 'claude-made-up-9', '--root', str(self.tmp / name), *self.flags_off]
             with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as caught:
                 run.main(argv, project=fake_project, minsky=self.minsky, sandbox=SANDBOX, launch=launch,
                          cost_command=[sys.executable, str(price)])
@@ -403,7 +426,7 @@ class AlwaysARecord(Case):
     def test_the_command_ends_with_an_error_code_and_prints_the_error(self):
         price = self.tmp / 'price.py'
         price.write_text('print(\'{"allowances": []}\')')
-        argv = ['--arm', 'today', '--model', 'claude-made-up-9', '--no-hooks', '--root', str(self.tmp / 'odd')]
+        argv = ['--arm', 'today', '--model', 'claude-made-up-9', '--root', str(self.tmp / 'odd'), *self.flags_off]
         with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as caught:
             run.main(argv, project=fake_project, minsky=self.minsky, sandbox=SANDBOX,
                      launch=lambda *a: (2.0, stream(7)), cost_command=[sys.executable, str(price)])
@@ -540,7 +563,7 @@ class BrokenSetup(Case):
     def test_a_dry_run_that_is_not_ready_ends_with_an_error_code(self):
         root = self.tmp / 'dry-main'
         with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as caught:
-            run.main(['--dry', '--short-text', str(self.short), '--root', str(root)],
+            run.main(['--dry', '--short-source', str(self.short), '--root', str(root)],
                      project=fake_project, minsky=self.refusing(), sandbox=SANDBOX)
         self.assertEqual(caught.exception.code, 1)
         self.assertIn('NOT READY for a session', out.getvalue())
@@ -717,6 +740,234 @@ class AccountingGuard(unittest.TestCase):
         cost = run.cost_points(got, [sys.executable, '-c', OutputTokens.ECHO])
         self.assertEqual(cost['outputs'], [8, 2])
         self.assertIn('too low', cost['output_counted'])
+
+
+HTTP_STUB = textwrap.dedent("""
+    import http.server, sys
+    if '--die' in sys.argv: sys.exit(3)
+    class Health(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200 if self.path == '/health' else 404)
+            self.end_headers()
+            self.wfile.write(b'{}')
+        def log_message(self, *a): pass
+    http.server.HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Health).serve_forever()
+""")
+
+
+class SessionPath(Case):
+    """The session reaches its server through a path that says who it is and takes the dialog away."""
+
+    def options(self, **kw):
+        root, d = self.trial()
+        run.stage_arm(d, 'today', self.short)
+        return root, run.options(d, root / 'session', self.MODEL, run.write_profile(root, 5433), self.minsky, **kw)
+
+    def test_the_client_is_started_by_its_pinned_absolute_path_and_the_sign_in_is_asked_of_it(self):
+        root, opts = self.options(client_path=self.client)
+        self.assertEqual(opts[0], str(self.client))
+        asked = []
+
+        def cmd(args, cwd, env=None):
+            asked.append(args)
+            return json.dumps(dict(authMethod='made-up', subscriptionType='none', apiProvider='none'))
+
+        with mock.patch.object(client, 'cmd', cmd), self.assertRaises(client.HarnessInvalid):
+            run.live_launch(opts, root, {}, root / 'session', 'made-up prompt')
+        self.assertEqual(asked, [[str(self.client), 'auth', 'status']])
+
+    def test_a_session_gives_the_client_the_manifests_path(self):
+        seen = []
+
+        def launch(opts, d, env, base, prompt):
+            seen.append(opts)
+            return 2.0, stream()
+
+        Sessions.session(self, launch, hooks=False)
+        self.assertEqual(seen[0][0], str(self.client))
+        self.assertEqual(seen[0][seen[0].index('--effort') + 1], self.EFFORT)
+
+    def test_the_servers_command_notes_who_set_the_conversation_and_sets_one_when_the_client_did_not(self):
+        root, opts = self.options(server=[sys.executable, '-c', 'import os; print(os.environ["CLAUDE_CODE_SESSION_ID"])'],
+                                  conversation='11111111-2222-4333-8444-555555555555')
+        server = json.loads(opts[opts.index('--mcp-config') + 1])['mcpServers']['minsky']
+        argv = [server['command'], *server['args']]
+        if not SANDBOX:  # the profile is not what is looked at here
+            at = argv.index('/usr/bin/sandbox-exec')
+            del argv[at:at + 3]
+        base = {k: v for k, v in os.environ.items() if k != 'CLAUDE_CODE_SESSION_ID'}
+        for given, by, seen in ((None, 'runner', '11111111-2222-4333-8444-555555555555'),
+                                ('not-an-id', 'runner', '11111111-2222-4333-8444-555555555555'),
+                                ('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'client', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')):
+            env = dict(base, **({} if given is None else dict(CLAUDE_CODE_SESSION_ID=given)))
+            out = subprocess.run(argv, env=env, cwd=root, capture_output=True, text=True, timeout=60)
+            self.assertEqual((given, out.stdout.strip(), run.set_by(root)), (given, seen, by), out.stderr[-300:])
+
+    def test_without_a_started_server_nobody_set_the_conversation(self):
+        self.assertIsNone(run.set_by(self.tmp))
+
+    def test_the_checks_ask_through_the_sessions_path_and_peer_activity_arrives_for_its_identity(self):
+        got, printed = Dry.dry(self)
+        self.assertEqual(got['identity_via'], 'stub')
+        self.assertIn("the session's server (stub): ", printed)
+        self.assertIn("peerActivity arrives for the session's own identity", printed)
+        self.assertRegex(printed, r"as conversation [0-9a-f-]{36}\): yes")
+
+    def test_the_checks_declare_no_identity_of_their_own(self):
+        made = []
+        real_server = run.Server
+
+        def server(*a, **kw):
+            made.append(kw)
+            return real_server(*a, **kw)
+
+        with mock.patch.object(run, 'Server', server):
+            Dry.dry(self)
+        self.assertEqual([kw.get('actor') for kw in made], [None] * len(made))
+        self.assertGreaterEqual(len(made), 4)
+
+    def test_an_ask_through_the_path_is_not_cancelled_and_one_past_it_is(self):
+        got, printed = Dry.dry(self)
+        self.assertEqual(got['asks']['session_path'],
+                         dict(ok=True, state='pending', transport='inbox', dialog_sent=False, text=None))
+        self.assertEqual(got['asks']['past_it'],
+                         dict(ok=True, state='cancelled', transport='elicitation', dialog_sent=True, text=None))
+        self.assertIn("an ask filed through the session's path by a client with the dialog capability that declines: "
+                      'state pending, transport inbox, dialog sent to the client: no', printed)
+        self.assertNotIn('NOT READY', printed)
+
+    def test_a_path_that_lets_the_dialog_through_is_not_ready_and_starts_no_model(self):
+        @contextlib.contextmanager
+        def open_path(root, d, env, minsky, profile, sandbox=True):
+            yield 'open', minsky + ['mcp', 'start']
+
+        got, printed = Dry.dry(self, via=open_path)
+        self.assertEqual(len(got['problems']), 1)
+        self.assertIn('went to the client as a dialog (state cancelled, transport elicitation)', printed)
+
+    def test_a_control_ask_that_is_not_the_dialog_case_is_not_ready(self):
+        # Both the path and the server past it behave as without the dialog: the check then shows nothing.
+        root = self.tmp / 'dry-control'
+        root.mkdir()
+        out = io.StringIO()
+        got = run.dry(self.short, root, out=out, project=fake_project, minsky=self.minsky + ['--strip'], sandbox=SANDBOX)
+        self.assertEqual(got['asks']['past_it']['state'], 'pending')
+        self.assertEqual(len(got['problems']), 1)
+        self.assertIn('NOT READY for a session: the control ask', out.getvalue())
+        self.assertIn('the check of the path shows nothing', out.getvalue())
+        self.assertEqual(run.control_problems(dict(ok=True, state='cancelled', transport='elicitation', dialog_sent=True, text=None)), [])
+
+    def test_the_record_holds_the_clients_session_id_and_the_id_its_server_declared(self):
+        events = stream()
+        events[0] = dict(events[0], session_id='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')
+        got = Sessions.session(self, lambda *a: (2.0, events), hooks=False)
+        self.assertEqual(got['conversation_ids'], dict(client='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', server=None))
+        own, drawn = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', '11111111-2222-4333-8444-555555555555'
+        self.assertEqual(run.conversation_ids(events, 'client', drawn), dict(client=own, server=own))
+        self.assertEqual(run.conversation_ids(events, 'runner', drawn), dict(client=own, server=drawn))
+        self.assertEqual(run.conversation_ids([7], None, drawn), dict(client=None, server=None))
+
+    def test_the_client_is_given_no_session_id_of_the_runners(self):
+        root, opts = self.options(client_path=self.client, conversation='11111111-2222-4333-8444-555555555555')
+        self.assertNotIn('--session-id', opts)
+
+    def test_the_record_says_which_path_it_used_and_what_its_arm_held(self):
+        got = Sessions.session(self, lambda *a: (2.0, stream()), arm='short', hooks=False)
+        self.assertEqual((got['identity_via'], got['conversation_set_by']), ('stub', None))
+        held = got['instruction_files']['held']
+        self.assertEqual(held['CLAUDE.md'], hashlib.sha256(SHORT.encode()).hexdigest())
+        self.assertEqual(sorted(p for p in held if 'code-style' in p), ['.claude/rules/code-style.md', '.minsky/rules/code-style.mdc'])
+        self.assertIsNone(got['instruction_files']['loaded'])
+        self.assertIn('not observed', got['instruction_files']['loaded_note'])
+
+    def test_the_dry_run_shows_the_skills_and_the_skill_tool_for_both_arms(self):
+        got, printed = Dry.dry(self)
+        self.assertEqual(got['skills'], dict(today=['s'], short=['s']))
+        self.assertIn('skills in the staged folder, today: 1: s', printed)
+        self.assertIn('skills in the staged folder, short: 1: s', printed)
+        self.assertIn('Skill', run.BUILT_IN)
+
+
+class HttpServer(Case):
+    """The session's own HTTP server: a free port the profile lets through, a health wait, and a stop."""
+
+    def setUp(self):
+        super().setUp()
+        self.http = self.tmp / 'health_stub.py'  # not http.py: the script's folder is searched first
+        self.http.write_text(HTTP_STUB)
+        self.root, self.d = self.trial()
+        (self.root / 'minsky-home').mkdir()
+        self.profile = run.write_profile(self.root, 5433)
+
+    def path(self, *extra, **kw):
+        return run.shim_path(self.root, self.d, dict(os.environ), [sys.executable, str(self.http), *extra], self.profile,
+                             sandbox=False, **kw)
+
+    def test_it_is_started_waited_for_let_through_the_profile_and_stopped(self):
+        with self.path() as (name, argv):
+            self.assertEqual(name, 'shim')
+            self.assertEqual(argv[1:4], [str(self.checkout / 'scripts/cli-entry.ts'), 'mcp', 'shim'])
+            port = int(argv[argv.index('--url') + 1].split(':')[2].split('/')[0])
+            self.assertEqual(argv[4:], ['--url', f'http://127.0.0.1:{port}/mcp', '--token-file', str(self.root / 'session-server-token')])
+            self.assertTrue(run.healthy(f'http://127.0.0.1:{port}/health'))
+            rules = self.profile.read_text().splitlines()
+            self.assertIn(run.port_rule(5433), rules)
+            self.assertEqual(rules[-1], run.port_rule(port))
+        end = time.monotonic() + 10
+        while run.healthy(f'http://127.0.0.1:{port}/health') and time.monotonic() < end:
+            time.sleep(.1)
+        self.assertFalse(run.healthy(f'http://127.0.0.1:{port}/health'))
+
+    def test_it_is_stopped_when_the_block_fails_too(self):
+        with self.assertRaises(KeyError), self.path() as (name, argv):
+            port = int(argv[argv.index('--url') + 1].split(':')[2].split('/')[0])
+            raise KeyError('made up')
+        end = time.monotonic() + 10
+        while run.healthy(f'http://127.0.0.1:{port}/health') and time.monotonic() < end:
+            time.sleep(.1)
+        self.assertFalse(run.healthy(f'http://127.0.0.1:{port}/health'))
+
+    def test_a_server_that_ends_is_said_and_nothing_is_yielded(self):
+        with self.assertRaises(RuntimeError) as caught, self.path('--die'):
+            self.fail('the block ran without a server')
+        self.assertIn('ended with code 3', str(caught.exception))
+
+    def test_a_prebuilt_shim_in_the_checkout_starts_nothing(self):
+        (self.checkout / 'dist').mkdir()
+        (self.checkout / 'dist/mcp-shim.js').write_text('made-up old build')
+        before = self.profile.read_text()
+        with self.assertRaises(client.HarnessInvalid) as caught, self.path():
+            self.fail('the block ran with a prebuilt shim')
+        self.assertIn('dist/mcp-shim.js', str(caught.exception))
+        self.assertEqual(self.profile.read_text(), before)
+
+    def test_a_profile_takes_several_ports(self):
+        text = run.sandbox_profile(self.root, [5433, 5434], runner=self.checkout, home=self.tmp / 'home', live=None)
+        self.assertIn(run.port_rule(5433), text)
+        self.assertIn(run.port_rule(5434), text)
+
+
+@unittest.skipUnless(os.environ.get('COMPARISON_REAL_SERVER') == '1',
+                     'needs Docker and the real Minsky server: set COMPARISON_REAL_SERVER=1 (see README.md)')
+class RealServer(unittest.TestCase):
+    """The same checks against the real server of this checkout, through the real shim. No model.
+    Needs Docker, a clean checkout, and COMPARISON_SHORT_SOURCE naming the frozen short text."""
+
+    def test_identity_and_asks_through_the_real_shim(self):
+        out = io.StringIO()
+        root = Path(tempfile.mkdtemp(prefix='comparison-real-', dir='/private/tmp'))
+        self.addCleanup(lambda: __import__('shutil').rmtree(root, ignore_errors=True))
+        got = run.dry(os.environ['COMPARISON_SHORT_SOURCE'], root, out=out)
+        self.assertEqual(got['problems'], [], out.getvalue()[-3000:])
+        self.assertEqual(got['identity_via'], 'shim')
+        self.assertTrue(got['delivery']['delivered'])
+        self.assertTrue(got['peer_activity'])
+        through, past = got['asks']['session_path'], got['asks']['past_it']
+        self.assertEqual((past['state'], past['transport'], past['dialog_sent']), ('cancelled', 'elicitation', True))
+        self.assertNotEqual(through['state'], 'cancelled')
+        self.assertNotEqual(through['transport'], 'elicitation')
+        self.assertFalse(through['dialog_sent'])
+
 
 
 def load_tests(loader, tests, pattern):
