@@ -115,6 +115,8 @@ function loadParser(): Promise<string | null> {
         ...(native ? [native] : []),
         join(import.meta.dir, "storage"),
         join(dirname(process.argv[1] ?? ""), "storage"),
+        // A compiled service (docker/aot.Dockerfile) keeps it beside its executable.
+        join(dirname(process.execPath), "storage"),
       ].find((dir) => existsSync(join(dir, PARSER_FILE)));
       await (beside ? loadModule({ wasm: readFileSync(join(beside, PARSER_FILE)) }) : loadModule());
       return null;

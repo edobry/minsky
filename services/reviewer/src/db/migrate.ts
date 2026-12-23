@@ -320,11 +320,10 @@ export async function verifyExpectedTables(db: ReviewerDb): Promise<void> {
   if (missing.length > 0) {
     throw new Error(
       `Reviewer-service post-migration self-check FAILED: ${missing.length} expected ` +
-        `table(s) missing after migrate() returned: ${missing.join(", ")}. ` +
-        `This indicates either drizzle's silent-skip bug (the same class as mt#1967 — ` +
-        `latest row in ${REVIEWER_MIGRATIONS_SCHEMA}.${REVIEWER_MIGRATIONS_TABLE} has a ` +
-        `created_at greater than all expected migrations' folderMillis) or a manual ` +
-        `DROP TABLE that bypassed the tracking table. See services/reviewer/DEPLOY.md.`
+        `table(s) missing after the migrations were applied: ${missing.join(", ")}. ` +
+        `${REVIEWER_MIGRATIONS_SCHEMA}.${REVIEWER_MIGRATIONS_TABLE} says they were created, ` +
+        `so a table was dropped or the ledger was written without its migration running. ` +
+        `See services/reviewer/DEPLOY.md.`
     );
   }
 }

@@ -82,7 +82,7 @@ lost ledger, not a first installation, and the rule applies.
   success. If the lock is still held then, it gives up with a message.
 - **Limits.** A statement waits at most 5 seconds for a table that another session holds;
   the run is then tried again, up to three times. The whole run may take 60 seconds from
-  the moment it holds the lock, all tries together. At a limit nothing stays changed. An
+  the moment it holds the lock, all tries together. At a limit nothing stays changed. The server counts the remaining time for each statement, so a piece of a file that holds several statements can end after the limit; the run is then undone as well. An
   approved ask can allow more time with `"maxSeconds"` in its metadata; a waiting second
   run then waits that much longer too.
 - **No migration is passed over.** A migration is applied only if its date in

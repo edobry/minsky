@@ -476,15 +476,10 @@ export async function applyMigrationsGuarded(
             const remaining = Math.floor(deadline - now());
             if (remaining <= 0) throw outOfTime();
             await tx.unsafe(`SET LOCAL statement_timeout = ${remaining}`);
-            // The server counts that limit for each statement of a piece by itself,
-            // so the piece as a whole is cancelled from here when its time is up.
-            const query = tx.unsafe(statement) as PromiseLike<unknown> & { cancel?: () => void };
-            const timer = setTimeout(() => query.cancel?.(), remaining);
-            try {
-              await query;
-            } finally {
-              clearTimeout(timer);
-            }
+            await tx.unsafe(statement);
+            // The server counts that limit for each statement of a piece by itself, so a
+            // piece with several statements can end after the deadline. It is then undone.
+            // Not cancelled from here: a cancel that arrives late hits the next query.
             if (now() > deadline) throw outOfTime();
           }
           await tx.unsafe(
