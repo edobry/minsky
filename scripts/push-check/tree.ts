@@ -17,7 +17,9 @@ export function gitWith(exec: Exec): Git {
   return async (cwd, ...args) => {
     const { exitCode, stdout, stderr } = await exec(["git", ...args], cwd);
     if (exitCode !== 0) {
-      throw new Error(`git ${args[0]} failed: ${stderr.trim() || stdout.trim()}`);
+      // Not an option in front of it, such as `-c credential.helper=`.
+      const command = args.find((arg) => /^[a-z]/.test(arg) && !arg.includes("="));
+      throw new Error(`git ${command} failed: ${stderr.trim() || stdout.trim()}`);
     }
     return stdout;
   };
