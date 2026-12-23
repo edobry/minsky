@@ -467,13 +467,13 @@ Use `mcp__minsky__session_pr_create` to create the pull request:
 
 - Title is description-only (no conventional commit prefix, no task ID)
 - Body includes Summary, Key Changes, Testing sections
-- Write two more sections now, because the merge is refused without them: `Execution evidence` (when the PR adds a test file or a script) and `Deploy verification` (when it changes a deploy surface, below)
 - The tool automatically merges the latest main into the branch and sets task status to IN-REVIEW
 
-A PR that changes a deploy surface (see below) also needs a `Deploy verification:`
-section in its body saying how the deploy will be checked; the merge is blocked
-without it. Name the check; a section that only says "deferred" is refused.
-Running that check is §10, the main agent's step.
+Write two more sections now where the PR owes them, because the merge is refused
+without them: `Execution evidence` (when it adds a test file or a script), and
+`Deploy verification:` (when it changes a deploy surface, see below), which says
+how the deploy will be checked. Name the check; a section that only says
+"deferred" is refused. Running that check is §10, the main agent's step.
 
 #### Is this PR a deploy change?
 

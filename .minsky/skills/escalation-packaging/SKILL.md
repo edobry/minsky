@@ -44,13 +44,13 @@ lines under their question. A made-up example:
 ```
 I need three decisions:
 
-1. Keep the old export format for one more release? [ask#101](minsky://ask/00000000-0000-0000-0000-000000000101)
-   a. Yes (recommended): nobody has to change anything now.
-   b. No: there is one format to test from today.
-2. May I delete the 40 test accounts on staging? [ask#102](minsky://ask/00000000-0000-0000-0000-000000000102)
-   Recommended: yes. They can be created again with one command.
-3. What should the new page be called? [ask#103](minsky://ask/00000000-0000-0000-0000-000000000103)
-   "Settings" or "Preferences".
+1. May I drop the old export format now? Scripts that still read it stop working. [ask#101](minsky://ask/00000000-0000-0000-0000-000000000101)
+   a. Yes (recommended): there is one format to test from today.
+   b. No: it stays for one more release.
+2. May I delete the 40 test accounts on staging? The data saved in them is gone for good. [ask#102](minsky://ask/00000000-0000-0000-0000-000000000102)
+   Recommended: yes.
+3. May I move the mail service to the paid plan? It costs money every month. [ask#103](minsky://ask/00000000-0000-0000-0000-000000000103)
+   Recommended: no, until the free limit is reached.
 ```
 
 ## Form checklist — completeness is not enough

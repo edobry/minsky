@@ -107,9 +107,10 @@ Declarative "what good tests look like." For boundaries (what to test / what NOT
 ## Random Test Order
 
 Tests outside `services/` run in a random order: each test sets up what it needs and leaves nothing
-behind. When a test your change did not touch is red, repeat it with the seed and the command the
-run prints; if it fails with that command and passes alone, repair its setup. Do not rerun until
-green, and never set `randomize` back to `false`. See `docs/testing-patterns.md`, "Test order is
+behind. When a test your change did not touch is red, repeat it with the seed the run prints: a
+sharded run prints the whole command, and for a single process you add `--seed=<N>` to your own. If
+it fails that way and passes alone, repair its setup. Do not rerun until green, and never set
+`randomize` back to `false`. See `docs/testing-patterns.md`, "Test order is
 randomized".
 
 ## Test Structure
@@ -1067,7 +1068,7 @@ The ask is the record of a question. While the principal is replying, also write
 in the chat: what is wanted, why now, options with a recommendation, what waits on it. A name or link
 is not enough. Once written out there, it counts as asked. Repeat it only when they ask, its facts
 change, or they return after three or more reports, once each time. After a partial answer, name the
-rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them); number several.
+rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them).
 Several questions in one message go into ONE numbered list: each number is one question with its own
 ask, named by its link. No second numbered list (options, steps) in that message; options are
 lettered or plain lines under their question.
@@ -1817,13 +1818,13 @@ Detail: `docs/rules-rationale/user-preferences.md`.
 
 # Work Completion
 
-Detail for a section below: `docs/rules-rationale/work-completion.md`, under the same heading.
+Detail and how to apply: `docs/rules-rationale/work-completion.md`, same heading if any.
 
 - **Do not defer identified, actionable work.** Complete unmet success criteria before proposing to ship.
 - **The user decides scope, not the agent.** Never unilaterally decide "this is a good stopping point."
 - **A chat or a move is finished when the request audit reports 0 gaps, not when it goes quiet.** Run it first (`/handoff` step 0) and give its counts; a question he has not answered is open. An answer or a merge settles a request, never a direction of his (a goal, a principle, an approved proposal): that stays on record in his words.
 - **Artifact creation is not progress.** Creating tasks/specs/rules is not a substitute for doing the work.
-- **Never notice an issue without acting on it.** File a task, update a spec, or save a memory — mentioning in chat is not action.
+- **Never notice an issue without acting on it.** Fix it if small and clear, file a task, update a spec, or save a memory — mentioning in chat is not action.
 - **Process corrections require structural fixes.** Invoke `/retrospective` for durable fixes (hooks, skills), not just memories.
 
 ## Blocking operator Asks
@@ -1864,7 +1865,7 @@ or separate explicit operator confirmation.
 For a principal decision, pause the gated action and follow **Blocking operator Asks**
 above. For an external condition that clears on its own (a service recovering, CI
 finishing, a deploy completing, a rate-limit window resetting), **arm a background
-watcher and keep going**.
+watcher and keep going**. Anti-pattern: "Ping me when GitHub's back."
 
 **Owner first.** Before arming anything, name the event that unblocks the work and check whether
 someone already owns notifying it. If so, arm no second watcher and cancel redundant ones, active
@@ -1879,8 +1880,6 @@ condition. Cadence: 30s+ for remote APIs — back off on repeated 5xx/429s.
 start that once with Bash, `run_in_background: true`, and end the turn. It uses no Claude. Read the
 end it prints: capacity may be unknown, not back. Do not ask Eugene whether a reset was used, or
 wait for another chat to say.
-
-**Anti-pattern:** "Ping me when GitHub's back."
 
 ## Temporary mechanism budget
 
