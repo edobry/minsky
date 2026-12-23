@@ -14,6 +14,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
     "ac2b77ec73a727e6dea3d18369b495c95f61c9475f65a6b6626b2559aeb91f8d",
   ],
   "cockpit-deeplinks": [
+    "153b8ba66e9ceb051a0afba3730523076552086f60b7a036849b35587c22677c",
     "7e8fc77dc6ba0484e257d6210c4a9a6d92cf5cbfe1ce6490519cc8bf246e5824",
     "9c0d3a2f92070cd7293d7b10e294aa51bbbfe556b5a55c4a5b2378a53ffae0ef",
     "c315444fdaf12eb376bbe109f135836ff56eb49f69b999c55b3cf5e2d757022a",
@@ -69,6 +70,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   "task-status-workflow-protocol": [
     "2e47ead0aa2398ed0bff2909f4fa299ee36032d40cf93e4a4506e2b61ae15b3c",
     "53a1e13c032373028eca514a5403247778f8eba2f3356433bffe48ff7f441c0c",
+    "57140e401e2eb4663bfe25a6fd4ccb1f07f5a60f393d4d64105f4f2d09a77a44",
     "c7355e0b98a8a12328f386c8f9f3bb2d1c7bbbec362578286fa1fda6f61a00f4",
   ],
   "test-expectations": [

@@ -434,6 +434,8 @@ export async function noteOpenBoxesAtMerge(args: {
     const line = `- ${localDate((args.now ?? (() => new Date()))())}, DONE at a merge: ${
       n === 1 ? "1 box was open and is" : `${n} boxes were open and are`
     } not accounted for.`;
+    // Two syncs of one merge can both get here; the line is written once.
+    if (before.split("\n").some((l) => l.trim() === line)) return found;
     const after = withSectionLine(before, CLOSING_SECTION_TITLE, line);
     // Written directly, not through the edit gate: the line only adds text, and
     // a refusal has no place at a merge.

@@ -350,7 +350,8 @@ with `accounting`:
 - `moved` needs a task that exists and is open. `duplicate` needs a task that exists and
   is not the task itself; it takes no other entry, and it is checked and recorded also for
   a task without open boxes.
-- Each closing by hand writes one dated line under `## Closing record`.
+- A closing by hand that accounts for open boxes, or names a duplicate, writes one dated line
+  under `## Closing record`.
 - On the command line the entries are `--accounting "rest=delivered: <where>"`, repeated
   once per entry.
 

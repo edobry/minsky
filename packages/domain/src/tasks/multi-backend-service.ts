@@ -339,10 +339,7 @@ export class TaskServiceImpl implements TaskService {
     if (typeof backend.replaceTaskSpec === "function") {
       return backend.replaceTaskSpec(taskId, expected, next);
     }
-    if (typeof backend.setTaskMetadata !== "function") {
-      // `updateTask` would drop the text for such a backend and report success.
-      throw new TaskTextNotSavedError(backend.name);
-    }
+    // `updateTask` throws when the backend cannot save a text.
     await this.updateTask(taskId, { spec: next });
     return { replaced: true };
   }
@@ -378,7 +375,11 @@ export class TaskServiceImpl implements TaskService {
 
       await (backend as BackendWithMetadata).setTaskMetadata(taskId, metadata);
     } else {
-      // Fallback to individual updates for backends without setTaskMetadata
+      // Fallback to individual updates for backends without setTaskMetadata.
+      // A text would be dropped here, so it is refused rather than reported as saved.
+      if (updates.spec !== undefined) {
+        throw new TaskTextNotSavedError(backend.name);
+      }
 
       // Update status via backend API if provided
       if (updates.status) {

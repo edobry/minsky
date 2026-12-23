@@ -68,6 +68,13 @@ describe("Multi-Backend Task System", () => {
         await expect(attempt).rejects.toThrow("cannot save a task text");
       });
 
+      it("says the same for a plain update of the text, as for an empty stored text", async () => {
+        const { service } = createTaskServiceWithMocks();
+        const created = await service.createTaskFromTitleAndSpec("Bakery log", "");
+        const attempt = service.updateTask(created.id, { spec: "new text" });
+        await expect(attempt).rejects.toMatchObject({ name: "TaskTextNotSavedError" });
+      });
+
       describe("mt#2572 Bug 4: backend param routing", () => {
         it("throws a clear error when requested backend is not registered", async () => {
           const { service } = createTaskServiceWithMocks();

@@ -315,6 +315,16 @@ describe("a merge with open boxes", () => {
     );
   });
 
+  test("a second writing sync of the same merge does not add the line again", async () => {
+    const { state, taskService } = service({});
+    await noteOpenBoxesAtMerge({ taskId: "mt#42", taskService, now });
+    const written = state.spec;
+    const second = await noteOpenBoxesAtMerge({ taskId: "mt#42", taskService, now });
+    expect(second.openBoxes).toHaveLength(3);
+    expect(second.noteError).toBeUndefined();
+    expect(state.spec).toBe(written);
+  });
+
   test("asked only to read, it lists them and writes nothing", async () => {
     const { state, taskService } = service({});
     const result = await noteOpenBoxesAtMerge({ taskId: "mt#42", taskService, now, write: false });
