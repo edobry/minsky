@@ -1,11 +1,12 @@
 /**
  * Path-scoped rules for a dispatched worker (mt#5784).
  *
- * Claude Code does not load a workspace's path-scoped rules or nested CLAUDE.md
- * files for a worker that started in another folder, nor for a file read through
- * an MCP tool such as the session file tools. The generated prompt therefore
- * names the ones that match the dispatch's file list. It names them only; bodies
- * are not copied.
+ * Minsky's file tools add a file's matching rules to their answer
+ * (`scoped-rule-delivery.ts`): a long rule as a pointer only, a search as a
+ * pointer only. A shell command brings none, Claude Code's own file tools bring
+ * them only in the folder the chat started in, and Minsky's tools deliver no
+ * nested CLAUDE.md. The generated prompt says so and names the rules and nested
+ * CLAUDE.md files that match the dispatch's file list; bodies are not copied.
  */
 
 import { existsSync, readdirSync } from "node:fs";
@@ -154,9 +155,8 @@ export function renderScopedRulesSection(
   if (found === null) return "";
 
   const verb = readOnly ? "reviewing" : "editing";
-  const touch = readOnly ? "read" : "touch";
   const parts = [
-    "Path-scoped rules and nested CLAUDE.md files do not load on their own for files you read through the session file tools, or when you started in another folder.",
+    `Minsky's file tools add a file's rules to their read and edit answers; a long rule comes as name, first sentence and path only, so open it. A search only points to rules and a shell command gives none: read such a file with them before ${verb} it. Native file tools bring rules only in your starting folder; elsewhere check \`${RULES_DIR}/\`. Minsky's tools deliver no nested ${NESTED_GUIDE}: look in the file's folders.`,
   ];
 
   const unreadNote =
@@ -164,12 +164,7 @@ export function renderScopedRulesSection(
       ? `These could not be read, so whether they apply is unknown. Check them yourself:\n${bullets(found.unread)}`
       : null;
 
-  if (!hasScope) {
-    parts.push(
-      `Before ${verb} a file, check \`${RULES_DIR}/\` for rules whose \`paths\` match it, and its folders for a ${NESTED_GUIDE}.`
-    );
-    if (unreadNote) parts.push(unreadNote);
-  } else {
+  if (hasScope) {
     const matches = [...found.rules, ...found.claudeMdFiles];
     if (matches.length > 0) {
       parts.push(
@@ -182,11 +177,8 @@ export function renderScopedRulesSection(
           : "No rule or nested CLAUDE.md matches the listed scope."
       );
     }
-    if (unreadNote) parts.push(unreadNote);
-    parts.push(
-      `For any file you ${touch} outside the listed scope, check \`${RULES_DIR}/\` for rules whose \`paths\` match it.`
-    );
   }
+  if (unreadNote) parts.push(unreadNote);
 
   return `\n${SCOPED_RULES_HEADER}\n\n${parts.join("\n\n")}`;
 }

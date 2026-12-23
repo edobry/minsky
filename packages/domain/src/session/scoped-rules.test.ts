@@ -111,7 +111,7 @@ function fakeRuleLoader(
 }
 
 const COCKPIT_GUIDE = "src/cockpit/CLAUDE.md";
-const WHY_LINE = "do not load on their own";
+const WHY_LINE = "Minsky's file tools add a file's rules to";
 const ROOT = "/sessions/abc";
 const TEST_FILE = "packages/domain/src/session/presence-activity.test.ts";
 const MIGRATION = "packages/domain/src/storage/migrations/pg/0007_bitter_mach_iv.sql";
@@ -297,7 +297,17 @@ describe("renderScopedRulesSection", () => {
     expect(section).not.toContain("SECRET RULE BODY");
     expect(section).toContain(WHY_LINE);
     expect(section).toContain("before editing");
-    expect(section).toContain("outside the listed scope");
+  });
+
+  test("says which routes bring rules and which do not", () => {
+    const section = renderScopedRulesSection(ROOT, undefined, false, measured);
+    expect(section).toContain(
+      "Minsky's file tools add a file's rules to their read and edit answers; a long rule comes as name, first sentence and path only, so open it. " +
+        "A search only points to rules and a shell command gives none: read such a file with them before editing it. " +
+        "Native file tools bring rules only in your starting folder; elsewhere check `.claude/rules/`. " +
+        "Minsky's tools deliver no nested CLAUDE.md: look in the file's folders."
+    );
+    expect(section).not.toContain("do not load on their own");
   });
 
   test("with no scope, names no rule file", () => {
