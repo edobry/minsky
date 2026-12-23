@@ -106,6 +106,19 @@ function ActivitySection({ detail }: { detail: InterceptorDetailPayload | undefi
 
   return (
     <>
+      {detail.snapshotComputedAt === null && (
+        <Field label="Missing figures">
+          <p
+            className="m-0 text-warn-amber"
+            role="status"
+            data-testid="interceptor-detail-figures-missing"
+          >
+            The summary some figures come from was not ready. Override counts, calibration and error
+            streaks are missing from this page, which does not mean there are none. Asking again.
+          </p>
+        </Field>
+      )}
+
       <Field label="Does it currently work?">
         <InterceptorStateChip state={state} />
         {detail.unknownToFireLog && (
@@ -412,12 +425,19 @@ function InstallProvenanceField({ entry }: { entry: InterceptorEntry }) {
  * The page keeps the breadcrumb and the width constraint; everything a reader
  * came for lives here.
  */
-export function InterceptorDetail({ name }: { name: string }) {
+export function InterceptorDetail({
+  name,
+  missingRetryMs,
+}: {
+  name: string;
+  /** How soon to ask again for missing figures; the hook's default when unset. */
+  missingRetryMs?: number;
+}) {
   const { data, isLoading, isError } = useInterceptors();
   // Fetched for the name in the URL, not gated on the catalog resolving it: a
   // name the catalog does not declare can still have fire-log activity, and
   // that divergence is a finding worth seeing rather than hiding.
-  const { data: detail } = useInterceptorDetail(name);
+  const { data: detail } = useInterceptorDetail(name, missingRetryMs);
 
   const entry = data?.entries.find((e) => e.guardName === name);
 

@@ -17,7 +17,7 @@ import { describe, test, expect, afterEach, mock } from "bun:test";
 import { render, cleanup, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { InterceptorDetailPage } from "./InterceptorDetailPage";
+import { InterceptorDetail, InterceptorDetailPage } from "./InterceptorDetailPage";
 import type { InterceptorEntry, InterceptorsPayload } from "../hooks/useInterceptors";
 import type { InterceptorDetailPayload } from "../hooks/useInterceptorAggregates";
 import type { InterceptorAggregateRow } from "@minsky/domain/guard-events/aggregates";
@@ -421,5 +421,52 @@ describe("InterceptorDetailPage — install provenance (mt#4229)", () => {
       expect(screen.getByTestId("interceptor-install-pending")).toBeTruthy();
     });
     expect(screen.queryByTestId("interceptor-install-unresolved")).toBeNull();
+  });
+});
+
+describe("InterceptorDetailPage — figures missing with the snapshot (mt#6058)", () => {
+  const MISSING = "interceptor-detail-figures-missing";
+
+  test("says that figures are missing", async () => {
+    renderDetail(detailPayload({ snapshotComputedAt: null }));
+
+    await waitFor(() => expect(screen.getByTestId(MISSING)).toBeTruthy());
+    const text = screen.getByTestId(MISSING).textContent ?? "";
+    expect(text).toContain("Override counts, calibration and error streaks");
+  });
+
+  test("says nothing of the kind when the snapshot is there", async () => {
+    renderDetail(detailPayload());
+
+    await waitFor(() => expect(screen.getByTestId("interceptor-detail-sources")).toBeTruthy());
+    expect(screen.queryByTestId(MISSING)).toBeNull();
+  });
+
+  test("asks again until it has them, then stops", async () => {
+    let asked = 0;
+    global.fetch = mock(async (input: unknown) => {
+      const url = String(input);
+      const payload = url.includes("interceptor-aggregates")
+        ? detailPayload(++asked < 3 ? { snapshotComputedAt: null } : {})
+        : catalog();
+      return new Response(JSON.stringify({ state: "ok", payload }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <InterceptorDetail name={GUARD} missingRetryMs={10} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => expect(screen.getByTestId(MISSING)).toBeTruthy());
+    await waitFor(() => expect(screen.queryByTestId(MISSING)).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(asked).toBe(3);
   });
 });

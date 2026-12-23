@@ -60,12 +60,23 @@ export function useInterceptorAggregates() {
   });
 }
 
-export function useInterceptorDetail(guardName: string | undefined) {
+/**
+ * How soon to ask again when an answer came without the snapshot. The server
+ * renews the snapshot only when asked, so asking is what brings it.
+ */
+const MISSING_SNAPSHOT_RETRY_MS = 15_000;
+
+export function useInterceptorDetail(
+  guardName: string | undefined,
+  missingRetryMs: number = MISSING_SNAPSHOT_RETRY_MS
+) {
   return useQuery({
     queryKey: ["interceptors", "detail", guardName],
     queryFn: () => fetchDetail(guardName as string),
     enabled: Boolean(guardName),
     staleTime: 60_000,
+    refetchInterval: (query) =>
+      query.state.data?.snapshotComputedAt === null ? missingRetryMs : false,
   });
 }
 
