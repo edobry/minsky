@@ -444,6 +444,8 @@ function evaluateWindow(
       if (!paceKnown) reasons.push("pace-unknown");
     } else {
       blocked.push("evidence-stale");
+      // Asked to plan with it and refused: no figure is computed from a balance not accepted.
+      if (limits !== undefined) used = null;
       if (plan !== null) {
         last =
           plan.kind === "refused"
@@ -480,6 +482,10 @@ function evaluateWindow(
   let riskBand: RiskBand | null = null;
   let verdict: WindowVerdict = "unknown";
   const definite = evidenceOk && w.applicability === "applies";
+  // With either new rule on, a full allowance is kept as an option, so it must never fit.
+  const full =
+    (ctx.lastReading !== undefined || ctx.nearlyFullPoints !== undefined) &&
+    (w.exhaustion === "exhausted" || (used !== null && used >= FULL_PERCENT));
   if (spec?.kind === "range") {
     const median = spec.median ?? (spec.low + spec.high) / 2;
     demand = {
@@ -497,7 +503,7 @@ function evaluateWindow(
       coverage = Number.isFinite(ratio) ? ratio : null;
       riskBand = bandOf(ratio);
       if (definite) {
-        const exceeds = used + need > FULL_PERCENT;
+        const exceeds = full || used + need > FULL_PERCENT;
         const pressed = riskBand === "high" || recentVsSustainable === "above";
         verdict = exceeds ? "exceeds" : pressed ? "tight" : "fits";
         if (!exceeds && recentVsSustainable === "above")
@@ -506,7 +512,7 @@ function evaluateWindow(
     }
   } else if (byRoom && definite && headroom !== null) {
     // No estimate: the room left decides, and the pace says whether it lasts to the renewal.
-    if (headroom < (ctx.nearlyFullPoints as number)) {
+    if (full || headroom < (ctx.nearlyFullPoints as number)) {
       verdict = "exceeds";
       reasons.push("nearly-full");
     } else if (recentVsSustainable === "above") {
@@ -576,10 +582,15 @@ function confidenceOf(
   return SCORE[score] as Confidence;
 }
 
+const ROOM_ONLY = "room-only" as const;
+const judgedByRoom = (w: WindowFit): boolean => w.reasons.includes(ROOM_ONLY);
+
 function supportedWorkersOf(windows: readonly WindowFit[], ctx: Context): number | null {
   if (windows.length === 0 || windows.some((w) => w.verdict === "unknown")) return null;
   // Judged by room alone: no demand says how many workers the room carries.
   if (windows.every((w) => w.demandPercent === null)) return null;
+  // An allowance judged by room that is short or nearly full limits by an unknown amount.
+  if (windows.some((w) => judgedByRoom(w) && w.verdict !== "fits")) return null;
   let best = MAX_WORKERS;
   for (const w of windows) {
     const perWorker = (w.demandPercent?.[ctx.bound] ?? 0) / ctx.workers;
@@ -590,31 +601,49 @@ function supportedWorkersOf(windows: readonly WindowFit[], ctx: Context): number
   return best;
 }
 
-function bindingOf(windows: readonly WindowFit[]): WindowFit | null {
+const SEVERITY: Readonly<Record<WindowVerdict, number>> = {
+  exceeds: 3,
+  tight: 2,
+  fits: 1,
+  unknown: 0,
+};
+
+/**
+ * The binding allowance when at least one is judged by room: the worst verdict first. Among
+ * equals, two allowances with a coverage compare by coverage, any other pair by the least room,
+ * then the shorter one.
+ */
+function bindingWithRoom(windows: readonly WindowFit[]): WindowFit | null {
   let best: WindowFit | null = null;
   for (const w of windows) {
-    if (w.demandPercent === null || w.usedPercent === null) continue;
+    if (w.headroomPercent === null || (w.demandPercent === null && !judgedByRoom(w))) continue;
+    if (best === null) {
+      best = w;
+      continue;
+    }
+    const covered = w.demandPercent !== null && best.demandPercent !== null;
+    const order =
+      SEVERITY[w.verdict] - SEVERITY[best.verdict] ||
+      (covered
+        ? (w.coverage ?? Infinity) - (best.coverage ?? Infinity)
+        : (best.headroomPercent ?? Infinity) - w.headroomPercent) ||
+      best.allowance.durationMinutes - w.allowance.durationMinutes;
+    if (order > 0) best = w;
+  }
+  return best;
+}
+
+function bindingOf(windows: readonly WindowFit[]): WindowFit | null {
+  if (windows.some(judgedByRoom)) return bindingWithRoom(windows);
+  let best: WindowFit | null = null;
+  for (const w of windows) {
+    if (w.demandPercent === null || w.headroomPercent === null) continue;
     const c = w.coverage ?? Infinity;
     const b = best === null ? -1 : (best.coverage ?? Infinity);
     if (
       best === null ||
       c > b ||
       (c === b && w.allowance.durationMinutes < best.allowance.durationMinutes)
-    ) {
-      best = w;
-    }
-  }
-  if (best !== null) return best;
-  // No coverage anywhere: among allowances judged by room, the one that limits most binds: the
-  // worst verdict, then the least room.
-  const worse = (w: WindowFit) => (w.verdict === "exceeds" ? 2 : w.verdict === "tight" ? 1 : 0);
-  for (const w of windows) {
-    if (!w.reasons.includes("room-only") || w.headroomPercent === null) continue;
-    const least = best?.headroomPercent ?? Infinity;
-    const order = best === null ? 1 : worse(w) - worse(best) || least - w.headroomPercent;
-    if (
-      order > 0 ||
-      (order === 0 && best !== null && w.allowance.durationMinutes < best.allowance.durationMinutes)
     ) {
       best = w;
     }
@@ -706,7 +735,7 @@ function rankClassOf(options: readonly Unranked[]): (o: Unranked) => number {
 }
 
 /** True when at least one of the option's allowances was judged by room, with no estimate. */
-const byRoom = (o: Unranked): boolean => o.windows.some((w) => w.reasons.includes("room-only"));
+const byRoom = (o: Unranked): boolean => o.windows.some(judgedByRoom);
 
 /** Position in `ROOM_MODEL_ORDER`; 0 for an option with a stated estimate, which keeps its order. */
 const roomRankOf =

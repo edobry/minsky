@@ -746,6 +746,8 @@ async function adviseFromLocal(
     assessedAt,
     catalog: [],
     workload: { priority: input.priority ?? "normal" },
+    // A full allowance stays an option, so the answer is "wait" with its renewal time.
+    keepExhausted: true,
     ...(excluded.length === 0 ? {} : { exclusions: excluded }),
     ...(pin === undefined ? {} : { pin }),
   });
