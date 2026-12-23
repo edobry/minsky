@@ -1748,6 +1748,48 @@ describe("SubagentDispatchTracker — owner and close (mt#5610)", () => {
     expect(store.size).toBe(1);
   });
 
+  // The marker is written by `tasks.dispatch` and `tasks.dispatch-recover` only
+  // and is never cleared, so a later launch into the workspace stops with a
+  // marker that still names the earlier row.
+  test("a Stop with an old marker closes the row its launch opened (mt#6144)", async () => {
+    const oldId = await record({ outcome: "pending", startedAt: hoursAgo(3) });
+    await record({ endedAt: hoursAgo(2) });
+    const newId = await record({
+      outcome: "pending",
+      parentAgentSessionId: DISPATCHED_BY,
+      parentToolUseId: "toolu_new",
+    });
+
+    const stopped = await record({
+      id: oldId as string,
+      parentAgentSessionId: DISPATCHED_BY,
+      parentToolUseId: "toolu_new",
+      endedAt: hoursAgo(1),
+    });
+
+    expect(stopped).toBe(newId);
+    expect(store.get(newId as string)?.endedAt).toEqual(hoursAgo(1));
+    expect(store.get(oldId as string)?.endedAt).toEqual(hoursAgo(2));
+    expect(store.get(oldId as string)?.parentToolUseId).toBeNull();
+  });
+
+  // A worker continued after a recovery keeps the launch of its first attempt.
+  test("the marker's open row wins over an ended launch row, and keeps its own key (mt#6144)", async () => {
+    const launch = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_first" };
+    const firstId = await record({ outcome: "pending", startedAt: hoursAgo(3), ...launch });
+    await record({ endedAt: hoursAgo(2), ...launch });
+    const resumedId = await record({ outcome: "pending" });
+
+    const stopped = await record({ id: resumedId as string, endedAt: hoursAgo(1), ...launch });
+
+    expect(stopped).toBe(resumedId);
+    expect(store.get(resumedId as string)).toMatchObject({
+      endedAt: hoursAgo(1),
+      parentToolUseId: null,
+    });
+    expect(store.get(firstId as string)?.endedAt).toEqual(hoursAgo(2));
+  });
+
   test("closeInvocations reports a failed write as null", async () => {
     const failing = new SubagentDispatchTracker({
       update() {

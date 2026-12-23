@@ -11,9 +11,9 @@ logs to stderr and exits 0. It must never block a subagent stop.
 ## What it writes
 
 `tasks.dispatch` writes a PENDING row at dispatch time (`dispatch-command.ts`, Step 5) carrying
-`task_id`, `agent_type`, `suggested_model`, `started_at`, and the pessimistic placeholder
-`outcome: "crashed-no-output"`. This hook is what turns that placeholder into a real record. It
-owns, exclusively:
+`task_id`, `agent_type`, `suggested_model`, `started_at`, and the placeholder
+`outcome: "pending"`, as every dispatch-time writer does. This hook is what turns that placeholder
+into a real record. It owns, exclusively:
 
 | Column                                                     | Source                                                    |
 | ---------------------------------------------------------- | --------------------------------------------------------- |
@@ -82,7 +82,10 @@ In the order the hook tries them:
 
 - **Strong binding** — when the current-invocation marker names an exact row, it is passed as
   `id` and the tracker updates THAT row, immune to late-Stop misattribution across an
-  auto-resumed dispatch.
+  auto-resumed dispatch. The launch key wins over it: `tasks.dispatch` and
+  `tasks.dispatch-recover` write the marker, nothing clears it, so it can name an earlier row.
+  The exception is a launch row that has ended while the marker's row is open (a worker continued
+  after a recovery).
 - **Unresolved task id** — the hook records anyway, sending `UNKNOWN_TASK_ID`; the tracker's
   UPDATE path drops the sentinel so the real dispatch-time `task_id` survives. Same treatment
   `UNKNOWN_AGENT_TYPE` gets for `agent_type`.
