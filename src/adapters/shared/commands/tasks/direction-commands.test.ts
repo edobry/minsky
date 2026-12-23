@@ -21,7 +21,8 @@ import {
 } from "./direction-commands";
 import type { DirectionFieldDeps } from "./direction-field";
 import { TasksSpecCommand } from "./spec-command";
-import type { tasksGetParams, tasksSpecParams } from "./task-parameters";
+import { tasksGetParams, tasksSpecParams } from "./task-parameters";
+import { collectMcpHiddenParamKeys } from "../../../mcp/shared-command-integration";
 
 const LIST = [
   "## Direction (Eugene's words)",
@@ -181,5 +182,29 @@ describe("tasks direction lines / list", () => {
     });
     await command.parseAsync(["mt#101", "--json"], { from: "user" });
     expect(result).toEqual({ home: "mt#100", lines: [D2, D1], more: 0 });
+  });
+});
+
+describe("the conversation reaches tasks.get and tasks.spec.get", () => {
+  test("both declare the server-injected caller id, hidden from the advertised schema", () => {
+    // The server injects `callerActorId` for the tools in its set and refuses a parameter a
+    // command does not declare: a tool in the set without the declaration would fail on
+    // every call.
+    expect(collectMcpHiddenParamKeys(tasksGetParams as never)).toEqual(["callerActorId"]);
+    expect(collectMcpHiddenParamKeys(tasksSpecParams as never)).toEqual(["callerActorId"]);
+  });
+
+  test("both are in the server's set of tools that get the caller id", async () => {
+    const source = await Bun.file(
+      new URL("../../../../mcp/server.ts", import.meta.url).pathname
+    ).text();
+    const setBlock = source.slice(
+      source.indexOf("const CALLER_ACTOR_ID_TOOL_NAMES"),
+      source.indexOf("const DI_FREE_TOOL_NAMES")
+    );
+    expect(setBlock).toContain("...TASK_TOOLS_NEEDING_CALLER");
+    expect(source).toContain(
+      'const TASK_TOOLS_NEEDING_CALLER = ["tasks.create", "tasks.get", "tasks.spec.get"] as const;'
+    );
   });
 });
