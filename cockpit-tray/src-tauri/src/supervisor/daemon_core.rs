@@ -246,6 +246,20 @@ pub(crate) fn should_takeover_adopted(
 // this arm reads/writes.
 // ---------------------------------------------------------------------------
 
+/// What a status line says, after the daemon's name, when a start was given up.
+pub(crate) const BUN_NOT_FOUND: &str = "bun not found";
+pub(crate) const REPO_NOT_FOUND: &str = "repo not found";
+pub(crate) const DB_CONFIG_REFUSED: &str = "database config refused (see tray log)";
+pub(crate) const START_FAILED_SEE_LOGS: &str = "start failed (see logs)";
+/// The beginnings of all of them. A child that exited adds its last log line
+/// to the last one.
+const START_FAILURES: [&str; 4] = [
+    BUN_NOT_FOUND,
+    REPO_NOT_FOUND,
+    DB_CONFIG_REFUSED,
+    "start failed",
+];
+
 /// Watchdog counters the health-down/no-child poll arm reads and mutates,
 /// pulled out of `Sup` into an owned value. `handle_health_down_no_child`
 /// takes this instead of `&mut Sup` directly: the live call site also needs
@@ -1375,7 +1389,12 @@ impl NoChildCounters {
             start_failed: daemon.last_status.as_deref().is_some_and(|status| {
                 status
                     .strip_prefix(daemon.labels.display_name)
-                    .is_some_and(|rest| rest.starts_with(": start failed"))
+                    .and_then(|rest| rest.strip_prefix(": "))
+                    .is_some_and(|reason| {
+                        START_FAILURES
+                            .iter()
+                            .any(|failure| reason.starts_with(failure))
+                    })
             }),
         }
     }

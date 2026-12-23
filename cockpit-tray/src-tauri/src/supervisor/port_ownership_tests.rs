@@ -339,3 +339,41 @@ fn a_service_that_dies_at_once_stays_reported_and_is_retried_only_after_the_wait
         }
     }
 }
+
+/// Every reason a start gives up stays on the status line, not only a child
+/// that exited.
+#[test]
+fn every_way_a_start_fails_stays_reported() {
+    for id in EXAMPLES {
+        for reason in [
+            "bun not found",
+            "repo not found",
+            "database config refused (see tray log)",
+            "start failed (see logs)",
+            "start failed: boom (see logs)",
+        ] {
+            let mut sup = entry(id, 0);
+            sup.daemon.last_status = Some(failure_label(&sup, reason));
+            let now = Instant::now();
+            sup.daemon.note_failed_poll(now);
+            let mut seen = Vec::new();
+            let mut counters = NoChildCounters::take_from(&mut sup.daemon);
+            handle_health_down_no_child(
+                &mut counters,
+                now,
+                now,
+                sup.daemon.port,
+                &sup.daemon.labels,
+                || false,
+                |effect| match effect {
+                    NoChildEffect::Notify(_) => {}
+                    NoChildEffect::Spawn => seen.push("spawn"),
+                    NoChildEffect::SetStatus(label) => seen.push(label),
+                    NoChildEffect::PortHeld => seen.push("name the holder"),
+                    NoChildEffect::ClearUptime => seen.push("clear uptime"),
+                },
+            );
+            assert_eq!(seen, ["clear uptime"], "{id:?}: {reason}");
+        }
+    }
+}
