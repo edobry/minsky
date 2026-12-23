@@ -18,6 +18,8 @@
  */
 import "reflect-metadata";
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import net from "node:net";
+import tls from "node:tls";
 import postgres from "postgres";
 import { buildPostgresClient } from "./providers/postgres-provider";
 import {
@@ -118,7 +120,9 @@ describe.each(["tls", "plain"] as const)("socket inactivity bound over %s", (mod
   test("the bound is installed and the connection is the kind it claims to be", async () => {
     const { sql, front } = await start(mode, { max: 1, idleTimeout: 1 });
     expect(typeof (sql.options as unknown as Record<string, unknown>).socket).toBe("function");
-    await sql.unsafe("select 1");
+    const rows = await sql.unsafe("select 1 as one");
+    // The stand-in answers with no rows; a real Postgres answers with the row.
+    expect(rows.map((row) => row.one)).toEqual(real ? [1] : []);
     expect(front.secured).toBe(mode === "tls" ? 1 : 0);
   });
 
@@ -253,5 +257,70 @@ describe("the certificate checks with the bounded socket in place (mt#3603)", ()
   test("a trusted certificate for another host name is refused", async () => {
     const result = await refused(await identity(ca, "other.example", true));
     expect(result).toEqual({ state: "rejected", secured: 0 });
+  });
+});
+
+describe("what a socket still shows once it is wrapped in TLS (mt#3603)", () => {
+  test("received bytes move the inner socket's counter, written bytes do not, silence moves nothing", async () => {
+    // The measurement the TLS rule rests on, kept as a test so that a runtime
+    // upgrade which changes the answer is noticed. The socket is wrapped the way
+    // postgres-js's secure() wraps it: connected first, then tls.connect({ socket }).
+    let serverSide: tls.TLSSocket | undefined;
+    const listener = net.createServer((raw) => {
+      raw.on("error", () => {});
+      serverSide = new tls.TLSSocket(raw, {
+        isServer: true,
+        key: serverIdentity.key,
+        cert: serverIdentity.cert,
+      });
+      serverSide.on("error", () => {});
+      serverSide.resume();
+    });
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", () => resolve()));
+    const inner = new net.Socket();
+    try {
+      inner.connect((listener.address() as net.AddressInfo).port, "127.0.0.1");
+      await new Promise((resolve) => inner.once("connect", resolve));
+      inner.removeAllListeners();
+      const secure = tls.connect({ socket: inner, ca: ca.pem, servername: "localhost" });
+      secure.on("error", () => {});
+      secure.resume();
+      await new Promise((resolve) => secure.once("secureConnect", resolve));
+
+      const kilobyte = Buffer.alloc(1024, 1);
+      const moved = async (act: () => void): Promise<{ read: number; written: number }> => {
+        const before = { read: inner.bytesRead, written: inner.bytesWritten };
+        for (let i = 0; i < 5; i++) {
+          act();
+          await sleep(40);
+        }
+        await sleep(100);
+        return {
+          read: inner.bytesRead - before.read,
+          written: inner.bytesWritten - before.written,
+        };
+      };
+
+      const sending = await moved(() => secure.write(kilobyte));
+      const receiving = await moved(() => serverSide?.write(kilobyte));
+      const silent = await moved(() => {});
+
+      // If `written` ever moves here, the runtime now counts TLS writes and the
+      // TLS rule can become the plaintext one (either direction, one idle_timeout).
+      expect(sending).toEqual({ read: 0, written: 0 });
+      expect(receiving.read).toBeGreaterThanOrEqual(5 * 1024);
+      expect(receiving.written).toBe(0);
+      expect(silent).toEqual({ read: 0, written: 0 });
+
+      // Destroying the inner socket is what settles a pending query: the TLS
+      // socket that postgres-js listens on must close with it.
+      const closed = new Promise((resolve) => secure.once("close", resolve));
+      inner.resetAndDestroy();
+      expect((await outcome(closed, 1000)).state).toBe("resolved");
+    } finally {
+      inner.destroy();
+      serverSide?.destroy();
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    }
   });
 });
