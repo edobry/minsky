@@ -53,7 +53,7 @@ the table above already prescribes (clean readable ref in the label, full id in 
 ```
 
 **When you don't have the UUID, write the bare short id and leave it unlinked.** The cockpit
-links it by itself; the terminal does not, so prefer the linked form when the UUID is at hand.
+links it by itself; the terminal only if its hook has it cached, so prefer the linked form when the UUID is at hand.
 
 ## Format rules
 

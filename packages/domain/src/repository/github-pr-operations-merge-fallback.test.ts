@@ -679,6 +679,11 @@ describe("mergePullRequest mergedBy", () => {
     expect(result.mergedBy).toBe("merger-account");
   });
 
+  test("a read that carries no merged_by reports unknown", async () => {
+    const result = await mergeFixture({ reviews: [APPROVAL] }).merge();
+    expect(result.mergedBy).toBe("unknown");
+  });
+
   test("a failed read after the merge reports unknown and keeps the merge result", async () => {
     const fixture = mergeFixture({ reviews: [APPROVAL], mergedByLogin: null });
     const result = await fixture.merge();

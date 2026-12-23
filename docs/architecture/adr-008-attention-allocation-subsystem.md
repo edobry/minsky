@@ -211,7 +211,7 @@ The router is a two-phase decision:
    - Policy sources (in order): CLAUDE.md rules → project rules (`.claude/rules/*`) → task-spec constraints → long-lived memories → `.minsky/policy/*` (future).
    - **Coverage semantics (starting position; revisable):** an action is "covered" if a policy statement _names the action or its category_ AND _names the authority under which it resolves_. Name-match alone is not enough (avoids false green-lights from incidental mentions). Category-match requires the category to be explicitly enumerated.
    - If covered, the router closes the Ask as `responder = "policy"` with the policy citation in the response payload.
-   - No emit site consults policy at detection time now: `sessionCommit` did until it stopped (see §The 8-stage lifecycle, Detection). The router's phase 1 therefore sees every `authorization.approve` Ask.
+   - No emit site consults policy at detection time now: `sessionCommit` did until it stopped (see §The 8-stage lifecycle, Detection). Policy is consulted only in the router's phase 1, which an Ask with `severity: "incident"` skips.
 
 2. **Transport dispatch** — for uncovered asks, the router picks a target by kind using the table above, overridable per-Ask via `routingTarget`.
 

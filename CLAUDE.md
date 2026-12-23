@@ -66,8 +66,8 @@ A missing log line is a claim about the LOGGER, not the code path: `tests/setup.
 winston's Console under the in-process harness. That the code uses the real logger proves nothing:
 that logger is the one silenced. **A verified fact adjacent to the question makes the inference feel
 checked.** Ask what the view CANNOT show before treating its silence as data. Falsifiers: for a
-filtered log, the unfiltered one; for a silenced logger, another output (the HTTP response body),
-since the full log is silent too.
+filtered log, the unfiltered one; for a silenced logger, another output (the HTTP response body);
+the full log is silent too.
 
 **An accessor can also invent a value (mt#4227).** `jq '{startedAt}'` prints `null` for a key that
 is not there; `.get(k)`, `obj?.field` and a DataFrame column do the same, as does any projection
@@ -187,7 +187,7 @@ the table above already prescribes (clean readable ref in the label, full id in 
 ```
 
 **When you don't have the UUID, write the bare short id and leave it unlinked.** The cockpit
-links it by itself; the terminal does not, so prefer the linked form when the UUID is at hand.
+links it by itself; the terminal only if its hook has it cached, so prefer the linked form when the UUID is at hand.
 
 ## Format rules
 
@@ -357,7 +357,7 @@ separate `principal_notify` call for it** — that second remembered call is exa
 was dropped in both recorded occurrences, once three days after this rule shipped as
 always-loaded text with the text verbatim in context.
 
-**What the substrate guarantees:** one notification per ask, also after an edit, at most 3 per 24h (suppressions are logged); a failed delivery is an `ask.page_failed` event and never fails creation. A second `asks_create` is a new ask and notifies again: never refile, and send none.
+**What the substrate guarantees:** one notification per ask, also after an edit, at most 3 per 24h (suppressions are logged); a failed delivery is an `ask.page_failed` event and never fails creation. A second `asks_create` for the same matter sends a second page, so don't file the ask again.
 
 **Both halves are required for the marker.** A severity event you can fix yourself does not
 warrant it, and an operator-only chore that is not a severity event belongs in the ordinary
@@ -366,9 +366,9 @@ inbox.
 **The marker ROUTES, not just notifies.** The router forces `operator` + inbox for every ask kind
 carrying it. Pick the kind that fits the question; the marker decides who sees it.
 
-**Dedupe carve-out — the only transport judgment left to you.** When the principal is actively responding in the same conversation, omit the `severity: "incident"` marker and say plainly in chat that this is an operator-only incident. Do not omit it merely because the principal spoke recently: 39 minutes ago is the walked-away case.
+**Dedupe carve-out.** When the principal is actively responding in the same conversation, omit the `severity: "incident"` marker and say plainly in chat that this is an operator-only incident. Do not omit it merely because the principal spoke recently: 39 minutes ago is the walked-away case.
 
-An ask on default routing (`transport: inbox`) is not an escalation: it waits in places the principal has to go look at. Detail: `docs/rules-rationale/communication-contract.md §Severity transport binding`.
+An ask on default routing (`transport: inbox`) is not an escalation: it waits in places the principal must go look at. Detail: `docs/rules-rationale/communication-contract.md §Severity transport binding`.
 
 ## Decision artifacts lead with the decision (surface-general)
 

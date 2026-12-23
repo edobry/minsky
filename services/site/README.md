@@ -124,4 +124,4 @@ PULUMI_CONFIG_PASSPHRASE="" pulumi up --refresh        # apply
 
 ## Cross-references
 
-- `services/minsky-mcp/`, `services/reviewer/` — sibling Railway service patterns
+- `services/minsky-mcp/`, `services/reviewer/` — sibling service patterns

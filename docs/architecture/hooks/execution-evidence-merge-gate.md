@@ -51,7 +51,7 @@ PR body would be near-certainly all-positive (a body reliably mentions its own s
 and any ≥5-char non-stopword token counts), classifying substantially everything as a location
 gap and carrying no signal.
 
-**Log-only, and it does NOT widen the scan.** A present-elsewhere AT is still counted
+**Recorded only, and it does NOT widen the scan.** A present-elsewhere AT is still counted
 unaddressed and still warned about; nothing branches on the field. Accepting these locations as
 evidence is a separate decision that this partition exists to inform, because widening carries
 a false-negative risk — an AT number named in a `### Does NOT cover` bullet is not evidence.
@@ -63,7 +63,7 @@ Mirrored on the success-criteria surface as `presentElsewhereCriteria`;
 
 - The original execution-evidence gate (test-file / script surface)
 - The AT-cross-reference addition (this doc)
-- Graduation from log-only WARN to blocking deny (not handled yet)
+- Graduation from warn-only to blocking deny (not handled yet)
 - The production-crash incident motivating both the original gate and this extension
 - `/prepare-pr` §1b, `/implement-task` §7a — the paired preventive-phase skill steps
 
@@ -97,7 +97,7 @@ behavioral by construction; a `## Success Criteria` list is mostly judgment pros
 renders with cockpit surface tokens"), with the executable ones a sharp minority. Inheriting
 the AT default would flag nearly every criterion and bury the real signal — a detector's
 unmatchable output trains readers to discount its correct output too. Under-flagging is the safe
-direction while this is log-only; the calibration log is how the pattern set widens on evidence.
+direction while this is warn-only; the calibration log is how the pattern set widens on evidence.
 
 ### What counts as addressing a criterion
 
@@ -144,7 +144,7 @@ calibration record; agreement produces nothing at all. The record carries `findi
 `notComparableCriterionCount`. The classes are separated so `/calibration-review` can rate them
 independently — their remedies differ ("run the command" versus "the output contradicts the
 criterion"), so a shared false-positive rate over both would be uninterpretable. Posture is
-unchanged: log-only, never a merge block.
+unchanged: warn-only, never a merge block.
 
 **The limit, measured.** A criterion such as `returns one hit per subcommand action` matches no
 expected-result pattern at all, so it is not classified executable and the surface reports
