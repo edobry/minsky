@@ -61,7 +61,7 @@ interface Connection {
 
 interface Lock {
   holder?: Connection;
-  waiting: { connection: Connection; grant: () => void }[];
+  waiting: { connection: Connection; grant: () => void; fail: (error: Error) => void }[];
 }
 
 const dialect = new PgDialect();
@@ -78,6 +78,11 @@ export class FakeLockServer implements LockDatabase {
   unreachable?: Error;
   /** Signs of life that arrived. */
   signs = 0;
+  /**
+   * How often something was sent on a connection that is closed. The real driver answers that with
+   * an uncaught exception, which ends the process.
+   */
+  crashes = 0;
 
   constructor(private readonly clock: MergeClock) {}
 
@@ -85,6 +90,17 @@ export class FakeLockServer implements LockDatabase {
   killHolder(): void {
     for (const { holder } of this.locks.values()) {
       if (holder) this.end(holder, new Error("write CONNECTION_CLOSED"));
+    }
+  }
+
+  /** The connections of those who wait break. */
+  killWaiting(): void {
+    for (const lock of this.locks.values()) {
+      for (const { connection, fail } of lock.waiting.splice(0)) {
+        const error = new Error("write CONNECTION_CLOSED");
+        fail(error);
+        this.end(connection, error);
+      }
     }
   }
 
@@ -101,8 +117,11 @@ export class FakeLockServer implements LockDatabase {
     const pid = this.nextPid++;
     const connection: Connection = { pid, alive: true, lockTimeoutMs: Infinity, close: reject };
     const execute = (query: SQL): Promise<unknown> => this.run(query, connection);
+    // The driver sends `commit` or `rollback` when the work comes to an end.
+    const finish = (): void => this.checkOpen(connection);
+    const working = Promise.resolve(work({ execute })).finally(finish);
     try {
-      return await Promise.race([work({ execute }), closed]);
+      return await Promise.race([working, closed]);
     } finally {
       this.end(connection);
     }
@@ -110,6 +129,12 @@ export class FakeLockServer implements LockDatabase {
 
   // eslint-disable-next-line custom/no-excessive-as-unknown -- the same for the result of drizzle's `execute`
   execute = ((query: SQL) => this.run(query)) as unknown as LockDatabase["execute"];
+
+  private checkOpen({ alive }: Connection): void {
+    if (alive) return;
+    this.crashes++;
+    throw new Error("write CONNECTION_CLOSED");
+  }
 
   private end(connection: Connection, error?: Error): void {
     connection.alive = false;
@@ -126,7 +151,7 @@ export class FakeLockServer implements LockDatabase {
 
   private async run(query: SQL, connection?: Connection): Promise<unknown[]> {
     const { sql, params } = dialect.sqlToQuery(query);
-    if (connection && !connection.alive) throw new Error("write CONNECTION_CLOSED");
+    if (connection) this.checkOpen(connection);
     if (sql.includes("set_config") && connection) {
       connection.lockTimeoutMs = Number.parseInt(String(params[0]), 10);
       return [];
@@ -166,14 +191,18 @@ export class FakeLockServer implements LockDatabase {
       const callOff = this.clock.after(connection.lockTimeoutMs, () => {
         lock.waiting = lock.waiting.filter((other) => other.connection !== connection);
         // As drizzle throws it: its own error, with that of PostgreSQL as the cause.
-        const cause = { code: "55P03", message: "canceling statement due to lock timeout" };
+        const cause = { code: "55P03", severity: "ERROR", message: "lock timeout" };
         reject(new Error("Failed query", { cause }));
       });
       const grant = (): void => {
         callOff();
         resolve();
       };
-      lock.waiting.push({ connection, grant });
+      const fail = (error: Error): void => {
+        callOff();
+        reject(error);
+      };
+      lock.waiting.push({ connection, grant, fail });
     });
   }
 }

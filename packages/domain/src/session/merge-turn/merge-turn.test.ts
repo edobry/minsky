@@ -2,7 +2,7 @@
  * One merge at a time, each with a check of what it makes. Time is a manual clock, the database a
  * fake with PostgreSQL's advisory locks, and GitHub a base branch that is a string.
  */
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { CombinationCheckRequest, Verdict } from "./combination-check";
 import { LocalQueue } from "./local-queue";
 import { HOLD_LIMIT_MS, MergeTurn, WAIT_LIMIT_MS, type MergeTurnRequest } from "./merge-turn";
@@ -49,6 +49,8 @@ beforeEach(() => {
   check = async () => PASSED;
   restartIsDue = false;
 });
+
+afterEach(() => expect(server.crashes).toBe(0));
 
 /** A process of its own: an MCP server, or the command line. */
 function startProcess(database: FakeLockServer | undefined = server): MergeTurn {
@@ -289,6 +291,18 @@ test("a database that cannot be reached refuses the merge", async () => {
   expect(refusal).toMatchObject({ kind: "no-lock" });
   expect(refusal.message).toContain("ECONNREFUSED");
   expect(events).toEqual([]);
+});
+
+test("a connection that breaks while it waits for the lock refuses the merge", async () => {
+  check = slowCheck();
+  const first = startProcess().run(pullRequest(1));
+  await settle();
+  const waiting = refusalOf(startProcess().run(pullRequest(2)));
+  await settle();
+  server.killWaiting();
+  expect(await waiting).toMatchObject({ kind: "no-lock" });
+  await clock.advance(3 * MINUTE);
+  expect((await first).result).toBe("main-with-1");
 });
 
 describe("the check", () => {

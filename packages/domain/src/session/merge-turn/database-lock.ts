@@ -107,45 +107,96 @@ async function takeLock(tx: Transaction, request: LockRequest, waitMs: number): 
   );
 }
 
+/** Waits for the driver to notice by itself; see {@link openTransaction}. */
+const NEVER = new Promise<never>(() => {});
+
+/** The connection of one transaction, as far as this side knows. */
+interface Connection {
+  /** Why it is gone, once it is. Then nothing may be sent on it any more. */
+  gone?: unknown;
+}
+
+/** An answer of the server, even a refusal, comes over a connection that works. */
+function isFromServer(error: unknown): boolean {
+  for (let current = error; current && typeof current === "object"; ) {
+    if ("severity" in current) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/**
+ * A transaction that can lose its connection without harm to this process.
+ *
+ * The driver (postgres.js 3.4) ends every transaction with a `commit` or `rollback`. When the
+ * connection is gone by then, it writes to a socket that is no longer there, outside of any promise:
+ * an uncaught exception, which ends the MCP server. So `body` never comes to an end on a lost
+ * connection. The driver has given the connection up by itself then, and nothing waits for `body`.
+ */
+async function openTransaction(
+  db: LockDatabase,
+  body: (tx: Transaction, connection: Connection) => Promise<void>
+): Promise<void> {
+  const connection: Connection = {};
+  const { promise: lost, reject } = Promise.withResolvers<never>();
+  const lose = (error: unknown): Promise<never> => {
+    connection.gone ??= error;
+    reject(error);
+    return NEVER;
+  };
+  const transaction = db.transaction(async (tx) => {
+    try {
+      await body(tx, connection);
+    } catch (error) {
+      if (!isFromServer(error)) await lose(error);
+      throw error;
+    }
+    if (connection.gone !== undefined) await NEVER;
+  });
+  // The driver rejects at once when the connection closes, also while nothing is being asked.
+  transaction.catch((error: unknown) => (connection.gone ??= error));
+  await Promise.race([transaction, lost]);
+}
+
 /** Runs `work` while signs of life go out on the transaction that holds the lock. */
 async function hold<T>(
   tx: Transaction,
+  connection: Connection,
   { name, clock }: LockRequest,
   work: (lock: HeldLock) => Promise<T>
 ): Promise<T> {
-  let lost: unknown;
   let lastSign: Promise<unknown> = Promise.resolve();
   const stopSigns = clock.every(SIGN_OF_LIFE_MS, () => {
+    if (connection.gone !== undefined) return;
     lastSign = Promise.resolve(tx.execute(sql`SELECT 1`)).catch((error: unknown) => {
-      lost ??= error;
+      connection.gone ??= error;
       log.warn("merge turn: the connection that holds the merge lock is gone", {
         error: getLoggableErrorSummary(error),
       });
     });
   });
 
-  const confirm = async (): Promise<void> => {
-    let held = false;
+  const isHeld = async (): Promise<boolean> => {
+    if (connection.gone !== undefined) return false;
+    // Asked of the server and by its own process number: behind a pooler, and after a new
+    // connection, the lock may be gone without an error on this side.
+    const question = tx
+      .execute(sql`SELECT pid FROM pg_locks WHERE pid = pg_backend_pid() AND ${turnLockOf(name)}`)
+      .then((rows) => readRows(rows).length > 0);
     try {
-      if (lost === undefined) {
-        // Asked of the server and by its own process number: the driver may have opened a new
-        // connection in place of the old one, and that one holds nothing.
-        const question = tx
-          .execute(
-            sql`SELECT pid FROM pg_locks WHERE pid = pg_backend_pid() AND ${turnLockOf(name)}`
-          )
-          .then((rows) => readRows(rows).length > 0);
-        held = (await settlesWithin(clock, ANSWER_LIMIT_MS, question)) === true;
-      }
+      return (await settlesWithin(clock, ANSWER_LIMIT_MS, question)) === true;
     } catch (error) {
-      lost ??= error;
+      if (!isFromServer(error)) connection.gone ??= error;
+      return false;
     }
-    if (held) return;
+  };
+  const confirm = async (): Promise<void> => {
+    if (await isHeld()) return;
     throw new MergeRefusedError(
       "no-lock",
       `The merge lock was lost while this merge had it, so another merge may have started. ` +
         `${NOTHING_MERGED} Ask for the merge again.`,
-      lost
+      connection.gone
     );
   };
 
@@ -153,7 +204,7 @@ async function hold<T>(
     return await work({ confirm });
   } finally {
     stopSigns();
-    // Bounded: on a dead connection a sign may never be answered.
+    // With a limit: on a dead connection a sign may never be answered.
     await settlesWithin(clock, ANSWER_LIMIT_MS, lastSign);
   }
 }
@@ -174,10 +225,13 @@ export async function withDatabaseLock<T>(
 
     const turn: { started?: Promise<T> } = {};
     try {
-      await db.transaction(async (tx) => {
+      await openTransaction(db, async (tx, connection) => {
         await takeLock(tx, request, Math.min(left, ONE_REQUEST_MS));
-        turn.started = hold(tx, request, work);
-        await turn.started;
+        turn.started = hold(tx, connection, request, work);
+        await turn.started.catch(() => {
+          // intentional-swallow: it is thrown below. Nothing was written, so there is nothing to
+          // roll back.
+        });
       });
     } catch (error) {
       if (!turn.started) {
@@ -194,6 +248,9 @@ export async function withDatabaseLock<T>(
       }
       // What became of the work counts, not what became of its transaction: after a merge that went
       // through, a connection that breaks at the end must not report a failure.
+      log.debug("merge turn: the transaction with the lock did not end well", {
+        error: getLoggableErrorSummary(error),
+      });
     }
     if (turn.started) return { result: await turn.started };
   }
