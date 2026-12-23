@@ -4,7 +4,8 @@ Run from evals/: `uv run --locked --offline python -m unittest feasibility.nativ
 Needs macOS sandbox-exec and the codex CLI; the CLI class also needs claude. Each class skips when its tools are
 missing. The CLI class takes about 70 seconds, most of it Claude Code waiting out its blocked network at start-up.
 """
-import base64, copy, json, os, shutil, socket, subprocess, sys, tempfile, threading, time, unittest
+import base64, copy, gc, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time, unittest
+import warnings
 from pathlib import Path
 from feasibility import host_exec as hx
 from feasibility.native import clis, probe
@@ -313,6 +314,88 @@ class Pure(unittest.TestCase):
         s = json.loads(text)
         self.assertTrue(s['ok'])
         self.assertEqual(len(s['trials']), 4)
+
+
+class RpcClose(unittest.TestCase):
+    """close() releases both pipes, stops the reader and reaps the child. Dummy Python children only."""
+
+    ECHO = 'import sys\nfor line in sys.stdin: print(line, end="", flush=True)'
+
+    def setUp(self):
+        self.thread_errors = []
+        previous = threading.excepthook
+        threading.excepthook = self.thread_errors.append
+        self.addCleanup(setattr, threading, 'excepthook', previous)
+
+    def start(self, code):
+        rpc = clis.Rpc([sys.executable, '-c', code], {'PATH': '/usr/bin:/bin'}, Path.cwd())
+        self.addCleanup(self.reap, rpc.p)
+        return rpc
+
+    @staticmethod
+    def reap(p):
+        try:
+            os.killpg(p.pid, signal.SIGKILL)  # the child's own group, so anything it left behind goes too
+        except (ProcessLookupError, PermissionError):
+            pass  # intentional-swallow: nothing of the group is left
+        p.wait(10)
+        for pipe in (p.stdin, p.stdout):pipe.close()
+
+    def close(self, rpc, **options):
+        done, result = threading.Event(), []
+
+        def run():
+            result.append(rpc.close(**options))
+            done.set()
+        threading.Thread(target=run, daemon=True).start()
+        self.assertTrue(done.wait(30), 'close() did not return')
+        return result[0]
+
+    def assert_released(self, rpc):
+        self.assertIsNotNone(rpc.p.returncode)
+        self.assertEqual((rpc.p.stdin.closed, rpc.p.stdout.closed), (True, True))
+        self.assertFalse(rpc.reader.is_alive())
+        self.assertEqual(self.thread_errors, [])
+
+    def test_child_that_exits_on_eof(self):
+        rpc = self.start(self.ECHO)
+        self.assertEqual(rpc.call('ping', {})['method'], 'ping')
+        self.assertIs(self.close(rpc), True)
+        self.assertEqual(rpc.p.returncode, 0)
+        self.assert_released(rpc)
+        self.assertIs(self.close(rpc), True)  # a second close stays harmless
+
+    def test_no_resource_warning_when_the_client_is_dropped(self):
+        rpc = clis.Rpc([sys.executable, '-c', self.ECHO], {'PATH': '/usr/bin:/bin'}, Path.cwd())
+        rpc.call('ping', {})
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            self.close(rpc)
+            del rpc
+            gc.collect()
+        self.assertEqual([str(w.message) for w in caught if issubclass(w.category, ResourceWarning)], [])
+
+    def test_output_written_during_shutdown_does_not_block_the_child(self):
+        rpc = self.start('import sys\nsys.stdin.read()\nsys.stdout.write("x\\n" * 200000)')
+        self.assertIs(self.close(rpc), True)  # far more than a pipe holds: it is still being drained
+        self.assertEqual(rpc.p.returncode, 0)
+        self.assert_released(rpc)
+
+    def test_child_that_ignores_eof_is_killed(self):
+        rpc = self.start('import time\nprint("{}", flush=True)\ntime.sleep(120)')
+        self.assertEqual(json.loads(rpc.q.get(timeout=30)), {})
+        self.assertIs(self.close(rpc, grace_s=0.5), False)
+        self.assertEqual(rpc.p.returncode, -signal.SIGKILL)
+        self.assert_released(rpc)
+
+    def test_close_returns_while_a_leftover_process_holds_stdout(self):
+        rpc = self.start('import subprocess, sys\n'
+                         'subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], '
+                         'stdin=subprocess.DEVNULL)\n'
+                         'print("{}", flush=True)\nsys.stdin.read()')
+        rpc.q.get(timeout=30)
+        self.assertIs(self.close(rpc), True)
+        self.assert_released(rpc)
 
 
 @unittest.skipUnless(HAVE_CLAUDE, 'needs macOS sandbox-exec, codex and claude')
