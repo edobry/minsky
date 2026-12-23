@@ -26,6 +26,8 @@ import {
   codexUnsupportedReason,
   isCodexAgentProfile,
 } from "./codex-agents";
+import { MinskyCompileService } from "../compile-service";
+import { CODEX_TURNED_ON } from "./codex-hook-policy";
 import type { MinskyCompileFsDeps } from "../types";
 import type { AgentDefinition } from "../../definitions/types";
 
@@ -121,6 +123,104 @@ describe("codexHooksTarget — identity and output location", () => {
     // Provenance names the SOURCE, which is shared across harnesses.
     expect(written).toContain("// Source: .minsky/hooks/example-guard.ts");
     expect(written).toContain("export function run() {}");
+  });
+});
+
+// ─── codex-hooks: the hook list ──────────────────────────────────────────────
+
+describe("codexHooksTarget — the hook list", () => {
+  const SETTINGS = "/ws/.claude/settings.json";
+  const LIST = "/ws/.codex/hooks.json";
+  const WITHHELD = "/ws/.codex/hooks.withheld.md";
+  const SCRIPT = "/ws/.codex/hooks/session-start.ts";
+
+  /** Claude's list holding every turned-on entry, plus any extra ones. */
+  function claudeSettings(entries: readonly object[] = CODEX_TURNED_ON, extra: object[] = []) {
+    const hooks: Record<string, object[]> = {};
+    for (const e of [...entries, ...extra] as (typeof CODEX_TURNED_ON)[number][]) {
+      (hooks[e.event] ??= []).push({
+        matcher: e.claudeMatcher,
+        hooks: [
+          {
+            type: "command",
+            command: `$CLAUDE_PROJECT_DIR/.claude/hooks/${e.script}.ts`,
+            timeout: e.timeout,
+            statusMessage: e.statusMessage,
+          },
+        ],
+      });
+    }
+    return JSON.stringify({ hooks });
+  }
+  const sources = (settings?: string): FileMap => ({
+    "/ws/.minsky/hooks/session-start.ts": "export {}\n",
+    ...(settings === undefined ? {} : { [SETTINGS]: settings }),
+  });
+  function service(): MinskyCompileService {
+    const s = new MinskyCompileService();
+    s.registerTarget(makeCodexHooksTarget());
+    return s;
+  }
+  const compile = (fs: MinskyCompileFsDeps, options: { check?: boolean; dryRun?: boolean } = {}) =>
+    service().compile("codex-hooks", { workspacePath: "/ws", ...options }, fs);
+
+  it("writes the list and the file that names what is not in it", async () => {
+    const fs = makeFakeFs(sources(claudeSettings()));
+    const result = await compile(fs);
+    expect(result.filesWritten).toEqual([SCRIPT, LIST, WITHHELD]);
+    expect(Object.keys(fs.written).sort()).toEqual([SCRIPT, LIST, WITHHELD].sort());
+    expect(result.skipReasons).toHaveLength(1);
+    expect(result.skipReasons?.[0]).toContain(`${CODEX_TURNED_ON.length} of`);
+  });
+
+  it("without a Claude list writes the scripts only, with one reason", async () => {
+    const fs = makeFakeFs(sources());
+    const result = await compile(fs);
+    expect(Object.keys(fs.written)).toEqual([SCRIPT]);
+    expect(result.skipReasons).toHaveLength(1);
+  });
+
+  it("in a project with other hooks writes the scripts only, with one reason", async () => {
+    const other = [{ event: "PreToolUse", script: "their-own", claudeMatcher: "Bash" }];
+    const fs = makeFakeFs(sources(claudeSettings(other)));
+    const result = await compile(fs);
+    expect(Object.keys(fs.written)).toEqual([SCRIPT]);
+    expect(result.skipReasons).toHaveLength(1);
+  });
+
+  it("when a turned-on entry is gone fails, names it, and writes nothing", async () => {
+    const fs = makeFakeFs(sources(claudeSettings(CODEX_TURNED_ON.slice(1))));
+    await expect(compile(fs)).rejects.toThrow(CODEX_TURNED_ON[0]?.script);
+    expect(fs.written).toEqual({});
+  });
+
+  it("a dry run returns both files and writes neither", async () => {
+    const fs = makeFakeFs(sources(claudeSettings()));
+    const result = await compile(fs, { dryRun: true });
+    expect([...(result.contentsByPath?.keys() ?? [])]).toEqual([SCRIPT, LIST, WITHHELD]);
+    expect(fs.written).toEqual({});
+  });
+
+  it("--check passes right after a compile and is stale after Claude's list changes", async () => {
+    const first = makeFakeFs(sources(claudeSettings()));
+    await compile(first);
+    const onDisk = { ...sources(claudeSettings()), ...first.written };
+    expect((await compile(makeFakeFs(onDisk), { check: true })).stale).toBe(false);
+
+    const added = { event: "PreToolUse", script: "newcomer", claudeMatcher: "Bash" };
+    const changed = { ...onDisk, [SETTINGS]: claudeSettings(CODEX_TURNED_ON, [added]) };
+    const result = await compile(makeFakeFs(changed), { check: true });
+    expect(result.stale).toBe(true);
+    // Codex's own list is unchanged: the new entry is reported, not turned on.
+    expect(result.staleFile).toBe(WITHHELD);
+  });
+
+  it("leaves a hand-made hooks.json alone and reports it", async () => {
+    const fs = makeFakeFs({ ...sources(claudeSettings()), [LIST]: '{ "hooks": {} }\n' });
+    const result = await compile(fs);
+    expect(fs.written[LIST]).toBeUndefined();
+    expect(result.filesWritten).not.toContain(LIST);
+    expect(result.skippedForeignOutputs?.map((s) => s.path)).toEqual([LIST]);
   });
 });
 

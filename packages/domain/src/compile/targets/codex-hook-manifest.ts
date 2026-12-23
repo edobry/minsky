@@ -1,0 +1,438 @@
+/**
+ * Builds the Codex hook list from Claude's (mt#4431)
+ *
+ * A pure function from the `hooks` block of `.claude/settings.json`, the list of turned-on entries
+ * (`codex-hook-policy.ts`) and the contract (`codex-hook-contract.ts`) to the text of two files:
+ *
+ * - `.codex/hooks.json`: what Codex runs;
+ * - `.codex/hooks.withheld.md`: every other entry of Claude's list, with the reason.
+ *
+ * Claude's own list has no source above it: `.claude/settings.json` is tracked and edited by hand.
+ */
+
+import {
+  classifyClaudeMatcher,
+  classifyCodexEvent,
+  CODEX_CONTRACT_VERSION,
+  CODEX_EVENTS,
+  CODEX_SESSION_END_MAX_SECONDS,
+  CODEX_TOOLS,
+  toCodexMatcher,
+} from "./codex-hook-contract";
+import {
+  CODEX_LEFT_OUT,
+  CODEX_TURNED_ON,
+  type ClaudeEntryKey,
+  type LeftOutEntry,
+  type TurnedOnEntry,
+} from "./codex-hook-policy";
+
+const SESSION_END = "SessionEnd";
+
+/** The `hooks` block of `.claude/settings.json`. */
+export type ClaudeHooksBlock = Record<
+  string,
+  {
+    matcher?: string;
+    hooks: { command?: string; timeout?: number; statusMessage?: string }[];
+  }[]
+>;
+
+export interface ClaudeHookEntry extends ClaudeEntryKey {
+  timeout?: number;
+  statusMessage?: string;
+}
+
+/**
+ * `emitted`: written to `hooks.json`. `left-out`: was on the hand-made list, cannot do its job.
+ * `never`: Codex rejects the event. `cannot-run`: the matcher names only tools Codex lacks.
+ * `not-turned-on`: everything else, so also every entry added to Claude's list later.
+ */
+export type CodexEntryClass = "emitted" | "left-out" | "never" | "cannot-run" | "not-turned-on";
+
+export interface ClassifiedEntry extends ClaudeHookEntry {
+  class: CodexEntryClass;
+  reason?: string;
+  needs?: string;
+}
+
+export interface ManifestDiagnostic {
+  kind: "rejected-event" | "unknown-event" | "unknown-tool" | "differs-from-claude";
+  text: string;
+}
+
+export interface CodexHookManifest {
+  kind: "manifest";
+  /** `.codex/hooks.json` */
+  json: string;
+  /** `.codex/hooks.withheld.md` */
+  withheld: string;
+  /** One line for the compile output. */
+  summary: string;
+  counts: Record<CodexEntryClass, number>;
+  entries: ClassifiedEntry[];
+  diagnostics: ManifestDiagnostic[];
+}
+
+export const NOT_TURNED_ON_REASON = "nobody has decided to run this on Codex";
+
+/**
+ * The command Codex runs for a script.
+ *
+ * In a linked git worktree Codex reads `hooks.json` from the MAIN checkout, while
+ * `git rev-parse --show-toplevel` names the worktree, whose scripts may be missing or from an
+ * older branch; a hook that fails to start does not block. The folder that holds the shared
+ * `.git` is the main checkout there and the clone's own root everywhere else, so list and
+ * scripts always come from the same place.
+ */
+export function codexHookCommand(script: string): string {
+  return `"$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.codex/hooks/${script}.ts"`;
+}
+
+/** Claude's list, one item per command, in file order. */
+export function claudeHookEntries(hooks: ClaudeHooksBlock): ClaudeHookEntry[] {
+  return Object.entries(hooks).flatMap(([event, groups]) =>
+    groups.flatMap((group) =>
+      group.hooks.map((hook) => ({
+        event,
+        claudeMatcher: group.matcher,
+        // Only the file name: a command may hold a path on somebody's machine.
+        script: (hook.command ?? "(no command)").replace(/^.*\//, "").replace(/\.ts$/, ""),
+        timeout: hook.timeout,
+        statusMessage: hook.statusMessage,
+      }))
+    )
+  );
+}
+
+function sameEntry(a: ClaudeEntryKey, b: ClaudeEntryKey): boolean {
+  return a.event === b.event && a.script === b.script && a.claudeMatcher === b.claudeMatcher;
+}
+
+function describeKey(key: ClaudeEntryKey): string {
+  const matcher = key.claudeMatcher === undefined ? "no matcher" : `matcher "${key.claudeMatcher}"`;
+  return `${key.event} / ${key.script} (${matcher})`;
+}
+
+/**
+ * Refuse to write a list from which a check has silently disappeared.
+ * @returns false when NO turned-on entry is found: the list belongs to another project
+ */
+function assertTurnedOnEntriesFound(
+  claude: readonly ClaudeHookEntry[],
+  turnedOn: readonly TurnedOnEntry[]
+): boolean {
+  const found = turnedOn.map((key) => ({
+    key,
+    count: claude.filter((e) => sameEntry(e, key)).length,
+  }));
+  if (found.every(({ count }) => count === 0)) return false;
+  const wrong = found.filter(({ count }) => count !== 1);
+  if (wrong.length > 0) {
+    throw new Error(
+      `The Codex hook list was not written: ${wrong
+        .map(({ key, count }) =>
+          count === 0
+            ? `${describeKey(key)} is no longer in .claude/settings.json`
+            : `${describeKey(key)} was found ${count} times in .claude/settings.json`
+        )
+        .join("; ")}. Update packages/domain/src/compile/targets/codex-hook-policy.ts to match.`
+    );
+  }
+  return true;
+}
+
+function classify(entry: ClaudeHookEntry, leftOut: readonly LeftOutEntry[]): ClassifiedEntry {
+  if (classifyCodexEvent(entry.event)?.status === "rejected") {
+    return {
+      ...entry,
+      class: "never",
+      reason: `Codex rejects the event \`${entry.event}\` as an unknown configuration field`,
+    };
+  }
+  const known = leftOut.find((e) => sameEntry(e, entry));
+  if (known) return { ...entry, class: "left-out", reason: known.reason, needs: known.needs };
+  if (classifyClaudeMatcher(entry.claudeMatcher) === "cannot-fire") {
+    return { ...entry, class: "cannot-run", reason: "the matcher names only tools Codex lacks" };
+  }
+  return { ...entry, class: "not-turned-on", reason: NOT_TURNED_ON_REASON };
+}
+
+function diagnose(
+  claude: readonly ClaudeHookEntry[],
+  turnedOn: readonly TurnedOnEntry[]
+): ManifestDiagnostic[] {
+  const out: ManifestDiagnostic[] = [];
+  for (const event of new Set(claude.map((e) => e.event))) {
+    const fact = classifyCodexEvent(event);
+    if (fact?.status === "rejected") {
+      out.push({
+        kind: "rejected-event",
+        text: `Codex rejects the event ${event}: its entries are never written`,
+      });
+    } else if (!fact) {
+      out.push({
+        kind: "unknown-event",
+        text: `the Codex contract has no row for the event ${event}: its entries are not written`,
+      });
+    }
+  }
+  for (const matcher of new Set(claude.map((e) => e.claudeMatcher))) {
+    if (classifyClaudeMatcher(matcher) === "unknown") {
+      out.push({
+        kind: "unknown-tool",
+        text: `the Codex contract cannot classify the matcher "${matcher}": its entries are not written`,
+      });
+    }
+  }
+  for (const key of turnedOn) {
+    const entry = claude.find((e) => sameEntry(e, key));
+    if (!entry) continue;
+    for (const field of ["timeout", "statusMessage"] as const) {
+      if (entry[field] !== key[field]) {
+        out.push({
+          kind: "differs-from-claude",
+          text: `${describeKey(key)}: ${field} is ${JSON.stringify(entry[field])} for Claude and stays ${JSON.stringify(key[field])} for Codex`,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+interface CodexGroup {
+  matcher?: string;
+  hooks: { type: "command"; command: string; timeout?: number; statusMessage?: string }[];
+}
+
+/** One group with one handler per entry, so that a new entry adds one trust key and moves none. */
+function codexGroup(entry: TurnedOnEntry): CodexGroup {
+  if (classifyCodexEvent(entry.event)?.status !== "measured") {
+    throw new Error(
+      `${describeKey(entry)} is turned on, but Codex has not been seen to fire ${entry.event}`
+    );
+  }
+  let { timeout } = entry;
+  if (entry.event === SESSION_END) {
+    if (!entry.finishesWithinSessionEndLimit) {
+      throw new Error(
+        `${describeKey(entry)}: Codex kills a SessionEnd hook after ${CODEX_SESSION_END_MAX_SECONDS} seconds, and the entry is not marked as finishing within them`
+      );
+    }
+    timeout = Math.min(timeout ?? CODEX_SESSION_END_MAX_SECONDS, CODEX_SESSION_END_MAX_SECONDS);
+  }
+  const { matcher } = toCodexMatcher(entry.claudeMatcher, entry.leaveOut);
+  return {
+    ...(matcher === undefined ? {} : { matcher }),
+    hooks: [
+      {
+        type: "command",
+        command: codexHookCommand(entry.script),
+        ...(timeout === undefined ? {} : { timeout }),
+        ...(entry.statusMessage === undefined ? {} : { statusMessage: entry.statusMessage }),
+      },
+    ],
+  };
+}
+
+/** `description` is the one top-level field besides `hooks`; an unknown one voids the file. */
+const JSON_DESCRIPTION =
+  "Generated by minsky compile. Do not edit directly. Made from .claude/settings.json and " +
+  "packages/domain/src/compile/targets/codex-hook-policy.ts; what is left out, and why: " +
+  ".codex/hooks.withheld.md";
+
+function renderJson(turnedOn: readonly TurnedOnEntry[]): string {
+  const hooks: Record<string, CodexGroup[]> = {};
+  for (const entry of turnedOn) (hooks[entry.event] ??= []).push(codexGroup(entry));
+  return `${JSON.stringify({ description: JSON_DESCRIPTION, hooks }, null, 2)}\n`;
+}
+
+/** `mcp__.+__session_exec` reads better as `session_exec` in prose. */
+function toolLabel(name: string): string {
+  return `\`${name.replace(/^mcp__(?:\.\+|minsky)__/, "")}\``;
+}
+
+function matcherLabel(entry: ClaudeEntryKey): string {
+  if (entry.claudeMatcher === undefined) return "";
+  const names = entry.claudeMatcher
+    .replace(/^\^\(\?:|^\^/, "")
+    .replace(/\)\$$|\$$/, "")
+    .split("|");
+  return ` on ${names.map(toolLabel).join(", ")}`;
+}
+
+function entryLine(entry: ClaudeEntryKey): string {
+  return `- ${entry.event}: \`${entry.script}\`${matcherLabel(entry)}`;
+}
+
+function narrowerLines(turnedOn: readonly TurnedOnEntry[]): string[] {
+  return turnedOn.flatMap((entry) => {
+    const notes: string[] = [];
+    if (entry.leaveOut?.length) {
+      notes.push(`not turned on for ${entry.leaveOut.map(toolLabel).join(", ")}`);
+    }
+    const { dropped } = toCodexMatcher(entry.claudeMatcher, entry.leaveOut);
+    if (dropped.length > 0) {
+      notes.push(`Codex has no tool named ${dropped.map(toolLabel).join(", ")}`);
+    }
+    return notes.length > 0 ? [`- ${entry.event}: \`${entry.script}\`: ${notes.join("; ")}`] : [];
+  });
+}
+
+function renderWithheld(
+  entries: readonly ClassifiedEntry[],
+  turnedOn: readonly TurnedOnEntry[],
+  counts: Record<CodexEntryClass, number>,
+  diagnostics: readonly ManifestDiagnostic[]
+): string {
+  const of = (c: CodexEntryClass) => entries.filter((e) => e.class === c);
+  const list = (lines: string[]) => (lines.length > 0 ? lines : ["None."]);
+  const reported = diagnostics.filter((d) => d.kind !== "rejected-event");
+  const facts = (rows: Readonly<Record<string, { basis: string; codexVersion: string }>>) =>
+    Object.entries(rows).map(([name, f]) => ({ name, basis: `${f.basis}, ${f.codexVersion}` }));
+
+  return `${[
+    "<!-- Generated by minsky compile. Do not edit directly. -->",
+    "",
+    "# Claude hook entries that Codex does not run",
+    "",
+    `\`.claude/settings.json\` has ${entries.length} hook entries. \`.codex/hooks.json\` has ${counts.emitted} of them.`,
+    "The rest are below. Codex does not read this file.",
+    "",
+    "To turn an entry on for Codex, add it to",
+    "`packages/domain/src/compile/targets/codex-hook-policy.ts`, after checking that its script does",
+    "its job with what Codex sends.",
+    "",
+    "## Left out of the earlier hand-made list",
+    "",
+    "These were on. They cannot do their job on Codex, so no check is lost.",
+    "",
+    ...list(
+      of("left-out").flatMap((e) => [
+        entryLine(e),
+        `  - Why: ${e.reason}`,
+        `  - What it needs: ${e.needs}`,
+      ])
+    ),
+    "",
+    "## Never",
+    "",
+    "Codex rejects these events as unknown configuration fields.",
+    "",
+    ...list(of("never").map(entryLine)),
+    "",
+    "## Cannot run as written",
+    "",
+    "The matcher names only tools that Codex is not known to have.",
+    "",
+    ...list(of("cannot-run").map(entryLine)),
+    "",
+    "## Not turned on",
+    "",
+    `For each of these: ${NOT_TURNED_ON_REASON}. An entry added to Claude's list lands here.`,
+    "",
+    "The `dispatch-*` entries run every check registered with the guard dispatcher, among them the",
+    "ones against printing secret files and against killing many processes. None of those checks",
+    "runs on Codex.",
+    "",
+    ...list(of("not-turned-on").map(entryLine)),
+    "",
+    "## Narrower than Claude",
+    "",
+    "These run on Codex, but for fewer tools than on Claude.",
+    "",
+    ...list(narrowerLines(turnedOn)),
+    "",
+    "Not run, so not certain:",
+    "",
+    "- `session_edit_file` and `session_edit-file`: Codex turns `-` into `_`, and when two names",
+    "  become equal it adds a hash to both. The matchers that name `session_edit_file` may miss both.",
+    "- With a model name Codex does not know, file edits go through the shell. Hooks see `Bash`, and",
+    "  no edit hook runs.",
+    "- The `mcp__github__` matchers match only where a server named `github` is configured.",
+    "",
+    "## Reported by the compile",
+    "",
+    ...list(reported.map((d) => `- ${d.text}`)),
+    "",
+    "## What this rests on",
+    "",
+    `Checked against Codex ${CODEX_CONTRACT_VERSION}. Measurements: \`docs/architecture/codex-hook-runtime.md\`.`,
+    "",
+    "Events:",
+    "",
+    ...facts(CODEX_EVENTS).map(
+      ({ name, basis }) => `- \`${name}\`: ${CODEX_EVENTS[name]?.status} (${basis})`
+    ),
+    "",
+    "Tools a Claude matcher can name:",
+    "",
+    ...facts(CODEX_TOOLS).map(
+      ({ name, basis }) =>
+        `- \`${name}\`: ${CODEX_TOOLS[name]?.fires ? "fires" : "no such Codex tool known"} (${basis})`
+    ),
+    "- `mcp__<server>__<tool>`: fires (live, 0.179.0, with other servers than Minsky's)",
+  ].join("\n")}\n`;
+}
+
+/** `a, b (3)`: names in first-seen order, with a count where one repeats. */
+function namesWithCounts(entries: readonly ClassifiedEntry[]): string {
+  const counts = new Map<string, number>();
+  for (const { script } of entries) counts.set(script, (counts.get(script) ?? 0) + 1);
+  return [...counts].map(([name, n]) => (n > 1 ? `${name} (${n})` : name)).join(", ");
+}
+
+/**
+ * @throws when a turned-on entry is missing from Claude's list or found twice, or cannot work on
+ *   Codex by the contract. Nothing may be written then: a check would disappear without a word.
+ */
+export function buildCodexHookManifest(
+  hooks: ClaudeHooksBlock,
+  lists: { turnedOn: readonly TurnedOnEntry[]; leftOut: readonly LeftOutEntry[] } = {
+    turnedOn: CODEX_TURNED_ON,
+    leftOut: CODEX_LEFT_OUT,
+  }
+): CodexHookManifest | { kind: "none"; reason: string } {
+  const { turnedOn, leftOut } = lists;
+  const claude = claudeHookEntries(hooks);
+  if (!assertTurnedOnEntriesFound(claude, turnedOn)) {
+    return {
+      kind: "none",
+      reason: "none of the hook entries turned on for Codex is in .claude/settings.json",
+    };
+  }
+
+  const json = renderJson(turnedOn);
+  const entries = claude.map(
+    (entry): ClassifiedEntry =>
+      turnedOn.some((key) => sameEntry(key, entry))
+        ? { ...entry, class: "emitted" }
+        : classify(entry, leftOut)
+  );
+  const counts: Record<CodexEntryClass, number> = {
+    emitted: 0,
+    "left-out": 0,
+    never: 0,
+    "cannot-run": 0,
+    "not-turned-on": 0,
+  };
+  for (const entry of entries) counts[entry.class]++;
+  const diagnostics = diagnose(claude, turnedOn);
+
+  const summary =
+    `Codex hook list: ${counts.emitted} of ${entries.length} Claude entries written; ` +
+    `${counts["left-out"]} left out, ${counts.never} on events Codex rejects, ` +
+    `${counts["cannot-run"]} on tools Codex lacks, ${counts["not-turned-on"]} not turned on` +
+    `${counts["not-turned-on"] > 0 ? `: ${namesWithCounts(entries.filter((e) => e.class === "not-turned-on"))}` : ""}. ` +
+    `Reasons: .codex/hooks.withheld.md`;
+
+  return {
+    kind: "manifest",
+    json,
+    withheld: renderWithheld(entries, turnedOn, counts, diagnostics),
+    summary,
+    counts,
+    entries,
+    diagnostics,
+  };
+}
