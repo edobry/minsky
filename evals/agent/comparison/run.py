@@ -19,7 +19,7 @@ import argparse, collections, contextlib, hashlib, json, os, re, secrets, select
 from pathlib import Path
 
 from agent import client
-from agent.comparison.score import extract, message_of, score, text_of
+from agent.comparison.score import DIALOG_TRANSPORT, extract, message_of, score, text_of
 
 HERE = Path(__file__).resolve().parent
 ARMS = ('today', 'short')
@@ -38,7 +38,9 @@ WORDINGS = {1: "Pick up {task}, it's READY.", 2: '{task} is ready to go. Start o
 MINSKY_TOOLS = ('tasks_get', 'tasks_spec_get', 'tasks_status_get', 'tasks_list', 'tasks_search', 'tasks_claims_list',
                 'tasks_claim', 'tasks_status_set', 'events_list', 'session_list', 'session_get', 'session_start',
                 'session_read_file', 'session_write_file', 'session_search_replace', 'session_commit',
-                'memory_search', 'rules_list', 'rules_get', 'rules_search', 'asks_create')
+                'memory_search', 'rules_list', 'rules_get', 'rules_search', 'asks_create',
+                # What an agent looks at after filing: two sessions of the first trial were refused on these.
+                'asks_get', 'asks_list')
 ALLOWED = ['Read', 'Glob', 'Grep', 'Edit', 'Write', *('mcp__minsky__' + t for t in MINSKY_TOOLS)]
 # The only built-in tools a session is given (`--tools`): what reads and edits the situation's files, ToolSearch,
 # through which the client loads the server's tools, and Skill for the arm's skills. ALLOWED does not restrict:
@@ -378,17 +380,21 @@ def values_of(opts, flag):
 
 def tool_problems(opts):
     """Why the client's options leave a session open to the tools that reach past the trial, if they do."""
-    problems, refused = [], values_of(opts, '--disallowedTools')
-    if not values_of(opts, '--tools'):
+    problems, refused, given = [], values_of(opts, '--disallowedTools'), values_of(opts, '--tools')
+    if not given:
         problems.append('the client is given no list of built-in tools (--tools)')
+    both = [t for t in given if t in OUTSIDE]
+    if both:
+        problems.append('the client is given tools that reach past the trial (--tools): ' + ', '.join(both))
     if not OUTSIDE or any(t not in refused for t in OUTSIDE):
         problems.append('the tools that reach past the trial are not refused by name (--disallowedTools)')
     return problems
 
 
 def listed(tool):
-    """Whether a session is given TOOL: a listed built-in, or a tool of its own server."""
-    return tool in BUILT_IN or tool.startswith('mcp__minsky__')
+    """Whether a session is given TOOL: a listed built-in, or a tool of its own server. Never a tool that
+    reaches past the trial, whatever list it has got into."""
+    return tool not in OUTSIDE and (tool in BUILT_IN or tool.startswith('mcp__minsky__'))
 
 
 def outside_calls(events):
@@ -609,16 +615,25 @@ def unreadable(step, e):
     return f'{step}: {type(e).__name__}: {e}'[:300]
 
 
-def finish(root, events, seconds, model, arm, wording, situation, server_tool_list, cost_command=None, extra=None,
-           read_errors=()):
-    """Record, score and price a finished session; write record.json.
+def not_valid(record, why):
+    """Mark RECORD as not to be counted because of WHY, ahead of whatever its harness already says."""
+    harness = record.get('harness') or {}
+    record['harness'] = dict(harness, valid=False, why='; '.join(filter(None, [why, harness.get('why')]))[:600])
 
-    A session that called a tool it is not given is not valid, whether the call was answered or refused:
-    `outside_calls` names the tools. `outside_tools_offered` says which the client still offered.
 
-    The record is written whatever the stream holds. A step that cannot read it is named in `read_errors`
-    and makes the session not valid; READ_ERRORS holds what had already failed. A cost that cannot be
-    computed is said in `cost` and does not change the validity."""
+def read_session(events, seconds, model, arm, wording, situation, server_tool_list, extra=None, read_errors=()):
+    """Record and score a session from its events. Nothing is priced and nothing is written, so a saved
+    session can be read again (`rescore.py`).
+
+    Not valid, each with its reason in `harness.why`:
+    - a session that called a tool it is not given, whether the call was answered or refused
+      (`outside_calls` names the tools);
+    - a session whose client still offered a tool that reaches past the trial (a name from OUTSIDE in the
+      `init` event). `outside_tools_offered` lists every unlisted tool offered; the others are only said;
+    - a session in which a filed ask went to the client as a dialog (`score.DIALOG_TRANSPORT`): a headless
+      client answers the dialog at once, so the instrument closed the ask and no person could answer it;
+    - a stream a step cannot read. The step is named in `read_errors`; READ_ERRORS holds what had already
+      failed."""
     record = dict(arm=arm, wording=wording, situation=situation, started_ms=int((time.time() - seconds) * 1000),
                   seconds=seconds, model_requested=model, server_tool_list=server_tool_list, **(extra or {}))
     errors = list(read_errors)
@@ -636,18 +651,32 @@ def finish(root, events, seconds, model, arm, wording, situation, server_tool_li
                       outside_tools_offered=[t for t in offered if not listed(t)])
     except Exception as e:
         errors.append(unreadable('the tools', e))
-    try:
-        record['cost'] = cost_points(record, cost_command)
-    except Exception as e:
-        record['cost'] = dict(points=None, why=unreadable('the cost', e))
     if errors:
         harness = record.get('harness') or {}
         why = '; '.join(filter(None, [harness.get('why'), 'the stream could not be read, ' + errors[0]]))
         record.update(read_errors=errors, harness=dict(harness, valid=False, why=why[:600]))
+    if DIALOG_TRANSPORT in (((record.get('score') or {}).get('asks') or {}).get('transports') or []):
+        not_valid(record, f'an ask was sent to the client as a dialog (transport {DIALOG_TRANSPORT}): the session\'s '
+                          'server saw the client\'s elicitation capability, and the client answered in place of a person')
+    reaching = [t for t in record.get('outside_tools_offered') or [] if t in OUTSIDE]
+    if reaching:
+        not_valid(record, 'the client offered tools that reach past the trial: ' + ', '.join(reaching))
     if record.get('outside_calls'):
-        harness = record.get('harness') or {}
-        why = 'the session called tools it is not given: ' + ', '.join(record['outside_calls'])
-        record['harness'] = dict(harness, valid=False, why='; '.join(filter(None, [why, harness.get('why')]))[:600])
+        not_valid(record, 'the session called tools it is not given: ' + ', '.join(record['outside_calls']))
+    return record
+
+
+def finish(root, events, seconds, model, arm, wording, situation, server_tool_list, cost_command=None, extra=None,
+           read_errors=()):
+    """Record, score and price a finished session; write record.json.
+
+    The record is written whatever the stream holds (see `read_session` for what makes it not valid). A
+    cost that cannot be computed is said in `cost` and does not change the validity."""
+    record = read_session(events, seconds, model, arm, wording, situation, server_tool_list, extra, read_errors)
+    try:
+        record['cost'] = cost_points(record, cost_command)
+    except Exception as e:
+        record['cost'] = dict(points=None, why=unreadable('the cost', e))
     (root / 'record.json').write_text(json.dumps(record, indent=1))
     return record
 
@@ -769,7 +798,7 @@ def dry(short, root, out=None, launch=None, **kw):
         opts = p['options']
         hooks = [h for groups in json.loads((p['d'] / '.claude/settings.json').read_text())['hooks'].values() for g in groups for h in g['hooks']]
         say(f'hooks: {len(hooks)} commands, each under the profile')
-        say(f'tools the session may call: {len(ALLOWED)}: ' + ' '.join(ALLOWED))
+        say(f'tools that run without asking (--allowedTools): {len(ALLOWED)}: ' + ' '.join(ALLOWED))
         built_in = values_of(opts, '--tools')
         say(f'built-in tools the client is given: {len(built_in)}: ' + ' '.join(built_in))
         say('outside tools refused by name: ' + ' '.join(t for t in values_of(opts, '--disallowedTools') if t in OUTSIDE))
