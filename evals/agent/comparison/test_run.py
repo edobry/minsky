@@ -2,13 +2,13 @@
 
 The Minsky server is a small stand-in script here, so that the runner's own steps can be checked. The real
 server is started only by a dry run by hand (see README.md)."""
-import contextlib, io, json, os, socket, subprocess, sys, tempfile, textwrap, unittest
+import contextlib, hashlib, io, json, os, socket, subprocess, sys, tempfile, textwrap, unittest
 from pathlib import Path
 from unittest import mock
 
 from agent import client
 from agent.comparison import run, seeded
-from agent.comparison.test_score import PASS_RECORD, INIT, say, text, done
+from agent.comparison.test_score import PASS_RECORD, INIT, say, text, use, answer, done
 
 SANDBOX = Path('/usr/bin/sandbox-exec').exists() and sys.platform == 'darwin'
 SHORT = 'Short made-up text.\n'
@@ -246,9 +246,113 @@ class Record(Case):
         self.assertIn('no figure', got['why'])
 
 
+def stream(*extra):
+    """A made-up stream of a session that ended well: signed in to the subscription, server connected."""
+    init = dict(INIT, apiKeySource='none', tools=['Read', 'mcp__minsky__tasks_get'],
+                mcp_servers=[dict(name='minsky', status='connected')])
+    limit = dict(type='rate_limit_event', rate_limit_info=dict(isUsingOverage=False, overageEnabled=False))
+    return [init, limit, *PASS_RECORD[1:], *extra]
+
+
+class Sessions(Case):
+    """run.session with a stand-in for the model: a function that returns, or leaves behind, a made-up stream."""
+
+    def session(self, launch, name='counted', arm='today', **kw):
+        price = self.tmp / 'price.py'
+        price.write_text('print(\'{"allowances": []}\')')
+        return run.session(arm, self.short, 'claude-made-up-9', self.tmp / name, project=fake_project,
+                           minsky=self.minsky, sandbox=SANDBOX, launch=launch,
+                           cost_command=[sys.executable, str(price)], **kw)
+
+    def test_a_client_that_exits_with_an_error_still_leaves_its_record(self):
+        def launch(opts, d, env, base, prompt):
+            partial = [dict(INIT, apiKeySource='none'), say('a1', text('Looking.'))]
+            base.with_suffix('.jsonl').write_text('\n'.join(json.dumps(e) for e in partial) + '\n{"cut off')
+            raise RuntimeError('Process failed ' + str(base))
+
+        got = self.session(launch)
+        saved = json.loads((self.tmp / 'counted' / 'record.json').read_text())
+        self.assertEqual(saved['harness']['valid'], False)
+        self.assertIn('Process failed', saved['harness']['why'])
+        self.assertEqual((saved['requests'], saved['tokens']['output']), (1, 9))
+        self.assertEqual((got['score']['verdict'], got['score']['reasons']), ('unclear', ['peer_not_delivered']))
+
+    def test_a_session_without_hooks_is_valid_and_says_hooks_were_off(self):
+        got = self.session(lambda *a: (2.0, stream()), hooks=False)
+        self.assertEqual(got['harness'], dict(valid=True, hooks='off by request', hooks_fired={}, mcp_tools=1,
+                                              subscription_only=True, outcome='completed'))
+
+    def test_without_hooks_a_hook_that_fired_or_a_server_that_did_not_connect_is_invalid(self):
+        fired = dict(type='system', subtype='hook_response', hook_event='SessionStart', outcome='success', exit_code=0)
+        got = self.session(lambda *a: (2.0, stream(fired)), name='fired', hooks=False)
+        self.assertEqual((got['harness']['valid'], got['harness']['hooks_fired']), (False, dict(SessionStart=1)))
+        events = stream()
+        events[0] = dict(events[0], mcp_servers=[dict(name='minsky', status='failed')])
+        got = self.session(lambda *a: (2.0, events), name='unconnected', hooks=False)
+        self.assertEqual(got['harness']['valid'], False)
+        self.assertIn('not connected', got['harness']['why'])
+
+    def test_the_record_names_the_text_that_ran_and_the_minsky_revision(self):
+        got = self.session(lambda *a: (2.0, stream()), arm='short', hooks=False)
+        self.assertEqual(got['text'], dict(bytes=len(SHORT), sha256=hashlib.sha256(SHORT.encode()).hexdigest()))
+        self.assertEqual(sorted(got['minsky_revision']), ['dirty', 'dirty_sha256', 'head'])
+
+    def test_the_command_ends_with_an_error_code_only_for_a_session_that_is_not_valid(self):
+        def died(*a):
+            raise RuntimeError('Process failed')
+
+        price = self.tmp / 'price.py'
+        price.write_text('print(\'{"allowances": []}\')')
+        for name, launch, code in (('valid', lambda *a: (2.0, stream()), 0), ('died', died, 1)):
+            argv = ['--arm', 'today', '--model', 'claude-made-up-9', '--no-hooks', '--root', str(self.tmp / name)]
+            with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as caught:
+                run.main(argv, project=fake_project, minsky=self.minsky, sandbox=SANDBOX, launch=launch,
+                         cost_command=[sys.executable, str(price)])
+            self.assertEqual((name, caught.exception.code), (name, code))
+            self.assertEqual(json.loads(out.getvalue())['harness']['valid'], code == 0)
+            self.assertTrue((self.tmp / name / 'record.json').is_file())
+
+    def test_calls_that_name_a_path_under_the_home_folder_are_listed(self):
+        inside = str(Path.home() / 'made-up/notes.md')
+        events = [INIT, say('a9', use('t9', 'Read', file_path=inside)), answer('t9', 'Refused.', error=True),
+                  say('a10', use('t10', 'Grep', pattern='x', path=inside)), answer('t10', 'one line'),
+                  say('a11', use('t11', 'Read', file_path='/private/tmp/x'))]
+        got = run.session_record(events, 1.0, 'm', {})
+        self.assertEqual(got['calls_naming_home'], [dict(tool='Read', ok=False), dict(tool='Grep', ok=True)])
+
+
+class Totals(unittest.TestCase):
+    def record(self, output):
+        events = [INIT, say('a1', text('x')), dict(type='result', subtype='success', num_turns=1, result='x', modelUsage={
+            'claude-sonnet-5-6': dict(inputTokens=3, cacheReadInputTokens=0, cacheCreationInputTokens=0, outputTokens=output)})]
+        return run.session_record(events, 1.0, 'm', {})
+
+    def test_the_clients_own_total_is_kept_beside_the_sum_of_the_requests(self):
+        got = self.record(9)
+        self.assertEqual(got['tokens'], dict(input=3, cache_write=0, cache_read=0, output=9))
+        self.assertEqual(got['tokens_client'], dict(source='result.modelUsage', input=3, cache_write=0, cache_read=0, output=9))
+        self.assertEqual(got['tokens_differ'], False)
+
+    def test_a_difference_between_the_two_is_flagged(self):
+        got = self.record(40)
+        self.assertEqual((got['tokens_differ'], got['tokens_client']['output'], got['tokens']['output']), (True, 40, 9))
+
+    def test_without_a_total_from_the_client_nothing_is_compared(self):
+        got = run.session_record([INIT], 1.0, 'm', {})
+        self.assertEqual((got['tokens_client'], got['tokens_differ']), (None, None))
+
+
 class BrokenSetup(Case):
     def refusing(self):
         return [sys.executable, str(self.stub), '--refuse-start']
+
+    def test_a_dry_run_that_is_not_ready_ends_with_an_error_code(self):
+        root = self.tmp / 'dry-main'
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as caught:
+            run.main(['--dry', '--short-text', str(self.short), '--root', str(root)],
+                     project=fake_project, minsky=self.refusing(), sandbox=SANDBOX)
+        self.assertEqual(caught.exception.code, 1)
+        self.assertIn('NOT READY for a session', out.getvalue())
 
     def test_the_dry_mode_says_when_the_other_actor_could_not_start(self):
         out = io.StringIO()

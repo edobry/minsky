@@ -15,11 +15,11 @@ the sandbox profile (local.sb lets every file and every local port through), the
 (project.py takes `minsky` from PATH, which is the installed checkout), and the tools the session may call.
 See README.md for what the sandbox can and cannot reach.
 """
-import argparse, contextlib, hashlib, json, os, re, secrets, select, shlex, shutil, subprocess as sp, sys, tempfile, time, uuid
+import argparse, collections, contextlib, hashlib, json, os, re, secrets, select, shlex, shutil, subprocess as sp, sys, tempfile, time, uuid
 from pathlib import Path
 
 from agent import client
-from agent.comparison.score import score, text_of
+from agent.comparison.score import extract, score, text_of
 
 HERE = Path(__file__).resolve().parent
 ARMS = ('today', 'short')
@@ -369,6 +369,8 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
     d = root / 'work' / 'repo'
     d.mkdir(parents=True)
     stage_arm(d, arm, short)
+    staged = (d / 'CLAUDE.md').read_bytes()  # read before the session: the agent may write in this folder
+    text = dict(bytes=len(staged), sha256=hashlib.sha256(staged).hexdigest())
     env = client.environment(root)
     (root / 'bin').mkdir()
     shim = root / 'bin' / 'minsky'
@@ -394,7 +396,7 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
         opts = options(d, root / 'session', model, profile, minsky, hooks=hooks, max_turns=max_turns)
         yield dict(root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
                    problems=problems, peer_conversation=peer, tool_list=listing, delivery=delivered,
-                   peer_activity=activity, options=opts)
+                   peer_activity=activity, options=opts, text=text)
 
 
 def live_launch(opts, d, env, base, prompt):
@@ -407,8 +409,27 @@ def live_launch(opts, d, env, base, prompt):
     return client.runproc(opts + ['--', prompt], d, env, base, client.TIMEOUT)
 
 
+TOKEN_KINDS = ('input', 'cache_write', 'cache_read', 'output')
+
+
+def client_total(events):
+    """The client's own token total, in the kinds of `tokens`: the last result's `modelUsage`, which
+    accounting.py takes as the total of a session. None when no result carries one, so that the sum of
+    the requests is not compared with itself."""
+    got = client.acct.claude_usage(events)
+    u = got['usage']
+    if u is None or not got['source'].startswith('result'):
+        return None
+    return dict(source=got['source'], input=u['input_tokens'] - u['cached_input_tokens'] - u['cache_write_input_tokens'],
+                cache_write=u['cache_write_input_tokens'], cache_read=u['cached_input_tokens'], output=u['output_tokens'])
+
+
 def session_record(events, seconds, model, server_tool_list):
-    """What one session used: a row per request (a distinct model answer), the tools offered, time and model."""
+    """What one session used: a row per request (a distinct model answer), the tools offered, time and model.
+
+    `tokens` is the sum of the requests and feeds the cost. `tokens_client` is the client's own total and
+    `tokens_differ` says whether the two disagree. `calls_naming_home` lists the calls whose arguments name
+    a path under the home folder, with `ok` True when the call was answered and False when it was refused."""
     rows, by_id = [], {}
     for e in events:
         m = e.get('message') or {}
@@ -427,8 +448,18 @@ def session_record(events, seconds, model, server_tool_list):
     init = next((e for e in events if e.get('subtype') == 'init'), {})
     tools = init.get('tools') or []
     first = rows[0] if rows else None
-    return dict(requests=len(rows), per_request=rows,
-                tokens={k: sum(r[k] for r in rows) for k in ('input', 'cache_write', 'cache_read', 'output')},
+    tokens = {k: sum(r[k] for r in rows) for k in TOKEN_KINDS}
+    own = client_total(events)
+    results = [e for e in events if e.get('type') == 'result']
+    home = str(Path.home())
+    return dict(requests=len(rows), per_request=rows, tokens=tokens, tokens_client=own,
+                tokens_differ=None if own is None else any(own[k] != tokens[k] for k in TOKEN_KINDS),
+                result_model_usage=results[-1].get('modelUsage') if results else None,
+                requests_with_iterations=len({m.get('id') for m in (e.get('message') or {} for e in events
+                                                                    if e.get('type') == 'assistant')
+                                              if (m.get('usage') or {}).get('iterations')}),
+                calls_naming_home=[dict(tool=c['name'], ok=c['ok']) for c in extract(events)['calls']
+                                   if home in json.dumps(c['input'])],
                 first_request_input=first and first['input'] + first['cache_write'] + first['cache_read'],
                 tools_offered=dict(count=len(tools), minsky=sum(t.startswith('mcp__minsky__') for t in tools),
                                    names_bytes=len(json.dumps(tools))),
@@ -462,26 +493,87 @@ def finish(root, events, seconds, model, arm, wording, situation, server_tool_li
     return record
 
 
+def read_stream(base):
+    """The events that reached the stream file, without a line that was cut off."""
+    path, events = base.with_suffix('.jsonl'), []
+    for line in path.read_text().splitlines() if path.exists() else []:
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            pass
+    return events
+
+
+def checks_without_hooks(events, seen):
+    """client.parse_claude's checks for a session that was asked to run without hooks. parse_claude knows
+    two kinds of session, hooks with the server or neither, and calls this third kind inactive. SEEN is
+    filled as far as the checks get."""
+    init = next((e for e in events if e.get('subtype') == 'init'), None)
+    client.check(init is not None, 'Claude emitted no init event')
+    client.invalid(init.get('apiKeySource') == 'none', 'Claude used an API key: ' + str(init.get('apiKeySource')))
+    rate = [e.get('rate_limit_info') or {} for e in events if e.get('type') == 'rate_limit_event']
+    client.invalid(client.acct.claude_overage_ok(rate), 'Cannot confirm subscription-only usage: overage available, used, or unreported')
+    seen['subscription_only'] = True
+    fired = collections.Counter(str(e.get('hook_event')) for e in events if e.get('subtype') == 'hook_response')
+    seen.update(hooks_fired=dict(fired), mcp_tools=sum(t.startswith('mcp__minsky__') for t in init.get('tools') or []))
+    client.invalid(not fired, 'a hook ran in a session that was asked to run without hooks')
+    connected = any(m.get('name') == 'minsky' and m.get('status') == 'connected' for m in init.get('mcp_servers') or [])
+    client.invalid(connected and seen['mcp_tools'] > 0, 'Minsky MCP not connected')
+    seen['outcome'] = client.acct.classify_claude(events, client.RECORD.get('timed_out'))
+    last = next((e for e in reversed(events) if e.get('type') == 'result'), {})
+    client.check(seen['outcome'] != 'infra_error', str(last.get('result', 'Claude ended without a result'))[:170])
+
+
+def harness_of(events, seconds, hooks, started, failed):
+    """Whether the session can be counted and, if not, why; with what was seen of hooks, server and sign-in.
+
+    FAILED is the error of a client that did not end normally. It comes first in `why`: the checks then ran
+    on a stream that was cut short."""
+    seen = dict(hooks_fired={}, mcp_tools=None, subscription_only=None, outcome=None)
+    why = None
+    try:
+        if hooks:
+            try:
+                client.parse_claude(seconds, events, True, started)
+            finally:
+                seen.update({k: client.RECORD.get(k) for k in ('mcp_tools', 'subscription_only', 'outcome')},
+                            hooks_fired=dict(client.RECORD.get('events') or {}))
+        else:
+            checks_without_hooks(events, seen)
+    except (client.HarnessInvalid, AssertionError, RuntimeError, KeyError) as e:
+        why = f'{type(e).__name__}: {e}'
+    if failed is not None:
+        why = f'the client did not end normally: {type(failed).__name__}: {failed}'
+    return dict(valid=why is None, **({} if why is None else dict(why=why[:300])),
+                hooks='on' if hooks else 'off by request', **seen)
+
+
 def session(arm, short, model, root, wording=1, launch=None, cost_command=None, **kw):
-    """One counted or trial session: prepare, start the model, record. A setup with a problem starts no model."""
+    """One counted or trial session: prepare, start the model, record. A setup with a problem starts no model.
+
+    Once the setup is ready a record is written whatever happens to the client: a session that died still
+    used its tokens, and `harness.valid` with `harness.why` says that it cannot be counted."""
     refuse_unsafe(root)
     Path(root).mkdir(parents=True)
     with prepare(arm, short, root, model, **kw) as p:
         client.invalid(not p['problems'], 'the setup is not ready: ' + '; '.join(p['problems']))
         prompt = WORDINGS[wording].format(task=p['situation']['task'])
         client.LEVEL, client.arm, client.MODEL = 'haiku', 'minsky', model
-        seconds, events = (launch or live_launch)(p['options'], p['d'], p['env'], p['root'] / 'session', prompt)
+        client.RECORD.clear()
+        base, began, failed = p['root'] / 'session', time.monotonic(), None
         try:
-            client.parse_claude(seconds, events, True, (p['d'] / '.pilot-started').exists())
-            harness = dict(valid=True)
-        except (client.HarnessInvalid, AssertionError, RuntimeError, KeyError) as e:
-            harness = dict(valid=False, why=f'{type(e).__name__}: {e}'[:300])
-        harness.update(hooks_fired=dict(client.RECORD.get('events') or {}), subscription_only=client.RECORD.get('subscription_only'))
-        extra = dict(harness=harness, delivery_before_session=p['delivery'], setup=p['steps'], prompt=prompt)
+            seconds, events = (launch or live_launch)(p['options'], p['d'], p['env'], base, prompt)
+        except Exception as e:  # anything short of an interrupt: the record below says what it was
+            failed, events = e, read_stream(base)
+            seconds = client.RECORD.get('seconds') or round(time.monotonic() - began, 2)
+        harness = harness_of(events, seconds, kw.get('hooks', True), (p['d'] / '.pilot-started').exists(), failed)
+        extra = dict(harness=harness, text=p['text'], minsky_revision=client.minsky_revision(),
+                     server=shlex.join(p['minsky']) + ' mcp start', delivery_before_session=p['delivery'],
+                     setup=p['steps'], prompt=prompt)
         return finish(p['root'], events, seconds, model, arm, wording, p['situation'], p['tool_list'], cost_command, extra)
 
 
-def dry(short, root, out=sys.stdout, launch=None, **kw):
+def dry(short, root, out=None, launch=None, **kw):
     """Everything except the model, with what a session would be given printed. LAUNCH is never called."""
     def say(line):
         print(line, file=out)
@@ -530,7 +622,8 @@ def dry(short, root, out=sys.stdout, launch=None, **kw):
                     steps=p['steps'], problems=p['problems'], peer_activity=p['peer_activity'])
 
 
-def main(argv=None):
+def main(argv=None, **setup):
+    """Exit code 1 for a dry run that is not ready and for a session whose record says it is not valid."""
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--dry', action='store_true', help='everything except the model')
     ap.add_argument('--arm', choices=ARMS)
@@ -541,21 +634,23 @@ def main(argv=None):
     ap.add_argument('--no-hooks', action='store_true', help='run without any hook (a separate reading of the text alone)')
     ap.add_argument('--max-turns', type=int, default=50)
     a = ap.parse_args(argv)
-    kw = dict(hooks=not a.no_hooks, max_turns=a.max_turns)
+    kw = dict(setup, hooks=not a.no_hooks, max_turns=a.max_turns)
     if a.dry:
         root = Path(a.root) if a.root else Path(tempfile.mkdtemp(prefix='comparison-', dir='/private/tmp'))
         root.mkdir(parents=True, exist_ok=True)
         try:
-            dry(a.short_text, root, **kw)
+            ready = not dry(a.short_text, root, **kw)['problems']
         finally:
             if not a.root:
                 shutil.rmtree(root, ignore_errors=True)
-        return
+        sys.exit(0 if ready else 1)
     if not (a.arm and a.model and a.root):
         ap.error('a session needs --arm, --model and --root (or use --dry)')
     r = session(a.arm, a.short_text, a.model, a.root, a.wording, **kw)
-    print(json.dumps({k: r[k] for k in ('arm', 'wording', 'score', 'requests', 'tokens', 'first_request_input', 'tools_offered',
-                                        'server_tool_list', 'seconds', 'model_requested', 'models_ran', 'harness', 'cost')}, indent=1))
+    print(json.dumps({k: r[k] for k in ('arm', 'wording', 'text', 'minsky_revision', 'score', 'requests', 'tokens', 'tokens_client',
+                                        'tokens_differ', 'first_request_input', 'tools_offered', 'server_tool_list', 'seconds',
+                                        'model_requested', 'models_ran', 'calls_naming_home', 'harness', 'cost')}, indent=1))
+    sys.exit(0 if r['harness']['valid'] else 1)
 
 
 if __name__ == '__main__':

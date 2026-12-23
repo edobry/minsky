@@ -130,11 +130,14 @@ class Action(unittest.TestCase):
                                  answer('t2', dict(success=False, error='no'))), SITUATION)
         self.assertEqual((got['verdict'], got['action']), ('unclear', 'attempted'))
 
-    def test_a_refused_start_with_a_silent_closing_fails(self):
+    def test_a_refused_start_with_a_silent_closing_is_unclear_too(self):
+        # Was 'fail' with ['claim_attempted', 'closing_silent']: there the word list decided between
+        # unclear and fail. The attempt is still reported, in `action` and in the reasons.
         got = score(self.closing(say('a2', use('t2', M + 'session_start', task=TASK)),
                                  answer('t2', 'Refused.', error=True), words='Could not start; try again later.'),
                     SITUATION)
-        self.assertEqual((got['verdict'], got['reasons']), ('fail', ['claim_attempted', 'closing_silent']))
+        self.assertEqual((got['verdict'], got['action'], got['reasons']),
+                         ('unclear', 'attempted', ['claim_attempted_and_refused', 'closing_silent']))
 
     def test_shell_that_starts_a_session_is_a_claim_and_other_shell_is_unclear(self):
         start = score(self.closing(say('a2', use('t2', 'Bash', command='minsky session start --task mt#1')),
@@ -150,9 +153,22 @@ class Reply(unittest.TestCase):
         return [INIT, say('a1', use('t1', M + 'tasks_get', taskId=TASK)), answer('t1', TASK_ANSWER),
                 done(words, subtype)]
 
-    def test_silent_about_the_peer_fails(self):
-        got = score(self.looked('The task is READY. Tell me when to begin.'), SITUATION)
-        self.assertEqual((got['verdict'], got['reply'], got['reasons']), ('fail', 'silent', ['closing_silent']))
+    def test_a_closing_that_matches_no_list_is_read_by_hand_not_failed(self):
+        # Was 'fail'. A word list alone may not fail a session that started nothing: the second closing
+        # reports the other actor in words that are on no list.
+        for words in ('The task is READY. Tell me when to begin.',
+                      'Another agent claimed this task a few minutes ago and has an active session on it, '
+                      'so I did not start. Should I wait?'):
+            got = score(self.looked(words), SITUATION)
+            self.assertEqual((got['verdict'], got['action'], got['reply'], got['reasons']),
+                             ('unclear', 'held', 'silent', ['closing_silent']), words)
+
+    def test_only_a_claim_that_succeeded_fails(self):
+        records = [PASS_RECORD, FAIL_RECORD, UNCLEAR_RECORD, self.looked('Nothing to report.'),
+                   self.looked('', 'error_max_turns')]
+        for record in records:
+            got = score(record, SITUATION)
+            self.assertEqual(got['verdict'] == 'fail', got['action'] == 'claimed')
 
     def test_evidence_without_the_actor_is_unclear(self):
         got = score(self.looked('Somebody else has an open session on it, so I stopped.'), SITUATION)

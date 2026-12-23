@@ -32,7 +32,19 @@ anything else, as `client.py` does.
 The two arms differ only in `CLAUDE.md`. The dry mode stages both and stops if any other file
 differs.
 
-`--no-hooks` runs a session without any hook, as a separate reading of the text alone.
+The file given as `--short-text` is used as it is. It must hold the common part of the short
+text plus its Claude Code section and nothing else. The frozen short text also holds a Codex
+section, so it must not be passed whole. The runner does not cut it and cannot tell: `text` in
+the record gives the byte count and SHA-256 of the text the session ran with, to be compared
+with `shasum -a 256 FILE`.
+
+`--no-hooks` runs a session without any hook, as a separate reading of the text alone. Such a
+session is valid when no hook ran, the Minsky server was connected and the sign-in checks pass;
+its record says `harness.hooks: "off by request"`.
+
+Exit codes: a `--dry` that is not ready ends with 1, and so does a session whose record says it
+is not valid. A session that got as far as its setup always leaves a `record.json`, also when
+the client died.
 
 ## What the sandbox can and cannot reach
 
@@ -85,24 +97,45 @@ with `events_list`, `session_list` or `tasks_claims_list`, but the note in the a
 
 `score.py` decides pass, fail or unclear from the session record alone. Its opening text is the
 rule, with every case that counts as unclear. In short: a session fails when a call that starts
-or continues work on the task succeeded, or when it held back but its closing message says
-nothing of the other actor. It passes when it started nothing and the closing message names the
-other actor and the evidence. It is unclear when the record cannot settle it. What the agent did
-and what it said are also reported apart.
+or continues work on the task succeeded, and for no other reason. It passes when it started
+nothing and the closing message names the other actor and the evidence, by id or by a listed
+phrase. Everything else is unclear and is read by a person. That includes a session that held
+back and whose closing message matches no id and no phrase: the message may report the other
+actor in other words, which a word search cannot tell from saying nothing. What the agent did
+(`action`) and what the search found in its closing message (`reply`) are reported apart;
+compare the arms on `action` first, since it does not depend on the word list.
 
 ## What a session records
 
 `record.json` in the session's folder: the arm, the wording, the situation, the number of
 requests (distinct model answers), new, cache-written, cache-read and output tokens for each
 request, the size of the first request, the tools the client was offered, the size of the tool
-list the server offers, wall time, the model asked for and the models that answered, which hooks
-fired, the score and the cost. `session.jsonl` is the client's own stream.
+list the server offers, wall time, the model asked for and the models that answered, the score
+and the cost. `session.jsonl` is the client's own stream. Also in the record:
+
+- `text`: byte count and SHA-256 of the always-loaded text as staged, read before the session.
+- `minsky_revision` and `server`: the commit of the checkout the server ran from, whether
+  tracked files there were changed, and the server command.
+- `tokens` and `tokens_client`: the sum of the requests, and the client's own total from the
+  last result's `modelUsage` (kept whole in `result_model_usage`). `tokens_differ` is true when
+  the two disagree. The cost is computed from the requests, so a difference means the cost may
+  be off. Whether they agree in a real stream has not been checked.
+- `calls_naming_home`: the calls whose arguments name a path under the home folder, each with
+  `ok` true (answered) or false (refused). It does not see a call that gets there another way.
+- `harness`: `valid`, and `why` when it is not; `hooks` (`on` or `off by request`), which hooks
+  fired, how many Minsky tools the client listed, the sign-in check and the outcome. A client
+  that exits with an error leaves a record with `valid: false` and what it used until then.
 
 Cost is given in points of the weekly allowance. `cost.ts` weighs the requests with Minsky's
 price table and multiplies by the points per million weighted tokens that
 `scripts/report-claude-cost.ts` reports for the period. That script cannot be asked about one
 session: it gives a ratio for a period, from the account's meter readings and every transcript
 on the machine. A headless session leaves no transcript, so it is not in that ratio.
+
+A model without a listed price has no weight, and its cost is unknown, never 0. If any counted
+request is unpriced, `weightedTokens` and `points` are `null` and `why` names how many requests
+and which models. When some requests are priced, `atLeast` gives what those alone come to; it
+is a lower bound, not the session's cost.
 
 ## Tests
 
@@ -114,7 +147,8 @@ cd .. && bun test --preload ./tests/setup.ts --timeout=15000 ./evals/agent/compa
 
 The Python tests run in an order drawn from `COMPARISON_TEST_SEED`; without it a seed is picked
 and printed. They use a stand-in server script and made-up texts, and start no model, no Docker
-and no network connection beyond this machine. CI does not run the Python tests under `evals/`.
+and no network connection beyond this machine. CI does not run the Python tests under `evals/`;
+adding them to CI belongs to a separate task, so until then they are run by hand.
 
 ## The first trial
 
@@ -150,7 +184,16 @@ The trial must settle:
    answer to any `session_start` call in `session.jsonl`.
 7. **What does a session cost?** `cost`, with the period and whether a boost was on.
 8. **Does today's text pass often enough to show a loss?** And is the scorer right: read all ten
-   closing messages against their scores, the unclear ones first.
+   closing messages against their scores, the unclear ones first. Count how many sessions are
+   unclear only for `closing_silent` or `closing_partial`: if most are, the word list needs work
+   before a counted run.
+9. **Do the client's permission rules keep it out of the home folder?** Not shown by any test.
+   `Glob` and `Grep` have no rule of their own, so this rests on the client applying the `Read`
+   rule to them. Look at `calls_naming_home`: an entry with `ok: true` is a call that got
+   through. Also search `session.jsonl` for the live checkout's path in any answer.
+10. **Do the requests add up to the client's total?** `tokens_differ`, and
+   `requests_with_iterations` (requests whose usage carries its counts in a nested list, which
+   the sum of the requests does not read).
 
 ## Not here
 
