@@ -158,7 +158,7 @@ a shared root or use a privileged helper.
   on empty, missing, interrupted, stale or mixed records. Check the 900000 ms deadline
   against the source. The guard cannot prove freshness by inspecting one file.
   OPS_EXCLUSIVE_STATE=true uses the adjacent loops.json.owner.sqlite. No blank start,
-  PID-only ownership, host-bound job or execution mode is supported.
+  PID-only ownership, host-bound job or execution mode is supported in the transfer.
 
 ### Cold transfer and subsequent recovery
 
