@@ -22,6 +22,7 @@ import {
   structuralProblems,
   type BehaviorFiles,
 } from "./behaviors";
+import type { EnforcementMechanism } from "./enforcement-types";
 
 const NAME = "keep-tests-on";
 const RULE_FILE = ".minsky/rules/sample.mdc";
@@ -35,6 +36,20 @@ const HOOK_COMMAND = '"$(dirname "$(git rev-parse)")/.codex/hooks/sample-guard.t
 
 type Mapping = Record<string, unknown>;
 
+const ENTRY = "sample-guard";
+const HOOK_IN_SETTINGS = "$DIR/.claude/hooks/sample-guard.ts";
+const NOT_REGISTERED = "not registered";
+
+/** The sample hook as the rule-to-check list would record it. */
+const SAMPLE_HOOK: EnforcementMechanism = {
+  type: "claude-code-hook",
+  name: "PreToolUse[Edit]: sample-guard.ts",
+  description: "Refuses a sample edit.",
+  configPath: ".claude/hooks/sample-guard.ts",
+  portability: "harness-trapped",
+};
+const hookOf = (entry: string) => (entry === ENTRY ? SAMPLE_HOOK : undefined);
+
 const rulePointer = (): Mapping => ({
   kind: "rule",
   name: "sample",
@@ -43,7 +58,7 @@ const rulePointer = (): Mapping => ({
 });
 const hookPointer = (): Mapping => ({
   kind: "claude-hook",
-  entry: "sample-guard",
+  entry: ENTRY,
   file: CHECK_FILE,
   run: "Claude Code hook before an edit.",
 });
@@ -87,7 +102,7 @@ function project(over: Record<string, string | null> = {}, minsky: unknown = poi
     [CHECK_FILE]: "export {};\n",
     [TEST_FILE]: 'import "./sample-guard";\n',
     [CLAUDE_SETTINGS]: JSON.stringify({
-      hooks: { PreToolUse: [{ hooks: [{ command: "$DIR/.claude/hooks/sample-guard.ts" }] }] },
+      hooks: { PreToolUse: [{ hooks: [{ command: HOOK_IN_SETTINGS }] }] },
     }),
     [CODEX_HOOK_LIST]: JSON.stringify({
       hooks: { PreToolUse: [{ hooks: [{ type: "command", command: HOOK_COMMAND }] }] },
@@ -103,7 +118,7 @@ function project(over: Record<string, string | null> = {}, minsky: unknown = poi
 function statusOf(files: BehaviorFiles) {
   const [behavior] = loadBehaviors(files);
   if (!behavior) throw new Error("the sample behavior did not load");
-  return resolveBehavior(behavior, files);
+  return resolveBehavior(behavior, files, hookOf);
 }
 
 describe("loadBehaviors", () => {
@@ -115,7 +130,7 @@ describe("loadBehaviors", () => {
       description: DESCRIPTION,
       location: SOURCE_FILE,
       guidance: [{ kind: "rule", name: "sample", file: RULE_FILE, quote: QUOTE }],
-      checks: [{ kind: "claude-hook", entry: "sample-guard", file: CHECK_FILE }],
+      checks: [{ kind: "claude-hook", entry: ENTRY, file: CHECK_FILE }],
       tests: [TEST_FILE],
       coverage: COVERAGE,
     });
@@ -267,9 +282,29 @@ describe("resolveBehavior", () => {
     );
   });
 
+  test("counts a hook only on the event the list records for it", () => {
+    const onEvent = (event: string, extra: Mapping = {}) =>
+      JSON.stringify({
+        ...extra,
+        hooks: { [event]: [{ hooks: [{ command: HOOK_IN_SETTINGS }] }] },
+      });
+    const claudeOf = (settings: string) =>
+      statusOf(project({ [CLAUDE_SETTINGS]: settings })).checks[0]?.claude;
+    expect(claudeOf(onEvent("PreToolUse"))).toBe("registered");
+    expect(claudeOf(onEvent("Stop"))).toBe(NOT_REGISTERED);
+    // Hooks switched off in the settings register nothing.
+    expect(claudeOf(onEvent("PreToolUse", { disableAllHooks: true }))).toBe(NOT_REGISTERED);
+  });
+
+  test("reports a hook that the rule-to-check list does not know as not registered", () => {
+    const unknown = pointers({ checks: [{ ...hookPointer(), entry: "not-in-the-list" }] });
+    const status = statusOf(project({}, unknown));
+    expect(status.checks[0]).toMatchObject({ claude: NOT_REGISTERED, codex: "not listed" });
+  });
+
   test("says for Claude whether the settings name the hook, and nothing for a lint check", () => {
     expect(statusOf(project()).checks[0]?.claude).toBe("registered");
-    expect(statusOf(project({ [CLAUDE_SETTINGS]: "{}" })).checks[0]?.claude).toBe("not registered");
+    expect(statusOf(project({ [CLAUDE_SETTINGS]: "{}" })).checks[0]?.claude).toBe(NOT_REGISTERED);
     const lint = pointers({
       checks: [{ kind: "eslint", entry: "e", file: CHECK_FILE, run: "bun run lint" }],
     });

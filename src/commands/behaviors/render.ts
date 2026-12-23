@@ -12,14 +12,18 @@ import {
   type PartStatus,
 } from "@minsky/domain/rules/behaviors";
 
-const NONE =
-  `No behavior files under ${BEHAVIORS_SOURCE_DIR} in this project. ` +
-  "They are kept in Minsky's own repository; a project that uses Minsky has none.";
+/** What is said when a folder holds no behavior file. Names the folder that was looked in. */
+export const noneFound = (folder: string): string =>
+  `No behavior files found in ${folder}. ` +
+  "They are kept in Minsky's own repository; a project that uses Minsky has none. " +
+  "Start the command in the top folder of the project, or pass --repo.";
 
 const STATUS_NOTE =
   "Found: the file is there and, for a rule, holds the quoted sentence once. " +
-  `Registered: ${CLAUDE_SETTINGS} names the hook. ` +
-  `Listed: ${CODEX_HOOK_LIST} names the hook; whether Codex has approved that entry is not checked.`;
+  `Registered: ${CLAUDE_SETTINGS} holds the hook on the event it needs, and hooks are not ` +
+  "switched off there. " +
+  `Listed: ${CODEX_HOOK_LIST} holds the hook on that event; whether a person has approved ` +
+  "that entry in Codex is not checked.";
 
 const LINT_NOTE = " (a lint rule; the Codex list names hooks only)";
 const INDENT = " ".repeat(12);
@@ -34,7 +38,7 @@ function partLine(part: string, status: PartStatus): string {
 }
 
 export function renderList(behaviors: readonly Behavior[]): string {
-  if (behaviors.length === 0) return NONE;
+  if (behaviors.length === 0) return noneFound(BEHAVIORS_SOURCE_DIR);
   return behaviors
     .map((behavior) =>
       [
@@ -55,7 +59,7 @@ export function renderList(behaviors: readonly Behavior[]): string {
 }
 
 export function renderStatus(statuses: readonly BehaviorStatus[]): string {
-  if (statuses.length === 0) return NONE;
+  if (statuses.length === 0) return noneFound(BEHAVIORS_SOURCE_DIR);
   const blocks = statuses.map((status) =>
     [
       `${status.name}: guidance ${word(partFound(status.guidance))}, ` +

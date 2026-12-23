@@ -23,7 +23,7 @@ metadata:
         fileKinds: [test-ts, test-tsx]
     tests:
       - eslint-rules/no-skipped-tests.test.js
-    coverage: "partial: the lint rule reports .skip() and .todo() called on describe, it or test in test and spec files; it does not see a placeholder assertion, a deleted test, or a test switched off in another way."
+    coverage: "partial: the lint rule reports .skip() and .todo() called directly on describe, it or test in test and spec files; it does not see a placeholder assertion, a deleted test, or a test switched off in another way, such as skipIf, skip.each or commenting it out."
 ---
 
 # Preserve active tests

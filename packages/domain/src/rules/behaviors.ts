@@ -13,6 +13,9 @@
 
 import { parse as parseYaml } from "yaml";
 import { FILE_KINDS } from "./enforcement-audit";
+import { getEnforcement } from "./enforcement-mapping";
+import type { EnforcementMechanism } from "./enforcement-types";
+import { isRegistered } from "./rule-bundles";
 
 type FileKind = (typeof FILE_KINDS)[number];
 type Mapping = Record<string, unknown>;
@@ -337,14 +340,15 @@ export interface PartStatus {
 }
 
 /**
- * `registered` and `listed` mean that a generated file names the hook. Neither
- * means the check has been seen to refuse anything, and for Codex the entry
- * also needs an approval there that is not read here.
+ * `registered` and `listed` mean that a generated file holds the hook's script as
+ * a command on the event the hook needs. Neither means the check has been seen to
+ * refuse anything, and for Codex the entry also needs a person's approval there
+ * that is not read here.
  */
 export interface BehaviorCheckStatus extends PartStatus {
-  /** Whether the Claude Code settings name the hook; null for a lint check. */
+  /** Whether the Claude Code settings register the hook; null for a lint check. */
   claude: "registered" | "not registered" | null;
-  /** Whether the generated Codex hook list names the hook. */
+  /** Whether the generated Codex hook list holds the hook. */
   codex: "listed" | "not listed";
 }
 
@@ -365,34 +369,40 @@ export function countQuote(text: string, quote: string): number {
   return sentence === "" ? 0 : squash(text).split(sentence).length - 1;
 }
 
-function commandsIn(value: unknown): string[] {
-  if (Array.isArray(value)) return value.flatMap(commandsIn);
-  if (!isMapping(value)) return [];
-  return Object.entries(value).flatMap(([key, inner]) =>
-    key === "command" && typeof inner === "string" ? [inner] : commandsIn(inner)
-  );
-}
+/** The hook behind an entry id of the rule-to-check list, or undefined when it has none. */
+export type HookLookup = (entry: string) => EnforcementMechanism | undefined;
 
-/** Every hook command a settings file or hook list holds; none when it is missing or not JSON. */
-function hookCommands(text: string | null): string[] {
+const hookInList: HookLookup = (entry) =>
+  getEnforcement(entry)?.mechanisms.find((check) => check.type === "claude-code-hook");
+
+/**
+ * A settings file or hook list as the list of parsed files that `isRegistered`
+ * reads; empty when the file is missing or is not JSON.
+ */
+function parsedJson(text: string | null): unknown[] {
   if (text === null) return [];
   try {
     const parsed: unknown = JSON.parse(text);
-    return commandsIn(parsed);
+    return [parsed];
   } catch {
-    // intentional-swallow: a file that is not JSON names no hook
+    // intentional-swallow: a file that is not JSON registers no hook
     return [];
   }
 }
 
-function namesHook(commands: readonly string[], file: string): boolean {
-  const script = (file.split("/").pop() ?? file).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const runsScript = new RegExp(`hooks/${script}(?=$|[\\s"'])`);
-  return commands.some((command) => runsScript.test(command));
-}
-
-/** Whether each pointer of a behavior resolves in the files given. */
-export function resolveBehavior(behavior: Behavior, files: BehaviorFiles): BehaviorStatus {
+/**
+ * Whether each pointer of a behavior resolves in the files given.
+ *
+ * A hook counts as registered, or listed, by `isRegistered` of ./rule-bundles.ts:
+ * its script is a command on the event the rule-to-check list records for it, and
+ * hooks are not switched off in that file. The Codex hook list has the shape of a
+ * Claude Code settings file, so the one function reads both.
+ */
+export function resolveBehavior(
+  behavior: Behavior,
+  files: BehaviorFiles,
+  hookOf: HookLookup = hookInList
+): BehaviorStatus {
   const repair = `Edit ${behavior.location} if the file has moved or the rule was reworded.`;
   const there = (label: string, file: string): PartStatus =>
     files.read(file) === null
@@ -414,15 +424,15 @@ export function resolveBehavior(behavior: Behavior, files: BehaviorFiles): Behav
         };
   });
 
-  const claudeCommands = hookCommands(files.read(CLAUDE_SETTINGS));
-  const codexCommands = hookCommands(files.read(CODEX_HOOK_LIST));
+  const claudeSettings = parsedJson(files.read(CLAUDE_SETTINGS));
+  const codexList = parsedJson(files.read(CODEX_HOOK_LIST));
   const checks = behavior.checks.map((pointer): BehaviorCheckStatus => {
-    const isHook = pointer.kind === "claude-hook";
-    const registered = namesHook(claudeCommands, pointer.file) ? "registered" : "not registered";
+    const hook = pointer.kind === "claude-hook" ? hookOf(pointer.entry) : undefined;
+    const registered = hook && isRegistered(hook, claudeSettings) ? "registered" : "not registered";
     return {
       ...there(`${pointer.kind} ${pointer.entry}`, pointer.file),
-      claude: isHook ? registered : null,
-      codex: isHook && namesHook(codexCommands, pointer.file) ? "listed" : "not listed",
+      claude: pointer.kind === "claude-hook" ? registered : null,
+      codex: hook && isRegistered(hook, codexList) ? "listed" : "not listed",
     };
   });
 

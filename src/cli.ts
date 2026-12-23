@@ -94,6 +94,7 @@ import {
   isCapacityPromotionInvocation,
   isCapacityRecommendInvocation,
   isCapacityWaitInvocation,
+  isBehaviorsInvocation,
   isCompileInvocation,
   isCockpitInvocation,
   isLongLivedServerInvocation,
@@ -214,6 +215,12 @@ export async function createCli(container: AppContainerInterface): Promise<Comma
     // for the database or be refused because it is unreachable.
     if (isCompileInvocation(actionCommand)) {
       profileCheckpoint("preaction_skipped_for_compile");
+      return;
+    }
+
+    // The behaviors commands read files of the project only, as compile does.
+    if (isBehaviorsInvocation(actionCommand)) {
+      profileCheckpoint("preaction_skipped_for_behaviors");
       return;
     }
 

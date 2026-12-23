@@ -57,7 +57,7 @@ Free text for a person who reviews what an agent did.
 
 The quoted sentence is the only rule text in a behavior file. A rule is named by a sentence and not by a line number, because a reworded rule should be noticed: the pointer test then fails and its message names the behavior file to edit.
 
-Whether a hook is registered for a client is computed from the generated files, never written into the behavior file.
+Whether a hook is registered for a client is computed from the generated files and the rule-to-check list, never written into the behavior file.
 
 ### What the loader refuses
 
@@ -94,19 +94,24 @@ minsky behaviors list
 minsky behaviors status
 ```
 
-Both take `--json` and `--repo <path>`. The command exists on the command line only; it is not an MCP tool.
+Both take `--json` and `--repo <path>`. The command exists on the command line only; it is not an MCP tool. It reads files of the project and nothing else, so it starts without the database.
 
-`list` prints each behavior with its file and its pointers. `status` prints, per behavior, whether its guidance, its check and its tests are found, and exits with 1 when a part is not found. Its words mean:
+`list` prints each behavior with its file and its pointers. `status` prints, per behavior, whether its guidance, its check and its tests are found. Its words mean:
 
-| Word               | Means                                                              | Does not mean                                                                                                                |
-| ------------------ | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| found              | The file is there and, for a rule, holds the quoted sentence once. | That the rule reaches a given agent.                                                                                         |
-| registered         | `.claude/settings.json` names the hook.                            | That the hook has refused anything.                                                                                          |
-| listed, not listed | The generated `.codex/hooks.json` names the hook, or does not.     | Anything about what Codex does with the entry. Codex skips entries a person has not approved, and that approval is not read. |
+| Word               | Means                                                                                                                                                               | Does not mean                                                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| found              | The file is there and, for a rule, holds the quoted sentence once.                                                                                                  | That the rule reaches a given agent.                                                                                         |
+| registered         | `.claude/settings.json` holds the hook's script as a command on the event the rule-to-check list records for the hook, and hooks are not switched off in that file. | That the hook has refused anything.                                                                                          |
+| listed, not listed | The generated `.codex/hooks.json` holds the hook's script on that event, or does not.                                                                               | Anything about what Codex does with the entry. Codex skips entries a person has not approved, and that approval is not read. |
 
-A lint check is always "not listed" for Codex, because that list names hooks only.
+"Registered" and "listed" are decided by one function, the one the bundle report in `rule-bundles.ts` uses for a hook. A lint check is always "not listed" for Codex, because that list names hooks only.
 
-Behavior files exist in Minsky's own repository. In a project that only uses Minsky, both commands say that there are none.
+| Exit code | When                                                                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0         | `list`: the files loaded. `status`: every part of every behavior is found.                                                                       |
+| 1         | No behavior file was found (the message names the folder that was looked in); a file could not be loaded; or, for `status`, a part is not found. |
+
+Behavior files exist in Minsky's own repository. In a project that only uses Minsky, or in a folder that is not the top of the project, both commands fail and name the folder they looked in.
 
 ## Not built
 

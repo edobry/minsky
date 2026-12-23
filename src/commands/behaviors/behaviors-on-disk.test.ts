@@ -31,8 +31,12 @@ import { RULE_BUNDLES, type RuleBundle } from "@minsky/domain/rules/rule-bundles
 import { scanCommandIds } from "../../utils/test-utils/command-source-scan";
 import { projectFiles } from "./project-files";
 import { renderList, renderStatus } from "./render";
+import { behaviorsReport } from "./report";
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
+const HOOK_BEHAVIOR = "edit-canonical-source";
+const LIST = "list";
+const STATUS = "status";
 const repo = projectFiles(REPO_ROOT);
 const behaviors = loadBehaviors(repo);
 const bundles: readonly RuleBundle[] = RULE_BUNDLES;
@@ -199,6 +203,35 @@ describe("the behaviors command", () => {
   test("says where behavior files live when a project has none", () => {
     expect(renderList([])).toContain(BEHAVIORS_SOURCE_DIR);
     expect(renderStatus([])).toContain(BEHAVIORS_SOURCE_DIR);
+  });
+
+  test("status finds the one real hook registered for Claude and listed for Codex", () => {
+    // The lint checks are "not listed" whatever the Codex list holds; only this hook
+    // shows that the list and the settings of this repository are read as they are written.
+    const status = statuses.find((candidate) => candidate.name === HOOK_BEHAVIOR);
+    expect(status?.checks.map(({ label, claude, codex }) => ({ label, claude, codex }))).toEqual([
+      { label: "claude-hook generated-file-edit-guard", claude: "registered", codex: "listed" },
+    ]);
+  });
+
+  test("succeeds on this repository", () => {
+    expect(behaviorsReport(STATUS, REPO_ROOT, repo, false)).toMatchObject({
+      exitCode: 0,
+      isError: false,
+    });
+    expect(behaviorsReport(LIST, REPO_ROOT, repo, true).exitCode).toBe(0);
+  });
+
+  test("fails, naming the folder it looked in, where there are no behavior files", () => {
+    // A folder of this repository that is not its top, and one that does not exist.
+    for (const root of [join(REPO_ROOT, "src"), join(REPO_ROOT, "no-such-folder")]) {
+      for (const kind of [LIST, STATUS] as const) {
+        const report = behaviorsReport(kind, root, projectFiles(root), false);
+        expect({ kind, root, exitCode: report.exitCode }).toEqual({ kind, root, exitCode: 1 });
+        expect(report.isError).toBe(true);
+        expect(report.text).toContain(join(root, BEHAVIORS_SOURCE_DIR));
+      }
+    }
   });
 
   test("is no shared command, so the MCP tool list gains no tool", () => {

@@ -12,10 +12,10 @@ metadata:
       - kind: claude-hook
         entry: generated-file-edit-guard
         file: .minsky/hooks/check-generated-file-edit.ts
-        run: "Claude Code PreToolUse hook on the edit and write tools; .claude/settings.json registers its generated copy under .claude/hooks/."
+        run: "Claude Code PreToolUse hook on the Edit and Write tools and on the session tools that edit, write, move, rename or delete a file; .claude/settings.json registers its generated copy under .claude/hooks/."
     tests:
       - .minsky/hooks/check-generated-file-edit.test.ts
-    coverage: "partial: the hook refuses an edit, move or delete made with a file tool when the first five lines of the file carry a generated-file banner; it does not see an edit made by a shell command or a generated file without that banner, and it does not look at whether a compile followed."
+    coverage: "partial: with a file tool, the hook refuses an edit, move or rename of a file whose first five lines carry a generated-file banner, and a delete of such a file only when it finds the file's source still there; it lets the delete through when the source is gone or it cannot tell, lets everything through when its override variable is set, and does not see an edit made by a shell command, a generated file without that banner or one it cannot read, or whether a compile followed."
 ---
 
 # Edit canonical source
@@ -26,7 +26,7 @@ This file points; it does not hold the rule. The sentence an agent reads is in t
 
 **What a reviewer looks for:** A change to generated guidance arrives together with the change to its source, and the outputs in the change are what a compile of that source produces.
 
-**How it is enforced:** One hook, named under `checks`, refuses the edit before it happens. It covers part of the sentence only: the `coverage` line says which part. Whether the hook is registered for a client is computed by `minsky behaviors status` and is not written here.
+**How it is enforced:** One hook, named under `checks`, refuses the edit before it happens; a delete it refuses only while the file's source is still there. It covers part of the sentence only: the `coverage` line says which part. Whether the hook is registered for a client is computed by `minsky behaviors status` and is not written here.
 
 **How we know:** The test file named under `tests` exercises the hook. This file records no measurement of how often agents follow the guidance.
 
