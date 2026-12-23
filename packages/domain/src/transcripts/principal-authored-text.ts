@@ -48,6 +48,7 @@ const HARNESS_AUTHORED_OPENERS: readonly string[] = [
   "The summarized conversation included",
   "Another Claude session sent a message",
   "[SYSTEM NOTIFICATION",
+  "<side-sessions-event",
 ];
 
 /**

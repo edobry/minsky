@@ -234,7 +234,11 @@ describe("postRunState — fail-open contract", () => {
   });
 
   test("returns false on a non-2xx rather than treating the write as landed", async () => {
-    const server = Bun.serve({ port: 0, fetch: () => new Response("nope", { status: 401 }) });
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("nope", { status: 401 }),
+    });
     try {
       const ok = await postRunState(`http://127.0.0.1:${server.port}`, TOKEN, {
         conversationId: "c",
@@ -249,6 +253,7 @@ describe("postRunState — fail-open contract", () => {
     let seenAuth: string | null = null;
     let seenBody: Record<string, unknown> = {};
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       async fetch(req) {
         seenAuth = req.headers.get("authorization");
@@ -275,6 +280,7 @@ describe("postRunState — fail-open contract", () => {
 
   test("gives up on a slow daemon within its budget instead of stalling the turn", async () => {
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       async fetch() {
         await Bun.sleep(RUN_STATE_POST_TIMEOUT_MS * 6);
