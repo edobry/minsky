@@ -14,6 +14,9 @@
  *   bun scripts/standing-goals.ts --speak --only 'mt#1' --still-minutes 5 --reaction-minutes 5
  *                                                 the same for one throwaway task, with short
  *                                                 times; add --execute to really write
+ *   bun scripts/standing-goals.ts --speak --mark 'mt#1=<conversation id>' --still-minutes 5
+ *                                                 the same for a task without a mark, as if
+ *                                                 that chat had marked it; never writes
  *
  * Exit code: 0 if every marked goal was read, 1 if a look failed as a whole, 2 if a look worked
  * but a goal in it could not be read (it is named).
@@ -209,6 +212,7 @@ async function speak(values: {
   execute: boolean;
   json: boolean;
   only: string[];
+  mark?: string[];
   "still-minutes"?: string;
   "reaction-minutes"?: string;
 }): Promise<number> {
@@ -226,10 +230,18 @@ async function speak(values: {
           marks: async () =>
             (await DEFAULT_GOALS_SOURCES.marks()).filter((mark) => only.has(mark.taskId)),
         };
-  const deps = realLookDeps(sources);
+  // Marks given here stand in for the tags, to look at a task that carries no mark. The chat
+  // name is made up then, so this is for looking only.
+  const marks = parseMarks(values.mark ?? []);
+  if (values.execute && marks.length > 0)
+    throw new Error("--mark is for a dry run; to really tell a chat, mark the task");
+  const real = realLookDeps(sources);
+  const deps =
+    marks.length === 0 ? real : { ...real, read: (nowMs: number) => readGoals({ nowMs, marks }) };
+  const narrowed = only.size > 0 || marks.length > 0;
   const outcome = await lookAtStandingGoals(
     // A try with one task must not move the record of the real hourly looks.
-    only.size === 0 ? deps : { ...deps, loadMemory: async () => null, saveMemory: async () => {} },
+    narrowed ? { ...deps, loadMemory: async () => null, saveMemory: async () => {} } : deps,
     {
       dryRun: !values.execute,
       goals: { ...DEFAULT_STANDING_GOALS_CONFIG, ...(stillMs === null ? {} : { stillMs }) },

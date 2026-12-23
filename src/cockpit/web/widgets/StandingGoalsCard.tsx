@@ -70,7 +70,7 @@ function GoalLine({ line }: { line: ListLine }) {
         <div className="min-w-0 flex-1">
           <Link
             to={entityToPath("task", line.goalId)}
-            className="text-sm font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="block text-sm font-medium leading-snug text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="font-mono">{line.goalId}</span> {line.title}
           </Link>
