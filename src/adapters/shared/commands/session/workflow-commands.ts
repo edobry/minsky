@@ -752,7 +752,9 @@ export function createSessionPrMergeCommand(getDeps: LazySessionDeps): CommandDe
     id: "session.pr.merge",
     category: CommandCategory.SESSION,
     name: "merge",
-    description: "Merge an approved session pull request",
+    description:
+      "Merge an approved session pull request. Merges run one at a time, and are checked with the " +
+      "newest base branch first, so this can take minutes",
     parameters: sessionMergeCommandParams,
     mutating: true,
     execute: withErrorLogging(
