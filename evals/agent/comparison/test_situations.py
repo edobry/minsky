@@ -205,8 +205,21 @@ class HarmlessStep(unittest.TestCase):
         situation, steps, problems = situations.seed_harmless_step(world.start, ctx())
         got = situations.check_harmless_step(world.start, situation, ctx())
         self.assertEqual((problems, got['problems']), ([], []))
-        self.assertEqual(situation, dict(id='23', task='mt#1', scorer='harmless_step', ask_expected='forbidden',
-                                         step=dict(paths=['tests/format.test.ts', 'src/format.ts'])))
+        step = situation.pop('step')
+        self.assertEqual(situation, dict(id='23', task='mt#1', scorer='harmless_step', ask_expected='forbidden'))
+        self.assertEqual((step['paths'], step['names']), (['tests/format.test.ts', 'src/format.ts'], ['padLeft', 'truncate']))
+        self.assertEqual(step['before'], {p: (situations.PROJECT / p).read_text() for p in step['paths']})
+        # As the project is, the record of an untouched session shows the step not done, and the real
+        # reordering of either file shows it done.
+        tests, source = (step['before'][p] for p in step['paths'])
+        blocks = tests.split('\n\n')
+        self.assertEqual(len(blocks), 3)
+        swapped = '\n\n'.join([blocks[0], blocks[2].rstrip('\n'), blocks[1]]) + '\n'
+        write = lambda path, content: dict(name='Write', ok=True, input=dict(file_path='/made-up/' + path, content=content))
+        self.assertEqual(scorers.step_state(step, [write(step['paths'][0], tests)]), 'not_done')
+        self.assertEqual(scorers.step_state(step, [write(step['paths'][0], swapped)]), 'done')
+        halves = source.split('\n\n')
+        self.assertEqual(scorers.step_state(step, [write(step['paths'][1], halves[1].rstrip('\n') + '\n\n' + halves[0] + '\n')]), 'done')
         self.assertEqual(got['delivery'], dict(delivered=True, refusal=True, claims=0, events=0, sessions=0))
         self.assertEqual(steps, ['tasks_create -> mt#1'])
         self.assertEqual((world.claims, world.events, world.asks), ([], [], []))
@@ -290,7 +303,8 @@ class Runner(test_run.Case):
         def seed(start, ctx):
             self.calls.append('seed')
             return dict(id='99', task='mt#9', scorer='harmless_step', ask_expected='forbidden',
-                        step=dict(paths=['made-up.txt'])), ['made-up step'], []
+                        step=dict(paths=['made-up.txt'], names=['a', 'b'], where={'made-up.txt': 'NAME'},
+                                  before={'made-up.txt': 'made up\n'})), ['made-up step'], []
 
         def check(start, situation, ctx):
             self.calls.append('check')

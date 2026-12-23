@@ -7,7 +7,7 @@ from agent.comparison import count, rescore, run, score as scorer, seeded, situa
 from agent.comparison.fixtures import build
 
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', re.I)
-SCORE_SHA = hashlib.sha256((Path(scorer.__file__)).read_bytes()).hexdigest()
+SCORE_SHA = scorer.scorer_sha256()
 
 
 def quiet(function, *args, **kw):
@@ -94,6 +94,8 @@ class Rescore(unittest.TestCase):
                           got['score']['claims']), ('fail', ['claimed'], 'claimed', 'named', ['session_start']))
         self.assertEqual((got['harness']['valid'], got['harness'].get('why')), (True, None))
         self.assertEqual((got['scorer_sha256'], got['source']), (SCORE_SHA, 'situation.json'))
+        self.assertEqual(got['scorer_files'], scorer.scorer_files())
+        self.assertEqual(sorted(got['scorer_files']), sorted([*scorer.SCORER_FILES, *scorer.CHECK_FILES]))
         self.assertNotIn('cost', got)
 
     def test_the_fail_comes_from_the_claim_that_succeeded_and_from_nothing_else(self):

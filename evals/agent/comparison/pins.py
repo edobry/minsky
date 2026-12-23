@@ -18,7 +18,7 @@ import argparse, hashlib, json, subprocess as sp, sys, tempfile
 from pathlib import Path
 
 from agent import client
-from agent.comparison import arms
+from agent.comparison import arms, score
 
 HERE = Path(__file__).resolve().parent
 # The files that make up the runner; `runner_sha256` is run.py's, as rescore.py writes it.
@@ -79,7 +79,7 @@ def build(short_source, client_path, model, effort, *, hooks=True, max_turns=MAX
         skills={arm: told[arm]['skills'] for arm in arms.ARMS},
         client=dict(path=str(client_path), version=client_version(client_path)),
         model=model, effort=effort, hooks=HOOKS[bool(hooks)], max_turns=int(max_turns),
-        scorer_sha256=sha256_file(HERE / 'score.py'), runner_sha256=sha256_file(HERE / 'run.py'),
+        scorer_sha256=score.scorer_sha256(), runner_sha256=sha256_file(HERE / 'run.py'),
         runner_files={name: sha256_file(HERE / name) for name in RUNNER_FILES},
         shim_bundle='absent')
 

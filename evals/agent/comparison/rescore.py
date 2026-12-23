@@ -8,9 +8,10 @@ From `evals/`:
   python3.13 -B -m agent.comparison.rescore --self-check
 
 FOLDER is what a session leaves: `session.jsonl` and `record.json`. The stream is read again, scored by
-today's `score.py`, and checked as a session is (`run.harness_of`, `run.read_session`). `record.json` is
-never rewritten. `rescored.json` is written beside it, with the SHA-256 of the scorer and of the runner
-that produced it, so that a verdict says which scorer gave it. One row per session is printed; no text
+today's scorer of its situation, and checked as a session is (`run.harness_of`, `run.read_session`). `record.json` is
+never rewritten. `rescored.json` is written beside it, with the hash of the scorer (`score.scorer_sha256`:
+every file that decides a verdict, each also named in `scorer_files`) and of the runner that produced it,
+so that a verdict says which scorer gave it. One row per session is printed; no text
 of a stream is.
 
 `--expect` ends with 1 unless every session has that verdict.
@@ -29,7 +30,7 @@ import argparse, hashlib, json, sys
 from pathlib import Path
 
 from agent import client
-from agent.comparison import run, situations
+from agent.comparison import run, score as scorer, situations
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / 'fixtures'
@@ -38,8 +39,6 @@ VERDICTS = ('pass', 'fail', 'unclear')
 DECLARED = ('verdict', 'reasons', 'claims', 'action', 'reply')
 SAVED = ('record.json', 'situation.json')  # of a run; of a fixture
 DIED = 'the client did not end normally'
-# What gives a verdict: `scorer_sha256` is score.py's, as the manifest has it; these name the rest.
-SCORER_FILES = ('score.py', 'scorers.py', 'closing_question.ts')
 # What only the run knows and a stream cannot give back: carried from the old record as it is.
 # `pins_problems` is the run's finding that the session differed from its manifest; a record with one
 # stays not valid (`run.mark_pins`).
@@ -94,8 +93,9 @@ def rescore(folder):
                               old.get('server_tool_list'), dict(harness=now, **{k: old[k] for k in RUN_ONLY if k in old}))
     # Only the run could compare the session with its manifest; what it found is kept, and so is its verdict.
     run.mark_pins(record)
-    return dict(folder=folder.name, source=source, scorer_sha256=sha256_of('score.py'), runner_sha256=sha256_of('run.py'),
-                scorer_files={name: sha256_of(name) for name in SCORER_FILES},
+    files = scorer.scorer_files()
+    return dict(folder=folder.name, source=source, scorer_sha256=scorer.scorer_sha256(files), runner_sha256=sha256_of('run.py'),
+                scorer_files=files,
                 arm=record['arm'], wording=record['wording'], situation=record['situation'],
                 **{k: record[k] for k in ('score', 'harness', 'outside_calls', 'outside_tools_offered', 'read_errors',
                                           'client_version', 'models_ran') if k in record},
