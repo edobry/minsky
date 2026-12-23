@@ -217,7 +217,7 @@ export interface RankedOption {
   readonly confidence: Confidence;
   readonly preferred: boolean;
   readonly pinned: boolean;
-  /** Present when a recorded reset raised this option's rank; its `fit` is still as computed. */
+  /** Present when a recorded reset backs this option and it fits; its `fit` is as computed. */
   readonly resetBacked?: true;
   /** The allowance that limits this assignment most; null when no window has a known coverage. */
   readonly binding: WindowFit | null;
