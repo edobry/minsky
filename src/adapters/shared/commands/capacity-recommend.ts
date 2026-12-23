@@ -95,6 +95,7 @@ import type { VerifiedAccount } from "@minsky/domain/capacity/subscriptions";
 import type { CapacityState, Provider } from "@minsky/domain/capacity/types";
 import { processMcpTransports, type McpServerTransport } from "../../../mcp/transport-locality";
 import { readClaudeVersion, resolveCallerTrust } from "./capacity";
+import { CAPACITY_WAIT_COMMAND } from "./capacity-wait";
 
 export const CAPACITY_RECOMMEND_COMMAND_ID = "capacity.recommend";
 
@@ -386,6 +387,20 @@ function withResetHint(r: Recommendation, strategy: ResetStrategy | null): Recom
   const nearlyFull = r.decision.kind === "wait" && r.reasons.includes("nearly-full");
   if (!nearlyFull || strategy === null || strategy.reset === null) return r;
   return { ...r, summary: `${r.summary} ${RESET_HINT}` };
+}
+
+const CLAUDE_PROVIDER = "anthropic";
+const WAIT_SENTENCE =
+  `To be woken when capacity is back, start \`${CAPACITY_WAIT_COMMAND}\` with Bash and ` +
+  "run_in_background: true, then end your turn. It uses no Claude.";
+
+/** Whether the answer is to wait for a Claude account, which a used reset or the renewal ends. */
+const waitsForClaude = (r: Recommendation): boolean =>
+  r.decision.kind === "wait" && r.options[0]?.provider === CLAUDE_PROVIDER;
+
+/** Names the command that wakes a waiting chat, so that none asks whether a reset was used. */
+function withWaitCommand(r: Recommendation): Recommendation {
+  return waitsForClaude(r) ? { ...r, summary: `${r.summary} ${WAIT_SENTENCE}` } : r;
 }
 
 /** The zone for times in sentences; undefined when it is not given or cannot be read. */
@@ -790,12 +805,13 @@ async function adviseFromLocal(
   const withPromotions = <T extends object>(r: T) =>
     blocks === undefined ? r : { ...r, promotions: blocks };
   if (built.kind !== "recommendation") return { response: withPromotions(built), options: null };
-  const result = withResetHint(explainResetBacked(built, usual), strategy);
+  const result = withWaitCommand(withResetHint(explainResetBacked(built, usual), strategy));
   const detail = input.detail === true;
   const runningWork = await runningWorkContext(deps, result, detail);
   return {
     response: {
       ...withPromotions(detail ? result : conciseRecommendation(result)),
+      ...(waitsForClaude(result) ? { waitCommand: CAPACITY_WAIT_COMMAND } : {}),
       ...(strategy === null ? {} : { resetStrategy: strategy }),
       ...(runningWork === undefined ? {} : { runningWork }),
     },

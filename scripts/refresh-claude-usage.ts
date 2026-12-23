@@ -430,7 +430,9 @@ async function tick(
       // intentional-swallow: an unreadable activity signal can only defer to the hourly heartbeat.
     }
   }
-  const gate = decideRefresh(state, observedAt, activity, now, demand);
+  // Near the weekly limit nobody may be working, and a used reset must still be seen soon.
+  const nearLimit = before.nearLimit === true;
+  const gate = decideRefresh(state, observedAt, activity, now, demand, nearLimit);
   if (gate === "clock") return halt(state, "clock");
   const attempts = state.attempts.filter((t) => t > now - DAY_MS);
   // Ledger enums predate "demand"; a launched request is stored as "none" so older
@@ -440,7 +442,8 @@ async function tick(
   if (gate === "cap" || gate === "backoff" || gate === "wait") {
     // A refused request leaves the ledger byte-for-byte as it found it.
     if (!demand) persist(state);
-    const earliestAt = nextEligibleAt(state, observedAt, demand ? "demand" : "idle", now);
+    const timing = demand ? "demand" : "idle";
+    const earliestAt = nextEligibleAt(state, observedAt, timing, now, nearLimit);
     if (gate === "wait") return waitOutcome(before.fetched, now, earliestAt);
     return { result: "waiting", reason: gate, earliestAt, observedAt: before.fetched };
   }

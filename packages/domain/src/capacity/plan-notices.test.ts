@@ -5,7 +5,9 @@
 import { describe, expect, test } from "bun:test";
 import { DAY, HOUR, MINUTE, WEEK_MINUTES } from "./fixtures";
 import {
+  databaseReadDue,
   decideNotices,
+  newestLevels,
   fallsNeededSince,
   STOPPED_TICKS,
   type ClaudeTick,
@@ -137,7 +139,7 @@ describe("a renewed week", () => {
         key: "renewed/2026-12-29T07:00Z",
         kind: "renewed",
         text:
-          "Claude week renewed Tue 2:00 AM. Now: Fable 2%, shared Claude week 42%. " +
+          "Claude week renewed Tue 2:00 AM. At 3:18 PM: Fable 2%, shared Claude week 42%. " +
           "Next renewal Tue Dec 29, 2:00 AM. Seen 13 h late: no reading until 3:18 PM.",
         ring: false,
         triggeredAt: seen,
@@ -156,7 +158,7 @@ describe("a renewed week", () => {
     ];
     const first = decide({ now: OLD_RENEWAL + 12 * MINUTE, readings }).notices;
     expect(first.map((n) => n.text)).toEqual([
-      "Claude week renewed Tue 2:00 AM. Now: Fable 0%, shared Claude week 0%. " +
+      "Claude week renewed Tue 2:00 AM. At 2:10 AM: Fable 0%, shared Claude week 0%. " +
         "Next renewal Tue Dec 29, 2:00 AM.",
     ]);
     const later = decide({ readings: [...readings, ...answer(MIDWEEK, 40, 30)] }).notices;
@@ -221,7 +223,7 @@ describe("a reset that is due", () => {
         key: RESET_KEY,
         kind: "reset-due",
         text:
-          "Fable is at 95%, shared Claude week 74%. Time to use a Fable reset (2 left, use by " +
+          "At 11:55 AM Fable was at 95%, the shared Claude week at 74%. Time to use a Fable reset (2 left, use by " +
           "Mar 8, 2:59 AM): Fable goes to 0 and about 48 shared points come back. " +
           "Claude > Settings > Usage. Week renews Tue Dec 29, 2:00 AM.",
         ring: true,
@@ -235,7 +237,7 @@ describe("a reset that is due", () => {
   test("names a whole-week reset as such", () => {
     const [notice] = midweek(96, 70, { grants: grants(WHOLE_WEEK) }).notices;
     expect(notice?.text).toBe(
-      "Fable is at 96%, shared Claude week 70%. Time to use the whole-week reset (use by " +
+      "At 11:55 AM Fable was at 96%, the shared Claude week at 70%. Time to use the whole-week reset (use by " +
         "Dec 26, 2:59 AM): Fable and the shared Claude week go to 0. " +
         "Claude > Settings > Usage. Week renews Tue Dec 29, 2:00 AM."
     );
@@ -320,7 +322,7 @@ describe("a shared week that is nearly full", () => {
 
   test("says what a recorded reset would give back", () => {
     expect(textAt(60, { grants: grants({}) })).toBe(
-      "Shared Claude week is at 95%, Fable 60%. A Fable reset would give back about 30 shared " +
+      "At 11:55 AM the shared Claude week was at 95%, Fable at 60%. A Fable reset would give back about 30 shared " +
         "points (2 left, use by Mar 8, 2:59 AM). Claude > Settings > Usage. " +
         "Week renews Tue Dec 29, 2:00 AM."
     );
@@ -328,7 +330,7 @@ describe("a shared week that is nearly full", () => {
 
   test("without a recorded reset says what stops and until when", () => {
     expect(textAt(3, {})).toBe(
-      "Shared Claude week is at 95%, Fable 3%. At 100% all Claude work stops until it renews " +
+      "At 11:55 AM the shared Claude week was at 95%, Fable at 3%. At 100% all Claude work stops until it renews " +
         `Tue Dec 29, 2:00 AM. ${NOTHING_RECORDED}`
     );
   });
@@ -598,5 +600,83 @@ describe("capacity that is back", () => {
     });
     expect(notices.filter((n) => n.ring).map((n) => n.key)).toEqual([SHARED_KEY]);
     expect(notices.filter((n) => n.kind === "capacity-back")).toEqual([]);
+  });
+});
+
+describe("every text with levels says when they were read", () => {
+  // Read at 11:50 PM, decided two hours later, on the next day: a message read late must not
+  // pass old levels off as current.
+  const read = at("2026-12-24T23:50");
+  const late = (fable: number, shared: number, over: Partial<NoticeInput> = {}) =>
+    decide({ now: read + 2 * HOUR, readings: answer(read, fable, shared), ...over }).notices[0]
+      ?.text;
+
+  test("the shared week, with the weekday when that was not today", () => {
+    expect(late(13, 97)).toBe(
+      "At Thu 11:50 PM the shared Claude week was at 97%, Fable at 13%. At 100% all Claude work " +
+        `stops until it renews Tue Dec 29, 2:00 AM. ${NOTHING_RECORDED}`
+    );
+  });
+
+  test("a reset that is due", () => {
+    expect(late(96, 70, { grants: grants({}) })).toStartWith(
+      "At Thu 11:50 PM Fable was at 96%, the shared Claude week at 70%. Time to use a Fable reset"
+    );
+  });
+
+  test("a renewed week, also when the reading is minutes old", () => {
+    const old = answer(at("2026-12-21T22:40"), 91.3, 77.2, OLD_RENEWAL);
+    const seen = at("2026-12-22T02:10");
+    const text = (now: number) =>
+      decide({ now, readings: [...old, ...answer(seen, 0, 0)] }).notices[0]?.text;
+    expect(text(seen + MINUTE)).toContain(" At 2:10 AM: Fable 0%, shared Claude week 0%.");
+    expect(text(seen + 23 * HOUR)).toContain(" At Tue 2:10 AM: Fable 0%, shared Claude week 0%.");
+  });
+});
+
+describe("when the check that runs every minute reads the database", () => {
+  const READ = MIDWEEK;
+  const tick = (atMs: number, outcome: SampleOutcome = "accepted"): ClaudeTick => ({
+    at: atMs,
+    outcome,
+  });
+
+  test("never read before, or a read from the future: it reads", () => {
+    expect(databaseReadDue([], null, READ)).toBe(true);
+    expect(databaseReadDue([], READ + MINUTE, READ)).toBe(true);
+  });
+
+  test("no reading stored since a read two minutes ago: no connection", () => {
+    const quiet = [
+      tick(READ - 10 * MINUTE),
+      tick(READ + MINUTE, "unchanged"),
+      tick(READ + 2 * MINUTE, "stale"),
+    ];
+    expect(databaseReadDue(quiet, READ, READ + 2 * MINUTE)).toBe(false);
+    expect(databaseReadDue(null, READ, READ + 2 * MINUTE)).toBe(false);
+  });
+
+  test("a reading stored since: it reads, also when the tick began just before the last read", () => {
+    expect(databaseReadDue([tick(READ + MINUTE)], READ, READ + 2 * MINUTE)).toBe(true);
+    expect(databaseReadDue([tick(READ - 30_000)], READ, READ + MINUTE)).toBe(true);
+    expect(databaseReadDue([tick(READ - 30_000)], READ + MINUTE, READ + 2 * MINUTE)).toBe(false);
+  });
+
+  test("a read five minutes old: it reads whatever the ticks say", () => {
+    expect(databaseReadDue([], READ, READ + 5 * MINUTE - 1)).toBe(false);
+    expect(databaseReadDue([], READ, READ + 5 * MINUTE)).toBe(true);
+    expect(databaseReadDue(null, READ, READ + 5 * MINUTE)).toBe(true);
+  });
+
+  test("the newest levels are those of the newest complete answer", () => {
+    const readings = [...answer(READ - HOUR, 16.2, 99.6), ...answer(READ, 1.2, 0.6)];
+    expect(newestLevels(readings, READ + MINUTE)).toEqual({
+      at: READ,
+      renewsAt: RENEWAL,
+      shared: 0.6,
+      fable: 1.2,
+    });
+    expect(newestLevels(readings, READ - MINUTE)?.shared).toBe(99.6);
+    expect(newestLevels([], READ)).toBeNull();
   });
 });

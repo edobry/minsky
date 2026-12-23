@@ -7,6 +7,9 @@
  * stored data, and `notice-outbox.ts` sends one key once, so asking again, a restart or a late
  * check never makes a second message.
  *
+ * Every text with levels says when they were read, by the reading's own time: a message may be
+ * read an hour after it was sent, and by then the levels may be different.
+ *
  * What cannot be judged is left out of `judged`: unknown is not the same as "not true", and the
  * outbox keeps an unsent notice of an unjudged kind instead of dropping it.
  *
@@ -164,6 +167,11 @@ function timesIn(timeZone: string) {
       const { weekday, clock } = partsOf(at);
       return now - at < WEEKDAY_ALONE_MS ? `${weekday} ${clock}` : full(at);
     },
+    /** When a reading was taken: `8:29 PM`, or `Tue 8:29 PM` when that was not today. */
+    read(at: number, now: number): string {
+      const then = partsOf(at);
+      return then.date === partsOf(now).date && now - at < DAY_MS ? then.clock : this.past(at, now);
+    },
     /** `3:18 PM`, or with the day when that was more than a day ago. */
     clock(at: number, now: number): string {
       return now - at < DAY_MS ? partsOf(at).clock : this.past(at, now);
@@ -258,8 +266,7 @@ function renewedNotice(answers: readonly Answer[], now: number, times: Times): P
   const skipped = weekStart - before.renewsAt > DAY_MS && weekStart <= first.observedAt;
   const renewedAt = skipped ? weekStart : before.renewsAt;
   const late = first.observedAt - renewedAt;
-  const asOf =
-    now - newest.observedAt <= HOUR_MS ? "Now" : `At ${times.clock(newest.observedAt, now)}`;
+  const asOf = `At ${times.read(newest.observedAt, now)}`;
   return {
     key: `renewed/${keyTime(newest.renewsAt)}`,
     kind: "renewed",
@@ -362,7 +369,7 @@ function helpfulReset(
   return null;
 }
 
-function resetDueText(strategy: ResetStrategy, answer: Answer, times: Times): string {
+function resetDueText(strategy: ResetStrategy, answer: Answer, now: number, times: Times): string {
   const { reset, sharedPointsBack: back } = strategy;
   if (reset === null) throw new Error("a reset is due but none is named");
   const facts = resetFacts(strategy, times);
@@ -375,7 +382,8 @@ function resetDueText(strategy: ResetStrategy, answer: Answer, times: Times): st
       ? `Time to use the whole-week reset ${facts}: ${FABLE} and the ${SHARED_WEEK} go to 0.`
       : `Time to use a ${FABLE} reset ${facts}: ${FABLE} goes to 0${gain}.`;
   return (
-    `${FABLE} is at ${whole(answer.fable)}%, ${SHARED_WEEK} ${whole(answer.shared)}%. ` +
+    `At ${times.read(answer.observedAt, now)} ${FABLE} was at ${whole(answer.fable)}%, ` +
+    `the ${SHARED_WEEK} at ${whole(answer.shared)}%. ` +
     `${use} ${WHERE} Week renews ${times.full(answer.renewsAt)}.`
   );
 }
@@ -384,9 +392,12 @@ function sharedDueText(
   answer: Answer,
   helpful: ResetStrategy | null,
   why: string,
+  now: number,
   times: Times
 ): string {
-  const head = `Shared Claude week is at ${whole(answer.shared)}%, ${FABLE} ${whole(answer.fable)}%.`;
+  const head =
+    `At ${times.read(answer.observedAt, now)} the ${SHARED_WEEK} was at ` +
+    `${whole(answer.shared)}%, ${FABLE} at ${whole(answer.fable)}%.`;
   const renews = times.full(answer.renewsAt);
   if (helpful === null || helpful.reset === null) {
     return `${head} At ${FULL_PERCENT}% all Claude work stops until it renews ${renews}. ${why}`;
@@ -472,7 +483,7 @@ function dueNotices(
     out.push({
       key: keyOf("reset-due"),
       kind: "reset-due",
-      text: resetDueText(strategy, answer, times),
+      text: resetDueText(strategy, answer, now, times),
       ring: true,
       triggeredAt: answer.observedAt,
       covers: sharedDue ? keyOf("shared-due") : null,
@@ -495,7 +506,7 @@ function dueNotices(
     out.push({
       key: keyOf("shared-due"),
       kind: "shared-due",
-      text: sharedDueText(answer, helpful, why, times),
+      text: sharedDueText(answer, helpful, why, now, times),
       ring: true,
       triggeredAt: answer.observedAt,
       covers: null,
@@ -521,6 +532,28 @@ export function fallsNeededSince(
       (r.usedPercent ?? 0) >= RESET_AT_PERCENT
   );
   return nearlyFull ? countingSince(grants) : null;
+}
+
+/** How old the last database read may get before the next check reads again regardless. */
+export const DATABASE_READ_EVERY_MS = 5 * MINUTE_MS;
+/** A tick is stamped before its reading is stored, so one this much older still counts as new. */
+const TICK_STORED_WITHIN_MS = MINUTE_MS;
+
+/**
+ * Whether a check that runs every minute should read the database now. A new reading shows first
+ * as an `accepted` tick in the local tick file, so most checks need no connection: the load stays
+ * what it was at one check in five minutes, and a fall is still filed within a minute.
+ */
+export function databaseReadDue(
+  ticks: readonly ClaudeTick[] | null,
+  lastReadAt: number | null,
+  now: number
+): boolean {
+  if (lastReadAt === null || lastReadAt > now) return true;
+  if (now - lastReadAt >= DATABASE_READ_EVERY_MS) return true;
+  return (ticks ?? []).some(
+    (t) => t.outcome === "accepted" && t.at <= now && t.at > lastReadAt - TICK_STORED_WITHIN_MS
+  );
 }
 
 /** Both levels of the newest complete answer up to `now`; null when there is none. */

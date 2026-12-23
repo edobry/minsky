@@ -9,6 +9,15 @@ export const activityInterval = 10 * MINUTE_MS;
 /** Minimum spacing for an explicit local request; independent of client activity. */
 export const demandInterval = 5 * MINUTE_MS;
 export const idleInterval = 60 * MINUTE_MS;
+/**
+ * At or above this a weekly allowance is nearly full, and checks keep the activity spacing when
+ * nobody works: a used reset or the renewal is then seen within one such interval instead of an
+ * hour. Ten minutes, not five: a day has 1,440 minutes and `DAY_LIMIT` allows 150 checks, so 9.6
+ * minutes is the shortest spacing that never reaches the limit, and this phase can last six days.
+ */
+export const NEAR_LIMIT_PERCENT = 95;
+const WEEK_MINUTES = 10_080;
+const WEEK_SCOPES: readonly string[] = ["all", "model:fable"];
 /** First step of the 10/20/40/60 minute failure backoff ladder. */
 export const backoffUnit = 5 * MINUTE_MS;
 export const DAY_MS = 24 * idleInterval;
@@ -124,21 +133,23 @@ export type RefreshTiming = "demand" | "activity" | "idle";
 /**
  * Decide whether a check may run now. `demand` marks an explicit local request:
  * it replaces the activity and idle intervals with the demand interval, and every
- * other bound (cap, backoff, clock, last attempt, cache) applies unchanged.
+ * other bound (cap, backoff, clock, last attempt, cache) applies unchanged. `nearLimit` counts
+ * like activity for the spacing only: the daily cap and the failure backoff apply unchanged.
  */
 export function decideRefresh(
   state: Cadence,
   fetched: number,
   activity: number,
   now: number,
-  demand = false
+  demand = false,
+  nearLimit = false
 ) {
   const previous = Math.max(fetched, ...state.attempts);
   if (now < state.checkedAt || previous > now) return "clock";
   if (state.attempts.filter((t) => t > now - DAY_MS).length >= DAY_LIMIT) return "cap";
   const elapsed = now - previous;
   const active = activity <= now && activity > previous;
-  const interval = demand ? demandInterval : active ? activityInterval : idleInterval;
+  const interval = demand ? demandInterval : active || nearLimit ? activityInterval : idleInterval;
   if (elapsed < interval) return "wait";
   if (state.failures && elapsed < Math.min(idleInterval, backoffUnit * 2 ** state.failures))
     return "backoff";
@@ -174,11 +185,16 @@ export function nextEligibleAt(
   state: Cadence,
   fetched: number,
   timing: RefreshTiming,
-  now: number
+  now: number,
+  nearLimit = false
 ): number {
   const previous = Math.max(fetched, ...state.attempts);
   const interval =
-    timing === "demand" ? demandInterval : timing === "activity" ? activityInterval : idleInterval;
+    timing === "demand"
+      ? demandInterval
+      : timing === "activity" || nearLimit
+        ? activityInterval
+        : idleInterval;
   const backoff = state.failures ? Math.min(idleInterval, backoffUnit * 2 ** state.failures) : 0;
   return Math.max(previous + interval, previous + backoff, capClearsAt(state.attempts, now) ?? 0);
 }
@@ -186,6 +202,8 @@ export function nextEligibleAt(
 interface CacheIdentity {
   account: string;
   fetched: number;
+  /** True when the cache shows the shared week or Fable nearly full. Absent = not known to be. */
+  nearLimit?: boolean;
 }
 export function cacheIdentity(config: ClaudeConfigSubset, now: number): CacheIdentity | null {
   const { accountUuid, usageCache } = config;
@@ -201,7 +219,15 @@ export function cacheIdentity(config: ClaudeConfigSubset, now: number): CacheIde
   });
   if (result.kind !== "frame") return null;
   const fetched = result.frame.readings[0]?.observedAt;
-  return fetched != null && Number.isSafeInteger(fetched) ? { account, fetched } : null;
+  // No look at the renewal time: after it has passed the level still shows the old week, and that
+  // is when the next reading matters most. The first reading under the level ends the phase.
+  const nearLimit = result.frame.readings.some(
+    (r) =>
+      r.durationMinutes === WEEK_MINUTES &&
+      WEEK_SCOPES.includes(r.scope) &&
+      (r.usedPercent ?? 0) >= NEAR_LIMIT_PERCENT
+  );
+  return fetched != null && Number.isSafeInteger(fetched) ? { account, fetched, nearLimit } : null;
 }
 
 export function confirmedRefresh(

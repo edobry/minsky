@@ -1143,10 +1143,22 @@ describe("capacity.recommend Fable reset strategy (mt#5589)", () => {
     expect(answer.decision.kind).toBe("wait");
     expect(answer.reasons).toContain("nearly-full");
     expect(answer.summary).toStartWith("Wait: every Claude model is nearly full.");
-    expect(answer.summary).toEndWith(HINT);
+    expect(answer.summary).toContain(HINT);
     const without = await ask(nothing, roomOnly, full);
     expect(without.decision.kind).toBe("wait");
     expect(without.summary).not.toContain(HINT);
+    // Either way a waiting chat is told how to be woken, so that none asks about a reset.
+    const WAKE =
+      "To be woken when capacity is back, start `minsky observability capacity wait` with Bash " +
+      "and run_in_background: true, then end your turn. It uses no Claude.";
+    for (const waiting of [answer, without]) {
+      expect(waiting.summary).toEndWith(WAKE);
+      expect(waiting).toMatchObject({ waitCommand: "minsky observability capacity wait" });
+    }
+    const assigned = await ask(nothing, HARD);
+    expect(assigned.decision.kind).toBe("assign");
+    expect(assigned).not.toHaveProperty("waitCommand");
+    expect(assigned.summary).not.toContain("capacity wait");
   });
 
   test("nothing is added to the summary when Fable already led without the reset", async () => {
@@ -1475,7 +1487,7 @@ describe("capacity.recommend answers from the last reading and by room", () => {
       { pin: { account: "claude", model: "opus" } }
     );
     expect(answer.decision.kind).toBe("wait");
-    expect(answer.summary).toBe(
+    expect(answer.summary).toStartWith(
       "Wait: claude/opus is nearly full. The shared week has 3% left (under 6 points), " +
         "renews in 4d0h at 2026-12-25 07:00 EST."
     );

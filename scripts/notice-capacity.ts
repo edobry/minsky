@@ -1,10 +1,15 @@
 #!/usr/bin/env bun
 /**
  * Decides which plan notices are true now and files them in the local outbox (mt#6091). The Ops
- * loop `capacity-notices` runs it every five minutes and sends what it filed. It sends nothing, asks
+ * loop `capacity-notices` runs it every minute and sends what it filed. It sends nothing, asks
  * no provider anything and only reads the database, the tick file and the recorded resets.
  *
- * `--replay <dir>` runs the same code over the stored days as if it had run every five minutes, with
+ * It reads the local tick file first and connects to the database only when a Claude reading was
+ * stored since its last read, or that read is five minutes old. So a used reset is filed within a
+ * minute of its reading, for the chats that wait for it, at the database load of one check in five
+ * minutes. Each read also leaves the newest levels in the outbox for those chats.
+ *
+ * `--replay <dir>` runs the same code over the stored days as if it had run every minute, with
  * an outbox in that directory and every message counted as delivered. It prints when each notice
  * would have come; the texts, which hold real balances, go only to the directory.
  */
@@ -20,8 +25,10 @@ import {
   openNoticeOutbox,
 } from "../packages/domain/src/capacity/notice-outbox";
 import {
+  databaseReadDue,
   decideNotices,
   fallsNeededSince,
+  newestLevels,
   STOPPED_TICKS,
   type ClaudeTick,
   type NoticeInput,
@@ -45,7 +52,7 @@ import type { WeekReading } from "../packages/domain/src/capacity/reset-use";
 import { resolveClaudeJsonPath } from "../packages/domain/src/mcp/claude-code-paths";
 
 const PROVIDER = "anthropic";
-const STEP_MS = 5 * 60_000;
+const STEP_MS = 60_000;
 const DAY_MS = 86_400_000;
 /** One week and a day, so the week before the current one is always in sight. */
 const LOOK_BACK_MS = 8 * DAY_MS;
@@ -185,14 +192,24 @@ async function check(): Promise<number> {
   const { holdOpsLock } = await import("./capacity-ops-lock");
   holdOpsLock("notices");
   const now = Date.now();
-  const decision = decideNotices(inputAt(await readSources(now, false), now));
-  const outbox = await openNoticeOutbox(defaultCapacityStateDir());
+  const stateDir = defaultCapacityStateDir();
+  const outbox = await openNoticeOutbox(stateDir);
   try {
+    const recent = await orNull(() => readTicks(stateDir, 2 * STOPPED_TICKS));
+    if (!databaseReadDue(recent, outbox.databaseReadAt(), now)) return 0;
+    const sources = await readSources(now, false);
+    const input = inputAt(sources, now);
+    const decision = decideNotices(input);
     outbox.record(decision, now);
+    if (sources.weekly !== null) {
+      outbox.noteDatabaseRead(now);
+      const levels = newestLevels(input.readings ?? [], now);
+      if (levels !== null) outbox.noteLevels(levels);
+    }
+    return decision.incomplete ? NOTICES_INCOMPLETE_EXIT : 0;
   } finally {
     outbox.close();
   }
-  return decision.incomplete ? NOTICES_INCOMPLETE_EXIT : 0;
 }
 
 async function replay(dir: string): Promise<number> {
@@ -206,8 +223,14 @@ async function replay(dir: string): Promise<number> {
   let checks = 0;
   let incomplete = 0;
   try {
+    let lastReadAt: number | null = null;
     for (let now = start; now <= end; now += STEP_MS) {
-      const decision = decideNotices(inputAt(sources, now));
+      const input = inputAt(sources, now);
+      if (!databaseReadDue(input.ticks, lastReadAt, now)) continue;
+      lastReadAt = now;
+      const decision = decideNotices(input);
+      const levels = newestLevels(input.readings ?? [], now);
+      if (levels !== null) outbox.noteLevels(levels);
       checks++;
       if (decision.incomplete) incomplete++;
       outbox.record(decision, now);
