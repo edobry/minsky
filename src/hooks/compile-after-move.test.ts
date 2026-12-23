@@ -5,6 +5,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "child_process";
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -17,6 +19,7 @@ import { tmpdir } from "os";
 import { dirname, join, relative } from "path";
 import { runMinskyCompile } from "@minsky/domain/compile/compile";
 import {
+  COMPILE_LIMIT_MS,
   MANUAL_COMPILE_COMMAND,
   afterMerge,
   changedBetween,
@@ -28,9 +31,15 @@ import {
 } from "./compile-after-move";
 
 const REPO = join(import.meta.dir, "..", "..");
-const SCRIPT = join(REPO, "src", "hooks", "compile-after-move.ts");
 const SOURCES = [".minsky", "src", ".git"];
 const SCOPED_RULE = ".minsky/rules/scoped.mdc";
+const SCRIPT_FILES = ["compile-after-move.ts", "compile-check-inputs.ts"] as const;
+const SCRIPT = join(REPO, "src", "hooks", SCRIPT_FILES[0]);
+const COMPILE_ERROR = "made-up compile error";
+const POST_MERGE = "post-merge";
+const POST_CHECKOUT = "post-checkout";
+const POST_REWRITE = "post-rewrite";
+const HOOKS = [POST_MERGE, POST_CHECKOUT, POST_REWRITE];
 const OK: CompileResult = { ok: true, detail: "" };
 const FAILED: CompileResult = { ok: false, detail: "exit code 1" };
 
@@ -43,7 +52,7 @@ const WORKING_CLI =
   `import { runMinskyCompile } from ${JSON.stringify(join(REPO, "packages/domain/src/compile/compile.ts"))};\n` +
   `if (process.argv[2] !== "compile") process.exit(64);\n` +
   `await runMinskyCompile({ workspacePath: process.cwd() });\n`;
-const BROKEN_CLI = `console.error("made-up compile error");\nprocess.exit(3);\n`;
+const BROKEN_CLI = `console.error("${COMPILE_ERROR}");\nprocess.exit(3);\n`;
 
 let root: string;
 
@@ -132,7 +141,7 @@ describe("compileOutputs", () => {
     const result = compileOutputs(root);
     expect(result.ok).toBe(false);
     expect(result.detail).toContain("exit code 3");
-    expect(result.detail).toContain("made-up compile error");
+    expect(result.detail).toContain(COMPILE_ERROR);
   });
 });
 
@@ -166,7 +175,7 @@ describe("the prepare trigger", () => {
     expect(run.status).toBe(0);
     expect(run.stderr).toContain("FAILED");
     expect(run.stderr).toContain(MANUAL_COMPILE_COMMAND);
-    expect(run.stderr).toContain("made-up compile error");
+    expect(run.stderr).toContain(COMPILE_ERROR);
   });
 });
 
@@ -234,13 +243,11 @@ describe("the trigger decision", () => {
     expect(moveNeedsCompile(undefined)).toBe(true);
   });
 
-  test("a rewrite compares the amended pair, or where the branch stood before a rebase", () => {
-    expect(rewrittenRange("amend", "aaa bbb\n")).toEqual({ oldRef: "aaa", newRef: "bbb" });
-    expect(rewrittenRange("amend", "")).toEqual({ oldRef: "", newRef: "" });
-    expect(rewrittenRange("rebase", "aaa bbb\nccc ddd\n")).toEqual({
-      oldRef: "ORIG_HEAD",
-      newRef: "HEAD",
-    });
+  test("a rewrite compares the last commit git lists with the new HEAD", () => {
+    expect(rewrittenRange("aaa bbb\n")).toEqual({ oldRef: "aaa", newRef: "HEAD" });
+    expect(rewrittenRange("aaa bbb\nccc ddd extra\n\n")).toEqual({ oldRef: "ccc", newRef: "HEAD" });
+    expect(rewrittenRange("")).toEqual({ oldRef: "", newRef: "HEAD" });
+    expect(changedBetween(root, rewrittenRange("").oldRef, "HEAD")).toBeUndefined();
   });
 });
 
@@ -301,7 +308,7 @@ describe("the git hooks", () => {
     executable: (statSync(join(REPO, ".husky", name)).mode & 0o111) !== 0,
   });
 
-  test.each(["post-merge", "post-checkout", "post-rewrite"])("%s runs its trigger", (name) => {
+  test.each(HOOKS)("%s runs its trigger", (name) => {
     const { text, executable } = hook(name);
     expect(executable).toBe(true);
     expect(text).toContain(`bun run src/hooks/compile-after-move.ts ${name}`);
@@ -309,7 +316,184 @@ describe("the git hooks", () => {
 
   test("post-merge still rebuilds the command line after the compile and install", () => {
     const { text } = hook("post-merge");
-    expect(text.indexOf("compile-after-move.ts")).toBeLessThan(text.indexOf("build-after-merge"));
+    expect(text.indexOf(SCRIPT_FILES[0])).toBeLessThan(text.indexOf("build-after-merge"));
     expect(text).not.toContain("\n  bun install");
+  });
+});
+
+describe("what the script loads and how long it may run", () => {
+  const source = (path: string) => String(readFileSync(join(REPO, path)));
+  const imports = (path: string) =>
+    [...source(path).matchAll(/from "([^"]+)"/g)].map((match) => match[1]).sort();
+
+  test("nothing but built-ins and the input list, which imports nothing", () => {
+    expect(imports(`src/hooks/${SCRIPT_FILES[0]}`)).toEqual([
+      "./compile-check-inputs",
+      "child_process",
+      "fs",
+    ]);
+    expect(imports(`src/hooks/${SCRIPT_FILES[1]}`)).toEqual([]);
+  });
+
+  test("two compile attempts fit below the limit of the pull that fires post-merge", () => {
+    const declared = /const TIME_LIMIT_MS = ([\d_]+);/.exec(
+      source(".minsky/hooks/post-merge-pull.ts")
+    );
+    const pullLimit = Number(declared?.[1]?.replaceAll("_", ""));
+    expect(pullLimit).toBeGreaterThan(0);
+    expect(2 * COMPILE_LIMIT_MS).toBeLessThan(pullLimit);
+  });
+});
+
+/**
+ * Real git operations in a made-up repository that has the three hook files, the script and its
+ * one module, a made-up command line, and no `node_modules`.
+ */
+describe("git firing the hooks", () => {
+  const LOG = "compile.log";
+  const MARKER = "installed.marker";
+  /** Notes which hook started it, and then fails if asked to. */
+  const cli = (fails: boolean) =>
+    `import { appendFileSync } from "fs";\nappendFileSync("${LOG}", \`\${process.env.MADE_UP_HOOK}\\n\`);\n${fails ? BROKEN_CLI : ""}`;
+
+  function run(...args: string[]) {
+    const env: Record<string, string | undefined> = { ...process.env };
+    for (const name of Object.keys(env)) {
+      if (name.startsWith("GIT_") || name === "CI" || name === "HUSKY") delete env[name];
+    }
+    const identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    const result = spawnSync("git", [...identity, "-c", "commit.gpgsign=false", ...args], {
+      cwd: root,
+      env,
+      encoding: "utf-8",
+    });
+    return { status: result.status, output: `${result.stdout}\n${result.stderr}` };
+  }
+
+  function commit(path: string, text: string): void {
+    write(path, text);
+    run("add", "--all");
+    expect(run("commit", "--quiet", "-m", `change ${path}`).status).toBe(0);
+  }
+
+  /** The hooks that compiled since the log was last cleared. */
+  function compiledBy(): string[] {
+    const path = join(root, LOG);
+    const lines = existsSync(path) ? String(readFileSync(path)).trim().split("\n") : [];
+    rmSync(path, { force: true });
+    return lines;
+  }
+
+  beforeEach(() => {
+    for (const file of SCRIPT_FILES) {
+      write(`src/hooks/${file}`, String(readFileSync(join(REPO, "src", "hooks", file))));
+    }
+    for (const name of HOOKS) {
+      const text = String(readFileSync(join(REPO, ".husky", name)));
+      write(`.hooks/${name}`, `#!/bin/sh\nexport MADE_UP_HOOK=${name}\n${text}`);
+      chmodSync(join(root, ".hooks", name), 0o755);
+    }
+    write("src/cli.ts", cli(false));
+    write(".gitignore", `${LOG}\n${MARKER}\n.hooks/\nnode_modules/\n/bun.lock\n`);
+    write(
+      "package.json",
+      JSON.stringify({
+        name: "made-up",
+        private: true,
+        scripts: { postinstall: `bun -e "require('fs').writeFileSync('${MARKER}','')"` },
+      })
+    );
+    write("docs/made-up.md", "one\n");
+    run("init", "--quiet", "--initial-branch=main");
+    run("config", "core.hooksPath", join(root, ".hooks"));
+    run("add", "--all");
+    expect(run("commit", "--quiet", "-m", "base").status).toBe(0);
+    compiledBy();
+  });
+
+  test("a branch checkout compiles when an input differs, and not otherwise", () => {
+    expect(run("checkout", "--quiet", "-b", "rules").status).toBe(0);
+    expect(compiledBy()).toEqual([]);
+    commit(SCOPED_RULE, "changed\n");
+
+    expect(run("checkout", "--quiet", "main").status).toBe(0);
+    expect(compiledBy()).toEqual([POST_CHECKOUT]);
+
+    run("checkout", "--quiet", "-b", "docs-only");
+    commit("docs/made-up.md", "two\n");
+    expect(run("checkout", "--quiet", "main").status).toBe(0);
+    expect(compiledBy()).toEqual([]);
+
+    expect(run("checkout", "rules", "--", SCOPED_RULE).status).toBe(0);
+    expect(compiledBy()).toEqual([]);
+  });
+
+  test("a merge compiles when it brings an input, and not otherwise", () => {
+    run("checkout", "--quiet", "-b", "rules");
+    commit(SCOPED_RULE, "changed\n");
+    run("checkout", "--quiet", "-b", "docs-only", "main");
+    commit("docs/made-up.md", "two\n");
+    run("checkout", "--quiet", "main");
+    compiledBy();
+
+    expect(run("merge", "--quiet", "--no-edit", "docs-only").status).toBe(0);
+    expect(compiledBy()).toEqual([]);
+
+    const merge = run("merge", "--no-edit", "rules");
+    expect(merge.status).toBe(0);
+    expect(compiledBy()).toEqual([POST_MERGE]);
+    expect(merge.output).toContain("generated files are up to date");
+  });
+
+  test("without node_modules a failing compile still installs, retries and says so", () => {
+    commit("src/cli.ts", cli(true));
+    run("checkout", "--quiet", "-b", "dependencies");
+    commit("services/made-up/bun.lock", "made-up\n");
+    commit(SCOPED_RULE, "changed\n");
+    run("checkout", "--quiet", "main");
+    compiledBy();
+    expect(existsSync(join(root, "node_modules"))).toBe(false);
+
+    const merge = run("merge", "--no-edit", "dependencies");
+
+    expect(merge.status).toBe(0);
+    expect(compiledBy()).toEqual([POST_MERGE, POST_MERGE]);
+    expect(merge.output).toContain("running bun install");
+    expect(existsSync(join(root, MARKER))).toBe(true);
+    expect(merge.output).toContain("FAILED");
+    expect(merge.output).toContain(MANUAL_COMPILE_COMMAND);
+    expect(merge.output).toContain(COMPILE_ERROR);
+  });
+
+  test("a rebase compiles when the branch moved onto a changed input, and not otherwise", () => {
+    run("checkout", "--quiet", "-b", "work");
+    commit("docs/made-up.md", "local\n");
+    run("checkout", "--quiet", "main");
+    commit("docs/other.md", "upstream docs\n");
+    run("checkout", "--quiet", "work");
+    compiledBy();
+
+    expect(run("rebase", "main").status).toBe(0);
+    expect(compiledBy().filter((hook) => hook === POST_REWRITE)).toEqual([]);
+
+    run("checkout", "--quiet", "main");
+    commit(SCOPED_RULE, "upstream rule\n");
+    run("checkout", "--quiet", "work");
+    compiledBy();
+
+    expect(run("rebase", "main").status).toBe(0);
+    expect(compiledBy().filter((hook) => hook === POST_REWRITE)).toEqual([POST_REWRITE]);
+  });
+
+  test("an amended commit compiles when it changes an input, and not otherwise", () => {
+    write("docs/made-up.md", "amended\n");
+    run("add", "--all");
+    expect(run("commit", "--quiet", "--amend", "--no-edit").status).toBe(0);
+    expect(compiledBy()).toEqual([]);
+
+    write(SCOPED_RULE, "amended\n");
+    run("add", "--all");
+    expect(run("commit", "--quiet", "--amend", "--no-edit").status).toBe(0);
+    expect(compiledBy()).toEqual([POST_REWRITE]);
   });
 });

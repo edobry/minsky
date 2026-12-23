@@ -10,6 +10,7 @@
  *   that hook has always done, between two compile attempts: see `afterMerge`.
  * - `post-checkout`: after a branch checkout (`.husky/post-checkout`).
  * - `post-rewrite`: after a rebase or an amended commit (`.husky/post-rewrite`).
+ *   Compares the last rewritten commit git lists on standard input with the new HEAD.
  *
  * The three git triggers compile only when a file the compile reads changed between the old and
  * the new commit (`COMPILE_CHECK_INPUTS`), or when that difference cannot be read.
@@ -24,12 +25,17 @@
 
 import { spawnSync } from "child_process";
 import { readFileSync } from "fs";
-import { isCompileCheckInput } from "./compile-check-scope";
+// Built-ins and one module without imports: this file runs from a git hook before the install.
+import { isCompileCheckInput } from "./compile-check-inputs";
 
 export const MANUAL_COMPILE_COMMAND = "bun run src/cli.ts compile";
 
-/** The same bound the commit hook gives one compile process (`COMPILE_CHECK_TIMEOUT_MS`). */
-export const COMPILE_LIMIT_MS = 30_000;
+/**
+ * The pull of main that runs after a merge stops git, and this hook with it, after 17 seconds
+ * (`TIME_LIMIT_MS` in `.minsky/hooks/post-merge-pull.ts`). Post-merge may compile twice, so two
+ * attempts have to fit below that. A compile of this repository takes under a second.
+ */
+export const COMPILE_LIMIT_MS = 7_000;
 
 /** The cap of the install step in CI (`.github/workflows/ci.yml`). */
 const INSTALL_LIMIT_MS = 15 * 60_000;
@@ -177,14 +183,16 @@ export function reportCompile(
   return inCi ? 1 : 0;
 }
 
-/** The old and new commit of a `post-rewrite`. Git names the command and lists the pairs on stdin. */
-export function rewrittenRange(kind: string, stdin: string): { oldRef: string; newRef: string } {
-  if (kind === "amend") {
-    const [oldRef = "", newRef = ""] = stdin.trim().split("\n")[0]?.split(/\s+/) ?? [];
-    return { oldRef, newRef };
-  }
-  // A rebase rewrites many commits; the checkout moved from where the branch stood before.
-  return { oldRef: "ORIG_HEAD", newRef: "HEAD" };
+/**
+ * Where the checkout stood before a `post-rewrite`, and where it stands now. Git lists the
+ * rewritten commits on standard input as "old new" lines, in the order it rewrote them: the last
+ * old commit is where the branch stood. `ORIG_HEAD` is not used, because other commands move it
+ * while a rebase runs. No lines give an empty old commit, which reads as an unreadable difference.
+ */
+export function rewrittenRange(stdin: string): { oldRef: string; newRef: string } {
+  const lines = stdin.split("\n").filter((line) => line.trim().length > 0);
+  const [oldRef = ""] = lines[lines.length - 1]?.trim().split(/\s+/) ?? [];
+  return { oldRef, newRef: "HEAD" };
 }
 
 function printLine(line: string): void {
@@ -226,7 +234,7 @@ function main(argv: string[]): number {
     }
 
     case "post-rewrite": {
-      const { oldRef, newRef } = rewrittenRange(args[0] ?? "", readFileSync(0, "utf-8"));
+      const { oldRef, newRef } = rewrittenRange(readFileSync(0, "utf-8"));
       const needed = moveNeedsCompile(changedBetween(root, oldRef, newRef));
       return reportCompile(needed ? compile() : undefined, process.env, printLine);
     }
