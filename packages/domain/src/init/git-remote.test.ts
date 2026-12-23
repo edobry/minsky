@@ -7,9 +7,18 @@
  * `initializeProject`: whether a remote was readable (`readOriginRemote`'s
  * contract) and whether it is GitHub (`isGitHubRemoteUrl`), which together are
  * exactly the condition `init.ts` evaluates.
+ *
+ * The reader's own edge (mt#5745) is checked against real `git` in a throwaway
+ * repository, because it shells out and takes no injected runner.
  */
+/* eslint-disable custom/no-real-fs-in-tests -- File-scoped: `readOriginRemote` runs real git, so its cases need a real repository on disk. */
 
 import { describe, test, expect } from "bun:test";
+import { execFileSync } from "child_process";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+import { readOriginRemote } from "./git-remote";
 import { isGitHubRemoteUrl } from "../session/repository-backend-detection";
 
 /**
@@ -45,5 +54,27 @@ describe("mt#5015 SC2 — when init warns about a non-GitHub remote", () => {
     // being unavailable alike. None of those is a misconfiguration to warn about
     // — `session start` states the requirement when it becomes relevant.
     expect(initWouldWarn(null)).toBe(false);
+  });
+});
+
+/** `readOriginRemote` against a fresh repository whose `origin` URL is `url`. */
+function originReadFor(url: string): string | null {
+  const dir = mkdtempSync(join(tmpdir(), "minsky-origin-"));
+  try {
+    execFileSync("git", ["init", "--quiet", dir], { stdio: "ignore", timeout: 5000 });
+    execFileSync("git", ["-C", dir, "config", "remote.origin.url", url], {
+      stdio: "ignore",
+      timeout: 5000,
+    });
+    return readOriginRemote(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("readOriginRemote (mt#5745)", () => {
+  test("answers null for a blank URL, and keeps a one-character one", () => {
+    expect(originReadFor(" ")).toBeNull();
+    expect(originReadFor("x")).toBe("x");
   });
 });
