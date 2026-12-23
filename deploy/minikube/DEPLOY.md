@@ -77,3 +77,7 @@ that applies manifests from Git can use the same output. It does not include the
 - After a way back the old version runs on the newer schema. So a Reviewer migration must leave
   everything in place that the version before it uses.
 - Minsky's own migrations are not applied here. Run `minsky persistence migrate` as before.
+- Both follow one rule for what goes in and when the operator is asked first:
+  [How a database change reaches the live database](../../docs/local-migration-workflow.md).
+  A Reviewer migration that lacks the operator's yes stops the init container, so the new
+  version does not start and the previous one keeps running.

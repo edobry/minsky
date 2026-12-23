@@ -28,7 +28,10 @@ import {
   type GuardedMigrateOptions,
 } from "../../packages/domain/src/persistence/guarded-migrate";
 import type { StatementKind } from "../../packages/domain/src/persistence/migration-rule";
-import { MINSKY_MIGRATIONS } from "../../packages/domain/src/persistence/unmerged-migration-guard";
+import {
+  MINSKY_MIGRATIONS,
+  UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV,
+} from "../../packages/domain/src/persistence/unmerged-migration-guard";
 import { createReviewerSql } from "../../services/reviewer/src/db/client";
 import { applyMigrations } from "../../services/reviewer/src/db/migrate";
 import { reviewerSchema } from "../../services/reviewer/src/db/schema";
@@ -323,9 +326,13 @@ describe.skipIf(!GATED)("migrating a database that counts as live", () => {
     const source = join(import.meta.dir, "../../services/reviewer/migrations/pg");
     const start = async (folder: string) => {
       const reviewer = drizzle(createReviewerSql(db.url), { schema: reviewerSchema });
+      // The added migration is in no checkout. That refusal has its own test
+      // (unmerged-migration-guard.integration.test.ts); this one is about the yes.
+      process.env[UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV] = "1";
       try {
         await applyMigrations(reviewer, folder);
       } finally {
+        delete process.env[UNMERGED_MIGRATION_CHECK_OVERRIDE_ENV];
         await reviewer.$client.end({ timeout: 5 });
       }
     };
