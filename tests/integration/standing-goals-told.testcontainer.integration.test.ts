@@ -6,8 +6,9 @@
  *  1. **The row that is written.** `insertMessage` passes its payload as text with a cast, and
  *     writes only when no row has the key. A fake database checks the statement's text, not
  *     what lands in the row.
- *  2. **The times that are read back.** `queryTold` reads `emitted_at` and `drained_at` through
- *     a raw statement, where the driver hands a timestamp over as Postgres text.
+ *  2. **The times that are read back.** `queryTold` asks for `emitted_at` and `drained_at` as
+ *     epoch milliseconds, so no timestamp text reaches the driver. A fake cannot show that they
+ *     come back on the database's own clock and in that unit.
  *  3. **How long the record lives.** The retention sweep must keep it for as long as the
  *     standstill stands, at any age, and remove it once the goal is closed, has lost its mark,
  *     or was told of a later standstill. That is a join on `tasks` and on the table itself.

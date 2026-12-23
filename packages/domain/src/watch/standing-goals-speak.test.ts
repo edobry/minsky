@@ -326,6 +326,57 @@ describe("the principal's list", () => {
     expect(line).toMatchObject({ kind: "waits-for-answer", askIds: ["ask#7"] });
   });
 
+  test("a told goal whose steps then wait for another task stays on the list, with what they wait for", () => {
+    const waiting = goal({
+      steps: [step({ openDependencies: 1, openDependencyIds: ["mt#90"] })],
+    });
+    const { lines, messages } = plan([waiting], at(13), told(at(11)));
+    expect(messages).toEqual([]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ kind: "blocked", goalId: "mt#10", toldMs: at(11) });
+    expect(lines[0]?.sinceMs).toBe(START);
+    expect(lines[0]?.text).toContain("Its chat was told at");
+    expect(lines[0]?.text).toContain("No step can start: mt#11 waits for mt#90.");
+  });
+
+  test("a told goal whose steps were then filed for later says so, each task once", () => {
+    const above = {
+      id: "mt#20",
+      title: "After the move: the clean-up",
+      status: "TODO",
+      tags: "[]",
+      spec: "",
+      openDependencies: 0,
+      openAskIds: [],
+    };
+    const later = goal({
+      steps: [
+        step({ id: "mt#21", above: [above] }),
+        step({ id: "mt#22", above: [above] }),
+        step({ id: "mt#23", title: "Rename the folders", tags: '["later"]' }),
+      ],
+    });
+    const { lines } = plan([later], at(13), told(at(11)));
+    expect(lines.map((line) => line.kind)).toEqual(["blocked"]);
+    const text = lines[0]?.text ?? "";
+    expect(text).toContain('mt#20 is filed for later ("After the move: the clean-up")');
+    expect(text.split("mt#20 is filed for later")).toHaveLength(2);
+    expect(text).toContain('mt#23 is filed for later ("Rename the folders")');
+  });
+
+  test("a step whose open tasks were not read by id is named with their number", () => {
+    const waiting = goal({ steps: [step({ openDependencies: 2 })] });
+    const [line] = plan([waiting], at(13), told(at(11))).lines;
+    expect(line?.text).toContain("mt#11 waits for 2 open tasks.");
+  });
+
+  test("a goal whose chat was not told and whose steps wait for another task has no line", () => {
+    const waiting = goal({
+      steps: [step({ openDependencies: 1, openDependencyIds: ["mt#90"] })],
+    });
+    expect(plan([waiting], at(13)).lines).toEqual([]);
+  });
+
   test("a goal whose chat is not running is listed as that, after five hours", () => {
     const gone = goal({ chatRunning: false, busyStretches: null, conversationId: null });
     expect(plan([gone], at(12)).lines).toEqual([]);

@@ -104,6 +104,7 @@ told:
 | filed a question as an ask | The question at once, with its link. Two more hours for the goal; then its line names the question as what followed.                                      |
 | set a task BLOCKED         | Two more hours; then the line names the task and its reason. If no step is left that could start, the goal is listed as blocked at once, with the reason. |
 | filed a child task         | Two more hours; then the line names it.                                                                                                                   |
+| made every step wait       | A line at once, as blocked: each step that waits for another open task, or was filed for later, with what it waits for. See the table below.              |
 | none of these              | "Its chat was told at …, and nothing followed."                                                                                                           |
 
 The line stays until the goal moves. "Told" is said only of the chat that carries the mark
@@ -112,14 +113,14 @@ now: after a mark moved, the new chat is told itself and its two hours run from 
 Some lines need no message, each with its reason. A goal can have two lines: its open
 questions, and its state.
 
-| On the list as            | When                                                                                                                                                                                      |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| waits for an answer       | At once, and whatever else the goal does: an open question on the goal task, on a step or on a task between them. One line per goal, with the task of each question and a link to each.   |
-| blocked                   | At once: no step could start, and the goal task, a step or a task between them has the status BLOCKED. The line gives the reason from that task's spec, or says that the spec gives none. |
-| cannot reach this chat    | After five hours of standstill: no running chat carries the name, or its client cannot be told.                                                                                           |
-| its chat is idle          | After five hours: the chat runs but makes no calls, so a message would not arrive.                                                                                                        |
-| messages are switched off | After five hours, while the switch below is off.                                                                                                                                          |
-| could not look            | At once: the goal could not be read.                                                                                                                                                      |
+| On the list as            | When                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| waits for an answer       | At once, and whatever else the goal does: an open question on the goal task, on a step or on a task between them. One line per goal, with the task of each question and a link to each.                                                                                                                                                                                                                                                    |
+| blocked                   | At once: no step could start, and the goal task, a step or a task between them has the status BLOCKED. The line gives the reason from that task's spec, or says that the spec gives none. Also at once for a goal whose chat was told of this standstill, when no task is BLOCKED and steps wait for another open task or are filed for later: one line names up to three such tasks, each once, with the tasks it waits for or its title. |
+| cannot reach this chat    | After five hours of standstill: no running chat carries the name, or its client cannot be told.                                                                                                                                                                                                                                                                                                                                            |
+| its chat is idle          | After five hours: the chat runs but makes no calls, so a message would not arrive.                                                                                                                                                                                                                                                                                                                                                         |
+| messages are switched off | After five hours, while the switch below is off.                                                                                                                                                                                                                                                                                                                                                                                           |
+| could not look            | At once: the goal could not be read.                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 Five hours are the three of the standstill and the two a chat would have had.
 
@@ -209,6 +210,13 @@ or to some chats in the hourly watch, neither reads nor writes it.
   without a task that was given the workspace of a step counts for that step. Most workers
   without a task have no workspace on record: they count only when they use a step's workspace,
   which is recorded as use of that workspace, whatever their prompt says.
+- A worker without a task that started more than eight hours before the oldest workspace of
+  the tasks in the look was made, and was given such a workspace later. Workers without a task
+  are looked for from that moment on, so that a look does not read every worker on record.
+  The use of the workspace itself still counts for its step.
+- A goal whose chat was not told and whose steps all wait for another task or are filed for
+  later. It has no line. Once its chat was told of the standstill, such a goal keeps a line
+  that says what its steps wait for.
 - A step that was closed and reopened is read as open all along when looking at a past day.
 - A worker that runs and gets nowhere.
 - A chat in a client whose calls Minsky cannot tie to a chat: its goal is listed, its workers

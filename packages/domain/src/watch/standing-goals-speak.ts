@@ -28,6 +28,8 @@ import {
   type OpenAsk,
   type StandingGoalsConfig,
   type StandingGoalsLook,
+  type StepHold,
+  stepHolds,
 } from "./standing-goals";
 
 const MINUTE_MS = 60_000;
@@ -257,6 +259,28 @@ function blockedText(task: BlockedTask, nowMs: number): string {
     : `${task.id}${since}: "${task.reason}"`;
 }
 
+/** One task that cannot start, with what it waits for. */
+function holdText(hold: StepHold): string {
+  const needs =
+    hold.needs.length > 0
+      ? `${hold.needs.slice(0, MAX_NAMED_TASKS).join(", ")}${hold.needs.length > MAX_NAMED_TASKS ? ` (${hold.needs.length - MAX_NAMED_TASKS} more)` : ""}`
+      : `${hold.openDependencies} open task${hold.openDependencies === 1 ? "" : "s"}`;
+  const parts = [
+    ...(hold.openDependencies > 0 ? [`waits for ${needs}`] : []),
+    ...(hold.later === null
+      ? []
+      : [`is filed for later ("${short(hold.later, LINE_TITLE_CHARS)}")`]),
+  ];
+  return `${hold.id} ${parts.join(" and ")}`;
+}
+
+/** What the steps of a goal wait for when none can start and none is BLOCKED. One sentence. */
+function holdsText(holds: readonly StepHold[]): string {
+  const named = holds.slice(0, MAX_NAMED_TASKS).map(holdText);
+  const more = holds.length - named.length;
+  return `No step can start: ${named.join("; ")}${more > 0 ? ` (${more} more)` : ""}.`;
+}
+
 /** What the chat did since it was told, as far as the list can see it, and when it last did. */
 function followedSince(
   goal: GoalReading,
@@ -392,6 +416,20 @@ export function planSpeak(
             { sinceMs: verdict.sinceMs, toldMs: record?.toldMs ?? null }
           )
         );
+      } else if (record) {
+        // The chat was told, and now every step waits: for another task, or because it was
+        // filed for later. The goal has not moved, so it keeps a line, which says what the
+        // steps wait for. Without it the goal would leave the list as if it moved.
+        const holds = stepHolds(goal.steps);
+        if (holds.length > 0)
+          plan.lines.push(
+            line(
+              "blocked",
+              goal,
+              `Its chat was told at ${when(record.toldMs, nowMs)} that it stands still. ${holdsText(holds)}`,
+              { sinceMs: verdict.sinceMs, toldMs: record.toldMs }
+            )
+          );
       }
       continue;
     }

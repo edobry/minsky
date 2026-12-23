@@ -109,6 +109,8 @@ export interface StepReading {
   /** Its spec, or the first part of a long one. Says when a task was filed for later. */
   spec: string;
   openDependencies: number;
+  /** The open tasks it depends on, where their ids were read; `openDependencies` counts them. */
+  openDependencyIds?: string[];
   /** Open asks that wait for the principal about this step. */
   openAskIds: string[];
   /** A worker whose task this is has started and not ended. */
@@ -134,7 +136,15 @@ export interface StepReading {
 /** What can hold a task, and with it every step below it. */
 export type StepAbove = Pick<
   StepReading,
-  "id" | "title" | "status" | "tags" | "spec" | "openDependencies" | "openAskIds" | "blockedMs"
+  | "id"
+  | "title"
+  | "status"
+  | "tags"
+  | "spec"
+  | "openDependencies"
+  | "openDependencyIds"
+  | "openAskIds"
+  | "blockedMs"
 >;
 
 /** An open question to the principal about the goal or a task below it. */
@@ -222,6 +232,40 @@ function stepState(
   if (chain.some((task) => LATER_TITLE_RE.test(task.title) || isFiledForLater(task)))
     return "blocked";
   return "startable";
+}
+
+/** A task that cannot start although nobody set it BLOCKED, with what it waits for. */
+export interface StepHold {
+  /** The step, or a task between the goal and the step. */
+  id: string;
+  /** How many open tasks it depends on. */
+  openDependencies: number;
+  /** Those tasks, where their ids were read. */
+  needs: string[];
+  /** Its title when the title, a tag or its spec files it for later; else null. */
+  later: string | null;
+}
+
+/**
+ * The steps, and the tasks above them, that wait for another open task or are filed for later,
+ * each once. These are the two holds that no status shows. Pure.
+ */
+export function stepHolds(steps: readonly StepReading[]): StepHold[] {
+  const found = new Map<string, StepHold>();
+  for (const step of steps) {
+    const chain: StepAbove[] = [step, ...(step.above ?? [])];
+    for (const task of chain) {
+      const later = LATER_TITLE_RE.test(task.title) || isFiledForLater(task);
+      if (found.has(task.id) || (task.openDependencies === 0 && !later)) continue;
+      found.set(task.id, {
+        id: task.id,
+        openDependencies: task.openDependencies,
+        needs: task.openDependencyIds ?? [],
+        later: later ? task.title : null,
+      });
+    }
+  }
+  return [...found.values()];
 }
 
 function latest(values: Array<number | null>, nowMs: number, fallback: number): number {
