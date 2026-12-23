@@ -13,6 +13,7 @@ import {
 import { embeddedAssetRoot } from "@minsky/shared/native-distribution";
 import { migrationAssetDigest } from "@minsky/shared/native-asset-digest";
 import { BASELINE_INSTALL_FILES } from "../../packages/domain/src/setup/hook-provisioning";
+import { shippedSkillNames } from "../../packages/domain/src/skills/shipped-skills";
 
 const PROBE_TIMEOUT_MS = 60_000;
 const RESPONSE_DEADLINE_MS = 20_000;
@@ -157,8 +158,16 @@ export async function verifyNativeAssets(
       throw new Error(`native init did not install packaged hook ${name}`);
     }
   }
+  // The rules just installed name these skills; an executable without the
+  // embedded skill corpus would install rules that point at nothing.
+  const skills = shippedSkillNames();
+  for (const name of skills) {
+    if (!existsSync(join(project, ".minsky", "skills", name, "SKILL.md"))) {
+      throw new Error(`native init did not install packaged skill ${name}`);
+    }
+  }
   console.log(
-    `Native init: ${rules.length} corpus rules and ${BASELINE_INSTALL_FILES.length} baseline hook files match their source files`
+    `Native init: ${rules.length} corpus rules and ${BASELINE_INSTALL_FILES.length} baseline hook files match their source files; ${skills.length} skills installed`
   );
 
   const cockpitIndex = join(web, "index.html");

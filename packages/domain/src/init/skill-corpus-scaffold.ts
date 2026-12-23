@@ -357,7 +357,7 @@ export function describeSkillScaffoldResult(result: SkillScaffoldResult): {
     const leaveOut =
       result.declinable.length > 0
         ? ` To leave one out, list it under \`skills.disabled\` in .minsky/config.yaml and run ` +
-          `\`minsky init\` again; that works for ${result.declinable.join(", ")}. The others ` +
+          `\`minsky init --overwrite\`; that works for ${result.declinable.join(", ")}. The others ` +
           `are named by rules that cannot be turned off.`
         : "";
     info.push(

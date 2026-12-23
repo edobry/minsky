@@ -127,6 +127,51 @@ trial. The repository's own `.agents/` stays retired and ignored, nothing
 installs into it, and the eval does not read it. Run with Codex, outside the
 eval, this repository offers no `.agents/skills/` today.
 
+## Skills in a project Minsky manages
+
+The rules `minsky init` installs tell an agent to run `/plan-task`,
+`/implement-task` and so on. `init` therefore installs those skills too: the
+ones the shipped rules name, and no others. The list is `SHIPPED_SKILLS` in
+`packages/domain/src/skills/shipped-skills.ts`. A test fails when a shipped rule
+names a skill that is not on it, and when an entry on it is named by no rule.
+
+What `init` does with them:
+
+- It writes each skill to the project's `.minsky/skills/<name>/` as markdown.
+  These are the project's own sources and are committed, like `.minsky/rules/`.
+  They are copies of this repository's compiled skills without the
+  generated-file banner. Half of the shipped skills are `skill.ts` sources here,
+  which another project could not load.
+- It compiles them for the harness the project runs under: `.claude/skills/`
+  for Claude Code (target `claude-skills`), `.agents/skills/` for Codex (target
+  `codex-skills`). Both targets come from one function and write the same
+  content. Under any other client the sources are written and `init` says that
+  nothing was compiled.
+- It records a hash of every installed file in `.minsky/shipped-skills.json`.
+
+Changing the set later:
+
+- **Leaving a skill out.** List it under `skills.disabled` in
+  `.minsky/config.yaml` and run `minsky init --overwrite`. The source and its
+  compiled copies are removed. A skill named by a rule that cannot be turned off
+  stays, and `init` says so.
+- **A new Minsky version.** `minsky init --overwrite` replaces a file that
+  still has the recorded hash and leaves an edited one alone, naming it. A plain
+  `minsky init` on a project that is already set up changes nothing.
+- **Editing a skill.** Edit the file under `.minsky/skills/` and run `minsky
+compile --target claude-skills` (or `codex-skills`). From then on it is the
+  project's own and `init` no longer touches it.
+
+Not handled yet:
+
+- A bare `minsky compile` does not refresh `.agents/skills/`; name the target.
+- Skills are installed but no guard hooks are. The rules that name guards are
+  still guidance only in a managed project.
+- The shipped skills are written for this repository. They cite its tasks, its
+  hooks and its source paths in places where another project has none.
+- This repository does not use the Codex output for itself: its own
+  `.agents/` stays retired, as described above.
+
 ## Quick reference
 
 | Question                              | `.minsky/skills/`         | `.agents/skills/`                                             |
