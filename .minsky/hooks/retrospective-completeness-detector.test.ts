@@ -269,11 +269,15 @@ describe("run — AT6, AT7", () => {
       { type: "user", message: { role: "user", content: "go" } } as unknown as TranscriptLine,
       assistantTextLine(PROCESS_RETRO_MISSING_VERIFICATION),
     ];
-    const outcome = await run(input, ctxWith(lines));
+    // No session id: the finding is recorded, and no note is sent because there
+    // is nowhere to remember it was sent. The note itself, and its store, are
+    // covered in `retrospective-completeness-note.test.ts`.
+    const anonymous = { transcript_path: input.transcript_path } as unknown as typeof input;
+    const outcome = await run(anonymous, ctxWith(lines));
     expect(outcome).not.toBeNull();
     expect(outcome?.calibration?.["missing_sections"]).toContain("Verification");
     expect(outcome?.calibration?.["source"]).toBe("live");
-    // Log-only: it must never spend the agent's attention while unmeasured.
+    expect(outcome?.calibration?.["note"]).toBe("no-session");
     expect(outcome?.additionalContext).toBeUndefined();
   });
 

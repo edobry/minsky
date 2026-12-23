@@ -623,7 +623,7 @@ export const INTERCEPTOR_COORDINATES: ReadonlyMap<string, InterceptorCoordinates
     },
   ],
   ["require-duplicate-check-record", structuralGate],
-  ["retrospective-completeness-detector", structuralRecorder],
+  ["retrospective-completeness-detector", lexicalDetector],
   ["retrospective-trigger-scanner", lexicalDetector],
   [
     "silent-stretch-detector",
