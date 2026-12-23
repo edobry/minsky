@@ -21,6 +21,7 @@ import { readTextFileSync } from "@minsky/shared/fs";
 import { detectAgentHarness, type AgentHarness } from "../runtime/harness-detection";
 import { DEFAULT_DISPATCH_MODEL_ID } from "../ai/dispatch-models";
 import { ValidationError } from "../errors/index";
+import { defaultScopedRuleDelivery } from "./scoped-rule-delivery";
 import { renderScopedRulesSection, type ScopedRuleLoader } from "./scoped-rules";
 import type { DirectionLines } from "../tasks/direction-lines";
 
@@ -122,6 +123,11 @@ export interface GeneratePromptParams {
    * filesystem-backed one, which reads `<sessionDir>/.claude/rules`.
    */
   scopedRuleLoader?: ScopedRuleLoader;
+  /**
+   * Told that a worker starts in `sessionDir` (mt#6159; test seam). Defaults to
+   * the scoped-rule delivery, which then shows that workspace's rules again.
+   */
+  workerStarting?: (sessionDir: string) => void;
   /**
    * Dispatch intent (mt#2865). Defaults to `"implementation"` — omitting
    * this param produces byte-identical output to before this field existed.
@@ -760,6 +766,13 @@ export function generateSubagentPrompt(params: GeneratePromptParams): GeneratePr
   const workspacePath = params.workspacePath ?? process.cwd();
   const skillLoader = params.skillLoader ?? defaultSkillLoader;
   const agentType = PROMPT_TYPE_TO_AGENT_TYPE[type];
+
+  // mt#6159: a prompt is generated to start a worker, which reports its parent's
+  // conversation id. Signalled here so that no command preparing a worker can
+  // leave it out. The default never throws.
+  const workerStarting =
+    params.workerStarting ?? ((dir: string) => defaultScopedRuleDelivery().workerStarting(dir));
+  workerStarting(params.sessionDir);
 
   const { nameSkills } = params;
   const skillPlan = planSkillSection(type, harness, workspacePath, skillLoader, nameSkills);

@@ -1241,6 +1241,11 @@
               "description": "Set the status of a task",
               "options": [
                 {
+                  "flags": ["--accounting"],
+                  "description": "Only after a refusal: DONE or CLOSED with open boxes is refused and lists each box with a short id; BLOCKED asks for one line. Repeat the call with {\"rest\": \"delivered: <where>\"} when everything open was delivered, and name dropped or moved boxes by id: {\"a1b2\": \"dropped: <why>\", \"c3d4\": \"moved: <open task id>\"}. An id that names no open box is refused. A duplicate, and nothing else: {\"rest\": \"duplicate: <task id>\"}. BLOCKED, both parts: {\"blocked\": \"<what it waits for>; <who picks it up>\"}.",
+                  "takesValue": true
+                },
+                {
                   "flags": ["--repo"],
                   "description": "Repository path",
                   "takesValue": true
@@ -2764,7 +2769,7 @@
           "subcommands": [
             {
               "name": "succeed",
-              "description": "Succeed the work package this conversation holds (ADR-046 mutate-plus-log): replace its member set and briefing, append a `succession` transfer carrying the outcome, render the transfer log into the spec's ## Transfers section, and release the claim so the SAME package returns to READY — no new package is minted. Refuses a package that is not IN-PROGRESS, a member ref that does not exist, and an empty resulting member set (close that package instead; the lifecycle sweep completes it).",
+              "description": "Succeed the work package this conversation holds (ADR-046 mutate-plus-log): replace its member set and briefing, append a `succession` transfer carrying the outcome, render the transfer log into the spec's ## Transfers section, and release the claim so the SAME package returns to READY — no new package is minted. Refuses a package that is not IN-PROGRESS, a member ref that does not exist, an empty resulting member set (close that package instead; the lifecycle sweep completes it), and, in every form, a briefing whose ## Tried and rejected section is missing or empty: without --spec the stored briefing is the one checked.",
               "options": [
                 {
                   "flags": ["--notes"],
@@ -2773,12 +2778,12 @@
                 },
                 {
                   "flags": ["--spec"],
-                  "description": "The full replacement briefing (Origin: succession; ## Situation, ## Decisions, ## Provenance; ## Members as an ordered list of task refs). Validated exactly as a create is; its ## Members becomes the member set. Mutually exclusive with --members.",
+                  "description": "The full replacement briefing (Origin: succession; ## Situation, ## Decisions, ## Tried and rejected with a body, ## Provenance; ## Members as an ordered list of task refs). Validated exactly as a create is; its ## Members becomes the member set. Mutually exclusive with --members.",
                   "takesValue": true
                 },
                 {
                   "flags": ["--members"],
-                  "description": "Comma-separated member task refs in queue order (e.g. \"mt#12,mt#34\"). Each must resolve. Rewrites only the briefing's ## Members section. Mutually exclusive with --spec.",
+                  "description": "Comma-separated member task refs in queue order (e.g. \"mt#12,mt#34\"). Each must resolve. Rewrites only the briefing's ## Members section; refused when the stored briefing does not say what was tried and rejected. Mutually exclusive with --spec.",
                   "takesValue": true
                 },
                 {
@@ -6043,7 +6048,7 @@
                 },
                 {
                   "flags": ["--question"],
-                  "description": "Full ask body — what the requestor needs resolved. Must be decidable from this text alone.",
+                  "description": "Full ask body — what the requestor needs resolved. Must be decidable from this text alone. Lead with the decision, say what each option does, recommend one and say whose idea it is, link what it rests on, no internal jargon, about 120 words.",
                   "takesValue": true
                 },
                 {
@@ -6054,6 +6059,11 @@
                 {
                   "flags": ["--context-refs"],
                   "description": "Pointers to artifacts the responder may need",
+                  "takesValue": true
+                },
+                {
+                  "flags": ["--downside-if-wrong"],
+                  "description": "Required for a permission question (kind authorization.approve, or direction.decide whose options are only yes and no): one sentence on what goes wrong if the answer is yes and that turns out to be a mistake, for example 'the old key stops working at once and every client is locked out until the new one is entered'. Say it in the question too: it is shown to the person who decides. 'None', 'reversible' or 'can be undone' is refused: when nothing can go wrong, do not ask. Do the step and report it in one line.",
                   "takesValue": true
                 },
                 {
@@ -6103,7 +6113,7 @@
                 },
                 {
                   "flags": ["--severity"],
-                  "description": "Set to 'incident' when a severity trigger fired AND remediation is operator-only (production incident, outage, security finding, blocked-past-threshold). On an operator-routed ask this sends the principal ONE notification on their phone pointing at this ask — you do not need to send a separate notification yourself. Both halves are required: an incident you can fix yourself does not warrant it, and an operator-only chore that is not a severity event belongs in the normal inbox.",
+                  "description": "Set to 'incident' when a severity trigger fired AND remediation is operator-only (production incident, outage, security finding, blocked-past-threshold). On an operator-routed ask this sends the principal ONE notification on their phone pointing at this ask — you do not need to send a separate notification yourself. Both halves are required: an incident you can fix yourself does not warrant it, and an operator-only chore that is not a severity event belongs in the normal inbox. Leave it out while they are answering in this chat; tell them there it is an incident.",
                   "takesValue": true,
                   "values": ["incident"]
                 },
@@ -6976,7 +6986,7 @@
       "subcommands": [
         {
           "name": "search",
-          "description": "Semantic search over memory records. Returns ranked results with similarity scores.",
+          "description": "Semantic search over memory records. Returns ranked results with similarity scores. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--limit"],
@@ -7025,7 +7035,7 @@
         },
         {
           "name": "get",
-          "description": "Fetch a single memory record by its identifier. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696) — e.g. an id cited in a handoff — or a mem#N short id (mt#2966).",
+          "description": "Fetch a single memory record by its identifier. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696) — e.g. an id cited in a handoff — or a mem#N short id (mt#2966). For a web `link`, call `refs_status`.",
           "arguments": [
             {
               "name": "id",
@@ -7037,7 +7047,7 @@
         },
         {
           "name": "list",
-          "description": "Browse memory records with optional type/scope/project filters, sorted and paginated in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort (created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, --tags (AND semantics — every listed tag must be present), and --name-contains (case-insensitive substring match).",
+          "description": "Browse memory records with optional type/scope/project filters, sorted and paginated in SQL (mt#4761). Defaults to created desc when --sort is omitted. Supports --sort (created|updated|lastAccessed|accessCount|shortId|name), --dir (asc|desc), --offset, --tags (AND semantics — every listed tag must be present), and --name-contains (case-insensitive substring match). For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7169,7 +7179,7 @@
         },
         {
           "name": "create",
-          "description": "Create a new memory record. Validates content against the derivation-discipline rubric (mt#960) — use force=true to bypass.",
+          "description": "Create a new memory record. Validates content against the derivation-discipline rubric (mt#960) — use force=true to bypass. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--name"],
@@ -7238,7 +7248,7 @@
         },
         {
           "name": "update",
-          "description": "Update fields on an existing memory record. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+          "description": "Update fields on an existing memory record. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. To change one section use `memory_patch`. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7309,7 +7319,7 @@
         },
         {
           "name": "patch",
-          "description": "Append to, prepend to, or replace ONE markdown section of a memory's content, leaving every other byte unchanged (mt#3602). Use this instead of `memory.update` when adding an entry to a long-lived record — appending an R-entry to a family root's `## Recurrences` is the canonical case. Fails loudly when the section is missing or appears more than once; never falls back to a wholesale write. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966).",
+          "description": "Append to, prepend to, or replace ONE markdown section of a memory's content, leaving every other byte unchanged (mt#3602). Use this instead of `memory.update` when adding an entry to a long-lived record — appending an R-entry to a family root's `## Recurrences` is the canonical case. Fails loudly when the section is missing or appears more than once; never falls back to a wholesale write. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966). For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--section"],
@@ -7351,7 +7361,7 @@
         },
         {
           "name": "similar",
-          "description": "Find memory records semantically similar to an existing one. Excludes the source memory from results. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+          "description": "Find memory records semantically similar to an existing one. Excludes the source memory from results. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--limit"],
@@ -7384,7 +7394,7 @@
         },
         {
           "name": "supersede",
-          "description": "Atomically replace an existing memory with a new one. The old memory is retained but marked superseded. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `oldId`.",
+          "description": "Atomically replace an existing memory with a new one. The old memory is retained but marked superseded. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `oldId`. For a web `link`, call `refs_status`.",
           "options": [
             {
               "flags": ["--type"],
@@ -7455,7 +7465,7 @@
         },
         {
           "name": "lineage",
-          "description": "Trace the supersession chain for a memory, from oldest ancestor to newest descendant. Each step carries the supersession_reason in its metadata. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`.",
+          "description": "Trace the supersession chain for a memory, from oldest ancestor to newest descendant. Each step carries the supersession_reason in its metadata. Accepts a full UUID, an unambiguous prefix (>=8 hex chars, mt#2696), or a mem#N short id (mt#2966) for `id`. For a web `link`, call `refs_status`.",
           "arguments": [
             {
               "name": "id",

@@ -148,12 +148,12 @@ export function buildAppGrantRequestAsk(input: BuildAppGrantRequestInput): AppGr
  * True when the router resolved this ask in-policy rather than routing it to a
  * human — the failure this feature must never wait on silently.
  *
- * **Identical exposure to the credential request, for the identical reason.**
- * `authorization.approve` is the SOLE member of `POLICY_ELIGIBLE_KINDS`
- * (`../ask/policy.ts`), so the one kind that reaches the operator inbox is also
- * the one kind phase-1 policy consultation can short-circuit — a path that has
- * fired repeatedly (mt#3233) on well-formed questions, so careful wording is not
- * a defense.
+ * **The same history as the credential request.** Until mt#6154
+ * `authorization.approve`, the one kind that reaches the operator inbox, was also
+ * the one kind the router's phase-1 policy consultation could short-circuit — a
+ * path that fired repeatedly (mt#3233) on well-formed questions. That phase and
+ * its matcher are removed, so a new request cannot be closed this way; the check
+ * stays for stored rows.
  *
  * Because resolution here is by COVERAGE PRESENCE, a policy close cannot produce
  * a false "satisfied" — it produces a request that never resolves at all, while
@@ -161,8 +161,7 @@ export function buildAppGrantRequestAsk(input: BuildAppGrantRequestInput): AppGr
  * report a grant request nobody was ever asked for.
  *
  * **Callers MUST read the ask back after creating it and surface this rather
- * than proceeding as though a human had been reached.** The clean fix — whether
- * the kind stays policy-eligible — is mt#3715.
+ * than proceeding as though a human had been reached.**
  */
 export function isPolicyResolved(ask: Pick<Ask, "routingTarget" | "response">): boolean {
   return ask.routingTarget === "policy" || ask.response?.responder === "policy";

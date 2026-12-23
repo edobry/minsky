@@ -653,6 +653,16 @@ describe("denial message", () => {
   test("names the override", () => {
     expect(buildDenialReason(hits)).toContain(OVERRIDE_ENV_VAR);
   });
+
+  test("sends a credential request where its value stays out of the chat (mt#6160)", () => {
+    const reason = buildDenialReason(hits);
+    expect(reason).toContain("`credentials.request`");
+    expect(reason).not.toContain("config_credentials_add");
+  });
+
+  test("says how to repeat a safe probe that failed (mt#6160)", () => {
+    expect(buildDenialReason(hits)).toContain("repeat it in its safe form");
+  });
 });
 
 describe("run() — dispatcher entry point", () => {

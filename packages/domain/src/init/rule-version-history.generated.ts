@@ -24,6 +24,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
   ],
   "constants-management": [
     "572eb00ee23150c8221b08dc061daee88eb55cfdb13d3b7af0648e16dc417940",
+    "e425204a0a0c3a5f7ee968d5db9cd0908e5b1a4f9e5fcac430718008c65a87a1",
   ],
   "dont-ignore-errors": [
     "952c33df3064901df90a175a825bf32b0310f5ae58b053b5810ce4b61d47c5aa",
@@ -47,6 +48,7 @@ export const CORPUS_RULE_VERSIONS: Readonly<Record<string, readonly string[]>> =
     "9315e11d2d14ebcc86398d99bcc295669eeeffc9a768f62eb2c40689003fdc7f",
   ],
   "meta-cognitive-boundary-protocol": [
+    "bd3ca1d8ebd7301a26d9a189101273aea273172bb0cd2da8088a1dec9462395d",
     "ead0feabe8fc0758554e9e01cb491266c3cf0c424191720f5af817890708f42d",
   ],
   "minsky-rule-selection": [
