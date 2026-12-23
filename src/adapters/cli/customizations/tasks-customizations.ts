@@ -133,6 +133,19 @@ export function getTasksCustomizations(): {
             },
           },
         },
+        // `minsky tasks main-goal set <task> "<chat name>"`: both by position, as documented.
+        "tasks.main-goal.set": {
+          parameters: {
+            taskId: {
+              asArgument: true,
+              description: "ID of the task to mark (e.g. mt#123)",
+            },
+            chat: {
+              asArgument: true,
+              description: "Name of the chat whose main goal this is, in quotes",
+            },
+          },
+        },
         "tasks.reparent": {
           useFirstRequiredParamAsArgument: true,
           parameters: {

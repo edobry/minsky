@@ -91,7 +91,7 @@ genuine line-level conflict.
   - fresh branch (no upstream ref yet — typical of a brand-new session's first push)
   - detached HEAD (no current branch to compare against)
   - undetectable default branch (no `origin/main` or `origin/master` to compare to)
-- **Allows with audit-line on stdout** when a **merge / rebase / cherry-pick is in
+- **Allows with audit-line on stderr** when a **merge / rebase / cherry-pick is in
   progress**. Detected by `fs.existsSync` on five git transient-operation
   markers under the **resolved** git directory: `MERGE_HEAD`, `REBASE_HEAD`,
   `rebase-merge/`, `rebase-apply/`, or `CHERRY_PICK_HEAD`. The resolution step
@@ -101,7 +101,7 @@ genuine line-level conflict.
   _resolves_ main-ahead-of-branch staleness (not introducing fresh work on a stale
   branch); blocking would create a chicken-and-egg deadlock — the merge commit
   pushed by the resolution is what advances `origin/<branch>` past the staleness
-  gap. The reason emits to stdout as
+  gap. The reason emits to stderr as
   `[check-branch-fresh] merge-in-progress (.git/<MARKER>) — freshness check skipped`
   so operators see that the hook recognised the merge state. Distinct from the four
   routine silent paths above: those are "nothing to report"; this one IS reported

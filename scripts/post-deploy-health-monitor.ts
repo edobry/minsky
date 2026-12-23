@@ -364,14 +364,18 @@ async function discoverServices(repoRoot: string): Promise<ServiceDef[]> {
       const startCommand = typeof local["startCommand"] === "string" ? local["startCommand"] : null;
       const workingDirectory =
         typeof local["workingDirectory"] === "string" ? local["workingDirectory"] : null;
+      // A service whose versions arrive as images is not recovered by restarting from a checkout.
+      const rollout = local["rollout"] as { runBy?: unknown } | undefined;
+      const runBy = typeof rollout?.runBy === "string" ? rollout.runBy : null;
       discovered.push({
         name,
         serviceId: "",
         healthUrl,
         image: null,
         platform: "local",
-        restartHint:
-          startCommand && workingDirectory
+        restartHint: runBy
+          ? `tell ${runBy}`
+          : startCommand && workingDirectory
             ? `on the machine that runs it, restart it with \`${startCommand}\` (to pick up new code, first update the checkout that holds \`${workingDirectory}\`)`
             : "restart the local process",
       });
