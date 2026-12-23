@@ -84,8 +84,9 @@ In the order the hook tries them:
   `id` and the tracker updates THAT row, immune to late-Stop misattribution across an
   auto-resumed dispatch. The launch key wins over it: `tasks.dispatch` and
   `tasks.dispatch-recover` write the marker, nothing clears it, so it can name an earlier row.
-  The exception is a launch row that has ended while the marker's row is open (a worker continued
-  after a recovery).
+  The exception is a launch row that has ended while the marker's row is open and has no launch key
+  of its own (a worker continued after a recovery). Not handled yet: a stop without a launch key
+  still goes to the marker's row, also when that row is an earlier one.
 - **Unresolved task id** — the hook records anyway, sending `UNKNOWN_TASK_ID`; the tracker's
   UPDATE path drops the sentinel so the real dispatch-time `task_id` survives. Same treatment
   `UNKNOWN_AGENT_TYPE` gets for `agent_type`.

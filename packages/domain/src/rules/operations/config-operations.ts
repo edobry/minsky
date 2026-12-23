@@ -72,13 +72,18 @@ export async function writeRulesSelectionConfig(
       throw notChanged(`could not read ${configPath}: ${getLoggableErrorSummary(error)}`);
     }
   }
-  let raw: Record<string, unknown>;
+  let parsed: unknown;
   try {
-    raw = (parseYamlText(content) || {}) as Record<string, unknown>;
+    parsed = parseYamlText(content) ?? {};
   } catch (error) {
     // `parseYamlText` errors carry a code and a position, never the file's text.
     throw notChanged(`could not parse ${configPath}: ${getLoggableErrorSummary(error)}`);
   }
+  // Settings put on a list are lost in writing, and a plain value takes none.
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw notChanged(`${configPath} does not hold a mapping of settings`);
+  }
+  const raw = parsed as Record<string, unknown>;
 
   if (!raw.rules) raw.rules = {};
   (raw.rules as Record<string, unknown>).presets = config.presets;

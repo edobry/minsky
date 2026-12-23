@@ -512,4 +512,24 @@ describe("a store that is there and cannot be read is not replaced (mt#6005)", (
       expect(files[STORE_PATH]).toBe(stored);
     });
   }
+
+  for (const [name, mutate] of Object.entries(mutations)) {
+    test(`${name} stores what the read it checked held, when a second read would fail`, () => {
+      const other = { value: 7, appliedAt: NOW };
+      const stored = JSON.stringify({ other, [KEY]: { value: 5, appliedAt: NOW } });
+      const { deps, files } = makeFs({ [STORE_PATH]: stored });
+      let reads = 0;
+      const once: GuardTuningStoreFsDeps = {
+        ...deps,
+        readFileSync: (p, e) => {
+          if (++reads > 1) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+          return deps.readFileSync(p, e);
+        },
+      };
+
+      mutate(once);
+
+      expect(JSON.parse(files[STORE_PATH] as string).other).toEqual(other);
+    });
+  }
 });

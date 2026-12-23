@@ -1061,7 +1061,8 @@ export function createApp(
       );
     };
 
-    // `willRetry` tells a read still being tried from one that nothing tries again.
+    // `willRetry: false` says that this process will not try again. With `stored`,
+    // the next one still finds the request.
     const fetchFailed = (err: unknown, willRetry = false) => {
       log.error("comment_command.pr_fetch_failed", {
         event: "comment_command.pr_fetch_failed",

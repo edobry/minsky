@@ -190,10 +190,16 @@ export function readGuardTuningStore(
   } catch {
     return {};
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  return isStoreObject(parsed) ? usableEntries(parsed) : {};
+}
 
+function isStoreObject(parsed: unknown): parsed is Record<string, unknown> {
+  return !!parsed && typeof parsed === "object" && !Array.isArray(parsed);
+}
+
+function usableEntries(parsed: Record<string, unknown>): GuardTuningStore {
   const store: GuardTuningStore = {};
-  for (const [key, entry] of Object.entries(parsed as Record<string, unknown>)) {
+  for (const [key, entry] of Object.entries(parsed)) {
     if (isUsableEntry(entry)) store[key] = entry;
   }
   return store;
@@ -205,19 +211,16 @@ export function readGuardTuningStore(
  * there and cannot be read or holds no store stops the write (mt#6005).
  */
 function readStoreToChange(storePath: string, fsDeps: GuardTuningStoreFsDeps): GuardTuningStore {
+  let code: string | undefined;
   try {
     const parsed: unknown = JSON.parse(fsDeps.readFileSync(storePath, "utf-8"));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("not a JSON object");
-    }
+    if (isStoreObject(parsed)) return usableEntries(parsed);
   } catch (error) {
-    const { code } = error as NodeJS.ErrnoException;
-    if (code !== "ENOENT") {
-      // No parser message: it can quote the file.
-      throw new Error(`${storePath} was not changed: ${code ?? "it does not hold a JSON object"}`);
-    }
+    ({ code } = error as NodeJS.ErrnoException);
+    if (code === "ENOENT") return {};
   }
-  return readGuardTuningStore(storePath, fsDeps);
+  // No parser message: it can quote the file.
+  throw new Error(`${storePath} was not changed: ${code ?? "it does not hold a JSON object"}`);
 }
 
 /** Read one tuned value, or undefined when none is in force. */

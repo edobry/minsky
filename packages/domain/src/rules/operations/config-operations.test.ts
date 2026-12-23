@@ -258,6 +258,21 @@ describe("rules selection: a first read that fails (mt#6005)", () => {
     });
   }
 
+  for (const root of ["- a\n", "just text\n", "false\n"]) {
+    it(`refuses a config file whose root is ${JSON.stringify(root)}`, async () => {
+      const dir = await makeWorkspace();
+      await writeFile(join(dir, ".minsky", "config.yaml"), root, "utf8");
+
+      const refusal = await disableRule(dir, REAL_RULE_ID).then(
+        () => "",
+        (error: unknown) => String(error)
+      );
+
+      expect(refusal).toContain("was not changed");
+      expect(await readConfigYaml(dir)).toBe(root);
+    });
+  }
+
   it("refuses a config path that cannot be read, and names it", async () => {
     const dir = await mkdtemp(join(tmpdir(), "mt6005-config-ops-"));
     scratchDirs.push(dir);

@@ -1800,6 +1800,25 @@ describe("SubagentDispatchTracker — owner and close (mt#5610)", () => {
     expect(store.get(firstId as string)?.endedAt).toEqual(hoursAgo(2));
   });
 
+  // `dispatch-recover` can take a live worker for dead. The new worker then has
+  // the marker's row, and the old one may still stop.
+  test("a late Stop of the old launch leaves the new launch's row open (mt#6144)", async () => {
+    const first = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_first" };
+    const second = { parentAgentSessionId: DISPATCHED_BY, parentToolUseId: "toolu_second" };
+    const firstId = await record({ outcome: "pending", startedAt: hoursAgo(3), ...first });
+    await record({ endedAt: hoursAgo(2), ...first });
+    const resumedId = await record({ outcome: "pending" });
+    await record({ outcome: "pending", ...second });
+
+    const stopped = await record({ id: resumedId as string, endedAt: hoursAgo(1), ...first });
+
+    expect(stopped).toBe(firstId);
+    expect(store.get(resumedId as string)).toMatchObject({
+      endedAt: null,
+      parentToolUseId: "toolu_second",
+    });
+  });
+
   test("closeInvocations reports a failed write as null", async () => {
     const failing = new SubagentDispatchTracker({
       update() {

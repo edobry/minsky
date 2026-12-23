@@ -182,6 +182,19 @@ export function isNotFoundError(err: unknown): boolean {
   return getErrorStatus(err) === 404;
 }
 
+/**
+ * GitHub answered 404 to the read of the pull request itself, not to the setup of the client or
+ * to a later read. The status stays on it, so that the read is not tried again.
+ */
+export class PullRequestNotFoundError extends Error {
+  readonly status = 404;
+
+  constructor(cause: unknown) {
+    super("GitHub answered 404 for the pull request", { cause });
+    this.name = "PullRequestNotFoundError";
+  }
+}
+
 /** Read from GitHub, and try again with growing pauses while `keepTrying` says so (mt#6129). */
 export function retryPullRequestRead<T>(
   read: () => Promise<T>,
@@ -412,7 +425,9 @@ export async function readPullRequestSnapshot(
     repo: pullRequest.repo,
     pull_number: pullRequest.prNumber,
   };
-  const pr = await readPullRequestState(octokit, coordinates, signal);
+  const pr = await readPullRequestState(octokit, coordinates, signal).catch((err: unknown) => {
+    throw isNotFoundError(err) ? new PullRequestNotFoundError(err) : err;
+  });
   if (pr.state !== "open" || pr.draft) {
     return { ...pr, lastOwnReviewAtHead: null };
   }
@@ -649,15 +664,13 @@ export async function recoverPendingReviews(
     );
   };
 
-  // A pull request that does not exist is final, as on the live path: its rows are
-  // settled instead of being read again at every start.
   const lookupFailed = (candidate: RecoveryCandidate, err: unknown): "not_found" | null => {
     log.warn("boot_recovery.lookup_failed", {
       event: "boot_recovery.lookup_failed",
       pr: candidate.target.prNumber,
       error: getLoggableErrorSummary(err),
     });
-    return isNotFoundError(err) ? "not_found" : null;
+    return err instanceof PullRequestNotFoundError ? "not_found" : null;
   };
 
   const snapshotFor = async (
@@ -812,11 +825,29 @@ export async function recoverPendingReviews(
         group: RecoveryCandidate[],
         snapshot: PullRequestSnapshot | "not_found" | null
       ) => {
+        // A 404 settles only a request without a head, which cannot be reviewed without the pull
+        // request and would be read again at every start. A group with a known head is treated
+        // as after any failed read.
+        let rest = group;
         if (snapshot === "not_found") {
-          for (const { row, target } of group) skip(row, "pr_not_found", target);
-          return;
+          rest = group.filter(({ target }) => target.headSha !== HEAD_NOT_READ);
+          for (const { row, target } of group) {
+            if (target.headSha !== HEAD_NOT_READ) continue;
+            // GitHub also answers 404 when the App has lost access, so this is left to be seen.
+            log.warn("boot_recovery.request_dropped_pr_not_found", {
+              event: "boot_recovery.request_dropped_pr_not_found",
+              delivery_id: row.deliveryId,
+              owner: target.owner,
+              repo: target.repo,
+              pr: target.prNumber,
+              hint:
+                "The stored review request was dropped. If the pull request exists, check the " +
+                "App's access to the repository and write /review again.",
+            });
+            skip(row, "pr_not_found", target);
+          }
         }
-        const { review, skips } = chooseRecovery(group, snapshot);
+        const { review, skips } = chooseRecovery(rest, snapshot === "not_found" ? null : snapshot);
         for (const [candidate, reason] of skips) skip(candidate.row, reason, candidate.target);
         if (review !== null) dispatch(review);
       };

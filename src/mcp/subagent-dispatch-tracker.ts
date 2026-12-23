@@ -125,7 +125,7 @@ export type SubagentInvocationInput = SubagentInvocationInsert;
 /** The existing row an upsert updates, with the values an update may have to keep. */
 type UpsertTargetRow = Pick<
   SubagentInvocationRecord,
-  "id" | "agentType" | "taskId" | "parentAgentSessionId" | "endedAt"
+  "id" | "agentType" | "taskId" | "parentAgentSessionId" | "parentToolUseId" | "endedAt"
 >;
 
 const UPSERT_TARGET_COLUMNS = {
@@ -133,6 +133,7 @@ const UPSERT_TARGET_COLUMNS = {
   agentType: subagentInvocationsTable.agentType,
   taskId: subagentInvocationsTable.taskId,
   parentAgentSessionId: subagentInvocationsTable.parentAgentSessionId,
+  parentToolUseId: subagentInvocationsTable.parentToolUseId,
   endedAt: subagentInvocationsTable.endedAt,
 };
 
@@ -332,15 +333,14 @@ export class SubagentDispatchTracker {
    * Upsert semantics (mt#2831 R1 BLOCKING #1 — deterministic attribution):
    *   - **Parent key** — when the pair `(parentAgentSessionId, parentToolUseId)`
    *     names a row, UPDATE that row, also when `input.id` names another one. One
-   *     exception (mt#6144): the key's row has ended and the id's row is open.
+   *     exception (mt#6144): the key's row has ended, and the id's row is open and
+   *     has no parent key of its own.
    *   - **Strong binding** — when `input.id` is set AND a row with that id exists,
-   *     UPDATE that EXACT row. A caller that knows the
-   *     specific invocation it means (e.g. the SubagentStop hook reading the
-   *     current-invocation marker file — see `readCurrentInvocationMarker`,
-   *     `packages/domain/src/session/current-invocation-marker.ts`) can never
-   *     misattribute an update to the wrong row in a retry chain, regardless of
-   *     timing (a LATE Stop event for an OLDER attempt cannot land on a NEWER
-   *     attempt's row, or vice versa).
+   *     UPDATE that EXACT row. With an id that is known to be current, such as the
+   *     one a recovery has just written, an update cannot land on another attempt
+   *     of a retry chain. The marker file's id (`readCurrentInvocationMarker`,
+   *     `packages/domain/src/session/current-invocation-marker.ts`) can be out of
+   *     date, which is why the parent key goes first.
    *   - **Heuristic upsert** — when `input.id` is absent (or doesn't match any row —
    *     e.g. a stale/missing marker), fall back to `input.subagentSessionId`. A
    *     subagentSessionId is no longer guaranteed unique across rows once a dispatch
@@ -406,12 +406,14 @@ export class SubagentDispatchTracker {
       // `tasks.dispatch-recover` write and nothing clears, so it can name an
       // earlier row and leave this launch's row open. The exception is a worker
       // continued after a recovery: it keeps the key of its first, ended row,
-      // while the marker names the open one.
+      // while the marker names the open one. A marker row with a launch key of
+      // its own belongs to another worker and is never taken that way.
       const continuedPastLaunchRow =
         byParentKey != null &&
         byParentKey.endedAt != null &&
         byId != null &&
         byId.id !== byParentKey.id &&
+        byId.parentToolUseId == null &&
         byId.endedAt == null;
       let targetRow: UpsertTargetRow | undefined = continuedPastLaunchRow
         ? byId

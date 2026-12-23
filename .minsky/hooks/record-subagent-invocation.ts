@@ -652,12 +652,13 @@ async function classifyAndRecord(params: {
     id: markerInvocationId,
     taskId: effectiveTaskId,
     subagentSessionId,
-    // mt#2292: the dispatch key recovered from the child's transcript. The
-    // tracker resolves it AFTER the strong `id` binding and BEFORE the
-    // subagentSessionId heuristic, so a stamped dispatch closes the exact row
-    // `record-agent-dispatch.ts` opened. Passing them also BACKFILLS the pair on
-    // a row the marker resolved by id, which is what keeps `subagent_invocations`
-    // joinable to `agent_spawns` on the same key.
+    // mt#2292: the dispatch key of the launch. The tracker resolves it BEFORE
+    // the strong `id` binding (mt#6144, with one exception that its docblock
+    // names) and BEFORE the subagentSessionId heuristic, so a dispatch with a
+    // known key closes the exact row `record-agent-dispatch.ts` opened. When the
+    // key names no row, passing it also BACKFILLS the pair on the row the marker
+    // resolved by id, which is what keeps `subagent_invocations` joinable to
+    // `agent_spawns` on the same key.
     parentAgentSessionId: dispatchStamp?.parentAgentSessionId ?? null,
     parentToolUseId: dispatchStamp?.parentToolUseId ?? null,
     agentSessionId: agentId, // harness-native conversation UUID
