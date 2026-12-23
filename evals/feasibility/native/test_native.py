@@ -367,7 +367,11 @@ class RpcClose(unittest.TestCase):
 
     def test_no_resource_warning_when_the_client_is_dropped(self):
         rpc = clis.Rpc([sys.executable, '-c', self.ECHO], {'PATH': '/usr/bin:/bin'}, Path.cwd())
-        rpc.call('ping', {})
+        try:  # not addCleanup: holding the Popen would keep its pipes from being collected, and so from warning
+            rpc.call('ping', {})
+        except BaseException:
+            self.reap(rpc.p)
+            raise
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             self.close(rpc)

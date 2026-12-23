@@ -344,6 +344,7 @@ class McpClientDeadline(unittest.TestCase):
     def test_silent_server_times_out_and_is_reaped(self):
         client = providers.McpClient([sys.executable, '-c', 'import time; time.sleep(120)'], cwd=Path.cwd(),
                                      env={'PATH': os.environ['PATH']}, timeout_s=1)
+        self.addCleanup(McpClientClose.reap, client.p)
         t = time.monotonic()
         with self.assertRaises(TimeoutError):
             client.handshake()
@@ -359,10 +360,8 @@ class McpClientClose(unittest.TestCase):
               '    print(json.dumps({"id": json.loads(line)["id"], "result": {}}), flush=True)')
 
     def start(self):
-        client = providers.McpClient([sys.executable, '-c', self.SERVER], cwd=Path.cwd(),
-                                     env={'PATH': os.environ['PATH']}, timeout_s=30)
-        self.addCleanup(self.reap, client.p)
-        return client
+        return providers.McpClient([sys.executable, '-c', self.SERVER], cwd=Path.cwd(),
+                                   env={'PATH': os.environ['PATH']}, timeout_s=30)
 
     @staticmethod
     def reap(p):
@@ -372,6 +371,7 @@ class McpClientClose(unittest.TestCase):
 
     def test_child_that_exits_on_eof(self):
         client = self.start()
+        self.addCleanup(self.reap, client.p)
         self.assertEqual(client.call('ping'), {'id': 1, 'result': {}})
         self.assertEqual(client.close(), 0)
         self.assertEqual((client.p.stdin.closed, client.p.stdout.closed), (True, True))
@@ -379,7 +379,11 @@ class McpClientClose(unittest.TestCase):
 
     def test_no_resource_warning_when_the_client_is_dropped(self):
         client = self.start()
-        client.call('ping')
+        try:  # not addCleanup: holding the Popen would keep its pipes from being collected, and so from warning
+            client.call('ping')
+        except BaseException:
+            self.reap(client.p)
+            raise
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter('always')
             client.close()
