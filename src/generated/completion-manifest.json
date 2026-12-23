@@ -1588,7 +1588,7 @@
         },
         {
           "name": "edit",
-          "description": "Edit task title and/or specification content (dry-run by default, use --execute to apply)",
+          "description": "Edit task title and/or specification content (dry-run by default, use --execute to apply). A new text that loses an open criterion is refused until `accounting` says where it went.",
           "options": [
             {
               "flags": ["--title"],

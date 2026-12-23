@@ -177,6 +177,15 @@ afterEach(() => {
 describe("a full replacement that leaves a criterion out (tasks.edit)", () => {
   const REWRITTEN = BAKERY.replace(`${LIST_LINE}\n`, "");
 
+  test("a replacement by one stray line is refused and lists every open criterion", async () => {
+    const s = buildSetup();
+    const reply = await s.edit({ specContent: "error: no such task\n" });
+
+    expect(reply.success).toBe(false);
+    expect(reply.error).toContain("loses 3 open lines");
+    expect(s.state.spec).toBe(BAKERY);
+  });
+
   test("is refused, names the line, and saves nothing", async () => {
     const s = buildSetup();
     const reply = await s.edit({ specContent: REWRITTEN });

@@ -296,7 +296,9 @@ APPENDING TO A LONG SPEC (mt#4181): there is no separate append tool or mode —
 
 Anything else — a segment whose opening anchor appears more than once, or new content in a position the tool cannot locate — falls back to the fast-apply model and behaves exactly as before. Every splice is additionally checked to retain every original line in order; a candidate that would drop content falls back rather than being written. Note the consequence: an edit that intentionally DELETES content is not a splice shape, so it goes to the model and is subject to the collapse guard.
 
-Before mt#4181 every patch went to the model, which past roughly 500 lines returned a fraction of the document (measured: 588->86, 1172->36, 1956->67, 2130->63 lines) — the guard correctly refused, and there was no append path for long specs at all. If you are appending, prefer the APPEND shape: it is unambiguous by construction.`;
+Before mt#4181 every patch went to the model, which past roughly 500 lines returned a fraction of the document (measured: 588->86, 1172->36, 1956->67, 2130->63 lines) — the guard correctly refused, and there was no append path for long specs at all. If you are appending, prefer the APPEND shape: it is unambiguous by construction.
+
+LOST CRITERIA: an edit that loses an open criterion, or adds a block that overrules the criteria or parks the task, is REFUSED with nothing saved. The refusal lists each line with a short id; repeat the call with 'accounting', one entry per id.`;
 
 export function registerTaskEditTools(
   commandMapper: CommandMapper,
@@ -551,7 +553,7 @@ export function registerTaskEditTools(
   commandMapper.addCommand({
     name: "tasks.spec.search_replace",
     description:
-      "Replace a single occurrence of text in a task specification. Task specs are stored in the database, not the filesystem.",
+      "Replace a single occurrence of text in a task specification. Task specs are stored in the database, not the filesystem. An edit that loses an open criterion is refused until `accounting` says where it went.",
     parameters: TaskSearchReplaceSchema,
     getHandler: async () => {
       // mt#1792: defer heavy domain imports until first call.

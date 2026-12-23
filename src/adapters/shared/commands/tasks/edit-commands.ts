@@ -40,7 +40,7 @@ export class TasksEditCommand extends BaseTaskCommand<typeof tasksEditParams> {
   readonly id = "tasks.edit";
   readonly name = "edit";
   readonly description =
-    "Edit task title and/or specification content (dry-run by default, use --execute to apply)";
+    "Edit task title and/or specification content (dry-run by default, use --execute to apply). A new text that loses an open criterion is refused until `accounting` says where it went.";
   readonly parameters = tasksEditParams;
 
   constructor(
