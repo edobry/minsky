@@ -33,7 +33,11 @@ import { sessionCommit } from "./session-commands";
 import { sessionPrImpl } from "./session-pr-operations";
 import type { SessionPrDependencies } from "./session-pr-operations";
 import { mergeSessionPr } from "./session-merge-operations";
-import type { SessionMergeParams, SessionMergeResult } from "./session-merge-operations";
+import type {
+  SessionMergeDependencies,
+  SessionMergeParams,
+  SessionMergeResult,
+} from "./session-merge-operations";
 import { scanSessionConflicts } from "./session-conflicts-operations";
 import type {
   SessionConflictParams,
@@ -383,11 +387,15 @@ export class SessionService {
   /**
    * Merge an approved session pull request.
    */
-  async mergePr(params: SessionMergeParams): Promise<SessionMergeResult> {
+  async mergePr(
+    params: SessionMergeParams,
+    mergeTurn: SessionMergeDependencies["mergeTurn"]
+  ): Promise<SessionMergeResult> {
     return mergeSessionPr(params, {
       sessionDB: this.deps.sessionProvider,
       taskService: this.deps.taskService,
       gitService: this.deps.gitService,
+      mergeTurn,
     });
   }
 
