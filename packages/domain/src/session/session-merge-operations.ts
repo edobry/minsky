@@ -94,7 +94,7 @@ export interface SessionMergeParams {
   /**
    * Audited reviewer-convergence-failure bypass (mt#2215). When true, allows merge of a
    * self-authored bot PR blocked by a CHANGES_REQUESTED review that is a verified
-   * false-positive (mt#2211), or by reviewer CoT-leakage / self-reversal / webhook silence
+   * false-positive (mt#2211), or by reviewer CoT-leakage / self-reversal
    * (feedback_self_authored_pr_merge_constraints).
    *
    * This is only for the CHANGES_REQUESTED-present case. A silent reviewer is not waived.

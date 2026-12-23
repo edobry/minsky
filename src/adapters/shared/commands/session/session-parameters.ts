@@ -406,7 +406,7 @@ export const sessionMergeCommandParams = {
     description:
       "Audited reviewer-convergence-failure bypass (mt#2215): merge a self-authored bot PR " +
       "blocked by a CHANGES_REQUESTED review that is a VERIFIED false-positive (per mt#2211), " +
-      "or by reviewer CoT-leakage / self-reversal / >5min webhook silence (per " +
+      "or by reviewer CoT-leakage / self-reversal (per " +
       "feedback_self_authored_pr_merge_constraints). NEEDS AN APPROVED GRANT FROM EUGENE. " +
       "A silent reviewer is not waived. forceBypass " +
       "requires a non-empty bypassReason, requires at least one prior review round to have " +

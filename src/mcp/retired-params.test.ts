@@ -11,6 +11,12 @@ describe("a removed merge parameter (mt#5972)", () => {
     );
   });
 
+  test("gets the ordinary unknown-parameter message on another tool", () => {
+    expect(() => enforceDeclaredParams("tasks.get", { [OLD]: true }, new Set(["task"]))).toThrow(
+      /Unknown parameter.*Known parameters: task/
+    );
+  });
+
   test("stays refused when unknown parameters are allowed through", () => {
     const prior = process.env.MINSKY_MCP_ALLOW_UNKNOWN_PARAMS;
     process.env.MINSKY_MCP_ALLOW_UNKNOWN_PARAMS = "1";

@@ -1,7 +1,11 @@
 // mt#5972 — the text fallback must not count a review the pull request's author wrote.
 
 import { describe, expect, it } from "bun:test";
-import { validateReviewContent } from "./require-review-before-merge";
+import {
+  PROVENANCE_MARKER_END,
+  PROVENANCE_MARKER_START,
+  validateReviewContent,
+} from "./require-review-before-merge";
 
 const HEAD = "abc1234567890";
 const AUTHOR = "app/minsky-ai";
@@ -41,6 +45,19 @@ describe("validateReviewContent — the author's own review (mt#5972)", () => {
   it("refuses when the author or the reviewing account is unknown", () => {
     expect(verdict([review("someone")], undefined).deny).toBe(true);
     expect(verdict([review(undefined)], AUTHOR).deny).toBe(true);
+  });
+
+  it("refuses a structured review whose account is unknown", () => {
+    const provenance = {
+      specVerification: [{ criterion: "SC1", status: "Met", evidence: "x" }],
+      docImpact: { kind: "no-update-needed", evidence: "none" },
+      findings: { blocking: 0, nonBlocking: 0 },
+      conclusion: { event: "APPROVE", summary: "fine" },
+      adoptionSweep: null,
+    };
+    const body = `${PROVENANCE_MARKER_START}${JSON.stringify(provenance)}${PROVENANCE_MARKER_END}`;
+    expect(verdict([review(undefined, body)], AUTHOR).deny).toBe(true);
+    expect(verdict([review("minsky-reviewer[bot]", body)], AUTHOR).deny).toBe(false);
   });
 
   it("still counts a review by another account", () => {

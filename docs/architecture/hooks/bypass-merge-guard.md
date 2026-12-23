@@ -39,8 +39,8 @@ unavailable.
 - **Main-agent invocations** (`agent_id` null/undefined): blocked by default. Override
   with `MINSKY_FORCE_BYPASS=1` when `session_pr_merge` has failed AND the bypass
   conditions per `feedback_self_authored_pr_merge_constraints` are met (R>=1 review
-  rounds + reviewer convergence failure: CoT leakage, self-reversal, or webhook
-  silence >5min). The override is audit-logged to stderr.
+  rounds + reviewer convergence failure: CoT leakage or
+  self-reversal). The override is audit-logged to stderr.
 
 **Override mechanism:** Set `MINSKY_FORCE_BYPASS=1` (or `true` / `yes`) in your
 environment before invoking the tool:

@@ -31,7 +31,7 @@
 // the tool. The override is audit-logged to stdout (PR URL pattern, ISO timestamp).
 // Use only when `session_pr_merge` has failed and the bypass conditions per
 // `feedback_self_authored_pr_merge_constraints` are met (R>=1 review rounds +
-// reviewer convergence failure: CoT leakage, self-reversal, or webhook silence).
+// reviewer convergence failure: CoT leakage or self-reversal).
 //
 // @see mt#1869 — bypass-merge retirement task
 // @see mt#1671 — original subagent-only tracking task
@@ -209,8 +209,8 @@ const MAIN_AGENT_DENIAL_MESSAGE =
   "the standard merge path. The bypass is retired as a default mechanism. " +
   "If `session_pr_merge` fails and the bypass conditions per " +
   "`feedback_self_authored_pr_merge_constraints` are met " +
-  "(R>=1 review rounds + reviewer convergence failure: CoT leakage, " +
-  "self-reversal, or webhook silence >5min), set " +
+  "(R>=1 review rounds + reviewer convergence failure: CoT leakage " +
+  "or self-reversal), set " +
   "`MINSKY_FORCE_BYPASS=1` in your environment and retry. " +
   "The override is audit-logged.";
 

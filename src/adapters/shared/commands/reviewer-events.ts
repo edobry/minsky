@@ -152,19 +152,13 @@ export interface ReviewerEventsReport {
     /**
      * True when the record holds no evidence that a review was ever ATTEMPTED
      * on this head — `no-record` (no delivery at all) and `not-a-review-trigger`
-     * (only routine non-trigger traffic such as `check_suite` receipts). In both
-     * cases the ladder may continue toward its webhook-silence bypass.
+     * (only routine non-trigger traffic such as `check_suite` receipts).
      *
      * False for every other verdict: the service received a reviewer-triggering
-     * delivery and ran, declined, stalled, or is still in flight, so §7a's
-     * webhook-silence condition does not hold.
+     * delivery and ran, declined, stalled, or is still in flight.
      *
-     * **This defaults toward permitting the bypass, deliberately.** A wrong
-     * `false` blocks a legitimate merge on a PR the reviewer never saw, which
-     * is a silent stall with no signal attached; a wrong `true` merely returns
-     * the ladder to the behaviour it had before this command existed, where the
-     * remaining rungs still apply. The asymmetry is why non-trigger traffic
-     * must not be counted as reviewer activity (PR #3560 R1).
+     * Silence never permits a merge (mt#5972). Non-trigger traffic must still
+     * not be counted as reviewer activity (PR #3560 R1).
      */
     isSilence: boolean;
     detail: string;

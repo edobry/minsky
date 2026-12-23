@@ -1207,8 +1207,8 @@ export function validateReviewContent(
     const provenance = parseReviewProvenance(review.body);
     if (!provenance) continue;
 
-    // Enforce reviewer identity when available
-    if (review.user_login && review.user_login !== EXPECTED_REVIEWER_LOGIN) continue;
+    // Only the reviewer's own account counts; an unknown account is not it (mt#5972).
+    if (review.user_login !== EXPECTED_REVIEWER_LOGIN) continue;
 
     // Structured review found — check freshness
     if (headSha && review.commit_id !== headSha) {

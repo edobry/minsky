@@ -144,10 +144,12 @@ function getDeclaredParamKeys(
  * These are refused even under MINSKY_MCP_ALLOW_UNKNOWN_PARAMS, so that an old
  * call is never silently accepted.
  */
-const RETIRED_PARAMS: Record<string, string> = {
-  acceptStaleReviewerSilence:
-    "was removed (mt#5972): a silent reviewer is not waived. Leave the pull request open and " +
-    "report it.",
+const RETIRED_PARAMS: Record<string, Record<string, string>> = {
+  "session.pr.merge": {
+    acceptStaleReviewerSilence:
+      "was removed (mt#5972): a silent reviewer is not waived. Leave the pull request open and " +
+      "report it.",
+  },
 };
 
 /**
@@ -179,9 +181,10 @@ export function enforceDeclaredParams(
   );
   if (unknownKeys.length === 0) return;
 
-  const retired = unknownKeys.find((key) => Object.hasOwn(RETIRED_PARAMS, key));
+  const retiredHere = RETIRED_PARAMS[toolName] ?? {};
+  const retired = unknownKeys.find((key) => Object.hasOwn(retiredHere, key));
   if (retired) {
-    throw new Error(`Parameter "${retired}" of "${toolName}" ${RETIRED_PARAMS[retired]}`);
+    throw new Error(`Parameter "${retired}" of "${toolName}" ${retiredHere[retired]}`);
   }
 
   const knownKeys = [...declaredKeys].sort();
