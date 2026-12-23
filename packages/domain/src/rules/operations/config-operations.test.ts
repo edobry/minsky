@@ -34,7 +34,12 @@ import { describe, it, expect, afterEach } from "bun:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
-import { enableRule, disableRule, readRulesSelectionConfig } from "./config-operations";
+import {
+  enableRule,
+  disableRule,
+  readRulesSelectionConfig,
+  writeRulesSelectionConfig,
+} from "./config-operations";
 import { ValidationError } from "../../errors/index";
 import { RULE_CORPUS_DIR_ENV } from "../corpus";
 
@@ -220,5 +225,101 @@ describe("rules selection: what the writer does with the settings file", () => {
     expect(refusal).toContain("was not changed");
     expect(refusal).not.toContain(SECRET);
     expect(await readConfigYaml(dir)).toBe(broken);
+  });
+});
+
+describe("rules selection: a first read that fails (mt#6005)", () => {
+  const STORED = "rules:\n  enabled:\n    - git-safety\n  disabled:\n    - key-workflows\n";
+
+  /** Fails like a file that is briefly unreadable; the writer's own read then works. */
+  const failingRead = {
+    readFile: async (): Promise<string> => {
+      throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+    },
+  };
+
+  for (const [name, change] of [
+    ["enableRule", enableRule],
+    ["disableRule", disableRule],
+  ] as const) {
+    it(`${name} overwrites nothing and says why`, async () => {
+      const dir = await makeWorkspace();
+      await writeFile(join(dir, ".minsky", "config.yaml"), STORED, "utf8");
+
+      const refusal = await change(dir, REAL_RULE_ID, failingRead).then(
+        () => "",
+        (error: unknown) => String(error)
+      );
+
+      expect(await readConfigYaml(dir)).toBe(STORED);
+      expect(refusal).toContain("was not changed");
+      expect(refusal).toContain("EBUSY");
+      expect(refusal).toContain("config.yaml");
+    });
+  }
+
+  for (const root of ["- a\n", "just text\n", "false\n"]) {
+    it(`refuses a config file whose root is ${JSON.stringify(root)}`, async () => {
+      const dir = await makeWorkspace();
+      await writeFile(join(dir, ".minsky", "config.yaml"), root, "utf8");
+
+      const refusal = await disableRule(dir, REAL_RULE_ID).then(
+        () => "",
+        (error: unknown) => String(error)
+      );
+
+      expect(refusal).toContain("was not changed");
+      expect(await readConfigYaml(dir)).toBe(root);
+    });
+  }
+
+  for (const block of [
+    "rules:\n  - git-safety\n",
+    "rules: all\n",
+    "rules: false\n",
+    "rules:\n  disabled: key-workflows\n",
+    "rules:\n  enabled:\n    name: git-safety\n",
+    "rules:\n  presets:\n    - 7\n",
+  ]) {
+    it(`refuses the rules block ${JSON.stringify(block)}`, async () => {
+      const dir = await makeWorkspace();
+      await writeFile(join(dir, ".minsky", "config.yaml"), block, "utf8");
+
+      const refusal = await disableRule(dir, REAL_RULE_ID).then(
+        () => "",
+        (error: unknown) => String(error)
+      );
+
+      expect(refusal).toContain("was not changed");
+      expect(await readConfigYaml(dir)).toBe(block);
+    });
+  }
+
+  it("fills a rules block whose lists are left empty", async () => {
+    const dir = await makeWorkspace();
+    await writeFile(join(dir, ".minsky", "config.yaml"), "rules:\n  disabled:\n", "utf8");
+
+    await disableRule(dir, REAL_RULE_ID);
+
+    expect((await readRulesSelectionConfig(dir)).disabled).toEqual([REAL_RULE_ID]);
+  });
+
+  it("refuses a config path that cannot be read, and names it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mt6005-config-ops-"));
+    scratchDirs.push(dir);
+    const configPath = join(dir, ".minsky", "config.yaml");
+    await mkdir(configPath, { recursive: true });
+
+    const refusal = await writeRulesSelectionConfig(dir, {
+      presets: [],
+      enabled: [],
+      disabled: [],
+    }).then(
+      () => "",
+      (error: unknown) => String(error)
+    );
+
+    expect(refusal).toContain("was not changed");
+    expect(refusal).toContain(configPath);
   });
 });
