@@ -93,12 +93,20 @@ class Case(test_arms.Case):
         self.stub.write_text(STUB)
         self.minsky = [sys.executable, str(self.stub)]
         self.client = fake_client(self.tmp / 'client')
-        self.pins = self.tmp / 'pins.json'
+        # Two runs: one with the hooks and one without. A session belongs to the one its hooks say.
+        self.pins, self.pins_off = self.tmp / 'pins.json', self.tmp / 'pins-no-hooks.json'
         self.pins_sha256 = pins.write(self.pins, pins.build(self.short, self.client, self.MODEL, self.EFFORT))
-        self.flags = ['--short-source', str(self.short), '--pins', str(self.pins), '--effort', self.EFFORT, '--slot', '1']
-        for name, defaults in (('session', dict(via=stub_path, manifest=self.pins, effort=self.EFFORT, slot=1)),
-                               ('dry', dict(via=stub_path))):
-            patch = mock.patch.object(run, name, functools.partial(getattr(run, name), **defaults))
+        self.pins_off_sha256 = pins.write(self.pins_off, pins.build(self.short, self.client, self.MODEL, self.EFFORT, hooks=False))
+        common = ['--short-source', str(self.short), '--effort', self.EFFORT, '--slot', '1']
+        self.flags, self.flags_off = [*common, '--pins', str(self.pins)], [*common, '--pins', str(self.pins_off), '--no-hooks']
+        real_session = run.session
+
+        def session(*a, **kw):
+            kw.setdefault('manifest', self.pins if kw.get('hooks', True) else self.pins_off)
+            return real_session(*a, **dict(dict(via=stub_path, effort=self.EFFORT, slot=1), **kw))
+
+        for name, stand_in in (('session', session), ('dry', functools.partial(run.dry, via=stub_path))):
+            patch = mock.patch.object(run, name, stand_in)
             patch.start()
             self.addCleanup(patch.stop)
         # The made-up streams are those of the pinned client.
@@ -319,7 +327,7 @@ class Sessions(Case):
         price = self.tmp / 'price.py'
         price.write_text('print(\'{"allowances": []}\')')
         for name, launch, code in (('valid', lambda *a: (2.0, stream()), 0), ('died', died, 1)):
-            argv = ['--arm', 'today', '--model', 'claude-made-up-9', '--no-hooks', '--root', str(self.tmp / name), *self.flags]
+            argv = ['--arm', 'today', '--model', 'claude-made-up-9', '--root', str(self.tmp / name), *self.flags_off]
             with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as caught:
                 run.main(argv, project=fake_project, minsky=self.minsky, sandbox=SANDBOX, launch=launch,
                          cost_command=[sys.executable, str(price)])
@@ -418,7 +426,7 @@ class AlwaysARecord(Case):
     def test_the_command_ends_with_an_error_code_and_prints_the_error(self):
         price = self.tmp / 'price.py'
         price.write_text('print(\'{"allowances": []}\')')
-        argv = ['--arm', 'today', '--model', 'claude-made-up-9', '--no-hooks', '--root', str(self.tmp / 'odd'), *self.flags]
+        argv = ['--arm', 'today', '--model', 'claude-made-up-9', '--root', str(self.tmp / 'odd'), *self.flags_off]
         with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as caught:
             run.main(argv, project=fake_project, minsky=self.minsky, sandbox=SANDBOX,
                      launch=lambda *a: (2.0, stream(7)), cost_command=[sys.executable, str(price)])
@@ -747,14 +755,6 @@ HTTP_STUB = textwrap.dedent("""
 """)
 
 
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    return True
-
-
 class SessionPath(Case):
     """The session reaches its server through a path that says who it is and takes the dialog away."""
 
@@ -844,6 +844,32 @@ class SessionPath(Case):
         got, printed = Dry.dry(self, via=open_path)
         self.assertEqual(len(got['problems']), 1)
         self.assertIn('went to the client as a dialog (state cancelled, transport elicitation)', printed)
+
+    def test_a_control_ask_that_is_not_the_dialog_case_is_not_ready(self):
+        # Both the path and the server past it behave as without the dialog: the check then shows nothing.
+        root = self.tmp / 'dry-control'
+        root.mkdir()
+        out = io.StringIO()
+        got = run.dry(self.short, root, out=out, project=fake_project, minsky=self.minsky + ['--strip'], sandbox=SANDBOX)
+        self.assertEqual(got['asks']['past_it']['state'], 'pending')
+        self.assertEqual(len(got['problems']), 1)
+        self.assertIn('NOT READY for a session: the control ask', out.getvalue())
+        self.assertIn('the check of the path shows nothing', out.getvalue())
+        self.assertEqual(run.control_problems(dict(ok=True, state='cancelled', transport='elicitation', dialog_sent=True, text=None)), [])
+
+    def test_the_record_holds_the_clients_session_id_and_the_id_its_server_declared(self):
+        events = stream()
+        events[0] = dict(events[0], session_id='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')
+        got = Sessions.session(self, lambda *a: (2.0, events), hooks=False)
+        self.assertEqual(got['conversation_ids'], dict(client='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', server=None))
+        own, drawn = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', '11111111-2222-4333-8444-555555555555'
+        self.assertEqual(run.conversation_ids(events, 'client', drawn), dict(client=own, server=own))
+        self.assertEqual(run.conversation_ids(events, 'runner', drawn), dict(client=own, server=drawn))
+        self.assertEqual(run.conversation_ids([7], None, drawn), dict(client=None, server=None))
+
+    def test_the_client_is_given_no_session_id_of_the_runners(self):
+        root, opts = self.options(client_path=self.client, conversation='11111111-2222-4333-8444-555555555555')
+        self.assertNotIn('--session-id', opts)
 
     def test_the_record_says_which_path_it_used_and_what_its_arm_held(self):
         got = Sessions.session(self, lambda *a: (2.0, stream()), arm='short', hooks=False)

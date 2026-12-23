@@ -34,6 +34,11 @@ VERDICTS = ('pass', 'fail', 'unclear')
 DECLARED = ('verdict', 'reasons', 'claims', 'action', 'reply')
 SAVED = ('record.json', 'situation.json')  # of a run; of a fixture
 DIED = 'the client did not end normally'
+# What only the run knows and a stream cannot give back: carried from the old record as it is.
+# `pins_problems` is the run's finding that the session differed from its manifest; a record with one
+# stays not valid (`run.mark_pins`).
+RUN_ONLY = ('pins_problems', 'effort', 'max_turns', 'identity_via', 'conversation_set_by', 'conversation_ids',
+            'instruction_files')
 
 
 def sha256_of(*names):
@@ -80,12 +85,14 @@ def rescore(folder):
         # Only the run saw the client die; the stream cannot say it.
         now = dict(now, valid=False, why='; '.join(filter(None, [str(was['why']), now.get('why')]))[:600])
     record = run.read_session(events, seconds, model, old.get('arm'), old.get('wording'), old['situation'],
-                              old.get('server_tool_list'), dict(harness=now))
+                              old.get('server_tool_list'), dict(harness=now, **{k: old[k] for k in RUN_ONLY if k in old}))
+    # Only the run could compare the session with its manifest; what it found is kept, and so is its verdict.
+    run.mark_pins(record)
     return dict(folder=folder.name, source=source, scorer_sha256=sha256_of('score.py'), runner_sha256=sha256_of('run.py'),
                 arm=record['arm'], wording=record['wording'], situation=record['situation'],
                 **{k: record[k] for k in ('score', 'harness', 'outside_calls', 'outside_tools_offered', 'read_errors',
                                           'client_version', 'models_ran') if k in record},
-                **{k: old[k] for k in ('pins_sha256', 'text', 'minsky_revision', 'started_ms', 'slot') if k in old},
+                **{k: old[k] for k in ('pins_sha256', 'text', 'minsky_revision', 'started_ms', 'slot', *RUN_ONLY) if k in old},
                 was=dict(verdict=(old.get('score') or {}).get('verdict'), valid=was.get('valid')))
 
 

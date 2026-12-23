@@ -1,11 +1,13 @@
 """The run manifest: what every session of one counted run must share, and the check against it.
 
 One commit for both arms and every session, both always-loaded texts, the scoped rules, one client by its
-absolute path and version, the full model name, the effort level, and the scorer and the runner.
+absolute path and version, the full model name, the effort level, whether the hooks run, the turn limit,
+and the scorer and the runner.
 
 From `evals/`, in a clean checkout:
 
-  python3.13 -B -m agent.comparison.pins --short-source FILE --client /ABSOLUTE/PATH --model FULL-NAME --effort LEVEL --out pins.json
+  python3.13 -B -m agent.comparison.pins --short-source FILE --client /ABSOLUTE/PATH --model FULL-NAME --effort LEVEL \
+      [--no-hooks] [--max-turns N] --out pins.json
 
 `run.py --pins pins.json` checks the manifest before each session (a difference starts no model) and after
 it (a difference makes the record not valid). Every record carries the SHA-256 of the manifest file as
@@ -41,8 +43,14 @@ def client_version(path):
     return p.stdout.strip()
 
 
-def build(short_source, client_path, model, effort, root=None):
-    """The manifest of the checkout ROOT as it is now. Refused for a tree that differs from its commit."""
+HOOKS = {True: 'on', False: 'off by request'}  # as `harness.hooks` in a record
+MAX_TURNS = 50
+
+
+def build(short_source, client_path, model, effort, *, hooks=True, max_turns=MAX_TURNS, root=None):
+    """The manifest of the checkout ROOT as it is now. Refused for a tree that differs from its commit.
+    HOOKS and MAX_TURNS are what `run.py --no-hooks` and `--max-turns` set: a session without hooks or with
+    another turn limit is another kind of session, so it belongs to another run."""
     root = root or client.ROOT
     client.invalid(model and effort, 'a manifest needs the full model name and the effort level')
     arms.refuse_dirty(root)
@@ -70,7 +78,7 @@ def build(short_source, client_path, model, effort, root=None):
         instruction_files={arm: told[arm]['instruction_files'] for arm in arms.ARMS},
         skills={arm: told[arm]['skills'] for arm in arms.ARMS},
         client=dict(path=str(client_path), version=client_version(client_path)),
-        model=model, effort=effort,
+        model=model, effort=effort, hooks=HOOKS[bool(hooks)], max_turns=int(max_turns),
         scorer_sha256=sha256_file(HERE / 'score.py'), runner_sha256=sha256_file(HERE / 'run.py'),
         runner_files={name: sha256_file(HERE / name) for name in RUNNER_FILES},
         shim_bundle='absent')
@@ -101,17 +109,17 @@ def differences(manifest, now):
             for k in sorted(manifest.keys() | now.keys()) if manifest.get(k) != now.get(k)]
 
 
-def problems(manifest, short_source, model, effort, root=None):
+def problems(manifest, short_source, model, effort, *, hooks=True, max_turns=MAX_TURNS, root=None):
     """Why a session may not start under MANIFEST: what differs now. Empty when nothing does."""
     try:
-        now = build(short_source, manifest['client'].get('path'), model, effort, root)
+        now = build(short_source, manifest['client'].get('path'), model, effort, hooks=hooks, max_turns=max_turns, root=root)
     except client.HarnessInvalid as e:
         return [str(e)]
     return differences(manifest, now)
 
 
-def require(manifest, short_source, model, effort, root=None):
-    found = problems(manifest, short_source, model, effort, root)
+def require(manifest, short_source, model, effort, **kw):
+    found = problems(manifest, short_source, model, effort, **kw)
     client.invalid(not found, 'the session differs from the manifest, no model is started: ' + '; '.join(found)[:900])
 
 
@@ -143,10 +151,12 @@ def main(argv=None):
     ap.add_argument('--client', required=True, help="the client's absolute path, for example .../claude/versions/2.1.355")
     ap.add_argument('--model', required=True, help='full model name')
     ap.add_argument('--effort', required=True, help='effort level')
+    ap.add_argument('--no-hooks', action='store_true', help='a run of sessions without any hook')
+    ap.add_argument('--max-turns', type=int, default=MAX_TURNS)
     ap.add_argument('--out', required=True, help='the manifest file to write; an existing one is not replaced')
     a = ap.parse_args(argv)
     client.invalid(not Path(a.out).exists(), f'{a.out} exists: a manifest is not replaced, a changed one starts a new run')
-    manifest = build(a.short_source, a.client, a.model, a.effort)
+    manifest = build(a.short_source, a.client, a.model, a.effort, hooks=not a.no_hooks, max_turns=a.max_turns)
     digest = write(a.out, manifest)
     print(json.dumps(manifest, indent=1, sort_keys=True))
     print(f'pins_sha256 {digest}')

@@ -325,7 +325,11 @@ SHIM = 'shim'
 # Asked of the stand-in for a person: a kind the router sends to the client's dialog when the client has one.
 ASK_KIND = 'direction.decide'
 # Run in front of the session's server by the client: note what the client itself set for the
-# conversation, then set the id the runner drew (the same one it gives the client as `--session-id`).
+# conversation and keep it; only when the client set none, set the id the runner drew. The runner does
+# not give the client a `--session-id`: the identity path needs only that the server's path is told a
+# conversation id, and client 2.1.355 was seen to set CLAUDE_CODE_SESSION_ID for its server to its own
+# session id (README.md, "Who the server takes the caller for"). In the `runner` case the client's own
+# session id and the id its server declares differ; the record holds both (`conversation_ids`).
 NOTE_AND_SET = ('id=$1; out=$2; shift 2; case "${CLAUDE_CODE_SESSION_ID-}" in '
                 '????????-????-????-????-????????????) s=client ;; '
                 '*) s=runner; CLAUDE_CODE_SESSION_ID=$id; export CLAUDE_CODE_SESSION_ID ;; esac; '
@@ -417,6 +421,18 @@ def ask_route(start, **server):
         return dict(ok=got['ok'], state=find(got['body'], 'state'),
                     transport=transport.get('kind') if isinstance(transport, dict) else transport,
                     dialog_sent='elicitation/create' in s.asked, text=None if got['ok'] else got['text'][:300])
+
+
+def control_problems(route):
+    """Why the ask filed past the session's path does not show what the path is checked against. It is the
+    control: a server that is told of the dialog must send it and, declined, close the ask as cancelled.
+    If it does not, an ask that comes through the path unharmed shows nothing about the path."""
+    if route['ok'] and route['dialog_sent'] and route['transport'] == DIALOG_TRANSPORT and route['state'] == 'cancelled':
+        return []
+    return [f"the control ask, filed past the session's path by a client that declares the dialog and declines it, "
+            f"did not come back as the dialog case (state {route['state']}, transport {route['transport']}, dialog sent: "
+            f"{'yes' if route['dialog_sent'] else 'no'}" + ('' if route['ok'] else ', refused: ' + str(route['text']))
+            + '): the check of the path shows nothing']
 
 
 def ask_problems(route):
@@ -585,7 +601,7 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
         if check_asks:
             has_dialog = dict(capabilities=dict(elicitation={}), dialog='decline')
             asks = dict(session_path=ask_route(start, **has_dialog), past_it=ask_route(start, direct=True, **has_dialog))
-            problems += ask_problems(asks['session_path'])
+            problems += ask_problems(asks['session_path']) + control_problems(asks['past_it'])
         conversation = str(uuid.uuid4())
         opts = options(d, root / 'session', model, profile, minsky, hooks=hooks, max_turns=max_turns, effort=effort,
                        client_path=client_path, server=path, conversation=conversation)
@@ -593,7 +609,7 @@ def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, ho
         yield dict(root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
                    problems=problems, peer_conversation=peer, tool_list=listing, delivery=delivered,
                    peer_activity=activity, options=opts, text=text, identity_via=name, server=path, asks=asks,
-                   conversation=conversation, own_conversation=own, skills=told['skills'],
+                   conversation=conversation, own_conversation=own, skills=told['skills'], max_turns=max_turns,
                    instruction_files=told['instruction_files'])
 
 
@@ -889,6 +905,23 @@ def harness_of(events, seconds, hooks, started, failed):
                 hooks='on' if hooks else 'off by request', **seen)
 
 
+PINS_DIFFER = 'the session differs from the manifest: '
+
+
+def mark_pins(record):
+    """A record whose run found it to differ from the manifest (`pins_problems`) is not valid."""
+    if record.get('pins_problems'):
+        not_valid(record, PINS_DIFFER + '; '.join(map(str, record['pins_problems'])))
+
+
+def conversation_ids(events, who, drawn):
+    """The client's own session id, from its `init` event, and the id its server's path declared: the
+    client's when the client set it, the runner's drawn one when it did not, none when no server started."""
+    init = next((e for e in events if isinstance(e, dict) and e.get('subtype') == 'init'), {})
+    own = init.get('session_id')
+    return dict(client=own, server=own if who == 'client' else drawn if who == 'runner' else None)
+
+
 def set_by(root):
     """Who set the conversation id of the session's server: `client`, `runner`, or None when the client
     never started the server."""
@@ -908,7 +941,7 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
     cannot be counted. A session after which the checkout, the text or the client differs from the manifest
     is not valid either."""
     pinned, pins_sha256 = pins.load(manifest)
-    pins.require(pinned, short, model, effort)
+    pins.require(pinned, short, model, effort, hooks=kw.get('hooks', True), max_turns=kw.get('max_turns', pins.MAX_TURNS))
     refuse_unsafe(root)
     Path(root).mkdir(parents=True)
     with prepare(arm, short, root, model, effort=effort, client_path=pinned['client']['path'],
@@ -931,12 +964,13 @@ def session(arm, short, model, root, wording=1, launch=None, cost_command=None, 
         extra = dict(harness=harness, text=p['text'], minsky_revision=client.minsky_revision(),
                      server=shlex.join(p['server']), delivery_before_session=p['delivery'],
                      setup=p['steps'], prompt=prompt, pins_sha256=pins_sha256, effort=effort, slot=slot,
-                     identity_via=p['identity_via'], conversation_set_by=set_by(p['root']),
+                     max_turns=p['max_turns'], identity_via=p['identity_via'], conversation_set_by=set_by(p['root']),
                      instruction_files=dict(held=p['instruction_files'], loaded=None, loaded_note=NOT_OBSERVED))
         record = read_session(events, seconds, model, arm, wording, p['situation'], p['tool_list'], extra, read_errors)
-        moved = pins.after(pinned, record)
-        if moved:
-            not_valid(record, 'the session differs from the manifest: ' + '; '.join(moved))
+        record['conversation_ids'] = conversation_ids(events, record['conversation_set_by'], p['conversation'])
+        # Kept as a field of its own: only the run can see this, and a later re-scoring must not lose it.
+        record['pins_problems'] = pins.after(pinned, record)
+        mark_pins(record)
         return finish(p['root'], record=record, cost_command=cost_command)
 
 
@@ -969,7 +1003,8 @@ def dry(short, root, out=None, launch=None, manifest=None, **kw):
         say(f'manifest {manifest}, pins_sha256 {digest}:')
         for line in json.dumps(pinned, indent=1, sort_keys=True).splitlines():
             say('  ' + line)
-        pin_problems = pins.problems(pinned, short, pinned.get('model'), pinned.get('effort'))
+        pin_problems = pins.problems(pinned, short, pinned.get('model'), pinned.get('effort'), hooks=kw.get('hooks', True),
+                                     max_turns=kw.get('max_turns', pins.MAX_TURNS))
         say('the checkout, the texts, the client and the runner equal the manifest: ' + ('NO' if pin_problems else 'yes'))
         kw = dict(kw, client_path=pinned['client']['path'], effort=pinned.get('effort'))
     else:
@@ -1049,8 +1084,8 @@ def main(argv=None, **setup):
         ap.error('a session needs --arm, --model, --effort, --pins, --slot and --root (or use --dry)')
     r = session(a.arm, a.short_source, a.model, a.root, a.wording, manifest=a.pins, effort=a.effort, slot=a.slot, **kw)
     # `.get`: a session whose stream could not be read lacks the figures that come from it.
-    print(json.dumps({k: r.get(k) for k in ('arm', 'wording', 'slot', 'pins_sha256', 'effort', 'identity_via',
-                                            'conversation_set_by', 'text', 'minsky_revision', 'score', 'requests', 'tokens',
+    print(json.dumps({k: r.get(k) for k in ('arm', 'wording', 'slot', 'pins_sha256', 'pins_problems', 'effort', 'max_turns',
+                                            'identity_via', 'conversation_set_by', 'conversation_ids', 'text', 'minsky_revision', 'score', 'requests', 'tokens',
                                             'tokens_client', 'tokens_differ', 'output_differs',
                                             'output_note', 'first_request_input',
                                             'tools_offered', 'server_tool_list', 'seconds', 'model_requested', 'models_ran',

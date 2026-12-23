@@ -24,7 +24,7 @@ asked whether it counts at all:
   `peer_not_delivered`). It is not counted. It is repeated, at most twice, in both arms alike: a planned
   session has at most three attempts in either arm. A session whose three attempts all failed is LOST,
   and the situation is then not decided here (`lost_session`): a person sets it aside or starts it over.
-  Where the records carry `slot` (the number of the planned session; nothing writes it yet), a fourth
+  Where the records carry `slot` (the number of the planned session; `run.py --slot` writes it), a fourth
   attempt and another attempt after one that counted are refused, and so is an arm in which only some
   records carry it. Without `slot` the records are read in the order they ran, a technical failure
   being followed by its repeat: a fourth attempt then starts the next session and cannot be refused.

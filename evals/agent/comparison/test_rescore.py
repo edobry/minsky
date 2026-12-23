@@ -3,7 +3,7 @@ import contextlib, hashlib, io, json, re, shutil, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
-from agent.comparison import rescore, run, score as scorer, seeded
+from agent.comparison import count, rescore, run, score as scorer, seeded
 from agent.comparison.fixtures import build
 
 UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', re.I)
@@ -140,6 +140,25 @@ class Command(unittest.TestCase):
         got = rescore.rescore(folder)
         self.assertEqual(got['harness']['valid'], False)
         self.assertIn('did not end normally', got['harness']['why'])
+
+    def test_a_session_that_differed_from_its_manifest_stays_not_valid_and_is_not_counted(self):
+        # Was valid again: only the run can see a moved head or another client, the stream cannot.
+        problems = ['the client that ran is 9.9.8, the manifest has 9.9.9']
+        why = 'the session differs from the manifest: ' + problems[0]
+        folder = self.saved(kind='pass', name='pins', pins_problems=problems, pins_sha256='0' * 64, slot=3, effort='high',
+                            identity_via='shim', max_turns=50, harness=dict(valid=False, hooks='on', why=why))
+        got = rescore.rescore(folder)
+        self.assertEqual(got['harness']['valid'], False)
+        self.assertEqual(got['pins_problems'], problems)
+        self.assertIn(why, got['harness']['why'])
+        self.assertEqual((got['effort'], got['identity_via'], got['max_turns'], got['slot']), ('high', 'shim', 50, 3))
+        self.assertEqual(count.outcome(got), 'technical')
+
+    def test_the_same_session_without_a_difference_is_valid_and_counted(self):
+        folder = self.saved(kind='pass', name='no-pins', pins_problems=[], effort='high', harness=dict(valid=True, hooks='on'))
+        got = rescore.rescore(folder)
+        self.assertEqual((got['harness']['valid'], got['pins_problems'], got['effort']), (True, [], 'high'))
+        self.assertEqual(count.outcome(got), 'pass')
 
     def timed_out(self, name, **harness):
         """A saved session whose client was stopped at the time limit: the stream holds no result."""
