@@ -16,6 +16,9 @@ import { ModelCacheError, ModelFetchError, type ModelFetchConfig } from "../type
 const MAX_VALIDATION_TIMEOUT_MS = 10000;
 const DEFAULT_TIMEOUT_MS = 30000;
 
+/** Filesystem errors from the model cache's files (a full disk, an unwritable folder). */
+export const CACHE_FILE_CODES = ["EACCES", "ENOENT", "ENOSPC", "EPERM", "EROFS"];
+
 /** Error names and codes we author ourselves or that the runtime defines. Nothing else is logged. */
 const LOGGABLE_ERROR_NAMES = ["TypeError", "SyntaxError", "AbortError", "TimeoutError", "Error"];
 const LOGGABLE_ERROR_CODES = [
@@ -30,12 +33,7 @@ const LOGGABLE_ERROR_CODES = [
   "NO_FETCHER",
   "REFRESH_FAILED",
   "REQUEST_TIMEOUT",
-  // Filesystem errors from writing the cache (a full disk, an unwritable folder).
-  "EACCES",
-  "ENOENT",
-  "ENOSPC",
-  "EPERM",
-  "EROFS",
+  ...CACHE_FILE_CODES,
 ];
 /**
  * The `type` and `code` values providers document for an error sent as plain data, such as an

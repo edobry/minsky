@@ -30,14 +30,17 @@ export function createSessionCleanupCommand(
         identifyCleanupCandidates,
         identifyFilesystemOrphanDirs,
         parseDuration,
-        sessionHasUncommittedChanges,
+        checkWorkspaceForUnsavedChanges,
       } = await import("@minsky/domain/session/session-cleanup");
       const { deleteSessionImpl } = await import(
         "@minsky/domain/session/session-lifecycle-operations"
       );
       const { log } = await import("@minsky/shared/logger");
       const { existsSync } = await import("node:fs");
-      const { removeDirectory } = await import("@minsky/domain/utils/directory-jobs");
+      const { removeDirectory, DELETING_SUFFIX } = await import(
+        "@minsky/domain/utils/directory-jobs"
+      );
+      const { getSessionsDir } = await import("@minsky/shared/paths");
 
       const deps = await getDeps();
       const sessionProvider = deps.sessionProvider;
@@ -82,20 +85,34 @@ export function createSessionCleanupCommand(
         };
       }
 
-      // For each DB-tracked candidate, check uncommitted changes (skip + warn if found)
+      // Check every workspace for unsaved changes before it may be deleted. A
+      // check that cannot answer skips the workspace, with the reason.
       const safeToDelete: typeof candidates = [];
       const skippedDueToChanges: Array<{ sessionId: string; reason: string }> = [];
+      const skip = (sessionId: string, reason: string) => {
+        log.warn(`Skipping session '${sessionId}': ${reason}`);
+        skippedDueToChanges.push({ sessionId, reason });
+      };
 
       for (const candidate of candidates) {
         const sessionId = candidate.session.sessionId;
-        const hasChanges = await sessionHasUncommittedChanges(sessionId, deps.gitService);
-        if (hasChanges) {
-          const msg = `Session '${sessionId}' has uncommitted changes — skipping`;
-          log.warn(msg);
-          skippedDueToChanges.push({ sessionId, reason: "uncommitted-changes" });
-        } else {
-          safeToDelete.push(candidate);
-        }
+        const check = await checkWorkspaceForUnsavedChanges(
+          `${getSessionsDir()}/${sessionId}`,
+          deps.gitService
+        );
+        if (check.deletable) safeToDelete.push(candidate);
+        else skip(sessionId, check.reason);
+      }
+
+      // A folder without a record can hold unsaved work too. What an interrupted
+      // delete left behind is half removed already and was checked before that.
+      const orphansToDelete: typeof fsOrphans = [];
+      for (const orphan of fsOrphans) {
+        const check = orphan.dirPath.endsWith(DELETING_SUFFIX)
+          ? ({ deletable: true } as const)
+          : await checkWorkspaceForUnsavedChanges(orphan.dirPath, deps.gitService);
+        if (check.deletable) orphansToDelete.push(orphan);
+        else skip(orphan.sessionId, check.reason);
       }
 
       const candidateSummary = safeToDelete.map((c) => ({
@@ -108,7 +125,7 @@ export function createSessionCleanupCommand(
       }));
 
       // Filesystem orphans summary (no DB record — no taskId/status/liveness metadata)
-      const fsOrphanSummary = fsOrphans.map((o) => ({
+      const fsOrphanSummary = orphansToDelete.map((o) => ({
         sessionId: o.sessionId,
         taskId: undefined as string | undefined,
         reason: "filesystem-orphan" as const,
@@ -119,7 +136,7 @@ export function createSessionCleanupCommand(
       }));
 
       const totalFound = candidates.length + fsOrphans.length;
-      const totalWouldDelete = safeToDelete.length + fsOrphans.length;
+      const totalWouldDelete = safeToDelete.length + orphansToDelete.length;
 
       // Dry-run: print candidates + fs orphans, don't delete
       if (dryRun) {
@@ -143,6 +160,7 @@ export function createSessionCleanupCommand(
           skipped: skippedDueToChanges.length,
           wouldDelete: totalWouldDelete,
           candidates: [...candidateSummary, ...fsOrphanSummary],
+          skippedDetails: skippedDueToChanges,
           message:
             `Found ${totalWouldDelete} session(s) to delete. ` +
             `Pass --yes to confirm deletion, or use --dry-run (default) to preview.`,
@@ -179,7 +197,7 @@ export function createSessionCleanupCommand(
       }
 
       // Remove filesystem orphan dirs (no DB record to delete — just remove the dir)
-      for (const orphan of fsOrphans) {
+      for (const orphan of orphansToDelete) {
         try {
           if (existsSync(orphan.dirPath)) {
             await removeDirectory(orphan.dirPath);

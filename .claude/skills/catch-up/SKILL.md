@@ -23,7 +23,7 @@ summary that does not help.
 |          | `/handoff`                               | `/catch-up`                        |
 | -------- | ---------------------------------------- | ---------------------------------- |
 | Audience | the NEXT agent, or future-you            | the principal, now                 |
-| Timing   | conversation end; compaction approaching | any time the thread is lost        |
+| Timing   | conversation end                         | any time the thread is lost        |
 | Output   | a durable memory record + a chat pointer | chat prose only, nothing persisted |
 | Assumes  | the reader shares the motivation         | the reader has LOST the motivation |
 

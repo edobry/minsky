@@ -94,7 +94,7 @@ let dbPromise: Promise<PostgresJsDatabase> | undefined;
 async function getDb(): Promise<PostgresJsDatabase> {
   dbPromise ??= bringUp();
   const db = await dbPromise;
-  await conn()`TRUNCATE wake_pending, asks, sessions`;
+  await conn()`TRUNCATE wake_pending, asks, sessions, tasks`;
   return db;
 }
 
@@ -170,6 +170,12 @@ async function bringUp(): Promise<PostgresJsDatabase> {
       created_at timestamptz NOT NULL DEFAULT now()
     )`;
 
+  // The sweep's third statement reads `tasks` (mt#6195): a record that a chat was told its
+  // main goal stands still goes when that goal is closed or unmarked. Only the columns it
+  // reads; what it does with them is in the sibling
+  // `standing-goals-told.testcontainer.integration.test.ts`.
+  await sql`CREATE TABLE tasks (id text PRIMARY KEY, status text, tags text DEFAULT '[]')`;
+
   return drizzle(sql);
 }
 
@@ -241,7 +247,11 @@ describe.skipIf(!GATED)("wake_pending retention against a real Postgres (mt#4537
 
     const result = await runWakePendingRetentionSweep(db, { now: NOW });
 
-    expect(result).toEqual({ deletedDelivered: 1, deletedUndeliverable: 1 });
+    expect(result).toEqual({
+      deletedDelivered: 1,
+      deletedUndeliverable: 1,
+      deletedEndedStandstills: 0,
+    });
     // The undelivered row with a LIVE addressee survives. That is the assertion this
     // whole file exists for: age is not evidence of undeliverability.
     expect(await remainingAskIds()).toEqual([ASK_RECENT_DELIVERED, ASK_LIVE_PENDING].sort());

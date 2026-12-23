@@ -17,6 +17,8 @@ that class at the merge surface.
 
 1. Resolves the PR number — for `session_pr_merge`, by the head branch of the target that the call
    names (`gh pr list --head <branch>`); for the `gh api PUT` bypass path, by extracting `<N>` from the URL pattern `/pulls/<N>/merge`.
+   The repository is the one the command's path names (`repos/<owner>/<repo>/pulls/<N>/merge`);
+   for `{owner}/{repo}` placeholders or shell variables it is the folder's `origin`.
 2. Fetches the PR body via `gh pr view <N> --json body`.
 3. Scans the body for trigger phrases (case-insensitive — 2 standalone + 3 pair-required):
    `post-merge config`, `serviceInstanceUpdate` (standalone), `Railway config change`,

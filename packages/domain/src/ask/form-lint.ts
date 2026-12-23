@@ -104,6 +104,7 @@ import {
   isOverOptionLabelBudget,
 } from "@minsky/shared/ask-option-label";
 import { linkifyExternalRefs } from "./external-refs";
+import { describeOrderTitle } from "./title-order";
 import type { AskKind } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -486,7 +487,8 @@ export type FormLintCheck =
   | "duplicate-open-incident"
   | "asserted-not-self-resolving"
   | "domain-jargon"
-  | "meta-lede";
+  | "meta-lede"
+  | "imperative-title";
 
 /**
  * Markers that only appear in a question when the tool call's own parameter
@@ -706,6 +708,10 @@ export interface FormLintInput {
    * omission silences the label checks.
    */
   openIncidentAsks?: readonly OpenIncidentAskRef[];
+  /**
+   * The ask's title (mt#6145). Omitting it keeps `imperative-title` silent.
+   */
+  title?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -966,6 +972,13 @@ export function computeFormLintMatches(input: FormLintInput): FormLintMatch[] {
         `credential, an exhausted quota, a permission that was never granted), say which in the ` +
         `question and proceed`,
     });
+  }
+
+  // mt#6145: a title for the principal says what is needed; it gives no order.
+  const orderTitle =
+    input.title === undefined ? null : describeOrderTitle({ title: input.title, kind, severity });
+  if (orderTitle) {
+    matches.push({ check: "imperative-title", message: orderTitle });
   }
 
   return matches;

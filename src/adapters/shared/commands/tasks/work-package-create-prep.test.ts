@@ -79,7 +79,7 @@ describe("prepareWorkPackageCreate", () => {
 
   test("a briefing citing nothing (memberless succession) is ok with an empty status map", async () => {
     const outcome = await prepareWorkPackageCreate(
-      "Origin: succession\n\n## Situation\n\nDone-ish.\n\n## Decisions\n\nNone.\n\n## Provenance\n\nOperator.\n",
+      "Origin: succession\n\n## Situation\n\nDone-ish.\n\n## Decisions\n\nNone.\n\n## Tried and rejected\n\nNothing.\n\n## Provenance\n\nOperator.\n",
       makeResolvers({})
     );
     expect(outcome.ok).toBe(true);

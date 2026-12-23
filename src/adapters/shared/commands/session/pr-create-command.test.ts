@@ -376,6 +376,16 @@ describe("title and task of the session (mt#5897)", () => {
     expect(titles).toEqual(["feat(mt#1): foo"]);
   });
 
+  test("logs a failed lookup also when the caller named the task (mt#6144)", async () => {
+    const { warnings, createPr, logger } = recorder();
+    const withTask = { ...params("foo"), task: "mt#1" };
+
+    await executeSessionPrCreate(unreachable(), withTask, cliContext, createPr, logger);
+
+    expect(warnings).toHaveLength(1);
+    expect(JSON.stringify(warnings[0])).toContain(LOOKUP_FAILURE);
+  });
+
   test("still refuses another task's prefix when the lookup fails (mt#6055)", async () => {
     const { titles, createPr, logger } = recorder();
     const withTask = { ...params("md#409: foo"), task: "mt#1" };

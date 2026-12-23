@@ -248,6 +248,16 @@ export function isCapacityPlansInvocation(cmd: Command): boolean {
   );
 }
 
+/** The wait reads two local files and must run while the database is away. */
+export function isCapacityWaitInvocation(cmd: Command): boolean {
+  return (
+    cmd.name() === "wait" &&
+    cmd.parent?.name() === "capacity" &&
+    cmd.parent.parent?.name() === "observability" &&
+    cmd.parent.parent.parent?.name() === "minsky"
+  );
+}
+
 /** The local recommendation owns its optional history connection. */
 export function isCapacityRecommendInvocation(cmd: Command): boolean {
   return (

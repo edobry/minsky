@@ -27,10 +27,16 @@ import { readInput } from "./types";
 import type { StopHookInput } from "./types";
 import { resolveTranscriptCandidates } from "./transcript";
 import { findStampInTranscriptLines, type DispatchStamp } from "./agent-dispatch-stamp";
-import { readStoredLaunch } from "./agent-launch-join";
+import {
+  clearUnjoinedStop,
+  noteUnjoinedStop,
+  readStoredLaunch,
+  type UnjoinedStop,
+} from "./agent-launch-join";
 // Type-only, so it erases at compile time and cannot load a domain module ahead of the
 // bootstrap below.
 import type { ObservedSubagentInvocationOutcome } from "../../packages/domain/src/storage/schemas/subagent-invocations-schema";
+import type { SubagentInvocationInput } from "../../src/mcp/subagent-dispatch-tracker";
 import { safeTruncate } from "@minsky/shared/safe-truncate";
 // mt#3019: STATIC — importing this module installs the tsyringe reflect
 // polyfill, which must be resolved before ANY domain module loads. Every
@@ -217,8 +223,8 @@ export type RecordingDecision =
  * join is worse than no join.
  *
  * Best-effort by construction: a missing path, an unreadable file, or a
- * transcript with no stamp all return null, and the caller falls through to the
- * pre-mt#2292 keys.
+ * transcript with no stamp all return null. With no stored launch either, the stop
+ * is then noted as unjoined and nothing is written (mt#6074).
  *
  * Exported for testing.
  */
@@ -230,56 +236,86 @@ export function recoverDispatchStamp(
   try {
     return findStampInTranscriptLines(readFile(agentTranscriptPath).split("\n"));
   } catch {
-    // Unreadable transcript — the join degrades, the write still proceeds on
-    // the older keys. Not silent: the caller records which key it used.
+    // Unreadable transcript: no stamp. Not silent: without a stored launch the caller
+    // notes the stop as unjoined and warns.
     return null;
   }
 }
 
+/** Where the launch of a stopping worker was learned from. */
+export type JoinSource = "launch-event" | "stored-launch" | "prompt-stamp";
+
+/** The `Agent` call that launched a worker, and how it was learned. */
+export interface ResolvedJoin {
+  launch: DispatchStamp;
+  source: JoinSource;
+}
+
+interface JoinSources {
+  stored: (agentId: string) => DispatchStamp | null;
+  stamped: (agentTranscriptPath: string | undefined) => DispatchStamp | null;
+}
+
+const REAL_JOIN_SOURCES: JoinSources = {
+  stored: (id) => readStoredLaunch(id),
+  stamped: (path) => recoverDispatchStamp(path),
+};
+
 /**
- * Which `Agent` call launched this worker (mt#5792).
+ * Which `Agent` call launched this worker (mt#5792), and where that is known from.
  *
- * The stored launch is asked first because it is what the harness reported for this worker.
- * A stamp only says what the prompt says: a prompt sent again after a refusal carries the
- * refused call's stamp, and closing by it closed the wrong row.
+ * In order: the launch `record-agent-launch.ts` passes when it closes a row itself; the stored
+ * launch, which is what the harness reported for this worker; and the stamp of a prompt sent
+ * before stamps stopped being written. A stamp only says what the prompt says: a prompt sent
+ * again after a refusal carries the refused call's stamp, and closing by it closed the wrong
+ * row, so it comes last and only from an old enough prompt (`findStampInTranscriptLines`).
  *
- * Null for a worker the `Agent` tool did not launch, and for a foreground worker: its launch
- * reports only after this event, and `record-agent-launch.ts` closes that row then.
+ * Null means the stop cannot be joined to a launch. That is the normal state of a FOREGROUND
+ * worker at its stop event: its launch is reported only afterwards. It is also the state of a
+ * worker the `Agent` tool did not launch, and of one whose launch could not be stored.
  */
+export function resolveStopJoin(
+  input: Pick<StopHookInput, "agent_id" | "agent_transcript_path">,
+  knownLaunch: DispatchStamp | null,
+  sources: JoinSources = REAL_JOIN_SOURCES
+): ResolvedJoin | null {
+  if (knownLaunch) return { launch: knownLaunch, source: "launch-event" };
+  const stored = input.agent_id ? sources.stored(input.agent_id) : null;
+  if (stored) return { launch: stored, source: "stored-launch" };
+  const stamped = sources.stamped(input.agent_transcript_path);
+  return stamped ? { launch: stamped, source: "prompt-stamp" } : null;
+}
+
+/** {@link resolveStopJoin} for a stop event, without the source. */
 export function resolveDispatchJoin(
   input: Pick<StopHookInput, "agent_id" | "agent_transcript_path">,
-  sources: {
-    stored: (agentId: string) => DispatchStamp | null;
-    stamped: (agentTranscriptPath: string | undefined) => DispatchStamp | null;
-  } = { stored: (id) => readStoredLaunch(id), stamped: (path) => recoverDispatchStamp(path) }
+  sources: JoinSources = REAL_JOIN_SOURCES
 ): DispatchStamp | null {
-  const stored = input.agent_id ? sources.stored(input.agent_id) : null;
-  return stored ?? sources.stamped(input.agent_transcript_path);
+  return resolveStopJoin(input, null, sources)?.launch ?? null;
 }
 
 /**
  * Decide whether a Stop event can be recorded, and under which task id.
  *
  * Extracted as a pure function so the branch table is directly testable — the
- * surrounding `recordInvocation` needs a live DB, a real workspace, and a
+ * surrounding recording path needs a live DB, a real workspace, and a
  * harness payload, which is exactly the coupling that let the pre-mt#3019 bug
  * hide behind green tracker-level mocks.
  *
- * Branches:
- *  - **neither key** — skip. An INSERT would create an orphan row keyed on
- *    nothing and attributed to no task: strictly worse than recording nothing.
- *    This is the ONLY case where dropping the write is correct, and unlike the
- *    pre-mt#3019 code (which dropped whenever the TASK id alone was missing,
- *    contradicting its own inline comment — mt#2315) the comment and the
- *    behavior now agree.
- *  - **session key, no task id** — record with the sentinel. The dispatch-time
- *    row already carries the real task id and `subagentSessionId` is enough to
- *    find it; the tracker's UPDATE path drops the sentinel rather than
- *    clobbering that value.
- *  - **task id, no session key** — record. The write can still land via the
- *    marker's strong binding, or insert an attributable orphan row. A null
- *    correlation key is passed through as null, never as a fabricated string.
- *  - **both** — record normally.
+ * The launch decides, and nothing else does (mt#6074):
+ *  - **no launch** — skip, whatever else is known. The workspace and the task id both come
+ *    from `cwd`, and a worker runs in the folder of the chat that launched it. So they name
+ *    that chat's workspace and task, not this worker's launch. Until mt#6074 they were taken
+ *    as keys: the write then landed on the newest row of that workspace, which belongs to
+ *    another launch, or on an extra row. A foreground worker took that path every time,
+ *    because its launch is reported after its stop event; `record-agent-launch.ts` then
+ *    closed the right row as well.
+ *  - **launch, no task id** — record with the sentinel. The dispatch-time row may carry the
+ *    real task id; the tracker's UPDATE path drops the sentinel rather than clobbering it.
+ *  - **launch and task id** — record normally.
+ *
+ * `subagentSessionId` no longer decides anything; it is named in the skip warning so the
+ * reader can see which chat's folder the worker ran in.
  */
 export function decideRecordingAction(
   taskId: string | null,
@@ -287,28 +323,30 @@ export function decideRecordingAction(
   cwd: string | undefined,
   dispatchStamp: DispatchStamp | null = null
 ): RecordingDecision {
-  if (!taskId && !subagentSessionId && !dispatchStamp) {
+  if (!dispatchStamp) {
+    const folder = [
+      subagentSessionId ? `workspace ${subagentSessionId}` : null,
+      taskId ? `task ${taskId}` : null,
+    ].filter((part) => part !== null);
+    const folderNote =
+      folder.length > 0
+        ? ` (${folder.join(", ")}: the launching chat's folder, not a key for this worker)`
+        : "";
     return {
       action: "skip",
-      warning: `[record-subagent-invocation] warn: no taskId, no session correlation key, no stored launch and no dispatch stamp for cwd=${cwd} — skipping DB write\n`,
+      warning: `[record-subagent-invocation] warn: no stored launch and no dispatch stamp for cwd=${cwd} — this stop cannot be joined to a launch; skipping DB write${folderNote}\n`,
     };
   }
 
   if (!taskId) {
-    // mt#2292: the dispatch stamp is now sufficient on its own, and it is the
-    // key that makes the RAW spawn path recordable at all. A bare
-    // `Explore`/`general-purpose` dispatch runs with the MAIN repo as its cwd
-    // (`prompt-generation.ts` forbids `cd`), so BOTH pre-mt#2292 keys resolve
-    // null for it and this function used to take the skip branch above — which
-    // is why ~42% of dispatches never closed. The stamp identifies the exact
-    // dispatch row regardless of cwd.
-    const key = dispatchStamp
-      ? `dispatch ${dispatchStamp.parentToolUseId}`
-      : `session ${subagentSessionId}`;
+    // mt#2292: the launch is sufficient on its own, and it is the key that makes the RAW
+    // spawn path recordable at all. A bare `Explore`/`general-purpose` dispatch runs with the
+    // MAIN repo as its cwd (`prompt-generation.ts` forbids `cd`), so no task id resolves for
+    // it. The launch identifies the exact dispatch row regardless of cwd.
     return {
       action: "record",
       effectiveTaskId: HOOK_UNKNOWN_TASK_ID,
-      warning: `[record-subagent-invocation] warn: could not resolve taskId for cwd=${cwd} — recording against ${key} with the unknown-task sentinel\n`,
+      warning: `[record-subagent-invocation] warn: could not resolve taskId for cwd=${cwd} — recording against dispatch ${dispatchStamp.parentToolUseId} with the unknown-task sentinel\n`,
     };
   }
 
@@ -368,20 +406,90 @@ export async function resolveRecordedClassification(
 // Core logic
 // ---------------------------------------------------------------------------
 
+/** What became of one stop event. */
+export type StopRecordingResult =
+  | { outcome: "not-a-worker" }
+  /** No launch is known for this worker. Nothing was written to the database. */
+  | { outcome: "unjoined"; workspace: string | null }
+  | { outcome: "recorded"; join: ResolvedJoin; rowId: string }
+  | { outcome: "not-recorded"; join: ResolvedJoin | null; reason: string };
+
+/** A stop event that is joined to its launch and can be written. */
+export interface RecordingPlan {
+  input: StopHookInput;
+  agentId: string;
+  join: ResolvedJoin;
+  /** The workspace the worker ran in, when its folder was one. Never a key. */
+  subagentSessionId: string | null;
+}
+
+/** The effects of {@link recordSubagentStop}, so its decisions can be tested without them. */
+export interface StopRecordingDeps {
+  resolveJoin: (input: StopHookInput, knownLaunch: DispatchStamp | null) => ResolvedJoin | null;
+  noteUnjoined: (agentId: string, stop: UnjoinedStop) => boolean;
+  /** The launch store alone, asked once more after the note is written. */
+  storedLaunch: (agentId: string) => DispatchStamp | null;
+  clearUnjoined: (agentId: string) => void;
+  record: (plan: RecordingPlan) => Promise<StopRecordingResult>;
+}
+
 async function recordInvocation(
   input: StopHookInput,
-  knownLaunch: DispatchStamp | null
-): Promise<void> {
+  knownLaunch: DispatchStamp | null,
+  deps: StopRecordingDeps,
+  nowMs: number
+): Promise<StopRecordingResult> {
   const agentId = input.agent_id;
-  const cwd = input.cwd;
-  const transcriptPath = input.transcript_path;
-
   if (!agentId) {
     // No agent_id means this is the main agent's Stop, not a SubagentStop.
     // The hook is registered under SubagentStop, so this shouldn't happen,
     // but guard defensively.
-    return;
+    return { outcome: "not-a-worker" };
   }
+
+  // The workspace the worker ran in, from the cwd path. A worker runs in the folder of the
+  // chat that launched it, so this names that chat's workspace. It is used to classify what
+  // the worker left behind, never to pick a row (mt#6074).
+  const subagentSessionId = extractMinskySessionId(input.cwd);
+
+  // The join comes first, before anything is loaded or connected: without one there is
+  // nothing to write, and a foreground worker's stop event is always without one.
+  const join = deps.resolveJoin(input, knownLaunch);
+  if (!join) {
+    const decision = decideRecordingAction(null, subagentSessionId, input.cwd, null);
+    if (decision.warning) process.stderr.write(decision.warning);
+    const noted = deps.noteUnjoined(agentId, {
+      stoppedAt: new Date(nowMs).toISOString(),
+      parentAgentSessionId: input.session_id ?? null,
+      workspace: subagentSessionId,
+    });
+    if (!noted) {
+      process.stderr.write(
+        `[record-subagent-invocation] warn: the unjoined stop of ${agentId} could not be noted\n`
+      );
+    }
+    // Once more, now that the note is there. A background launch can be stored between the
+    // first look and the note. `record-agent-launch` stores first and then looks for a note,
+    // so one of the two always sees the other; when both do, both write the same row.
+    const late = deps.storedLaunch(agentId);
+    if (!late) return { outcome: "unjoined", workspace: subagentSessionId };
+    const result = await deps.record({
+      input,
+      agentId,
+      join: { launch: late, source: "stored-launch" },
+      subagentSessionId,
+    });
+    if (result.outcome === "recorded") deps.clearUnjoined(agentId);
+    return result;
+  }
+
+  return deps.record({ input, agentId, join, subagentSessionId });
+}
+
+/** The real {@link StopRecordingDeps.record}: load the domain layer, classify, write. */
+async function recordJoined(plan: RecordingPlan): Promise<StopRecordingResult> {
+  const { input, agentId, join, subagentSessionId } = plan;
+  const cwd = input.cwd;
 
   // 0. Bootstrap the domain layer (mt#3019). A hook is its own entry point:
   //    nothing else in this process installs the tsyringe reflect polyfill or
@@ -393,61 +501,21 @@ async function recordInvocation(
     process.stderr.write(
       `[record-subagent-invocation] warn: domain bootstrap failed: ${bootstrap.error}\n`
     );
-    return;
+    return { outcome: "not-recorded", join, reason: `domain bootstrap failed: ${bootstrap.error}` };
   }
 
-  // 1. Derive the upsert correlation key and the task ID.
-  //
-  //    The correlation key is the SUBAGENT's Minsky session id (NOT the harness
-  //    agent_id), encoded in the last segment of the cwd path — dispatch wrote
-  //    the pending row keyed on it (PR #1053 R1 BLOCKING #1). It is resolved
-  //    FIRST (mt#3019) because it, not the task ID, is what makes a Stop-time
-  //    write land on the right row.
-  const subagentSessionId = extractMinskySessionId(cwd);
+  // 1. The task id, for a worker that ran in a workspace. Last resort, and skipped outside a
+  //    workspace (mt#3893): there it resolves nothing a row does not already carry, and
+  //    `resolveTaskId` opens its OWN persistence provider and lists every session, a full cold
+  //    connect that mt#3879 measured at 4.3-5.5s. `classifyAndRecord` then opens a second one,
+  //    and two cold connects did not fit this hook's 8s deadline.
+  const taskId = subagentSessionId === null ? null : await resolveTaskId(cwd);
 
-  //    mt#2292: the PREFERRED key is the harness `(session_id, tool_use_id)` of
-  //    the `Agent` call that launched this worker. Resolved before the
-  //    cwd-derived keys below because it is exact where those are structurally
-  //    unavailable on the raw spawn path (criterion 6). Where it comes from:
-  //    `resolveDispatchJoin`.
-  const dispatchStamp = knownLaunch ?? resolveDispatchJoin(input);
-
-  //    Session directories are named after the session ID, not the task ID, so
-  //    the task ID comes from the session record (or the git branch).
-  //
-  //    DEMOTED to last-resort (mt#2292, criterion 6), and as of mt#3893 that
-  //    demotion is REAL rather than documentary: it is now SKIPPED entirely when
-  //    a stamp was recovered. Two reasons, one correctness and one cost.
-  //
-  //    Correctness: it resolves from `cwd`, which `prompt-generation.ts`
-  //    guarantees is the MAIN repo for every dispatched subagent (it forbids
-  //    `cd` and instructs absolute paths), so on stamped raw-path traffic it
-  //    returns null anyway. The stamped row already carries the real task id
-  //    from its dispatch-time writer, and the tracker's UPDATE path preserves
-  //    that value when it sees the sentinel — so skipping loses nothing.
-  //
-  //    Cost, and this is what forced the change: `resolveTaskId` opens its OWN
-  //    persistence provider and lists EVERY session, a full cold connect that
-  //    mt#3879 measured at 4.3-5.5s. `classifyAndRecord` then opens a second
-  //    one. Two cold connects do not fit in this hook's 8s deadline — measured
-  //    8.35s and still unfinished — so the row never closed even with the TDZ
-  //    defect fixed. Skipping the redundant connect is the substantive fix;
-  //    raising the budget alone would only have papered over it.
-  //
-  //    The skip is conditioned on BOTH a stamp AND the absence of a session key,
-  //    not on the stamp alone. That is deliberately narrower than it needs to be
-  //    for the measured case: when `subagentSessionId` IS available the row can
-  //    be found without the stamp, and an orphan Stop (no dispatch row to
-  //    preserve a task id from) would then INSERT under the sentinel where it
-  //    previously recorded a real task id. Narrowing costs nothing on the path
-  //    that motivated the change — raw-path dispatches have no session key by
-  //    construction — and it keeps a rare pre-existing case exactly as it was.
-  const canSkipTaskIdResolution = dispatchStamp !== null && subagentSessionId === null;
-  const taskId = canSkipTaskIdResolution ? null : await resolveTaskId(cwd);
-
-  const decision = decideRecordingAction(taskId, subagentSessionId, cwd, dispatchStamp);
+  const decision = decideRecordingAction(taskId, subagentSessionId, cwd, join.launch);
   if (decision.warning) process.stderr.write(decision.warning);
-  if (decision.action === "skip") return;
+  if (decision.action === "skip") {
+    return { outcome: "not-recorded", join, reason: "no launch to record under" };
+  }
 
   // mt#3089: classification + metrics + the DB write (steps 2-4, extracted to
   // classifyAndRecord below) are wrapped so ANY unexpected throw in that
@@ -461,27 +529,78 @@ async function recordInvocation(
   // subagent_invocations.agent_session_id / actual_model were NEVER written
   // by this hook in production, and the failure left no trace anywhere.
   // `recordFailureBestEffort` is the loud, durable replacement — it never
-  // throws itself and is a no-op when there's no correlation key to attach
-  // the error to.
+  // throws itself.
   try {
-    await classifyAndRecord({
+    return await classifyAndRecord({
       cwd,
       agentId,
-      transcriptPath,
+      transcriptPath: input.transcript_path,
       effectiveTaskId: decision.effectiveTaskId,
       subagentSessionId,
-      dispatchStamp,
+      join,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     process.stderr.write(`[record-subagent-invocation] warn: recording step failed: ${message}\n`);
-    await recordFailureBestEffort(
-      subagentSessionId,
-      decision.effectiveTaskId,
-      message,
-      dispatchStamp
-    );
+    await recordFailureBestEffort(decision.effectiveTaskId, message, join.launch);
+    return { outcome: "not-recorded", join, reason: message };
   }
+}
+
+/**
+ * The row a finished worker is written as (mt#6074).
+ *
+ * Keyed on the launch. The workspace (`subagentSessionId`) is left out on purpose: when no row
+ * carries the launch key, the tracker fell back to the newest row of that workspace, and the
+ * workspace is the launching chat's, so that row belongs to another dispatch. Left out, a
+ * missing dispatch row means an INSERT of this launch's own row, and an existing row keeps
+ * the workspace its dispatch gave it.
+ *
+ * `id`, from the folder's current-invocation marker, is still sent. The tracker uses it in
+ * one case, a worker continued after a recovery (mt#6144): the launch's row has ended and
+ * the marker's row is open with no launch of its own. When the launch key names no row, the
+ * tracker inserts this launch's row and leaves the marker's row alone.
+ *
+ * Pure, so a test can see exactly which keys reach the tracker.
+ */
+export function buildInvocationInput(params: {
+  launch: DispatchStamp;
+  markerInvocationId?: string;
+  agentId: string;
+  effectiveTaskId: string;
+  agentType: string;
+  classification: RecordedClassification;
+  metrics: {
+    toolUseCount?: number | null;
+    totalTokens?: number | null;
+    durationMs?: number | null;
+  };
+  actualModel: string | null;
+  now: Date;
+}): SubagentInvocationInput {
+  const { launch, agentId, effectiveTaskId, agentType, classification, metrics, actualModel, now } =
+    params;
+  return {
+    ...(params.markerInvocationId ? { id: params.markerInvocationId } : {}),
+    taskId: effectiveTaskId,
+    parentAgentSessionId: launch.parentAgentSessionId,
+    parentToolUseId: launch.parentToolUseId,
+    agentSessionId: agentId, // harness-native conversation UUID
+    outcome: classification.outcome,
+    prUrl: classification.prUrl ?? null,
+    lastCommitHash: classification.lastCommitHash ?? null,
+    handoffWritten: classification.handoffWritten,
+    toolUseCount: metrics.toolUseCount ?? null,
+    totalTokens: metrics.totalTokens ?? null,
+    durationMs: metrics.durationMs ?? null,
+    actualModel,
+    endedAt: now,
+    startedAt: now, // tracker preserves startedAt on upsert (per mt#1736 R1 fix)
+    // This hook has no way to recover the real dispatch-time agent type. The tracker's UPDATE
+    // path (mt#2653) treats the sentinel as "no real value known" and leaves the dispatch-set
+    // value untouched; on an INSERT it satisfies the NOT NULL constraint.
+    agentType,
+  };
 }
 
 /**
@@ -496,10 +615,14 @@ async function classifyAndRecord(params: {
   transcriptPath: string | undefined;
   effectiveTaskId: string;
   subagentSessionId: string | null;
-  dispatchStamp: DispatchStamp | null;
-}): Promise<void> {
-  const { cwd, agentId, transcriptPath, effectiveTaskId, subagentSessionId, dispatchStamp } =
-    params;
+  join: ResolvedJoin;
+}): Promise<StopRecordingResult> {
+  const { cwd, agentId, transcriptPath, effectiveTaskId, subagentSessionId, join } = params;
+  const notRecorded = (reason: string): StopRecordingResult => ({
+    outcome: "not-recorded",
+    join,
+    reason,
+  });
 
   // 2. Classify workspace outcome. The classifier uses taskId only to locate a
   //    handoff file and to look up a PR by branch name; with the sentinel both
@@ -556,7 +679,7 @@ async function classifyAndRecord(params: {
   //    local filesystem/git work. This is the boundary where the expensive,
   //    abandonable work starts, so bail here if the deadline already fired
   //    rather than opening a connection nothing will close.
-  if (deadlineState.exceeded) return;
+  if (deadlineState.exceeded) return notRecorded("deadline");
 
   const { resolvePersistenceProviderOrError } = await import(
     "../../packages/domain/src/persistence/factory"
@@ -568,14 +691,14 @@ async function classifyAndRecord(params: {
         resolution
       )} — skipping DB write\n`
     );
-    return;
+    return notRecorded(describeProviderResolutionFailure(resolution));
   }
   const provider = resolution.provider;
   if (!("getDatabaseConnection" in provider)) {
     process.stderr.write(
       `[record-subagent-invocation] warn: provider ${provider.constructor.name} is not SQL-capable — skipping DB write\n`
     );
-    return;
+    return notRecorded("the persistence provider is not SQL-capable");
   }
 
   // Register for post-deadline cleanup: if the entrypoint's deadline wins the
@@ -597,43 +720,18 @@ async function classifyAndRecord(params: {
 
   if (!db) {
     await closeRegisteredProvider();
-    return;
+    return notRecorded("no database connection");
   }
 
   // SubagentDispatchTracker / UNKNOWN_AGENT_TYPE / UNKNOWN_TASK_ID were all
   // imported together at step 2 (the sentinel is needed before the connect).
   const tracker = new SubagentDispatchTracker(db);
 
-  const now = new Date();
-
-  // PR #1053 R1 BLOCKING #1: the upsert correlation key is the SUBAGENT's
-  // Minsky session id (NOT the harness agent_id), which is encoded in the
-  // last segment of the cwd path. Dispatch wrote the pending row with
-  // `subagentSessionId = <subagent's Minsky session id>`; we must use the
-  // same key here for the upsert to find that row.
-  //
-  // The harness agent_id is stored separately as `agentSessionId` (joins
-  // `agent_transcripts.agent_session_id` per mt#1313).
-  //
-  // This hook does NOT know the real dispatch-time `agentType` — it only
-  // observes the workspace at Stop time. It always sends the
-  // `UNKNOWN_AGENT_TYPE` sentinel below; the tracker's `recordSubagentInvocation`
-  // (mt#2653) is responsible for NOT clobbering the real dispatch-time value
-  // on the UPDATE path when it sees that sentinel. On the INSERT path (orphan
-  // Stop without a matching dispatch row) the sentinel satisfies the schema's
-  // NOT NULL constraint on `agent_type`. `UNKNOWN_TASK_ID` above works the
-  // same way for `task_id` (mt#3019).
-  //
-  // mt#2831 R1 BLOCKING #1: strong-binding read. When the current-invocation
-  // marker file names an exact row, pass it through as `id` — the tracker's
-  // strong-binding path then updates THAT row directly, immune to the
-  // late-Stop-event misattribution a subagentSessionId-only lookup can hit once
-  // a dispatch has been auto-resumed (see
-  // packages/domain/src/session/current-invocation-marker.ts and
-  // SubagentDispatchTracker.recordSubagentInvocation's docstring). Absent/
-  // unreadable marker (pre-mt#2831 session, or a write that never landed) falls
-  // through to `undefined`, and the tracker uses its heuristic fallback —
-  // unchanged behavior from before this mechanism existed.
+  // The folder's current-invocation marker, passed as `id`. Only a worker continued after a
+  // recovery needs it: that worker keeps the key of its first, ended row, and the marker names
+  // the open one. The tracker ranks it after the launch key (mt#6144), so a marker that names
+  // the dispatch INTO this workspace does not take the row of a worker launched FROM a chat
+  // in it. Absent or unreadable: `undefined`, and the launch key decides alone.
   let markerInvocationId: string | undefined;
   if (subagentSessionId) {
     const { readCurrentInvocationMarker } = await import(
@@ -648,40 +746,30 @@ async function classifyAndRecord(params: {
   // don't start a new one the process is about to be exited out from under.
   if (deadlineState.exceeded) {
     await closeRegisteredProvider();
-    return;
+    return notRecorded("deadline");
   }
 
-  await tracker.recordSubagentInvocation({
-    id: markerInvocationId,
-    taskId: effectiveTaskId,
-    subagentSessionId,
-    // mt#2292: the dispatch key recovered from the child's transcript. The
-    // tracker resolves it AFTER the strong `id` binding and BEFORE the
-    // subagentSessionId heuristic, so a stamped dispatch closes the exact row
-    // `record-agent-dispatch.ts` opened. Passing them also BACKFILLS the pair on
-    // a row the marker resolved by id, which is what keeps `subagent_invocations`
-    // joinable to `agent_spawns` on the same key.
-    parentAgentSessionId: dispatchStamp?.parentAgentSessionId ?? null,
-    parentToolUseId: dispatchStamp?.parentToolUseId ?? null,
-    agentSessionId: agentId, // harness-native conversation UUID
-    outcome: classification.outcome,
-    prUrl: classification.prUrl ?? null,
-    lastCommitHash: classification.lastCommitHash ?? null,
-    handoffWritten: classification.handoffWritten,
-    toolUseCount: metrics.toolUseCount ?? null,
-    totalTokens: metrics.totalTokens ?? null,
-    durationMs: metrics.durationMs ?? null,
-    actualModel: actualModel ?? null,
-    endedAt: now,
-    startedAt: now, // tracker preserves startedAt on upsert (per mt#1736 R1 fix)
-    // agentType is required by SubagentInvocationInput (NOT NULL) but this
-    // hook has no way to recover the real dispatch-time value. The tracker's
-    // UPDATE path (mt#2653) treats this sentinel as "no real value known" and
-    // leaves the dispatch-set value untouched instead of clobbering it.
-    agentType: UNKNOWN_AGENT_TYPE,
-  });
+  // The row is found by the launch: see `buildInvocationInput` for the key that is no
+  // longer sent, and why.
+  const rowId = await tracker.recordSubagentInvocation(
+    buildInvocationInput({
+      launch: join.launch,
+      markerInvocationId,
+      agentId,
+      effectiveTaskId,
+      agentType: UNKNOWN_AGENT_TYPE,
+      classification,
+      metrics,
+      actualModel: actualModel ?? null,
+      now: new Date(),
+    })
+  );
 
   await closeRegisteredProvider();
+  // The tracker swallows its own errors and answers null for a row it did not persist.
+  return rowId === null
+    ? notRecorded("the tracker did not persist the row")
+    : { outcome: "recorded", join, rowId };
 }
 
 /**
@@ -697,33 +785,20 @@ async function classifyAndRecord(params: {
  * task's own diagnosis required (grep every closed row's `summary` field for
  * which write path actually produced it).
  *
- * Uses the tracker's existing heuristic upsert (prefers the most recent OPEN
- * row for `subagentSessionId` — the pending row dispatch wrote) rather than
- * the strong-binding `id` path, since a failure this early may not have
- * reached the current-invocation-marker read. When the dispatch STAMP is
- * available it is passed too, and the tracker resolves that exact-match key
- * ahead of the heuristic.
+ * Keyed on the launch alone, like the row itself (mt#6074). Until then a workspace was
+ * taken as a key too, and the failure could be written to the newest row of the launching
+ * chat's workspace, which belongs to another launch. A failure this hook can reach always
+ * has a launch: without one the stop is skipped before anything can fail.
  *
- * **The stamp is not merely an additional key here — it is the only one for the
- * dispatch class this hook newly handles (mt#3893).** A raw `Agent` dispatch has
- * no Minsky workspace, so `subagentSessionId` is null for it; gating on that
- * alone meant the one class of dispatch whose failures most needed a durable
- * trace was precisely the class that produced none. That is how the mt#3893 TDZ
- * throw presented: not as an error anywhere, but as a row that sat `pending`
- * forever with `error_summary` null, which reads identically to a Stop event
- * that never fired.
- *
- * Never throws. No-ops when there is no correlation key of EITHER kind to attach
- * the error to, or when the entrypoint's deadline has already fired (respecting
- * the "no new work after deadline" contract the rest of this hook applies).
+ * Never throws. No-ops without a launch, or when the entrypoint's deadline has already fired
+ * (respecting the "no new work after deadline" contract the rest of this hook applies).
  */
 export async function recordFailureBestEffort(
-  subagentSessionId: string | null,
   effectiveTaskId: string,
   errorMessage: string,
-  dispatchStamp: DispatchStamp | null = null
+  dispatchStamp: DispatchStamp | null
 ): Promise<void> {
-  if ((!subagentSessionId && !dispatchStamp) || deadlineState.exceeded) return;
+  if (!dispatchStamp || deadlineState.exceeded) return;
   try {
     // Deliberately still the `| null` resolve (mt#3869). This is
     // `recordFailureBestEffort`, the last-resort failure recorder, running
@@ -757,9 +832,8 @@ export async function recordFailureBestEffort(
     const tracker = new SubagentDispatchTracker(db);
     await tracker.recordSubagentInvocation({
       taskId: effectiveTaskId,
-      subagentSessionId,
-      parentAgentSessionId: dispatchStamp?.parentAgentSessionId ?? null,
-      parentToolUseId: dispatchStamp?.parentToolUseId ?? null,
+      parentAgentSessionId: dispatchStamp.parentAgentSessionId,
+      parentToolUseId: dispatchStamp.parentToolUseId,
       agentType: UNKNOWN_AGENT_TYPE,
       outcome: "crashed-no-output",
       errorSummary: safeTruncate(errorMessage, 2000, "head"),
@@ -783,9 +857,9 @@ export async function recordFailureBestEffort(
  * Session workspaces are stored at `~/.local/state/minsky/sessions/<sessionId>`.
  * The session id is a UUID; we take the last non-empty path segment.
  *
- * Used as the upsert correlation key by `recordSubagentInvocation` — both
- * dispatch-time and SubagentStop-time writes resolve to the same session id
- * so the upsert finds the pending row.
+ * Not a key for the row (mt#6074): a worker runs in the folder of the chat that
+ * launched it, so this is that chat's workspace. It decides whether a workspace is
+ * classified, where the folder's marker is read, and what the skip warning names.
  *
  * Returns null if the cwd doesn't have an extractable session id (e.g.,
  * empty, no sessions/ segment).
@@ -895,16 +969,30 @@ async function resolveTaskId(cwd: string): Promise<string | null> {
 // Bounded entry, shared with the after-launch hook
 // ---------------------------------------------------------------------------
 
+const REAL_STOP_DEPS: StopRecordingDeps = {
+  resolveJoin: (input, knownLaunch) => resolveStopJoin(input, knownLaunch),
+  noteUnjoined: (agentId, stop) => noteUnjoinedStop(agentId, stop),
+  storedLaunch: (agentId) => readStoredLaunch(agentId),
+  clearUnjoined: (agentId) => clearUnjoinedStop(agentId),
+  record: (plan) => recordJoined(plan),
+};
+
 /**
  * Record one finished worker within {@link RECORD_INVOCATION_TIMEOUT_MS}. Never throws.
  *
  * `launch` is passed by `record-agent-launch.ts`, which holds the join in its own payload
- * (mt#5792). The stop event passes none and resolves it.
+ * (mt#5792). The stop event passes none and resolves it; when it finds none it writes nothing
+ * and answers `unjoined` (mt#6074).
+ *
+ * The answer says what happened, so the after-launch hook can tell a closed row from one that
+ * was not, and a test can see the decision without a database.
  */
 export async function recordSubagentStop(
   input: StopHookInput,
-  launch: DispatchStamp | null = null
-): Promise<void> {
+  launch: DispatchStamp | null = null,
+  deps: StopRecordingDeps = REAL_STOP_DEPS,
+  nowMs: number = Date.now()
+): Promise<StopRecordingResult> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const deadline = new Promise<typeof TIMED_OUT>((resolve) => {
@@ -913,7 +1001,7 @@ export async function recordSubagentStop(
         resolve(TIMED_OUT);
       }, RECORD_INVOCATION_TIMEOUT_MS);
     });
-    const outcome = await Promise.race([recordInvocation(input, launch), deadline]);
+    const outcome = await Promise.race([recordInvocation(input, launch, deps, nowMs), deadline]);
     if (outcome === TIMED_OUT) {
       process.stderr.write(
         `[record-subagent-invocation] warn: exceeded the ${RECORD_INVOCATION_TIMEOUT_MS}ms deadline — invocation not recorded\n`
@@ -921,12 +1009,16 @@ export async function recordSubagentStop(
       // The abandoned path's `finally` will never run before process.exit —
       // close its provider here instead of leaking the connection.
       await closeRegisteredProvider();
+      return { outcome: "not-recorded", join: null, reason: "deadline" };
     }
+    return outcome;
   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
     process.stderr.write(
-      `[record-subagent-invocation] warn: unexpected top-level error: ${err instanceof Error ? err.message : String(err)}\n`
+      `[record-subagent-invocation] warn: unexpected top-level error: ${message}\n`
     );
     await closeRegisteredProvider();
+    return { outcome: "not-recorded", join: null, reason: message };
   } finally {
     clearTimeout(timer);
   }

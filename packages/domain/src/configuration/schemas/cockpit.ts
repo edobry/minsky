@@ -141,6 +141,20 @@ export const cockpitConfigSchema = z
       .optional(),
 
     /**
+     * The check of main goals that stand still (mt#6195).
+     *
+     * `messages: false` ends all messages to chats. It is read from the files at every
+     * hourly look, so it needs no restart:
+     * `minsky config set cockpit.standingGoals.messages false`. The list in the Cockpit
+     * goes on and says that the messages are off.
+     */
+    standingGoals: z
+      .strictObject({
+        messages: z.boolean().default(true),
+      })
+      .optional(),
+
+    /**
      * The Android Trusted Web Activity that opens `minsky://` links in this
      * cockpit (mt#5429, `cockpit-android/`). When BOTH fields are set the
      * daemon serves `GET /.well-known/assetlinks.json` declaring that app as

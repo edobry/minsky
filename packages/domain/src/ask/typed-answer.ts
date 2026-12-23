@@ -1,0 +1,222 @@
+/**
+ * Does an answer the operator typed in a chat count as his answer to an ask?
+ *
+ * An agent names the chat and some of his words. Minsky looks the words up in
+ * the chat's file (`principal-words`) and decides here, from the ask and the
+ * lines, whether to record an answer as his. Pure: no file and no database is
+ * touched.
+ *
+ * The quoted words only FIND the message. Everything else is read from the
+ * whole message that was found (`typed-words-meaning`): whether it asks
+ * something, whether it clearly agrees, which option it names. An excerpt can
+ * leave out the "no", the "but" or the question mark of the same sentence.
+ *
+ * A found message proves that he wrote the words, not what he meant. So the
+ * message must be newer than the ask and its last change, and the ask as it
+ * stood is stored beside his words.
+ *
+ * Whether the chat had shown him the ask just before is recorded and does not
+ * refuse: measured on the chat answers of 2026-12-19 to 2026-12-22, 21 of the
+ * 38 whose words were found would have failed that rule, because chats put the
+ * question in their own words without naming the ask.
+ */
+import {
+  findTypedWords,
+  normalizeWords,
+  type TypedMessage,
+} from "../principal-words/typed-messages";
+import { EDIT_HISTORY_METADATA_KEY } from "./edit";
+import { readTheMessage, type MeaningRefusal } from "./typed-words-meaning";
+import type { Ask, AskOption, InChatAnswer } from "./types";
+
+export interface TypedAnswerRequest {
+  /** Id of the chat he typed in. */
+  chat: string;
+  /** Some of his exact words. They find the message and decide nothing else. */
+  quote: string;
+  /** The option his message picks; needed when the ask has options. */
+  option?: string;
+  /** What the recorder wants to add. Stored as the recorder's, never as his. */
+  note?: string;
+}
+
+export type TypedAnswerRefusal =
+  | "no-chat-file"
+  | "lookup-failed"
+  | "words-not-found"
+  | "words-by-other-writer"
+  | "words-too-old"
+  | "ask-changed"
+  | MeaningRefusal;
+
+export type TypedAnswerVerdict =
+  | { accepted: true; payload: Record<string, string | boolean>; inChat: InChatAnswer }
+  | { accepted: false; refusal: TypedAnswerRefusal; why: string; searched?: number };
+
+const MESSAGE_KEPT = 2000;
+const SAID_BEFORE_KEPT = 600;
+/** A title shorter than this is too common a phrase to show that the ask was named. */
+const TITLE_LONG_ENOUGH = 12;
+
+const refuse = (refusal: TypedAnswerRefusal, why: string, searched?: number) =>
+  ({ accepted: false, refusal, why, searched }) as const;
+
+function pickOption(ask: Ask, named: string | undefined): AskOption | undefined {
+  const wanted = named?.trim().toLowerCase();
+  if (!wanted) return undefined;
+  const options = ask.options ?? [];
+  return (
+    options.find((option) => String(option.value).trim().toLowerCase() === wanted) ??
+    options.find((option) => option.label.trim().toLowerCase() === wanted)
+  );
+}
+
+/**
+ * Check what can be checked without the chat: `option` names one of the ask's
+ * options, or is left out for an ask that has none. What his words mean is
+ * read later, from the message.
+ */
+export function checkTheRequest(
+  ask: Ask,
+  request: TypedAnswerRequest
+): { option?: AskOption } | Extract<TypedAnswerVerdict, { accepted: false }> {
+  const options = ask.options ?? [];
+  if (options.length === 0) {
+    return request.option?.trim()
+      ? refuse("words-pick-no-option", "This ask has no options, so `option` names nothing.")
+      : {};
+  }
+  const option = pickOption(ask, request.option);
+  if (option) return { option };
+  const values = options.map((o) => `"${String(o.value)}"`).join(", ");
+  return refuse(
+    "words-pick-no-option",
+    `This ask has options; name the one his message picks in \`option\` (one of ${values}).`
+  );
+}
+
+/** The moment after which his message must have been written. */
+export function answerableSince(ask: Ask): Date {
+  const history = ask.metadata?.[EDIT_HISTORY_METADATA_KEY];
+  const edits = (Array.isArray(history) ? history : [])
+    .map((note) => Date.parse(String((note as { editedAt?: unknown })?.editedAt)))
+    .filter((time) => !Number.isNaN(time));
+  // An unreadable creation time gives an invalid date, and the search then finds nothing.
+  return new Date(Math.max(Date.parse(ask.createdAt), ...edits));
+}
+
+/** Did the chat name this ask in what it had said to him: its number, its id or its title? */
+export function namesTheAsk(ask: Ask, saidBefore: readonly string[]): boolean {
+  const said = normalizeWords(saidBefore.join("\n"));
+  const number = /^ask#(\d+)$/i.exec(ask.shortId ?? "")?.[1];
+  if (number && new RegExp(`ask#${number}(?!\\d)`).test(said)) return true;
+  if (said.includes(ask.id.toLowerCase())) return true;
+  const title = normalizeWords(ask.title);
+  return title.length >= TITLE_LONG_ENOUGH && said.includes(title);
+}
+
+/** A text cut to a length around a place in it, and whether it was cut. */
+function keep(text: string, length: number, around: number): { kept: string; cut: boolean } {
+  if (text.length <= length) return { kept: text, cut: false };
+  const from = Math.max(0, Math.min(text.length - length, around - Math.floor(length / 2)));
+  return { kept: text.slice(from, from + length), cut: true };
+}
+
+function record(
+  ask: Ask,
+  request: TypedAnswerRequest,
+  message: TypedMessage,
+  option: AskOption | undefined,
+  recordedBy: string
+): InChatAnswer {
+  const note = request.note?.trim();
+  const quote = request.quote.trim();
+  // The part of a long message that holds the quoted words is the part to keep.
+  const start = normalizeWords(quote)
+    .split(" ")
+    .slice(0, 4)
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("\\s+");
+  const at = Math.max(0, message.text.search(new RegExp(start, "i")));
+  const typed = keep(message.text, MESSAGE_KEPT, at + Math.floor(quote.length / 2));
+  const before = message.saidBefore.join("\n\n");
+  const said = keep(before, SAID_BEFORE_KEPT, before.length);
+  return {
+    chat: request.chat,
+    at: message.at,
+    lineId: message.lineId,
+    quote,
+    message: typed.kept,
+    ...(typed.cut ? { messageCut: true } : {}),
+    recordedBy,
+    ...(note ? { note } : {}),
+    title: ask.title,
+    question: ask.question,
+    ...(ask.options?.length
+      ? { options: ask.options.map((o) => ({ label: o.label, value: String(o.value) })) }
+      : {}),
+    ...(option ? { option: String(option.value) } : {}),
+    questionShownBefore: namesTheAsk(ask, message.saidBefore),
+    saidBefore: said.kept,
+    ...(said.cut ? { saidBeforeCut: true } : {}),
+  };
+}
+
+/**
+ * Decide whether the message that holds the quoted words is his answer to this ask.
+ *
+ * @param files the lines of each file of the named chat, or null when it has none
+ * @param recordedBy who is writing the answer down
+ */
+export function judgeTypedAnswer(
+  ask: Ask,
+  request: TypedAnswerRequest,
+  files: readonly (readonly unknown[])[] | null,
+  recordedBy: string
+): TypedAnswerVerdict {
+  const checked = checkTheRequest(ask, request);
+  if ("accepted" in checked) return checked;
+  if (files === null) {
+    return refuse(
+      "no-chat-file",
+      `No Claude chat file was found for chat "${request.chat}". ` +
+        "Codex chats and the phone channel are not supported yet."
+    );
+  }
+  const search = findTypedWords(files, request.quote, answerableSince(ask));
+  if (!search.found) {
+    const { searched } = search;
+    if (search.why === "too-old") {
+      return refuse(
+        "words-too-old",
+        "He sent these words only before the ask was filed or before its last change, " +
+          "so they cannot answer it as it stands.",
+        searched
+      );
+    }
+    if (search.why === "other-writer") {
+      return refuse(
+        "words-by-other-writer",
+        `The words stand only in text written by ${search.writer}, not in a message a person sent.`,
+        searched
+      );
+    }
+    return refuse(
+      "words-not-found",
+      "The words are not in any message a person sent in that chat. Quote him exactly, in whole words.",
+      searched
+    );
+  }
+  const { option } = checked;
+  const reading = readTheMessage(ask, option, search.message.text);
+  if (!reading.ok) {
+    return refuse(
+      reading.refusal,
+      `${reading.why} (Read: his whole message of ${search.message.at}, not only the quoted words.)`
+    );
+  }
+  const inChat = record(ask, request, search.message, option, recordedBy);
+  // An ask without options keeps his message as its answer, in the length the record keeps.
+  const payload = "message" in reading.payload ? { message: inChat.message } : reading.payload;
+  return { accepted: true, payload, inChat };
+}

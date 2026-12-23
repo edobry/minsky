@@ -86,232 +86,17 @@ Pass fakes in as dependencies; `mock.module()` and `mockModule()` are rejected b
 
 ## Code Style
 
-# Constants Management
+# Constants
 
-Extract and organize constants systematically to improve maintainability and reduce duplication:
-
-## Key Principles
-
-1. **Extract Repetition Aggressively**: Always extract strings/characters/emoji/numbers that appear 3 or more times, even as a substring of longer strings:
-   ```typescript
-   // AVOID - Repeated emoji
-   console.log("🔴 Error: Connection failed");
-   console.log("🔴 Error: Authentication failed");
-   console.log("🔴 Error: Network timeout");
-
-   // PREFER - Extracted emoji constant
-   const ERROR_EMOJI = "🔴";
-   console.log(`${ERROR_EMOJI} Error: Connection failed`);
-   console.log(`${ERROR_EMOJI} Error: Authentication failed`);
-   console.log(`${ERROR_EMOJI} Error: Network timeout`);
-   ```
-
-2. **Categorize Constants**: Group related constants together in meaningful categories:
-   ```typescript
-   // Organize by domain
-   export const BREW_CMD = {
-     LIST_FORMULAS: 'brew list --formula',
-     LIST_CASKS: 'brew list --cask',
-     INSTALL_FORMULA: 'brew install',
-     INSTALL_CASK: 'brew install --cask',
-   };
-
-   export const DISPLAY = {
-     EMOJIS: {
-       ENABLED: '🟢',
-       DISABLED: '🔴',
-       WARNING: '⚠️',
-       UNKNOWN: '❓',
-       CHECK: '✅',
-       INSTALL: '🏗️',
-       ADDITIONAL_INFO: 'ℹ️',
-     },
-     SEPARATOR: '─'.repeat(80),
-   };
-   ```
-
-3. **Extract Common Patterns**: Even substrings that appear in different contexts should be extracted if repeated:
-   ```typescript
-   // AVOID
-   app.get('/api/users', ...);
-   app.post('/api/users', ...);
-   app.get('/api/posts', ...);
-
-   // PREFER
-   const API_PREFIX = '/api';
-   app.get(`${API_PREFIX}/users`, ...);
-   app.post(`${API_PREFIX}/users`, ...);
-   app.get(`${API_PREFIX}/posts`, ...);
-   ```
-
-4. **Consolidate Related Files**: Keep all constants in one place or organized by domain:
-   ```typescript
-   // constants/index.ts - The main export point
-   export * from './display';
-   export * from './commands';
-   export * from './paths';
-
-   // constants/display.ts - Display-related constants
-   export const DISPLAY = { ... };
-
-   // constants/commands.ts - Command-related constants
-   export const COMMANDS = { ... };
-   ```
-
-5. **Use Template Literals For Derived Constants**: Derive constants from other constants when possible:
-   ```typescript
-   const BASE_URL = 'https://api.example.com';
-   const API_VERSION = 'v1';
-
-   // Derived constant using template literals
-   const API_ENDPOINT = `${BASE_URL}/${API_VERSION}`;
-   ```
-
-6. **Proper Types for Constants**: Use proper TypeScript types for constants:
-   ```typescript
-   // String literal union for status
-   export type Status = 'idle' | 'loading' | 'success' | 'error';
-
-   // Properly typed object of constants
-   export const HTTP_STATUS: Record<string, number> = {
-     OK: 200,
-     CREATED: 201,
-     BAD_REQUEST: 400,
-     UNAUTHORIZED: 401,
-     FORBIDDEN: 403,
-     NOT_FOUND: 404,
-     SERVER_ERROR: 500,
-   };
-   ```
-
-7. **Environment-specific Constants**: Handle environment-specific constants cleanly:
-   ```typescript
-   // Base constants for all environments
-   const BASE_CONSTANTS = {
-     TIMEOUT_MS: 5000,
-     MAX_RETRIES: 3,
-   };
-
-   // Environment-specific overrides
-   const ENV_CONSTANTS = {
-     development: {
-       ...BASE_CONSTANTS,
-       API_URL: 'http://localhost:3000',
-       TIMEOUT_MS: 10000, // Longer timeout for development
-     },
-     production: {
-       ...BASE_CONSTANTS,
-       API_URL: 'https://api.example.com',
-     },
-   };
-
-   // Export the appropriate constants
-   export const CONSTANTS = ENV_CONSTANTS[process.env.NODE_ENV || 'development'];
-   ```
-
-## Benefits
-
-- **Reduced Duplication**: Constants are defined once and reused
-- **Easier Updates**: Changing a constant value in one place updates it everywhere
-- **Better Readability**: Meaningful constant names improve code clarity
-- **Type Safety**: Constants can be properly typed with TypeScript
-- **Centralized Configuration**: Application configuration is managed in one place
-
-## Anti-patterns to Avoid
-
-- **Magic Strings/Numbers**: Avoid hardcoded strings or numbers scattered throughout the code
-- **Duplicated Constants**: Don't define the same constant in multiple places
-- **Meaningless Constant Names**: Use descriptive names that convey the purpose and meaning
-- **Mixing Constants with Logic**: Keep constants separate from the logic that uses them
-- **Constants Sprawl**: Don't create too many small constant files; organize them logically
-- **Missed Repetition**: Don't miss opportunities to extract strings that repeat 3+ times
+Extract a string, emoji or number that appears 3 or more times into a constant, also when it is a part of longer strings: `/api` out of `/api/users` and `/api/posts`, not `GET`. Leave HTTP methods such as `GET` as they are. Keep constants grouped by domain, not in many small files, and do not define the same one twice.
 
 ## Architecture
 
-# Domain-Oriented Module Organization
+# Where code goes in the domain package
 
-When organizing code in a modular application, follow these principles for better maintainability:
-
-## Principles
-
-- **Reduce cross-module dependencies and import cycles**
-  - Co-locate related functions to prevent circular imports
-  - Move utility functions to modules where they're most relevant
-
-- **Improve code understandability**
-  - Keep related functions together based on domain, not just technical category
-  - Group functions by what they operate on rather than how they operate
-
-- **Enhance maintainability**
-  - Organize code according to domain boundaries, not just technical layers
-  - Make it easier to update related functionality without needing to touch multiple files
-
-- **Clarify utility purposes**
-  - Make it obvious which utilities are general-purpose vs. domain-specific
-  - Place domain-specific utilities in relevant command/feature modules
-
-## Examples
-
-### ❌ Avoid: Cross-Module Dependencies
-
-```typescript
-// utils/homebrew.ts
-export async function isBrewPackageInstalled() { /* ... */ }
-
-// commands/tools/homebrew.ts
-import { isBrewPackageInstalled } from '../../utils/homebrew.ts';
-export function getToolBrewPackageName(brewConfig, toolId) { /* ... */ }
-
-// utils/tool-status.ts
-import { getToolBrewPackageName } from '../commands/tools/homebrew';
-import { isBrewPackageInstalled } from './homebrew';
-```
-
-### ✅ Better: Domain-Oriented Organization
-
-```typescript
-// utils/homebrew.ts - Contains ALL homebrew-related functions
-export async function isBrewPackageInstalled() { /* ... */ }
-export function getToolBrewPackageName(brewConfig, toolId) { /* ... */ }
-export function normalizeBrewConfig(brewConfig, toolId) { /* ... */ }
-
-// Commands use the consolidated utility module
-import { isBrewPackageInstalled, getToolBrewPackageName } from '../../utils/homebrew';
-```
-
-## Guidelines
-
-1. **Identify Domain Boundaries**: Group code by what it operates on (tools, fibers, config) rather than how (utils, helpers)
-
-2. **Co-locate Related Functions**: Functions that work with the same data or concept should be in the same file
-
-3. **Minimize Cross-Layer Dependencies**: Avoid having utils depend on commands and vice versa
-
-4. **Consolidate Shared Interfaces**: Keep type definitions together with their primary implementation
-
-5. **Merge Fragmented Utilities**: If multiple utility files serve the same domain, consider merging them
-
-## Best Practices Cross-Reference
-- **Testable design (mt#3632).** Before importing a collaborator directly into a domain
-  function — a DB client, HTTP client, filesystem call, subprocess, clock/random — stop and
-  thread it as a parameter or constructor argument instead. A domain module whose behavior can
-  only be observed by patching an import (`spyOn` on the module/object it reaches itself) is a
-  design smell surfacing at test time, not a testing problem: extract the decision into a
-  function that returns the observable. See [testing-standards](mdc:.cursor/rules/testing-standards.mdc)
-  §Testable Design for the pattern (inject dependencies, prefer pure functions, push side
-  effects to injectable edges). This rule's glob already fires on `packages/domain/src/**` — the
-  design-time surface where that decision gets made, ahead of the test file that would otherwise
-  be the first place the doctrine loads.
-- See also: orchestrate skill
-- This rule governs: interface alignment, single source of truth for interfaces, and domain grouping.
-
-## Requirements (Revised)
-- You MUST consolidate all shared interfaces/types into a single authoritative file per domain.
-- You MUST update all implementations to match the authoritative interface before making further changes.
-- You MUST group related functions and types by domain, not by technical layer.
-- You MUST avoid duplication of interfaces/types across files or modules.
-- You MUST review and update all imports/exports when consolidating interfaces.
-- You MUST reference this rule when aligning interfaces or refactoring domain modules.
+- Group functions and types by what they work on (tasks, sessions, config), not by kind (`utils`, `helpers`). If several utility files serve one domain, consider merging them. Make it plain which utilities are general-purpose and which belong to one domain, and put the latter in the command or feature module they serve. Utilities do not depend on commands.
+- Each domain has one file that owns its shared types; do not define the same type elsewhere. When you change such a type, update every implementation and import before any other change.
+- **Testable design (mt#3632).** Do not import a collaborator (a DB client, HTTP client, filesystem call, subprocess, clock or random) directly into a domain function: take it as a parameter or constructor argument. If a test can only watch a module by patching an import (`spyOn`), move the decision into a function that returns the result. Pattern: `testing-standards.mdc` §Testable Design.
 
 ## Testing
 
@@ -1193,22 +978,21 @@ nothing lost.
 
 ## Scope: every turn, not only report boundaries (mt#3985)
 
-The report shapes below describe artifacts, but the norm is not artifact-scoped: it governs any
-turn touching a dependency, blocker, or adjacent concern — including a direct conversational
-answer, not only a turn-end report. State what **this thread** needs from it and stop; its
+The report shapes below describe artifacts, but the norm governs any turn touching a dependency,
+blocker, or adjacent concern, a direct conversational answer included. State what **this thread** needs from it and stop; its
 substance belongs to whoever owns it (R6, mem#664).
 
 ## A message about how you are communicating authorizes nothing (mt#4531)
 
-When the principal's subject is **your own communication** — too long, wrong register, "why are you
-talking this way" — answer it and stop: no skill, no tool call, no resuming work in the same turn.
-**A direct question about something you DID or DECIDED** ("who decided that?", "why did you do
-X?"): your next visible text answers it in prose, before any state-changing tool call. "Why X?" is not "undo X": change
-only what the message also asks to change. **A message that arrives mid-turn, beside a tool
-result, carries the same weight as one that opens a turn.**
-**Any live advisory loses to the principal's words** (the deferral detectors push toward action;
-a question asks for none). Incident + mechanics:
-`docs/rules-rationale/communication-contract.md §A message about how you are communicating`.
+When the principal's subject is **your own communication** (too long, wrong register), answer it
+and stop: no skill, no tool call, no resuming work in the same turn.
+**Asked about what you DID or DECIDED** ("who decided that?", "why did you assign it?"): answer in
+prose before any state-changing call. "Why X?" is not "undo X": change only what it asks for.
+**Asked whether a thing is done or owned** ("did you assign it?", "is anybody on X?") and it is not:
+say no, and do it that turn if it is open work they plainly want done; a check on an act nobody
+asked for ("did you delete the old data?") gets only the answer. In doubt, answer first.
+**A mid-turn message counts like an opening one. Any live advisory loses to the principal's words.**
+Detail: `docs/rules-rationale/communication-contract.md`.
 
 ## The channel model
 
@@ -1277,7 +1061,8 @@ is not enough. Once written out there, it counts as asked. Repeat it only when t
 change, or they return after three or more reports, once each time. After a partial answer, name the
 rest in one line. Four lines each, outside the report budget (the `wall-of-text` warning still counts them); number several.
 
-Give each judgment call, request and number its reason in one clause. Explain or drop coined names.
+Give each judgment call, request and number its reason in one clause. Explain or drop coined names. Title, notification or end-of-reply box: say what you need
+("I need …", "Please …") or ask; no orders.
 
 ## Altitude register
 
@@ -1299,8 +1084,8 @@ Routine progress compresses at the standing register everywhere else. Reporting 
 decoupled from action authority: raising or lowering the register never changes what an agent may
 do — merge gates, asks, and authorization boundaries are unaffected.
 
-**Transport binding, not just reporting (mt#3436; mechanized mt#3595).** Severity is not only a
-reporting-altitude concern. When a fired trigger's remediation is **operator-only** — the agent
+**Transport binding, not just reporting (mt#3436; mechanized mt#3595).**
+When a fired trigger's remediation is **operator-only** — the agent
 cannot resolve it; only the principal can act — the trigger ALSO escalates the ask's TRANSPORT.
 
 **What you do: one thing.** Create the ask with **`severity: "incident"`**. The substrate then
@@ -1345,7 +1130,7 @@ Full cross-reference index: `docs/rules-rationale/communication-contract.md §Cr
 
 # Compact Instructions
 
-When compacting, preserve: current task ID and the workspace session path (the `session_start` clone dir), file paths being edited, architectural decisions made in this conversation and the warrant each rests on (`claim-confidence.mdc`), test failure details, causes ruled out and what ruled them out, and the current plan. Drop: full tool outputs (keep summaries), debugging steps whose conclusion is now recorded outside the conversation, verbose error messages already fixed.
+When compacting, preserve: current task ID and the workspace session path (the `session_start` clone dir), file paths being edited, architectural decisions made in this conversation and the warrant each rests on (`claim-confidence.mdc`), test failure details, causes ruled out and what ruled them out, and the current plan. Keep word for word, with date, what the person typed about goals, directions, limits and approvals, and keep the path of the chat's note (`/smart-compact`) and what waits for the person. Drop: full tool outputs (keep summaries), debugging steps whose conclusion is now recorded outside the conversation, verbose error messages already fixed.
 
 # Decision Defaults
 
@@ -1509,13 +1294,19 @@ Operational corollaries already in force below are instances of this one princip
 
 ## Stakes filter
 
-**Trigger on the cost of being wrong, not on the shape of the decision.** The list above names
-decision SHAPES, and shape-triggering makes over-asking invitable — each of those has craft-level
-instances that are yours to settle. The test: **if the wrong answer costs a 30-second edit, decide
-it, take a reasonable default, and say what you picked.** If it costs real rework, sets precedent,
-or turns on a stance the principal holds, escalate. Over-asking on a craft-level call violates this
-principle exactly as much as usurping a principal-level one — the same failure from opposite sides.
-The closed principal-level set a halt must cite is `principal-context.mdc §Decisions Eugene reserves`.
+**Ask only when you can name a real downside.** Easy to undo, does no damage, and you would
+recommend it: do it, and report in one line what you did and how to undo it. A choice that costs
+a 30-second edit if wrong is the same: decide it and say what you picked. Real rework or a
+precedent is a downside: ask.
+
+**Still a question:** deleting for good; damage to live data; spending money or a usage reset;
+keys, sign-ins and accounts; a change of scope; weakening a protection, or a step a guard or
+permission check refused; GitHub settings; publishing or sending something to people outside;
+taste or naming that is the principal's; and the rest of `principal-context.mdc §Decisions Eugene
+reserves`, the closed set a halt must cite (vendor commitments, product-surface architecture,
+framework choices, durable defaults). Its "shared / production state changes" means these,
+not every stored entry. Opening a pull request, or merging an approved one with passed
+checks, is never a question.
 
 ### Subjective quality is not yours to certify
 
@@ -1594,7 +1385,7 @@ choice to surface.
 
 ## Escalation packaging
 
-An escalation must be **self-contained**: the principal should be able to decide from the message alone, without round-tripping for context. Identifying a decision as principal-level is necessary but not sufficient — completeness and *form* are both required, and a message can be complete and still unusable.
+An escalation must be **self-contained**: the principal should be able to decide from the message alone, without round-tripping for context. Identifying a decision as principal-level is necessary but not sufficient — completeness and *form* are both required.
 
 The two checklists that enforce this — content (does it carry what a decision needs?) and form (can it be read and acted on?) — live in the **`/escalation-packaging`** skill.
 
@@ -1701,8 +1492,8 @@ agent-authored`). Corollary: **selecting an option endorses its LABEL**, not a s
 in the preview text you wrote.
 
 **An open question that itself falls in a category is the principal's even without such an act,
-unless a wrong answer costs only a quick edit** (`humility.mdc §Stakes filter`). File the Ask before
-anything is built on it; its answer is the act. An agent's note that something is reserved counts
+unless a wrong answer costs only a quick edit** or no downside can be named (`humility.mdc §Stakes
+filter`). File the Ask before anything is built on it; its answer is the act. An agent's note that something is reserved counts
 neither way: judge the question itself.
 
 **The first condition is a positive citation test too (mt#3855).** Quote the principal's words AND
@@ -1759,10 +1550,7 @@ execution`, principal-level decisions stay with Eugene:
 - **Framework choices** when stakes are principal-level
 - Preferences that set a **durable default** — the default model, a standing tool or format
   choice, anything a later turn inherits. A ONE-OFF preference call is the agent's: make it and
-  say what you picked. (ask#7587, 2026-08-10 — filed because this list and `humility.mdc`
-  §"Preference-bound decisions … are not yours to make alone" contradicted each other, and a
-  detector fired on an agent that halted correctly. The durability, not the taste, is what makes
-  it reserved.)
+  say what you picked.
 
 ### What Eugene knows — pitch vocabulary at its edge
 
@@ -1967,7 +1755,7 @@ Incidents, worked examples, and extended rationale live in
 
   **Canonical probe sequence** (in order; first hit unblocks): 1. **CLI** — `which <cli> && <cli> whoami` (or an equivalent auth check). 2. **Skill** — search the available-skills list for `<service>:*` (e.g., `railway:use-railway`). 3. **Repo** — `scripts/<service>/`, `services/<service>/<service>.config.ts`, or similar declarative config. 4. **Memory** — `mcp__minsky__memory_search` for the service keyword.
 
-  **For a standing instruction the probe is: ASK, in this turn.** A restriction is a default, not a wall. **Filing a follow-up task to own work you were not actually blocked on is the failure, not the mitigation.** The restriction is real for an action that is destructive or falls under a nameable category in `principal-context.mdc §Decisions Eugene reserves`; if the principal would plausibly just say yes, it is a question, not a boundary. This licenses asking, not acting through real boundaries.
+  **For a standing instruction the probe is `humility.mdc §Stakes filter`.** A habit or inferred default is no limit: do a harmless, undoable step you would recommend and report in one line. **Filing a follow-up task to own work you were not actually blocked on is the failure, not the mitigation.** A limit the principal set, a guard's or permission check's refusal, and that section's list stay: never act through one or around it; ask, naming the downside, when the work cannot go on without it.
 
   **"Tooling is available" does NOT override scope or safety.** Proceed only when the action is in-scope under the task's acceptance criteria and carries no destructive side-effect the spec hasn't authorized, and no scope beyond what was planned. **When you do defer, name the probe results AND the scope/safety basis inline** ("Probed: which gh → not on PATH. Deferred: needs org-admin access.").
 

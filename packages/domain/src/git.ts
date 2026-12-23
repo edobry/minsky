@@ -337,8 +337,12 @@ export class GitService implements GitServiceInterface {
     return pushWithConfirmation(options, pushDeps, config);
   }
 
-  public async execInRepository(workdir: string, command: string): Promise<string> {
-    return execInRepositoryImpl(execAsync, workdir, command);
+  public async execInRepository(
+    workdir: string,
+    command: string,
+    options?: { timeoutMs?: number }
+  ): Promise<string> {
+    return execInRepositoryImpl(execAsync, workdir, command, options);
   }
 
   async mergePr(options: MergePrOptions): Promise<MergePrResult> {

@@ -81,8 +81,9 @@ per-gate):
    header comment claiming the opposite contract
    ("...without throwing"). `safeSpawnSync` (types.ts) wraps every spawn
    in try/catch: a throw becomes a synthetic `{ exitCode: 127, ... }`
-   `ExecResult` (so it fails open exactly like a normal non-zero exit,
-   which `deriveRepoFromGit` and every downstream caller already handles)
+   `ExecResult` (so each gate handles it as it handles any other non-zero
+   exit: `require-review-before-merge.ts` refuses when `deriveRepoFromGit`
+   fails, and the other gates warn or allow)
    and emits a loud `console.error("[hook-exec] DEGRADED: ...")` naming the
    exact command that failed to spawn, whatever the calling gate itself
    reports.

@@ -311,7 +311,8 @@ describe("Init rule-format output directory (mt#4714)", () => {
     // a fresh project (this mock fs has none) the always-apply rules go to
     // `.claude/rules/` and `claude.md` is not compiled at all. Still exactly the
     // channels Claude Code implements (mt#3107) — the set is now one, not two.
-    expect(compiled.map((c) => c.target)).toEqual(["claude-rules"]);
+    // mt#5158: plus the skills those rules name, compiled after them.
+    expect(compiled.map((c) => c.target)).toEqual(["claude-rules", "claude-skills"]);
     expect(compiled.every((c) => c.workspacePath === testRepo)).toBe(true);
     // ...and the SOURCES they compile from are where the compile pipeline looks.
     expect(mockFileSystem.directories.has(dir(".minsky", "rules"))).toBe(true);
@@ -346,7 +347,7 @@ describe("Init rule-format output directory (mt#4714)", () => {
     const compiled: string[] = [];
     await runInit("cursor", "claude-code", compiled);
 
-    expect(compiled.sort()).toEqual(["claude-rules", "cursor-rules-ts"]);
+    expect(compiled.sort()).toEqual(["claude-rules", "claude-skills", "cursor-rules-ts"]);
     expect(mockFileSystem.directories.has(dir(".minsky", "rules"))).toBe(true);
   });
 
@@ -425,7 +426,13 @@ describe("Init reports rules unreachable by the harness (mt#4770)", () => {
       mockFileSystem,
       {
         resolveClient: () => "claude-code",
-        compileForHarness,
+        // These tests are about the RULE channels. `init` also compiles the
+        // shipped skills (mt#5158); that target gets an empty answer here so a
+        // stub written for rules is not counted a second time.
+        compileForHarness: async (target, workspacePath) =>
+          target === "claude-skills" || compileForHarness === undefined
+            ? { definitionsIncluded: [], definitionsSkipped: [] }
+            : compileForHarness(target, workspacePath),
         warn: (message) => warnings.push(message),
       }
     );
