@@ -39,7 +39,10 @@ export interface FolderSuite {
   preloads: string[];
   /** Patterns of files to leave out. A list, also an empty one, replaces the one in bunfig.toml. */
   ignore?: string[];
-  /** Files that must share a process, in the order in which they must load. */
+  /**
+   * Files that must share a process, so that they never run at the same time. Inside the process
+   * bun runs them in a random order, like all its files: they may not rely on which comes first.
+   */
   runTogether: string[][];
 }
 

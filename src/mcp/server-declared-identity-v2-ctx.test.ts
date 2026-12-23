@@ -28,7 +28,9 @@
  * runs, so a handler that records it sees exactly what the daemon attributed the
  * call to.
  *
- * Runs in its own process like every `src/mcp` suite (see CLAUDE.md §Tests).
+ * One test registers the real ask commands in the register that the whole process shares.
+ * `useEmptyCommandRegistry` takes them out again, so the next file in the process can register
+ * its own.
  */
 import { describe, expect, test } from "bun:test";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -38,6 +40,7 @@ import { PROCESS_AGENT_ID_META_KEY } from "@minsky/domain/agent-identity/layer1"
 import { STDIO_SESSION_KEY } from "./disconnect-tracker";
 import { layer1ConnectionKeyFor } from "./layer1-connection-key";
 import { createTestServer } from "./test-support/create-test-server";
+import { useEmptyCommandRegistry } from "./test-support/empty-command-registry";
 import { CommandMapper } from "./command-mapper";
 import { FakeAskRepository } from "@minsky/domain/ask/repository";
 import { CommandCategory } from "../adapters/shared/command-registry";
@@ -46,6 +49,8 @@ import { registerSharedCommandsWithMcp } from "../adapters/mcp/shared-command-in
 
 /** One of `CALLER_ACTOR_ID_TOOL_NAMES` — the server injects the resolved id here. */
 const RECORDING_TOOL = "tasks.dispatch-recover";
+
+useEmptyCommandRegistry();
 
 const DECLARED_CONVERSATION = "1b2c3d4e-0000-4000-8000-00000000abcd";
 const DECLARED_AGENT_ID = `com.anthropic.claude-code:conv:${DECLARED_CONVERSATION}`;

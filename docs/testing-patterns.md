@@ -230,8 +230,12 @@ original incident.
 
 `bunfig.toml` sets `[test] randomize = true`. Every `bun test` process shuffles the files it was
 given and the tests inside each file, and prints the seed it used as a line ` --seed=<N>` above its
-pass/fail counts. That holds for a single file you run by hand, the pre-commit and pre-push gates,
-and every suite in CI.
+pass/fail counts. That holds for every `bun test` started in the repository root: a single file you
+run by hand, the pre-commit and pre-push gates, and the main, hook and component suites in CI.
+
+It does not hold for the packages under `services/`. Their tests are started inside the service's
+own folder (`cd services/reviewer && bun run test`), bun reads `bunfig.toml` from the folder it is
+started in, and none of them has one. They run in the order bun finds them.
 
 **What gets shuffled together.** Only tests that share a process can disturb one another. The
 sharded runners (`bun run test:sharded`, `test:hooks`, `test:components`) start several processes,
@@ -304,10 +308,16 @@ then, without saying so.
    unregistering in teardown deletes whatever an earlier file registered. Record what each id held
    before your first change, once, and restore exactly that in `afterAll`: an id that was absent is
    unregistered again, an id that was taken gets the same object back. Worked example:
-   `src/adapters/shared/commands/debug.test.ts`.
+   `src/adapters/shared/commands/debug.test.ts`. A file that wants the whole registry to itself
+   calls `useEmptyCommandRegistry()` (`src/mcp/test-support/empty-command-registry.ts`): each test
+   starts from an empty registry and the earlier contents come back after it.
 6. **Expecting a module's load-time effect.** A module that registers itself when it is first
    imported does so once per process. A test that empties that registry and a test that expects the
    registration cannot both rely on the import: the second one must register what it needs itself.
+7. **Tests of one file that continue each other.** bun shuffles the tests inside a file too. A
+   second test that reads what the first one wrote to a folder made in `beforeAll` fails when it
+   runs first. Make the fixture in `beforeEach` and let each test take its own steps to the state
+   it starts from. Worked example: `packages/domain/src/rules/rule-bundles-on-disk.test.ts`.
 
 To check that a file does not depend on the order, run it under a range of seeds:
 `for i in $(seq 1 20); do bun test --preload ./tests/setup.ts --seed=$i ./<file>; done`.

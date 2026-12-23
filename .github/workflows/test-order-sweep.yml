@@ -77,7 +77,9 @@ jobs:
           SEEDS: ${{ inputs.seeds }}
         run: |
           red=""
+          ran=0
           for seed in $SEEDS; do
+            ran=$((ran + 1))
             case "$seed" in
               ''|*[!0-9]*) echo "::error::\"$seed\" is not a seed (a whole number)"; exit 2 ;;
             esac
@@ -91,6 +93,10 @@ jobs:
               echo "::endgroup::"
             done
           done
+          if [ "$ran" -eq 0 ]; then
+            echo "::error::no seed was given, so no test ran"
+            exit 2
+          fi
           if [ -n "$red" ]; then
             printf 'Red under these seeds (each run above names the command that repeats it):%b\n' "$red"
             exit 1
