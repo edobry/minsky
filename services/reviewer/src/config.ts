@@ -77,11 +77,9 @@ export interface ReviewerConfig {
 
   tier2Enabled: boolean;
 
-  // Optional Minsky MCP endpoint, used for both provenance-based tier
-  // resolution (mt#1085) and task-spec fetch (mt#1187). When either field
-  // is absent, both features fall back to their degraded paths — tier falls
-  // back to the PR-body marker, task spec stays null. A startup warning is
-  // logged in that case.
+  // Optional Minsky MCP endpoint, for sending `pr.review_posted` events and for
+  // the adoption sweeper. Tier and task spec come from the database, not from
+  // here. A startup warning is logged when either field is absent.
   mcpUrl: string | undefined;
   mcpToken: string | undefined;
 
@@ -270,9 +268,8 @@ export function loadConfig(): ReviewerConfig {
 
   if (!mcpUrl || !mcpToken) {
     log.warn(
-      "minsky-reviewer: MINSKY_MCP_URL or MINSKY_MCP_AUTH_TOKEN is not set. " +
-        "Provenance-based tier resolution (mt#1085) falls back to the PR-body marker, " +
-        "and task-spec fetch (mt#1187) is disabled for every review."
+      "minsky-reviewer: MINSKY_MCP_URL or MINSKY_MCP_AUTH_TOKEN is not set, so no " +
+        "pr.review_posted event is sent to a Minsky server."
     );
   }
 
