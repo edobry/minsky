@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn } from "child_process";
+import { CLOCK_SHIFT_ENV_VAR, parseShiftMs } from "../../../tests/clock-shift";
 import { executeCommand } from "./exec";
 import {
   CommandStoppedError,
@@ -15,6 +16,14 @@ import {
   type StartedCommand,
   type StopCommandDeps,
 } from "./process-tree";
+
+// A child does not load the test preload, and it judges times that this process judges too, so a
+// shifted run writes its shift into the source each child runs first. Empty in a normal run.
+const SHIFT_CLOCK =
+  parseShiftMs(process.env) === null
+    ? ""
+    : `const { installClockShift } = await import("${import.meta.dir}/../../../tests/clock-shift");
+installClockShift(${JSON.stringify({ [CLOCK_SHIFT_ENV_VAR]: process.env[CLOCK_SHIFT_ENV_VAR] })});`;
 
 const NOW = 1_000_000_000_000;
 const COMMAND: StartedCommand = { pid: 100, startedAtMs: NOW, ownGroup: true };
@@ -253,7 +262,8 @@ describe("a process that ends while its command runs", () => {
   async function startOwner(extra = "") {
     // The command prints at its end, as our pre-push hook does, under `-e` like that one.
     const script = `
-      import { runStoppableCommand } from "${import.meta.dir}/process-tree";
+      ${SHIFT_CLOCK}
+      const { runStoppableCommand } = await import("${import.meta.dir}/process-tree");
       ${extra}
       runStoppableCommand("set -e; sleep 3; echo done; echo done >&2; sleep 30", {
         stopSignal: new AbortController().signal,

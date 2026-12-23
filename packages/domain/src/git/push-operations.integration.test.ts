@@ -8,6 +8,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn } from "child_process";
 import { readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
+import { CLOCK_SHIFT_ENV_VAR, parseShiftMs } from "../../../../tests/clock-shift";
 import {
   pushFromParamsWithConfirmation,
   type PushWithConfirmationConfig,
@@ -31,12 +32,21 @@ import {
 
 const FAR_LIMIT_MS = 60_000;
 
+// A child does not load the test preload, and it judges times that this process judges too, so a
+// shifted run writes its shift into the source each child runs first. Empty in a normal run.
+const SHIFT_CLOCK =
+  parseShiftMs(process.env) === null
+    ? ""
+    : `const { installClockShift } = await import("${import.meta.dir}/../../../../tests/clock-shift");
+installClockShift(${JSON.stringify({ [CLOCK_SHIFT_ENV_VAR]: process.env[CLOCK_SHIFT_ENV_VAR] })});`;
+
 afterEach(removePushFixtures);
 
 /** A push in a process of its own, begun at `startAtMs`. It prints its result as one line of JSON. */
 function pushInOtherProcess(fixture: PushFixture, startAtMs = 0) {
   const script = `
     import "reflect-metadata";
+    ${SHIFT_CLOCK}
     const { pushFromParamsWithConfirmation } = await import("${import.meta.dir}/../git");
     await Bun.sleep(Math.max(0, ${startAtMs} - Date.now()));
     const result = await pushFromParamsWithConfirmation({ repo: "${fixture.work}" });
