@@ -34,6 +34,11 @@ One look reads at most 250 tasks below all goals together, the smallest goals fi
 that does not fit reads as "could not look", by itself, with the number of its tasks; the
 other goals are judged as usual.
 
+The exit code is 0 only if every marked goal was read. It is 1 if a look failed as a whole and
+2 if a look worked but a goal in it could not be read: too many tasks below it, or a task below
+it that could not be read. The goal is named. A replay counts such goals and uses the same
+codes.
+
 ## What the check says
 
 ```

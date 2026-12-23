@@ -249,14 +249,19 @@ export function assembleGoals(
     steps: Array<{ task: TaskRow; above: TaskRow[] }>;
     between: TaskRow[];
     all: TaskRow[];
+    missing: string[];
   } => {
     const found = {
       steps: [] as Array<{ task: TaskRow; above: TaskRow[] }>,
       between: [] as TaskRow[],
       all: [] as TaskRow[],
+      // Child links to tasks that are not in the rows: not read, which is not "not there".
+      missing: [] as string[],
     };
     const seen = new Set([goalId]);
     const visit = (id: string, above: TaskRow[]): void => {
+      for (const edge of rows.children)
+        if (edge.goal === id && !tasks.has(edge.step)) found.missing.push(edge.step);
       for (const child of childrenOf(id)) {
         if (seen.has(child.id)) continue;
         seen.add(child.id);
@@ -350,7 +355,7 @@ export function assembleGoals(
     if (!task) throw new Error(`no task ${mark.taskId}`);
     // Looking back: a goal that was filed later, or closed before, was no goal at that moment.
     if (!openAt(task)) return [];
-    const { steps, between, all } = below(task.id);
+    const { steps, between, all, missing } = below(task.id);
     // Work on a task between the goal and its steps counts for the goal itself.
     const own = [task, ...between].map((entry) => work(entry.id));
     const reading: GoalReading = {
@@ -369,6 +374,9 @@ export function assembleGoals(
       chatRunning: mark.conversationId !== null,
       busyStretches: mark.conversationId === null ? null : busyStretches(mark.conversationId),
       explained: new Map(),
+      ...(missing.length > 0
+        ? { unreadable: `${missing.join(", ")} is below it, but its task could not be read` }
+        : {}),
     };
     return [reading];
   });
@@ -378,8 +386,11 @@ export function assembleGoals(
 // The database
 // ---------------------------------------------------------------------------
 
+/** A time that cannot be read fails the read: dropped, it would look like nothing happened. */
 function msOf(value: unknown): number {
-  return typeof value === "string" && /\D/.test(value) ? Date.parse(value) : Number(value);
+  const ms = typeof value === "string" && /\D/.test(value) ? Date.parse(value) : Number(value);
+  if (Number.isNaN(ms)) throw new Error(`not a time: ${JSON.stringify(value)}`);
+  return ms;
 }
 
 function nullableMs(value: unknown): number | null {
@@ -410,16 +421,16 @@ export interface MarkedTask {
   chat: string;
 }
 
-function tagsOf(value: unknown): string[] {
+/** The tags of a task the query found a mark in. Tags that cannot be read fail the read. */
+function tagsOf(value: unknown, taskId: string): string[] {
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(String(value ?? "[]"));
-    return Array.isArray(parsed)
-      ? parsed.filter((tag): tag is string => typeof tag === "string")
-      : [];
-  } catch {
-    // intentional-swallow: tags that are no JSON list carry no mark
-    return [];
+    parsed = JSON.parse(String(value ?? "[]"));
+  } catch (error) {
+    throw new Error(`the tags of ${taskId} are not a list: ${getLoggableErrorSummary(error)}`);
   }
+  if (!Array.isArray(parsed)) throw new Error(`the tags of ${taskId} are not a list`);
+  return parsed.filter((tag): tag is string => typeof tag === "string");
 }
 
 /** Every task that carries a mark, closed ones included. One query. */
@@ -430,7 +441,7 @@ export async function queryMarkedTasks(db: PostgresJsDatabase): Promise<MarkedTa
         where tags like ${`%"${MAIN_GOAL_TAG_PREFIX}%`} limit ${MAX_ROWS}::int`
   );
   return found.flatMap((row) => {
-    const tags = tagsOf(row.tags);
+    const tags = tagsOf(row.tags, String(row.id));
     const chat = mainGoalChat(tags);
     if (chat === null) return [];
     return [
@@ -508,7 +519,7 @@ async function queryRowsOf(
 
     const tasks = await read(sql`
       select t.id, t.title, t.status::text as status, t.kind, t.tags,
-        case when t.status::text in (${closed}) then ''
+        case when t.status::text in (${closed}) and t.updated_at <= ${now} then ''
           else left(coalesce(s.content, ''), ${SPEC_CHARS}::int) end as spec,
         ${ms(sql`t.created_at`)} as created, ${ms(sql`t.updated_at`)} as updated
       from tasks t left join task_specs s on s.task_id = t.id
@@ -543,8 +554,8 @@ async function queryRowsOf(
       where ${inScope(sql`w.task_id`)} and w.started_at <= ${now}
       group by w.id ${limit}`);
     const workspaces = await read(sql`
-      select task_id as task, max(last_activity_at) as used from sessions
-      where ${inScope(sql`task_id`)} and last_activity_at is not null
+      select task_id as task, ${ms(sql`max(last_activity_at::timestamptz)`)} as used from sessions
+      where ${inScope(sql`task_id`)} and last_activity_at is not null and last_activity_at <> ''
       group by 1 ${limit}`);
     const claims = await read(sql`
       select t.id as task, ${ms(sql`max(c.last_refreshed_at)`)} as at

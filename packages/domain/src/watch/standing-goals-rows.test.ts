@@ -12,6 +12,7 @@ import {
   assembleGoals,
   goalsToRead,
   queryGoalRows,
+  queryMarkedTasks,
   type EventRow,
   type GoalRows,
   type ResolvedMark,
@@ -462,6 +463,73 @@ describe("the queries", () => {
     const { db, texts } = fakeDatabase({});
     await queryGoalRows(db, [GOAL], [], NOW);
     expect(find(texts, "from tasks t")).toContain("with recursive");
+  });
+});
+
+describe("a task below a goal whose row is missing", () => {
+  test("the goal reads as could not look, not as a goal with one step fewer", () => {
+    const goal = only(
+      rows({
+        children: [
+          { goal: GOAL, step: STEP },
+          { goal: GOAL, step: "mt#77" },
+        ],
+      })
+    );
+    expect(decideGoal(goal, NOW)).toMatchObject({
+      state: "could-not-look",
+      reason: "mt#77 is below it, but its task could not be read",
+    });
+  });
+});
+
+describe("what a row cannot say", () => {
+  const fake = (answer: (text: string) => unknown[]) => {
+    const dialect = new PgDialect();
+    const texts: string[] = [];
+    const tx = {
+      execute: async (query: SQL) => {
+        const text = dialect.sqlToQuery(query).sql.replace(/\s+/g, " ");
+        texts.push(text);
+        return answer(text);
+      },
+    };
+    const db = {
+      transaction: async <T>(work: (inner: typeof tx) => Promise<T>) => work(tx),
+      execute: tx.execute,
+    } as unknown as PostgresJsDatabase;
+    return { db, texts };
+  };
+
+  test("a time that cannot be read fails the look; it is not a use that never happened", async () => {
+    const { db } = fake((text) =>
+      text.includes("from sessions") ? [{ task: STEP, used: "the day before yesterday" }] : []
+    );
+    await expect(queryGoalRows(db, [GOAL], [], NOW)).rejects.toThrow(
+      'not a time: "the day before yesterday"'
+    );
+  });
+
+  test("the spec of a task is left out only if it was closed at the time of the look", async () => {
+    const { db, texts } = fake(() => []);
+    await queryGoalRows(db, [GOAL], [], NOW);
+    const text = texts.find((entry) => entry.includes("from tasks t"));
+    expect(text).toContain("and t.updated_at <= to_timestamp(");
+  });
+
+  test("the latest use of a workspace is the latest time, not the last text", async () => {
+    const { db, texts } = fake(() => []);
+    await queryGoalRows(db, [GOAL], [], NOW);
+    expect(texts.find((entry) => entry.includes("from sessions"))).toContain(
+      "max(last_activity_at::timestamptz)"
+    );
+  });
+
+  test("tags of a marked task that are no list fail the read; the mark does not vanish", async () => {
+    const { db } = fake(() => [
+      { id: "mt#1", title: "Task", status: "TODO", tags: '["main-goal:Area supervisor"' },
+    ]);
+    await expect(queryMarkedTasks(db)).rejects.toThrow("the tags of mt#1 are not a list");
   });
 });
 

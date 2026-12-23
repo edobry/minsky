@@ -10,6 +10,9 @@
  *                                                 one look per hour of a past day, with the
  *                                                 marks given here, and the counts at the end
  *
+ * Exit code: 0 if every marked goal was read, 1 if a look failed as a whole, 2 if a look worked
+ * but a goal in it could not be read (it is named).
+ *
  * It changes nothing and sends nothing. What leaves this process: stdout (task ids and titles,
  * chat names, never a chat's text) and reads of the database, of the list of running chats and,
  * for running chats that marked a goal, of their transcripts.
@@ -33,6 +36,14 @@ import {
   type StandingGoalsLook,
 } from "../packages/domain/src/watch/standing-goals";
 import { readGoals, type Mark } from "../packages/domain/src/watch/standing-goals-readers";
+import {
+  countLook,
+  exitCodeOfLook,
+  exitCodeOfReplay,
+  newReplayCount,
+  unreadGoals,
+  type ReplayCount,
+} from "../packages/domain/src/watch/standing-goals-replay";
 
 const HOUR_MS = 3_600_000;
 /** How long a chat has to react before its goal would show on the principal's list. */
@@ -113,55 +124,31 @@ function parseMarks(values: string[]): Mark[] {
   });
 }
 
-interface Replay {
-  looks: number;
-  failed: number;
-  told: Array<{ atMs: number; goal: string; state: string; sinceMs: number }>;
-  listed: Array<{ atMs: number; goal: string }>;
-}
-
-/** One look per hour; counts when a chat would first be told, and when it would not have reacted. */
+/** One look per hour; counts what a chat would be told, and what could not be read. */
 async function replay(
   fromMs: number,
   toMs: number,
   marks: Mark[],
   quiet: boolean
-): Promise<Replay> {
-  const result: Replay = { looks: 0, failed: 0, told: [], listed: [] };
-  const toldAt = new Map<string, number>();
-  const listed = new Set<string>();
+): Promise<ReplayCount> {
+  const count = newReplayCount();
   // A look per hour of a past day: each reads the database once, and the hours are few.
   for (let nowMs = fromMs; nowMs <= toMs; nowMs += HOUR_MS) {
     const look = decideGoals(await readGoals({ nowMs, marks }), nowMs);
-    result.looks++;
+    countLook(count, look, nowMs, REACTION_MS);
     if (look.state === "could-not-look") {
-      result.failed++;
       console.log(`${stamp(nowMs)}  COULD NOT LOOK: ${look.reason}`);
       continue;
     }
     for (const { goal, verdict } of look.goals) {
-      if (!quiet)
+      // A goal that was not read is printed even when the rest is left out.
+      if (!quiet || verdict.state === "could-not-look")
         console.log(
           `${stamp(nowMs)}  ${goal.id}  ${describe(goal, verdict, nowMs).split("\n")[0]}`
         );
-      if (verdict.state !== "standing-still" && verdict.state !== "no-open-child") continue;
-      const episode = `${goal.id}:${verdict.sinceMs}`;
-      const first = toldAt.get(episode);
-      if (first === undefined && verdict.tellChat) {
-        toldAt.set(episode, nowMs);
-        result.told.push({
-          atMs: nowMs,
-          goal: goal.id,
-          state: verdict.state,
-          sinceMs: verdict.sinceMs,
-        });
-      } else if (first !== undefined && nowMs - first >= REACTION_MS && !listed.has(episode)) {
-        listed.add(episode);
-        result.listed.push({ atMs: nowMs, goal: goal.id });
-      }
     }
   }
-  return result;
+  return count;
 }
 
 async function main(): Promise<number> {
@@ -181,7 +168,16 @@ async function main(): Promise<number> {
     const toMs = Date.parse(values.to ?? values.from);
     if (Number.isNaN(fromMs) || Number.isNaN(toMs)) throw new Error("--from and --to need a time");
     const result = await replay(fromMs, toMs, parseMarks(values.mark ?? []), values.quiet);
+    const unread = new Map<string, { looks: number; reason: string }>();
+    for (const entry of result.unread)
+      unread.set(entry.goal, {
+        looks: (unread.get(entry.goal)?.looks ?? 0) + 1,
+        reason: entry.reason,
+      });
     console.log(`\n${result.looks} looks, ${result.failed} could not look`);
+    console.log(`${unread.size} goals were not read in a look that worked:`);
+    for (const [goal, entry] of unread)
+      console.log(`  ${goal}  in ${entry.looks} looks: ${entry.reason}`);
     console.log(`a chat would be told ${result.told.length} times:`);
     for (const told of result.told)
       console.log(
@@ -189,7 +185,7 @@ async function main(): Promise<number> {
       );
     console.log(`a goal would reach the list ${result.listed.length} times:`);
     for (const entry of result.listed) console.log(`  ${stamp(entry.atMs)}  ${entry.goal}`);
-    return result.failed > 0 ? 1 : 0;
+    return exitCodeOfReplay(result);
   }
 
   const nowMs = Date.now();
@@ -216,7 +212,12 @@ async function main(): Promise<number> {
   } else {
     console.log(render(look, nowMs));
   }
-  return look.state === "could-not-look" ? 1 : 0;
+  const unread = unreadGoals(look);
+  if (unread.length > 0)
+    console.error(
+      `${unread.length} of the marked goals could not be read: ${unread.map((entry) => entry.goal).join(", ")}`
+    );
+  return exitCodeOfLook(look);
 }
 
 if (import.meta.main) {
