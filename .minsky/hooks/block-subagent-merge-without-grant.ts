@@ -187,8 +187,9 @@ if (import.meta.main) {
   const agentId = input.agent_id as string;
 
   if (isOverrideActive()) {
-    // Audit line to STDOUT per the sibling-hook convention (non-JSON, so
-    // Claude Code's hook-output parser ignores it) and this header's contract.
+    // Audit line to STDOUT per this header's contract. It is alone there: the guard exits right
+    // after, so no answer can follow it. Where one could, stdout must hold only that JSON
+    // object (mt#3625, mt#6007).
     process.stdout.write(
       `[block-subagent-merge-without-grant] ${MERGE_GRANT_OVERRIDE_ENV} override active — ` +
         `allowing subagent merge. agent_id=${agentId} timestamp=${new Date().toISOString()}\n`
