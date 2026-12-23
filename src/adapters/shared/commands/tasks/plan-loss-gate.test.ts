@@ -53,6 +53,20 @@ interface SetupOptions {
   beforeFirstReplace?: (state: { spec: string }) => void;
 }
 
+/**
+ * A moment that reports the given local day, whatever zone the process runs in.
+ * The tests do not switch the zone of the whole process: once another test file
+ * has replaced `process.env`, a later switch does nothing, and the outcome then
+ * depends on the order of the files.
+ */
+function onLocalDay(iso: string, year: number, month: number, day: number): Date {
+  const moment = new Date(iso);
+  moment.getFullYear = () => year;
+  moment.getMonth = () => month - 1;
+  moment.getDate = () => day;
+  return moment;
+}
+
 function buildSetup(options: SetupOptions = {}) {
   const state = {
     spec: options.spec ?? BAKERY,
@@ -265,18 +279,13 @@ describe("a block on top that replaces the older criteria (tasks.spec.patch)", (
   });
 
   test("the date of an entry is the local date of the machine, not the UTC date", async () => {
-    // Restored by name: an unset TZ cannot be put back by assigning undefined.
-    const savedZone = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     // 12:00 UTC on the 10th is 02:00 on the 11th on Kiritimati.
-    process.env.TZ = "Pacific/Kiritimati";
-    try {
-      const s = buildSetup({ now: new Date("2026-03-10T12:00:00Z") });
-      const id = idFor(await s.patch({ content }), "Current scope");
-      await s.patch({ content, accounting: { [id]: "kept" } });
-      expect(s.state.spec).toContain(`[${id}] kept, 2026-03-11`);
-    } finally {
-      process.env.TZ = savedZone;
-    }
+    const now = onLocalDay("2026-03-10T12:00:00Z", 2026, 3, 11);
+    expect(now.toISOString().slice(0, 10)).toBe("2026-03-10");
+    const s = buildSetup({ now });
+    const id = idFor(await s.patch({ content }), "Current scope");
+    await s.patch({ content, accounting: { [id]: "kept" } });
+    expect(s.state.spec).toContain(`[${id}] kept, 2026-03-11`);
   });
 
   test("passes with an entry for the block, which stands in the saved text", async () => {

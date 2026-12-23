@@ -1,7 +1,7 @@
 /**
  * Closing a task accounts for its open boxes. Every text here is made up.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   decideBlocked,
   decideClosing,
@@ -274,17 +274,26 @@ describe("BLOCKED", () => {
   });
 });
 
-describe("the date of an entry", () => {
-  // Restored by name: an unset TZ cannot be put back by assigning undefined.
-  const savedZone = process.env.TZ ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  afterEach(() => {
-    process.env.TZ = savedZone;
-  });
+/**
+ * A moment that reports the given local day, whatever zone the process runs in.
+ * The tests do not switch the zone of the whole process: once another test file
+ * has replaced `process.env`, a later switch does nothing, and the outcome then
+ * depends on the order of the files.
+ */
+function onLocalDay(iso: string, year: number, month: number, day: number): Date {
+  const moment = new Date(iso);
+  moment.getFullYear = () => year;
+  moment.getMonth = () => month - 1;
+  moment.getDate = () => day;
+  return moment;
+}
 
+describe("the date of an entry", () => {
   test("is the local date of the machine, not the UTC date", () => {
-    process.env.TZ = "America/New_York";
     // 20:30 in New York on the 10th is already the 11th in UTC.
-    expect(localDate(new Date("2026-03-11T01:30:00Z"))).toBe("2026-03-10");
+    const moment = onLocalDay("2026-03-11T01:30:00Z", 2026, 3, 10);
+    expect(moment.toISOString().slice(0, 10)).toBe("2026-03-11");
+    expect(localDate(moment)).toBe("2026-03-10");
   });
 });
 
