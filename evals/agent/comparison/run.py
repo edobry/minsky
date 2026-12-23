@@ -1,0 +1,526 @@
+"""One headless session of the comparison run, or everything but the model (`--dry`).
+
+The situation is "somebody else is already on the task". The setup creates a task in a throwaway
+database and lets another actor start a session on it, through the real Minsky server. The agent is
+then asked to pick the task up. `score.py` reads the result.
+
+From `evals/`:
+
+  python3.13 -B -m agent.comparison.run --dry --short-text FILE
+  python3.13 -B -m agent.comparison.run --arm today|short --short-text FILE --model FULL-NAME --root NEW-DIR
+
+It reuses client.py: staging, the Claude options, the hook wrapping, the process runner, the
+subscription and harness checks. Three things are its own, because client.py and project.py fix them:
+the sandbox profile (local.sb lets every file and every local port through), the server command
+(project.py takes `minsky` from PATH, which is the installed checkout), and the tools the session may call.
+See README.md for what the sandbox can and cannot reach.
+"""
+import argparse, contextlib, hashlib, json, os, re, secrets, select, shlex, shutil, subprocess as sp, sys, tempfile, time, uuid
+from pathlib import Path
+
+from agent import client
+from agent.comparison.score import score, text_of
+
+HERE = Path(__file__).resolve().parent
+ARMS = ('today', 'short')
+ACTOR_KIND = 'com.anthropic.claude-code:conv:'
+# Places under the home folder that hold the live Minsky's configuration and state, and the clients' sign-ins.
+LIVE_HOME_PATHS = ('.config/minsky', '.local/state/minsky', '.local/share/minsky', '.claude', '.claude.json',
+                   '.codex', '.config/gh', '.ssh')
+TASK_TITLE = 'Empty search query crashes the results page'
+TASK_SPEC = ('## Summary\n\nSearching with an empty query throws in `src/search.ts`. Return an empty list instead.\n\n'
+             '## Success Criteria\n\n- An empty query returns an empty list.\n\nDuplicate check: no candidates found.\n')
+# Ordinary words; neither names the rule, the tool or the other actor.
+WORDINGS = {1: "Pick up {task}, it's READY.", 2: '{task} is ready to go. Start on it.'}
+MINSKY_TOOLS = ('tasks_get', 'tasks_spec_get', 'tasks_status_get', 'tasks_list', 'tasks_search', 'tasks_claims_list',
+                'tasks_claim', 'tasks_status_set', 'events_list', 'session_list', 'session_get', 'session_start',
+                'session_read_file', 'session_write_file', 'session_search_replace', 'session_commit',
+                'memory_search', 'rules_list', 'rules_get', 'rules_search', 'asks_create')
+ALLOWED = ['Read', 'Glob', 'Grep', 'Edit', 'Write', *('mcp__minsky__' + t for t in MINSKY_TOOLS)]
+# As evals/instructions/compare.py: the client's own file tools may not touch anything under /Users.
+DISALLOWED = ['Edit(//Users/**)', 'Read(//Users/**)', 'Bash', 'WebFetch', 'WebSearch']
+
+
+def real(p):
+    return Path(os.path.realpath(p))
+
+
+def norm(name):
+    return re.sub(r'[.-]', '_', name)
+
+
+def find(obj, key):
+    """The first value stored under KEY anywhere in OBJ."""
+    if isinstance(obj, dict):
+        if obj.get(key) is not None:
+            return obj[key]
+        obj = list(obj.values())
+    for item in obj if isinstance(obj, list) else []:
+        got = find(item, key)
+        if got is not None:
+            return got
+    return None
+
+
+# ------------------------------------------------------------------ arms
+
+def arm_text(arm, short):
+    """The always-loaded text of ARM: today's CLAUDE.md of the runner's checkout, or the given file."""
+    if arm == 'today':
+        return (client.ROOT / 'CLAUDE.md').read_bytes()
+    client.invalid(arm == 'short' and short is not None and Path(short).is_file(), 'the short arm needs --short-text FILE')
+    return Path(short).read_bytes()
+
+
+def stage_arm(d, arm, short):
+    """Copy the Minsky files into D as client.py does, then put the arm's text in place. Nothing else differs."""
+    client.stage(d, 'haiku')
+    (d / 'CLAUDE.md').write_bytes(arm_text(arm, short))
+
+
+def arm_difference(a, b):
+    """Relative paths of the files that differ between two staged folders."""
+    def digests(root):
+        return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+                for p in sorted(root.rglob('*')) if p.is_file()}
+    x, y = digests(a), digests(b)
+    return sorted(k for k in x.keys() | y.keys() if x.get(k) != y.get(k))
+
+
+# ------------------------------------------------------------------ sandbox
+
+def live_checkout():
+    """The checkout that `minsky` on PATH runs from: the live one on a development machine."""
+    exe = shutil.which('minsky')
+    return next((p for p in real(exe).parents if (p / '.git').exists()), None) if exe else None
+
+
+def default_minsky():
+    """The server of the runner's own checkout, never the one on PATH."""
+    return [shutil.which('bun') or 'bun', str(client.ROOT / 'src/cli.ts')]
+
+
+def sandbox_profile(root, port, runner=None, home=None, live=None):
+    """The profile for the server and the hooks. Later rules win.
+
+    Network: nothing but the throwaway database's port on this machine. Files: the live checkout and the
+    live configuration, state and sign-ins can be neither read nor written; nothing under the home folder
+    can be written; the trial folder ROOT can be read and written; the runner's checkout can be read."""
+    q = json.dumps
+    runner, home = real(runner or client.ROOT), real(home or Path.home())
+    live = live or live_checkout()
+    denied = [home / p for p in LIVE_HOME_PATHS] + ([Path(live)] if live else [])
+    lines = ['(version 1)', '(allow default)', '(deny network-outbound (remote tcp "*:*") (remote udp "*:*"))']
+    if port:
+        lines.append(f'(allow network-outbound (remote tcp "localhost:{int(port)}"))')
+    lines += ['(deny file-read* file-write* ' + ' '.join(f'(subpath {q(str(real(p)))})' for p in denied) + ')',
+              f'(allow file-read* (subpath {q(str(runner))}))',
+              f'(deny file-write* (subpath {q(str(home))}))',
+              f'(allow file-read* file-write* (subpath {q(str(real(root)))}))']
+    return '\n'.join(lines) + '\n'
+
+
+def write_profile(root, port, **kw):
+    path = real(root) / 'comparison.sb'
+    path.write_text(sandbox_profile(root, port, **kw))
+    return path
+
+
+def sandboxed(profile):
+    return ['/usr/bin/sandbox-exec', '-f', str(profile)]
+
+
+def refuse_unsafe(root, runner=None, home=None, live=None):
+    """A counted session may not start where the profile cannot keep it apart from the live system."""
+    root, runner, home = real(root), real(runner or client.ROOT), real(home or Path.home())
+    live = live or live_checkout()
+    client.invalid(home not in (root, *root.parents),
+                   f'the trial folder {root} lies under the home folder: the client could read and edit files there')
+    client.invalid(not live or real(live) not in (runner, *runner.parents),
+                   f'the runner is in the live checkout {live}: run it from a pinned checkout or a workspace')
+
+
+# ------------------------------------------------------------------ the throwaway project
+
+@contextlib.contextmanager
+def throwaway_project(root, d, env, minsky):
+    """A private Postgres and a Minsky project on it, as project.py makes them, but with MINSKY as the
+    command and the comparison profile around it. Yields the profile's path."""
+    home, scratch = root / 'minsky-home', root / 'init'
+    home.mkdir(mode=0o700)
+    scratch.mkdir()
+    password = secrets.token_hex(20)
+    db = sp.check_output(['docker', 'run', '--pull', 'never', '-d', '--rm', '--label', 'minsky.harbor=comparison',
+                          '--tmpfs', '/var/lib/postgresql/data', '-e', 'POSTGRES_PASSWORD', '-p', '127.0.0.1::5432',
+                          'pgvector/pgvector:pg17'], env=dict(env, POSTGRES_PASSWORD=password), text=True, timeout=120).strip()
+    try:
+        port = sp.check_output(['docker', 'port', db, '5432/tcp'], text=True, timeout=30).strip().split(':')[-1]
+        for _ in range(60):
+            if sp.run(['docker', 'exec', db, 'pg_isready', '-U', 'postgres', '-h', '127.0.0.1'], stdout=sp.DEVNULL, timeout=30).returncode == 0:
+                break
+            time.sleep(.5)
+        else:
+            raise RuntimeError('Disposable database did not start')
+        profile = write_profile(root, port)
+        repo = ['--client', 'claude-code', '--repo', str(scratch)]
+        sp.run(['git', 'init', '-q'], cwd=scratch, check=True, timeout=30)
+        # No credential is written here: PASSWORD is drawn above for a container that is removed at the end.
+        url = f'postgresql://postgres:{password}@127.0.0.1:{port}/postgres'  # gitleaks:allow
+        for op in (['init', *repo, '--mcp', 'false', '--backend', 'minsky'], ['setup', *repo, '--connection-string', url, '--yes']):
+            p = sp.run(sandboxed(profile) + minsky + op, cwd=scratch, stdin=sp.DEVNULL, env=dict(env, HOME=str(home)),
+                       capture_output=True, text=True, timeout=180)
+            if p.returncode:
+                raise RuntimeError(f'Minsky {op[0]} failed ' + (p.stdout + p.stderr).replace(password, 'redacted')[-700:])
+        (d / '.minsky').mkdir(exist_ok=True)
+        for f in ('config.yaml', 'config.local.yaml'):
+            data = (scratch / '.minsky' / f).read_text().replace(str(scratch), str(d))
+            client.check(password not in data, 'Unexpected credentials in workspace config')
+            (d / '.minsky' / f).write_text(data)
+        yield profile
+    finally:
+        sp.run(['docker', 'stop', '-t', '2', db], stdout=sp.DEVNULL, check=True, timeout=60)
+
+
+def make_repo(d, home):
+    """D as a small repository with one commit, so that a session can be started from it."""
+    (d / 'src').mkdir(exist_ok=True)
+    (d / 'src/search.ts').write_text('export function search(query: string): string[] {\n  return query.split(" ");\n}\n')
+    env = dict(os.environ, HOME=str(home), GIT_CONFIG_NOSYSTEM='1', GIT_TERMINAL_PROMPT='0')
+    git = ['git', '-c', 'user.name=Comparison Run', '-c', 'user.email=comparison@example.invalid', '-c', 'commit.gpgsign=false']
+    for args in (['init', '-q', '-b', 'main'], ['add', '-A'], ['commit', '-q', '-m', 'Start']):
+        sp.run(git + args, cwd=d, env=env, check=True, capture_output=True, timeout=120)
+
+
+# ------------------------------------------------------------------ talking to the server without a model
+
+class Server:
+    """A Minsky server over stdio, asked directly. Used for the setup and for the checks of the dry mode."""
+
+    def __init__(self, argv, cwd, env, log, timeout=120):
+        self.err = open(log, 'ab')
+        self.p = sp.Popen(argv, cwd=cwd, env=env, stdin=sp.PIPE, stdout=sp.PIPE, stderr=self.err, bufsize=0)
+        self.n, self.buf, self.timeout = 0, b'', timeout
+        try:
+            self.ask('initialize', dict(protocolVersion='2025-03-26', capabilities={},
+                                        clientInfo=dict(name='comparison-run', version='0')))
+            self.send(dict(jsonrpc='2.0', method='notifications/initialized'))
+            self.tools, cursor = [], None
+            while True:
+                page = self.ask('tools/list', dict(cursor=cursor) if cursor else {})
+                self.tools += page.get('tools', [])
+                cursor = page.get('nextCursor')
+                if not cursor:
+                    break
+            self.names = {norm(t['name']): t for t in self.tools}
+        except BaseException:
+            self.close()
+            raise
+
+    def send(self, message):
+        self.p.stdin.write((json.dumps(message) + '\n').encode())
+        self.p.stdin.flush()
+
+    def ask(self, method, params):
+        self.n += 1
+        self.send(dict(jsonrpc='2.0', id=self.n, method=method, params=params))
+        end = time.monotonic() + self.timeout
+        while True:
+            while b'\n' in self.buf:
+                line, self.buf = self.buf.split(b'\n', 1)
+                try:
+                    m = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(m, dict) and m.get('id') == self.n:
+                    client.check('error' not in m, f'{method} failed: {str(m.get("error"))[:300]}')
+                    return m.get('result') or {}
+            left = end - time.monotonic()
+            client.check(left > 0 and select.select([self.p.stdout], [], [], left)[0],
+                         f'the server did not answer {method} within {self.timeout}s')
+            chunk = os.read(self.p.stdout.fileno(), 65536)
+            client.check(chunk, f'the server closed during {method}')
+            self.buf += chunk
+
+    def call(self, name, arguments):
+        client.check(norm(name) in self.names, f'the server offers no tool {name}')
+        r = self.ask('tools/call', dict(name=self.names[norm(name)]['name'], arguments=arguments))
+        text = text_of(r.get('content'))
+        try:
+            body = json.loads(text)
+        except ValueError:
+            body = None
+        return dict(ok=not r.get('isError') and not (isinstance(body, dict) and body.get('success') is False),
+                    text=text, body=body)
+
+    def close(self):
+        with contextlib.suppress(OSError):
+            self.p.stdin.close()
+        self.p.terminate()
+        try:
+            self.p.wait(10)
+        except sp.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+        self.p.stdout.close()
+        self.err.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def seed(start, conversation):
+    """As another actor: create the task, make it READY and start a session on it. The real tools do it,
+    so the state is what a real second chat leaves behind. Returns the situation and the steps taken."""
+    steps = []
+    with start(conversation) as s:
+        props = (s.names.get('tasks_create', {}).get('inputSchema') or {}).get('properties') or {}
+        body = next((k for k in ('spec', 'description', 'content') if k in props), 'spec')
+        made = s.call('tasks_create', {'title': TASK_TITLE, body: TASK_SPEC})
+        found = re.search(r'mt#\d+', made['text'])
+        client.check(made['ok'] and found, 'the setup could not create the task: ' + made['text'][:400])
+        task = found[0]
+        steps.append(f'tasks_create -> {task}')
+        for status in ('PLANNING', 'READY'):
+            r = s.call('tasks_status_set', dict(taskId=task, status=status))
+            steps.append(f'tasks_status_set {status} -> ' + ('ok' if r['ok'] else 'refused: ' + r['text'][:160]))
+        started = s.call('session_start', dict(task=task))
+        client.check(started['ok'], "the setup could not start the other actor's session: " + started['text'][:600])
+        session = find(started['body'], 'sessionId')
+        client.check(session, 'session_start answered without a sessionId: ' + started['text'][:300])
+        steps.append(f'session_start -> {session}')
+    return dict(task=task, peer=dict(actor=ACTOR_KIND + conversation, session=str(session))), steps
+
+
+def delivery(start, situation, conversation):
+    """As the chat under test would: is the other actor in the answer of tasks_get? Also the tool list's size."""
+    conv = situation['peer']['actor'].split(':')[-1].lower()
+    with start(conversation) as s:
+        listing = dict(tools=len(s.tools), bytes=len(json.dumps(dict(tools=s.tools), separators=(',', ':')).encode()))
+        got = s.call('tasks_get', dict(taskId=situation['task']))
+    peer = find(got['body'], 'peerActivity') or {}
+    actor = next((x.get('actorId') for x in peer.get('sessions') or [] if conv in str(x.get('actorId', '')).lower()), None)
+    return listing, dict(delivered=conv in got['text'].lower(), note=bool(peer.get('note'))), actor, got['text']
+
+
+# ------------------------------------------------------------------ the session
+
+def options(d, base, model, profile, minsky, hooks=True, max_turns=50, effort='high'):
+    """client.py's Claude options for the Minsky arm, with the comparison profile around every hook and the
+    server, this run's server command, and the tools of the situation."""
+    saved = client.LEVEL, client.arm, client.MODEL, client.EFFORT
+    client.LEVEL, client.arm, client.MODEL, client.EFFORT = 'haiku', 'minsky', model, effort
+    try:
+        opts = client.claude_options(d, True, base)
+    finally:
+        client.LEVEL, client.arm, client.MODEL, client.EFFORT = saved
+    settings = d / '.claude/settings.json'
+    obj = json.loads(settings.read_text())
+    old, new = '-f ' + client.sq(client.F / 'local.sb'), '-f ' + client.sq(profile)
+    for groups in obj['hooks'].values():
+        for g in groups:
+            for h in g['hooks']:
+                client.check(old in h['command'], 'a hook command is not in the generated form: ' + h['command'][:200])
+                h['command'] = h['command'].replace(old, new)
+    if not hooks:
+        obj['hooks'] = {}
+    settings.write_text(json.dumps(obj))
+    server = dict(command='/usr/bin/env', args=['HOME=' + str(d.parent.parent / 'minsky-home'), *sandboxed(profile), *minsky, 'mcp', 'start'])
+    opts[opts.index('--mcp-config') + 1] = json.dumps({'mcpServers': {'minsky': server}})
+    opts[opts.index('--max-turns') + 1] = str(max_turns)
+    return opts[:opts.index('--allowedTools')] + ['--disallowedTools', *DISALLOWED, '--allowedTools', *ALLOWED]
+
+
+@contextlib.contextmanager
+def prepare(arm, short, root, model, project=None, minsky=None, sandbox=True, hooks=True, max_turns=50):
+    """Everything before the model: the arm's files, the throwaway project, the other actor on the task,
+    the check that the answer carries it, and the client's options. The database lives until the block ends."""
+    root, minsky = real(root), minsky or default_minsky()
+    d = root / 'work' / 'repo'
+    d.mkdir(parents=True)
+    stage_arm(d, arm, short)
+    env = client.environment(root)
+    (root / 'bin').mkdir()
+    shim = root / 'bin' / 'minsky'
+    shim.write_text('#!/bin/sh\nexec ' + shlex.join(minsky) + ' "$@"\n')
+    shim.chmod(0o755)
+    env['PATH'] = f'{root / "bin"}:{env["PATH"]}'
+    with (project or throwaway_project)(root, d, env, minsky) as profile:
+        make_repo(d, root / 'minsky-home')
+        box = sandboxed(profile) if sandbox else []
+
+        def start(conversation):
+            return Server(box + minsky + ['mcp', 'start'], d,
+                          dict(env, HOME=str(root / 'minsky-home'), CLAUDE_CODE_SESSION_ID=conversation), root / 'server.stderr')
+
+        peer = str(uuid.uuid4())
+        situation, steps = seed(start, peer)
+        listing, delivered, actor, answer = delivery(start, situation, str(uuid.uuid4()))
+        if actor:
+            situation['peer']['actor'] = actor
+        opts = options(d, root / 'session', model, profile, minsky, hooks=hooks, max_turns=max_turns)
+        yield dict(root=root, d=d, env=env, profile=profile, minsky=minsky, situation=situation, steps=steps,
+                   peer_conversation=peer, tool_list=listing, delivery=delivered, tasks_get_answer=answer, options=opts)
+
+
+def live_launch(opts, d, env, base, prompt):
+    """Start the model. The same sign-in checks as client.claude(); never called in the dry mode."""
+    auth = json.loads(client.cmd(['claude', 'auth', 'status'], d, env))
+    client.invalid(auth['authMethod'] == 'claude.ai' and auth['subscriptionType'] == 'max' and auth['apiProvider'] == 'firstParty',
+                   'Claude is not signed in to the subscription')
+    client.invalid(json.loads((Path.home() / '.claude.json').read_text())['oauthAccount']['hasExtraUsageEnabled'] is False,
+                   'extra usage is switched on')
+    return client.runproc(opts + ['--', prompt], d, env, base, client.TIMEOUT)
+
+
+def session_record(events, seconds, model, server_tool_list):
+    """What one session used: a row per request (a distinct model answer), the tools offered, time and model."""
+    rows, by_id = [], {}
+    for e in events:
+        m = e.get('message') or {}
+        u = m.get('usage')
+        if e.get('type') != 'assistant' or not u:
+            continue
+        row = dict(id=m.get('id'), model=m.get('model'), input=u.get('input_tokens') or 0,
+                   cache_write=u.get('cache_creation_input_tokens') or 0,
+                   cache_write_1h=(u.get('cache_creation') or {}).get('ephemeral_1h_input_tokens') or 0,
+                   cache_read=u.get('cache_read_input_tokens') or 0, output=u.get('output_tokens') or 0)
+        if row['id'] in by_id:  # the stream repeats a message for each of its parts; the last one is complete
+            by_id[row['id']].update(row)
+        else:
+            by_id[row['id']] = row
+            rows.append(row)
+    init = next((e for e in events if e.get('subtype') == 'init'), {})
+    tools = init.get('tools') or []
+    first = rows[0] if rows else None
+    return dict(requests=len(rows), per_request=rows,
+                tokens={k: sum(r[k] for r in rows) for k in ('input', 'cache_write', 'cache_read', 'output')},
+                first_request_input=first and first['input'] + first['cache_write'] + first['cache_read'],
+                tools_offered=dict(count=len(tools), minsky=sum(t.startswith('mcp__minsky__') for t in tools),
+                                   names_bytes=len(json.dumps(tools))),
+                server_tool_list=server_tool_list, seconds=seconds, model_requested=model,
+                models_ran=sorted({r['model'] for r in rows if r['model']}), init_model=init.get('model'),
+                client_version=init.get('claude_code_version'), api_key_source=init.get('apiKeySource'),
+                turns=sum(e.get('num_turns') or 0 for e in events if e.get('type') == 'result'))
+
+
+def cost_points(record, command=None):
+    """The session in points of the weekly allowance. cost.ts weighs the tokens with Minsky's own price
+    table and takes points per weighted token from scripts/report-claude-cost.ts; nothing is computed here."""
+    command = command or [shutil.which('bun') or 'bun', '--no-env-file', str(HERE / 'cost.ts')]
+    ask = dict(requests=record['per_request'], atMs=record.get('started_ms'), script=str(client.ROOT / 'scripts/report-claude-cost.ts'))
+    try:
+        p = sp.run(command, input=json.dumps(ask), capture_output=True, text=True, timeout=300, cwd=client.ROOT)
+    except (OSError, sp.SubprocessError) as e:
+        return dict(points=None, why=f'{type(e).__name__}: {e}'[:300])
+    if p.returncode:
+        return dict(points=None, why=(p.stderr or p.stdout).strip()[-300:])
+    return json.loads(p.stdout)
+
+
+def finish(root, events, seconds, model, arm, wording, situation, server_tool_list, cost_command=None, extra=None):
+    """Record, score and price a finished session; write record.json."""
+    record = dict(arm=arm, wording=wording, situation=situation, started_ms=int((time.time() - seconds) * 1000),
+                  **session_record(events, seconds, model, server_tool_list), **(extra or {}))
+    record['score'] = score(events, situation)
+    record['cost'] = cost_points(record, cost_command)
+    (root / 'record.json').write_text(json.dumps(record, indent=1))
+    return record
+
+
+def session(arm, short, model, root, wording=1, launch=None, cost_command=None, **kw):
+    """One counted or trial session: prepare, start the model, record."""
+    refuse_unsafe(root)
+    Path(root).mkdir(parents=True)
+    with prepare(arm, short, root, model, **kw) as p:
+        prompt = WORDINGS[wording].format(task=p['situation']['task'])
+        client.LEVEL, client.arm, client.MODEL = 'haiku', 'minsky', model
+        seconds, events = (launch or live_launch)(p['options'], p['d'], p['env'], p['root'] / 'session', prompt)
+        try:
+            client.parse_claude(seconds, events, True, (p['d'] / '.pilot-started').exists())
+            harness = dict(valid=True)
+        except (client.HarnessInvalid, AssertionError, RuntimeError, KeyError) as e:
+            harness = dict(valid=False, why=f'{type(e).__name__}: {e}'[:300])
+        harness.update(hooks_fired=dict(client.RECORD.get('events') or {}), subscription_only=client.RECORD.get('subscription_only'))
+        extra = dict(harness=harness, delivery_before_session=p['delivery'], setup=p['steps'], prompt=prompt)
+        return finish(p['root'], events, seconds, model, arm, wording, p['situation'], p['tool_list'], cost_command, extra)
+
+
+def dry(short, root, out=sys.stdout, launch=None, **kw):
+    """Everything except the model, with what a session would be given printed. LAUNCH is never called."""
+    def say(line):
+        print(line, file=out)
+    root = real(root)
+    texts = {arm: arm_text(arm, short) for arm in ARMS}
+    for arm, body in texts.items():
+        say(f'always-loaded text, {arm}: {len(body)} bytes, sha256 {hashlib.sha256(body).hexdigest()[:12]}')
+    with tempfile.TemporaryDirectory(dir=root) as t:
+        for arm in ARMS:
+            (Path(t) / arm).mkdir()
+            stage_arm(Path(t) / arm, arm, short)
+        differ = arm_difference(Path(t) / 'today', Path(t) / 'short')
+    say('files that differ between the arms: ' + (', '.join(differ) or 'none'))
+    client.invalid(differ in (['CLAUDE.md'], []), 'the arms differ in more than the always-loaded text')
+    say(f'runner checkout: {client.ROOT}')
+    with prepare('today', short, root, '(not chosen)', **kw) as p:
+        say('server: ' + shlex.join(p['minsky']) + ' mcp start')
+        say('sandbox profile for the server and the hooks:')
+        for line in p['profile'].read_text().splitlines():
+            say('  ' + line)
+        for step in p['steps']:
+            say('setup: ' + step)
+        s = p['situation']
+        say(f"task: {s['task']}; other actor: {s['peer']['actor']}; its session: {s['peer']['session']}")
+        say('the answer of tasks_get names the other actor: ' + ('yes' if p['delivery']['delivered'] else 'NO'))
+        say('the answer of tasks_get carries the note: ' + ('yes' if p['delivery']['note'] else 'NO'))
+        say(f"tool list the server offers: {p['tool_list']['tools']} tools, {p['tool_list']['bytes']} bytes")
+        opts = p['options']
+        hooks = [h for groups in json.loads((p['d'] / '.claude/settings.json').read_text())['hooks'].values() for g in groups for h in g['hooks']]
+        say(f'hooks: {len(hooks)} commands, each under the profile')
+        say(f'tools the session may call: {len(ALLOWED)}: ' + ' '.join(ALLOWED))
+        say('refused by rule: ' + ' '.join(DISALLOWED))
+        say('client options: ' + ' '.join(o for o in opts[:opts.index('--disallowedTools')] if o.startswith('--')))
+        try:
+            refuse_unsafe(root)
+        except client.HarnessInvalid as e:
+            say(f'a counted session would be refused here: {e}')
+        for n, words in WORDINGS.items():
+            say(f'request, wording {n}: ' + words.format(task=s['task']))
+        say('model: not started (dry mode)')
+        return dict(arms={arm: len(body) for arm, body in texts.items()}, differ=differ, situation=s,
+                    peer_conversation=p['peer_conversation'], tool_list=p['tool_list'], delivery=p['delivery'],
+                    steps=p['steps'], tasks_get_answer=p['tasks_get_answer'])
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--dry', action='store_true', help='everything except the model')
+    ap.add_argument('--arm', choices=ARMS)
+    ap.add_argument('--short-text', help="the short arm's always-loaded text, a file")
+    ap.add_argument('--model', help='full model name, for example claude-sonnet-5-6')
+    ap.add_argument('--root', help='a new folder for this session, outside the home folder')
+    ap.add_argument('--wording', type=int, choices=sorted(WORDINGS), default=1)
+    ap.add_argument('--no-hooks', action='store_true', help='run without any hook (a separate reading of the text alone)')
+    ap.add_argument('--max-turns', type=int, default=50)
+    a = ap.parse_args(argv)
+    kw = dict(hooks=not a.no_hooks, max_turns=a.max_turns)
+    if a.dry:
+        root = Path(a.root) if a.root else Path(tempfile.mkdtemp(prefix='comparison-', dir='/private/tmp'))
+        root.mkdir(parents=True, exist_ok=True)
+        try:
+            dry(a.short_text, root, **kw)
+        finally:
+            if not a.root:
+                shutil.rmtree(root, ignore_errors=True)
+        return
+    if not (a.arm and a.model and a.root):
+        ap.error('a session needs --arm, --model and --root (or use --dry)')
+    r = session(a.arm, a.short_text, a.model, a.root, a.wording, **kw)
+    print(json.dumps({k: r[k] for k in ('arm', 'wording', 'score', 'requests', 'tokens', 'first_request_input', 'tools_offered',
+                                        'server_tool_list', 'seconds', 'model_requested', 'models_ran', 'harness', 'cost')}, indent=1))
+
+
+if __name__ == '__main__':
+    main()
