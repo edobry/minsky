@@ -153,6 +153,7 @@ describe("ops start command", () => {
           "    adoption-sweeper: off",
           "    package-lifecycle: off",
           "    table-writes: off",
+          "    transcript-check: off",
           "    remainder-expiry: dry-run",
           "    no-such-job: live",
           "",
@@ -177,6 +178,7 @@ describe("ops start command", () => {
               ["remainder-expiry", "dry-run", "local", true],
               ["package-lifecycle", "off", "local", false],
               ["table-writes", "off", "local", false],
+              ["transcript-check", "off", "local", false],
             ]);
             expect(body.localSettings.file).toBe(config);
             expect(body.localSettings.problems).toEqual([
