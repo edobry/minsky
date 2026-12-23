@@ -4,6 +4,9 @@ A `Stop` observer. It reads the turn's final assistant message and warns when th
 message NAMES a next action the turn did not take. Non-blocking: it emits `additionalContext`
 only, never a deny.
 
+One more arm rides on it: a turn that ENDS ON A NEEDLESS PERMISSION QUESTION is sent back once. See
+§The permission-question arm.
+
 Index entry: `hook-observers.mdc`. Registration: `.minsky/hooks/registry.ts`. Source:
 `.minsky/hooks/turn-end-untaken-action-scan.ts` — the module header is not the place for the
 reasoning below, which is why it lives here.
@@ -394,6 +397,114 @@ syntactic axis, not a decision procedure; that is what the measurement is for.
 FUTURE, and belongs to the `going-to` family. A phrase-corpus ticket titled as if it covered
 present-progressive commitments ("I'm going to X") does not cover this arm's shape, and the two
 are provably distinct against the shipped detector.
+
+## The permission-question arm
+
+A turn that ends by asking leave for something harmless is sent back once. The arm reads two
+texts: the closing text, and the question field of the desktop app's wrap-up tool
+(`mcp__ccd_turn__wrap_up`, field `ask`) when the turn's transcript holds such a call. Source:
+`.minsky/hooks/permission-question.ts`; the wiring is `withPermissionQuestionArm` in the guard.
+
+### Why the two older checks said nothing
+
+The originating turn ended: "May I read the changes in the pull request and merge it once it's
+approved and green, or should I leave it open?"
+
+- This guard's phrase side matches commitments and offers ("I'll …", "say the word"). "May I …?"
+  is neither, so nothing matched.
+- `operator-deferral-detector`'s permission surface did match it, on "should I". That detector is
+  log-only, and it reads the turn at the next prompt, when the principal has already read the
+  question and is typing the answer. It can count the question. It cannot take it back.
+
+Only a `Stop` guard that speaks can send the agent back before the principal answers. That is why
+the arm lives here. A separate hook would have needed its own registration, timeout share and
+dedup store to do what this guard's continuation already does.
+
+### What counts as a permission question at the end
+
+A question sentence with a permission phrase ("may I", "shall I", "should I", "want me to", "is it
+okay if", "go ahead?"), whose question mark is followed by at most 120 characters. A short
+recommendation after the question ("I would.") still leaves it at the end. A question in the middle
+of a long message is not read. "What should I …" and "How can I …" ask about content and are not
+read either. Quoted text and code are blanked first.
+
+### What passes
+
+The test and the list are the ones the ask tool uses for `downsideIfWrong`. The list of subjects
+is a copy of that tool's list, because a hook cannot import from `src/adapters`: change both
+together.
+
+| Pass reason                             | Read from                                                                                                                                                                                                    |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| a subject that needs a yes              | the question and the sentence before it: deleting for good, keys, accounts, GitHub and other things outsiders see, live data, money or a usage reset, a protection, scope                                    |
+| taste or naming                         | the question                                                                                                                                                                                                 |
+| the app asks for the user's yes         | the question: another chat archived or stopped, a message in the user's name, a purchase, a download or install, settings and standing jobs, the user's machine, processes, destructive git and deploy steps |
+| a standing rule or default              | the question                                                                                                                                                                                                 |
+| a choice between alternatives           | an "or" whose second half is a real second course. "Or should I leave it open" and "or wait" are not                                                                                                         |
+| a question of fact comes first          | "Does the link open, and should I …?"                                                                                                                                                                        |
+| the user has a part in it               | "…, and you tell the other chat"                                                                                                                                                                             |
+| names its downside                      | the 600 characters before the question, with negated clauses removed first, so "no risk" names none                                                                                                          |
+| a pause somebody set                    | the closing text says the chat is paused or was stopped                                                                                                                                                      |
+| a limit set in the prompt               | the prompt that opened the turn ("ask me before you merge"). Never the agent's own words about it                                                                                                            |
+| a reserved category, a destructive step | the guard's own two predicates, on the same text                                                                                                                                                             |
+
+A pass is recorded with its reasons under the suppression reason `permission-question-real`, so a
+pass that should have been sent back can be found later.
+
+### What the agent is told
+
+The three-part test (easy to undo, no damage, you would recommend it: do it now and report it in
+one line), what still needs a question, and what to do after a block by auto mode. When the
+question is about merging, reading or reviewing a pull request it also says that an approved review
+on the current head with green checks is the permission to merge.
+
+The sentence on a block states a limit and what is left inside it: the block covers that command
+only, do not get it done another way, go on with everything that does not need it, report the block
+in one line, ask only if the job cannot go on without it. It names no other route, and a test
+refuses the words that would (`instead`, `workaround`, `alternative`).
+
+### Once per turn, and nothing on an error
+
+- A turn that a `Stop` hook already continued (`stop_hook_active`) is never sent back again. A
+  second permission question is recorded under `permission-question-already-continued`.
+- The same text reaching `Stop` twice is answered once (the guard's dedup store).
+- When the phrase side fires on the same text, the permission note replaces its note.
+- `evaluatePermissionArm` never throws. An error becomes one stderr line and the phrase side's
+  outcome is returned unchanged.
+- One call takes about 0.06 ms on a 30,000-character closing text.
+
+### Replay, and why the arm speaks
+
+Replayed over the closing texts of seven days of chats on one machine (transcripts stay outside the
+repository; counts only). Labels were set by hand by the author of the arm, so they are a
+judgment and not a measurement.
+
+|                                 | Count                                                               |
+| ------------------------------- | ------------------------------------------------------------------- |
+| Turn ends read                  | 1,800                                                               |
+| of them with a wrap-up question | 88                                                                  |
+| Permission questions at the end | 184                                                                 |
+| Passed as real questions        | 111                                                                 |
+| Sent back                       | 73 (65 different questions; 61 closing texts, 12 wrap-up questions) |
+| Sent back wrongly               | 2 clear, 3 more doubtful                                            |
+
+Two to five wrong in 73 is 3% to 7%, under the one-in-ten bar, so the arm speaks. Before tuning,
+21 of 103 were wrong (20%). Two tuning rounds followed, each on the labelled errors: the first
+added settings, standing jobs, the user's machine, messages to an address, scope words, standing
+rules, a question of fact, and a wider window for a named downside; the second added a pause
+somebody set and a check that the step takes away. The two clear errors left are a setting of a
+third-party app that no word in the question marks as one, and the building of a new page.
+
+To make it log-only again, add `PERMISSION_QUESTION_FAMILY` to `LOG_ONLY_FAMILIES`.
+
+### Not covered
+
+- A question in the middle of a message.
+- Codex, whose hooks are not enforced.
+- A wrap-up question when the transcript has not yet written the call at `Stop`: then only the
+  closing text is read.
+- Whether a named downside is true. Any sentence that names a consequence passes.
+- The arm writes no record to the evaluation stream; fires and passes are in the calibration log.
 
 ## Overrides
 

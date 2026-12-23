@@ -867,7 +867,7 @@ export const INTERCEPTOR_DESCRIPTIONS: ReadonlyMap<string, InterceptorDescriptio
     "turn-end-untaken-action-scan",
     {
       description:
-        "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category.",
+        "Injects when the final message names a next action without taking it. Suppressed — with the suppression recorded — when the message names a principal-reserved category. Also sends a turn back once when it ends on a permission question with no real downside.",
       failureClasses: ["lost-signal"],
       provenance: [hook("turn-end-untaken-action-scan"), HOOK_OBSERVERS_RULE],
       stratum: "registry",
