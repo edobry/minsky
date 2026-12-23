@@ -51,7 +51,9 @@ Each call exports the committed revision into two temporary checkouts under `/pr
 replaces their Claude settings with `SessionStart`, `PostToolUse` and `InstructionsLoaded` hooks,
 and starts Claude Code with project settings only and only the tool under test.
 Rows are added to [the Claude results](instructions/claude-baseline.json); a row for the same case
-and target is replaced, and a different revision, client version or model needs another `--out`.
+and target is replaced (but see `aborted` below), and a different revision, client version or model
+needs another `--out`. Naming the same `--case`, `--tool`, `--target` or `--variant` twice in one call
+is refused.
 
 Three other modes replace `--case`:
 
@@ -77,8 +79,10 @@ nested `CLAUDE.md` files.
 `failed` means the hooks fired but the root file did not load, or the export sat somewhere that
 cannot be measured. `unmeasured` means a control hook or the intended read did not happen. Neither
 of the last two means that no rules loaded. `aborted` means the client timed out, could not be
-started or returned unreadable output; such a row holds no comparison and no `effect`. `--repeat`
-stops before any run if a planned row is not stored. The results hold paths, reasons, sizes, counts and
+started or returned unreadable output, in any of the modes; such a row holds no comparison, no
+`effect` and no cost. An aborted run does not replace a stored row that finished: it is listed under
+`aborted` in the results file. `--repeat` stops before any run if a planned case or tool row is not
+stored, or is stored only as aborted. The results hold paths, reasons, sizes, counts and
 hashes, and no prompt, reply or personal instruction text. This probe is for macOS.
 
 Not handled yet: editing an existing file without reading it first (the client completes no such

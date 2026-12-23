@@ -131,10 +131,27 @@ def record(event, checkouts, home):
     return row
 
 
-def read_events(directory):
-    """One file per hook call. A file that does not parse raises rather than being dropped."""
+def parse_json(texts, partial):
+    """Each text parsed. A killed client leaves cut ones, which only `partial` drops."""
+    found = []
+    for text in texts:
+        try:
+            found.append(json.loads(text))
+        except ValueError:
+            if not partial:
+                raise
+    return found
+
+
+def read_text(path, partial):
+    # A cut can fall inside a character.
+    return path.read_text(errors='replace' if partial else 'strict')
+
+
+def read_events(directory, partial=False):
+    """One file per hook call. Unless `partial`, a file that does not parse raises."""
     files = sorted(Path(directory).glob('event.*'), key=lambda p: (p.stat().st_mtime_ns, p.name))
-    return [json.loads(p.read_text()) for p in files]
+    return parse_json([read_text(p, partial) for p in files], partial)
 
 
 def compare_loads(first, second):
@@ -372,7 +389,7 @@ def run_case(case, path, checkouts, rules, events, model, home, tool=None):
     text = (trigger_prompt(tool, target, path) if tool else prompt(target, subagent, model))
     usage, failure = session(text, args, env, checkouts[cwd_checkout])
     universe, expected = expected_loads(checkout, path, rules)
-    row = assess(read_events(events), checkouts=checkouts, home=home, cwd_checkout=cwd_checkout,
+    row = assess(read_events(events, partial=bool(failure)), checkouts=checkouts, home=home, cwd_checkout=cwd_checkout,
                  target=target, expected=expected, rules=universe, subagent=subagent,
                  use=uses(tool or 'Read', target, checkout))
     if failure:
@@ -477,16 +494,17 @@ def run_startup(variant, checkout, events, model, home):
     try:
         usage, failure = session(prompt(checkout/'package.json', False, None), args,
                                  clean_env(events), checkout)
-        seen = read_events(events)
+        seen = read_events(events, partial=bool(failure))
         transcripts = {Path(e['transcript_path']) for e in seen if e.get('transcript_path')}
-        lines = [json.loads(line) for path in transcripts if path.is_file()
-                 for line in path.read_text().splitlines()]
+        lines = parse_json([line for path in transcripts if path.is_file()
+                            for line in read_text(path, bool(failure)).splitlines()],
+                           bool(failure))
     finally:
         # A client error stops the measurement from inside `session`.
         remove_client_folder(events, checkout, home)
     status, reason = assess_startup(variant, seen, root)
     if failure:
-        status, reason = 'unmeasured', f'client error {failure}'
+        status, reason = 'aborted', f'client error {failure}'
     found = startup_from_transcript(lines)
     if status == 'measured' and found['first_request_input_tokens'] is None:
         status, reason = 'unmeasured', 'the transcript records no request usage'
@@ -502,19 +520,34 @@ def run_startup(variant, checkout, events, model, home):
 def repeat_entry(stored, row, model):
     return dict(case=row['case'], target=row['target'], model=model, status=row['status'],
                 run=row['run'], loads=row['loads'],
+                **{key: row[key] for key in ('reason', 'client_error') if key in row},
                 difference=None if row['status'] == 'aborted'
                 else compare_loads(stored['loads'], row['loads']))
+
+
+def place(data, field, rows, key):
+    """`data` with `rows` stored under `field`, one row per key.
+
+    An aborted run never replaces a finished row; it is listed under `aborted` instead.
+    """
+    old = data.get(field, [])
+    finished = {key(row) for row in old if row.get('status') != 'aborted'}
+    aside = [row for row in rows if row.get('status') == 'aborted' and key(row) in finished]
+    taken = [row for row in rows if row not in aside]
+    replaced = {key(row) for row in taken}
+    result = dict(data, **{field: [row for row in old if key(row) not in replaced] + taken})
+    if aside:
+        result['aborted'] = data.get('aborted', []) + aside
+    return result
 
 
 def merge(previous, header, rows):
     """Add rows to earlier ones only when they were measured under the same conditions."""
     if previous and any(previous.get(key) != value for key, value in header.items()):
         raise SystemExit('the results file was measured under other conditions; choose --out')
-    old = previous.get('runs', []) if previous else []
-    replaced = {(row['case'], row['target']) for row in rows}
-    kept = [row for row in old if (row['case'], row['target']) not in replaced]
     runs = (previous or {}).get('model_runs', 0) + len(rows)
-    return dict(previous or {}, **header, model_runs=runs, runs=kept + rows)
+    return place(dict(previous or {}, **header, model_runs=runs), 'runs', rows,
+                 lambda row: (row['case'], row['target']))
 
 
 def main():
@@ -532,6 +565,10 @@ def main():
                         help='compare with the stored row instead of replacing it')
     parser.add_argument('--out', type=Path, default=RESULTS)
     args = parser.parse_args()
+    for flag in ('case', 'tool', 'target', 'variant'):
+        values = getattr(args, flag) or []
+        if len(set(values)) != len(values):
+            raise SystemExit(f'--{flag} names the same value twice')
     sha = sp.check_output(['git', 'rev-parse', '--verify', '--end-of-options',
                            args.revision + '^{commit}'], cwd=ROOT, timeout=30).decode().strip()
     client = sp.check_output(['claude', '--version'], stdin=sp.DEVNULL, timeout=30).decode().strip()
@@ -571,7 +608,8 @@ def main():
             keys = [(case, target_path(tool, TARGETS[label])) for case, label, tool in plan]
             if absent := [f'{case} {target}' for case, target in keys
                           if (case, target) not in earlier]:
-                raise SystemExit('no stored row to repeat: ' + ', '.join(absent))
+                raise SystemExit('no stored row to repeat (an aborted one does not count): '
+                                 + ', '.join(absent))
 
         if args.startup:
             for variant in args.variant or VARIANTS:
@@ -579,9 +617,8 @@ def main():
                 checkout = base/f'startup-{variant}'
                 export(ROOT, sha, checkout)
                 row = run_startup(variant, checkout, events_for(variant), args.model, home)
-                previous = dict(previous, model_runs=previous['model_runs'] + 1,
-                                startup=[r for r in previous.get('startup', [])
-                                         if r['variant'] != variant] + [row])
+                previous = place(dict(previous, model_runs=previous['model_runs'] + 1),
+                                 'startup', [row], lambda r: r['variant'])
                 save(previous)
                 print(json.dumps(row))
                 if row['status'] == 'failed':
@@ -594,8 +631,8 @@ def main():
                 entry = repeat_entry(earlier[row['case'], row['target']], row, args.model)
                 previous = dict(previous, model_runs=previous['model_runs'] + 1,
                                 repeats=previous.get('repeats', []) + [entry])
-                print(json.dumps({key: entry[key] for key in (
-                    'case', 'target', 'model', 'status', 'difference', 'run')}))
+                print(json.dumps({key: entry.get(key) for key in (
+                    'case', 'target', 'model', 'status', 'reason', 'difference', 'run')}))
             else:
                 previous = merge(previous, header, [row])
                 print(json.dumps({key: row.get(key) for key in (
