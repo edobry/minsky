@@ -91,10 +91,19 @@ const AUTHORITY_KEYWORDS = [
  * closed EVERY quality.review Ask against this repo's CLAUDE.md — the word
  * "review" co-occurs with "allow"/"policy" in dozens of paragraphs — silently
  * destroying an operator-bound disposition Ask at creation.
+ *
+ * **Empty since mt#6154: the router closes nothing by itself.** The last member
+ * was `authorization.approve`. Its action was guessed from the ask's title, and
+ * measured over every stored policy close (1,716 on 2026-09-09, 516 more in
+ * December 2026) no cited statement granted anything: section headings, rule
+ * file headers and prohibitions were cited to approve. Almost all of those rows
+ * were per-commit records that are no longer filed (mt#4926); the rest were
+ * real questions the principal never saw. A false grant removes a person from a
+ * decision that is theirs, and a false route costs one interruption. Do not add
+ * a kind back without a caller that names the action AND a statement that names
+ * the authority under which it resolves (ADR-008 §Router).
  */
-const POLICY_ELIGIBLE_KINDS: ReadonlySet<Ask["kind"]> = new Set([
-  "authorization.approve",
-] as Ask["kind"][]);
+const POLICY_ELIGIBLE_KINDS: ReadonlySet<Ask["kind"]> = new Set<Ask["kind"]>();
 
 /**
  * Generic tokens excluded from title-derived action names (mt#2666 layer 3).
@@ -455,8 +464,10 @@ function truncateQuote(text: string, maxLength = 200): string {
  *   1. Options escape — an Ask carrying `options` is a decision menu; a
  *      policy citation cannot answer "which option" (ADR-008 §Packaging:
  *      options are present when the kind is decision-like).
- *   2. Kind restriction — only POLICY_ELIGIBLE_KINDS (authorization
- *      semantics) can be pre-answered by an authority citation.
+ *   2. Kind restriction — only POLICY_ELIGIBLE_KINDS can be pre-answered by an
+ *      authority citation. The set is empty (mt#6154), so this returns
+ *      not-covered for every ask and the text matching below is unreachable
+ *      from the router.
  *
  * Sources are then evaluated in order (ADR-008 §Router priority: CLAUDE.md
  * first, then project rules, then task spec, then memories). Returns on the
@@ -494,6 +505,9 @@ export function isCovered(ask: Ask, sources: PolicyText[]): CoverageResult {
  * for authorization-semantics actions (the POLICY_ELIGIBLE_KINDS restriction
  * is the caller's responsibility by construction — the action they pass IS
  * the authorization subject).
+ *
+ * No production caller since mt#4926 removed the per-commit request. Kept with
+ * its tests because it is the only entry left to the matcher.
  */
 export function isActionCovered(actionTokens: string[], sources: PolicyText[]): CoverageResult {
   const normalized = [

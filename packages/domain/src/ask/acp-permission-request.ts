@@ -26,10 +26,12 @@ import type { Ask, AskKind, AskOption } from "./types";
  * (`pickTransport`) this kind routes to the operator inbox, which is where a
  * human can actually see the tool call and decide.
  *
- * Carries the SAME known exposure `../credentials/request.ts` documents:
- * `authorization.approve` is the sole member of `POLICY_ELIGIBLE_KINDS`
- * (`../ask/policy.ts`), so phase-1 policy consultation can close this ask
- * against an unrelated citation before a human ever sees it (mt#3233). For a
+ * Carried the same exposure `../credentials/request.ts` documents:
+ * `authorization.approve` was the sole member of `POLICY_ELIGIBLE_KINDS`
+ * (`../ask/policy.ts`) until mt#6154 emptied it, so phase-1 policy consultation
+ * could close this ask against an unrelated citation before a human ever saw it
+ * (mt#3233). The router closes nothing now; the guard below stays for stored
+ * rows and against a kind being added back. For a
  * permission request the failure direction is worse than for a credential
  * request: a silent policy close must NEVER read as "approved" — see
  * {@link isPolicyResolved} and {@link classifyAcpPermissionResponse}'s

@@ -61,7 +61,10 @@ function makeAsk(kind: Ask["kind"], title = "test ask"): Ask {
 // ---------------------------------------------------------------------------
 
 describe("isCovered", () => {
-  it("covers an authorization.approve Ask when CLAUDE.md has auto-approve formatter commits", () => {
+  // No kind is eligible for a policy close any more: the router guessed the action from the
+  // title, and no citation it ever produced was a grant. The four cases below used to assert
+  // covered=true; each now asserts that the same on-topic grant text closes nothing.
+  it("does NOT cover an authorization.approve Ask even when CLAUDE.md says auto-approve formatter commits", () => {
     const ask = makeAsk(KIND_AUTH_APPROVE, "Approve formatter commits");
     const sources = [
       {
@@ -77,10 +80,8 @@ describe("isCovered", () => {
 
     const result = isCovered(ask, sources);
 
-    expect(result.covered).toBe(true);
-    expect(result.citation).toBeDefined();
-    expect(result.citation?.source).toBe("CLAUDE.md");
-    expect(result.citation?.quote).toBeTruthy();
+    expect(result.covered).toBe(false);
+    expect(result.citation).toBeUndefined();
   });
 
   it("does NOT cover when the policy text only name-matches without an authority keyword", () => {
@@ -104,7 +105,7 @@ Never commit secrets or credentials.
     expect(result.citation).toBeUndefined();
   });
 
-  it("covers when a project rule has a `policy:` block naming the action", () => {
+  it("does NOT cover when a project rule has a `policy:` block naming the action", () => {
     const ask = makeAsk(KIND_AUTH_APPROVE, "Approve lint fixes");
     const sources = [
       {
@@ -120,11 +121,11 @@ formatting changes. No manual review required.
 
     const result = isCovered(ask, sources);
 
-    expect(result.covered).toBe(true);
-    expect(result.citation?.source).toBe(".claude/rules/lint-policy.md");
+    expect(result.covered).toBe(false);
+    expect(result.citation).toBeUndefined();
   });
 
-  it("covers when a task spec has an explicit 'permitted' clause", () => {
+  it("does NOT cover when a task spec has an explicit 'permitted' clause", () => {
     const ask = makeAsk(KIND_AUTH_APPROVE, "Approve test runner");
     const specSources = loadTaskSpec(`
 ## Constraints
@@ -135,8 +136,8 @@ Reformatting staged files is also allowed.
 
     const result = isCovered(ask, specSources);
 
-    expect(result.covered).toBe(true);
-    expect(result.citation?.source).toBe("task-spec");
+    expect(result.covered).toBe(false);
+    expect(result.citation).toBeUndefined();
   });
 
   it("is uncovered when no source matches", () => {
@@ -163,7 +164,7 @@ This project follows clean architecture principles.
     expect(result.covered).toBe(false);
   });
 
-  it("stops on the first matching source and returns its citation", () => {
+  it("returns no citation even when two sources both read as grants", () => {
     const ask = makeAsk(KIND_AUTH_APPROVE, "Approve build step");
     const sources = [
       {
@@ -178,8 +179,8 @@ This project follows clean architecture principles.
 
     const result = isCovered(ask, sources);
 
-    expect(result.covered).toBe(true);
-    expect(result.citation?.source).toBe("first.md");
+    expect(result.covered).toBe(false);
+    expect(result.citation).toBeUndefined();
   });
 });
 

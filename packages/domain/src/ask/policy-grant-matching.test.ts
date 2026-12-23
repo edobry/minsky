@@ -58,21 +58,19 @@ describe("router path: an authorization ask is never auto-closed by a citation m
     expect(result.covered).toBe(false);
   });
 
-  test("an on-topic, affirmative, adjacent grant DOES still auto-close", () => {
-    // Documents the boundary this PR deliberately did NOT move. Spec criterion 1
-    // asked for authorization.approve to be removed from policy auto-resolution
-    // entirely; that is deferred, because it deletes ADR-008's phase-1
-    // short-circuit (this is its last eligible kind) and 11 existing router
-    // tests assert the capability. See the task's Outcome section.
+  test("an on-topic, affirmative, adjacent grant no longer auto-closes either", () => {
+    // This test used to pin the boundary the matcher fix left standing: such a
+    // grant still closed the ask. The kind has since been taken out of the
+    // eligible set, so no statement closes an authorization ask, however apt.
     const result = isCovered(makeAsk(), [
       { source: "CLAUDE.md", content: "- A merge override is auto-approved.\n" },
     ]);
-    expect(result.covered).toBe(true);
+    expect(result.covered).toBe(false);
   });
 
-  test("the explicit-action path is unaffected and still resolves a real grant", () => {
-    // The capability is narrowed, not removed: session_commit's detection-time
-    // check names its action explicitly and keeps working.
+  test("the matcher itself still recognizes a grant when the caller names the action", () => {
+    // `isActionCovered` has no production caller left; the cases below keep the
+    // matcher's behavior pinned for as long as the function exists.
     expect(coverage(COMMIT_GRANT, ["commit"])).toBe(true);
   });
 });

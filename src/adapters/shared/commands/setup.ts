@@ -217,8 +217,9 @@ export async function fileAppGrantRequests(
       metadata: draft.metadata,
     } as Parameters<typeof createAskWithFormLint>[1]);
 
-    // The router can auto-resolve `authorization.approve` in-policy and close it
-    // without a human ever seeing it (mt#3233). Because this resolves by COVERAGE
+    // The router could auto-resolve `authorization.approve` in-policy and close it
+    // without a human ever seeing it (mt#3233), until mt#6154 emptied the eligible
+    // set. The check stays against a kind being added back. Because this resolves by COVERAGE
     // PRESENCE, that produces a request which never resolves while reading as
     // settled — so surface it rather than reporting a grant request nobody was
     // asked for.
