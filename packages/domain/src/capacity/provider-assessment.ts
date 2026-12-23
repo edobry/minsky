@@ -15,6 +15,7 @@
  * and the account reference and fingerprint are dropped, so no identity-derived
  * value leaves this function. Error text is never surfaced.
  */
+import { isNearLimit } from "./claude-refresh";
 import type { CapacityCollectRequest, CapacitySnapshot, CollectFailure } from "./collector";
 import {
   adviseCapacity,
@@ -310,7 +311,8 @@ async function nextCheckFor(
   liveFetchedAt: number | null,
   assessedAt: number,
   liveEvidence: boolean,
-  deps: AssessmentDeps
+  deps: AssessmentDeps,
+  nearLimit = false
 ): Promise<{ nextCheck: NextCheck; automaticChecks?: AutomaticChecks }> {
   if (provider === "openai") return { nextCheck: { kind: "passive" } };
   let state: RefreshPolicyState | "unreadable" | null;
@@ -325,6 +327,7 @@ async function nextCheckFor(
     observedAt: liveFetchedAt,
     now: assessedAt,
     liveEvidence,
+    nearLimit,
   });
   // Same single ledger read; reported only when a ledger reader was supplied.
   if (deps.refreshPolicy === undefined) return { nextCheck };
@@ -507,7 +510,8 @@ export async function assessProviderCapacity(
     snapshot.kind === "collected" &&
       snapshot.liveFetch?.workerPath === true &&
       snapshot.liveFetch.fetchedAt !== null,
-    deps
+    deps,
+    isNearLimit(observations.map((o) => ({ ...o.allowance, usedPercent: o.usedPercent })))
   );
   return {
     kind: "assessment",

@@ -522,8 +522,7 @@ describe("AcpTransport — pre-turn failures never escape as an unhandledRejecti
     const onUnhandledRejection = (reason: unknown): void => {
       unhandled.push(reason);
     };
-    const procEmitter = processUnhandledRejectionEmitter();
-    procEmitter.on(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
+    process.on(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
 
     try {
       const events: DriverTransportEvent[] = [];
@@ -541,7 +540,7 @@ describe("AcpTransport — pre-turn failures never escape as an unhandledRejecti
 
       expect(unhandled).toHaveLength(0);
     } finally {
-      procEmitter.off(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
+      process.off(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
     }
   });
 
@@ -565,8 +564,7 @@ describe("AcpTransport — pre-turn failures never escape as an unhandledRejecti
     const onUnhandledRejection = (reason: unknown): void => {
       unhandled.push(reason);
     };
-    const procEmitter = processUnhandledRejectionEmitter();
-    procEmitter.on(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
+    process.on(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
 
     try {
       const events: DriverTransportEvent[] = [];
@@ -583,7 +581,7 @@ describe("AcpTransport — pre-turn failures never escape as an unhandledRejecti
 
       expect(unhandled).toHaveLength(0);
     } finally {
-      procEmitter.off(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
+      process.off(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
     }
   });
 });
@@ -624,8 +622,7 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
     const onUnhandledRejection = (reason: unknown): void => {
       unhandled.push(reason);
     };
-    const procEmitter = processUnhandledRejectionEmitter();
-    procEmitter.on(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
+    process.on(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
 
     try {
       const events: DriverTransportEvent[] = [];
@@ -647,7 +644,7 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
       expect(events.filter((e) => e.kind === "processError")).toHaveLength(0);
       expect(unhandled).toHaveLength(0);
     } finally {
-      procEmitter.off(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
+      process.off(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
     }
   });
 
@@ -678,8 +675,7 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
     const onUnhandledRejection = (reason: unknown): void => {
       unhandled.push(reason);
     };
-    const procEmitter = processUnhandledRejectionEmitter();
-    procEmitter.on(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
+    process.on(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
 
     try {
       const events: DriverTransportEvent[] = [];
@@ -699,7 +695,7 @@ describe("AcpTransport — connection.closed vs exit/error race (mt#4943 PR #361
       expect(events.filter((e) => e.kind === "processExited")).toHaveLength(0);
       expect(unhandled).toHaveLength(0);
     } finally {
-      procEmitter.off(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
+      process.off(UNHANDLED_REJECTION_EVENT, onUnhandledRejection);
     }
   });
 
@@ -837,21 +833,6 @@ describe("AcpTransport.stop — session/close lifecycle (mt#4936 PR #3596 R1)", 
     expect(sent).toBe(false);
   });
 });
-
-/**
- * The Minsky-narrowed `process` shape (`src/types/node.d.ts`) doesn't declare
- * the EventEmitter `off` method, though `on` is present. At test runtime
- * under Bun/Node both are present. Cast to access `off` safely — same
- * pattern as `src/mt1751-defer-di.test.ts`'s identical need.
- */
-interface UnhandledRejectionEmitter {
-  on(event: typeof UNHANDLED_REJECTION_EVENT, listener: (reason: unknown) => void): void;
-  off(event: typeof UNHANDLED_REJECTION_EVENT, listener: (reason: unknown) => void): void;
-}
-
-function processUnhandledRejectionEmitter(): UnhandledRejectionEmitter {
-  return process as unknown as UnhandledRejectionEmitter;
-}
 
 async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs;

@@ -22,6 +22,7 @@ import {
   classifyCallsiteCheckUnavailable,
   classifyDryRunProposedFiling,
   OPS_LOOP_DEFINITIONS,
+  opsLoopDefinitions,
   type EmitEventFn,
   type ExecAsyncFn,
   type CallsiteCheckResult,
@@ -638,11 +639,6 @@ describe("adoptionSweeperTick", () => {
 // Unit tests: mt#3351 — container-compatible callsite check (GitHub API)
 // ---------------------------------------------------------------------------
 
-// Built with plain `Uint8Array` rather than `Buffer.alloc`/`Buffer.concat`:
-// `src/types/node.d.ts` (a legacy fallback ambient declaration scoped to the
-// root tsconfig project this test file compiles under) only declares
-// `Buffer.from(...)`, not the static `alloc`/`concat` helpers — a
-// pre-existing gap, not something to "fix" as part of this task.
 const textEncoder = new TextEncoder();
 
 /** Write `text`'s ASCII/UTF-8 bytes into `target` at `offset`, truncating at `target`'s end. */
@@ -1138,4 +1134,18 @@ describe("required Ops handoff startup", () => {
       }
     });
   }
+});
+
+describe("opsLoopDefinitions", () => {
+  test("hands the daemon's state file to the table-writes tick", async () => {
+    const stateFile = "/state/ops/loops.json";
+    const calls: [boolean, string | null][] = [];
+    const loops = opsLoopDefinitions(stateFile, async (_container, execute, file) => {
+      calls.push([execute, file]);
+    });
+    expect(loops.map((loop) => loop.name)).toEqual(OPS_LOOP_DEFINITIONS.map((loop) => loop.name));
+    const writes = loops.find((loop) => loop.name === "table-writes");
+    await writes?.tick({} as AppContainerInterface, { claimedAtMs: 0, execute: true });
+    expect(calls).toEqual([[true, stateFile]]);
+  });
 });

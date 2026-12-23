@@ -41,6 +41,7 @@
  * @see packages/domain/src/session/fake-session-provider.ts
  */
 
+import { assertGitCommand } from "./git-core-operations";
 import type {
   GitServiceInterface,
   CloneOptions,
@@ -170,6 +171,8 @@ export class FakeGitService implements GitServiceInterface {
 
   async execInRepository(workdir: string, command: string): Promise<string> {
     this.recordedCommands.push({ workdir, command });
+    // As the real service does, so a command without `git` fails here too.
+    assertGitCommand(command);
 
     // Check user-configured errors first — they take priority over responses
     for (const { pattern, error } of this.errors) {
