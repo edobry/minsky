@@ -5,9 +5,10 @@
  *
  * Four triggers, each of which runs this file with its own name as the first argument:
  *
- * - `prepare`: after `bun install` (the `prepare` script in `package.json`). Always compiles.
+ * - `prepare`: after `bun install` (the `prepare` script in `package.json`). Always compiles,
+ *   except inside the install that post-merge starts, which compiles afterwards itself.
  * - `post-merge`: after a pull or merge (`.husky/post-merge`). Also runs the dependency install
- *   that hook has always done, between two compile attempts: see `afterMerge`.
+ *   that hook has always done, between at most two compiles: see `afterMerge`.
  * - `post-checkout`: after a branch checkout (`.husky/post-checkout`).
  * - `post-rewrite`: after a rebase or an amended commit (`.husky/post-rewrite`).
  *   Compares the last rewritten commit git lists on standard input with the new HEAD.
@@ -31,11 +32,29 @@ import { isCompileCheckInput } from "./compile-check-inputs";
 export const MANUAL_COMPILE_COMMAND = "bun run src/cli.ts compile";
 
 /**
- * The pull of main that runs after a merge stops git, and this hook with it, after 17 seconds
- * (`TIME_LIMIT_MS` in `.minsky/hooks/post-merge-pull.ts`). Post-merge may compile twice, so two
- * attempts have to fit below that. A compile of this repository takes under a second.
+ * The limit of a compile that a git hook starts. The pull of main that runs after a merge stops
+ * git, and this hook with it, after 17 seconds (`TIME_LIMIT_MS` in
+ * `.minsky/hooks/post-merge-pull.ts`). Post-merge compiles at most twice (the install it starts
+ * does not compile: see `INSTALL_BY_POST_MERGE`), so two attempts have to fit below that.
  */
 export const COMPILE_LIMIT_MS = 7_000;
+
+/**
+ * The limit of the compile in `prepare`. The pull's 17 seconds do not apply there, and with `CI`
+ * set a compile that is stopped fails the install, so the limit is longer. What does bound it is
+ * the install around it: 10 minutes when Minsky starts one (`INSTALL_TIMEOUT_MS` in
+ * `packages/domain/src/utils/package-manager.ts`), 15 minutes for the install step in CI. This is
+ * a tenth of the smaller one, and about 80 times the 0.75 seconds a compile of this repository
+ * took with bun's transpiler cache switched off.
+ */
+export const PREPARE_COMPILE_LIMIT_MS = 60_000;
+
+/**
+ * Set for the install that post-merge starts. The `prepare` script of that install then does not
+ * compile: post-merge compiles after the install itself, and a third compile would not fit below
+ * the pull's limit.
+ */
+export const INSTALL_BY_POST_MERGE = "COMPILE_AFTER_MOVE_INSTALL_BY_POST_MERGE";
 
 /** The cap of the install step in CI (`.github/workflows/ci.yml`). */
 const INSTALL_LIMIT_MS = 15 * 60_000;
@@ -83,16 +102,20 @@ function lastLines(text: string): string {
 
 /**
  * The single compile call of every trigger: `bun run src/cli.ts compile` in `root`, as a separate
- * process, stopped after `COMPILE_LIMIT_MS`.
+ * process, stopped after `limitMs`.
  */
-export function compileOutputs(root: string, run: RunProcess = runProcess): CompileResult {
+export function compileOutputs(
+  root: string,
+  run: RunProcess = runProcess,
+  limitMs: number = COMPILE_LIMIT_MS
+): CompileResult {
   const [command = "", ...args] = MANUAL_COMPILE_COMMAND.split(" ");
-  const result = run(command, args, { cwd: root, timeout: COMPILE_LIMIT_MS });
+  const result = run(command, args, { cwd: root, timeout: limitMs });
   if (result.status === 0) return { ok: true, detail: "" };
 
   const output = lastLines(`${result.stdout}\n${result.stderr}`);
   if (result.error && (result.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
-    return { ok: false, detail: `stopped after ${COMPILE_LIMIT_MS / 1000} seconds\n${output}` };
+    return { ok: false, detail: `stopped after ${limitMs / 1000} seconds\n${output}` };
   }
   if (result.error) return { ok: false, detail: `could not start: ${result.error.message}` };
   const how = result.status === null ? `signal ${result.signal}` : `exit code ${result.status}`;
@@ -142,23 +165,26 @@ export interface AfterMergeResult {
 
 /**
  * After a pull or merge: compile, then install the dependencies if the lockfile changed, then
- * compile once more if the first attempt failed.
+ * compile once more if the first attempt failed or the install ran. Never more than two compiles.
  *
  * The compile comes first so that the files are right even when the install is slow or is stopped.
- * The second attempt is for a compile that needed the new dependencies.
+ * The second one is for a compile that needed the new dependencies, and it stands in for the
+ * compile that the install's own `prepare` script leaves out (`INSTALL_BY_POST_MERGE`).
  */
 export function afterMerge({ changed, compile, install, print }: AfterMergeDeps): AfterMergeResult {
   const needed = moveNeedsCompile(changed);
   let result = needed ? compile() : undefined;
 
+  let installed = false;
   let installFailed = false;
   // Any lockfile, as the hook has always matched it: a service's own lockfile counts too.
   if (changed?.some((name) => name.includes(LOCKFILE))) {
     print(`${LOCKFILE} changed, running bun install...`);
-    installFailed = !install();
+    installed = install();
+    installFailed = !installed;
   }
 
-  if (result && !result.ok) result = compile();
+  if (result && (!result.ok || installed)) result = compile();
   return { compile: result, installFailed };
 }
 
@@ -210,15 +236,24 @@ function main(argv: string[]): number {
 
   switch (trigger) {
     case "prepare":
-      return reportCompile(compile(), process.env, printLine);
+      if (process.env[INSTALL_BY_POST_MERGE]) return 0;
+      return reportCompile(
+        compileOutputs(root, runProcess, PREPARE_COMPILE_LIMIT_MS),
+        process.env,
+        printLine
+      );
 
     case "post-merge": {
       const result = afterMerge({
         changed: changedBetween(root, "ORIG_HEAD", "HEAD"),
         compile,
         install: () =>
-          spawnSync("bun", ["install"], { cwd: root, stdio: "inherit", timeout: INSTALL_LIMIT_MS })
-            .status === 0,
+          spawnSync("bun", ["install"], {
+            cwd: root,
+            stdio: "inherit",
+            timeout: INSTALL_LIMIT_MS,
+            env: { ...process.env, [INSTALL_BY_POST_MERGE]: "1" },
+          }).status === 0,
         print: printLine,
       });
       const code = reportCompile(result.compile, process.env, printLine);

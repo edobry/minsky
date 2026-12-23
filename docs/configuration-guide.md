@@ -140,7 +140,8 @@ after a branch checkout (`.husky/post-checkout`), and after a rebase or an amend
 (`.husky/post-rewrite`). The three git hooks compile only when the old and the new commit differ in
 a file the compile reads (the sources under `.minsky/`, the outputs, the compiler's code, the
 package files), or when that difference cannot be read. After a merge the compile runs before the
-dependency install, and once more after it if the first attempt failed. A compile that fails is
+dependency install, and once more after it if the first attempt failed or the install ran; the
+install that this hook starts does not compile a third time. A compile that fails is
 reported with the command to run by hand, `bun run src/cli.ts compile`: in CI (`CI` set) it fails the
 step, elsewhere the install or the git operation still finishes. Git operations run with `HUSKY=0`
 skip these hooks. The code is `src/hooks/compile-after-move.ts`.

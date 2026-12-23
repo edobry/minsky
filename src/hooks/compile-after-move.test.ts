@@ -20,7 +20,9 @@ import { dirname, join, relative } from "path";
 import { runMinskyCompile } from "@minsky/domain/compile/compile";
 import {
   COMPILE_LIMIT_MS,
+  INSTALL_BY_POST_MERGE,
   MANUAL_COMPILE_COMMAND,
+  PREPARE_COMPILE_LIMIT_MS,
   afterMerge,
   changedBetween,
   compileOutputs,
@@ -35,6 +37,7 @@ const SOURCES = [".minsky", "src", ".git"];
 const SCOPED_RULE = ".minsky/rules/scoped.mdc";
 const SCRIPT_FILES = ["compile-after-move.ts", "compile-check-inputs.ts"] as const;
 const SCRIPT = join(REPO, "src", "hooks", SCRIPT_FILES[0]);
+const SERVICE_LOCKFILE = "services/made-up/bun.lock";
 const COMPILE_ERROR = "made-up compile error";
 const POST_MERGE = "post-merge";
 const POST_CHECKOUT = "post-checkout";
@@ -91,8 +94,8 @@ function git(...args: string[]): string {
 }
 
 /** Runs one trigger of the real script in the made-up checkout. */
-function trigger(name: string, ci: string | undefined) {
-  const env: Record<string, string | undefined> = { ...process.env, CI: ci };
+function trigger(name: string, ci: string | undefined, extra: Record<string, string> = {}) {
+  const env: Record<string, string | undefined> = { ...process.env, CI: ci, ...extra };
   if (ci === undefined) delete env.CI;
   return spawnSync("bun", ["run", SCRIPT, name], { cwd: root, env, encoding: "utf-8" });
 }
@@ -130,10 +133,12 @@ describe("compileOutputs", () => {
   test("runs the checkout's own command line in the checkout, with a time limit", () => {
     const calls: unknown[] = [];
     compileOutputs("/made-up/checkout", (command, args, options) => {
-      calls.push([command, args, options.cwd, options.timeout > 0]);
+      calls.push([command, args, options.cwd, options.timeout]);
       return { status: 0, signal: null, stdout: "", stderr: "" };
     });
-    expect(calls).toEqual([["bun", ["run", "src/cli.ts", "compile"], "/made-up/checkout", true]]);
+    expect(calls).toEqual([
+      ["bun", ["run", "src/cli.ts", "compile"], "/made-up/checkout", COMPILE_LIMIT_MS],
+    ]);
   });
 
   test("reports a failure with the end of the output", () => {
@@ -167,6 +172,13 @@ describe("the prepare trigger", () => {
     const run = trigger("prepare", "true");
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(MANUAL_COMPILE_COMMAND);
+  });
+
+  test("inside the install that post-merge starts, it leaves the compile to post-merge", () => {
+    write("src/cli.ts", BROKEN_CLI);
+    const run = trigger("prepare", "true", { [INSTALL_BY_POST_MERGE]: "1" });
+    expect(run.status).toBe(0);
+    expect(run.stderr).not.toContain("FAILED");
   });
 
   test("a failed compile elsewhere names the manual command and lets the caller finish", () => {
@@ -275,9 +287,11 @@ describe("afterMerge", () => {
     expect(outcome).toEqual({ compile: OK, installFailed: false });
   });
 
-  test("a compile that works is not repeated, and comes before the install", () => {
-    const { order, outcome } = run(["package.json", "bun.lock"], [OK]);
-    expect(order).toEqual(["compile", "install"]);
+  // Expectation changed from ["compile", "install"]: the install that post-merge starts no longer
+  // compiles in its `prepare` script, so post-merge compiles after it instead. Two is the most.
+  test("a compile that works is repeated once after an install, as the install itself does not", () => {
+    const { order, outcome } = run(["package.json", "bun.lock"], [OK, OK]);
+    expect(order).toEqual(["compile", "install", "compile"]);
     expect(outcome.compile).toEqual(OK);
   });
 
@@ -295,6 +309,14 @@ describe("afterMerge", () => {
 
   test("an unreadable merge compiles and does not install", () => {
     expect(run(undefined, [OK]).order).toEqual(["compile"]);
+  });
+
+  test("a lockfile outside the compile inputs installs and compiles nothing", () => {
+    expect(run([SERVICE_LOCKFILE], []).order).toEqual(["install"]);
+  });
+
+  test("after a failed install a compile that worked is not repeated", () => {
+    expect(run(["bun.lock"], [OK], false).order).toEqual(["compile", "install"]);
   });
 
   test("a failed install is passed on", () => {
@@ -333,6 +355,14 @@ describe("what the script loads and how long it may run", () => {
       "fs",
     ]);
     expect(imports(`src/hooks/${SCRIPT_FILES[1]}`)).toEqual([]);
+  });
+
+  test("the compile in prepare has a longer limit, below the limit of an install around it", () => {
+    expect(source("packages/domain/src/utils/package-manager.ts")).toContain(
+      "const INSTALL_TIMEOUT_MS = 10 * 60 * 1_000;"
+    );
+    expect(PREPARE_COMPILE_LIMIT_MS).toBeGreaterThan(COMPILE_LIMIT_MS);
+    expect(PREPARE_COMPILE_LIMIT_MS).toBeLessThan(10 * 60 * 1_000);
   });
 
   test("two compile attempts fit below the limit of the pull that fires post-merge", () => {
@@ -400,7 +430,10 @@ describe("git firing the hooks", () => {
       JSON.stringify({
         name: "made-up",
         private: true,
-        scripts: { postinstall: `bun -e "require('fs').writeFileSync('${MARKER}','')"` },
+        scripts: {
+          postinstall: `bun -e "require('fs').writeFileSync('${MARKER}','')"`,
+          prepare: `bun run src/hooks/${SCRIPT_FILES[0]} prepare`,
+        },
       })
     );
     write("docs/made-up.md", "one\n");
@@ -448,7 +481,7 @@ describe("git firing the hooks", () => {
   test("without node_modules a failing compile still installs, retries and says so", () => {
     commit("src/cli.ts", cli(true));
     run("checkout", "--quiet", "-b", "dependencies");
-    commit("services/made-up/bun.lock", "made-up\n");
+    commit(SERVICE_LOCKFILE, "made-up\n");
     commit(SCOPED_RULE, "changed\n");
     run("checkout", "--quiet", "main");
     compiledBy();
@@ -463,6 +496,21 @@ describe("git firing the hooks", () => {
     expect(merge.output).toContain("FAILED");
     expect(merge.output).toContain(MANUAL_COMPILE_COMMAND);
     expect(merge.output).toContain(COMPILE_ERROR);
+  });
+
+  test("a merge that installs compiles twice and no more, although prepare runs", () => {
+    run("checkout", "--quiet", "-b", "dependencies");
+    commit(SERVICE_LOCKFILE, "made-up\n");
+    commit(SCOPED_RULE, "changed\n");
+    run("checkout", "--quiet", "main");
+    compiledBy();
+
+    const merge = run("merge", "--no-edit", "dependencies");
+
+    expect(merge.status).toBe(0);
+    expect(existsSync(join(root, MARKER))).toBe(true);
+    expect(merge.output).toContain(`${SCRIPT_FILES[0]} prepare`);
+    expect(compiledBy()).toEqual([POST_MERGE, POST_MERGE]);
   });
 
   test("a rebase compiles when the branch moved onto a changed input, and not otherwise", () => {

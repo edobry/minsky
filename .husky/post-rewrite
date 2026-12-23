@@ -3,7 +3,8 @@
 #
 # Regenerates the files Minsky compiles from .minsky/ (rules, skills, agents, hooks) when the
 # checkout now differs from where it stood in something the compile reads, or when that cannot be
-# read. This is the hook a `git pull --rebase` runs; a pull that merges runs post-merge.
+# read. A rebase runs this hook only when it rewrites commits: a `git pull --rebase` runs it when
+# it replays local commits, and does not run it when there are none.
 #
 # A compile that fails prints the command to run by hand; it fails this hook only in CI, and the
 # rewritten history stays as git left it. Details: src/hooks/compile-after-move.ts.
