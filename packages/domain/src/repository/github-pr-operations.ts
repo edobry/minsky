@@ -1114,8 +1114,8 @@ export async function getPullRequestDetails(
   // `./index.ts`, and the two drift independently — mt#4182 added `mergeable`
   // to the interface and this literal still rejected it, which is how the
   // duplication surfaced. Keep them in step until one references the other;
-  // `domain-oriented-modules` §"avoid duplication of interfaces/types across
-  // files" is the standing rule this violates.
+  // `domain-oriented-modules` ("do not define the same type elsewhere") is the
+  // standing rule this violates.
   let prNumber: number | undefined;
   if (options.prIdentifier !== undefined) {
     prNumber =

@@ -37,7 +37,7 @@ import type { AskReading, ChatReading, ChatsReading, Reading, TaskReading } from
 
 const COMMAND_TIMEOUT_MS = 60_000;
 const DATABASE_TIMEOUT_MS = 90_000;
-const MAX_ROWS = 2_000;
+export const MAX_ROWS = 2_000;
 /** Enough of a spec to find the sentence that files a task for later. */
 const SPEC_CHARS = 8_000;
 const ACTOR_PREFIX = "com.anthropic.claude-code:conv:";
@@ -179,7 +179,7 @@ export async function readChats(
   }
 }
 
-function listOf(values: readonly string[]): SQL {
+export function listOf(values: readonly string[]): SQL {
   return sql.join(
     values.map((value) => sql`${value}`),
     sql`, `
@@ -192,10 +192,18 @@ function conversationOf(actorId: unknown): string | null {
 }
 
 /** Three queries, whatever the number of tasks, in a transaction that cannot write. */
-async function readTasksAndAsks(
+function readTasksAndAsks(
   taskIds: string[],
   conversationIds: string[]
 ): Promise<{ tasks: TaskReading[]; asks: AskReading[] }> {
+  return withDatabase("the task lookup", (db) => queryTasksAndAsks(db, taskIds, conversationIds));
+}
+
+/** Runs `work` on a connection opened for it, and rejects when it takes too long. */
+export async function withDatabase<T>(
+  what: string,
+  work: (db: PostgresJsDatabase) => Promise<T>
+): Promise<T> {
   // Opened for each look: a connection does not survive an hour of sleep.
   const resolution = await within(
     resolvePersistenceProviderOrError(),
@@ -209,11 +217,7 @@ async function readTasksAndAsks(
     if (!isSqlCapable(provider)) throw new Error("this storage backend has no SQL");
     const db = await provider.getDatabaseConnection();
     if (!db) throw new Error("the database gave no connection");
-    return await within(
-      queryTasksAndAsks(db, taskIds, conversationIds),
-      DATABASE_TIMEOUT_MS,
-      "the task lookup"
-    );
+    return await within(work(db), DATABASE_TIMEOUT_MS, what);
   } finally {
     // Not awaited: closing a dead connection can hang, and the answer is already there.
     provider.close().catch(() => undefined);
