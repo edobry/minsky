@@ -90,6 +90,54 @@ describe("tasks main-goal set", () => {
       "No task mt#9."
     );
   });
+
+  test.each(["DONE", "CLOSED"])(
+    "refuses a task that is %s, and leaves the chat's mark where it is",
+    async (status) => {
+      const { service, writes, marked } = fakeService(
+        { "mt#1": [MARK], "mt#2": [] },
+        { statuses: { "mt#2": status } }
+      );
+      const command = createTasksMainGoalSetCommand(noProvider, () => service, marked);
+      await expect(command.execute({ taskId: "mt#2", chat: CHAT }, CTX)).rejects.toThrow(
+        `mt#2 is ${status}, so it cannot be a main goal. Nothing changed.`
+      );
+      expect(writes).toEqual([]);
+    }
+  );
+
+  test("the new mark could not be written: the old one stays, nothing changed", async () => {
+    const { service, writes, marked } = fakeService(
+      { "mt#1": [MARK], "mt#2": [] },
+      { failOn: "mt#2" }
+    );
+    const command = createTasksMainGoalSetCommand(noProvider, () => service, marked);
+    await expect(command.execute({ taskId: "mt#2", chat: CHAT }, CTX)).rejects.toThrow(
+      "the write was refused"
+    );
+    expect(writes).toEqual([]);
+  });
+
+  test("the old mark could not be taken off: says that two tasks carry it and how to repair", async () => {
+    const { service, writes, marked } = fakeService(
+      { "mt#1": [MARK], "mt#2": [] },
+      { failOn: "mt#1" }
+    );
+    const command = createTasksMainGoalSetCommand(noProvider, () => service, marked);
+    await expect(command.execute({ taskId: "mt#2", chat: CHAT }, CTX)).rejects.toThrow(
+      'mt#2 is now the main goal of "Area supervisor", but the mark could not be taken off mt#1 ' +
+        "(the write was refused). Both carry it now. Run the same command again to repair."
+    );
+    expect(writes).toEqual([{ id: "mt#2", tags: [MARK] }]);
+  });
+
+  test("the same command again after that failure takes the old mark off", async () => {
+    const { service, writes, marked } = fakeService({ "mt#1": [MARK], "mt#2": [MARK] });
+    const command = createTasksMainGoalSetCommand(noProvider, () => service, marked);
+    const result = await command.execute({ taskId: "mt#2", chat: CHAT }, CTX);
+    expect(writes).toEqual([{ id: "mt#1", tags: [] }]);
+    expect(result).toMatchObject({ replaced: "mt#1", changed: true });
+  });
 });
 
 describe("tasks main-goal clear and list", () => {

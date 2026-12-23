@@ -93,6 +93,36 @@ describe("several workers on one step", () => {
   });
 });
 
+describe("a worker of the chat without an end notice", () => {
+  // More than half of the worker rows never get an end notice, so such a row is weak evidence.
+  test("started six hours ago: it does not make the chat busy now", () => {
+    const goal = only(
+      rows({
+        chatWorkers: [{ conversationId: "chat-a", startedMs: NOW - 6 * HOUR, endedMs: null }],
+      })
+    );
+    expect(goal.busyStretches).toBe(0);
+  });
+
+  test("started half an hour ago: the chat is busy since then", () => {
+    const goal = only(
+      rows({
+        chatWorkers: [{ conversationId: "chat-a", startedMs: NOW - 30 * MINUTE, endedMs: null }],
+      })
+    );
+    expect(goal.busyStretches).toBe(6);
+  });
+
+  test("started ninety minutes ago: busy for its first hour only", () => {
+    const goal = only(
+      rows({
+        chatWorkers: [{ conversationId: "chat-a", startedMs: NOW - 90 * MINUTE, endedMs: null }],
+      })
+    );
+    expect(goal.busyStretches).toBe(6);
+  });
+});
+
 describe("a step that was closed, reopened and closed again", () => {
   const closedStep = task(STEP, { status: "DONE", updatedMs: NOW - 5 * MINUTE });
   const history = [

@@ -116,9 +116,9 @@ export interface StepReading {
   /** When a worker last ran on it, its workspace was last used or started. */
   lastWorkMs: number | null;
   pullRequestOpenedMs: number | null;
-  /** Shown in the dry run beside the verdict. Never counts as movement. */
+  /** Shown in the dry run under a step it names. Never counts as movement. */
   editedMs: number | null;
-  /** Shown in the dry run beside the verdict. Never counts as movement. */
+  /** Shown in the dry run under a step it names. Never counts as movement. */
   claimedMs: number | null;
 }
 

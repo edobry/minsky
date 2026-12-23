@@ -34,6 +34,13 @@ const SPEC_CHARS = 8_000;
  * leaves no notice. The longest worker of the replayed days ran a little over five hours.
  */
 const WORKER_HOURS = 8;
+/**
+ * How long a worker of a chat without an end notice makes that chat busy. From Dec 17 to 21,
+ * 138 of 249 worker rows never got an end notice, and nine in ten of those that did ended
+ * within 15 minutes. So such a row says little after its first hour, and a chat that is wrongly
+ * held to be busy would be told about a goal it is not working beside.
+ */
+const BUSY_WORKER_MS = HOUR_MS;
 /** How a worker's tool calls are filed: under this prefix and its agent id. */
 const WORKER_CALLS_PREFIX = "agent-";
 
@@ -252,7 +259,8 @@ export function assembleGoals(
     for (const worker of rows.chatWorkers) {
       if (worker.conversationId !== conversationId) continue;
       const from = Math.max(firstStretch, Math.floor(worker.startedMs / STRETCH_MS));
-      const to = Math.min(lastStretch, Math.floor((worker.endedMs ?? nowMs) / STRETCH_MS));
+      const until = Math.min(worker.endedMs ?? nowMs, worker.startedMs + BUSY_WORKER_MS);
+      const to = Math.min(lastStretch, Math.floor((until - 1) / STRETCH_MS));
       for (let stretch = from; stretch <= to; stretch++) stretches.add(stretch);
     }
     return Math.min(stretches.size, HOUR_MS / STRETCH_MS);

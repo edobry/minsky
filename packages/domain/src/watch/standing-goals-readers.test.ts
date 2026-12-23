@@ -164,10 +164,12 @@ describe("signals that are no movement", () => {
   test("workers of the chat on other tasks: the chat is busy, the goal does not move", () => {
     const goal = only(
       rows({
-        chatWorkers: [{ conversationId: CONVERSATION, startedMs: NOW - 2 * HOUR, endedMs: null }],
+        chatWorkers: [
+          { conversationId: CONVERSATION, startedMs: NOW - 50 * MINUTE, endedMs: null },
+        ],
       })
     );
-    expect(goal.busyStretches).toBe(12);
+    expect(goal.busyStretches).toBe(10);
     expect(decideGoal(goal, NOW)).toMatchObject({ ...stoodStill, tellChat: true });
   });
 

@@ -54,11 +54,20 @@ function hours(ms: number): string {
 }
 
 function describe(goal: GoalReading, verdict: GoalVerdict, nowMs: number): string {
-  const titles = new Map(goal.steps.map((step) => [step.id, step.title]));
+  const steps = new Map(goal.steps.map((step) => [step.id, step]));
+  // An edit and a claim are shown so that nobody takes them for work; neither counts.
+  const touched = (id: string): string => {
+    const step = steps.get(id);
+    const parts = [
+      step?.editedMs ? `edited ${stamp(step.editedMs)}` : "",
+      step?.claimedMs ? `claimed ${stamp(step.claimedMs)}` : "",
+    ].filter(Boolean);
+    return parts.length > 0 ? `\n      (${parts.join(", ")}: not counted as work)` : "";
+  };
   const named = (ids: string[]): string =>
     ids
       .slice(0, MAX_NAMED)
-      .map((id) => `\n    - ${id} ${titles.get(id) ?? ""}`.trimEnd())
+      .map((id) => `\n    - ${id} ${steps.get(id)?.title ?? ""}`.trimEnd() + touched(id))
       .join("") + (ids.length > MAX_NAMED ? `\n    (${ids.length - MAX_NAMED} more)` : "");
   switch (verdict.state) {
     case "moving":

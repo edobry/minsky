@@ -12,7 +12,13 @@
  */
 
 import { z } from "zod";
-import { ResourceNotFoundError, ValidationError } from "@minsky/domain/errors/index";
+import {
+  getLoggableErrorSummary,
+  MinskyError,
+  ResourceNotFoundError,
+  ValidationError,
+} from "@minsky/domain/errors/index";
+import { TERMINAL_TASK_STATUS_VALUES } from "@minsky/domain/tasks/workflows";
 import type { TaskServiceInterface } from "@minsky/domain/tasks/taskService";
 import {
   clearMainGoal,
@@ -40,16 +46,49 @@ const taskIdParam = {
   required: true,
 } as const;
 
-/** Writes the new tags of each task. The list has one entry, or two when a mark moves. */
-async function writeTags(
-  service: TaskServiceInterface,
-  changes: readonly TaggedTask[]
-): Promise<void> {
+/** Writes the new tags of one task. */
+async function writeTags(service: TaskServiceInterface, change: TaggedTask): Promise<void> {
   const { updateTask } = service;
   if (!updateTask) throw new ValidationError("This task backend cannot change tags.");
-  await Promise.all(
-    changes.map((change) => updateTask.call(service, change.id, { tags: change.tags }))
-  );
+  await updateTask.call(service, change.id, { tags: change.tags });
+}
+
+/** A closed task is never checked, so marking one would silently end the check for its chat. */
+function refuseClosed(task: { id: string; status?: string }): void {
+  const closed: readonly string[] = TERMINAL_TASK_STATUS_VALUES;
+  if (task.status !== undefined && closed.includes(task.status))
+    throw new ValidationError(
+      `${task.id} is ${task.status}, so it cannot be a main goal. Nothing changed.`
+    );
+}
+
+/**
+ * Moves a mark in an order that cannot leave the chat without one: the new mark first, then the
+ * old one off. If the first write fails nothing has changed. If the second fails both tasks
+ * carry the mark, the error says so, and the same command again takes the old one off.
+ */
+async function writeMove(
+  service: TaskServiceInterface,
+  taskId: string,
+  chat: string,
+  changes: readonly TaggedTask[]
+): Promise<void> {
+  const target = changes.find((change) => change.id === taskId);
+  if (target) await writeTags(service, target);
+  for (const change of changes) {
+    if (change.id === taskId) continue;
+    try {
+      // One after the other on purpose: at most one other task carries the chat's mark.
+      await writeTags(service, change);
+    } catch (error) {
+      throw new MinskyError(
+        `${taskId} is now the main goal of "${chat}", but the mark could not be taken off ` +
+          `${change.id} (${getLoggableErrorSummary(error)}). Both carry it now. ` +
+          "Run the same command again to repair.",
+        error
+      );
+    }
+  }
 }
 
 export function createTasksMainGoalSetCommand(
@@ -78,6 +117,7 @@ export function createTasksMainGoalSetCommand(
       const task = await service.getTask(params.taskId);
       if (!task)
         throw new ResourceNotFoundError(`No task ${params.taskId}.`, "task", params.taskId);
+      refuseClosed(task);
       const marked = await readMarked();
       const others = marked.filter((entry) => entry.id !== task.id);
       const move = moveMainGoal(
@@ -85,7 +125,7 @@ export function createTasksMainGoalSetCommand(
         task.id,
         params.chat
       );
-      await writeTags(service, move.changes);
+      await writeMove(service, task.id, params.chat, move.changes);
       const before = move.replaced ? ` It was ${move.replaced} before.` : "";
       return {
         success: true,
@@ -118,7 +158,7 @@ export function createTasksMainGoalClearCommand(getTaskService: () => TaskServic
       const tags = task.tags ?? [];
       const chat = mainGoalChat(tags);
       const change = clearMainGoal({ id: task.id, tags });
-      if (change) await writeTags(service, [change]);
+      if (change) await writeTags(service, change);
       return {
         success: true,
         taskId: task.id,
