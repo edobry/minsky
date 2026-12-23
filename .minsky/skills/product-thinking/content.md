@@ -12,11 +12,9 @@ that is the valley this skill exists to climb out of.
 
 ## When to invoke
 
-- Designing a new cockpit page/widget or any new principal-facing surface
-- Auditing an existing surface ("why does this page feel generic?")
-- A redesign or product-pass request touching `src/cockpit/web/**`
-- Answering "what should this page/widget be?" or "should X be shown here?"
-- Reviewing a PR that adds or restructures a principal-facing surface
+- Designing, redesigning or auditing a principal-facing surface (any PR or request that adds or
+  restructures one)
+- Answering "what should this page or widget be?" or "should X be shown here?"
 
 ## Step 0 — the frame (fixed, not re-derived)
 
@@ -40,7 +38,7 @@ Every derivation below happens inside this frame. Do not re-infer it from local 
   coherence; executable not decorative. The shipped cockpit drifted from these once already —
   treat them as tests, not aspirations.
 
-## The method (six moves, in order)
+## The method (eight moves, in order)
 
 ### 1. Name the job (Job Story, not persona, not entity)
 
@@ -73,10 +71,6 @@ counts of healthy things — are receipts. Receipts go to the record (detail pag
 logs), never the lead surface. A widget whose honest answer is "everything is as expected" earns
 one calm line, not a card.
 
-Convergent external evidence: "dashboards are where data goes to die" (Brownlow); the
-47-dashboards→"one dashboard, three questions" observability case study. More widgets is the
-wrong response to "we missed something" — fewer, owned questions is the fix.
-
 ### 3. Decompose the job (lightweight HTA)
 
 For the surface's job, run a 2–3 level Hierarchical Task Analysis: goal → plan (ordering,
@@ -102,10 +96,8 @@ Three altitudes; every surface declares one (a page may compose two, labeled):
 - **Detail** (investigate): full state, replay, forensic depth. Conversation view, task detail,
   activity log.
 
-The ambient-cockpit RFC's mechanisms map onto these: ambient presence = radiator; threshold push
-= a radiator item promoted to interrupt; pull = console/detail. History-shaped surfaces
-(activity feeds, logs) are detail-altitude by definition — never the default view (founding
-principle 1).
+History-shaped surfaces (activity feeds, logs) are detail-altitude by definition — never the
+default view (founding principle 1).
 
 ### 5. Apply the decision-forcing principles
 
@@ -176,16 +168,36 @@ For visual verification mechanics (live cockpit, objective-defect checklist), de
 `/cockpit-design` Step 0 and memory `67676430` — this skill owns the product judgment, not the
 render pipeline.
 
+### 7. Let strangers use it
+
+Your own audit cannot find what you took for granted. Before the principal sees the design, have it used by agents who did not make it.
+
+**Skip it** when the change adds no new question, decision or action to the surface (a label, a color, a fix). Say in one line that you skipped it.
+
+1. **Write 4 to 6 situations.** Each is a person, a moment and a question: "Phone, between meetings: what is left, and until when?" Take them from what the principal really asked or did (transcripts, asks). Mark the ones you invented. Include one where the data is old, missing or wrong, and one where someone wants to do something the design does not offer.
+2. **Choose 2 strangers.** A stranger is an agent that does not know this conversation and has not seen your reasons, the spec, the intended answer or another tester's findings. Settle this before the first run. Give each the design (screens or text), a neutral task and half of the situations. If the design is a sketch, say which states it has (offline, empty, busy) and how to reach them. Nothing else.
+3. **They commit first.** Before they see the design, each writes down what they expect to find out. Then they use it and report for each situation: answered, partly, not answered or misleading; where they got stuck; what they would have done next.
+4. **Confirm it afterwards.** Ask each what they knew beforehand. If one was not a stranger after all, its findings do not count: run that one again.
+5. **Check every finding on the design, then answer it:** wrong, changed, or left as it is with a reason. A confirmed "misleading" is always changed.
+
+Show the principal at most five lines: what the walk-through found and what you did about it. Call it a simulated walk-through. It is not evidence that people can use the design.
+
+### 8. Say what comes next
+
+The request says what the principal noticed. Look one step past it.
+
+- After this surface has answered its question, what does the principal do next, and does the design carry them there?
+- Is the question set too low? If the principal has to work something out from what you show, consider showing that result instead.
+- What will be asked for a week after this ships?
+
+Offer at most three, each with the evidence it rests on (a message, an ask, a repeated action). Keep them apart from what was asked, and build none of them without a yes. If you have no evidence, offer none.
+
 ## Anti-patterns (refuse on sight)
 
 - **Entity-CRUD IA as the spine** — a nav of entity list pages as the primary structure.
-- **Recency-sorted default views** on any supervision surface.
-- **Receipts on the lead surface** — uptime, versions, configured-counts, all-green summaries.
 - **Unbounded standing alarms** — stale items accumulating without a budget or staleness signal.
 - **Approval-fatigue queues** — N micro-approvals where one unit-of-work bundle would do;
   approve-as-path-of-least-resistance (one keystroke to approve, essay to reject).
-- **Raw internals as identity** — prompt text, hash ids, ascribed-actor strings as labels.
-- **Fake vitality** — decorative motion, zeros-instead-of-errors, skeleton theater.
 - **New principle as virtue-noun** — additions to §5 must be "X over Y" rankings that pass the
   rational-disagreement test and carry a real satisfies/violates pair; derive them from incident
   evidence (Spool: principles come from documented failures), not values brainstorms.
@@ -198,10 +210,3 @@ render pipeline.
   this skill's altitudes implement; the algedonic filter is its Phase 1 artifact.
 - "The cockpit problem" theory essay (Notion `33a937f0-3cb4-819a-8865-e11164cbb1c8`) — the
   founding five principles §Step 0 encodes.
-- `communication-contract.mdc` — receipts-vs-judgment-calls, the chat-side sibling of move 2.
-- ADR-008 / mt#1034 — attention allocation (the constraint in Step 0); mt#2880 — the cockpit
-  product pass that first applied this skill (audit record + worked examples).
-- Research digest (2026-07-16, five areas, ~50 sources): claude.ai artifact
-  `89d802b5-7294-4ee4-9d25-ca6d0722c94d` — JTBD/job stories, HTA, Endsley/Wickens/ISA-18.2,
-  Bloomberg/Linear/Superhuman, Agent View/agent-inbox/approval fatigue, Spool/Zhuo principle
-  tests. Cite it rather than re-searching.
