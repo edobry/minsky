@@ -605,6 +605,18 @@ const PRE_REPO_GATES = [
   GROWTH_GATE,
 ] as const;
 
+/**
+ * A denying gate starts `minsky events emit` and does not wait for it. The installed CLI then ran
+ * on after the state folder was removed and filled it again, so each run left folders behind
+ * (mt#5859). The gates of these tests find this stand-in first, which only notes its arguments.
+ */
+const stubBin = mkdtempSync(join(tmpdir(), "mt5859-bin-"));
+const stubCalls = join(stubBin, "calls");
+// eslint-disable-next-line custom/no-real-fs-in-tests -- a real program for the real subprocess
+writeFileSync(join(stubBin, "minsky"), `#!/bin/sh\necho "$*" >> '${stubCalls}'\n`, { mode: 0o755 });
+// eslint-disable-next-line custom/no-real-fs-in-tests -- cleanup of the folder made above
+afterAll(() => rmSync(stubBin, { recursive: true, force: true }));
+
 interface GateRun {
   stdout: string;
   entries: FireLogEntry[];
@@ -646,7 +658,7 @@ function runGate(
         stdout: "pipe",
         stderr: "pipe",
         env: {
-          PATH: process.env.PATH,
+          PATH: `${stubBin}:${process.env.PATH}`,
           HOME: stateDir,
           GH_CONFIG_DIR: stateDir,
           MINSKY_STATE_DIR: stateDir,
@@ -665,6 +677,26 @@ function runGate(
 }
 
 describe("gate subprocess behavior (AT1 / AT2 / AT5)", () => {
+  test("a denying gate reaches the stand-in CLI, not the installed one (mt#5859)", async () => {
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- what earlier gate runs noted
+    rmSync(stubCalls, { force: true });
+    const repo = initRepo("main");
+    try {
+      git(repo, "remote", "add", "origin", FIXTURE_REMOTE);
+      runGate(REVIEW_GATE, hookInput(CAPTURED.sessionIdInvoked.toolInput, repo), CODEX_BRANCH);
+    } finally {
+      // eslint-disable-next-line custom/no-real-fs-in-tests -- removes the repository made above
+      rmSync(repo, { recursive: true, force: true });
+    }
+
+    // The gate does not wait for the call, so this waits for it to be noted. It looks a limited
+    // number of times, so that a call that never comes fails below and leaves no loop behind.
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- written by the real subprocess
+    for (let looks = 0; looks < 500 && !existsSync(stubCalls); looks++) await Bun.sleep(20);
+    // eslint-disable-next-line custom/no-real-fs-in-tests -- written by the real subprocess
+    expect(readFileSync(stubCalls, "utf8")).toStartWith("events emit hook.fired");
+  });
+
   test.each([...PRE_REPO_GATES, OOB_GATE])("%s: uses the Codex workspace from main", (gate) => {
     const repo = initRepo("main");
     try {

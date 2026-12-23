@@ -44,6 +44,11 @@ export function buildNativeAssets(
         (basename(path) === "meta.json" && basename(dirname(path)) === "bootstrap"),
     }
   );
+  // Postgres' parser, for the migration rule (`migration-rule.ts` looks for it here).
+  copyFileSync(
+    join(repoRoot, "node_modules/libpg-query/wasm/libpg-query.wasm"),
+    join(assetRoot, "storage/libpg-query.wasm")
+  );
   mkdirSync(join(assetRoot, "rules"), { recursive: true });
   cpSync(join(repoRoot, "packages/domain/src/rules/corpus"), join(assetRoot, "rules/corpus"), {
     recursive: true,

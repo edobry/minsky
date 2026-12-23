@@ -33,6 +33,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createSharedCommandRegistry, type SharedCommandRegistry } from "../command-registry";
 import type { CommandExecutionContext } from "../command-registry";
 import { registerPrincipalCommands } from "./principal";
+import { boundWireResult } from "../../mcp/bound-wire-result";
 import {
   clearPrincipalChannelCache,
   type PrincipalChannelDeps,
@@ -426,6 +427,30 @@ describe("principal.compose (mt#6125)", () => {
       /^Not composed \(timeout: .+\)\. Post your own message\.$/
     );
     expect(logged[0]).toMatchObject({ chat: null, result: "timeout" });
+  });
+
+  test("a failed run arrives readable through the MCP result path, with its reason", async () => {
+    // What an MCP client gets: the command's result, bounded for the wire
+    // (`shared-command-integration.ts`), then written as indented JSON into one text block
+    // (`src/mcp/server.ts`).
+    const { cmd } = composeRegistry(async () => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "usage limit reached",
+      stopped: null,
+    }));
+    const result = await cmd.execute(SHEET_PARAMS, NO_CONTAINER);
+    const text = JSON.stringify(boundWireResult(result, SHEET_PARAMS, COMPOSE_ID), null, 2);
+
+    const read = JSON.parse(text) as Record<string, unknown>;
+    expect(read).toMatchObject({ success: false, composed: false, reason: "cli-failed" });
+    expect(read["message"]).toBeUndefined();
+    expect(String(read["detail"]).length).toBeGreaterThan(0);
+    expect(String(read["error"])).toMatch(
+      /^Not composed \(cli-failed: .+\)\. Post your own message\.$/
+    );
+    // The sheet is not sent back with the answer.
+    expect(text).not.toContain(SHEET_PARAMS.trueNow);
   });
 
   test("the caller giving up reaches the run", async () => {

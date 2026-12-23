@@ -753,3 +753,13 @@ describe("no rule, skill or shipped copy names the retired MCP host (mt#5877)", 
     expect(offenders).toEqual([]);
   });
 });
+
+describe("isReachableOrDeliberate — a single glob string (mt#5745)", () => {
+  const reachable = (globs: string) =>
+    isReachableOrDeliberate({ description: "example", content: "example", globs });
+
+  it("counts an empty string as no glob, and a one-character one as a glob", () => {
+    expect(reachable("")).toBe(false);
+    expect(reachable("*")).toBe(true);
+  });
+});

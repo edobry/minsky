@@ -194,6 +194,8 @@ RUN bun scripts/verify-bundle-portability.ts
 # resolved outside `/app`. mt#1787's bundle-boot-smoke CI gate now catches
 # any future regression of this exact class at PR time before merge.
 RUN mkdir -p dist/storage/migrations && cp -r packages/domain/src/storage/migrations/pg dist/storage/migrations/pg
+# Postgres' parser, which the migrate command reads migration files with. Same reason, same way.
+RUN cp node_modules/libpg-query/wasm/libpg-query.wasm dist/storage/libpg-query.wasm
 
 # A container has no checkout, so the build says which commit it holds. /health reports it.
 ARG MINSKY_BUILD_COMMIT=""

@@ -131,6 +131,11 @@ export interface CanaryResult {
   /** Populated when the guard module threw, or when resolving/invoking it failed. */
   error?: string;
   /**
+   * Set when the canary's `cleanup` threw, so something may be left behind. It says nothing about
+   * whether the guard fired: that is `passed` (mt#5859).
+   */
+  cleanupError?: string;
+  /**
    * The outcome the guard's `run()` actually produced, so a caller can inspect
    * the RENDERED feedback text — not just whether it matched `expects` (mt#3479).
    * `guard-feedback-shape.test.ts` reads `additionalContext` / `deny.reason` off
@@ -271,7 +276,8 @@ function createCanarySandbox(): { root: string; repo: string; tmp: string; state
   };
   mkdirSync(join(sandbox.repo, ".git"), { recursive: true });
   mkdirSync(sandbox.tmp);
-  mkdirSync(sandbox.state);
+  // A canary's setup writes into this one without making it first.
+  mkdirSync(join(sandbox.state, "minsky"), { recursive: true });
   return sandbox;
 }
 
@@ -367,12 +373,16 @@ export async function runGuardCanary(
     const envSnapshot: Record<string, string | undefined> = { ...process.env };
     const sandbox = createCanarySandbox();
     let input: ToolHookInput | undefined;
+    let result: CanaryResult | undefined;
+    let cleanupError: string | undefined;
     try {
       // Set BEFORE the module loads: a guard may resolve its log path at import
       // time, in which case setting this after the import would be too late.
       process.env["CLAUDE_PROJECT_DIR"] = sandbox.repo;
-      // `getMinskyStateDir()` reads this one, and never MINSKY_STATE_DIR.
+      // `getMinskyStateDir()` reads the first and never the second. The hook state stores read the
+      // second before the first, so a caller's value would take them out of the sandbox.
       process.env["XDG_STATE_HOME"] = sandbox.state;
+      process.env["MINSKY_STATE_DIR"] = join(sandbox.state, "minsky");
       const mod = await (moduleLoader ?? reg.module)();
       const ctx = buildCanaryContext(reg.event, canary.transcriptLines);
       let inputPatch: Record<string, unknown> = {};
@@ -389,7 +399,7 @@ export async function runGuardCanary(
         ...inputPatch,
       } as ToolHookInput;
       const outcome = await mod.run(input, ctx);
-      return {
+      result = {
         guardName: reg.name,
         source: "registry",
         expects: canary.expects,
@@ -397,7 +407,7 @@ export async function runGuardCanary(
         outcome,
       };
     } catch (err) {
-      return {
+      result = {
         guardName: reg.name,
         source: "registry",
         expects: canary.expects,
@@ -407,6 +417,8 @@ export async function runGuardCanary(
     } finally {
       try {
         if (input) await canary.cleanup?.(input);
+      } catch (err) {
+        cleanupError = err instanceof Error ? err.message : String(err);
       } finally {
         restoreEnvSnapshot(envSnapshot);
         // `force` so a canary that never wrote anything does not turn cleanup
@@ -415,6 +427,7 @@ export async function runGuardCanary(
         rmSync(sandbox.root, { recursive: true, force: true });
       }
     }
+    return cleanupError === undefined ? result : { ...result, cleanupError };
   } catch (err) {
     // Reached only when something OUTSIDE the inner try throws — in practice
     // `createCanarySandbox()` or the inner `finally`'s own removals.
@@ -519,11 +532,13 @@ export interface CanaryReport {
   passed: number;
   failed: number;
   missing: number;
+  /** Canaries whose `cleanup` threw, whether or not their guard fired. */
+  cleanupFailed: number;
   allPassed: boolean;
   results: CanaryResult[];
 }
 
-/** Summarize a combined result list. `allPassed` is true only when every declared canary passed (missing canaries do NOT count as failures, but also don't count as passes). */
+/** Summarize a combined result list. `allPassed` is true only when every declared canary passed and cleaned up (missing canaries do NOT count as failures, but also don't count as passes). */
 export function summarizeCanaryResults(results: CanaryResult[]): CanaryReport {
   let passed = 0;
   let failed = 0;
@@ -533,7 +548,9 @@ export function summarizeCanaryResults(results: CanaryResult[]): CanaryReport {
     else if (r.passed) passed++;
     else failed++;
   }
-  return { total: results.length, passed, failed, missing, allPassed: failed === 0, results };
+  const cleanupFailed = results.filter((r) => r.cleanupError !== undefined).length;
+  const allPassed = failed === 0 && cleanupFailed === 0;
+  return { total: results.length, passed, failed, missing, cleanupFailed, allPassed, results };
 }
 
 /** Render a human-readable report line for one result. */
@@ -541,5 +558,6 @@ export function formatCanaryResult(r: CanaryResult): string {
   const status = r.passed === undefined ? "MISSING" : r.passed ? "PASS" : "FAIL";
   const detail = r.expects === undefined ? "no canary declared" : `expects=${r.expects}`;
   const errSuffix = r.error ? ` (error: ${r.error})` : "";
-  return `[${status}] ${r.guardName} (${r.source}, ${detail})${errSuffix}`;
+  const cleanupSuffix = r.cleanupError ? ` (cleanup failed: ${r.cleanupError})` : "";
+  return `[${status}] ${r.guardName} (${r.source}, ${detail})${errSuffix}${cleanupSuffix}`;
 }
